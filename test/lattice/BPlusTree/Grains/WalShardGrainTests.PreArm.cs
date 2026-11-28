@@ -152,6 +152,45 @@ public partial class WalShardGrainTests
     }
 
     [Test]
+    public async Task A_large_fold_splits_the_bucket_floors_and_keeps_every_evicted_record()
+    {
+        // #6166: at 6M keys every partition's table folded 8,192 leaves into 1,024 buckets,
+        // raising every floor, so every leaf's cut owed a catch-up to near the fold point.
+        var grain = await CreateFencedGrainAsync(new EnumerableMemoryGrainStorage());
+        var restartFloor = grain.ForeignHighForTesting(Guid.NewGuid(), ActivationA);
+        var offsets = new Dictionary<Guid, long>();
+
+        async Task AppendAndFoldAsync(int round, int leaves)
+        {
+            for (var i = 0; i < leaves; i++)
+            {
+                var leaf = new Guid(i, (short)round, 6166, new byte[8]);
+                var stamp = WalAppendStamp.PreArm(leaf, ActivationA) with { Initiator = PreArmRoot, Generation = 1 };
+                offsets[leaf] = (await grain.AppendStampedAsync(MakeEntry($"r{round}-{i}"), stamp, CancellationToken.None)).Offset;
+            }
+
+            grain.FoldLeafAuthorsForTesting();
+        }
+
+        await AppendAndFoldAsync(1, 600);
+        await AppendAndFoldAsync(2, 600);
+        var held = Enumerable.Range(0, 2000)
+            .Select(i => new Guid(i, 0, 7777, new byte[8]))
+            .Count(probe => grain.ForeignHighForTesting(probe, ActivationA) > restartFloor);
+        var dropped = offsets.Where(o => grain.ForeignHighForTesting(o.Key, ActivationB) < o.Value).Select(o => o.Key).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dropped, Is.Empty, "a bucket split lost an evicted leaf's foreign record");
+
+            // 600 evicted into 1,024 fixed buckets held about 44% of untouched leaves;
+            // eight buckets an eviction hold about 12%.
+            Assert.That(held, Is.LessThan(2000 / 6),
+                "most leaves no fold evicted are still held back by a shared bucket floor");
+        });
+    }
+
+    [Test]
     public async Task An_eviction_raises_only_its_own_bucket_floor()
     {
         // #5851 (O2b): a leaf reads the floor of its own hash bucket, never another's, so
