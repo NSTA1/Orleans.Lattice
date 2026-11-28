@@ -27,12 +27,12 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// dropped (<c>EvictionDropsForeignHigh</c>) and is conservative - it can only hold an arm
 /// back, never let one pass an unreplayed record. One floor for the whole shard held every
 /// leaf back to the highest evicted record, about the median leaf's newest, so after a fold
-/// almost no donor's frontier reached it. Bucketing confines that to the
-/// <c>1 / LeafAuthorFloorBucketCount</c> of leaves that share an evicted leaf's bucket.
-/// The bucket floors are a fixed array per shard activation, allocated when attribution
-/// resets, max-merged only, reset to the restart floor with the activation and never
-/// persisted. <see cref="_leafAuthorsFloor"/> stays the highest floor of all, for a
-/// reader that names no leaf.
+/// almost no donor's frontier reached it. Bucketing confines that to the leaves that share
+/// an evicted leaf's bucket. The bucket floors are an array per shard activation, allocated
+/// when attribution resets and split at a fold to keep eight buckets per evicted leaf
+/// (#6166), each child starting at its parent's floor; max-merged only, reset to the
+/// restart floor with the activation and never persisted. <see cref="_leafAuthorsFloor"/>
+/// stays the highest floor of all, for a reader that names no leaf.
 /// </para>
 /// <para>
 /// Updating it on an append is a lookup and a value-type store under

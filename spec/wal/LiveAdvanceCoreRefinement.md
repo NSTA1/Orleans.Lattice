@@ -624,7 +624,9 @@ reason as the one above.
   evicted into it; a reader counts only its own leaf's bucket. That refines C's floor,
   because a bucket's floor is at least the evicted high of every leaf hashing to it, under
   a5e2e2ef's four conditions (#5851 comment 6665050221): buckets only max-merge, a reader
-  uses only its own bucket, the bucket count is fixed for an activation, and a WAL shard
+  uses only its own bucket, the bucket count only grows within an activation, each split
+  bucket starting at its parent's floor (#6166; the index is the hash masked to the
+  count, so a child holds a subset of its parent's leaves), and a WAL shard
   restart resets every bucket to the start-head floor. A fold to the minimum of the evicted
   highs does not refine it: it is `ReadPositionHonestEvictionDropsForeignHigh` when L is not
   the minimum. Which leaf is evicted (median, LRU, or a larger table) is a cost choice the
