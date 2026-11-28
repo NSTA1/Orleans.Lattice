@@ -21,18 +21,15 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <para>
 /// The table is bounded by <see cref="MaxLeafAuthors"/>. When an insertion would exceed
 /// it, the half of the entries whose highest offsets are lowest is evicted (review S2),
-/// and each evicted entry's highest offset raises the floor of its own hash bucket
-/// (#5851, O2b): a leaf's foreign high is read against the floor of the bucket its id
-/// hashes to, never another bucket's, so it covers every record of the leaf an eviction
-/// dropped (<c>EvictionDropsForeignHigh</c>) and is conservative - it can only hold an arm
-/// back, never let one pass an unreplayed record. One floor for the whole shard held every
-/// leaf back to the highest evicted record, about the median leaf's newest, so after a fold
-/// almost no donor's frontier reached it. Bucketing confines that to the leaves that share
-/// an evicted leaf's bucket. The bucket floors are an array per shard activation, allocated
-/// when attribution resets and split at a fold to keep eight buckets per evicted leaf
-/// (#6166), each child starting at its parent's floor; max-merged only, reset to the
-/// restart floor with the activation and never persisted. <see cref="_leafAuthorsFloor"/>
-/// stays the highest floor of all, for a reader that names no leaf.
+/// and each evicted leaf's highest offset is kept exactly, per leaf (#5851, O2b; #6166):
+/// a leaf's foreign high is read against its own evicted high, so it covers every record of
+/// the leaf an eviction dropped (<c>EvictionDropsForeignHigh</c>) and holds back no other
+/// leaf. A floor shared by many leaves - one for the shard, then 1,024 hashed buckets -
+/// was raised by every fold of a large tree, so every leaf's cut owed a catch-up read to
+/// near the fold point. The evicted highs are one sorted array of 24-byte entries behind a
+/// one-byte-a-leaf negative bit filter, allocated at a fold, never on an append, reset with
+/// the activation and never persisted. <see cref="_leafAuthorsFloor"/> stays the highest
+/// floor of all, for a reader that names no leaf.
 /// </para>
 /// <para>
 /// Updating it on an append is a lookup and a value-type store under
@@ -134,12 +131,10 @@ internal sealed partial class WalShardGrain
         var tableHigh = _leafAuthors is not null && _leafAuthors.TryGetValue(reader.LeafId, out var authors)
             ? authors.ForeignHigh(reader.Activation, reader.ReaderTag)
             : -1;
-        var bucketFloor = _leafAuthorBucketFloors is { } floors
-            ? floors[LeafAuthorBucket(reader.LeafId, floors.Length)]
-            : -1;
+        var evictedFloor = EvictedHighLocked(reader.LeafId);
         AwaitDiagnostics.Count(
             tableHigh >= bound ? "wal.cut.foreign.table"
-            : bucketFloor >= bound && bucketFloor > _leafAuthorsRestartFloor ? "wal.cut.foreign.bucket-floor"
+            : evictedFloor >= bound && evictedFloor > _leafAuthorsRestartFloor ? "wal.cut.foreign.evicted-floor"
             : _leafAuthorsRestartFloor >= bound ? (_leafAuthorsRestartFloor > 0 ? "wal.cut.foreign.restart-floor" : "wal.cut.foreign.fresh-floor")
             : "wal.cut.foreign.close");
     }
@@ -148,61 +143,60 @@ internal sealed partial class WalShardGrain
     internal const int MaxLeafAuthors = 16_384;
 
     /// <summary>
-    /// The number of hashed eviction-floor buckets a shard activation allocates when its
-    /// attribution resets (#5851, O2b); a power of two, rounded up if not. A cost knob:
-    /// 8 bytes a bucket per WAL shard activation, against how many leaves an eviction
-    /// holds back. Read once per activation, so a change applies to activations after it.
+    /// The filter bits kept per evicted leaf (#6166): one byte a leaf, so a lookup for a leaf
+    /// no fold evicted is answered by the filter alone about 88% of the time - a bit test, no
+    /// search - and the rest by a binary search of <see cref="_evicted"/> that finds nothing.
     /// </summary>
-    internal static int LeafAuthorFloorBucketCount { get; set; } = 1024;
-
-    /// <summary>
-    /// A safety ceiling on the eviction-floor buckets a shard activation grows to (#6166),
-    /// not a tuning point: the count tracks the leaves the shard has evicted
-    /// (<see cref="LeafAuthorFloorBucketsPerEviction"/> each, 64 to 128 bytes an evicted leaf),
-    /// so a tree of any size keeps its floors precise. 2^24 buckets is 128 MB, about two
-    /// million evicted leaves on one partition; only a shard whose table folds that far
-    /// allocates it.
-    /// </summary>
-    internal static int MaxLeafAuthorFloorBucketCount { get; set; } = 1 << 24;
-
-    /// <summary>The buckets a fold keeps per leaf evicted so far, before it splits them (#6166).</summary>
-    internal const int LeafAuthorFloorBucketsPerEviction = 8;
-
-    private long _leafAuthorsEvicted;
+    internal const int EvictedFilterBitsPerLeaf = 8;
 
     private Dictionary<Guid, LeafAuthors>? _leafAuthors;
 
     // Everything at or below it is unattributed: the head recovered at activation, minus
-    // one. A fold never raises it; it raises the evicted leaf's bucket floor instead.
+    // one. A fold never raises it; it records the evicted leaf's own high instead.
     private long _leafAuthorsRestartFloor = -1;
 
-    // Per bucket, the highest offset an evicted leaf of that bucket held, never below the
-    // restart floor (#5851, O2b). Allocated once per activation at reset, never per append.
-    private long[]? _leafAuthorBucketFloors;
+    // Every leaf a fold evicted, with the highest offset of its dropped entry, sorted by id
+    // and sized exactly to _evictedCount (#6166): 24 bytes a leaf, one array, no per-leaf
+    // object. Allocated at a fold, never on an append; null until the first fold.
+    private EvictedLeaf[]? _evicted;
+
+    private int _evictedCount;
+
+    // A negative filter over _evicted: bit LeafAuthorBucket(id) is set for every evicted
+    // id, so a clear bit proves a leaf was never evicted without a search. Rebuilt at a fold
+    // only when it grows; null until the first fold.
+    private ulong[]? _evictedFilter;
 
     // The highest floor of all: the restart floor raised by every fold. Only a reader that
     // names no leaf reads it.
     private long _leafAuthorsFloor = -1;
 
+    private bool _leafAuthorsReset;
+
+    /// <summary>One evicted leaf and the highest offset of the entry a fold dropped for it.</summary>
+    private readonly record struct EvictedLeaf(Guid Id, long High);
+
+    /// <summary>Orders <see cref="EvictedLeaf"/> by id, allocation-free.</summary>
+    private readonly struct EvictedLeafById : IComparer<EvictedLeaf>
+    {
+        public int Compare(EvictedLeaf x, EvictedLeaf y) => x.Id.CompareTo(y.Id);
+    }
+
     /// <summary>Starts attribution afresh at activation, below the recovered head. Called before any append is admitted.</summary>
     private void ResetLeafAuthors(long recoveredNextOffset)
     {
         _leafAuthors = null;
-        _leafAuthorsEvicted = 0;
+        _evicted = null;
+        _evictedCount = 0;
+        _evictedFilter = null;
         _leafAuthorsRestartFloor = recoveredNextOffset - 1;
         _leafAuthorsFloor = _leafAuthorsRestartFloor;
-        var count = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, LeafAuthorFloorBucketCount));
-        if (_leafAuthorBucketFloors is null || _leafAuthorBucketFloors.Length != count)
-        {
-            _leafAuthorBucketFloors = new long[count];
-        }
-
-        Array.Fill(_leafAuthorBucketFloors, _leafAuthorsRestartFloor);
+        _leafAuthorsReset = true;
     }
 
     /// <summary>
-    /// The bucket <paramref name="leafId"/>'s eviction floor is kept in, of
-    /// <paramref name="bucketCount"/> (a power of two): a stable mix of the id's bytes.
+    /// The filter bit <paramref name="leafId"/> maps to, of <paramref name="bucketCount"/>
+    /// (a power of two): a stable mix of the id's bytes.
     /// </summary>
     internal static int LeafAuthorBucket(Guid leafId, int bucketCount)
     {
@@ -216,17 +210,56 @@ internal sealed partial class WalShardGrain
     }
 
     /// <summary>
-    /// The floor <paramref name="leafId"/>'s foreign high is read against: its own bucket's
-    /// eviction floor, never below the restart floor (#5851, O2b). Called under
+    /// The highest offset of <paramref name="leafId"/>'s entry a fold dropped, or -1 when no
+    /// fold evicted it (#6166): the filter first, then a binary search. Allocation-free.
+    /// Called under <see cref="_stateGate"/>.
+    /// </summary>
+    private long EvictedHighLocked(Guid leafId)
+    {
+        if (_evictedFilter is not { } filter)
+        {
+            return -1;
+        }
+
+        var bit = LeafAuthorBucket(leafId, filter.Length << 6);
+        if ((filter[bit >> 6] & (1UL << (bit & 63))) == 0)
+        {
+            return -1;
+        }
+
+        var evicted = _evicted!;
+        int lo = 0, hi = _evictedCount - 1;
+        while (lo <= hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            var order = evicted[mid].Id.CompareTo(leafId);
+            if (order == 0)
+            {
+                return evicted[mid].High;
+            }
+
+            if (order < 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// The floor <paramref name="leafId"/>'s foreign high is read against: the high of its own
+    /// evicted entry, exactly, never below the restart floor (#5851, O2b; #6166). Called under
     /// <see cref="_stateGate"/>.
     /// </summary>
     private long LeafAuthorFloorLocked(Guid leafId)
-    {
-        var floors = _leafAuthorBucketFloors;
-        return floors is null
-            ? _leafAuthorsFloor
-            : Math.Max(_leafAuthorsRestartFloor, floors[LeafAuthorBucket(leafId, floors.Length)]);
-    }
+        => _leafAuthorsReset
+            ? Math.Max(_leafAuthorsRestartFloor, EvictedHighLocked(leafId))
+            : _leafAuthorsFloor;
 
     /// <summary>
     /// Attributes the record allocated at <paramref name="offset"/> under
@@ -380,8 +413,8 @@ internal sealed partial class WalShardGrain
 
     /// <summary>
     /// Evicts the entries whose highest offsets are lowest - at least half the table, and
-    /// every entry of a table of one (review S2) - raising each evicted entry's own bucket
-    /// floor to its highest offset (#5851, O2b), and the floor of all with them.
+    /// every entry of a table of one (review S2) - recording each evicted leaf's highest
+    /// offset exactly (#5851, O2b; #6166), and raising the floor of all with them.
     /// </summary>
     private void FoldLeafAuthorsLocked()
     {
@@ -395,6 +428,7 @@ internal sealed partial class WalShardGrain
         LeafAuthorFoldsForTesting++;
         AwaitDiagnostics.Count("wal.leaf-authors.fold");
         var highs = ArrayPool<long>.Shared.Rent(count);
+        EvictedLeaf[]? scratch = null;
         try
         {
             var i = 0;
@@ -407,94 +441,130 @@ internal sealed partial class WalShardGrain
 
             // Ties at the cut are evicted with it, so a fold always frees at least half.
             var cut = highs[count - (count / 2) - 1];
+            scratch = ArrayPool<EvictedLeaf>.Shared.Rent(count);
             var evicting = 0;
-            for (var j = 0; j < count; j++)
-            {
-                if (highs[j] <= cut)
-                {
-                    evicting++;
-                }
-            }
-
-            GrowLeafAuthorBucketFloorsLocked(_leafAuthorsEvicted + evicting);
-            _leafAuthorsEvicted += evicting;
             foreach (var (leaf, entry) in authors)
             {
                 // The entry's overall high, forwards included (#5837, EvictionDropsForwardHigh).
                 if (entry.AllHigh <= cut)
                 {
-                    if (_leafAuthorBucketFloors is { } floors)
-                    {
-                        var bucket = LeafAuthorBucket(leaf, floors.Length);
-                        floors[bucket] = Math.Max(floors[bucket], entry.AllHigh);
-                    }
-
+                    scratch[evicting++] = new EvictedLeaf(leaf, entry.AllHigh);
                     _leafAuthorsFloor = Math.Max(_leafAuthorsFloor, entry.AllHigh);
                     authors.Remove(leaf);
-                    AwaitDiagnostics.Count("wal.leaf-authors.evicted");
                 }
             }
+
+            AwaitDiagnostics.Add("wal.leaf-authors.evicted", evicting);
+            MergeEvictedLocked(scratch.AsSpan(0, evicting));
         }
         finally
         {
             ArrayPool<long>.Shared.Return(highs);
+            if (scratch is not null)
+            {
+                ArrayPool<EvictedLeaf>.Shared.Return(scratch);
+            }
         }
     }
 
     /// <summary>
-    /// Splits the eviction-floor buckets until there are at least
-    /// <see cref="LeafAuthorFloorBucketsPerEviction"/> per leaf evicted, up to
-    /// <see cref="MaxLeafAuthorFloorBucketCount"/> (#6166). With a fixed count, a large
-    /// tree's folds raised every bucket, so every leaf's foreign high sat near the latest
-    /// fold and its cut owed a catch-up read of the whole span below it. A bucket at twice
-    /// the count is the old bucket of the same index's low bits (<see cref="LeafAuthorBucket"/>
-    /// masks the hash), so each new bucket starts at its parent's floor: no leaf's floor
-    /// falls, and later evictions raise only the finer bucket. Runs at a fold, never on an
-    /// append. Called under <see cref="_stateGate"/>.
+    /// Merges a fold's evictions into <see cref="_evicted"/>, keeping it sorted, one entry a
+    /// leaf at its highest high, and sized exactly (#6166): one array allocation per fold,
+    /// and a filter rebuild only when the filter must grow to keep
+    /// <see cref="EvictedFilterBitsPerLeaf"/> bits a leaf. Called under <see cref="_stateGate"/>.
     /// </summary>
-    private void GrowLeafAuthorBucketFloorsLocked(long evicted)
+    private void MergeEvictedLocked(Span<EvictedLeaf> added)
     {
-        if (_leafAuthorBucketFloors is not { } floors)
+        if (added.IsEmpty)
         {
             return;
         }
 
-        var cap = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, MaxLeafAuthorFloorBucketCount));
-        var wanted = (int)Math.Min(cap, Math.Max(floors.Length, evicted * LeafAuthorFloorBucketsPerEviction));
-        var count = (int)BitOperations.RoundUpToPowerOf2((uint)wanted);
-        if (count > cap)
+        added.Sort(default(EvictedLeafById));
+        var old = _evicted.AsSpan(0, _evictedCount);
+
+        // A leaf may be evicted again after re-entering the table: one entry, the higher high.
+        var duplicates = 0;
+        for (int a = 0, o = 0; a < added.Length && o < old.Length;)
         {
-            count = cap;
+            var order = added[a].Id.CompareTo(old[o].Id);
+            if (order == 0)
+            {
+                duplicates++;
+                a++;
+                o++;
+            }
+            else if (order < 0)
+            {
+                a++;
+            }
+            else
+            {
+                o++;
+            }
         }
 
-        if (count <= floors.Length)
+        var merged = new EvictedLeaf[old.Length + added.Length - duplicates];
+        int x = 0, y = 0, n = 0;
+        while (x < old.Length || y < added.Length)
         {
+            if (y == added.Length || (x < old.Length && old[x].Id.CompareTo(added[y].Id) < 0))
+            {
+                merged[n++] = old[x++];
+            }
+            else if (x == old.Length || added[y].Id.CompareTo(old[x].Id) < 0)
+            {
+                merged[n++] = added[y++];
+            }
+            else
+            {
+                merged[n++] = new EvictedLeaf(old[x].Id, Math.Max(old[x].High, added[y].High));
+                x++;
+                y++;
+            }
+        }
+
+        _evicted = merged;
+        _evictedCount = n;
+
+        var bits = (int)Math.Min(1 << 30, BitOperations.RoundUpToPowerOf2((uint)Math.Max(64, (long)n * EvictedFilterBitsPerLeaf)));
+        if (_evictedFilter is { } filter && filter.Length << 6 >= bits)
+        {
+            foreach (var leaf in added)
+            {
+                SetEvictedFilterBit(filter, leaf.Id);
+            }
+
             return;
         }
 
-        var grown = new long[count];
-        var mask = floors.Length - 1;
-        for (var i = 0; i < grown.Length; i++)
+        filter = new ulong[bits >> 6];
+        foreach (var leaf in merged)
         {
-            grown[i] = floors[i & mask];
+            SetEvictedFilterBit(filter, leaf.Id);
         }
 
-        _leafAuthorBucketFloors = grown;
-        AwaitDiagnostics.Count("wal.leaf-authors.buckets-grown");
+        _evictedFilter = filter;
+        AwaitDiagnostics.Count("wal.leaf-authors.filter-grown");
     }
 
-    /// <summary>The eviction-floor bucket count; test seam.</summary>
-    internal int LeafAuthorBucketCountForTesting
+    private static void SetEvictedFilterBit(ulong[] filter, Guid leafId)
+    {
+        var bit = LeafAuthorBucket(leafId, filter.Length << 6);
+        filter[bit >> 6] |= 1UL << (bit & 63);
+    }
+
+    /// <summary>The number of evicted leaves recorded; test seam.</summary>
+    internal int EvictedLeafCountForTesting
     {
         get
         {
             lock (_stateGate)
             {
-                return _leafAuthorBucketFloors?.Length ?? 0;
+                return _evictedCount;
             }
         }
     }
-
     /// <summary>The leaf-author table's size; test seam.</summary>
     internal int LeafAuthorCountForTesting
     {

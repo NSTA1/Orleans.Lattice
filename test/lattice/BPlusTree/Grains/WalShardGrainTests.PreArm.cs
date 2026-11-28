@@ -127,35 +127,24 @@ public partial class WalShardGrainTests
         var restartFloor = grain.ForeignHighForTesting(Guid.NewGuid(), ActivationA);
         grain.FoldLeafAuthorsForTesting();
 
-        // #5851 (O2b): an evicted leaf's records floor its own hash bucket only, so a leaf
-        // reads the highest evicted offset among the leaves sharing its bucket.
-        var buckets = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)WalShardGrain.LeafAuthorFloorBucketCount);
-        long BucketFloor(Guid leaf) => new[] { 0, 1 }
-            .Where(e => WalShardGrain.LeafAuthorBucket(leaves[e], buckets) == WalShardGrain.LeafAuthorBucket(leaf, buckets))
-            .Select(e => offsets[e])
-            .DefaultIfEmpty(restartFloor)
-            .Max();
-
         Assert.Multiple(() =>
         {
             Assert.That(grain.LeafAuthorCountForTesting, Is.EqualTo(2), "a fold dropped more than the older half");
             Assert.That(grain.LeafAuthorFoldsForTesting, Is.EqualTo(1));
-            Assert.That(grain.ForeignHighForTesting(leaves[0], ActivationB), Is.EqualTo(BucketFloor(leaves[0])),
-                "an evicted leaf's foreign high is the highest evicted offset of its bucket");
-            Assert.That(grain.ForeignHighForTesting(leaves[0], ActivationB), Is.GreaterThanOrEqualTo(offsets[0]),
-                "an eviction dropped a foreign record");
+            Assert.That(grain.ForeignHighForTesting(leaves[0], ActivationB), Is.EqualTo(offsets[0]),
+                "an evicted leaf's foreign high is exactly its own evicted high");
             Assert.That(grain.ForeignHighForTesting(leaves[3], ActivationB), Is.EqualTo(offsets[3]),
                 "a kept leaf's foreign high was lost");
-            Assert.That(grain.ForeignHighForTesting(leaves[2], ActivationA), Is.EqualTo(BucketFloor(leaves[2])),
-                "the floor rose to the newest record, holding every arm back to it");
+            Assert.That(grain.ForeignHighForTesting(leaves[2], ActivationA), Is.EqualTo(restartFloor),
+                "an eviction held back a leaf it did not evict");
         });
     }
 
     [Test]
-    public async Task A_large_fold_splits_the_bucket_floors_and_keeps_every_evicted_record()
+    public async Task A_large_fold_holds_back_no_leaf_it_did_not_evict()
     {
-        // #6166: at 6M keys every partition's table folded 8,192 leaves into 1,024 buckets,
-        // raising every floor, so every leaf's cut owed a catch-up to near the fold point.
+        // #6166: at 6M keys every partition's table folded 8,192 leaves into 1,024 shared
+        // floors, raising every one, so every leaf's cut owed a catch-up to near the fold.
         var grain = await CreateFencedGrainAsync(new EnumerableMemoryGrainStorage());
         var restartFloor = grain.ForeignHighForTesting(Guid.NewGuid(), ActivationA);
         var offsets = new Dictionary<Guid, long>();
@@ -181,23 +170,43 @@ public partial class WalShardGrainTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(dropped, Is.Empty, "a bucket split lost an evicted leaf's foreign record");
-
-            // 600 evicted into 1,024 fixed buckets held about 44% of untouched leaves;
-            // eight buckets an eviction hold about 12%.
-            Assert.That(held, Is.LessThan(2000 / 6),
-                "most leaves no fold evicted are still held back by a shared bucket floor");
+            Assert.That(grain.EvictedLeafCountForTesting, Is.GreaterThan(500), "precondition: the folds evicted hundreds of leaves");
+            Assert.That(dropped, Is.Empty, "a fold lost an evicted leaf's foreign record");
+            Assert.That(held, Is.Zero, "a leaf no fold evicted is held back by another leaf's eviction");
         });
     }
 
     [Test]
-    public async Task An_eviction_raises_only_its_own_bucket_floor()
+    public async Task A_leaf_evicted_twice_keeps_its_higher_evicted_high()
     {
-        // #5851 (O2b): a leaf reads the floor of its own hash bucket, never another's, so
-        // an eviction holds back the leaves sharing the evicted leaf's bucket and no other.
         var grain = await CreateFencedGrainAsync(new EnumerableMemoryGrainStorage());
-        var buckets = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)WalShardGrain.LeafAuthorFloorBucketCount);
-        int Bucket(Guid leaf) => WalShardGrain.LeafAuthorBucket(leaf, buckets);
+        var leaf = new Guid(1, 6166, 2, new byte[8]);
+        var newer = new Guid(2, 6166, 2, new byte[8]);
+        WalAppendStamp Stamp(Guid l) => WalAppendStamp.PreArm(l, ActivationA) with { Initiator = PreArmRoot, Generation = 1 };
+
+        await grain.AppendStampedAsync(MakeEntry("a"), Stamp(leaf), CancellationToken.None);
+        await grain.AppendStampedAsync(MakeEntry("b"), Stamp(newer), CancellationToken.None);
+        grain.FoldLeafAuthorsForTesting();
+        var second = await grain.AppendStampedAsync(MakeEntry("c"), Stamp(leaf), CancellationToken.None);
+        await grain.AppendStampedAsync(MakeEntry("d"), Stamp(newer), CancellationToken.None);
+        grain.FoldLeafAuthorsForTesting();
+        grain.FoldLeafAuthorsForTesting();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(grain.EvictedLeafCountForTesting, Is.EqualTo(2), "a re-evicted leaf was recorded twice");
+            Assert.That(grain.ForeignHighForTesting(leaf, ActivationB), Is.EqualTo(second.Offset),
+                "a second eviction lost the leaf's higher record");
+        });
+    }
+
+    [Test]
+    public async Task An_eviction_raises_only_the_evicted_leafs_floor()
+    {
+        // #5851 (O2b), #6166: a leaf reads only its own evicted high, so an eviction holds
+        // back the evicted leaf and no other - not even one its id hashes alongside.
+        var grain = await CreateFencedGrainAsync(new EnumerableMemoryGrainStorage());
+        int Bit(Guid leaf) => WalShardGrain.LeafAuthorBucket(leaf, 64);
         Guid Find(Func<Guid, bool> wanted)
         {
             for (var i = 1; ; i++)
@@ -211,10 +220,9 @@ public partial class WalShardGrainTests
         }
 
         var evicted = Find(_ => true);
-        var kept = Find(g => Bucket(g) != Bucket(evicted));
-        var sharer = Find(g => g != evicted && Bucket(g) == Bucket(evicted));
-        var outsider = Find(g => g != kept && Bucket(g) != Bucket(evicted) && Bucket(g) != Bucket(kept));
-        var restartFloor = grain.ForeignHighForTesting(outsider, ActivationA);
+        var kept = Find(g => Bit(g) != Bit(evicted));
+        var sharer = Find(g => g != evicted && Bit(g) == Bit(evicted));
+        var restartFloor = grain.ForeignHighForTesting(sharer, ActivationA);
 
         var evictedRecord = await grain.AppendStampedAsync(
             MakeEntry("evicted"), WalAppendStamp.PreArm(evicted, ActivationA) with { Initiator = PreArmRoot, Generation = 1 }, CancellationToken.None);
@@ -228,16 +236,13 @@ public partial class WalShardGrainTests
             Assert.That(restartFloor, Is.LessThan(evictedRecord.Offset), "precondition: the restart floor is below both records");
             Assert.That(grain.ForeignHighForTesting(evicted, ActivationB), Is.EqualTo(evictedRecord.Offset),
                 "an eviction dropped the evicted leaf's foreign record");
-            Assert.That(grain.ForeignHighForTesting(sharer, ActivationB), Is.EqualTo(evictedRecord.Offset),
-                "a leaf sharing the evicted leaf's bucket must read its floor");
-            Assert.That(grain.ForeignHighForTesting(outsider, ActivationB), Is.EqualTo(restartFloor),
-                "an eviction raised a floor outside its own bucket");
+            Assert.That(grain.ForeignHighForTesting(sharer, ActivationB), Is.EqualTo(restartFloor),
+                "a leaf sharing the evicted leaf's filter bit was held back to its record");
             Assert.That(grain.ForeignHighForTesting(kept, ActivationA), Is.EqualTo(restartFloor),
-                "a kept leaf in another bucket was held back to the evicted record");
+                "a kept leaf was held back to the evicted record");
             Assert.That(grain.ForeignHighForTesting(kept, ActivationB), Is.EqualTo(keptRecord.Offset));
         });
     }
-
     [Test]
     public async Task The_foreign_high_resets_below_the_recovered_head_and_never_drops_on_a_fold()
     {
