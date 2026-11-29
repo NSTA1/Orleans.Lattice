@@ -303,7 +303,7 @@ internal sealed class LeafReplayCoordinatorGrain(
                     // read as far as the partition says it must be, and asked about again there.
                     if (covered >= askAt)
                     {
-                        var skip = await _reader!.SkipUnownedAsync(_treeId!, _shardIndex, covered, toOffsetInclusive, filter, stampedShard, budget, cancellationToken);
+                        var skip = await _reader!.SkipUnownedAsync(_treeId!, _shardIndex, covered, toOffsetInclusive, filter, stampedShard, cancellationToken);
                         if (ring.Epoch != epoch)
                         {
                             restart = true;
@@ -311,7 +311,7 @@ internal sealed class LeafReplayCoordinatorGrain(
                         }
 
                         if (skip.Skipped && skip.Offset > covered)
-                            return WithSkippedTail(slice, filter, skip);
+                            return WithSkippedTail(slice, filter, skip.Offset, skip.Marker);
                         askAt = skip.Offset > covered ? skip.Offset : long.MaxValue;
                     }
 
@@ -425,25 +425,14 @@ internal sealed class LeafReplayCoordinatorGrain(
     /// any, is elided as an intermediate marker and the span's marker ends the slice, as a
     /// filtered read of both windows concatenated returns (condition A-a).
     /// </summary>
-    private static CommitLogSliceEntry[] WithSkippedTail(CommitLogSliceEntry[] slice, WalKeyFilter filter, CommitLogSkip skip)
+    private static CommitLogSliceEntry[] WithSkippedTail(CommitLogSliceEntry[] slice, WalKeyFilter filter, long markerOffset, LatticeMutation marker)
     {
         var kept = slice.Length > 0 && filter.Excludes(slice[^1].Mutation.Kind, slice[^1].Mutation.Key)
             ? slice.Length - 1
             : slice.Length;
-        if (skip.Entries is { } tail)
-        {
-            if (kept == 0)
-                return tail;
-
-            var joined = new CommitLogSliceEntry[kept + tail.Length];
-            Array.Copy(slice, joined, kept);
-            Array.Copy(tail, 0, joined, kept, tail.Length);
-            return joined;
-        }
-
         var result = new CommitLogSliceEntry[kept + 1];
         Array.Copy(slice, result, kept);
-        result[kept] = new CommitLogSliceEntry(skip.Offset, skip.Marker);
+        result[kept] = new CommitLogSliceEntry(markerOffset, marker);
         return result;
     }
 

@@ -442,10 +442,6 @@ from this specification.**
   differs from the filtered read only by records the replay's judge rejects, so the leaf's
   apply, checkpoints and trim are unchanged. A skip that fails - a WAL shard hosted by a silo
   built before it existed, during a rolling upgrade - proves nothing, and the span is read.
-  The shard may also read, in the same call, a bounded number of the kept runs no wider than the
-  reader's slice budget that it meets while walking (wider runs, which many readers share, are
-  left to the page ring); its answer is then the filtered read of every run it passed or read,
-  with intermediate markers elided (A-a), ending at the last run served whole.
   A serve that returns only one keyed record the reader's judge rejects carries only a
   position, so the coordinator may serve on from it within the same call, a bounded number
   of times: the result is the consecutive slices concatenated with intermediate markers
@@ -474,7 +470,6 @@ from this specification.**
   `WalShardGrainTests.Interleaved_batches_keep_their_own_runs_so_an_owned_batch_is_read_only_at_its_own_offsets`
   `WalShardGrainTests.A_stamped_skip_never_passes_a_record_the_stamped_judge_keeps_for_random_batches`,
   `WalShardGrainTests.Folding_keeps_old_history_as_fine_as_new_so_a_seed_span_is_read_only_near_its_owned_records`,
-  `WalShardGrainTests.A_walk_that_reads_kept_zones_returns_every_record_the_judge_applies_in_its_span_for_random_batches`,
   `ReplayPageRingColdRestartCensusTests.A_range_only_reader_passes_batches_stamped_for_other_shards_without_reading_them`,
   and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.
   Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.

@@ -238,7 +238,6 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
         long toOffsetInclusive,
         WalKeyFilter filter,
         int? stampedShard,
-        int budget,
         CancellationToken cancellationToken = default)
     {
         if ((filter.IsUnbounded && stampedShard is null) || fromOffsetExclusive == long.MaxValue || toOffsetInclusive <= fromOffsetExclusive)
@@ -256,7 +255,7 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
         try
         {
             page = await ShardGrain(treeId, shardIndex)
-                .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, stampedShard, budget, cancellationToken);
+                .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, stampedShard, cancellationToken);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -275,18 +274,7 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
         }
 
         var marker = page.Entries[^1];
-        if (page.Entries.Count == 1)
-        {
-            return new CommitLogSkip(marker.Sequence, WalRecordConverter.FromWalRecord(marker.Entry), true);
-        }
-
-        var entries = new CommitLogSliceEntry[page.Entries.Count];
-        for (var i = 0; i < entries.Length; i++)
-        {
-            entries[i] = new CommitLogSliceEntry(page.Entries[i].Sequence, WalRecordConverter.FromWalRecord(page.Entries[i].Entry));
-        }
-
-        return new CommitLogSkip(marker.Sequence, entries[^1].Mutation, true, entries);
+        return new CommitLogSkip(marker.Sequence, WalRecordConverter.FromWalRecord(marker.Entry), true);
     }
     /// <summary>How long a failed skip turns the skip off for this reader (issue #6166).</summary>
     internal static readonly TimeSpan SkipSuppression = TimeSpan.FromSeconds(30);

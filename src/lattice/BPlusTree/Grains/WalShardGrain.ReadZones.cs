@@ -1,5 +1,3 @@
-using System.Buffers;
-
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
@@ -268,32 +266,12 @@ internal sealed partial class WalShardGrain
         into.LastShardIndex = next.LastShardIndex;
         into.Single = false;
     }
-    /// <summary>The most kept zones one skip reads itself, concurrently (issue #6166).</summary>
-    internal const int MaxZoneReadsPerSkip = 8;
-
-    /// <summary>
-    /// A kept zone wider than this many slice budgets is left to the caller's read, through
-    /// the shared page ring: a wide batch is one many readers own parts of, and the ring reads
-    /// it once for all of them, where a narrow one is a single reader's own run.
-    /// </summary>
-    internal const int MaxZoneReadSpanBudgets = 1;
-
-    /// <summary>One step of a skip's walk: a span passed unread, ended by its marker, or a kept zone read.</summary>
-    private struct ZoneStep
-    {
-        public long First;
-        public long Last;
-        public bool Read;
-        public WalRecord Marker;
-    }
-
     /// <inheritdoc />
-    public async ValueTask<WalShardPage> SkipUnownedAsync(
+    public ValueTask<WalShardPage> SkipUnownedAsync(
         long fromSequence,
         long toSequenceInclusive,
         WalKeyFilter filter,
         int? stampedShard,
-        int budget,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -303,70 +281,19 @@ internal sealed partial class WalShardGrain
 
         if (filter.IsUnbounded && stampedShard is null)
         {
-            return WalShardPage.Empty(fromSequence);
+            return ValueTask.FromResult(WalShardPage.Empty(fromSequence));
         }
 
         var limit = Math.Min(toSequenceInclusive, DurableContiguousTailOffset() - 1);
-        var steps = ArrayPool<ZoneStep>.Shared.Rent((2 * MaxZoneReadsPerSkip) + 2);
-        var stepCount = 0;
-        var reads = 0;
-        long readThrough = -1;
-        var keptBy = KeptByNoZone;
-        try
+        long through;
+        long readThrough;
+        string keptBy;
+        WalRecord marker;
+        lock (_stateGate)
         {
-            // Walk the zones from fromSequence (Z3): a span none can hold a kept record in is
-            // passed; a kept zone small enough is read here, so the caller needs no round trip
-            // per kept zone to ask, read and ask again. The walk alternates the two, since a
-            // skip is already the longest passable run.
-            lock (_stateGate)
-            {
-                var position = fromSequence;
-                while (position <= limit && stepCount < steps.Length)
-                {
-                    var through = SkippableThroughLocked(position, limit, in filter, stampedShard, out var marker, out readThrough, out keptBy, out var keptZoneSpan);
-                    if (through >= position)
-                    {
-                        steps[stepCount++] = new ZoneStep { First = position, Last = through, Marker = marker };
-                        position = through + 1;
-                    }
-                    else if (budget > 0
-                        && reads < MaxZoneReadsPerSkip
-                        && readThrough >= position
-                        && keptZoneSpan <= (long)budget * MaxZoneReadSpanBudgets)
-                    {
-                        steps[stepCount++] = new ZoneStep { First = position, Last = readThrough, Read = true };
-                        reads++;
-                        position = readThrough + 1;
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-            }
-
-            if (reads > 0)
-            {
-                return await ReadKeptZonesAsync(steps, stepCount, reads, fromSequence, filter, cancellationToken);
-            }
-
-            return SkipOnlyPage(fromSequence, stepCount > 0 ? steps[0] : default, stepCount > 0, readThrough, keptBy);
+            through = SkippableThroughLocked(fromSequence, limit, in filter, stampedShard, out marker, out readThrough, out keptBy);
         }
-        finally
-        {
-            Array.Clear(steps, 0, stepCount);
-            ArrayPool<ZoneStep>.Shared.Return(steps);
-        }
-    }
 
-    /// <summary>
-    /// The skip-only answer: the first step's span ended by its marker, or how far the
-    /// caller must read before asking again, or nothing proved.
-    /// </summary>
-    private static WalShardPage SkipOnlyPage(long fromSequence, ZoneStep step, bool skipped, long readThrough, string keptBy)
-    {
-        var through = skipped ? step.Last : -1;
-        var marker = step.Marker;
         if (through < fromSequence)
         {
             // Nothing to pass: the page reports how far the zone that may hold a kept
@@ -381,9 +308,9 @@ internal sealed partial class WalShardGrain
                 }
             }
 
-            return readThrough >= fromSequence
+            return ValueTask.FromResult(readThrough >= fromSequence
                 ? new WalShardPage { Entries = Array.Empty<WalShardSequencedEntry>(), NextSequence = readThrough + 1 }
-                : WalShardPage.Empty(fromSequence);
+                : WalShardPage.Empty(fromSequence));
         }
 
         if (AwaitDiagnostics.Enabled)
@@ -392,127 +319,11 @@ internal sealed partial class WalShardGrain
             AwaitDiagnostics.Add("wal.read-zone.skip.offsets", through - fromSequence + 1);
         }
 
-        return new WalShardPage
+        return ValueTask.FromResult(new WalShardPage
         {
             Entries = [new WalShardSequencedEntry { Sequence = through, Entry = marker }],
             NextSequence = through + 1,
-        };
-    }
-
-    /// <summary>
-    /// Reads the walk's kept zones concurrently and assembles the walk's answer: every
-    /// step in order, a passed span as its marker and a kept zone as its filtered read, each
-    /// marker elided when more follows (condition A-a). Ends at the last step served whole; a
-    /// zone read that failed or came back short ends it before that zone, and a walk that
-    /// served nothing answers as a read-first of its first zone.
-    /// </summary>
-    private async Task<WalShardPage> ReadKeptZonesAsync(
-        ZoneStep[] steps, int stepCount, int reads, long fromSequence, WalKeyFilter filter, CancellationToken cancellationToken)
-    {
-        var pending = ArrayPool<Task<WalShardPage>>.Shared.Rent(reads);
-        var buffer = ArrayPool<WalShardSequencedEntry>.Shared.Rent(64);
-        var count = 0;
-        var issued = 0;
-        try
-        {
-            for (var i = 0; i < stepCount; i++)
-            {
-                if (steps[i].Read)
-                {
-                    pending[issued++] = ReadFilteredAsync(
-                        steps[i].First, steps[i].Last, (int)(steps[i].Last - steps[i].First + 1), filter, cancellationToken).AsTask();
-                }
-            }
-
-            var through = -1L;
-            var lastIsMarker = false;
-            var stopped = false;
-            var read = 0;
-            long readOffsets = 0;
-            var next = 0;
-            for (var i = 0; i < stepCount; i++)
-            {
-                var step = steps[i];
-                if (!step.Read)
-                {
-                    if (stopped)
-                    {
-                        continue;
-                    }
-
-                    if (lastIsMarker)
-                    {
-                        count--;
-                    }
-
-                    Append(ref buffer, ref count, new WalShardSequencedEntry { Sequence = step.Last, Entry = step.Marker });
-                    lastIsMarker = true;
-                    through = step.Last;
-                    continue;
-                }
-
-                WalShardPage page;
-                try
-                {
-                    page = await pending[next++];
-                }
-                catch (Exception) when (!cancellationToken.IsCancellationRequested)
-                {
-                    stopped = true;
-                    continue;
-                }
-
-                // A zone read short of its last offset - clamped by the durable tail, or a
-                // provider hole - is not passed (Z3): the walk ends before it.
-                if (stopped || page.Entries.Count == 0 || page.NextSequence - 1 < step.Last)
-                {
-                    stopped = true;
-                    continue;
-                }
-
-                if (lastIsMarker)
-                {
-                    count--;
-                }
-
-                foreach (var entry in page.Entries)
-                {
-                    Append(ref buffer, ref count, in entry);
-                }
-
-                var last = page.Entries[^1].Entry;
-                lastIsMarker = filter.Excludes(last.Op, last.Key);
-                through = step.Last;
-                read++;
-                readOffsets += step.Last - step.First + 1;
-            }
-
-            if (AwaitDiagnostics.Enabled)
-            {
-                AwaitDiagnostics.Count("wal.read-zone.walk");
-                AwaitDiagnostics.Add("wal.read-zone.walk.zone-reads", read);
-                AwaitDiagnostics.Add("wal.read-zone.walk.read-offsets", readOffsets);
-                if (through >= fromSequence)
-                {
-                    AwaitDiagnostics.Add("wal.read-zone.walk.offsets", through - fromSequence + 1);
-                }
-            }
-
-            if (count == 0)
-            {
-                // The first step was a kept zone that could not be served here: the caller reads it.
-                return new WalShardPage { Entries = Array.Empty<WalShardSequencedEntry>(), NextSequence = steps[0].Last + 1 };
-            }
-
-            return new WalShardPage { Entries = buffer.AsSpan(0, count).ToArray(), NextSequence = through + 1 };
-        }
-        finally
-        {
-            Array.Clear(pending, 0, issued);
-            ArrayPool<Task<WalShardPage>>.Shared.Return(pending);
-            buffer.AsSpan(0, Math.Max(count, 0)).Clear();
-            ArrayPool<WalShardSequencedEntry>.Shared.Return(buffer);
-        }
+        });
     }
 
     private const string KeptByNone = "wal.read-zone.kept.none";
@@ -532,12 +343,11 @@ internal sealed partial class WalShardGrain
     /// and <paramref name="keptBy"/> names why it may. Called under <see cref="_stateGate"/>.
     /// </summary>
     private long SkippableThroughLocked(
-        long fromSequence, long limit, in WalKeyFilter filter, int? stampedShard, out WalRecord marker, out long readThrough, out string keptBy, out long keptZoneSpan)
+        long fromSequence, long limit, in WalKeyFilter filter, int? stampedShard, out WalRecord marker, out long readThrough, out string keptBy)
     {
         marker = default!;
         readThrough = -1;
         keptBy = KeptByNoZone;
-        keptZoneSpan = 0;
         var zones = _readZones;
         var count = _readZoneCount;
         if (zones is null || count == 0 || fromSequence > limit || zones[0].First > fromSequence)
@@ -583,7 +393,6 @@ internal sealed partial class WalShardGrain
                 if (found < 0)
                 {
                     readThrough = zone.Last;
-                    keptZoneSpan = zone.Last - zone.First + 1;
                     keptBy = zone.Unscoped ? KeptByUnscoped
                         : stamped != ulong.MaxValue ? KeptByStamped
                         : buckets == ulong.MaxValue ? KeptByRange
@@ -604,7 +413,6 @@ internal sealed partial class WalShardGrain
             if (MayHoldKept(in zone, in filter, buckets, stamped))
             {
                 readThrough = limit;
-                keptZoneSpan = zone.Last - zone.First + 1;
                 keptBy = zone.Unscoped ? KeptByUnscoped
                     : stamped != ulong.MaxValue ? KeptByStamped
                     : buckets == ulong.MaxValue ? KeptByRange
@@ -661,7 +469,7 @@ internal sealed partial class WalShardGrain
     {
         lock (_stateGate)
         {
-            var through = SkippableThroughLocked(fromSequence, limit, in filter, stampedShard, out _, out var readThrough, out _, out _);
+            var through = SkippableThroughLocked(fromSequence, limit, in filter, stampedShard, out _, out var readThrough, out _);
             return (through, readThrough);
         }
     }
