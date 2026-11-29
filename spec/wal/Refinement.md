@@ -402,7 +402,9 @@ from this specification.**
   read of the same window - the budget counts examined entries, a last excluded entry is
   yielded routing-only, records with no single key reach every reader, and the slot index
   only accelerates (A-a). A ring-served slice may examine up to a fixed multiple of the
-  budget (issue #5997) while returning at most the budget plus one trailing routing-only
+  budget (issue #5997), including a serve that misses and fills the pages it lacks (issue
+  #6166, which reads up to a fixed number of pages ahead together, each from its own low
+  bound and stitched only where contiguous), while returning at most the budget plus one trailing routing-only
   marker. It equals the concatenation of consecutive budget-sized filtered reads with their
   intermediate markers elided, each examined entry being one `ReadStep`, and its trailing
   marker never passes the covered run, the clamped tail or its last examined offset; it widens
@@ -439,7 +441,8 @@ from this specification.**
   `LeafReplayCoordinatorGrainTests.A_wide_ring_slice_equals_its_narrow_slices_concatenated_with_intermediate_markers_elided`,
   `LeafReplayCoordinatorGrainTests.Replaying_through_wide_ring_slices_leaves_a_leaf_in_the_state_narrow_slices_leave_it`,
   `LeafReplayCoordinatorGrainTests.A_wide_ring_slice_never_widens_across_a_page_read_at_another_incarnation`
-  and `LeafReplayCoordinatorGrainTests.A_page_that_closes_a_gap_is_used_whatever_its_position_in_the_run_at_the_wide_budget`.
+  and `LeafReplayCoordinatorGrainTests.A_page_that_closes_a_gap_is_used_whatever_its_position_in_the_run_at_the_wide_budget`;
+  the miss path by `LeafReplayCoordinatorGrainTests.A_filtered_reader_crosses_a_cold_window_it_barely_owns_in_one_call`.
   Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
 - **Scheduling and admission.** Weak fairness applies to `ScheduleReplay`, then
   to a requested `ReadStep`, not to an unsolicited WAL read. Each read consumes

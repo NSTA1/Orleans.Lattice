@@ -162,6 +162,30 @@ public partial class LeafReplayCoordinatorGrainTests
     }
 
     [Test]
+    public async Task A_filtered_reader_crosses_a_cold_window_it_barely_owns_in_one_call()
+    {
+        // #6166: a bulk-born leaf catching up to its birth close owns almost nothing in a
+        // span every other shard's seed wrote. A miss served one page per call, so it
+        // crossed the span in one call per budget of offsets, each a cross-silo hop.
+        const int budget = 16;
+        var (grain, log) = RingGrain();
+        for (var i = 0; i < 600; i++)
+            log.Append(i, i == 517 ? "mine" : "other" + i.ToString("D4"), (byte)i);
+        var filter = new WalKeyFilter("mine", "minf");
+
+        var slice = await grain.ReadSliceAsync(-1, 599, budget, filter);
+        var owned = slice.Where(e => e.Mutation.Value is not null).Select(e => e.Offset).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(owned, Is.EqualTo(new long[] { 517 }), "one call did not cross the window to the reader's only record");
+            Assert.That(slice.Count, Is.LessThanOrEqualTo(budget + 1), "a wide slice returned more than its budget and one marker");
+            Assert.That(log.Reads, Is.LessThanOrEqualTo(600 / budget + 8),
+                "the read-ahead read pages no window needed");
+        });
+    }
+
+    [Test]
     public async Task A_waiter_past_the_aging_bound_issues_its_own_fill()
     {
         var (grain, log) = RingGrain();
