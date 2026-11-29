@@ -93,6 +93,35 @@ public partial class WalShardGrainTests
     }
 
     [Test]
+    public async Task Interleaved_batches_keep_their_own_zones_so_a_foreign_batch_is_passed_after_an_owned_one_ends()
+    {
+        // Batches take the lock per entry, so concurrent batches interleave offsets. The
+        // owned batch B (m keys) interleaves with foreign A and C; once B has ended, C's
+        // remaining offsets hold nothing the reader keeps and must be passable.
+        var grain = await CreateGrainAsync();
+        var a = default(WalShardGrain.ReadZoneCursor);
+        var b = default(WalShardGrain.ReadZoneCursor);
+        var c = default(WalShardGrain.ReadZoneCursor);
+        grain.NoteReadZoneForTesting(ZoneEntry("a0"), 0, ref a);
+        grain.NoteReadZoneForTesting(ZoneEntry("m0"), 1, ref b);
+        grain.NoteReadZoneForTesting(ZoneEntry("a1"), 2, ref a);
+        grain.NoteReadZoneForTesting(ZoneEntry("m1"), 3, ref b);
+        grain.NoteReadZoneForTesting(ZoneEntry("c0"), 4, ref c);
+        grain.NoteReadZoneForTesting(ZoneEntry("m2"), 5, ref b);
+        for (var offset = 6; offset <= 20; offset++)
+            grain.NoteReadZoneForTesting(ZoneEntry($"c{offset:D2}"), offset, ref c);
+
+        var atStart = grain.SkippableThroughForTesting(0, 20, FilteredOwnsM);
+        var afterOwned = grain.SkippableThroughForTesting(6, 20, FilteredOwnsM);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(atStart.Through, Is.EqualTo(-1), "the owned batch's span is read");
+            Assert.That(atStart.ReadThrough, Is.EqualTo(5), "the reader is told to read through the owned batch's last offset");
+            Assert.That(afterOwned.Through, Is.EqualTo(20), "the foreign batch is passed once the owned one has ended");
+        });
+    }
+    [Test]
     public async Task A_skip_equals_the_filtered_read_of_its_span_for_random_batches_filters_and_folds()
     {
         var random = new Random(6166);

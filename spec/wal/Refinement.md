@@ -427,14 +427,16 @@ from this specification.**
   decides only which pages stay cached, never what a serve returns: a page that is not cached
   is fetched, so demand changes the number of storage reads and not the refinement.
   Before it fills a page for a filtered reader, the coordinator may ask the WAL shard to
-  skip (issue #6166): the shard keeps, in memory and per activation, a summary of every
-  contiguous run of offsets it assigned - its keys' ordinal span, which slot buckets they
+  skip (issue #6166): the shard keeps, in memory and per activation, a summary of the
+  offsets each append batch was assigned - its keys' ordinal span, which slot buckets they
   hash to, and whether it holds a record no filter excludes - written in the same locked
   step that assigns each offset, dropped at activation, by a failure resync and by an
-  incarnation advance. A skip passes only whole runs below the durable gap-free tail that
-  cannot hold a record the filter keeps, and returns the last one's record routing-only, so
-  it is the filtered read of the span with its intermediate markers elided (A-a); a run it
-  cannot pass is read, never assumed empty, and a reader below the first run reads as before.
+  incarnation advance. Batches interleave their offsets, so summaries may overlap. A skip
+  passes only a span below the durable gap-free tail every summary touching which cannot
+  hold a record the filter keeps, ending at a summary's last offset, and returns that record
+  routing-only, so it is the filtered read of the span with its intermediate markers elided
+  (A-a); a span it cannot pass is read, never assumed empty, and a reader below the first
+  summary reads as before.
   Production pins it:
   `LeafReplayCoordinatorGrainTests.Ring_projection_equals_provider_filtered_read_for_random_windows_filters_budgets_holes_and_tails`,
   `LeafReplayCoordinatorGrainTests.A_page_filled_at_tail_t_never_serves_entries_appended_after_t_as_absent`,
@@ -456,6 +458,7 @@ from this specification.**
   the skip by `WalShardGrainTests.A_skip_equals_the_filtered_read_of_its_span_for_random_batches_filters_and_folds`,
   `WalShardGrainTests.A_skip_never_passes_a_record_no_filter_excludes`,
   `WalShardGrainTests.A_skip_answers_only_below_the_durable_tail_and_proves_nothing_after_activation`
+  `WalShardGrainTests.Interleaved_batches_keep_their_own_zones_so_a_foreign_batch_is_passed_after_an_owned_one_ends`
   and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.
   Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
 - **Scheduling and admission.** Weak fairness applies to `ScheduleReplay`, then

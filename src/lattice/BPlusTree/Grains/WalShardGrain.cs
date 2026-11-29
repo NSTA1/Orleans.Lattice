@@ -898,7 +898,8 @@ internal sealed partial class WalShardGrain(
             else
             {
                 var offset = WalOffsetAllocationCore.Assign(ref _nextOffset);
-                NoteReadZoneLocked(in entry, offset, continueBatch: false, smallBatch: true);
+                var zoneCursor = default(ReadZoneCursor);
+                NoteReadZoneLocked(in entry, offset, ref zoneCursor, single: true);
                 if (TShape.Stamped)
                 {
                     leafForeign = NoteLeafAuthorLocked(in stamp, offset);
@@ -1153,6 +1154,9 @@ internal sealed partial class WalShardGrain(
         // slot once the table is full.
         var unstampedRun = false;
 
+        // #6166: the read zone this batch's entries extend, however other batches interleave.
+        var zoneCursor = default(ReadZoneCursor);
+
         // #6166: a bulk seed's time in this shard, enqueue (cap waits included) then ack.
         var seedStarted = TShape.Stamped && stamp.IsBulkSeed && AwaitDiagnostics.Enabled
             ? System.Diagnostics.Stopwatch.GetTimestamp()
@@ -1250,7 +1254,7 @@ internal sealed partial class WalShardGrain(
                     {
                         admittedAgainst = _floor;
                         var offset = WalOffsetAllocationCore.Assign(ref _nextOffset);
-                        NoteReadZoneLocked(entries[i], offset, continueBatch: i > 0, smallBatch: count < MinZoneBatch);
+                        NoteReadZoneLocked(entries[i], offset, ref zoneCursor, single: count == 1);
                         if (TShape.Stamped)
                         {
                             leafForeign = NoteLeafAuthorLocked(in stamp, offset);
