@@ -145,15 +145,23 @@ internal sealed partial class BPlusLeafGrain
             write(AwaitDiagnostics.FormatLine("holder", "wal.replay.permit", heldMs, holder.CensusGrainId.ToString(), detail));
         }
 
-        if (byKind is not null)
+        var gate = Volatile.Read(ref _replayConcurrencyGate);
+        if (byKind is not null || gate is not null)
         {
+            // #6166: permits withheld from circulation by the adaptive arms are held by no
+            // replay, so free plus the holders falls short of the ceiling by exactly these.
+            var withheld = Volatile.Read(ref _withheldReplayPermits);
+            var service = Volatile.Read(ref _serviceWithheldReplayPermits);
+            var storage = Volatile.Read(ref _storageWithheldReplayPermits);
             write(AwaitDiagnostics.FormatLine(
                 "holders",
                 "wal.replay.permit",
                 0,
                 null,
-                string.Join(' ', byKind.Select(static k => string.Concat(k.Key, "=", k.Value.ToString(CultureInfo.InvariantCulture))))
-                    + string.Create(CultureInfo.InvariantCulture, $" free={Volatile.Read(ref _replayConcurrencyGate)?.CurrentCount ?? 0} queued={QueuedReplayPermitWaiters}")));
+                (byKind is null ? "none" : string.Join(' ', byKind.Select(static k => string.Concat(k.Key, "=", k.Value.ToString(CultureInfo.InvariantCulture)))))
+                    + string.Create(
+                        CultureInfo.InvariantCulture,
+                        $" free={gate?.CurrentCount ?? 0} queued={QueuedReplayPermitWaiters} ceiling={Volatile.Read(ref _replayConcurrencyCeiling)} withheld={withheld} withheld.memory={withheld - service - storage} withheld.service={service} withheld.storage={storage}")));
         }
     }
 }
