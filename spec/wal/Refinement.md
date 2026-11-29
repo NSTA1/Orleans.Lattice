@@ -402,9 +402,10 @@ from this specification.**
   read of the same window - the budget counts examined entries, a last excluded entry is
   yielded routing-only, records with no single key reach every reader, and the slot index
   only accelerates (A-a). A ring-served slice may examine up to a fixed multiple of the
-  budget (issue #5997), including a serve that misses and fills the pages it lacks (issue
-  #6166, which reads up to a fixed number of pages ahead together, each from its own low
-  bound and stitched only where contiguous), while returning at most the budget plus one trailing routing-only
+  budget (issue #5997), including a serve that misses and fills the pages it lacks when the
+  reader owns at most one entry of a full page (issue #6166, which reads ahead only as many
+  pages as the reader's share of the cache holds, each from its own low bound and stitched only
+  where contiguous), while returning at most the budget plus one trailing routing-only
   marker. It equals the concatenation of consecutive budget-sized filtered reads with their
   intermediate markers elided, each examined entry being one `ReadStep`, and its trailing
   marker never passes the covered run, the clamped tail or its last examined offset; it widens
