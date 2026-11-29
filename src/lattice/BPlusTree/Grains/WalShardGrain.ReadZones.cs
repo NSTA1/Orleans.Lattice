@@ -16,12 +16,13 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// read.
 /// </para>
 /// <para>
-/// Z1: every offset this activation assigns belongs to exactly one zone, whose
-/// <c>[First, Last]</c> contains it: it is noted in the append's allocation step under
-/// <see cref="_stateGate"/>, the only place an offset is assigned. A batch takes the
-/// lock per entry, so concurrent batches interleave their offsets; each batch extends
-/// only its own zone (<see cref="ReadZoneCursor"/>), and zones may overlap. Zones are
-/// ordered by <c>First</c>, the order they are opened in.
+/// Z1: every offset this activation assigns belongs to exactly one zone, and a zone is a
+/// contiguous run of offsets one batch was assigned: it is noted in the append's
+/// allocation step under <see cref="_stateGate"/>, the only place an offset is assigned.
+/// A batch that waits mid-way (at the pending-flush cap) lets other batches assign the
+/// offsets after its last, so it resumes in a new zone (<see cref="ReadZoneCursor"/>)
+/// rather than spanning theirs. Zones therefore never overlap and, from the first,
+/// cover every offset in order.
 /// </para>
 /// <para>
 /// Z2: a zone may hold a record a filter keeps only if it holds a record of a kind no
@@ -35,9 +36,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </para>
 /// <para>
 /// Z3: a skip of <c>[from, through]</c> answers only below the durable gap-free tail and
-/// from the first zone on, and every zone with an offset in it may hold no kept record:
-/// <c>through</c> lies below the first offset of every zone that may and reaches
-/// <c>from</c>. It ends at a zone's last offset and carries that record routing-only, as
+/// from the first zone on, and passes only zones none of which may hold a kept record.
+/// It ends at a zone's last offset and carries that record routing-only, as
 /// recorded at append - its stamped shard index included, so a reader judging by the stamp
 /// rejects the marker as it would the record - so it is the filtered read of the span with its intermediate
 /// markers elided (condition A-a), less any record the reader's stamped-shard judge
@@ -49,7 +49,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// that may be reassigned. A reader below the first zone reads, as before.
 /// </para>
 /// <para>
-/// Memory: one slot of about 80 bytes per zone, the array grown by doubling to
+/// Memory: one slot of about 88 bytes per zone, the array grown by doubling to
 /// <see cref="MaxReadZones"/>, after which adjacent zones merge pairwise, which keeps
 /// every offset covered and only widens what a zone may hold. A zone pins up to three
 /// key strings. A single-entry append extends the previous single-entry zone, so
@@ -69,9 +69,6 @@ internal sealed partial class WalShardGrain
 
     // Advanced by every fold and reset, so a batch's cursor never names a moved zone.
     private int _readZoneEpoch;
-
-    // The widest Last - First of any zone: a zone reaching an offset starts at most this far below it.
-    private long _readZoneMaxSpan;
 
     /// <summary>One batch's zone: <c>Slot</c> is its index plus one, or zero before the batch has one.</summary>
     internal struct ReadZoneCursor
@@ -110,21 +107,20 @@ internal sealed partial class WalShardGrain
         }
 
         _readZoneCount = 0;
-        _readZoneMaxSpan = 0;
         _readZoneEpoch++;
     }
 
     /// <summary>
     /// Records <paramref name="entry"/> at <paramref name="offset"/> (Z1) in the zone of the
-    /// batch <paramref name="cursor"/> tracks, opening one for its first entry. A
-    /// <paramref name="single"/>-entry append extends the previous zone when that one was
-    /// opened by a single-entry append too and ends just below. Called under
-    /// <see cref="_stateGate"/>.
+    /// batch <paramref name="cursor"/> tracks while it runs on from that zone's last offset,
+    /// opening one otherwise. A <paramref name="single"/>-entry append extends the previous
+    /// zone when that one was opened by a single-entry append too and ends just below.
+    /// Called under <see cref="_stateGate"/>.
     /// </summary>
     private void NoteReadZoneLocked(in WalRecord entry, long offset, ref ReadZoneCursor cursor, bool single)
     {
         var zones = _readZones ??= new ReadZone[InitialReadZones];
-        if (cursor.Slot > 0 && cursor.Epoch == _readZoneEpoch)
+        if (cursor.Slot > 0 && cursor.Epoch == _readZoneEpoch && zones[cursor.Slot - 1].Last == offset - 1)
         {
             Extend(ref zones[cursor.Slot - 1], in entry, offset);
             return;
@@ -155,17 +151,13 @@ internal sealed partial class WalShardGrain
         cursor = new ReadZoneCursor { Slot = _readZoneCount, Epoch = _readZoneEpoch };
     }
 
-    private void Extend(ref ReadZone zone, in WalRecord entry, long offset)
+    private static void Extend(ref ReadZone zone, in WalRecord entry, long offset)
     {
-        if (offset >= zone.Last)
-        {
-            zone.Last = offset;
-            zone.LastTreeId = entry.TreeId;
-            zone.LastKey = entry.Key;
-            zone.LastOp = entry.Op;
-            zone.LastShardIndex = entry.ShardIndex;
-            _readZoneMaxSpan = Math.Max(_readZoneMaxSpan, offset - zone.First);
-        }
+        zone.Last = offset;
+        zone.LastTreeId = entry.TreeId;
+        zone.LastKey = entry.Key;
+        zone.LastOp = entry.Op;
+        zone.LastShardIndex = entry.ShardIndex;
 
         if (entry.Key is not { } key || !WalKeyFilter.IsKeyScoped(entry.Op))
         {
@@ -197,7 +189,6 @@ internal sealed partial class WalShardGrain
     {
         var zones = _readZones!;
         var kept = 0;
-        var span = 0L;
         for (var i = 0; i < _readZoneCount; i += 2)
         {
             var merged = zones[i];
@@ -217,25 +208,19 @@ internal sealed partial class WalShardGrain
 
                 merged.Buckets |= next.Buckets;
                 merged.StampedShards |= next.StampedShards;
-                if (next.Last > merged.Last)
-                {
-                    merged.Last = next.Last;
-                    merged.LastTreeId = next.LastTreeId;
-                    merged.LastKey = next.LastKey;
-                    merged.LastOp = next.LastOp;
-                    merged.LastShardIndex = next.LastShardIndex;
-                }
-
+                merged.Last = next.Last;
+                merged.LastTreeId = next.LastTreeId;
+                merged.LastKey = next.LastKey;
+                merged.LastOp = next.LastOp;
+                merged.LastShardIndex = next.LastShardIndex;
                 merged.Single = false;
             }
 
-            span = Math.Max(span, merged.Last - merged.First);
             zones[kept++] = merged;
         }
 
         Array.Clear(zones, kept, _readZoneCount - kept);
         _readZoneCount = kept;
-        _readZoneMaxSpan = span;
         _readZoneEpoch++;
         AwaitDiagnostics.Count("wal.read-zone.fold");
     }
@@ -308,14 +293,13 @@ internal sealed partial class WalShardGrain
     private const string KeptByNoZone = "wal.read-zone.kept.no-zone";
 
     /// <summary>
-    /// The highest zone end <c>through</c> in <c>[<paramref name="fromSequence"/>,
-    /// <paramref name="limit"/>]</c> such that every zone with an offset in
-    /// <c>[fromSequence, through]</c> holds no record <paramref name="filter"/> keeps
-    /// (Z2, Z3), with its record routing-only; <c>-1</c> when there is none. Then
-    /// <paramref name="readThrough"/> is the end, at most <paramref name="limit"/>, of the
-    /// earliest zone reaching <paramref name="fromSequence"/> that may hold a kept record,
-    /// or <c>-1</c>, and <paramref name="keptBy"/> names why it may. Called under
-    /// <see cref="_stateGate"/>.
+    /// The last offset of the longest run of zones from the one holding
+    /// <paramref name="fromSequence"/> that ends at or below <paramref name="limit"/> and
+    /// holds no record <paramref name="filter"/> keeps (Z2, Z3), with its record
+    /// routing-only; <c>-1</c> when there is none. Then <paramref name="readThrough"/> is
+    /// the end, at most <paramref name="limit"/>, of the zone holding
+    /// <paramref name="fromSequence"/> when that zone may hold a kept record, or <c>-1</c>,
+    /// and <paramref name="keptBy"/> names why it may. Called under <see cref="_stateGate"/>.
     /// </summary>
     private long SkippableThroughLocked(
         long fromSequence, long limit, in WalKeyFilter filter, int? stampedShard, out WalRecord marker, out long readThrough, out string keptBy)
@@ -330,70 +314,13 @@ internal sealed partial class WalShardGrain
             return -1;
         }
 
-        // Zones are ordered by First, and none reaching fromSequence starts more than the
-        // widest span below it.
-        var start = FirstZoneAtOrAbove(zones, count, fromSequence - _readZoneMaxSpan);
-        var buckets = OwnedBuckets(in filter);
-        var stamped = stampedShard is int shard ? 1UL << (shard & 63) : ulong.MaxValue;
-
-        // The first offset of the earliest zone that may hold a kept record and reaches fromSequence.
-        var keptFirst = long.MaxValue;
-        for (var i = start; i < count; i++)
-        {
-            ref readonly var zone = ref zones[i];
-            if (zone.First > limit || zone.First >= keptFirst)
-            {
-                break;
-            }
-
-            if (zone.Last >= fromSequence && MayHoldKept(in zone, in filter, buckets, stamped))
-            {
-                keptFirst = zone.First;
-                readThrough = Math.Min(zone.Last, limit);
-                keptBy = zone.Unscoped ? KeptByUnscoped
-                    : stamped != ulong.MaxValue ? KeptByStamped
-                    : buckets == ulong.MaxValue ? KeptByRange
-                    : KeptByBucketRange;
-            }
-        }
-
-        var bound = Math.Min(limit, keptFirst - 1);
-        var through = -1L;
-        var found = -1;
-        for (var i = start; i < count; i++)
-        {
-            ref readonly var zone = ref zones[i];
-            if (zone.First > bound)
-            {
-                break;
-            }
-
-            if (zone.Last >= fromSequence && zone.Last <= bound && zone.Last > through)
-            {
-                through = zone.Last;
-                found = i;
-            }
-        }
-
-        if (found >= 0)
-        {
-            ref readonly var last = ref zones[found];
-            // The stamped shard rides with the marker: a reader that judges by it rejects
-            // the marker as it would the record, where a defaulted index could match its own.
-            marker = new WalRecord { TreeId = last.LastTreeId, Op = last.LastOp, Key = last.LastKey, ShardIndex = last.LastShardIndex };
-            keptBy = KeptByNone;
-        }
-
-        return through;
-    }
-
-    private static int FirstZoneAtOrAbove(ReadZone[] zones, int count, long offset)
-    {
+        // Zones are disjoint runs in offset order (Z1): the one holding fromSequence is the
+        // first whose Last reaches it.
         int lo = 0, hi = count;
         while (lo < hi)
         {
             var mid = (lo + hi) >>> 1;
-            if (zones[mid].First < offset)
+            if (zones[mid].Last < fromSequence)
             {
                 lo = mid + 1;
             }
@@ -403,9 +330,66 @@ internal sealed partial class WalShardGrain
             }
         }
 
-        return lo;
-    }
+        if (lo == count)
+        {
+            return -1;
+        }
 
+        var buckets = OwnedBuckets(in filter);
+        var stamped = stampedShard is int shard ? 1UL << (shard & 63) : ulong.MaxValue;
+        var through = -1L;
+        var found = -1;
+        for (var i = lo; i < count; i++)
+        {
+            ref readonly var zone = ref zones[i];
+            if (zone.Last > limit)
+            {
+                break;
+            }
+
+            if (MayHoldKept(in zone, in filter, buckets, stamped))
+            {
+                if (found < 0)
+                {
+                    readThrough = zone.Last;
+                    keptBy = zone.Unscoped ? KeptByUnscoped
+                        : stamped != ulong.MaxValue ? KeptByStamped
+                        : buckets == ulong.MaxValue ? KeptByRange
+                        : KeptByBucketRange;
+                }
+
+                break;
+            }
+
+            through = zone.Last;
+            found = i;
+        }
+
+        if (found < 0 && readThrough < 0 && zones[lo].First <= limit)
+        {
+            // The zone holding fromSequence runs past the limit: read to the limit.
+            ref readonly var zone = ref zones[lo];
+            if (MayHoldKept(in zone, in filter, buckets, stamped))
+            {
+                readThrough = limit;
+                keptBy = zone.Unscoped ? KeptByUnscoped
+                    : stamped != ulong.MaxValue ? KeptByStamped
+                    : buckets == ulong.MaxValue ? KeptByRange
+                    : KeptByBucketRange;
+            }
+        }
+
+        if (found >= 0)
+        {
+            // The stamped shard rides with the marker: a reader that judges by it rejects
+            // the marker as it would the record, where a defaulted index could match its own.
+            ref readonly var last = ref zones[found];
+            marker = new WalRecord { TreeId = last.LastTreeId, Op = last.LastOp, Key = last.LastKey, ShardIndex = last.LastShardIndex };
+            keptBy = KeptByNone;
+        }
+
+        return through;
+    }
     /// <summary>The slot buckets a filter owns any slot in, or every bucket where the buckets cannot tell (Z2).</summary>
     private static ulong OwnedBuckets(in WalKeyFilter filter)
     {

@@ -427,13 +427,13 @@ from this specification.**
   decides only which pages stay cached, never what a serve returns: a page that is not cached
   is fetched, so demand changes the number of storage reads and not the refinement.
   Before it fills a page for a filtered reader, the coordinator may ask the WAL shard to
-  skip (issue #6166): the shard keeps, in memory and per activation, a summary of the
-  offsets each append batch was assigned - its keys' ordinal span, which slot buckets they
-  hash to, and whether it holds a record no filter excludes - written in the same locked
-  step that assigns each offset, dropped at activation, by a failure resync and by an
-  incarnation advance. Batches interleave their offsets, so summaries may overlap. A skip
-  passes only a span below the durable gap-free tail every summary touching which cannot
-  hold a record the filter keeps, ending at a summary's last offset, and returns that record
+  skip (issue #6166): the shard keeps, in memory and per activation, a summary of each
+  contiguous run of offsets one append batch was assigned - a batch that waits mid-way
+  resumes in a new run, so runs never overlap - with its keys' ordinal span, which slot
+  buckets they hash to, and whether it holds a record no filter excludes, written in the same
+  locked step that assigns each offset, dropped at activation, by a failure resync and by an
+  incarnation advance. A skip passes only whole runs below the durable gap-free tail that
+  cannot hold a record the filter keeps, ending at a run's last offset, and returns that record
   routing-only, so it is the filtered read of the span with its intermediate markers elided
   (A-a); a span it cannot pass is read, never assumed empty, and a reader below the first
   summary reads as before. A leaf with no shard map judges keyed records by their stamped
@@ -462,7 +462,7 @@ from this specification.**
   the skip by `WalShardGrainTests.A_skip_equals_the_filtered_read_of_its_span_for_random_batches_filters_and_folds`,
   `WalShardGrainTests.A_skip_never_passes_a_record_no_filter_excludes`,
   `WalShardGrainTests.A_skip_answers_only_below_the_durable_tail_and_proves_nothing_after_activation`
-  `WalShardGrainTests.Interleaved_batches_keep_their_own_zones_so_a_foreign_batch_is_passed_after_an_owned_one_ends`
+  `WalShardGrainTests.Interleaved_batches_keep_their_own_runs_so_an_owned_batch_is_read_only_at_its_own_offsets`
   `WalShardGrainTests.A_stamped_skip_never_passes_a_record_the_stamped_judge_keeps_for_random_batches`,
   `ReplayPageRingColdRestartCensusTests.A_range_only_reader_passes_batches_stamped_for_other_shards_without_reading_them`,
   and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.

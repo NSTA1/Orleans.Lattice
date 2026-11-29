@@ -93,11 +93,12 @@ public partial class WalShardGrainTests
     }
 
     [Test]
-    public async Task Interleaved_batches_keep_their_own_zones_so_a_foreign_batch_is_passed_after_an_owned_one_ends()
+    public async Task Interleaved_batches_keep_their_own_runs_so_an_owned_batch_is_read_only_at_its_own_offsets()
     {
-        // Batches take the lock per entry, so concurrent batches interleave offsets. The
-        // owned batch B (m keys) interleaves with foreign A and C; once B has ended, C's
-        // remaining offsets hold nothing the reader keeps and must be passable.
+        // A batch that waits mid-way lets other batches take the offsets after its last.
+        // The owned batch B (m keys) interleaves with foreign A and C: each run is its own
+        // zone, so the reader passes A's and C's runs and reads only B's offsets - never a
+        // zone spanning the others' records, and never one batch chained onto another's.
         var grain = await CreateGrainAsync();
         var a = default(WalShardGrain.ReadZoneCursor);
         var b = default(WalShardGrain.ReadZoneCursor);
@@ -112,13 +113,17 @@ public partial class WalShardGrainTests
             grain.NoteReadZoneForTesting(ZoneEntry($"c{offset:D2}"), offset, ref c);
 
         var atStart = grain.SkippableThroughForTesting(0, 20, FilteredOwnsM);
+        var atOwned = grain.SkippableThroughForTesting(1, 20, FilteredOwnsM);
+        var betweenOwned = grain.SkippableThroughForTesting(2, 20, FilteredOwnsM);
         var afterOwned = grain.SkippableThroughForTesting(6, 20, FilteredOwnsM);
 
         Assert.Multiple(() =>
         {
-            Assert.That(atStart.Through, Is.EqualTo(-1), "the owned batch's span is read");
-            Assert.That(atStart.ReadThrough, Is.EqualTo(5), "the reader is told to read through the owned batch's last offset");
-            Assert.That(afterOwned.Through, Is.EqualTo(20), "the foreign batch is passed once the owned one has ended");
+            Assert.That(atStart.Through, Is.EqualTo(0), "A's run before B's first offset is passed");
+            Assert.That(atOwned.Through, Is.EqualTo(-1));
+            Assert.That(atOwned.ReadThrough, Is.EqualTo(1), "only B's own run is read, not a span through its last offset");
+            Assert.That(betweenOwned.Through, Is.EqualTo(2), "A's run between B's runs is passed");
+            Assert.That(afterOwned.Through, Is.EqualTo(20), "C's run after B has ended is passed");
         });
     }
     [Test]
