@@ -227,6 +227,7 @@ internal sealed class LeafReplayCoordinatorGrain(
             var allowance = 0L;
             var runAhead = 0L;
             var crossing = false;
+            var askAt = filter.IsUnbounded ? long.MaxValue : fromOffsetExclusive;
             try
             {
                 while (true)
@@ -251,7 +252,7 @@ internal sealed class LeafReplayCoordinatorGrain(
                                 return slice;
                             if (pageBytes == 0)
                                 pageBytes = ReplayPageRing.EstimateBytes(run[run.Count - 1]);
-                            allowance = ring.Ledger.ReadAheadBytes(ring.DemandCount) / Math.Max(1, pageBytes);
+                            allowance = ring.Ledger.ReadAheadBytes(ring.LiveDemand(Stopwatch.GetTimestamp()).Length) / Math.Max(1, pageBytes);
                             if (allowance == 0)
                                 return slice;
                             crossing = true;
@@ -273,6 +274,24 @@ internal sealed class LeafReplayCoordinatorGrain(
                             ring.NoteDemand(reader, covered, ReplayDemandLeaseTicks);
                     }
 
+                    // Issue #6166: before reading, ask the partition whether it can prove the span
+                    // holds nothing this reader keeps - a bulk-born leaf owes every shard's seed
+                    // to its birth close and keeps almost none of it. A span it cannot pass is
+                    // read as far as the partition says it must be, and asked about again there.
+                    if (covered >= askAt)
+                    {
+                        var skip = await _reader!.SkipUnownedAsync(_treeId!, _shardIndex, covered, toOffsetInclusive, filter, cancellationToken);
+                        if (ring.Epoch != epoch)
+                        {
+                            restart = true;
+                            break;
+                        }
+
+                        if (skip.Skipped && skip.Offset > covered)
+                            return WithSkippedTail(slice, filter, skip.Offset, skip.Marker);
+                        askAt = skip.Offset > covered ? skip.Offset : long.MaxValue;
+                    }
+
                     // Once a page has shown the reader owns none of it, the pages ahead are read
                     // together, each from its own low bound: a page covers only through what its
                     // fill returned, so one that overlaps or leaves a gap is stitched only where
@@ -282,6 +301,8 @@ internal sealed class LeafReplayCoordinatorGrain(
                     var count = widening
                         ? (int)Math.Clamp(Math.Min((span + budget - 1) / budget, allowance - runAhead), 1, RingFillAhead)
                         : 1;
+                    if (askAt != long.MaxValue)
+                        count = (int)Math.Clamp((askAt - covered + budget - 1) / budget, 1, count);
                     if (widening)
                         runAhead += count;
                     ahead ??= System.Buffers.ArrayPool<Task<(ReplayPage? Page, bool Stale)>>.Shared.Rent(RingFillAhead);
@@ -352,6 +373,23 @@ internal sealed class LeafReplayCoordinatorGrain(
     /// by the slice budget, so a serve holds at most this many in flight.
     /// </summary>
     internal const int RingFillAhead = 8;
+
+    /// <summary>
+    /// <paramref name="slice"/> continued by a skipped span whose last entry is
+    /// <paramref name="markerOffset"/> (issue #6166): the slice's own trailing marker, if
+    /// any, is elided as an intermediate marker and the span's marker ends the slice, as a
+    /// filtered read of both windows concatenated returns (condition A-a).
+    /// </summary>
+    private static CommitLogSliceEntry[] WithSkippedTail(CommitLogSliceEntry[] slice, WalKeyFilter filter, long markerOffset, LatticeMutation marker)
+    {
+        var kept = slice.Length > 0 && filter.Excludes(slice[^1].Mutation.Kind, slice[^1].Mutation.Key)
+            ? slice.Length - 1
+            : slice.Length;
+        var result = new CommitLogSliceEntry[kept + 1];
+        Array.Copy(slice, result, kept);
+        result[kept] = new CommitLogSliceEntry(markerOffset, marker);
+        return result;
+    }
 
     private static ReplaySliceProjection.IndexedProjection ToIndexed(
         (CommitLogSliceEntry[] Slice, bool Complete, long CoveredThroughInclusive) narrow) =>

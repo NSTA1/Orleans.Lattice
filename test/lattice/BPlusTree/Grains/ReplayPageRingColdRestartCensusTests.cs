@@ -84,6 +84,75 @@ public sealed class ReplayPageRingColdRestartCensusTests
     }
 
 
+    /// <summary>
+    /// Issue #6166: a leaf catching up through a seed it barely owns - its keys in one
+    /// sorted batch among many - reads that batch, not the log. Without the read zones it
+    /// examines every entry of the window, one page per call; with them the partition
+    /// proves the other batches hold nothing it keeps, and they are passed unread.
+    /// </summary>
+    [Test]
+    public async Task A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them()
+    {
+        BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        CountingWalStorageProvider.Reset();
+        RingSwitch.Bytes = LatticeOptions.DefaultWalReplayPageRingBytes;
+        var builder = new TestClusterBuilder(1);
+        builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+        var cluster = builder.Build();
+        await cluster.DeployAsync();
+        try
+        {
+            var tree = $"zones-{Guid.NewGuid():N}";
+            var shard = cluster.Client.GetGrain<IWalShardGrain>($"{tree}/0");
+            for (var start = 0; start < Entries; start += 512)
+            {
+                var batch = Enumerable.Range(start, 512).Select(i => new WalRecord
+                {
+                    TreeId = tree,
+                    Op = MutationKind.Set,
+                    Key = $"k{i:D5}",
+                    Value = [(byte)i],
+                    Timestamp = HybridLogicalClock.Tick(HybridLogicalClock.Zero),
+                    OriginClusterId = "census",
+                }).ToList();
+                await shard.AppendBatchAsync(batch, CancellationToken.None);
+            }
+
+            var head = await shard.GetNextSequenceAsync(CancellationToken.None) - 1;
+            CountingWalStorageProvider.Reset();
+
+            var coordinator = cluster.Client.GetGrain<ILeafReplayCoordinatorGrain>($"{tree}/0");
+            var filter = new WalKeyFilter("k01000", "k01128");
+            var from = -1L;
+            var owned = 0;
+            var calls = 0;
+            while (from < head)
+            {
+                var slice = await coordinator.ReadSliceAsync(from, head, SliceBudget, filter, CancellationToken.None);
+                if (slice.Count == 0)
+                    break;
+                calls++;
+                owned += slice.Count(e => e.Mutation.Value is not null);
+                from = slice[^1].Offset;
+            }
+
+            var examined = CountingWalStorageProvider.EntriesExamined;
+            TestContext.Out.WriteLine($"[zones] entries={Entries} examined={examined} calls={calls} owned={owned}");
+            Assert.Multiple(() =>
+            {
+                Assert.That(owned, Is.EqualTo(128), "every owned entry reached the reader");
+                Assert.That(from, Is.EqualTo(head), "the reader passed the whole window");
+                Assert.That(examined, Is.LessThanOrEqualTo(2 * 512), "only the owned batch's pages were read");
+                Assert.That(calls, Is.LessThanOrEqualTo(8));
+            });
+        }
+        finally
+        {
+            await cluster.StopAllSilosAsync();
+            await cluster.DisposeAsync();
+        }
+    }
+
     private static async Task<double> RunCensusAsync(long ringBytes, int waveSize, bool declareQueued, bool overlap = false, double overlapAt = 0.5)
     {
         // The replay gate is process-wide: start from a fresh one, so a wait

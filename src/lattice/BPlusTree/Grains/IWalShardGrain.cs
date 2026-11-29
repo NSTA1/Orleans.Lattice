@@ -291,6 +291,29 @@ internal interface IWalShardGrain : IGrainWithStringKey
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// The longest prefix of <c>[<paramref name="fromSequence"/>, <paramref name="toSequenceInclusive"/>]</c>,
+    /// clamped to the durable gap-free prefix, that this activation's append summaries
+    /// prove holds no entry <paramref name="filter"/> keeps (issue #6166), answered from
+    /// memory without a storage read. A non-empty page carries exactly the prefix's last
+    /// entry, routing-only, which is what <see cref="ReadFilteredAsync"/> of the prefix
+    /// returns with its intermediate markers elided. An empty page proves nothing: when its
+    /// <see cref="WalShardPage.NextSequence"/> is past <paramref name="fromSequence"/>, the
+    /// window up to it may hold a kept record and the caller reads that far before asking
+    /// again; otherwise the caller reads the window.
+    /// </summary>
+    /// <param name="fromSequence">Inclusive starting sequence number.</param>
+    /// <param name="toSequenceInclusive">Inclusive upper bound of the window.</param>
+    /// <param name="filter">The reader's ownership. An unbounded filter keeps everything, so nothing is skipped.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <remarks>Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> for the same reason as <see cref="ReadAsync"/>.</remarks>
+    [AlwaysInterleave]
+    ValueTask<WalShardPage> SkipUnownedAsync(
+        long fromSequence,
+        long toSequenceInclusive,
+        WalKeyFilter filter,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Bytes-shaped counterpart to <see cref="ReadAsync"/>. Returns the
     /// same per-shard window of entries strictly greater than or equal
     /// to <paramref name="fromSequence"/>, ascending, up to

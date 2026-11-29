@@ -231,6 +231,31 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
     }
 
     /// <inheritdoc />
+    public async ValueTask<CommitLogSkip> SkipUnownedAsync(
+        string treeId,
+        int shardIndex,
+        long fromOffsetExclusive,
+        long toOffsetInclusive,
+        WalKeyFilter filter,
+        CancellationToken cancellationToken = default)
+    {
+        if (filter.IsUnbounded || fromOffsetExclusive == long.MaxValue || toOffsetInclusive <= fromOffsetExclusive)
+        {
+            return CommitLogSkip.Unknown(fromOffsetExclusive);
+        }
+
+        // A plain await, as in ReadFilteredAsync: this runs in the replay coordinator's turn.
+        var page = await ShardGrain(treeId, shardIndex)
+            .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, cancellationToken);
+        if (page.Entries.Count == 0)
+        {
+            return new CommitLogSkip(Math.Max(fromOffsetExclusive, page.NextSequence - 1), default, false);
+        }
+
+        var marker = page.Entries[^1];
+        return new CommitLogSkip(marker.Sequence, WalRecordConverter.FromWalRecord(marker.Entry), true);
+    }
+    /// <inheritdoc />
     public ValueTask<long> GetIncarnationAsync(string treeId, int shardIndex, CancellationToken cancellationToken = default) =>
         ShardGrain(treeId, shardIndex).GetIncarnationAsync(cancellationToken);
 

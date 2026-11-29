@@ -153,4 +153,29 @@ internal interface ICommitLogReader
         int shardIndex,
         CancellationToken cancellationToken = default) =>
         Task.CompletedTask;
+
+    /// <summary>
+    /// What the partition can prove about the window
+    /// <c>(<paramref name="fromOffsetExclusive"/>, <paramref name="toOffsetInclusive"/>]</c>
+    /// for a reader owning <paramref name="filter"/> (issue #6166,
+    /// <see cref="IWalShardGrain.SkipUnownedAsync"/>): the longest prefix holding no record
+    /// it keeps, ended by that prefix's last record routing-only - what
+    /// <see cref="ReadFilteredAsync"/> of the prefix returns with its intermediate markers
+    /// elided - or how far it must read before a skip can be proved. The default proves
+    /// nothing, for a reader with no WAL grain behind it.
+    /// </summary>
+    /// <param name="treeId">The physical tree id the WAL is written under.</param>
+    /// <param name="shardIndex">The WAL partition index.</param>
+    /// <param name="fromOffsetExclusive">Strict lower bound of the window.</param>
+    /// <param name="toOffsetInclusive">Inclusive upper bound of the window.</param>
+    /// <param name="filter">The reader's ownership.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    ValueTask<CommitLogSkip> SkipUnownedAsync(
+        string treeId,
+        int shardIndex,
+        long fromOffsetExclusive,
+        long toOffsetInclusive,
+        WalKeyFilter filter,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(CommitLogSkip.Unknown(fromOffsetExclusive));
 }
