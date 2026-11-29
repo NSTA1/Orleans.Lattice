@@ -310,6 +310,12 @@ internal interface IWalShardGrain : IGrainWithStringKey
     /// passed; <see langword="null"/> for none. With an unbounded filter and none, nothing
     /// is skipped.
     /// </param>
+    /// <param name="budget">
+    /// The reader's slice budget. When positive, the walk also reads up to
+    /// <c>WalShardGrain.MaxZoneReadsPerSkip</c> kept zones of at most one budget each
+    /// itself, concurrently, and the page is the filtered read of everything it passed and
+    /// read, with intermediate markers elided; <c>0</c> answers with one skip or none.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <remarks>Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> for the same reason as <see cref="ReadAsync"/>.</remarks>
     [AlwaysInterleave]
@@ -318,6 +324,7 @@ internal interface IWalShardGrain : IGrainWithStringKey
         long toSequenceInclusive,
         WalKeyFilter filter,
         int? stampedShard,
+        int budget,
         CancellationToken cancellationToken);
 
     /// <summary>

@@ -15,18 +15,18 @@ public sealed partial class WalCommitLogReaderTests
     public async Task A_skip_the_wal_shard_cannot_answer_proves_nothing_and_stays_off_for_a_while()
     {
         var (reader, grain) = CreateReader();
-        grain.SkipUnownedAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<WalKeyFilter>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
+        grain.SkipUnownedAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<WalKeyFilter>(), Arg.Any<int?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("method not found on an older silo"));
         var filter = new WalKeyFilter("m", "n");
 
-        var first = await reader.SkipUnownedAsync(TreeId, 0, 10, 100, filter, 3);
-        var second = await reader.SkipUnownedAsync(TreeId, 0, 20, 100, filter, 3);
+        var first = await reader.SkipUnownedAsync(TreeId, 0, 10, 100, filter, 3, 256);
+        var second = await reader.SkipUnownedAsync(TreeId, 0, 20, 100, filter, 3, 256);
 
         Assert.Multiple(() =>
         {
             Assert.That(first, Is.EqualTo(CommitLogSkip.Unknown(10)), "a failed skip proves nothing, so the caller reads");
             Assert.That(second, Is.EqualTo(CommitLogSkip.Unknown(20)));
-            grain.Received(1).SkipUnownedAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<WalKeyFilter>(), Arg.Any<int?>(), Arg.Any<CancellationToken>());
+            grain.Received(1).SkipUnownedAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<WalKeyFilter>(), Arg.Any<int?>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
         });
     }
 
@@ -36,11 +36,11 @@ public sealed partial class WalCommitLogReaderTests
         var (reader, grain) = CreateReader();
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-        grain.SkipUnownedAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<WalKeyFilter>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
+        grain.SkipUnownedAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<WalKeyFilter>(), Arg.Any<int?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new OperationCanceledException(cts.Token));
 
         Assert.That(
-            async () => await reader.SkipUnownedAsync(TreeId, 0, 10, 100, new WalKeyFilter("m", "n"), 3, cts.Token),
+            async () => await reader.SkipUnownedAsync(TreeId, 0, 10, 100, new WalKeyFilter("m", "n"), 3, 256, cts.Token),
             Throws.InstanceOf<OperationCanceledException>());
     }
 }

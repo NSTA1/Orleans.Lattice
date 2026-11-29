@@ -174,6 +174,10 @@ internal interface ICommitLogReader
     /// (<see cref="LeafReplayOwnership.StampedShard"/>): a keyed record stamped for any
     /// other shard is one it rejects, so it may be passed too. <see langword="null"/> for none.
     /// </param>
+    /// <param name="budget">
+    /// The reader's slice budget: when positive, the partition may also read the small kept
+    /// zones it meets and return their records (<see cref="IWalShardGrain.SkipUnownedAsync"/>).
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     ValueTask<CommitLogSkip> SkipUnownedAsync(
         string treeId,
@@ -182,6 +186,7 @@ internal interface ICommitLogReader
         long toOffsetInclusive,
         WalKeyFilter filter,
         int? stampedShard,
+        int budget,
         CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(CommitLogSkip.Unknown(fromOffsetExclusive));
 }
