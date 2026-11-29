@@ -464,6 +464,7 @@ from this specification.**
   `WalShardGrainTests.A_skip_answers_only_below_the_durable_tail_and_proves_nothing_after_activation`
   `WalShardGrainTests.Interleaved_batches_keep_their_own_runs_so_an_owned_batch_is_read_only_at_its_own_offsets`
   `WalShardGrainTests.A_stamped_skip_never_passes_a_record_the_stamped_judge_keeps_for_random_batches`,
+  `WalShardGrainTests.Folding_keeps_old_history_as_fine_as_new_so_a_seed_span_is_read_only_near_its_owned_records`,
   `ReplayPageRingColdRestartCensusTests.A_range_only_reader_passes_batches_stamped_for_other_shards_without_reading_them`,
   and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.
   Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.

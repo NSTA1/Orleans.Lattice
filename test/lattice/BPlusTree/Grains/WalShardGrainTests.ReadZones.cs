@@ -204,6 +204,56 @@ public partial class WalShardGrainTests
         Assert.That(skipped, Is.GreaterThan(20), "instrument validation: the probes skipped");
     }
     [Test]
+    public async Task Folding_keeps_old_history_as_fine_as_new_so_a_seed_span_is_read_only_near_its_owned_records()
+    {
+        // A bulk seed far wider than the zone cap: 64 shards' runs of 8 records interleave in
+        // every chunk, chunks ascending by key. A reader owning one shard's slice of an early
+        // chunk must read only near that chunk, however many folds the seed after it forced.
+        const int shards = 64;
+        const int perRun = 8;
+        const int chunks = 640;
+        var grain = await CreateGrainAsync();
+        var offset = 0L;
+        for (var c = 0; c < chunks; c++)
+        {
+            for (var s = 0; s < shards; s++)
+            {
+                var cursor = default(WalShardGrain.ReadZoneCursor);
+                for (var i = 0; i < perRun; i++)
+                {
+                    var key = $"k{c:D5}{(i * shards) + s:D4}";
+                    grain.NoteReadZoneForTesting(ZoneEntry(key) with { ShardIndex = s }, offset++, ref cursor);
+                }
+            }
+        }
+
+        var last = offset - 1;
+        var filter = new WalKeyFilter("k000020128", "k000020256");
+        long read = 0, from = 0;
+        var calls = 0;
+        while (from <= last && calls++ < 100_000)
+        {
+            var (through, readThrough) = grain.SkippableThroughForTesting(from, last, filter, stampedShard: 5);
+            if (through >= from)
+                from = through + 1;
+            else if (readThrough >= from)
+            {
+                read += readThrough - from + 1;
+                from = readThrough + 1;
+            }
+            else
+                break;
+        }
+
+        TestContext.Out.WriteLine($"[fold] entries={offset} zones={grain.ReadZoneCountForTesting} read={read} calls={calls}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(from, Is.EqualTo(last + 1), "the reader passed the whole seed");
+            Assert.That(grain.ReadZoneCountForTesting, Is.LessThanOrEqualTo(WalShardGrain.MaxReadZones));
+            Assert.That(read, Is.LessThanOrEqualTo(4 * shards * perRun), "the reader read only near the chunk it owns records in");
+        });
+    }
+    [Test]
     public async Task A_skip_equals_the_filtered_read_of_its_span_for_random_batches_filters_and_folds()
     {
         var random = new Random(6166);

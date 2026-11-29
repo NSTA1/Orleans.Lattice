@@ -50,8 +50,9 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </para>
 /// <para>
 /// Memory: one slot of about 88 bytes per zone, the array grown by doubling to
-/// <see cref="MaxReadZones"/>, after which adjacent zones merge pairwise, which keeps
-/// every offset covered and only widens what a zone may hold. A zone pins up to three
+/// <see cref="MaxReadZones"/>, after which adjacent zones merge into runs of about equal
+/// span, which keeps every offset covered, only widens what a zone may hold, and keeps old
+/// history as fine as new. A zone pins up to three
 /// key strings. A single-entry append extends the previous single-entry zone, so
 /// foreground writes do not open a zone each. No allocation per append once the array
 /// exists.
@@ -180,51 +181,91 @@ internal sealed partial class WalShardGrain
     }
 
     /// <summary>
-    /// Halves the zones by merging adjacent pairs, so every offset stays covered (Z1) and
-    /// a merged zone may hold whatever either did. Advances the epoch, so a batch still
-    /// appending opens a fresh zone for its remaining entries. Called under
+    /// Merges adjacent zones into runs of about equal span (#6166), so every offset stays
+    /// covered (Z1), a merged zone may hold whatever its parts did, and old history stays as
+    /// fine as new: a zone spans at most a quarter-table's share of the covered offsets, or
+    /// one original zone where that alone is wider. Merging every adjacent pair instead
+    /// doubled the oldest zones on every fold, so after a long seed a reader owing its
+    /// start read thousands of offsets of every shard per zone it could not pass. Leaves
+    /// at most about half the table, so folds stay amortised. Advances the epoch, so a
+    /// batch still appending opens a fresh zone for its remaining entries. Called under
     /// <see cref="_stateGate"/>.
     /// </summary>
     private void FoldReadZonesLocked()
     {
         var zones = _readZones!;
+        var count = _readZoneCount;
+        var covered = zones[count - 1].Last - zones[0].First + 1;
+        var target = Math.Max(1, covered / Math.Max(1, MaxReadZones / 4));
         var kept = 0;
-        for (var i = 0; i < _readZoneCount; i += 2)
+        for (var i = 0; i < count; i++)
         {
-            var merged = zones[i];
-            if (i + 1 < _readZoneCount)
+            ref var into = ref zones[kept];
+            if (i == 0)
             {
-                ref var next = ref zones[i + 1];
-                merged.Unscoped |= next.Unscoped;
-                if (next.MinKey is not null && (merged.MinKey is null || string.CompareOrdinal(next.MinKey, merged.MinKey) < 0))
-                {
-                    merged.MinKey = next.MinKey;
-                }
-
-                if (next.MaxKey is not null && (merged.MaxKey is null || string.CompareOrdinal(next.MaxKey, merged.MaxKey) > 0))
-                {
-                    merged.MaxKey = next.MaxKey;
-                }
-
-                merged.Buckets |= next.Buckets;
-                merged.StampedShards |= next.StampedShards;
-                merged.Last = next.Last;
-                merged.LastTreeId = next.LastTreeId;
-                merged.LastKey = next.LastKey;
-                merged.LastOp = next.LastOp;
-                merged.LastShardIndex = next.LastShardIndex;
-                merged.Single = false;
+                into = zones[0];
+                continue;
             }
 
-            zones[kept++] = merged;
+            ref readonly var next = ref zones[i];
+            if ((next.Last - into.First + 1) <= target)
+            {
+                Merge(ref into, in next);
+            }
+            else
+            {
+                zones[++kept] = next;
+            }
         }
 
-        Array.Clear(zones, kept, _readZoneCount - kept);
+        kept++;
+
+        // A table of zones each already wider than the target cannot merge by span: halve it.
+        if (kept > (MaxReadZones / 4) * 3)
+        {
+            var halved = 0;
+            for (var i = 0; i < kept; i += 2)
+            {
+                zones[halved] = zones[i];
+                if (i + 1 < kept)
+                {
+                    Merge(ref zones[halved], in zones[i + 1]);
+                }
+
+                halved++;
+            }
+
+            kept = halved;
+        }
+
+        Array.Clear(zones, kept, count - kept);
         _readZoneCount = kept;
         _readZoneEpoch++;
         AwaitDiagnostics.Count("wal.read-zone.fold");
     }
 
+    private static void Merge(ref ReadZone into, in ReadZone next)
+    {
+        into.Unscoped |= next.Unscoped;
+        if (next.MinKey is not null && (into.MinKey is null || string.CompareOrdinal(next.MinKey, into.MinKey) < 0))
+        {
+            into.MinKey = next.MinKey;
+        }
+
+        if (next.MaxKey is not null && (into.MaxKey is null || string.CompareOrdinal(next.MaxKey, into.MaxKey) > 0))
+        {
+            into.MaxKey = next.MaxKey;
+        }
+
+        into.Buckets |= next.Buckets;
+        into.StampedShards |= next.StampedShards;
+        into.Last = next.Last;
+        into.LastTreeId = next.LastTreeId;
+        into.LastKey = next.LastKey;
+        into.LastOp = next.LastOp;
+        into.LastShardIndex = next.LastShardIndex;
+        into.Single = false;
+    }
     /// <inheritdoc />
     public ValueTask<WalShardPage> SkipUnownedAsync(
         long fromSequence,
