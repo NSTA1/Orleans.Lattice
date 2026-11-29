@@ -38,7 +38,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// from the first zone on, and every zone with an offset in it may hold no kept record:
 /// <c>through</c> lies below the first offset of every zone that may and reaches
 /// <c>from</c>. It ends at a zone's last offset and carries that record routing-only, as
-/// recorded at append, so it is the filtered read of the span with its intermediate
+/// recorded at append - its stamped shard index included, so a reader judging by the stamp
+/// rejects the marker as it would the record - so it is the filtered read of the span with its intermediate
 /// markers elided (condition A-a), less any record the reader's stamped-shard judge
 /// rejects, which a replay applies nothing for.
 /// </para>
@@ -90,6 +91,7 @@ internal sealed partial class WalShardGrain
         public string? LastKey;
         public ulong Buckets;
         public ulong StampedShards;
+        public int LastShardIndex;
         public MutationKind LastOp;
 
         /// <summary>The zone holds a record no filter excludes (Z2).</summary>
@@ -161,6 +163,7 @@ internal sealed partial class WalShardGrain
             zone.LastTreeId = entry.TreeId;
             zone.LastKey = entry.Key;
             zone.LastOp = entry.Op;
+            zone.LastShardIndex = entry.ShardIndex;
             _readZoneMaxSpan = Math.Max(_readZoneMaxSpan, offset - zone.First);
         }
 
@@ -220,6 +223,7 @@ internal sealed partial class WalShardGrain
                     merged.LastTreeId = next.LastTreeId;
                     merged.LastKey = next.LastKey;
                     merged.LastOp = next.LastOp;
+                    merged.LastShardIndex = next.LastShardIndex;
                 }
 
                 merged.Single = false;
@@ -374,7 +378,9 @@ internal sealed partial class WalShardGrain
         if (found >= 0)
         {
             ref readonly var last = ref zones[found];
-            marker = new WalRecord { TreeId = last.LastTreeId, Op = last.LastOp, Key = last.LastKey };
+            // The stamped shard rides with the marker: a reader that judges by it rejects
+            // the marker as it would the record, where a defaulted index could match its own.
+            marker = new WalRecord { TreeId = last.LastTreeId, Op = last.LastOp, Key = last.LastKey, ShardIndex = last.LastShardIndex };
             keptBy = KeptByNone;
         }
 

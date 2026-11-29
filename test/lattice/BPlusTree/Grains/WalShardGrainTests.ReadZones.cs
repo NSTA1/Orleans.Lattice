@@ -188,6 +188,11 @@ public partial class WalShardGrainTests
                 }
 
                 Assert.That(skip.Entries[0].Entry.Key, Is.EqualTo(records[through].Key));
+                var marker = WalRecordConverter.FromWalRecord(skip.Entries[0].Entry);
+                Assert.That(
+                    BPlusLeafGrain.ShouldApplyDuringReplay(marker, shard, filter.LowKeyInclusive, filter.HighKeyExclusive, null),
+                    Is.False,
+                    $"round {round}: the stamped judge applies the skip's routing-only marker");
             }
         }
 
