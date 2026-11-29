@@ -187,6 +187,28 @@ internal sealed class LeafReplayCoordinatorGrain(
 
         ring.NoteDemand(reader, fromOffsetExclusive, ReplayDemandLeaseTicks);
         var served = await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, reader, cancellationToken);
+
+        // Issue #6166: a serve that passed only records this reader rejects - a skipped span,
+        // or a page of other shards' records - returns a lone position marker, and the leaf
+        // would spend a round trip, holding its replay permit, only to ask again from it.
+        // Serve on from the marker instead: the result is the two slices concatenated with
+        // the intermediate marker elided (condition A-a). Bounded, so a call stays short.
+        var stampedShard = LeafReplayReaderContext.StampedShard;
+        var started = Stopwatch.GetTimestamp();
+        for (var serves = 1;
+            serves < MaxCoalescedServes
+            && IsLonePositionMarker(served, filter, stampedShard)
+            && served[0].Offset < toOffsetInclusive
+            && Stopwatch.GetElapsedTime(started) < MaxCoalescedServeTime;
+            serves++)
+        {
+            ring.NoteDemand(reader, served[0].Offset, ReplayDemandLeaseTicks);
+            var next = await ServeFromRingAsync(ring, served[0].Offset, toOffsetInclusive, budget, filter, reader, cancellationToken);
+            if (next.Count == 0)
+                break;
+            served = next;
+            AwaitDiagnostics.Count("leaf.replay.coordinator.coalesced-serve");
+        }
         if (served.Count == 0 || served[^1].Offset >= toOffsetInclusive)
             ring.ClearDemand(reader);
         else
@@ -364,6 +386,28 @@ internal sealed class LeafReplayCoordinatorGrain(
             if (!restart)
                 return EmptySlice;
         }
+    }
+
+    /// <summary>The most serves one slice read coalesces past lone position markers (issue #6166).</summary>
+    internal const int MaxCoalescedServes = 32;
+
+    /// <summary>How long one slice read keeps coalescing serves past lone position markers (issue #6166).</summary>
+    internal static readonly TimeSpan MaxCoalescedServeTime = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Whether <paramref name="slice"/> is one keyed record the reader's replay judge rejects
+    /// - excluded by <paramref name="filter"/>, or stamped for a shard other than
+    /// <paramref name="stampedShard"/> - so it carries nothing but a position.
+    /// </summary>
+    private static bool IsLonePositionMarker(IReadOnlyList<CommitLogSliceEntry> slice, WalKeyFilter filter, int? stampedShard)
+    {
+        if (slice.Count != 1)
+            return false;
+
+        var mutation = slice[0].Mutation;
+        return WalKeyFilter.IsKeyScoped(mutation.Kind)
+            && mutation.Key is not null
+            && (filter.Excludes(mutation.Kind, mutation.Key) || (stampedShard is int shard && mutation.ShardIndex != shard));
     }
 
     /// <summary>

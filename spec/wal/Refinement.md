@@ -442,6 +442,10 @@ from this specification.**
   differs from the filtered read only by records the replay's judge rejects, so the leaf's
   apply, checkpoints and trim are unchanged. A skip that fails - a WAL shard hosted by a silo
   built before it existed, during a rolling upgrade - proves nothing, and the span is read.
+  A serve that returns only one keyed record the reader's judge rejects carries only a
+  position, so the coordinator may serve on from it within the same call, a bounded number
+  of times: the result is the consecutive slices concatenated with intermediate markers
+  elided (A-a).
   Production pins it:
   `LeafReplayCoordinatorGrainTests.Ring_projection_equals_provider_filtered_read_for_random_windows_filters_budgets_holes_and_tails`,
   `LeafReplayCoordinatorGrainTests.A_page_filled_at_tail_t_never_serves_entries_appended_after_t_as_absent`,

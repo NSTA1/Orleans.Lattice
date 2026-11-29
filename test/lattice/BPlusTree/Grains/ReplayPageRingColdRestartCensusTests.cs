@@ -221,7 +221,7 @@ public sealed class ReplayPageRingColdRestartCensusTests
                 Assert.That(owned, Is.EqualTo(125), "every entry the leaf owns reached it");
                 Assert.That(from, Is.EqualTo(head), "the reader passed the whole window");
                 Assert.That(examined, Is.LessThanOrEqualTo(Entries / 4), "batches stamped for other shards were passed unread");
-                Assert.That(calls, Is.LessThanOrEqualTo(12));
+                Assert.That(calls, Is.LessThanOrEqualTo(5), "a serve that passed only other shards' records is served on in the same call");
             });
         }
         finally
