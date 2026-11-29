@@ -237,16 +237,17 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
         long fromOffsetExclusive,
         long toOffsetInclusive,
         WalKeyFilter filter,
+        int? stampedShard,
         CancellationToken cancellationToken = default)
     {
-        if (filter.IsUnbounded || fromOffsetExclusive == long.MaxValue || toOffsetInclusive <= fromOffsetExclusive)
+        if ((filter.IsUnbounded && stampedShard is null) || fromOffsetExclusive == long.MaxValue || toOffsetInclusive <= fromOffsetExclusive)
         {
             return CommitLogSkip.Unknown(fromOffsetExclusive);
         }
 
         // A plain await, as in ReadFilteredAsync: this runs in the replay coordinator's turn.
         var page = await ShardGrain(treeId, shardIndex)
-            .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, cancellationToken);
+            .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, stampedShard, cancellationToken);
         if (page.Entries.Count == 0)
         {
             return new CommitLogSkip(Math.Max(fromOffsetExclusive, page.NextSequence - 1), default, false);

@@ -436,7 +436,11 @@ from this specification.**
   hold a record the filter keeps, ending at a summary's last offset, and returns that record
   routing-only, so it is the filtered read of the span with its intermediate markers elided
   (A-a); a span it cannot pass is read, never assumed empty, and a reader below the first
-  summary reads as before.
+  summary reads as before. A leaf with no shard map judges keyed records by their stamped
+  shard index, so the summaries also record which stamped shards their keyed records carry,
+  and such a leaf's skip may also pass records stamped for other shards: the slice then
+  differs from the filtered read only by records the replay's judge rejects, so the leaf's
+  apply, checkpoints and trim are unchanged.
   Production pins it:
   `LeafReplayCoordinatorGrainTests.Ring_projection_equals_provider_filtered_read_for_random_windows_filters_budgets_holes_and_tails`,
   `LeafReplayCoordinatorGrainTests.A_page_filled_at_tail_t_never_serves_entries_appended_after_t_as_absent`,
@@ -459,6 +463,8 @@ from this specification.**
   `WalShardGrainTests.A_skip_never_passes_a_record_no_filter_excludes`,
   `WalShardGrainTests.A_skip_answers_only_below_the_durable_tail_and_proves_nothing_after_activation`
   `WalShardGrainTests.Interleaved_batches_keep_their_own_zones_so_a_foreign_batch_is_passed_after_an_owned_one_ends`
+  `WalShardGrainTests.A_stamped_skip_never_passes_a_record_the_stamped_judge_keeps_for_random_batches`,
+  `ReplayPageRingColdRestartCensusTests.A_range_only_reader_passes_batches_stamped_for_other_shards_without_reading_them`,
   and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.
   Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
 - **Scheduling and admission.** Weak fairness applies to `ScheduleReplay`, then

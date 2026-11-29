@@ -227,7 +227,8 @@ internal sealed class LeafReplayCoordinatorGrain(
             var allowance = 0L;
             var runAhead = 0L;
             var crossing = false;
-            var askAt = filter.IsUnbounded ? long.MaxValue : fromOffsetExclusive;
+            var stampedShard = LeafReplayReaderContext.StampedShard;
+            var askAt = filter.IsUnbounded && stampedShard is null ? long.MaxValue : fromOffsetExclusive;
             try
             {
                 while (true)
@@ -280,7 +281,7 @@ internal sealed class LeafReplayCoordinatorGrain(
                     // read as far as the partition says it must be, and asked about again there.
                     if (covered >= askAt)
                     {
-                        var skip = await _reader!.SkipUnownedAsync(_treeId!, _shardIndex, covered, toOffsetInclusive, filter, cancellationToken);
+                        var skip = await _reader!.SkipUnownedAsync(_treeId!, _shardIndex, covered, toOffsetInclusive, filter, stampedShard, cancellationToken);
                         if (ring.Epoch != epoch)
                         {
                             restart = true;

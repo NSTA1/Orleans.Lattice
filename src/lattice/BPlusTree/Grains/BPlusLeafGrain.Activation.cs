@@ -8003,7 +8003,8 @@ internal sealed partial class BPlusLeafGrain
             (await GetOptionsAsync()).WalReplaySliceBudget,
             replayOwnership.Filter,
             ReplayReaderId,
-            DriveSliceReadDeadline.Value ?? Timeout.InfiniteTimeSpan);
+            DriveSliceReadDeadline.Value ?? Timeout.InfiniteTimeSpan,
+            replayOwnership.StampedShard);
 
         // Reuse the head the sweep-order pre-pass already probed when it has
         // one, so ordering the sweep costs no extra grain call. A head probed

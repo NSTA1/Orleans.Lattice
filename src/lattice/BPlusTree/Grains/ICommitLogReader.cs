@@ -169,6 +169,11 @@ internal interface ICommitLogReader
     /// <param name="fromOffsetExclusive">Strict lower bound of the window.</param>
     /// <param name="toOffsetInclusive">Inclusive upper bound of the window.</param>
     /// <param name="filter">The reader's ownership.</param>
+    /// <param name="stampedShard">
+    /// The shard index the reader judges records by when it has no shard map
+    /// (<see cref="LeafReplayOwnership.StampedShard"/>): a keyed record stamped for any
+    /// other shard is one it rejects, so it may be passed too. <see langword="null"/> for none.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     ValueTask<CommitLogSkip> SkipUnownedAsync(
         string treeId,
@@ -176,6 +181,7 @@ internal interface ICommitLogReader
         long fromOffsetExclusive,
         long toOffsetInclusive,
         WalKeyFilter filter,
+        int? stampedShard,
         CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(CommitLogSkip.Unknown(fromOffsetExclusive));
 }

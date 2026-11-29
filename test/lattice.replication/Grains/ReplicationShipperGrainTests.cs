@@ -402,7 +402,7 @@ public partial class ReplicationShipperGrainTests
         public ValueTask<WalShardPage> ReadFilteredAsync(long fromSequence, long toSequenceInclusive, int maxEntries, WalKeyFilter filter, CancellationToken cancellationToken)
             => throw new NotSupportedException("The leaf replay read is not exercised by the shipper.");
 
-        public ValueTask<WalShardPage> SkipUnownedAsync(long fromSequence, long toSequenceInclusive, WalKeyFilter filter, CancellationToken cancellationToken)
+        public ValueTask<WalShardPage> SkipUnownedAsync(long fromSequence, long toSequenceInclusive, WalKeyFilter filter, int? stampedShard, CancellationToken cancellationToken)
             => ValueTask.FromResult(WalShardPage.Empty(fromSequence));
 
         public ValueTask<long> GetNextSequenceAsync(CancellationToken cancellationToken) =>

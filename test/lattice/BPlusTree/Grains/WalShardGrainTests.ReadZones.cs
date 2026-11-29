@@ -30,9 +30,9 @@ public partial class WalShardGrainTests
         var grain = await CreateGrainAsync();
         await AppendSortedBatchesAsync(grain, Keys("a", 20), Keys("b", 20), Keys("m", 20), Keys("c", 20));
 
-        var page = await grain.SkipUnownedAsync(0, 79, FilteredOwnsM, CancellationToken.None);
-        var past = await grain.SkipUnownedAsync(60, 79, FilteredOwnsM, CancellationToken.None);
-        var inside = await grain.SkipUnownedAsync(40, 79, FilteredOwnsM, CancellationToken.None);
+        var page = await grain.SkipUnownedAsync(0, 79, FilteredOwnsM, null, CancellationToken.None);
+        var past = await grain.SkipUnownedAsync(60, 79, FilteredOwnsM, null, CancellationToken.None);
+        var inside = await grain.SkipUnownedAsync(40, 79, FilteredOwnsM, null, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -54,7 +54,7 @@ public partial class WalShardGrainTests
         await grain.AppendBatchAsync(new[] { ZoneEntry("a5", MutationKind.DeleteRange) }, CancellationToken.None);
         await AppendSortedBatchesAsync(grain, Keys("b", 20));
 
-        var page = await grain.SkipUnownedAsync(0, 40, FilteredOwnsM, CancellationToken.None);
+        var page = await grain.SkipUnownedAsync(0, 40, FilteredOwnsM, null, CancellationToken.None);
 
         Assert.That(page.Entries.Select(e => e.Sequence), Is.EqualTo(new[] { 19L }), "the range delete reaches every reader, so the skip stops before it");
     }
@@ -69,7 +69,7 @@ public partial class WalShardGrainTests
         var grain = await CreateGrainAsync();
         await AppendSortedBatchesAsync(grain, shardOne, shardZero);
 
-        var page = await grain.SkipUnownedAsync(0, 59, shard0, CancellationToken.None);
+        var page = await grain.SkipUnownedAsync(0, 59, shard0, null, CancellationToken.None);
 
         Assert.That(page.Entries.Select(e => e.Sequence), Is.EqualTo(new[] { 29L }), "a batch every key of which hashes to the other shard's slots is passed");
     }
@@ -81,9 +81,9 @@ public partial class WalShardGrainTests
         var grain = await CreateGrainAsync(provider);
         await AppendSortedBatchesAsync(grain, Keys("a", 20));
 
-        var beyond = await grain.SkipUnownedAsync(0, 100, FilteredOwnsM, CancellationToken.None);
+        var beyond = await grain.SkipUnownedAsync(0, 100, FilteredOwnsM, null, CancellationToken.None);
         var reactivated = await CreateGrainAsync(provider);
-        var fresh = await reactivated.SkipUnownedAsync(0, 19, FilteredOwnsM, CancellationToken.None);
+        var fresh = await reactivated.SkipUnownedAsync(0, 19, FilteredOwnsM, null, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -120,6 +120,78 @@ public partial class WalShardGrainTests
             Assert.That(atStart.ReadThrough, Is.EqualTo(5), "the reader is told to read through the owned batch's last offset");
             Assert.That(afterOwned.Through, Is.EqualTo(20), "the foreign batch is passed once the owned one has ended");
         });
+    }
+    [Test]
+    public async Task A_reader_with_no_shard_map_passes_records_stamped_for_other_shards_and_reads_its_own()
+    {
+        // A default-map tree's leaves judge records by their stamped shard index, so the
+        // filter is range-only. Every shard's batch then overlaps the leaf's range; only
+        // the stamp tells them apart.
+        var grain = await CreateGrainAsync();
+        WalRecord[] Batch(int shard, string prefix) =>
+            Keys(prefix, 20).Select(k => ZoneEntry(k) with { ShardIndex = shard }).ToArray();
+        await grain.AppendBatchAsync(Batch(3, "m"), CancellationToken.None);
+        await grain.AppendBatchAsync(Batch(7, "m"), CancellationToken.None);
+        await grain.AppendBatchAsync(Batch(3, "m"), CancellationToken.None);
+
+        var rangeOnly = await grain.SkipUnownedAsync(0, 59, FilteredOwnsM, null, CancellationToken.None);
+        var shard7AtStart = await grain.SkipUnownedAsync(0, 59, FilteredOwnsM, 7, CancellationToken.None);
+        var shard3AtForeign = await grain.SkipUnownedAsync(20, 59, FilteredOwnsM, 3, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rangeOnly.Entries, Is.Empty, "without the stamp every batch may hold a kept record");
+            Assert.That(shard7AtStart.Entries.Select(e => e.Sequence), Is.EqualTo(new[] { 19L }), "shard 7 passes shard 3's batch");
+            Assert.That(shard3AtForeign.Entries.Select(e => e.Sequence), Is.EqualTo(new[] { 39L }), "shard 3 passes shard 7's batch and stops at its own");
+        });
+    }
+
+    [Test]
+    public async Task A_stamped_skip_never_passes_a_record_the_stamped_judge_keeps_for_random_batches()
+    {
+        var random = new Random(61662);
+        var skipped = 0;
+        for (var round = 0; round < 12; round++)
+        {
+            var grain = await CreateGrainAsync();
+            var records = new List<WalRecord>();
+            for (var b = 0; b < 40; b++)
+            {
+                var shard = random.Next(0, 130);
+                var batch = Enumerable.Range(0, random.Next(1, 25))
+                    .Select(_ => ZoneEntry($"k{random.Next(0, 900):D4}", random.Next(50) == 0 ? MutationKind.DeleteRange : MutationKind.Set) with { ShardIndex = shard })
+                    .ToArray();
+                await grain.AppendBatchAsync(batch, CancellationToken.None);
+                records.AddRange(batch);
+                if (random.Next(10) == 0)
+                    grain.FoldReadZonesForTesting();
+            }
+
+            for (var probe = 0; probe < 40; probe++)
+            {
+                var lo = random.Next(0, 1000);
+                var filter = random.Next(2) == 0 ? default : new WalKeyFilter($"k{lo:D4}", $"k{lo + random.Next(1, 300):D4}");
+                var shard = random.Next(0, 130);
+                var from = random.Next(0, records.Count);
+                var skip = await grain.SkipUnownedAsync(from, records.Count - 1, filter, shard, CancellationToken.None);
+                if (skip.Entries.Count == 0)
+                    continue;
+
+                skipped++;
+                var through = (int)skip.Entries[0].Sequence;
+                for (var offset = from; offset <= through; offset++)
+                {
+                    var record = records[offset];
+                    var judged = BPlusLeafGrain.ShouldApplyDuringReplay(
+                        WalRecordConverter.FromWalRecord(record), shard, filter.LowKeyInclusive, filter.HighKeyExclusive, null);
+                    Assert.That(judged, Is.False, $"round {round}: offset {offset} was passed but the stamped judge applies it");
+                }
+
+                Assert.That(skip.Entries[0].Entry.Key, Is.EqualTo(records[through].Key));
+            }
+        }
+
+        Assert.That(skipped, Is.GreaterThan(20), "instrument validation: the probes skipped");
     }
     [Test]
     public async Task A_skip_equals_the_filtered_read_of_its_span_for_random_batches_filters_and_folds()
@@ -162,7 +234,7 @@ public partial class WalShardGrainTests
                 var from = random.Next(0, appended);
                 var to = from + random.Next(0, appended);
 
-                var skip = await grain.SkipUnownedAsync(from, to, filter, CancellationToken.None);
+                var skip = await grain.SkipUnownedAsync(from, to, filter, null, CancellationToken.None);
                 if (skip.Entries.Count == 0)
                     continue;
 

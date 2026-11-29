@@ -303,7 +303,13 @@ internal interface IWalShardGrain : IGrainWithStringKey
     /// </summary>
     /// <param name="fromSequence">Inclusive starting sequence number.</param>
     /// <param name="toSequenceInclusive">Inclusive upper bound of the window.</param>
-    /// <param name="filter">The reader's ownership. An unbounded filter keeps everything, so nothing is skipped.</param>
+    /// <param name="filter">The reader's ownership.</param>
+    /// <param name="stampedShard">
+    /// The shard index the reader judges keyed records by through their stamped shard
+    /// index, when it has no shard map, so a record stamped for another shard may also be
+    /// passed; <see langword="null"/> for none. With an unbounded filter and none, nothing
+    /// is skipped.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <remarks>Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> for the same reason as <see cref="ReadAsync"/>.</remarks>
     [AlwaysInterleave]
@@ -311,6 +317,7 @@ internal interface IWalShardGrain : IGrainWithStringKey
         long fromSequence,
         long toSequenceInclusive,
         WalKeyFilter filter,
+        int? stampedShard,
         CancellationToken cancellationToken);
 
     /// <summary>

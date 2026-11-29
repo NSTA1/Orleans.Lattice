@@ -28,7 +28,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// filter excludes, or a keyed record whose key is in the filter's range and whose slot
 /// the filter owns. A slot is the key's hash modulo the virtual shard count, so where
 /// that count is a multiple of 64 the low six bits of the hash are the slot's bucket;
-/// otherwise the bucket test is skipped. Both tests are conservative, never exact.
+/// otherwise the bucket test is skipped. A reader with no shard map judges a keyed
+/// record by its stamped shard index instead (<see cref="LeafReplayOwnership.StampedShard"/>),
+/// so a zone holds a record it keeps only if one of its keyed records is stamped with a
+/// shard index congruent to the reader's modulo 64. Every test is conservative, never exact.
 /// </para>
 /// <para>
 /// Z3: a skip of <c>[from, through]</c> answers only below the durable gap-free tail and
@@ -36,7 +39,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <c>through</c> lies below the first offset of every zone that may and reaches
 /// <c>from</c>. It ends at a zone's last offset and carries that record routing-only, as
 /// recorded at append, so it is the filtered read of the span with its intermediate
-/// markers elided (condition A-a).
+/// markers elided (condition A-a), less any record the reader's stamped-shard judge
+/// rejects, which a replay applies nothing for.
 /// </para>
 /// <para>
 /// Z4: the zones are held in memory only, start empty at activation and are dropped by
@@ -85,6 +89,7 @@ internal sealed partial class WalShardGrain
         public string LastTreeId;
         public string? LastKey;
         public ulong Buckets;
+        public ulong StampedShards;
         public MutationKind LastOp;
 
         /// <summary>The zone holds a record no filter excludes (Z2).</summary>
@@ -176,6 +181,7 @@ internal sealed partial class WalShardGrain
         }
 
         zone.Buckets |= 1UL << ShardMap.GetVirtualSlot(key, 64);
+        zone.StampedShards |= 1UL << (entry.ShardIndex & 63);
     }
 
     /// <summary>
@@ -207,6 +213,7 @@ internal sealed partial class WalShardGrain
                 }
 
                 merged.Buckets |= next.Buckets;
+                merged.StampedShards |= next.StampedShards;
                 if (next.Last > merged.Last)
                 {
                     merged.Last = next.Last;
@@ -234,6 +241,7 @@ internal sealed partial class WalShardGrain
         long fromSequence,
         long toSequenceInclusive,
         WalKeyFilter filter,
+        int? stampedShard,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -241,7 +249,7 @@ internal sealed partial class WalShardGrain
         ArgumentOutOfRangeException.ThrowIfNegative(fromSequence);
         EnsureInitialized();
 
-        if (filter.IsUnbounded)
+        if (filter.IsUnbounded && stampedShard is null)
         {
             return ValueTask.FromResult(WalShardPage.Empty(fromSequence));
         }
@@ -253,7 +261,7 @@ internal sealed partial class WalShardGrain
         WalRecord marker;
         lock (_stateGate)
         {
-            through = SkippableThroughLocked(fromSequence, limit, in filter, out marker, out readThrough, out keptBy);
+            through = SkippableThroughLocked(fromSequence, limit, in filter, stampedShard, out marker, out readThrough, out keptBy);
         }
 
         if (through < fromSequence)
@@ -292,6 +300,7 @@ internal sealed partial class WalShardGrain
     private const string KeptByUnscoped = "wal.read-zone.kept.unscoped";
     private const string KeptByRange = "wal.read-zone.kept.range-only";
     private const string KeptByBucketRange = "wal.read-zone.kept.bucket-and-range";
+    private const string KeptByStamped = "wal.read-zone.kept.stamped-and-range";
     private const string KeptByNoZone = "wal.read-zone.kept.no-zone";
 
     /// <summary>
@@ -305,7 +314,7 @@ internal sealed partial class WalShardGrain
     /// <see cref="_stateGate"/>.
     /// </summary>
     private long SkippableThroughLocked(
-        long fromSequence, long limit, in WalKeyFilter filter, out WalRecord marker, out long readThrough, out string keptBy)
+        long fromSequence, long limit, in WalKeyFilter filter, int? stampedShard, out WalRecord marker, out long readThrough, out string keptBy)
     {
         marker = default!;
         readThrough = -1;
@@ -321,6 +330,7 @@ internal sealed partial class WalShardGrain
         // widest span below it.
         var start = FirstZoneAtOrAbove(zones, count, fromSequence - _readZoneMaxSpan);
         var buckets = OwnedBuckets(in filter);
+        var stamped = stampedShard is int shard ? 1UL << (shard & 63) : ulong.MaxValue;
 
         // The first offset of the earliest zone that may hold a kept record and reaches fromSequence.
         var keptFirst = long.MaxValue;
@@ -332,11 +342,14 @@ internal sealed partial class WalShardGrain
                 break;
             }
 
-            if (zone.Last >= fromSequence && MayHoldKept(in zone, in filter, buckets))
+            if (zone.Last >= fromSequence && MayHoldKept(in zone, in filter, buckets, stamped))
             {
                 keptFirst = zone.First;
                 readThrough = Math.Min(zone.Last, limit);
-                keptBy = zone.Unscoped ? KeptByUnscoped : buckets == ulong.MaxValue ? KeptByRange : KeptByBucketRange;
+                keptBy = zone.Unscoped ? KeptByUnscoped
+                    : stamped != ulong.MaxValue ? KeptByStamped
+                    : buckets == ulong.MaxValue ? KeptByRange
+                    : KeptByBucketRange;
             }
         }
 
@@ -404,9 +417,10 @@ internal sealed partial class WalShardGrain
         return owned;
     }
 
-    private static bool MayHoldKept(in ReadZone zone, in WalKeyFilter filter, ulong ownedBuckets) =>
+    private static bool MayHoldKept(in ReadZone zone, in WalKeyFilter filter, ulong ownedBuckets, ulong stampedShards) =>
         zone.Unscoped
         || ((zone.Buckets & ownedBuckets) != 0
+            && (zone.StampedShards & stampedShards) != 0
             && (filter.HighKeyExclusive is null || string.CompareOrdinal(zone.MinKey, filter.HighKeyExclusive) < 0)
             && (filter.LowKeyInclusive is null || string.CompareOrdinal(zone.MaxKey, filter.LowKeyInclusive) >= 0));
 
@@ -420,11 +434,11 @@ internal sealed partial class WalShardGrain
     }
 
     /// <summary>Answers a skip query over the zones alone, without the durable-tail clamp; test seam.</summary>
-    internal (long Through, long ReadThrough) SkippableThroughForTesting(long fromSequence, long limit, WalKeyFilter filter)
+    internal (long Through, long ReadThrough) SkippableThroughForTesting(long fromSequence, long limit, WalKeyFilter filter, int? stampedShard = null)
     {
         lock (_stateGate)
         {
-            var through = SkippableThroughLocked(fromSequence, limit, in filter, out _, out var readThrough, out _);
+            var through = SkippableThroughLocked(fromSequence, limit, in filter, stampedShard, out _, out var readThrough, out _);
             return (through, readThrough);
         }
     }
