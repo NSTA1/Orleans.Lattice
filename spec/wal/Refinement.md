@@ -440,7 +440,8 @@ from this specification.**
   shard index, so the summaries also record which stamped shards their keyed records carry,
   and such a leaf's skip may also pass records stamped for other shards: the slice then
   differs from the filtered read only by records the replay's judge rejects, so the leaf's
-  apply, checkpoints and trim are unchanged.
+  apply, checkpoints and trim are unchanged. A skip that fails - a WAL shard hosted by a silo
+  built before it existed, during a rolling upgrade - proves nothing, and the span is read.
   Production pins it:
   `LeafReplayCoordinatorGrainTests.Ring_projection_equals_provider_filtered_read_for_random_windows_filters_budgets_holes_and_tails`,
   `LeafReplayCoordinatorGrainTests.A_page_filled_at_tail_t_never_serves_entries_appended_after_t_as_absent`,

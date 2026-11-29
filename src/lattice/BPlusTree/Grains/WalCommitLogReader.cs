@@ -245,9 +245,29 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
             return CommitLogSkip.Unknown(fromOffsetExclusive);
         }
 
+        if (System.Diagnostics.Stopwatch.GetTimestamp() < Volatile.Read(ref _skipSuppressedUntil))
+        {
+            return CommitLogSkip.Unknown(fromOffsetExclusive);
+        }
+
         // A plain await, as in ReadFilteredAsync: this runs in the replay coordinator's turn.
-        var page = await ShardGrain(treeId, shardIndex)
-            .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, stampedShard, cancellationToken);
+        WalShardPage page;
+        try
+        {
+            page = await ShardGrain(treeId, shardIndex)
+                .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, stampedShard, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The skip only saves reads, so a failed one proves nothing and the caller reads.
+            // A WAL shard on a silo built before the skip existed (a rolling upgrade) fails
+            // every call, so the skip stays off for a while rather than costing a failed
+            // round trip on every ring miss.
+            Volatile.Write(ref _skipSuppressedUntil, System.Diagnostics.Stopwatch.GetTimestamp() + SkipSuppressionTicks);
+            AwaitDiagnostics.Count("wal.read-zone.skip.failed");
+            return CommitLogSkip.Unknown(fromOffsetExclusive);
+        }
+
         if (page.Entries.Count == 0)
         {
             return new CommitLogSkip(Math.Max(fromOffsetExclusive, page.NextSequence - 1), default, false);
@@ -256,6 +276,15 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
         var marker = page.Entries[^1];
         return new CommitLogSkip(marker.Sequence, WalRecordConverter.FromWalRecord(marker.Entry), true);
     }
+    /// <summary>How long a failed skip turns the skip off for this reader (issue #6166).</summary>
+    internal static readonly TimeSpan SkipSuppression = TimeSpan.FromSeconds(30);
+
+    private static readonly long SkipSuppressionTicks =
+        (long)(SkipSuppression.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+
+    // A Stopwatch timestamp before which SkipUnownedAsync proves nothing without asking.
+    private long _skipSuppressedUntil;
+
     /// <inheritdoc />
     public ValueTask<long> GetIncarnationAsync(string treeId, int shardIndex, CancellationToken cancellationToken = default) =>
         ShardGrain(treeId, shardIndex).GetIncarnationAsync(cancellationToken);
