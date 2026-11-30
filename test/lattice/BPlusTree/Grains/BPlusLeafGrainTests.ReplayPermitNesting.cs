@@ -351,6 +351,40 @@ public partial class BPlusLeafGrainTests
 
     [Test]
     [NonParallelizable]
+    public async Task The_holders_census_reports_the_figures_the_memory_arm_judges_by()
+    {
+        // Issue #6166: a silo withheld most of its permits for memory while its working
+        // set was unremarkable; the line must carry the reading the arm compared.
+        BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        const long MiB = 1024 * 1024;
+        Volatile.Write(ref ReplayHeapPressure.ReaderForTest, () => new ReplayHeapReading(4_700 * MiB, 6_000 * MiB));
+        try
+        {
+            var (grain, _, _, _) = CreateGrainWithMaterialiser(
+                BuildCoordinator(head: 1, new CommitLogSliceEntry(0, BuildCommittedSet("a", [1]))),
+                persistedCheckpoint: -1,
+                maxConcurrentReplays: 1);
+            await ActivateAsync(grain);
+
+            var lines = new List<string>();
+            BPlusLeafGrain.WriteReplayHolderSnapshot(Stopwatch.GetTimestamp(), lines.Add);
+            var holders = lines.Single(l => l.Contains("state=holders"));
+
+            Assert.That(holders, Does.Contain("heap.inuse.mib=4700")
+                .And.Contain("heap.ceiling.mib=6000")
+                .And.Contain("heap.withhold.mib=4500")
+                .And.Contain("heap.restore.mib=3600")
+                .And.Contain("heap.lastgc.mib="));
+        }
+        finally
+        {
+            Volatile.Write(ref ReplayHeapPressure.ReaderForTest, null);
+            BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
     public void The_no_progress_refusal_names_the_permit_holders()
     {
         BPlusLeafGrain.ResetReplayConcurrencyGateForTest();

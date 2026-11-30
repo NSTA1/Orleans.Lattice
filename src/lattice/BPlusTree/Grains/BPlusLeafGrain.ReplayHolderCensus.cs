@@ -116,7 +116,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>Writes the holder lines; runs on the watchdog's timer thread.</summary>
-    private static void WriteReplayHolderSnapshot(long now, Action<string> write)
+    internal static void WriteReplayHolderSnapshot(long now, Action<string> write)
     {
         Dictionary<string, int>? byKind = null;
         for (var i = 0; i < ReplayPermitCensus.Length; i++)
@@ -153,6 +153,13 @@ internal sealed partial class BPlusLeafGrain
             var withheld = Volatile.Read(ref _withheldReplayPermits);
             var service = Volatile.Read(ref _serviceWithheldReplayPermits);
             var storage = Volatile.Read(ref _storageWithheldReplayPermits);
+
+            // #6166: the figures the memory arm judges by - the live in-use estimate it
+            // reads, the heap the last collection left, and its withhold and restore
+            // thresholds - so a withholding silo can be told from a pressured one.
+            var heap = ReplayHeapPressure.Read();
+            var lastGcHeap = GC.GetGCMemoryInfo().HeapSizeBytes;
+            const long MiB = 1024 * 1024;
             write(AwaitDiagnostics.FormatLine(
                 "holders",
                 "wal.replay.permit",
@@ -161,7 +168,7 @@ internal sealed partial class BPlusLeafGrain
                 (byKind is null ? "none" : string.Join(' ', byKind.Select(static k => string.Concat(k.Key, "=", k.Value.ToString(CultureInfo.InvariantCulture)))))
                     + string.Create(
                         CultureInfo.InvariantCulture,
-                        $" free={gate?.CurrentCount ?? 0} queued={QueuedReplayPermitWaiters} ceiling={Volatile.Read(ref _replayConcurrencyCeiling)} withheld={withheld} withheld.memory={withheld - service - storage} withheld.service={service} withheld.storage={storage}")));
+                        $" free={gate?.CurrentCount ?? 0} queued={QueuedReplayPermitWaiters} ceiling={Volatile.Read(ref _replayConcurrencyCeiling)} withheld={withheld} withheld.memory={withheld - service - storage} withheld.service={service} withheld.storage={storage} heap.inuse.mib={heap.InUseBytes / MiB} heap.lastgc.mib={lastGcHeap / MiB} heap.ceiling.mib={heap.CeilingBytes / MiB} heap.withhold.mib={heap.CeilingBytes / 100 * ReplayHeapPressure.WithholdOccupancyPercent / MiB} heap.restore.mib={heap.CeilingBytes / 100 * ReplayHeapPressure.RestoreOccupancyPercent / MiB}")));
         }
     }
 }
