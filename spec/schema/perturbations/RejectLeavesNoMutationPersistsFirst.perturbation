@@ -8,6 +8,6 @@ SUMMARY: a rejected local write is persisted before the rejection is thrown
 --- FIND
             throw new LatticeSchemaViolationException(treeId, key, reason);
 --- REPLACE
-            await _deadLetters.AppendAsync(treeId, BuildDeadLetterEntry(key, value, reason, SourceFor(operation)), cancellationToken).ConfigureAwait(false);
+            await _deadLetters.AppendAsync(treeId, BuildDeadLetterEntry(key, value, reason, SourceFor(operation), originClusterId, sourceHlc), cancellationToken).ConfigureAwait(false);
             throw new LatticeSchemaViolationException(treeId, key, reason);
 --- END
