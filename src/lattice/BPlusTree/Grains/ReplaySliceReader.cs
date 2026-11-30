@@ -306,6 +306,7 @@ internal sealed class ReplaySliceReader
                     readerScope?.Dispose();
                 }
                 slice = await AwaitProviderReadAsync(read, readToken);
+                AwaitDiagnostics.Elapsed("leaf.replay.slice", "leaf.replay.slice.us", readStarted, "leaf.replay.slice.over-1s");
                 // The storage-pressure governor's latency signal (issue #5877):
                 // successful reads only, so a cancelled or faulted read cannot
                 // skew the p99 the governor compares against its baseline.

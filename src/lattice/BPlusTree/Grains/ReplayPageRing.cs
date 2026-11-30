@@ -361,6 +361,7 @@ internal sealed class ReplayPageRing
         ICommitLogReader reader, string treeId, int partition, long fromExclusive, long toInclusive, int budget)
     {
         ArgumentNullException.ThrowIfNull(reader);
+        var fillStarted = AwaitDiagnostics.StartedAt();
         var epoch = Epoch;
         var incarnation = Incarnation ?? await reader.GetIncarnationAsync(treeId, partition, CancellationToken.None);
         var entries = new List<CommitLogSliceEntry>(Math.Min(budget, 1024));
@@ -374,6 +375,8 @@ internal sealed class ReplayPageRing
         }
 
         var after = await reader.GetIncarnationAsync(treeId, partition, CancellationToken.None);
+        AwaitDiagnostics.Elapsed("leaf.replay.ring.fill", "leaf.replay.ring.fill.us", fillStarted, "leaf.replay.ring.fill.over-1s");
+        AwaitDiagnostics.Add("leaf.replay.ring.fill.entries", entries.Count);
         if (after != incarnation)
         {
             if (Epoch == epoch)

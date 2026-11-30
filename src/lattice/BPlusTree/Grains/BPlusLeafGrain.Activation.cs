@@ -3976,6 +3976,7 @@ internal sealed partial class BPlusLeafGrain
     /// </remarks>
     async Task IGrainBase.OnActivateAsync(CancellationToken cancellationToken)
     {
+        AwaitDiagnostics.Elapsed("leaf.activation.pre", "leaf.activation.pre.us", _constructedAt, "leaf.activation.pre.over-1s");
         _reclaimRetired = state.State.ReclaimRetired ? 1 : 0;
 
         if (state.State.TreeId is { } metricPhysicalTreeId)

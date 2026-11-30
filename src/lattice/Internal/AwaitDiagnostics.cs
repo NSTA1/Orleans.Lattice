@@ -103,6 +103,29 @@ internal static class AwaitDiagnostics
         Interlocked.Add(ref Census.GetOrAdd(name, static _ => new long[1])[0], amount);
     }
 
+    /// <summary>
+    /// Counts one timed span under <paramref name="countName"/> and adds its elapsed
+    /// microseconds since <paramref name="started"/> (a stopwatch timestamp) under
+    /// <paramref name="microsecondsName"/>, so the census gives the span's mean; a span of a
+    /// second or more is also counted under <paramref name="slowName"/> when one is given.
+    /// A no-op when the diagnostic is disabled or <paramref name="started"/> is 0. Pass
+    /// constants: the names are the keys.
+    /// </summary>
+    internal static void Elapsed(string countName, string microsecondsName, long started, string? slowName = null)
+    {
+        if (!Enabled || started == 0)
+            return;
+
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        Count(countName);
+        Add(microsecondsName, (long)elapsed.TotalMicroseconds);
+        if (slowName is not null && elapsed.TotalSeconds >= 1)
+            Count(slowName);
+    }
+
+    /// <summary>A stopwatch timestamp when the diagnostic is enabled, otherwise 0, for <see cref="Elapsed"/>.</summary>
+    internal static long StartedAt() => Enabled ? Stopwatch.GetTimestamp() : 0;
+
     private static Action<long, Action<string>>? _snapshot;
 
     /// <summary>

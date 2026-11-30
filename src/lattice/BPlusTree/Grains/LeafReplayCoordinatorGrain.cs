@@ -96,7 +96,22 @@ internal sealed class LeafReplayCoordinatorGrain(
         int budget,
         WalKeyFilter filter,
         CancellationToken cancellationToken = default) =>
-        ReadSliceThroughRingAsync(fromOffsetExclusive, toOffsetInclusive, budget, filter, cancellationToken);
+        AwaitDiagnostics.Enabled
+            ? TimedServeAsync(ReadSliceThroughRingAsync(fromOffsetExclusive, toOffsetInclusive, budget, filter, cancellationToken), Stopwatch.GetTimestamp())
+            : ReadSliceThroughRingAsync(fromOffsetExclusive, toOffsetInclusive, budget, filter, cancellationToken);
+
+    /// <summary>Times one filtered serve for the benchmark census (#6166); only when the diagnostic is on.</summary>
+    private static async Task<IReadOnlyList<CommitLogSliceEntry>> TimedServeAsync(Task<IReadOnlyList<CommitLogSliceEntry>> serve, long started)
+    {
+        try
+        {
+            return await serve;
+        }
+        finally
+        {
+            AwaitDiagnostics.Elapsed("leaf.replay.coordinator.serve", "leaf.replay.coordinator.serve.us", started, "leaf.replay.coordinator.serve.over-1s");
+        }
+    }
 
     /// <summary>How long a request joins a fill already reading its next page before issuing its own (condition A-e).</summary>
     internal static readonly TimeSpan ReplayPageFillAgingBound = TimeSpan.FromSeconds(30);
@@ -397,8 +412,10 @@ internal sealed class LeafReplayCoordinatorGrain(
                         var step = plan!.Take(covered, epoch);
                         if (step is null)
                         {
+                            var planStarted = AwaitDiagnostics.StartedAt();
                             var steps = await _reader!.SkipUnownedAsync(
                                 _treeId!, _shardIndex, covered, toOffsetInclusive, filter, plan.StampedShard, SkipPlanSteps, cancellationToken);
+                            AwaitDiagnostics.Elapsed("leaf.replay.coordinator.plan", "leaf.replay.coordinator.plan.us", planStarted);
                             if (ring.Epoch != epoch)
                             {
                                 restart = true;
@@ -566,7 +583,9 @@ internal sealed class LeafReplayCoordinatorGrain(
         if (ring is null)
             return;
 
+        var started = AwaitDiagnostics.StartedAt();
         var incarnation = await _reader!.GetIncarnationAsync(_treeId!, _shardIndex, cancellationToken);
+        AwaitDiagnostics.Elapsed("leaf.replay.coordinator.incarnation", "leaf.replay.coordinator.incarnation.us", started);
         if (ring.Incarnation != incarnation)
             ring.Reset(incarnation);
     }

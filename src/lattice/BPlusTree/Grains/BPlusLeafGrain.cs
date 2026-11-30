@@ -22,6 +22,13 @@ internal sealed partial class BPlusLeafGrain(
     IGrainContext IGrainBase.GrainContext => context;
 
     /// <summary>
+    /// When this activation was constructed, for the benchmark census (#6166): the span to
+    /// <see cref="IGrainBase.OnActivateAsync"/> is Orleans' own activation work - the leaf's
+    /// state load and lifecycle - before any of the leaf's. 0 when the diagnostic is off.
+    /// </summary>
+    private readonly long _constructedAt = AwaitDiagnostics.StartedAt();
+
+    /// <summary>
     /// The origin a row rebuilt from a WAL record stores (issue #5524): the
     /// record's own-write stamp becomes <see langword="null"/>, as a live own
     /// write stores it, and a peer's id is kept. Resolved under the logical
