@@ -435,18 +435,31 @@ internal sealed class LeafReplayCoordinatorGrain(
                     // together, each from its own low bound: a page covers only through what its
                     // fill returned, so one that overlaps or leaves a gap is stitched only where
                     // it is contiguous (condition A-b).
+                    // Issue #6166: each fill is one storage read whatever its size, so a page is
+                    // read at the fill size rather than the reader's budget, which narrows under
+                    // load. Without a plan, a window that reaches past its grid cell is read in
+                    // whole cells, so readers that miss at different offsets of one stretch join
+                    // one read instead of reading overlapping pages, and every page of a cell is
+                    // full; a window ending inside its cell is read from the covered offset, as
+                    // is a planned span, which is read no further than the plan says.
+                    var fill = askAt == long.MaxValue
+                        ? Math.Max(budget, RingFillEntries)
+                        : (int)Math.Clamp(askAt - covered, budget, Math.Max(budget, RingFillEntries));
+                    var low = askAt == long.MaxValue ? AlignFillLow(covered, fill) : covered;
+                    if (toOffsetInclusive - low < fill)
+                        low = covered;
                     var examineLeft = (long)budget * ReplaySliceProjection.RingExamineFactor - examined;
-                    var span = Math.Min(Math.Max(examineLeft, budget), toOffsetInclusive - covered);
+                    var span = Math.Min(Math.Max(examineLeft, budget), toOffsetInclusive - low);
                     var count = widening
-                        ? (int)Math.Clamp(Math.Min((span + budget - 1) / budget, allowance - runAhead), 1, RingFillAhead)
+                        ? (int)Math.Clamp(Math.Min((span + fill - 1) / fill, allowance - runAhead), 1, RingFillAhead)
                         : 1;
                     if (askAt != long.MaxValue)
-                        count = (int)Math.Clamp((askAt - covered + budget - 1) / budget, 1, count);
+                        count = (int)Math.Clamp((askAt - low + fill - 1) / fill, 1, count);
                     if (widening)
                         runAhead += count;
                     ahead ??= System.Buffers.ArrayPool<Task<(ReplayPage? Page, bool Stale)>>.Shared.Rent(RingFillAhead);
                     for (var i = 0; i < count; i++)
-                        ahead[i] = FillOrJoinAsync(ring, covered + ((long)i * budget), toOffsetInclusive, budget, cancellationToken);
+                        ahead[i] = FillOrJoinAsync(ring, low + ((long)i * fill), toOffsetInclusive, fill, cancellationToken);
 
                     (ReplayPage? Page, bool Stale) first;
                     try
@@ -467,8 +480,10 @@ internal sealed class LeafReplayCoordinatorGrain(
                     }
 
                     // Storage holds nothing more in the window: a direct read would
-                    // return exactly what is projected.
-                    if (first.Page is null)
+                    // return exactly what is projected. A page from a grid point below
+                    // the covered offset that ends at or below it was cut short by the
+                    // durable tail, so it says the same.
+                    if (first.Page is null || first.Page.Entries[^1].Offset <= covered)
                     {
                         await DrainAheadAsync(ahead, 1, count);
                         return slice;
@@ -531,9 +546,25 @@ internal sealed class LeafReplayCoordinatorGrain(
     /// independent reads of the partition from consecutive low bounds, joinable by
     /// any other reader, so a filtered reader crossing a wide window waits for one
     /// round of reads per this many pages instead of one per page. Each is bounded
-    /// by the slice budget, so a serve holds at most this many in flight.
+    /// by the fill size, so a serve holds at most this many in flight.
     /// </summary>
     internal const int RingFillAhead = 8;
+
+    /// <summary>
+    /// The entries a ring fill reads at least (issue #6166). A fill is one storage read of
+    /// the partition, which costs a round trip whatever its size, so a fill sized by a
+    /// reader's budget - narrowed under exactly the load a cold mass activation brings -
+    /// paid a round trip per few hundred entries. Pages stay bounded by the shared byte
+    /// budget, which evicts them whatever their size.
+    /// </summary>
+    internal const int RingFillEntries = 4 * LatticeOptions.DefaultWalReplaySliceBudget;
+
+    /// <summary>
+    /// The grid point at or below <paramref name="covered"/> a page of <paramref name="fill"/>
+    /// entries is read from (issue #6166): every reader that misses inside one stretch of
+    /// the log asks for the same page, and so joins its read.
+    /// </summary>
+    internal static long AlignFillLow(long covered, int fill) => ((covered + 1) / fill * fill) - 1;
 
     /// <summary>
     /// <paramref name="slice"/> continued by a skipped span whose last entry is

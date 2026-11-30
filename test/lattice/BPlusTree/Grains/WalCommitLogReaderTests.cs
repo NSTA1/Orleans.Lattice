@@ -149,6 +149,30 @@ public sealed partial class WalCommitLogReaderTests
     };
 
     [Test]
+    public async Task ReadPageAsync_reads_one_grain_page_and_keeps_only_the_window()
+    {
+        var (reader, grain) = CreateReader();
+        grain
+            .ReadAsync(10, 1024, Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<WalShardPage>(new WalShardPage
+            {
+                Entries = new[] { 10L, 11L, 12L, 13L }.Select(Sequenced).ToArray(),
+                NextSequence = 14,
+            }));
+        var into = new List<CommitLogSliceEntry>();
+
+        var appended = await reader.ReadPageAsync(TreeId, 0, 9, 12, 1024, into, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(appended, Is.EqualTo(3));
+            Assert.That(into.Select(e => e.Offset), Is.EqualTo(new[] { 10L, 11L, 12L }), "entries above the window are not kept");
+            Assert.That(into[0].Mutation.Key, Is.EqualTo("k10"));
+        });
+        await grain.Received(1).ReadAsync(Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public async Task RefreshTrimWatermarkAsync_dispatches_one_grain_refresh_and_validates_first()
     {
         // Issue #6036: the subscriber's escalation path.
