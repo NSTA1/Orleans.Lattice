@@ -4972,6 +4972,40 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The growth, short of doubling, that a merged batch must add before
+    /// <see cref="RefreshResidentFootprint"/> re-registers a leaf (issue #6166).
+    /// </summary>
+    internal const long ResidentFootprintRefreshMinBytes = 64 * 1024;
+
+    /// <summary>
+    /// Re-accounts this activation against the resident working set after a merge
+    /// grew it (issue #6166). A leaf a bulk load creates activates before it has a
+    /// tree id, so it never registered, and its seeded rows sat outside every budget
+    /// and were never shed: about 2 GiB of a 6 GiB heap at 6M keys, which held the
+    /// replay memory arm withholding. Registers an unregistered leaf, and re-registers
+    /// one whose footprint has doubled or grown by
+    /// <see cref="ResidentFootprintRefreshMinBytes"/>, so a growing leaf re-registers
+    /// a logarithmic number of times. Synchronous; never on a leaf being shed.
+    /// </summary>
+    private void RefreshResidentFootprint()
+    {
+        if (state.State.TreeId is not { Length: > 0 } || _residency.IsCondemned)
+            return;
+
+        var registered = _residency.Bytes;
+        var unregistered = ReferenceEquals(_residency, LeafResidencyRegistration.None);
+        if (!unregistered && Cache.ResidentFootprintBytes - registered < Math.Max(registered, ResidentFootprintRefreshMinBytes))
+            return;
+
+        var banked = _residency.SnapshotBanked;
+        ReleaseResidentFootprint();
+        RegisterResidentFootprint(banked);
+    }
+
+    /// <summary>Bytes this activation is accounted for in the resident working set; test seam.</summary>
+    internal long ResidentFootprintRegisteredBytesForTest => _residency.Bytes;
+
+    /// <summary>
     /// Returns this activation's bytes to the per-silo resident working set.
     /// Idempotent, so the teardown path can call it without tracking whether the
     /// activation ever registered.

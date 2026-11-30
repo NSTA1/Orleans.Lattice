@@ -4395,6 +4395,7 @@ internal sealed partial class BPlusLeafGrain(
                 state.State.Clock = maxIncoming;
             PublishVersionAdvance(maxIncoming);
             BumpLocalRevision();
+            RefreshResidentFootprint();
         }
 
         // Forward the projection-hash delta to the parent internal
