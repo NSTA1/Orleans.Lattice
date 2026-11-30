@@ -70,4 +70,27 @@ public sealed class AwaitDiagnosticsTests
 
         Assert.That(timed, Is.SameAs(source.Task));
     }
+
+    [Test]
+    public void A_census_report_writes_only_the_names_whose_count_moved()
+    {
+        var moving = AwaitDiagnostics.NewCensusCell();
+        var idle = AwaitDiagnostics.NewCensusCell();
+        var census = new Dictionary<string, long[]> { ["moving"] = moving, ["idle"] = idle };
+        moving[0] = 3;
+        var lines = new List<string>();
+
+        AwaitDiagnostics.WriteChangedCensus(census, lines.Add);
+        Assert.That(lines, Has.Count.EqualTo(2), "the first report writes every name, idle ones at zero");
+
+        lines.Clear();
+        moving[0] = 5;
+        AwaitDiagnostics.WriteChangedCensus(census, lines.Add);
+        Assert.That(lines, Has.Count.EqualTo(1));
+        Assert.That(lines[0], Does.Contain("region=moving").And.Contain("count=5"), "a line still carries the cumulative total");
+
+        lines.Clear();
+        AwaitDiagnostics.WriteChangedCensus(census, lines.Add);
+        Assert.That(lines, Is.Empty);
+    }
 }

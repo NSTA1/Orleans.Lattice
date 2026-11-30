@@ -35,6 +35,15 @@ internal static class AwaitDiagnostics
     /// <summary>Completed-await lines emitted per region per second before suppression.</summary>
     internal const int DoneLinesPerRegionPerSecond = 20;
 
+    /// <summary>
+    /// Watchdog periods between census reports (issue #6166). A census line carries a
+    /// cumulative count, so reporting every period only repeated it; at the default
+    /// five-second period this reports every thirty seconds.
+    /// </summary>
+    internal const int CensusEveryPeriods = 6;
+
+    private static int _periodsSinceCensus;
+
     private static readonly ConcurrentDictionary<long, Pending> InFlight = new();
     private static readonly ConcurrentDictionary<string, RegionStats> Regions = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, long[]> Census = new(StringComparer.Ordinal);
@@ -86,7 +95,7 @@ internal static class AwaitDiagnostics
             return;
 
         EnsureWatchdog();
-        Interlocked.Increment(ref Census.GetOrAdd(name, static _ => new long[1])[0]);
+        Interlocked.Increment(ref Census.GetOrAdd(name, static _ => NewCensusCell())[0]);
     }
 
     /// <summary>
@@ -100,7 +109,7 @@ internal static class AwaitDiagnostics
             return;
 
         EnsureWatchdog();
-        Interlocked.Add(ref Census.GetOrAdd(name, static _ => new long[1])[0], amount);
+        Interlocked.Add(ref Census.GetOrAdd(name, static _ => NewCensusCell())[0], amount);
     }
 
     /// <summary>
@@ -229,14 +238,10 @@ internal static class AwaitDiagnostics
                 }
             }
 
-            foreach (var (name, count) in Census)
+            if (++_periodsSinceCensus >= CensusEveryPeriods)
             {
-                Write(FormatLine(
-                    "census",
-                    name,
-                    0,
-                    null,
-                    string.Create(CultureInfo.InvariantCulture, $"count={Interlocked.Read(ref count[0])}")));
+                _periodsSinceCensus = 0;
+                WriteChangedCensus(Census, Write);
             }
 
             Volatile.Read(ref _snapshot)?.Invoke(now, Write);
@@ -244,6 +249,28 @@ internal static class AwaitDiagnostics
         catch
         {
             // A diagnostic must never fault the timer thread.
+        }
+    }
+
+    /// <summary>A census cell: the cumulative count, then the count last reported (-1 before the first).</summary>
+    internal static long[] NewCensusCell() => [0, -1];
+
+    /// <summary>
+    /// Writes a census line for each name whose cumulative count changed since its last
+    /// line (issue #6166). The latest line per name still carries its total, so a reader
+    /// that keeps the last line per name sees the same figures, while names that stopped
+    /// moving - most of them once a phase ends - stop costing a line every report.
+    /// </summary>
+    internal static void WriteChangedCensus(IEnumerable<KeyValuePair<string, long[]>> census, Action<string> write)
+    {
+        foreach (var (name, cell) in census)
+        {
+            var count = Interlocked.Read(ref cell[0]);
+            if (count == cell[1])
+                continue;
+
+            cell[1] = count;
+            write(FormatLine("census", name, 0, null, string.Create(CultureInfo.InvariantCulture, $"count={count}")));
         }
     }
 
