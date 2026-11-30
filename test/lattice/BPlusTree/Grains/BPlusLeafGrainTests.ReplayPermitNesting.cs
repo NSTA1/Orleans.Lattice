@@ -15,9 +15,10 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// permit from the real gate, as a cold system-tree leaf or a cold destination leaf
 /// would, and gives up after <see cref="NestedPermitWait"/>, as a response timeout
 /// would. The gate is sized to one permit, so a replay that keeps its permit across
-/// the call starves it. The paths are the registry shard-map lookup, pass 2.5's
-/// tx-registry status resolve, and the forward of a replayed commit to the leaf that
-/// now declares the key.
+/// the call starves it. The paths are pass 2.5's tx-registry status resolve and the
+/// forward of a replayed commit to the leaf that now declares the key. The registry
+/// shard-map lookup keeps its permit (issue #6166): its system-tree leaves are exempt
+/// from the gate since #6270, so it needs none.
 /// </para>
 /// </summary>
 public partial class BPlusLeafGrainTests
@@ -41,12 +42,15 @@ public partial class BPlusLeafGrainTests
 
     [Test]
     [NonParallelizable]
-    public async Task A_cold_leafs_replay_does_not_hold_its_permit_across_the_registry_shard_map_lookup()
+    public async Task A_cold_leafs_replay_keeps_its_permit_across_the_registry_shard_map_lookup()
     {
+        // Issue #6166: returning the permit for the lookup re-queued the replay behind
+        // every waiter, seconds per leaf in a cold mass activation, though the lookup's
+        // system-tree leaves are exempt from the gate (#6270) and need no permit.
         BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
         try
         {
-            var starved = new List<string>();
+            var freeDuringLookup = new List<int>();
             var lookups = 0;
             IGrainFactory? grainFactory = null;
             var coordinator = BuildCoordinator(head: 1, new CommitLogSliceEntry(0, BuildCommittedSet("a", [1])));
@@ -59,22 +63,21 @@ public partial class BPlusLeafGrainTests
 
             // Installed after the options resolver has wired its own registry stub.
             var registry = grainFactory!.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
-            registry.GetShardMapAsync(Arg.Any<string>()).Returns(async _ =>
+            registry.GetShardMapAsync(Arg.Any<string>()).Returns(_ =>
             {
                 Interlocked.Increment(ref lookups);
-                await TakeNestedReplayPermitAsync("registry shard-map lookup", starved);
-                return (ShardMap?)null;
+                lock (freeDuringLookup)
+                    freeDuringLookup.Add(BPlusLeafGrain.ReplayConcurrencyGateForTest!.CurrentCount);
+                return Task.FromResult<ShardMap?>(null);
             });
 
-            var elapsed = Stopwatch.StartNew();
             await ActivateAsync(grain);
-            elapsed.Stop();
 
             Assert.Multiple(() =>
             {
                 Assert.That(lookups, Is.GreaterThanOrEqualTo(1), "precondition: the replay resolved its shard map");
-                Assert.That(starved, Is.Empty, "the registry's system-tree leaf found a permit while the replay ran");
-                Assert.That(elapsed.Elapsed, Is.LessThan(NestedPermitWait), "the replay never waited out a nested call");
+                Assert.That(freeDuringLookup, Has.All.Zero, "the replay held its permit across the lookup");
+                Assert.That(grain.ReplayPermitsSuspendedForTest, Is.Zero, "the lookup suspended nothing");
                 Assert.That(grain.EntriesForTest.ContainsKey("a"), Is.True);
                 Assert.That(BPlusLeafGrain.ReplayConcurrencyGateForTest!.CurrentCount, Is.EqualTo(1), "the one permit is back in the gate");
                 Assert.That(BPlusLeafGrain.ReplayPermitCensusCountForTest, Is.Zero, "no holder is left in the census");
@@ -248,8 +251,8 @@ public partial class BPlusLeafGrainTests
                 seedState: s => s.ShardIndex = 0,
                 configureGrainFactory: factory => grainFactory = factory);
 
-            // The activation is invalidated while the registry lookup has the
-            // replay's permit out, so every later state read throws, as Orleans'
+            // The activation is invalidated during the registry lookup, under the
+            // replay's permit, so every later state read throws, as Orleans'
             // runtime-context guard does: the re-take and the frame's release must
             // not depend on one.
             var registry = grainFactory!.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
@@ -272,7 +275,7 @@ public partial class BPlusLeafGrainTests
             Assert.Multiple(() =>
             {
                 Assert.That(activationFault, Is.Not.Null, "precondition: the invalidated activation failed");
-                Assert.That(grain.ReplayPermitsSuspendedForTest, Is.Zero, "the lookup's resume completed");
+                Assert.That(grain.ReplayPermitsSuspendedForTest, Is.Zero, "no permit is left out");
                 Assert.That(BPlusLeafGrain.ReplayConcurrencyGateForTest!.CurrentCount, Is.EqualTo(1),
                     "the one permit is back in the gate, neither stranded nor released twice");
                 Assert.That(BPlusLeafGrain.QueuedReplayPermitWaitersForTest, Is.Zero, "nothing is left queued");

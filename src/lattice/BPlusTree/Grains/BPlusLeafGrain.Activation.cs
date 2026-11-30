@@ -2361,6 +2361,37 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The smoothed permit wait at or above which the replay gate reads as contended
+    /// while its sample is younger than <see cref="ContendedReplayWaitWindow"/>
+    /// (issue #6166).
+    /// </summary>
+    internal static readonly TimeSpan ContendedReplayWait = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// How long a permit-wait sample keeps the gate reading as contended once the
+    /// queue itself has emptied (issue #6166).
+    /// </summary>
+    internal static readonly TimeSpan ContendedReplayWaitWindow = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Whether replays are contending for the gate: a waiter is queued now, or one
+    /// waited at least <see cref="ContendedReplayWait"/> on average within the last
+    /// <see cref="ContendedReplayWaitWindow"/>. A wave of cold activations leaves the
+    /// queue empty for instants between grants; the recent mean spans those
+    /// instants, and lapses on its own once activations stop waiting.
+    /// </summary>
+    internal static bool IsReplayGateContended()
+    {
+        if (Volatile.Read(ref _queuedReplayPermitWaiters) > 0)
+            return true;
+
+        var sample = Volatile.Read(ref _replayPermitWaitSample);
+        return sample != 0
+            && Volatile.Read(ref _replayPermitWaitEwmaTicks) >= ContendedReplayWait.Ticks
+            && Stopwatch.GetElapsedTime(sample) < ContendedReplayWaitWindow;
+    }
+
+    /// <summary>
     /// Reserves a process-wide GC slot and an immediately available shared
     /// replay permit for a drive of <paramref name="origin"/>, sizing the GC
     /// share from the permits in circulation (issue #3610). A failed attempt
@@ -2393,6 +2424,18 @@ internal sealed partial class BPlusLeafGrain
             && IsSweepDriveRefusalOutstanding())
         {
             timerReserve = true;
+            return false;
+        }
+
+        // Issue #6166: a coverage-lag timer drive yields while activations contend for
+        // the gate. A drive holds its permit for the whole replay of a lagging leaf, and
+        // after a bulk seed every leaf lags, so timer drives admitted in the instants a
+        // cold-activation wave left the queue empty filled their share and the
+        // activations serving reads queued behind them. The sweep is not held back: it
+        // alone lifts a floor-holding pin, and its share is the GC model's.
+        if (timer && IsReplayGateContended())
+        {
+            AwaitDiagnostics.Count("leaf.replay.drive.yield-to-contention");
             return false;
         }
 
@@ -8960,7 +9003,12 @@ internal sealed partial class BPlusLeafGrain
         if (treeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
             return null;
 
-        var suspended = SuspendReplayPermit();
+        // The lookup is made under the replay's permit, after acquisition so the map is
+        // current. It keeps the permit (issue #6166): it returned it for the call (issue
+        // #5775) only because the registry's system-tree leaves replayed under the same
+        // gate, and since #6270 they are exempt from it, so the call needs no permit.
+        // Returning it re-queued the replay behind every waiter - seconds per activation
+        // in a cold mass activation.
         try
         {
             var registry = grainFactory.GetLatticeRegistry();
@@ -8972,13 +9020,6 @@ internal sealed partial class BPlusLeafGrain
         {
             // Best-effort: a registry hiccup must never block leaf recovery.
             // Fall back to the stamp-based filter (pre-#909 behaviour).
-        }
-        finally
-        {
-            // The lookup is made under the replay's permit, after acquisition so
-            // the map is current; it returns the permit for the call (issue #5775).
-            if (suspended is not null)
-                await ResumeReplayPermitAsync(suspended);
         }
 
         return null;
