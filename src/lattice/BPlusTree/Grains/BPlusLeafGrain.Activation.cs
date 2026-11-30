@@ -7793,6 +7793,9 @@ internal sealed partial class BPlusLeafGrain
             advanced ? "the checkpoint advanced" : "the checkpoint was already at or above the ceiling");
     }
 
+    /// <summary>The sweep's head probes, issued together; per activation, reused, cleared after each sweep (#6166).</summary>
+    private Task<long>[]? _sweepHeadProbes;
+
     /// <summary>
     /// Builds the order in which pass 1 absorbs the WAL partitions, together
     /// with the head offset probed for each.
@@ -7845,54 +7848,89 @@ internal sealed partial class BPlusLeafGrain
         List<int>? unprobed = null;
         Exception? firstProbeFault = null;
 
-        for (var p = 0; p < partitionCount; p++)
+        // Issue #6166: every probe is issued before any is awaited. Issued one at a
+        // time, the probes cost one coordinator round trip per partition under the
+        // activation's replay permit - about 215 ms of a cold activation that then read
+        // nothing, on every leaf of a large tree after a seed. The task array is reused.
+        if (_sweepHeadProbes is not { } probes || probes.Length != partitionCount)
+            probes = _sweepHeadProbes = new Task<long>[partitionCount];
+
+        var awaited = 0;
+        try
         {
-            // Outside the try, which would otherwise absorb it as a probe fault
-            // and fall through to a doomed ReplayPartitionAsync (issue #5100).
-            ThrowIfReplayCoordinatorWithdrawn();
-
-            try
+            for (var p = 0; p < partitionCount; p++)
             {
-                var head = await ReplaySliceReader.AwaitProviderReadAsync(
-                    grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{p}")
-                        .GetHeadOffsetAsync(cancellationToken), cancellationToken);
-
-                var checkpoint = checkpointOverride ?? GetPersistedCheckpointForPartition(p);
-                heads[p] = head;
-                probed[p] = true;
-
-                // A partition at the "nothing applied" sentinel (-1) has no
-                // backlog COMPARABLE WITH one that holds a real checkpoint.
-                // Its apparent gap is head + 1, which measures the whole shard
-                // partition's WAL rather than this leaf's own pending work:
-                // the materialiser's per-leaf range filter drops every entry
-                // outside this leaf's key range on iteration, so the real cost
-                // is bounded by the leaf's range, not by the head. Ranking a
-                // MIXED set on that number awards the single drain-eligible
-                // slot to the partition with the LEAST applied - and on legacy
-                // state, where every non-zero partition reads -1, it would do
-                // so systematically. LatticeFallOffLogDetector guards its own
-                // budget trigger with the same `checkpointOffset >= 0` test
-                // and for the same reason (the c2-vi split-sibling incident).
-                //
-                // This is about COMPARABILITY, not about the sentinel being
-                // unrankable in itself - see the all-sentinel case below.
-                comparable[p] = checkpoint >= 0;
-                backlogs[p] = comparable[p] && head > checkpoint ? head - checkpoint : 0L;
+                // Outside the try, which would otherwise absorb it as a probe fault
+                // and fall through to a doomed ReplayPartitionAsync (issue #5100).
+                ThrowIfReplayCoordinatorWithdrawn();
+                try
+                {
+                    probes[p] = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{p}")
+                        .GetHeadOffsetAsync(cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    probes[p] = Task.FromException<long>(ex);
+                }
             }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+
+            for (var p = 0; p < partitionCount; p++, awaited++)
             {
-                // Fail soft, per partition. Aborting the whole sweep here would
-                // be strictly worse than today: nothing has been banked yet, so
-                // a transient probe fault would cost every partition's progress
-                // rather than only its own. Swallowing it silently would be the
-                // fault-masking shape issue #2082 closed on the trimmed-prefix
-                // probe. So: degrade this partition's ordering only, keep its
-                // natural position, and log it.
-                (unprobed ??= []).Add(p);
-                firstProbeFault ??= ex;
-                ObserveReplayCoordinatorFault(ex);
+                ThrowIfReplayCoordinatorWithdrawn();
+
+                try
+                {
+                    var head = await ReplaySliceReader.AwaitProviderReadAsync(probes[p], cancellationToken);
+
+                    var checkpoint = checkpointOverride ?? GetPersistedCheckpointForPartition(p);
+                    heads[p] = head;
+                    probed[p] = true;
+
+                    // A partition at the "nothing applied" sentinel (-1) has no
+                    // backlog COMPARABLE WITH one that holds a real checkpoint.
+                    // Its apparent gap is head + 1, which measures the whole shard
+                    // partition's WAL rather than this leaf's own pending work:
+                    // the materialiser's per-leaf range filter drops every entry
+                    // outside this leaf's key range on iteration, so the real cost
+                    // is bounded by the leaf's range, not by the head. Ranking a
+                    // MIXED set on that number awards the single drain-eligible
+                    // slot to the partition with the LEAST applied - and on legacy
+                    // state, where every non-zero partition reads -1, it would do
+                    // so systematically. LatticeFallOffLogDetector guards its own
+                    // budget trigger with the same `checkpointOffset >= 0` test
+                    // and for the same reason (the c2-vi split-sibling incident).
+                    //
+                    // This is about COMPARABILITY, not about the sentinel being
+                    // unrankable in itself - see the all-sentinel case below.
+                    comparable[p] = checkpoint >= 0;
+                    backlogs[p] = comparable[p] && head > checkpoint ? head - checkpoint : 0L;
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Fail soft, per partition. Aborting the whole sweep here would
+                    // be strictly worse than today: nothing has been banked yet, so
+                    // a transient probe fault would cost every partition's progress
+                    // rather than only its own. Swallowing it silently would be the
+                    // fault-masking shape issue #2082 closed on the trimmed-prefix
+                    // probe. So: degrade this partition's ordering only, keep its
+                    // natural position, and log it.
+                    (unprobed ??= []).Add(p);
+                    firstProbeFault ??= ex;
+                    ObserveReplayCoordinatorFault(ex);
+                }
             }
+        }
+        finally
+        {
+            // A probe left unawaited by a withdrawal or a cancellation is observed, so its
+            // fault is not raised as unobserved; the array is cleared for the next sweep.
+            for (var p = awaited; p < partitionCount; p++)
+            {
+                if (probes[p] is { } pending && (!pending.IsCompleted || pending.IsFaulted))
+                    _ = pending.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            }
+
+            Array.Clear(probes);
         }
 
         if (unprobed is not null)
