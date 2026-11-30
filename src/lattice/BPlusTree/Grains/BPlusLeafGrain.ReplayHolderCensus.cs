@@ -179,9 +179,15 @@ internal sealed partial class BPlusLeafGrain
                 leaves = workingSet.RegisteredCount;
             }
 
+            // The live set the last gen2 collection found, and how many collections ago it
+            // ran: a gen2 far behind leaves gen2 garbage in the post-collection heap.
+            var background = GC.GetGCMemoryInfo(GCKind.Background);
+            var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+            var lastFull = background.Index >= blocking.Index ? background : blocking;
+            var pressureCap = workingSet.Pages.PressureCap;
             var heapDetail = string.Create(
                 CultureInfo.InvariantCulture,
-                $" heap.gen0.mib={genMib[0]} heap.gen1.mib={genMib[1]} heap.gen2.mib={genMib[2]} heap.loh.mib={genMib[3]} heap.poh.mib={genMib[4]} heap.frag.mib={gc.FragmentedBytes / MiB} heap.pinned={gc.PinnedObjectsCount} ws.budget.mib={workingSet.BudgetBytes / MiB} ws.leaf.mib={leafBytes / MiB} ws.ring.mib={ringBytes / MiB} ws.leaves={leaves} hydration.inflight.mib={LeafSnapshotHydrationAdmission.Shared.InFlightBytes / MiB}");
+                $" heap.gen0.mib={genMib[0]} heap.gen1.mib={genMib[1]} heap.gen2.mib={genMib[2]} heap.loh.mib={genMib[3]} heap.poh.mib={genMib[4]} heap.frag.mib={gc.FragmentedBytes / MiB} heap.pinned={gc.PinnedObjectsCount} ws.budget.mib={workingSet.BudgetBytes / MiB} ws.leaf.mib={leafBytes / MiB} ws.ring.mib={ringBytes / MiB} ws.leaves={leaves} hydration.inflight.mib={LeafSnapshotHydrationAdmission.Shared.InFlightBytes / MiB} heap.gen2gc.live.mib={lastFull.PromotedBytes / MiB} heap.gen2gc.behind={gc.Index - lastFull.Index} ws.ring.pressurecap.mib={(pressureCap == long.MaxValue ? -1 : pressureCap / MiB)}");
             write(AwaitDiagnostics.FormatLine(
                 "holders",
                 "wal.replay.permit",

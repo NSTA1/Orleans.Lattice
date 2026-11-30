@@ -144,6 +144,24 @@ internal static class ReplayHeapPressure
     internal static Func<ReplayHeapReading>? ReaderForTest;
 
     /// <summary>
+    /// Test-only replacement for <see cref="ReadPostCollectionHeapBytes"/>, so a rising or
+    /// level heap can be simulated without collecting.
+    /// </summary>
+    internal static Func<long>? PostCollectionReaderForTest;
+
+    /// <summary>
+    /// The heap the last collection left (<see cref="GCMemoryInfo.HeapSizeBytes"/>), the
+    /// figure the plateau restore compares (issue #6166). Unlike <see cref="Read"/> it
+    /// allocates, so it is read only on the paths that need it: a memory withhold, and a
+    /// clean replay inside the hysteresis band while memory permits are withheld.
+    /// </summary>
+    internal static long ReadPostCollectionHeapBytes()
+    {
+        var reader = Volatile.Read(ref PostCollectionReaderForTest);
+        return reader is not null ? reader() : GC.GetGCMemoryInfo().HeapSizeBytes;
+    }
+
+    /// <summary>
     /// Reads current heap occupancy against the resolved ceiling.
     /// <para>
     /// The occupancy term is <see cref="GC.GetTotalMemory(bool)"/> with

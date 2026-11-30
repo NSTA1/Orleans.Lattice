@@ -425,7 +425,9 @@ from this specification.**
   invalidation call, so only the per-serve check closes both. Shared pages are never mutated (A-d).
   Eviction, including the leaves' advisory demand declarations that order it (issue #5877),
   decides only which pages stay cached, never what a serve returns: a page that is not cached
-  is fetched, so demand changes the number of storage reads and not the refinement.
+  is fetched, so demand changes the number of storage reads and not the refinement. Heap
+  pressure (issue #6166) only lowers the bytes pages may occupy, and relief raises them again,
+  so it too changes reads and not what a serve returns.
   Before it fills a page for a filtered reader, the coordinator may ask the WAL shard to
   skip (issue #6166): the shard keeps, in memory and per activation, a summary of each
   contiguous run of offsets one append batch was assigned - a batch that waits mid-way

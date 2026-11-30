@@ -677,6 +677,9 @@ internal sealed partial class BPlusLeafGrain
             RetainedReplayMaxAgeForTest = null;
             Volatile.Write(ref _replayPermitWaitEwmaTicks, 0);
             Volatile.Write(ref _replayPermitWaitSample, 0);
+            Volatile.Write(ref _postCollectionHeapAtMemoryWithhold, 0);
+            Volatile.Write(ref ReplayHeapPressure.PostCollectionReaderForTest, null);
+            LeafResidentWorkingSet.Shared.Pages.ClearHeapPressureForTest();
             Volatile.Write(ref _lastReplayPermitProgress, 0);
             Volatile.Write(ref _lastReplayHolderProgress, 0);
             Volatile.Write(ref ReplayHeapPressure.ReaderForTest, null);
@@ -755,7 +758,77 @@ internal sealed partial class BPlusLeafGrain
             _replayServiceRateController?.Reset();
         }
         RecordReplayPermitAdaptation(LatticeMetrics.PermitAdaptationWithheld, trigger);
+        Volatile.Write(ref _postCollectionHeapAtMemoryWithhold, ReadPostCollectionHeapOrZero());
         return true;
+    }
+
+    /// <summary>
+    /// The heap the last collection had left when the memory arm last withheld a permit
+    /// (issue #6166), or 0 when none was read; compared by <see cref="IsMemoryPlateauRestorable"/>.
+    /// </summary>
+    private static long _postCollectionHeapAtMemoryWithhold;
+
+    /// <summary>The heap the last collection left, or 0 when it cannot be read; never throws.</summary>
+    private static long ReadPostCollectionHeapOrZero()
+    {
+        try
+        {
+            return ReplayHeapPressure.ReadPostCollectionHeapBytes();
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Whether a clean replay may restore a memory-withheld permit although occupancy is
+    /// still above the restore threshold (issue #6166): the heap is below the withholding
+    /// threshold, and the heap the last collection left has not risen since the arm last
+    /// withheld. Withholding admits fewer replays; it cannot shrink memory the replays do
+    /// not hold. A silo whose resident heap settled inside the band - every silo at 6M keys
+    /// - kept all but one permit withheld for good, because occupancy never fell below the
+    /// restore threshold. A heap still climbing, as run 10's did, restores nothing. Both
+    /// readings refine the model's <c>Restore</c>, whose guard is only <c>~pressure</c>.
+    /// Reads the collected heap only when a memory permit is withheld.
+    /// </summary>
+    /// <param name="heap">The occupancy reading the release judged by.</param>
+    internal static bool IsMemoryPlateauRestorable(ReplayHeapReading heap)
+    {
+        if (heap.CeilingBytes <= 0 || ReplayHeapPressure.IsPressured(heap))
+            return false;
+
+        if (Volatile.Read(ref _withheldReplayPermits) - Volatile.Read(ref _serviceWithheldReplayPermits)
+            - Volatile.Read(ref _storageWithheldReplayPermits) <= 0)
+            return false;
+
+        var atWithhold = Volatile.Read(ref _postCollectionHeapAtMemoryWithhold);
+        if (atWithhold <= 0)
+            return false;
+
+        var now = ReadPostCollectionHeapOrZero();
+        return now > 0 && now <= atWithhold;
+    }
+
+    /// <summary>
+    /// Moves the replay page cache's pressure cap with the heap reading (issue #6166):
+    /// pages give way while the heap is pressured and come back once it is not. Never throws.
+    /// </summary>
+    private static void AdjustReplayPagesForHeapPressure(bool pressured)
+    {
+        try
+        {
+            var pages = LeafResidentWorkingSet.Shared.Pages;
+            var now = Stopwatch.GetTimestamp();
+            if (pressured)
+                pages.YieldToHeapPressure(now);
+            else
+                pages.RecoverFromHeapPressure(now);
+        }
+        catch
+        {
+            // Advisory: the permit's disposition must not depend on the cache.
+        }
     }
 
     /// <summary>

@@ -203,13 +203,18 @@ public partial class BPlusLeafGrainTests
         // permit and never reaches the restore branch at all, so the clause would
         // hold for a build whose restore condition had been deleted outright.
         // Inside the band the restore branch is reached and declines, which is
-        // the behaviour actually under test.
+        // the behaviour actually under test. The heap the last collection left
+        // rises after the withhold, as an exhausting heap's does: a level one
+        // restores on a plateau (issue #6166; see the test after this one).
         var gate = await QuiescentReplayGateAsync();
+        var collected = 4L * 1024 * 1024 * 1024;
+        ReplayHeapPressure.PostCollectionReaderForTest = () => collected;
 
         Assert.That(
             BPlusLeafGrain.TryWithholdReplayPermitOnPressure(
                 LatticeMetrics.PermitAdaptationTriggerOccupancy),
             Is.True);
+        collected += 64L * 1024 * 1024;
         Assert.That(gate.Wait(0), Is.True,
             "instrument validation: the withheld permit must really leave the gate, or the "
             + "restoration assertion below would be about a permit that was never removed");
@@ -250,7 +255,76 @@ public partial class BPlusLeafGrainTests
         }
         finally
         {
+            ReplayHeapPressure.PostCollectionReaderForTest = null;
             DrainWithheldReplayPermits(gate);
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Clean_activation_restores_a_withheld_permit_inside_the_band_once_the_collected_heap_stops_rising()
+    {
+        // Issue #6166. A silo whose resident heap settled inside the band - above the
+        // restore threshold, below the withholding one - withheld all but one permit and
+        // kept them, though withholding replays could not shrink a heap the replays did not
+        // hold. A clean replay on a level collected heap restores one; a rising one does not
+        // (the test above).
+        var gate = await QuiescentReplayGateAsync();
+        var collected = 4L * 1024 * 1024 * 1024;
+        ReplayHeapPressure.PostCollectionReaderForTest = () => collected;
+        Assert.That(
+            BPlusLeafGrain.TryWithholdReplayPermitOnPressure(LatticeMetrics.PermitAdaptationTriggerOccupancy),
+            Is.True);
+        Assert.That(
+            BPlusLeafGrain.TryWithholdReplayPermitOnPressure(LatticeMetrics.PermitAdaptationTriggerOccupancy),
+            Is.True);
+        Assert.That(gate.Wait(0) && gate.Wait(0), Is.True, "instrument validation: both withheld permits left the gate");
+        var depressed = gate.CurrentCount;
+
+        try
+        {
+            using (SimulatedHeap(MidHysteresisBandBytes(RunTenHeapCeilingBytes), RunTenHeapCeilingBytes))
+            {
+                await ActivateWithCleanReplayAsync();
+            }
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(BPlusLeafGrain.WithheldReplayPermitsForTest, Is.EqualTo(1), "one withheld permit came back, not both");
+                Assert.That(gate.CurrentCount, Is.EqualTo(depressed + 1), "the restored permit is in the gate");
+            });
+        }
+        finally
+        {
+            ReplayHeapPressure.PostCollectionReaderForTest = null;
+            DrainWithheldReplayPermits(gate);
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task A_pressured_release_lowers_the_replay_page_cache_cap_and_a_relieved_one_lifts_it()
+    {
+        // Issue #6166: under occupancy pressure the replay page cache gives memory back,
+        // since withholding permits frees none the replays do not hold.
+        var gate = await QuiescentReplayGateAsync();
+        var pages = LeafResidentWorkingSet.Shared.Pages;
+        try
+        {
+            using (SimulatedHeap(RunTenHeapCeilingBytes / 10 * 9, RunTenHeapCeilingBytes))
+            {
+                await ActivateWithCleanReplayAsync();
+            }
+
+            Assert.That(pages.PressureCap, Is.EqualTo(ReplayPageLedger.MinPressureCapBytes), "the pressured release capped the pages");
+
+            pages.RecoverFromHeapPressure(System.Diagnostics.Stopwatch.GetTimestamp() + ReplayPageLedger.PressureStepTicks);
+            Assert.That(pages.PressureCap, Is.EqualTo(2 * ReplayPageLedger.MinPressureCapBytes), "a relieved reading doubles the cap back");
+        }
+        finally
+        {
+            DrainWithheldReplayPermits(gate);
+            pages.ClearHeapPressureForTest();
         }
     }
 

@@ -64,7 +64,85 @@ internal sealed class ReplayPageLedger
 
     private int _pageCount;
 
+    /// <summary>
+    /// The cap heap pressure has lowered page bytes to (issue #6166), or
+    /// <see cref="long.MaxValue"/> when none. Written under the lock; read without it
+    /// only to skip the lock when no pressure cap is set.
+    /// </summary>
+    private long _pressureCap = long.MaxValue;
+
+    /// <summary>When the pressure cap last moved, in stopwatch ticks; 0 before it first does.</summary>
+    private long _pressureStepAt;
+
+    /// <summary>The pressure cap never goes below this, so the ring still serves a cold wave.</summary>
+    internal const long MinPressureCapBytes = 64L * 1024 * 1024;
+
+    /// <summary>The pressure cap moves at most once per this interval, in either direction.</summary>
+    internal static readonly long PressureStepTicks = 2 * System.Diagnostics.Stopwatch.Frequency;
+
     internal ReplayPageLedger(LeafResidentWorkingSet owner) => _owner = owner;
+
+    /// <summary>The configured cap and the pressure cap, whichever is lower; under the lock.</summary>
+    private long CapLocked => Math.Min(_cap, _pressureCap);
+
+    /// <summary>The cap heap pressure has lowered page bytes to, or <see cref="long.MaxValue"/>.</summary>
+    internal long PressureCap => Volatile.Read(ref _pressureCap);
+
+    /// <summary>
+    /// Gives page bytes back under heap pressure (issue #6166): halves what pages may
+    /// occupy, never below <see cref="MinPressureCapBytes"/>, and evicts to it. Pages are a
+    /// cache, so this costs storage reads, never correctness; withholding replay permits
+    /// alone cannot free memory the replays do not hold. At most once per
+    /// <see cref="PressureStepTicks"/>.
+    /// </summary>
+    /// <param name="now">The current stopwatch timestamp.</param>
+    internal void YieldToHeapPressure(long now)
+    {
+        lock (Gate)
+        {
+            if (_pressureStepAt != 0 && now - _pressureStepAt < PressureStepTicks)
+                return;
+
+            var target = Math.Max(MinPressureCapBytes, Math.Min(_bytes, _pressureCap) / 2);
+            if (target >= _pressureCap)
+                return;
+
+            _pressureStepAt = now;
+            Volatile.Write(ref _pressureCap, target);
+            EvictLocked(long.MaxValue, now);
+        }
+    }
+
+    /// <summary>
+    /// Doubles a pressure cap back once the heap is no longer pressured (issue #6166),
+    /// lifting it altogether once it reaches half the working set's budget. At most once per
+    /// <see cref="PressureStepTicks"/>; takes no lock when no pressure cap is set.
+    /// </summary>
+    /// <param name="now">The current stopwatch timestamp.</param>
+    internal void RecoverFromHeapPressure(long now)
+    {
+        if (Volatile.Read(ref _pressureCap) == long.MaxValue)
+            return;
+
+        lock (Gate)
+        {
+            if (_pressureCap == long.MaxValue || now - _pressureStepAt < PressureStepTicks)
+                return;
+
+            _pressureStepAt = now;
+            Volatile.Write(ref _pressureCap, _pressureCap >= _owner.BudgetBytes / 4 ? long.MaxValue : _pressureCap * 2);
+        }
+    }
+
+    /// <summary>Lifts any pressure cap at once; test-only.</summary>
+    internal void ClearHeapPressureForTest()
+    {
+        lock (Gate)
+        {
+            Volatile.Write(ref _pressureCap, long.MaxValue);
+            _pressureStepAt = 0;
+        }
+    }
 
     /// <summary>The lock every page and demand mutation takes: the working set's own.</summary>
     internal object Gate => _owner.Gate;
@@ -139,7 +217,7 @@ internal sealed class ReplayPageLedger
     {
         lock (Gate)
         {
-            var room = Math.Min(_cap, _owner.BudgetBytes - _owner.LeafBytesLocked);
+            var room = Math.Min(CapLocked, _owner.BudgetBytes - _owner.LeafBytesLocked);
             return room <= 0 ? 0 : room / Math.Max(1, _rings.Count) / Math.Max(1, readers);
         }
     }
@@ -160,7 +238,7 @@ internal sealed class ReplayPageLedger
             if (ring.IsDetachedLocked)
                 return false;
 
-            var room = Math.Min(_cap, _owner.BudgetBytes - _owner.LeafBytesLocked);
+            var room = Math.Min(CapLocked, _owner.BudgetBytes - _owner.LeafBytesLocked);
             if (size > room)
                 return false;
 
@@ -213,7 +291,7 @@ internal sealed class ReplayPageLedger
     /// </summary>
     private void EvictLocked(long target, long now)
     {
-        var limit = Math.Min(target, _cap);
+        var limit = Math.Min(target, CapLocked);
         if (_bytes <= limit)
             return;
 
