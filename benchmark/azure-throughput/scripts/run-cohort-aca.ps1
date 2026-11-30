@@ -52,6 +52,12 @@
 	cohort meanwhile; the deferred harvest is pinned to this cohort's
 	execution name and silo revision, so overlapping it changes nothing about
 	what is measured. Without it the harvest runs inline, as before.
+
+.PARAMETER RawSiloDiagnostics
+	Harvest the silo's await-diag stream unreduced. By default the harvest
+	drops '[await-diag] state=pending' and 'state=suppressed' lines and keeps
+	only the latest 'state=census' line per replica, region and minute (no
+	grader reads them); this switch keeps every line.
 #>
 [CmdletBinding()]
 param(
@@ -324,7 +330,8 @@ param(
 	# assumes the seed sustains at least -PreseedKeysPerSecFloor keys/s.
 	[ValidateRange(0, 86400)][int] $PreseedStallSec = 0,
 	[ValidateRange(10, 100000)][int] $PreseedKeysPerSecFloor = 1000,
-	[switch] $DeferHarvest
+	[switch] $DeferHarvest,
+	[switch] $RawSiloDiagnostics
 )
 
 $ErrorActionPreference = 'Stop'
@@ -637,6 +644,7 @@ try {
 		logPath         = $logPath
 		freezeWedgeSec  = $FreezeWedgeSec
 		walAccounts     = $WalAccounts
+		rawDiagnostics  = [bool]$RawSiloDiagnostics
 		storageAccounts = @(Get-AcaCohortStorageAccounts -Context $ctx -WalAccounts $WalAccounts | ForEach-Object { [ordered]@{ name = $_.Name; role = $_.Role } })
 	}
 	$pendingPath = "$logPath.pending.json"

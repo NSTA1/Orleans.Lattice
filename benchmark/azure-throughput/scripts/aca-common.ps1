@@ -1486,6 +1486,105 @@ function Get-AcaJobLog {
 	}
 }
 
+function ConvertTo-AcaUtcDateTime {
+	<#
+	.SYNOPSIS
+		Normalise a Log Analytics timestamp (a DateTime from ConvertFrom-Json,
+		or an ISO-8601 string) to a UTC DateTime.
+	#>
+	[CmdletBinding()] param([Parameter(Mandatory)][AllowNull()][object] $Value)
+	if ($Value -is [datetime]) {
+		if ($Value.Kind -eq [DateTimeKind]::Local) { return $Value.ToUniversalTime() }
+		if ($Value.Kind -eq [DateTimeKind]::Unspecified) { return [datetime]::SpecifyKind($Value, [DateTimeKind]::Utc) }
+		return $Value
+	}
+	return [DateTimeOffset]::Parse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
+function Get-AcaSiloLogSlicePlan {
+	<#
+	.SYNOPSIS
+		Split a silo-log harvest into per-replica time slices, each small
+		enough to fetch in one Log Analytics query.
+	.DESCRIPTION
+		Pure: takes the planner's per-replica, per-minute counts and returns
+		the slices, so it is tested without Azure. Each replica's minutes are
+		packed, in time order, into contiguous slices of at most -MaxRows rows
+		and -MaxBytes bytes of log text. Boundaries fall on whole minutes, so
+		the census reduction's one-minute bins never straddle two slices. A
+		replica's first slice starts at the window start and its last ends at
+		the window end (inclusive), so together the slices cover the whole
+		window and a row cannot fall between two of them. A single minute
+		over either bound becomes a slice of its own, which the fetch pages.
+	.OUTPUTS
+		Objects with Replica, StartUtc, EndUtc, EndInclusive, Rows, Bytes,
+		ordered by replica (ordinal) then start.
+	#>
+	[CmdletBinding()] param(
+		[AllowEmptyCollection()][object[]] $Counts,
+		[Parameter(Mandatory)][datetime] $SinceUtc,
+		[Parameter(Mandatory)][datetime] $UntilUtc,
+		[ValidateRange(1, 500000)][long] $MaxRows = 50000,
+		[ValidateRange(1, [long]::MaxValue)][long] $MaxBytes = 16MB
+	)
+	$since = ConvertTo-AcaUtcDateTime $SinceUtc
+	$until = ConvertTo-AcaUtcDateTime $UntilUtc
+	$byReplica = [System.Collections.Generic.SortedDictionary[string, System.Collections.Generic.List[object]]]::new([StringComparer]::Ordinal)
+	foreach ($c in @($Counts)) {
+		if ($null -eq $c -or [long]$c.n -le 0) { continue }
+		$r = [string]$c.ContainerGroupName_s
+		if (-not $byReplica.ContainsKey($r)) { $byReplica[$r] = [System.Collections.Generic.List[object]]::new() }
+		$byReplica[$r].Add([pscustomobject]@{ Minute = (ConvertTo-AcaUtcDateTime $c.m); Rows = [long]$c.n; Bytes = [long]$c.bytes })
+	}
+	$plan = [System.Collections.Generic.List[object]]::new()
+	foreach ($r in $byReplica.Keys) {
+		$minutes = @($byReplica[$r] | Sort-Object -Property Minute)
+		$groups = [System.Collections.Generic.List[object]]::new()
+		$cur = $null
+		foreach ($m in $minutes) {
+			if ($null -ne $cur -and (($cur.Rows + $m.Rows) -gt $MaxRows -or ($cur.Bytes + $m.Bytes) -gt $MaxBytes)) {
+				$groups.Add($cur); $cur = $null
+			}
+			if ($null -eq $cur) { $cur = [pscustomobject]@{ Start = $m.Minute; Rows = 0L; Bytes = 0L } }
+			$cur.Rows += $m.Rows; $cur.Bytes += $m.Bytes
+		}
+		if ($null -ne $cur) { $groups.Add($cur) }
+		for ($i = 0; $i -lt $groups.Count; $i++) {
+			$last = $i -eq $groups.Count - 1
+			$plan.Add([pscustomobject]@{
+				Replica      = $r
+				StartUtc     = if ($i -eq 0) { $since } else { $groups[$i].Start }
+				EndUtc       = if ($last) { $until } else { $groups[$i + 1].Start }
+				EndInclusive = $last
+				Rows         = $groups[$i].Rows
+				Bytes        = $groups[$i].Bytes
+			})
+		}
+	}
+	return $plan.ToArray()
+}
+
+function Merge-AcaSiloLogRows {
+	<#
+	.SYNOPSIS
+		Merge silo-log rows fetched by independent slices into one
+		deterministic order: TimeGenerated, then replica, then line text
+		(ordinal) - the order the single global query used to impose.
+	#>
+	[CmdletBinding()] param([AllowEmptyCollection()][object[]] $Rows)
+	$items = @($Rows | Where-Object { $null -ne $_ })
+	if ($items.Count -eq 0) { return }
+	$keys = [string[]]::new($items.Count)
+	for ($i = 0; $i -lt $items.Count; $i++) {
+		$ticks = (ConvertTo-AcaUtcDateTime $items[$i].TimeGenerated).Ticks
+		$keys[$i] = $ticks.ToString('D20', [System.Globalization.CultureInfo]::InvariantCulture) + [char]0 + [string]$items[$i].ContainerGroupName_s + [char]0 + [string]$items[$i].Log_s
+	}
+	$arr = [object[]]$items
+	# Cast explicitly: the generic overload PowerShell otherwise binds sorts a copy of the items.
+	[Array]::Sort([Array]$keys, [Array]$arr, [System.Collections.IComparer][StringComparer]::Ordinal)
+	return $arr
+}
+
 function Get-AcaSiloLog {
 	<#
 	.SYNOPSIS
@@ -1523,23 +1622,50 @@ function Get-AcaSiloLog {
 		Orleans' 'Failed to address message' error (Orleans.Messaging[100071])
 		is counted rather than harvested. Parking the silos makes every
 		in-flight message unroutable at once, and at six silos that logged
-		124,000 copies (208 MB) in 30 seconds, after the measurement: paged
-		200 rows at a time, the harvest took about 40 minutes per cohort.
+		124,000 copies (208 MB) in 30 seconds, after the measurement.
 		Each replica's copies become one '[aca-silo ...] suppressed N' line
 		with the first and last timestamp, so the burst stays visible.
 		Orleans' 'Dropping expired message' warning
 		(Orleans.Messaging[101038], Messaging_DroppingExpiredMessage) is
 		treated the same way: an overloaded large-tree cohort logged more than
-		21,000 per replica, about 294,000 silo lines in all, which hit the
-		harvest's then 200,000-row limit (now 500,000). Each suppressed event id gets its own
-		line per replica.
+		21,000 per replica. Each suppressed event id gets its own line per
+		replica.
+
+		With -IncludeDiagnostics the await-diag watchdog's repetitive lines
+		are also reduced server-side unless -RawDiagnostics is given:
+		`[await-diag] state=pending` and `state=suppressed` lines (periodic
+		re-reports of waits still in flight, and of rate-limited done lines)
+		are dropped, and `[await-diag] state=census` lines are cut to the
+		latest per replica, census name and UTC minute. `done`, `holder` and
+		`holders` lines, and every other line, are kept. No grader reads the
+		dropped lines; the per-minute census keeps any time split possible.
+
+		The harvest is planned, then fetched in parallel. All queries share
+		one ingestion snapshot (ingestion_time() <= a time pinned once), so
+		the slices describe one consistent set of rows. A planner query
+		counts rows and bytes per replica per minute; Get-AcaSiloLogSlicePlan
+		packs them into per-replica time slices under -SliceMaxRows rows and
+		16 MB; the slices run -ThrottleLimit at a time, each with transient
+		retries; and Merge-AcaSiloLogRows restores the global order. The
+		previous form paged one globally ordered query 5,000 rows at a time,
+		and every page re-ran and re-sorted the whole window: a 550,000-line
+		harvest took about 1.5 hours. A slice is paged only when one minute
+		of one replica exceeds the slice bound.
+
+		-OnlyPrefixes restricts the harvest to lines starting with one of the
+		given prefixes (the fast-path census and holders query) and skips the
+		suppressed-event count.
 	#>
 	[CmdletBinding()] param(
 		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
 		[Parameter(Mandatory)][datetime] $SinceUtc,
 		[Parameter(Mandatory)][datetime] $UntilUtc,
 		[string] $RevisionName,
-		[switch] $IncludeDiagnostics
+		[switch] $IncludeDiagnostics,
+		[switch] $RawDiagnostics,
+		[string[]] $OnlyPrefixes,
+		[ValidateRange(1, 32)][int] $ThrottleLimit = 8,
+		[ValidateRange(100, 200000)][int] $SliceMaxRows = 50000
 	)
 	# Single line - see the rationale in Get-AcaJobLog. A multi-line query is
 	# truncated to a bare table scan by az.cmd, which is precisely how this
@@ -1554,39 +1680,89 @@ function Get-AcaSiloLog {
 	$noise = (@($suppressedEvents | ForEach-Object { "Log_s contains 'Messaging[$($_.Id)]'" }) -join ' or ')
 	$eventCase = 'case(' + (@($suppressedEvents | ForEach-Object { "Log_s contains 'Messaging[$($_.Id)]', '$($_.Id)'" }) -join ', ') + ", '')"
 	$lineFilter = if ($IncludeDiagnostics) { " | where not($noise)" } else { " | where Log_s startswith '[phaseA]'" }
-	# Freeze ingestion membership across pages, and keep each response well
-	# below Log Analytics' size limit: it can truncate before the row limit.
-	$snapshot = [datetime]::UtcNow.ToString('o')
-	$baseQuery = "ContainerAppConsoleLogs_CL | where TimeGenerated between (datetime($($SinceUtc.ToString('o'))) .. datetime($($UntilUtc.ToString('o')))) | where ingestion_time() <= datetime($snapshot) | where ContainerAppName_s == '$($Context.siloApp)'$revFilter$lineFilter | project TimeGenerated, ContainerGroupName_s, Log_s | order by TimeGenerated asc, ContainerGroupName_s asc, Log_s asc | serialize row = row_number()"
-	# Every page re-runs the full ordered query, so the harvest is quadratic in
-	# pages: 200-row pages took over 30 minutes for a 190k-row diag cohort.
-	# 5,000 rows of console text stays a few MB, well under the response cap.
-	$pageSize = 5000
-	$rows = [System.Collections.Generic.List[object]]::new()
-	for ($offset = 0; ; $offset += $pageSize) {
-		$kql = "$baseQuery | where row > $offset and row <= $($offset + $pageSize) | project-away row"
-		$json = Invoke-Az @(
-			'monitor', 'log-analytics', 'query',
-			'--workspace', $Context.workspaceId,
-			'--analytics-query', $kql,
-			'-o', 'json'
-		) -AllowFailure -TransientRetries 3
-		if ($LASTEXITCODE -ne 0) { throw "[aca] silo log query failed. Query: $kql" }
-		# @() around the whole if: an if-statement assignment unrolls its
-		# value, so an empty page ('[]', the page after a harvest whose row
-		# count is an exact multiple of the page size) arrives as $null, and
-		# $null.Count throws under strict mode, failing the cohort's harvest.
-		$page = @(if ($json -and $json.Trim()) { $json | ConvertFrom-Json -ErrorAction Stop })
-		foreach ($row in $page) { $rows.Add($row) }
-		if ($page.Count -lt $pageSize) { break }
-		if ($rows.Count -ge 500000) { throw '[aca] silo log query reached its row limit; diagnostics may be truncated.' }
+	if ($OnlyPrefixes) {
+		$lineFilter += ' | where ' + (@($OnlyPrefixes | ForEach-Object { "Log_s startswith '$($_ -replace "'", "\'")'" }) -join ' or ')
 	}
+	$reduce = $IncludeDiagnostics -and -not $RawDiagnostics
+	if ($reduce) {
+		$lineFilter += " | where not(Log_s startswith '[await-diag] state=pending ' or Log_s startswith '[await-diag] state=suppressed ')"
+	}
+	# Freeze ingestion membership across every query of the harvest.
+	$snapshot = [datetime]::UtcNow.ToString('o')
+	$windowFilter = "where TimeGenerated between (datetime($($SinceUtc.ToString('o'))) .. datetime($($UntilUtc.ToString('o')))) | where ingestion_time() <= datetime($snapshot) | where ContainerAppName_s == '$($Context.siloApp)'$revFilter"
+	# The rows of one replica and time range, reduced, as TimeGenerated,
+	# ContainerGroupName_s, Log_s. Census lines keep the latest per replica,
+	# census name (the third space-separated token, 'region=<name>') and minute.
+	$source = {
+		param([string] $Range)
+		$base = "ContainerAppConsoleLogs_CL | $windowFilter$Range$lineFilter | project TimeGenerated, ContainerGroupName_s, Log_s"
+		if (-not $reduce) { return $base }
+		$census = "Log_s startswith '[await-diag] state=census '"
+		return "let src = $base; union (src | where not($census)), (src | where $census | summarize arg_max(TimeGenerated, Log_s) by ContainerGroupName_s, cn = tostring(split(Log_s, ' ')[2]), cm = bin(TimeGenerated, 1m) | project TimeGenerated, ContainerGroupName_s, Log_s)"
+	}
+	$query = {
+		param([string] $Kql, [string] $What)
+		$json = Invoke-Az @('monitor', 'log-analytics', 'query', '--workspace', $Context.workspaceId, '--analytics-query', $Kql, '-o', 'json') -AllowFailure -TransientRetries 3
+		if ($LASTEXITCODE -ne 0) { throw "[aca] silo log $What query failed. Query: $Kql" }
+		# @() around the whole if: an if-statement assignment unrolls its
+		# value, so an empty result ('[]') arrives as $null, and $null.Count
+		# throws under strict mode, failing the cohort's harvest.
+		return , @(if ($json -and $json.Trim()) { $json | ConvertFrom-Json -ErrorAction Stop })
+	}
+
+	$planKql = "$(& $source '') | summarize n = count(), bytes = sum(strlen(Log_s)) by ContainerGroupName_s, m = bin(TimeGenerated, 1m) | order by ContainerGroupName_s asc, m asc"
+	$counts = & $query $planKql 'plan'
+	$plan = @(Get-AcaSiloLogSlicePlan -Counts $counts -SinceUtc $SinceUtc -UntilUtc $UntilUtc -MaxRows $SliceMaxRows)
+	$planned = 0L; foreach ($s in $plan) { $planned += $s.Rows }
+	if ($planned -ge 3000000) { throw "[aca] silo log harvest of $planned rows exceeds its 3,000,000-row limit; diagnostics would be truncated." }
+	$sliceQueries = @(foreach ($s in $plan) {
+		$end = if ($s.EndInclusive) { '<=' } else { '<' }
+		$range = " | where ContainerGroupName_s == '$($s.Replica)' and TimeGenerated >= datetime($($s.StartUtc.ToString('o'))) and TimeGenerated $end datetime($($s.EndUtc.ToString('o')))"
+		$kql = & $source $range
+		# A slice over the bound is one minute of one replica too large to
+		# split further: page it, ordered, within the slice only.
+		$pages = [Math]::Max(1, [int][Math]::Ceiling($s.Rows / [double]$SliceMaxRows))
+		if ($pages -eq 1) { $kql }
+		else {
+			for ($p = 0; $p -lt $pages; $p++) {
+				"$kql | order by TimeGenerated asc, Log_s asc | serialize row = row_number() | where row > $($p * $SliceMaxRows) and row <= $(($p + 1) * $SliceMaxRows) | project-away row"
+			}
+		}
+	})
+
+	$fetched = [System.Collections.Generic.List[object]]::new()
+	if ($ThrottleLimit -le 1 -or $sliceQueries.Count -le 1) {
+		foreach ($kql in $sliceQueries) { foreach ($row in (& $query $kql 'slice')) { $fetched.Add($row) } }
+	} else {
+		# Runspaces start empty: carry the az helpers in by definition.
+		$defs = @{}
+		foreach ($f in 'Invoke-Az', 'Test-AzTransientFailure', 'Complete-AzOutput') { $defs[$f] = (Get-Item "function:$f").ScriptBlock.ToString() }
+		$workspace = [string]$Context.workspaceId
+		$results = @($sliceQueries | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
+			$d = $using:defs
+			foreach ($k in $d.Keys) { Set-Item -Path "function:$k" -Value ([scriptblock]::Create($d[$k])) }
+			$kql = $_
+			try {
+				$json = Invoke-Az @('monitor', 'log-analytics', 'query', '--workspace', $using:workspace, '--analytics-query', $kql, '-o', 'json') -AllowFailure -TransientRetries 3
+				if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
+				[pscustomobject]@{ Kql = $kql; Error = $null; Rows = @(if ($json -and $json.Trim()) { $json | ConvertFrom-Json -ErrorAction Stop }) }
+			} catch {
+				[pscustomobject]@{ Kql = $kql; Error = [string]$_; Rows = @() }
+			}
+		})
+		$failed = @($results | Where-Object { $_.Error })
+		if ($failed.Count -gt 0) { throw "[aca] silo log slice query failed ($($failed[0].Error)). Query: $($failed[0].Kql)" }
+		foreach ($r in $results) { foreach ($row in @($r.Rows)) { $fetched.Add($row) } }
+	}
+	if ($fetched.Count -ne $planned) {
+		Write-Warning "[aca] silo log harvest fetched $($fetched.Count) row(s) against $planned planned from $($sliceQueries.Count) slice query(ies)."
+	}
+	$rows = @(Merge-AcaSiloLogRows -Rows $fetched.ToArray())
+
 	$suppressed = @()
-	if ($IncludeDiagnostics) {
-		$countQuery = "ContainerAppConsoleLogs_CL | where TimeGenerated between (datetime($($SinceUtc.ToString('o'))) .. datetime($($UntilUtc.ToString('o')))) | where ingestion_time() <= datetime($snapshot) | where ContainerAppName_s == '$($Context.siloApp)'$revFilter | where $noise | extend e = $eventCase | summarize n = count(), t0 = min(TimeGenerated), t1 = max(TimeGenerated) by ContainerGroupName_s, e | order by ContainerGroupName_s asc, e asc"
-		$json = Invoke-Az @('monitor', 'log-analytics', 'query', '--workspace', $Context.workspaceId, '--analytics-query', $countQuery, '-o', 'json') -AllowFailure -TransientRetries 3
-		if ($LASTEXITCODE -ne 0) { throw "[aca] silo log count query failed. Query: $countQuery" }
-		$counts = @(if ($json -and $json.Trim()) { $json | ConvertFrom-Json -ErrorAction Stop })
+	if ($IncludeDiagnostics -and -not $OnlyPrefixes) {
+		$countQuery = "ContainerAppConsoleLogs_CL | $windowFilter | where $noise | extend e = $eventCase | summarize n = count(), t0 = min(TimeGenerated), t1 = max(TimeGenerated) by ContainerGroupName_s, e | order by ContainerGroupName_s asc, e asc"
+		$counts = & $query $countQuery 'count'
 		$suppressed = @($counts | Where-Object { $_ -and [long]$_.n -gt 0 } | ForEach-Object {
 			$row = $_
 			$id = [string]$row.e
