@@ -245,8 +245,14 @@ population remains publishable; excluded or failed attempted rows become `_pendi
 instead of inheriting old measurements, while unattempted rows remain intact.
 Layer 3 logs retain silo diagnostics with time and replica identity, scoped to the
 cohort revision. Non-phaseA silo lines are prefixed to keep them out of the producer
-throughput series. Harvest uses 5,000-row pages under a fixed ingestion snapshot to
-avoid Log Analytics' response-size truncation; malformed responses fail explicitly.
+throughput series. Harvest pins one ingestion snapshot, plans slices per replica and time from a
+per-minute row and byte count, fetches them in parallel (each well under Log
+Analytics' response limits) and merges them by time, replica and line; malformed
+responses fail explicitly. Await-diag `state=pending` and `state=suppressed` lines
+are dropped server-side and census lines kept at the latest per replica, census
+name and minute, unless the cohort ran with `run-cohort-aca.ps1 -RawSiloDiagnostics`.
+The verdict is printed (`[cohort] early verdict=`) and a `<cohort log>.fast.log`
+written before the full silo harvest.
 
 In atomic modes each saga is its own flush unit: it takes its own
 `BENCH_FLUSH_CONCURRENCY` slot, is retried on its own, and is counted in `ops` or

@@ -46,7 +46,7 @@ parameters file. The folder also holds dot-sourced helper modules (`_run-cohort-
 of a Layer 3 cohort, see below) and parameterless self-tests of the grading logic, run with
 `pwsh -File` (`Test-CohortVerdict.ps1`, `Test-Layer3PreseedReport.ps1`,
 `Test-Layer3UnseededRetry.ps1`, `Test-ProducerBoundReport.ps1`, `Test-PerformanceReportHarness.ps1`,
-`Test-Layer3StorageMetrics.ps1`, `Test-Layer3OverlapHarvest.ps1`, `Test-Layer3Chart.ps1`, `Test-TreeSizeReport.ps1`,
+`Test-Layer3StorageMetrics.ps1`, `Test-Layer3OverlapHarvest.ps1`, `Test-Layer3SliceHarvest.ps1`, `Test-Layer3Chart.ps1`, `Test-TreeSizeReport.ps1`,
 `Test-AcaTransientReconcile.ps1`). The Layer 3 sweep itself is
 driven by `benchmark/performance-report.ps1 -Layer 3`, which calls `run-cohort-aca.ps1` per cohort.
 Between cohorts, `Set-AcaSiloCount` (in `aca-common.ps1`) does not return until every superseded
@@ -286,7 +286,7 @@ the cohort log. Orleans' `Failed to address message` errors (`Orleans.Messaging[
 one `[aca-silo ...] suppressed N` line per replica and event id. Parking six silos
 logged 124,000 of the first in 30 s (#5100), which the then 200-row paging took about 40 minutes to
 fetch, and an overloaded large-tree cohort logged over 21,000 of the second per replica,
-past the harvest's then 200,000-row limit. Pages are now 5,000 rows and the limit 500,000: each page re-runs the whole ordered query, so small pages made a 190,000-row diagnostic harvest take over 30 minutes. With `-DeferHarvest` it returns after parking instead, leaving
+past the harvest's then 200,000-row limit. Paging re-ran and re-sorted the whole window per page, so a 550,000-line harvest took about 1.5 hours. The harvest now pins one ingestion snapshot, counts rows and bytes per replica per minute, plans slices of at most 50,000 rows and 16 MB each (`Get-AcaSiloLogSlicePlan`), fetches them in parallel (`ForEach-Object -Parallel`, throttle 8, each with transient retries; a slice the count undershot is paged within itself only) and merges them by time, replica and line (`Merge-AcaSiloLogRows`). A harvest of 3,000,000 rows or more fails. By default it also drops `[await-diag] state=pending` and `state=suppressed` lines server-side and keeps census lines at the latest per replica, census name and minute (enough for a pre/post-activation split); `-RawSiloDiagnostics` keeps the raw stream. Every grade input is a producer line, so `complete-cohort-aca.ps1` prints `[cohort] early verdict=..` and writes `<cohort log>.fast.log` (producer lines plus the census and holders lines, via `Get-AcaSiloLog -OnlyPrefixes`) before the full silo harvest; the final verdict is the same. With `-DeferHarvest` it returns after parking instead, leaving
 `complete-cohort-aca.ps1 -PendingHarvestPath <path>` to the caller. The silos are scaled back to
 zero in a `finally` either way. Its load parameters are **per silo**, so every cell offers the
 same load per silo.
@@ -324,6 +324,7 @@ same load per silo.
 | `-SettleSec <N>` | `30` | Wait after scaling for cluster membership before the producer starts. |
 | `-FreezeWedgeSec <N>` | `60` | Longest tolerated mid-run freeze (cumulative ops not advancing while work is in flight) before the cell is graded `WEDGE` rather than `HEALTHY`; `0` disables the check. |
 | `-WalAccounts <1..8>` | `1` | Storage accounts the cohort's WAL partitions are spread across (`BENCH_WAL_ACCOUNTS` on silos and producer): the primary plus `WalAccounts-1` extra accounts. Fails before anything bills if the rig has fewer (`deploy-aca.ps1 -WalAccountCount`). `-ResetStorage` also empties every extra account. |
+| `-RawSiloDiagnostics` | off | Harvest the raw silo diagnostic stream: keep await-diag `state=pending` / `state=suppressed` lines and every census line, which the harvest otherwise reduces server-side. Recorded in the pending-harvest descriptor. |
 | `-DeferHarvest` | off | Return once the producer has finished and the silos are parked, with `PendingHarvestPath` on the returned object; run `complete-cohort-aca.ps1 -PendingHarvestPath <path>` later to harvest, grade and write the log. The harvest is pinned to the cohort's execution name and silo revision, so its timing changes nothing measured. |
 | `-PreseedKeyCount <N>` / `-PreseedStartOffset <N>` | `0` / `0` | Read modes only: `BENCH_PRESEED_KEY_COUNT` / `BENCH_PRESEED_START_OFFSET` on the producer. Seed `N` keys (`0` = the fleet) starting at key index `offset`, so a cohort extends a tree an earlier cohort seeded (pair with the same `-TreeId`, `-WalTable`, `-GrainStateTable` and `-ResetStorage:$false`, which also suffixes `BENCH_CLUSTER_ID` with a per-cohort stamp). The execution ceiling and the job's `--replica-timeout` widen by the seed's keys over 300 k. |
 | `-PreseedSkip` | off | Read modes only: `BENCH_PRESEED_SKIP=1`, reuse the tree as already seeded to `-PreseedKeyCount` (`[producer] preseed ... method=reuse segmentEntries=0`). |
@@ -451,7 +452,7 @@ table. Tables state the usable throughput cohort count per row, and a failed att
 cannot preserve an older result under the new run's metadata.
 
 Layer 3 harvest retains revision-scoped silo diagnostics with timestamp and replica identity
-in 5,000-row pages under one ingestion snapshot. Non-phaseA lines carry an `[aca-silo ...]`
+in parallel per-replica time slices under one ingestion snapshot. Non-phaseA lines carry an `[aca-silo ...]`
 prefix so they cannot pollute the producer throughput series. The `set-point-mv` view name
 is `bench-{treeId}` for both registration and lag reporting, isolating durable checkpoints
 between cohorts that rotate their source tree but retain VM grain-state storage.
