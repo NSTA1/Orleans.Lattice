@@ -583,11 +583,65 @@ internal sealed class LeafReplayCoordinatorGrain(
         if (ring is null)
             return;
 
+        cancellationToken.ThrowIfCancellationRequested();
         var started = AwaitDiagnostics.StartedAt();
-        var incarnation = await _reader!.GetIncarnationAsync(_treeId!, _shardIndex, cancellationToken);
+        var incarnation = await ReadIncarnationAsync();
         AwaitDiagnostics.Elapsed("leaf.replay.coordinator.incarnation", "leaf.replay.coordinator.incarnation.us", started);
         if (ring.Incarnation != incarnation)
             ring.Reset(incarnation);
+    }
+
+    private Task<long>? _incarnationInFlight;
+    private Task<long>? _incarnationNext;
+    private Func<ValueTask<long>>? _readIncarnation;
+
+    /// <summary>Partition incarnation reads issued, for tests (issue #6166).</summary>
+    internal long IncarnationReadsForTest { get; private set; }
+
+    /// <summary>
+    /// Reads the partition incarnation, sharing one read among the requests that ask
+    /// while another read is in flight (issue #6166). A read issued before a request
+    /// arrived could predate an advance that request must observe, so a request never
+    /// joins the read in flight: it joins the next one, which is issued once that read
+    /// completes and so after every request that joined it. Every serve and fill therefore
+    /// still observes an incarnation read issued after it asked (conditions I2 and I3),
+    /// while a burst of concurrent serves costs two reads rather than one each. Runs in
+    /// the grain's turns, so the two fields need no synchronisation.
+    /// </summary>
+    internal ValueTask<long> ReadIncarnationAsync()
+    {
+        var inFlight = _incarnationInFlight;
+        if (inFlight is null || inFlight.IsCompleted)
+            return IssueIncarnationRead();
+        return new ValueTask<long>(_incarnationNext ??= ReadIncarnationAfterAsync(inFlight));
+    }
+
+    private ValueTask<long> IssueIncarnationRead()
+    {
+        IncarnationReadsForTest++;
+        if (AwaitDiagnostics.Enabled)
+            AwaitDiagnostics.Count("leaf.replay.coordinator.incarnation.read");
+        var read = _reader!.GetIncarnationAsync(_treeId!, _shardIndex, CancellationToken.None);
+        if (read.IsCompleted)
+            return read;
+        var task = read.AsTask();
+        _incarnationInFlight = task;
+        return new ValueTask<long>(task);
+    }
+
+    private async Task<long> ReadIncarnationAfterAsync(Task<long> inFlight)
+    {
+        try
+        {
+            await inFlight;
+        }
+        catch
+        {
+            // Its own requests observe its fault; this read is issued regardless.
+        }
+
+        _incarnationNext = null;
+        return await IssueIncarnationRead();
     }
 
     private async Task<(ReplayPage? Page, bool Stale)> FillOrJoinAsync(
@@ -633,7 +687,7 @@ internal sealed class LeafReplayCoordinatorGrain(
     {
         try
         {
-            return await ring.FillAsync(_reader!, _treeId!, _shardIndex, fromExclusive, toInclusive, budget);
+            return await ring.FillAsync(_reader!, _treeId!, _shardIndex, fromExclusive, toInclusive, budget, _readIncarnation ??= ReadIncarnationAsync);
         }
         catch (Exception ex)
         {

@@ -422,7 +422,10 @@ from this specification.**
   mismatch dropping the ring. A same-id reset whose leaves restart low would otherwise hit
   pages inside the old coverage without a fill and be served stale entries at reused
   offsets, and a transient duplicate coordinator activation is beyond the reach of any
-  invalidation call, so only the per-serve check closes both. Shared pages are never mutated (A-d).
+  invalidation call, so only the per-serve check closes both. Concurrent serves and fills
+  may share one incarnation read, but only one issued after each of them asked (issue
+  #6166), never the read already in flight when it asked, so every check still observes
+  the incarnation at a point inside its own serve or fill. Shared pages are never mutated (A-d).
   Eviction, including the leaves' advisory demand declarations that order it (issue #5877),
   decides only which pages stay cached, never what a serve returns: a page that is not cached
   is fetched, so demand changes the number of storage reads and not the refinement. Heap
@@ -457,6 +460,7 @@ from this specification.**
   `LeafReplayCoordinatorGrainTests.A_reset_that_lands_while_a_page_is_read_never_inserts_that_page`,
   `LeafReplayCoordinatorGrainTests.A_same_id_reset_then_regrow_serves_requests_inside_the_old_coverage_from_storage`,
   `LeafReplayCoordinatorGrainTests.A_duplicate_coordinator_activation_never_serves_pre_reset_pages_after_a_reset`,
+  `LeafReplayCoordinatorGrainTests.Concurrent_requests_share_one_incarnation_read_issued_after_they_asked`,
   `WalShardIncarnationSiteTests.Every_wal_reset_path_advances_the_partition_incarnation_before_new_appends`,
   `LeafReplayCoordinatorGrainTests.One_leafs_apply_leaves_another_leafs_slice_byte_identical`,
   `LeafReplayCoordinatorGrainTests.A_waiter_past_the_aging_bound_issues_its_own_fill`
@@ -478,7 +482,7 @@ from this specification.**
   `LeafReplayCoordinatorGrainTests.A_reader_owning_scattered_records_crosses_the_window_with_few_skip_plans_in_one_call`,
   `ReplayPageRingColdRestartCensusTests.A_range_only_reader_passes_batches_stamped_for_other_shards_without_reading_them`,
   and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.
-  Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
+  Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `LeafReplayCoordinatorGrain.ReadIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
 - **Scheduling and admission.** Weak fairness applies to `ScheduleReplay`, then
   to a requested `ReadStep`, not to an unsolicited WAL read. Each read consumes
   its request. The timer must be enabled and registered after durable identity

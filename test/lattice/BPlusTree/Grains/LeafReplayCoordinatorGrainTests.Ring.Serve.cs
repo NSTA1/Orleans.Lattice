@@ -30,6 +30,11 @@ public partial class LeafReplayCoordinatorGrainTests
 
         public int SkipCalls;
 
+        public int IncarnationCalls;
+
+        /// <summary>When set, each incarnation read stays pending until the test completes it.</summary>
+        public Queue<TaskCompletionSource<long>>? PendingIncarnations { get; set; }
+
         public ICommitLogReader Reader()
         {
             var reader = Substitute.For<ICommitLogReader>();
@@ -42,7 +47,15 @@ public partial class LeafReplayCoordinatorGrainTests
             reader.ReadAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<CancellationToken>())
                 .Returns(call => Feed(call.ArgAt<long>(2)));
             reader.GetIncarnationAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-                .Returns(_ => ValueTask.FromResult(Incarnation));
+                .Returns(_ =>
+                {
+                    Interlocked.Increment(ref IncarnationCalls);
+                    if (PendingIncarnations is not { } pending)
+                        return ValueTask.FromResult(Incarnation);
+                    var read = new TaskCompletionSource<long>();
+                    pending.Enqueue(read);
+                    return new ValueTask<long>(read.Task);
+                });
             reader.GetHeadOffsetAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
                 .Returns(_ => Task.FromResult(Entries.Count == 0 ? -1L : Entries.Max(e => e.Offset)));
             return reader;
@@ -270,6 +283,34 @@ public partial class LeafReplayCoordinatorGrainTests
         await Task.CompletedTask;
         _ = grain;
         _ = log;
+    }
+
+    [Test]
+    public async Task Concurrent_requests_share_one_incarnation_read_issued_after_they_asked()
+    {
+        var (grain, log) = RingGrain();
+        log.Append(0, "k0", 0);
+        await grain.ReadSliceAsync(-1, 0, 10);
+        var pending = new Queue<TaskCompletionSource<long>>();
+        log.PendingIncarnations = pending;
+        var before = log.IncarnationCalls;
+
+        var first = grain.ReadIncarnationAsync().AsTask();
+        var second = grain.ReadIncarnationAsync().AsTask();
+        var third = grain.ReadIncarnationAsync().AsTask();
+        Assert.That(log.IncarnationCalls - before, Is.EqualTo(1), "requests arriving during a read wait for the next one");
+
+        pending.Dequeue().SetResult(0);
+        Assert.That(await first, Is.Zero);
+        Assert.That(log.IncarnationCalls - before, Is.EqualTo(2), "the next read is issued once the one in flight completes");
+        Assert.That(second.IsCompleted, Is.False, "a request never takes a read issued before it asked (I3)");
+
+        // An advance landed between the two reads: only a read issued after the
+        // requests asked may answer them.
+        pending.Dequeue().SetResult(1);
+        Assert.That(await second, Is.EqualTo(1));
+        Assert.That(await third, Is.EqualTo(1));
+        Assert.That(log.IncarnationCalls - before, Is.EqualTo(2), "three requests cost two reads");
     }
 
     [Test]
