@@ -158,8 +158,30 @@ internal sealed partial class BPlusLeafGrain
             // reads, the heap the last collection left, and its withhold and restore
             // thresholds - so a withholding silo can be told from a pressured one.
             var heap = ReplayHeapPressure.Read();
-            var lastGcHeap = GC.GetGCMemoryInfo().HeapSizeBytes;
+            var gc = GC.GetGCMemoryInfo();
+            var lastGcHeap = gc.HeapSizeBytes;
             const long MiB = 1024 * 1024;
+
+            // Where the heap the last collection left sits (#6166): by generation, and how
+            // much of it the bounded caches account for - resident leaves, replay pages and
+            // in-flight hydration - so retention outside every budget shows as the remainder.
+            var generations = gc.GenerationInfo;
+            Span<long> genMib = stackalloc long[5];
+            for (var g = 0; g < genMib.Length; g++)
+                genMib[g] = g < generations.Length ? generations[g].SizeAfterBytes / MiB : -1;
+            var workingSet = LeafResidentWorkingSet.Shared;
+            long leafBytes, ringBytes;
+            int leaves;
+            lock (workingSet.Gate)
+            {
+                leafBytes = workingSet.LeafBytesLocked;
+                ringBytes = workingSet.Pages.BytesLocked;
+                leaves = workingSet.RegisteredCount;
+            }
+
+            var heapDetail = string.Create(
+                CultureInfo.InvariantCulture,
+                $" heap.gen0.mib={genMib[0]} heap.gen1.mib={genMib[1]} heap.gen2.mib={genMib[2]} heap.loh.mib={genMib[3]} heap.poh.mib={genMib[4]} heap.frag.mib={gc.FragmentedBytes / MiB} heap.pinned={gc.PinnedObjectsCount} ws.budget.mib={workingSet.BudgetBytes / MiB} ws.leaf.mib={leafBytes / MiB} ws.ring.mib={ringBytes / MiB} ws.leaves={leaves} hydration.inflight.mib={LeafSnapshotHydrationAdmission.Shared.InFlightBytes / MiB}");
             write(AwaitDiagnostics.FormatLine(
                 "holders",
                 "wal.replay.permit",
@@ -168,7 +190,7 @@ internal sealed partial class BPlusLeafGrain
                 (byKind is null ? "none" : string.Join(' ', byKind.Select(static k => string.Concat(k.Key, "=", k.Value.ToString(CultureInfo.InvariantCulture)))))
                     + string.Create(
                         CultureInfo.InvariantCulture,
-                        $" free={gate?.CurrentCount ?? 0} queued={QueuedReplayPermitWaiters} ceiling={Volatile.Read(ref _replayConcurrencyCeiling)} withheld={withheld} withheld.memory={withheld - service - storage} withheld.service={service} withheld.storage={storage} heap.inuse.mib={heap.InUseBytes / MiB} heap.lastgc.mib={lastGcHeap / MiB} heap.ceiling.mib={heap.CeilingBytes / MiB} heap.withhold.mib={heap.CeilingBytes / 100 * ReplayHeapPressure.WithholdOccupancyPercent / MiB} heap.restore.mib={heap.CeilingBytes / 100 * ReplayHeapPressure.RestoreOccupancyPercent / MiB}")));
+                        $" free={gate?.CurrentCount ?? 0} queued={QueuedReplayPermitWaiters} ceiling={Volatile.Read(ref _replayConcurrencyCeiling)} withheld={withheld} withheld.memory={withheld - service - storage} withheld.service={service} withheld.storage={storage} heap.inuse.mib={heap.InUseBytes / MiB} heap.lastgc.mib={lastGcHeap / MiB} heap.ceiling.mib={heap.CeilingBytes / MiB} heap.withhold.mib={heap.CeilingBytes / 100 * ReplayHeapPressure.WithholdOccupancyPercent / MiB} heap.restore.mib={heap.CeilingBytes / 100 * ReplayHeapPressure.RestoreOccupancyPercent / MiB}") + heapDetail));
         }
     }
 }

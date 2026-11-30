@@ -374,7 +374,13 @@ public partial class BPlusLeafGrainTests
                 .And.Contain("heap.ceiling.mib=6000")
                 .And.Contain("heap.withhold.mib=4500")
                 .And.Contain("heap.restore.mib=3600")
-                .And.Contain("heap.lastgc.mib="));
+                .And.Contain("heap.lastgc.mib=")
+                .And.Contain("heap.gen2.mib=")
+                .And.Contain("heap.loh.mib=")
+                .And.Contain("ws.leaf.mib=")
+                .And.Contain("ws.ring.mib=")
+                .And.Contain("ws.leaves=")
+                .And.Contain("hydration.inflight.mib="));
         }
         finally
         {
