@@ -155,14 +155,15 @@ internal interface ICommitLogReader
         Task.CompletedTask;
 
     /// <summary>
-    /// What the partition can prove about the window
+    /// A skip plan for the window
     /// <c>(<paramref name="fromOffsetExclusive"/>, <paramref name="toOffsetInclusive"/>]</c>
     /// for a reader owning <paramref name="filter"/> (issue #6166,
-    /// <see cref="IWalShardGrain.SkipUnownedAsync"/>): the longest prefix holding no record
-    /// it keeps, ended by that prefix's last record routing-only - what
-    /// <see cref="ReadFilteredAsync"/> of the prefix returns with its intermediate markers
-    /// elided - or how far it must read before a skip can be proved. The default proves
-    /// nothing, for a reader with no WAL grain behind it.
+    /// <see cref="IWalShardGrain.SkipUnownedAsync"/>): up to <paramref name="maxSteps"/>
+    /// contiguous steps from the window's start, each a span holding no record the reader
+    /// keeps, ended by its last record routing-only - what <see cref="ReadFilteredAsync"/> of
+    /// the span returns with its intermediate markers elided - or a span the reader must read.
+    /// Empty when nothing is proved. The default proves nothing, for a reader with no WAL
+    /// grain behind it.
     /// </summary>
     /// <param name="treeId">The physical tree id the WAL is written under.</param>
     /// <param name="shardIndex">The WAL partition index.</param>
@@ -174,14 +175,15 @@ internal interface ICommitLogReader
     /// (<see cref="LeafReplayOwnership.StampedShard"/>): a keyed record stamped for any
     /// other shard is one it rejects, so it may be passed too. <see langword="null"/> for none.
     /// </param>
+    /// <param name="maxSteps">The most steps to plan; at least 1.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    ValueTask<CommitLogSkip> SkipUnownedAsync(
+    ValueTask<CommitLogSkip[]> SkipUnownedAsync(
         string treeId,
         int shardIndex,
         long fromOffsetExclusive,
         long toOffsetInclusive,
         WalKeyFilter filter,
         int? stampedShard,
+        int maxSteps,
         CancellationToken cancellationToken = default) =>
-        ValueTask.FromResult(CommitLogSkip.Unknown(fromOffsetExclusive));
-}
+        ValueTask.FromResult(Array.Empty<CommitLogSkip>());}

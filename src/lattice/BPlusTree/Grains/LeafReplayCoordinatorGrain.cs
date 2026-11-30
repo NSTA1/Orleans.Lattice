@@ -182,38 +182,127 @@ internal sealed class LeafReplayCoordinatorGrain(
         // The reader's position orders eviction only (issue #5877): it is
         // recorded before the read and advanced past what it was served.
         var reader = LeafReplayReaderContext.Current;
+        var stampedShard = LeafReplayReaderContext.StampedShard;
+        var plan = filter.IsUnbounded && stampedShard is null ? null : new SkipPlan(stampedShard);
         if (string.IsNullOrEmpty(reader))
-            return await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, null, cancellationToken);
+            return await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, null, plan, cancellationToken);
 
         ring.NoteDemand(reader, fromOffsetExclusive, ReplayDemandLeaseTicks);
-        var served = await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, reader, cancellationToken);
+        IReadOnlyList<CommitLogSliceEntry> served = await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, reader, plan, cancellationToken);
 
-        // Issue #6166: a serve that passed only records this reader rejects - a skipped span,
-        // or a page of other shards' records - returns a lone position marker, and the leaf
-        // would spend a round trip, holding its replay permit, only to ask again from it.
-        // Serve on from the marker instead: the result is the two slices concatenated with
-        // the intermediate marker elided (condition A-a). Bounded, so a call stays short.
-        var stampedShard = LeafReplayReaderContext.StampedShard;
-        var started = Stopwatch.GetTimestamp();
-        for (var serves = 1;
-            serves < MaxCoalescedServes
-            && IsLonePositionMarker(served, filter, stampedShard)
-            && served[0].Offset < toOffsetInclusive
-            && Stopwatch.GetElapsedTime(started) < MaxCoalescedServeTime;
-            serves++)
-        {
-            ring.NoteDemand(reader, served[0].Offset, ReplayDemandLeaseTicks);
-            var next = await ServeFromRingAsync(ring, served[0].Offset, toOffsetInclusive, budget, filter, reader, cancellationToken);
-            if (next.Count == 0)
-                break;
-            served = next;
-            AwaitDiagnostics.Count("leaf.replay.coordinator.coalesced-serve");
-        }
+        // Issue #6166: a serve that kept little for this reader - a skipped span, a page of
+        // other shards' records, or a kept zone holding a handful of its own - would send the
+        // leaf back, holding its replay permit, only to ask again from where it ended. Serve
+        // on instead while the slice is under half a budget: the result is the slices
+        // concatenated with intermediate markers elided (condition A-a), cut to the budget.
+        // Bounded, so a call stays short.
+        if (plan is not null && served.Count > 0 && served.Count < (budget + 1) / 2 && served[^1].Offset < toOffsetInclusive)
+            served = await CoalesceServesAsync(ring, served, toOffsetInclusive, budget, filter, reader, plan, cancellationToken);
+
         if (served.Count == 0 || served[^1].Offset >= toOffsetInclusive)
             ring.ClearDemand(reader);
         else
             ring.NoteDemand(reader, served[^1].Offset, ReplayDemandLeaseTicks);
         return served;
+    }
+
+    /// <summary>
+    /// Serves on from <paramref name="first"/> while the slice is under half a budget
+    /// (issue #6166), joining each serve with the previous slice's trailing position marker
+    /// elided, and cuts the result to the budget. The buffer is pooled; only the result is
+    /// allocated.
+    /// </summary>
+    private async Task<IReadOnlyList<CommitLogSliceEntry>> CoalesceServesAsync(
+        ReplayPageRing ring,
+        IReadOnlyList<CommitLogSliceEntry> first,
+        long toOffsetInclusive,
+        int budget,
+        WalKeyFilter filter,
+        string reader,
+        SkipPlan plan,
+        CancellationToken cancellationToken)
+    {
+        var buffer = System.Buffers.ArrayPool<CommitLogSliceEntry>.Shared.Rent((2 * budget) + 2);
+        var count = 0;
+        try
+        {
+            for (var i = 0; i < first.Count; i++)
+                buffer[count++] = first[i];
+
+            var started = Stopwatch.GetTimestamp();
+            for (var serves = 1;
+                serves < MaxCoalescedServes
+                && count < (budget + 1) / 2
+                && buffer[count - 1].Offset < toOffsetInclusive
+                && Stopwatch.GetElapsedTime(started) < MaxCoalescedServeTime;
+                serves++)
+            {
+                var from = buffer[count - 1].Offset;
+                ring.NoteDemand(reader, from, ReplayDemandLeaseTicks);
+                var next = await ServeFromRingAsync(ring, from, toOffsetInclusive, budget, filter, reader, plan, cancellationToken);
+                if (next.Count == 0)
+                    break;
+
+                if (IsPositionMarker(buffer[count - 1], filter, plan.StampedShard))
+                    count--;
+                var take = Math.Min(next.Count, buffer.Length - count);
+                for (var i = 0; i < take; i++)
+                    buffer[count++] = next[i];
+                AwaitDiagnostics.Count("leaf.replay.coordinator.coalesced-serve");
+                if (take < next.Count)
+                    break;
+            }
+
+            // A prefix of the concatenation is a slice in its own right: the leaf advances by
+            // the last offset it receives.
+            return buffer.AsSpan(0, Math.Min(count, budget)).ToArray();
+        }
+        finally
+        {
+            buffer.AsSpan(0, count).Clear();
+            System.Buffers.ArrayPool<CommitLogSliceEntry>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>
+    /// One slice read's skip plan (issue #6166): the steps the partition last planned for this
+    /// reader, consumed in order as coverage passes them, and dropped when the ring's epoch
+    /// moves. Allocated once per filtered slice read; refilled when exhausted.
+    /// </summary>
+    private sealed class SkipPlan(int? stampedShard)
+    {
+        public int? StampedShard { get; } = stampedShard;
+
+        private CommitLogSkip[] _steps = [];
+        private int _next;
+        private long _epoch;
+
+        public void Set(CommitLogSkip[] steps, long epoch)
+        {
+            _steps = steps ?? [];
+            _next = 0;
+            _epoch = epoch;
+        }
+
+        /// <summary>
+        /// The step holding offset <paramref name="covered"/> + 1, at <paramref name="epoch"/>;
+        /// <see langword="null"/> when the plan does not reach it. A passed step taken part-way
+        /// is still passable from there: its marker ends it.
+        /// </summary>
+        public CommitLogSkip? Take(long covered, long epoch)
+        {
+            if (epoch != _epoch)
+            {
+                _steps = [];
+                return null;
+            }
+
+            while (_next < _steps.Length && _steps[_next].Last <= covered)
+                _next++;
+            if (_next == _steps.Length || _steps[_next].First > covered + 1)
+                return null;
+            return _steps[_next++];
+        }
     }
 
     private async Task<IReadOnlyList<CommitLogSliceEntry>> ServeFromRingAsync(
@@ -223,6 +312,7 @@ internal sealed class LeafReplayCoordinatorGrain(
         int budget,
         WalKeyFilter filter,
         string? reader,
+        SkipPlan? plan,
         CancellationToken cancellationToken)
     {
         while (true)
@@ -249,8 +339,7 @@ internal sealed class LeafReplayCoordinatorGrain(
             var allowance = 0L;
             var runAhead = 0L;
             var crossing = false;
-            var stampedShard = LeafReplayReaderContext.StampedShard;
-            var askAt = filter.IsUnbounded && stampedShard is null ? long.MaxValue : fromOffsetExclusive;
+            var askAt = plan is null ? long.MaxValue : fromOffsetExclusive;
             try
             {
                 while (true)
@@ -301,18 +390,28 @@ internal sealed class LeafReplayCoordinatorGrain(
                     // holds nothing this reader keeps - a bulk-born leaf owes every shard's seed
                     // to its birth close and keeps almost none of it. A span it cannot pass is
                     // read as far as the partition says it must be, and asked about again there.
+                    // The partition plans many steps per call, so the plan is asked again only
+                    // once coverage has passed what it reached.
                     if (covered >= askAt)
                     {
-                        var skip = await _reader!.SkipUnownedAsync(_treeId!, _shardIndex, covered, toOffsetInclusive, filter, stampedShard, cancellationToken);
-                        if (ring.Epoch != epoch)
+                        var step = plan!.Take(covered, epoch);
+                        if (step is null)
                         {
-                            restart = true;
-                            break;
+                            var steps = await _reader!.SkipUnownedAsync(
+                                _treeId!, _shardIndex, covered, toOffsetInclusive, filter, plan.StampedShard, SkipPlanSteps, cancellationToken);
+                            if (ring.Epoch != epoch)
+                            {
+                                restart = true;
+                                break;
+                            }
+
+                            plan.Set(steps, epoch);
+                            step = plan.Take(covered, epoch);
                         }
 
-                        if (skip.Skipped && skip.Offset > covered)
-                            return WithSkippedTail(slice, filter, skip.Offset, skip.Marker);
-                        askAt = skip.Offset > covered ? skip.Offset : long.MaxValue;
+                        if (step is { Skipped: true } passed)
+                            return WithSkippedTail(slice, filter, passed.Last, passed.Marker);
+                        askAt = step is { } read ? read.Last : long.MaxValue;
                     }
 
                     // Once a page has shown the reader owns none of it, the pages ahead are read
@@ -388,23 +487,23 @@ internal sealed class LeafReplayCoordinatorGrain(
         }
     }
 
-    /// <summary>The most serves one slice read coalesces past lone position markers (issue #6166).</summary>
-    internal const int MaxCoalescedServes = 32;
+    /// <summary>The most serves one slice read coalesces while its slice is under half a budget (issue #6166).</summary>
+    internal const int MaxCoalescedServes = 64;
+
+    /// <summary>The steps a ring serve asks the partition to plan at once (issue #6166).</summary>
+    internal const int SkipPlanSteps = WalShardGrain.MaxSkipPlanSteps;
 
     /// <summary>How long one slice read keeps coalescing serves past lone position markers (issue #6166).</summary>
     internal static readonly TimeSpan MaxCoalescedServeTime = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// Whether <paramref name="slice"/> is one keyed record the reader's replay judge rejects
+    /// Whether <paramref name="entry"/> is a keyed record the reader's replay judge rejects
     /// - excluded by <paramref name="filter"/>, or stamped for a shard other than
     /// <paramref name="stampedShard"/> - so it carries nothing but a position.
     /// </summary>
-    private static bool IsLonePositionMarker(IReadOnlyList<CommitLogSliceEntry> slice, WalKeyFilter filter, int? stampedShard)
+    private static bool IsPositionMarker(in CommitLogSliceEntry entry, WalKeyFilter filter, int? stampedShard)
     {
-        if (slice.Count != 1)
-            return false;
-
-        var mutation = slice[0].Mutation;
+        var mutation = entry.Mutation;
         return WalKeyFilter.IsKeyScoped(mutation.Kind)
             && mutation.Key is not null
             && (filter.Excludes(mutation.Kind, mutation.Key) || (stampedShard is int shard && mutation.ShardIndex != shard));
@@ -425,7 +524,7 @@ internal sealed class LeafReplayCoordinatorGrain(
     /// any, is elided as an intermediate marker and the span's marker ends the slice, as a
     /// filtered read of both windows concatenated returns (condition A-a).
     /// </summary>
-    private static CommitLogSliceEntry[] WithSkippedTail(CommitLogSliceEntry[] slice, WalKeyFilter filter, long markerOffset, LatticeMutation marker)
+    private static CommitLogSliceEntry[] WithSkippedTail(CommitLogSliceEntry[] slice, WalKeyFilter filter, long markerOffset, in LatticeMutation marker)
     {
         var kept = slice.Length > 0 && filter.Excludes(slice[^1].Mutation.Kind, slice[^1].Mutation.Key)
             ? slice.Length - 1

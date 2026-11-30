@@ -442,10 +442,12 @@ from this specification.**
   differs from the filtered read only by records the replay's judge rejects, so the leaf's
   apply, checkpoints and trim are unchanged. A skip that fails - a WAL shard hosted by a silo
   built before it existed, during a rolling upgrade - proves nothing, and the span is read.
-  A serve that returns only one keyed record the reader's judge rejects carries only a
-  position, so the coordinator may serve on from it within the same call, a bounded number
-  of times: the result is the consecutive slices concatenated with intermediate markers
-  elided (A-a).
+  The shard answers with a plan of up to a bounded number of consecutive steps, each a run it
+  passes or a span the reader reads, every step exactly what a single skip asked from the
+  previous step's end answers; a plan is used only at the ring epoch it was fetched at. A
+  serve under half the reader's budget may be served on from within the same call, a bounded
+  number of times: the result is the consecutive slices concatenated with intermediate
+  markers elided (A-a), cut to the budget, a prefix of which is itself a slice.
   Production pins it:
   `LeafReplayCoordinatorGrainTests.Ring_projection_equals_provider_filtered_read_for_random_windows_filters_budgets_holes_and_tails`,
   `LeafReplayCoordinatorGrainTests.A_page_filled_at_tail_t_never_serves_entries_appended_after_t_as_absent`,
@@ -470,6 +472,8 @@ from this specification.**
   `WalShardGrainTests.Interleaved_batches_keep_their_own_runs_so_an_owned_batch_is_read_only_at_its_own_offsets`
   `WalShardGrainTests.A_stamped_skip_never_passes_a_record_the_stamped_judge_keeps_for_random_batches`,
   `WalShardGrainTests.Folding_keeps_old_history_as_fine_as_new_so_a_seed_span_is_read_only_near_its_owned_records`,
+  `WalShardGrainTests.A_multi_step_plan_is_the_single_skips_it_replaces_for_random_batches`,
+  `LeafReplayCoordinatorGrainTests.A_reader_owning_scattered_records_crosses_the_window_with_few_skip_plans_in_one_call`,
   `ReplayPageRingColdRestartCensusTests.A_range_only_reader_passes_batches_stamped_for_other_shards_without_reading_them`,
   and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.
   Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.

@@ -267,65 +267,82 @@ internal sealed partial class WalShardGrain
         into.Single = false;
     }
     /// <inheritdoc />
-    public ValueTask<WalShardPage> SkipUnownedAsync(
+    public ValueTask<WalSkipStep[]> SkipUnownedAsync(
         long fromSequence,
         long toSequenceInclusive,
         WalKeyFilter filter,
         int? stampedShard,
+        int maxSteps,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         ArgumentOutOfRangeException.ThrowIfNegative(fromSequence);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxSteps, 1);
         EnsureInitialized();
 
         if (filter.IsUnbounded && stampedShard is null)
         {
-            return ValueTask.FromResult(WalShardPage.Empty(fromSequence));
+            return ValueTask.FromResult(Array.Empty<WalSkipStep>());
         }
 
         var limit = Math.Min(toSequenceInclusive, DurableContiguousTailOffset() - 1);
-        long through;
-        long readThrough;
-        string keptBy;
-        WalRecord marker;
-        lock (_stateGate)
+        var steps = System.Buffers.ArrayPool<WalSkipStep>.Shared.Rent(Math.Min(maxSteps, MaxSkipPlanSteps));
+        var count = 0;
+        long passed = 0, readFirst = 0;
+        var keptBy = KeptByNoZone;
+        try
         {
-            through = SkippableThroughLocked(fromSequence, limit, in filter, stampedShard, out marker, out readThrough, out keptBy);
-        }
-
-        if (through < fromSequence)
-        {
-            // Nothing to pass: the page reports how far the zone that may hold a kept
-            // record reaches, so the caller reads that far before it asks again.
-            if (AwaitDiagnostics.Enabled)
+            // The plan alternates passed spans and spans to read (Z3), so the caller needs
+            // one round trip per plan rather than one per span.
+            lock (_stateGate)
             {
-                AwaitDiagnostics.Count(readThrough >= fromSequence ? "wal.read-zone.skip.read-first" : "wal.read-zone.skip.unknown");
-                AwaitDiagnostics.Count(keptBy);
-                if (readThrough >= fromSequence)
+                var position = fromSequence;
+                while (position <= limit && count < Math.Min(maxSteps, MaxSkipPlanSteps))
                 {
-                    AwaitDiagnostics.Add("wal.read-zone.skip.read-first.offsets", readThrough - fromSequence + 1);
+                    var through = SkippableThroughLocked(position, limit, in filter, stampedShard, out var marker, out var readThrough, out keptBy);
+                    if (through >= position)
+                    {
+                        steps[count++] = new WalSkipStep { First = position, Last = through, Marker = marker };
+                        passed += through - position + 1;
+                        position = through + 1;
+                    }
+                    else if (readThrough >= position)
+                    {
+                        steps[count++] = new WalSkipStep { First = position, Last = readThrough };
+                        readFirst += readThrough - position + 1;
+                        position = readThrough + 1;
+                    }
+                    else
+                    {
+                        break;
+                    }
                 }
             }
 
-            return ValueTask.FromResult(readThrough >= fromSequence
-                ? new WalShardPage { Entries = Array.Empty<WalShardSequencedEntry>(), NextSequence = readThrough + 1 }
-                : WalShardPage.Empty(fromSequence));
-        }
+            if (AwaitDiagnostics.Enabled)
+            {
+                AwaitDiagnostics.Count(count == 0 ? "wal.read-zone.plan.unknown" : "wal.read-zone.plan");
+                AwaitDiagnostics.Add("wal.read-zone.plan.steps", count);
+                AwaitDiagnostics.Add("wal.read-zone.skip.offsets", passed);
+                AwaitDiagnostics.Add("wal.read-zone.skip.read-first.offsets", readFirst);
+                if (count == 0 || readFirst > 0)
+                {
+                    AwaitDiagnostics.Count(keptBy);
+                }
+            }
 
-        if (AwaitDiagnostics.Enabled)
-        {
-            AwaitDiagnostics.Count("wal.read-zone.skip");
-            AwaitDiagnostics.Add("wal.read-zone.skip.offsets", through - fromSequence + 1);
+            return ValueTask.FromResult(count == 0 ? Array.Empty<WalSkipStep>() : steps.AsSpan(0, count).ToArray());
         }
-
-        return ValueTask.FromResult(new WalShardPage
+        finally
         {
-            Entries = [new WalShardSequencedEntry { Sequence = through, Entry = marker }],
-            NextSequence = through + 1,
-        });
+            steps.AsSpan(0, count).Clear();
+            System.Buffers.ArrayPool<WalSkipStep>.Shared.Return(steps);
+        }
     }
 
+    /// <summary>The most steps one skip plan carries (issue #6166).</summary>
+    internal const int MaxSkipPlanSteps = 32;
     private const string KeptByNone = "wal.read-zone.kept.none";
     private const string KeptByUnscoped = "wal.read-zone.kept.unscoped";
     private const string KeptByRange = "wal.read-zone.kept.range-only";

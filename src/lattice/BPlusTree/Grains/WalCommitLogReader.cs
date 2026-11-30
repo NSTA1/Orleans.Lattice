@@ -231,50 +231,64 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
     }
 
     /// <inheritdoc />
-    public async ValueTask<CommitLogSkip> SkipUnownedAsync(
+    public async ValueTask<CommitLogSkip[]> SkipUnownedAsync(
         string treeId,
         int shardIndex,
         long fromOffsetExclusive,
         long toOffsetInclusive,
         WalKeyFilter filter,
         int? stampedShard,
+        int maxSteps,
         CancellationToken cancellationToken = default)
     {
         if ((filter.IsUnbounded && stampedShard is null) || fromOffsetExclusive == long.MaxValue || toOffsetInclusive <= fromOffsetExclusive)
         {
-            return CommitLogSkip.Unknown(fromOffsetExclusive);
+            return Array.Empty<CommitLogSkip>();
         }
 
         if (System.Diagnostics.Stopwatch.GetTimestamp() < Volatile.Read(ref _skipSuppressedUntil))
         {
-            return CommitLogSkip.Unknown(fromOffsetExclusive);
+            return Array.Empty<CommitLogSkip>();
         }
 
         // A plain await, as in ReadFilteredAsync: this runs in the replay coordinator's turn.
-        WalShardPage page;
+        WalSkipStep[] steps;
         try
         {
-            page = await ShardGrain(treeId, shardIndex)
-                .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, stampedShard, cancellationToken);
+            steps = await ShardGrain(treeId, shardIndex)
+                .SkipUnownedAsync(fromOffsetExclusive + 1, toOffsetInclusive, filter, stampedShard, maxSteps, cancellationToken);
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             // The skip only saves reads, so a failed one proves nothing and the caller reads.
             // A WAL shard on a silo built before the skip existed (a rolling upgrade) fails
             // every call, so the skip stays off for a while rather than costing a failed
             // round trip on every ring miss.
             Volatile.Write(ref _skipSuppressedUntil, System.Diagnostics.Stopwatch.GetTimestamp() + SkipSuppressionTicks);
-            AwaitDiagnostics.Count("wal.read-zone.skip.failed");
-            return CommitLogSkip.Unknown(fromOffsetExclusive);
+            if (AwaitDiagnostics.Enabled)
+            {
+                AwaitDiagnostics.Count("wal.read-zone.skip.failed");
+                AwaitDiagnostics.Count(string.Concat("wal.read-zone.skip.failed.", ex.GetType().Name));
+            }
+
+            return Array.Empty<CommitLogSkip>();
         }
 
-        if (page.Entries.Count == 0)
+        if (steps.Length == 0)
         {
-            return new CommitLogSkip(Math.Max(fromOffsetExclusive, page.NextSequence - 1), default, false);
+            return Array.Empty<CommitLogSkip>();
         }
 
-        var marker = page.Entries[^1];
-        return new CommitLogSkip(marker.Sequence, WalRecordConverter.FromWalRecord(marker.Entry), true);
+        var plan = new CommitLogSkip[steps.Length];
+        for (var i = 0; i < steps.Length; i++)
+        {
+            var step = steps[i];
+            plan[i] = step.Marker is { } marker
+                ? new CommitLogSkip(step.First, step.Last, WalRecordConverter.FromWalRecord(marker), true)
+                : new CommitLogSkip(step.First, step.Last, default, false);
+        }
+
+        return plan;
     }
     /// <summary>How long a failed skip turns the skip off for this reader (issue #6166).</summary>
     internal static readonly TimeSpan SkipSuppression = TimeSpan.FromSeconds(30);

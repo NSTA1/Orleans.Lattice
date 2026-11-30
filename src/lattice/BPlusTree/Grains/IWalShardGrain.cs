@@ -291,15 +291,14 @@ internal interface IWalShardGrain : IGrainWithStringKey
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// The longest prefix of <c>[<paramref name="fromSequence"/>, <paramref name="toSequenceInclusive"/>]</c>,
-    /// clamped to the durable gap-free prefix, that this activation's append summaries
-    /// prove holds no entry <paramref name="filter"/> keeps (issue #6166), answered from
-    /// memory without a storage read. A non-empty page carries exactly the prefix's last
-    /// entry, routing-only, which is what <see cref="ReadFilteredAsync"/> of the prefix
-    /// returns with its intermediate markers elided. An empty page proves nothing: when its
-    /// <see cref="WalShardPage.NextSequence"/> is past <paramref name="fromSequence"/>, the
-    /// window up to it may hold a kept record and the caller reads that far before asking
-    /// again; otherwise the caller reads the window.
+    /// A skip plan for <c>[<paramref name="fromSequence"/>, <paramref name="toSequenceInclusive"/>]</c>,
+    /// clamped to the durable gap-free prefix (issue #6166), answered from this activation's
+    /// append summaries without a storage read: up to <paramref name="maxSteps"/> contiguous
+    /// steps from <paramref name="fromSequence"/>, each either a span holding no entry the
+    /// reader keeps - passed, ended by its last entry routing-only, which is what
+    /// <see cref="ReadFilteredAsync"/> of the span returns with its intermediate markers
+    /// elided - or a span that may hold one, which the caller reads. An empty plan proves
+    /// nothing, and the caller reads the window.
     /// </summary>
     /// <param name="fromSequence">Inclusive starting sequence number.</param>
     /// <param name="toSequenceInclusive">Inclusive upper bound of the window.</param>
@@ -312,12 +311,14 @@ internal interface IWalShardGrain : IGrainWithStringKey
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <remarks>Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> for the same reason as <see cref="ReadAsync"/>.</remarks>
+    /// <param name="maxSteps">The most steps to plan; at least 1.</param>
     [AlwaysInterleave]
-    ValueTask<WalShardPage> SkipUnownedAsync(
+    ValueTask<WalSkipStep[]> SkipUnownedAsync(
         long fromSequence,
         long toSequenceInclusive,
         WalKeyFilter filter,
         int? stampedShard,
+        int maxSteps,
         CancellationToken cancellationToken);
 
     /// <summary>

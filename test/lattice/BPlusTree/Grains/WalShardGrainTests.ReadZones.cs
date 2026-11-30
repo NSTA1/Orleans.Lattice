@@ -21,6 +21,19 @@ public partial class WalShardGrainTests
         }
     }
 
+    /// <summary>The plan's first step as the single-skip page it answers (one step per call).</summary>
+    private static async Task<WalShardPage> SkipOnceAsync(
+        WalShardGrain grain, long from, long to, WalKeyFilter filter, int? stampedShard, CancellationToken cancellationToken)
+    {
+        var steps = await grain.SkipUnownedAsync(from, to, filter, stampedShard, 1, cancellationToken);
+        if (steps.Length == 0)
+            return WalShardPage.Empty(from);
+
+        var step = steps[0];
+        return step.Marker is { } marker
+            ? new WalShardPage { Entries = [new WalShardSequencedEntry { Sequence = step.Last, Entry = marker }], NextSequence = step.Last + 1 }
+            : new WalShardPage { Entries = Array.Empty<WalShardSequencedEntry>(), NextSequence = step.Last + 1 };
+    }
     private static string[] Keys(string prefix, int count) =>
         Enumerable.Range(0, count).Select(i => $"{prefix}{i:D3}").ToArray();
 
@@ -30,9 +43,9 @@ public partial class WalShardGrainTests
         var grain = await CreateGrainAsync();
         await AppendSortedBatchesAsync(grain, Keys("a", 20), Keys("b", 20), Keys("m", 20), Keys("c", 20));
 
-        var page = await grain.SkipUnownedAsync(0, 79, FilteredOwnsM, null, CancellationToken.None);
-        var past = await grain.SkipUnownedAsync(60, 79, FilteredOwnsM, null, CancellationToken.None);
-        var inside = await grain.SkipUnownedAsync(40, 79, FilteredOwnsM, null, CancellationToken.None);
+        var page = await SkipOnceAsync(grain, 0, 79, FilteredOwnsM, null, CancellationToken.None);
+        var past = await SkipOnceAsync(grain, 60, 79, FilteredOwnsM, null, CancellationToken.None);
+        var inside = await SkipOnceAsync(grain, 40, 79, FilteredOwnsM, null, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -54,7 +67,7 @@ public partial class WalShardGrainTests
         await grain.AppendBatchAsync(new[] { ZoneEntry("a5", MutationKind.DeleteRange) }, CancellationToken.None);
         await AppendSortedBatchesAsync(grain, Keys("b", 20));
 
-        var page = await grain.SkipUnownedAsync(0, 40, FilteredOwnsM, null, CancellationToken.None);
+        var page = await SkipOnceAsync(grain, 0, 40, FilteredOwnsM, null, CancellationToken.None);
 
         Assert.That(page.Entries.Select(e => e.Sequence), Is.EqualTo(new[] { 19L }), "the range delete reaches every reader, so the skip stops before it");
     }
@@ -69,7 +82,7 @@ public partial class WalShardGrainTests
         var grain = await CreateGrainAsync();
         await AppendSortedBatchesAsync(grain, shardOne, shardZero);
 
-        var page = await grain.SkipUnownedAsync(0, 59, shard0, null, CancellationToken.None);
+        var page = await SkipOnceAsync(grain, 0, 59, shard0, null, CancellationToken.None);
 
         Assert.That(page.Entries.Select(e => e.Sequence), Is.EqualTo(new[] { 29L }), "a batch every key of which hashes to the other shard's slots is passed");
     }
@@ -81,9 +94,9 @@ public partial class WalShardGrainTests
         var grain = await CreateGrainAsync(provider);
         await AppendSortedBatchesAsync(grain, Keys("a", 20));
 
-        var beyond = await grain.SkipUnownedAsync(0, 100, FilteredOwnsM, null, CancellationToken.None);
+        var beyond = await SkipOnceAsync(grain, 0, 100, FilteredOwnsM, null, CancellationToken.None);
         var reactivated = await CreateGrainAsync(provider);
-        var fresh = await reactivated.SkipUnownedAsync(0, 19, FilteredOwnsM, null, CancellationToken.None);
+        var fresh = await SkipOnceAsync(reactivated, 0, 19, FilteredOwnsM, null, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -139,9 +152,9 @@ public partial class WalShardGrainTests
         await grain.AppendBatchAsync(Batch(7, "m"), CancellationToken.None);
         await grain.AppendBatchAsync(Batch(3, "m"), CancellationToken.None);
 
-        var rangeOnly = await grain.SkipUnownedAsync(0, 59, FilteredOwnsM, null, CancellationToken.None);
-        var shard7AtStart = await grain.SkipUnownedAsync(0, 59, FilteredOwnsM, 7, CancellationToken.None);
-        var shard3AtForeign = await grain.SkipUnownedAsync(20, 59, FilteredOwnsM, 3, CancellationToken.None);
+        var rangeOnly = await SkipOnceAsync(grain, 0, 59, FilteredOwnsM, null, CancellationToken.None);
+        var shard7AtStart = await SkipOnceAsync(grain, 0, 59, FilteredOwnsM, 7, CancellationToken.None);
+        var shard3AtForeign = await SkipOnceAsync(grain, 20, 59, FilteredOwnsM, 3, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -178,7 +191,7 @@ public partial class WalShardGrainTests
                 var filter = random.Next(2) == 0 ? default : new WalKeyFilter($"k{lo:D4}", $"k{lo + random.Next(1, 300):D4}");
                 var shard = random.Next(0, 130);
                 var from = random.Next(0, records.Count);
-                var skip = await grain.SkipUnownedAsync(from, records.Count - 1, filter, shard, CancellationToken.None);
+                var skip = await SkipOnceAsync(grain, from, records.Count - 1, filter, shard, CancellationToken.None);
                 if (skip.Entries.Count == 0)
                     continue;
 
@@ -254,6 +267,60 @@ public partial class WalShardGrainTests
         });
     }
     [Test]
+    public async Task A_multi_step_plan_is_the_single_skips_it_replaces_for_random_batches()
+    {
+        // A plan is the sequence of answers single skips give when each is asked from where
+        // the previous one ended: contiguous from the start, a passed span ending at its
+        // marker, a span to read ending where the reader must ask again.
+        var random = new Random(61664);
+        var planned = 0;
+        for (var round = 0; round < 10; round++)
+        {
+            var grain = await CreateGrainAsync();
+            var appended = 0;
+            for (var b = 0; b < 50; b++)
+            {
+                var shard = random.Next(0, 6);
+                var start = random.Next(0, 900);
+                var batch = Enumerable.Range(0, random.Next(1, 25))
+                    .Select(i => ZoneEntry($"k{start + i:D4}", random.Next(60) == 0 ? MutationKind.DeleteRange : MutationKind.Set) with { ShardIndex = shard })
+                    .ToArray();
+                await grain.AppendBatchAsync(batch, CancellationToken.None);
+                appended += batch.Length;
+                if (random.Next(15) == 0)
+                    grain.FoldReadZonesForTesting();
+            }
+
+            for (var probe = 0; probe < 30; probe++)
+            {
+                var lo = random.Next(0, 1000);
+                var filter = new WalKeyFilter($"k{lo:D4}", $"k{lo + random.Next(1, 200):D4}");
+                int? shard = random.Next(3) == 0 ? null : random.Next(0, 6);
+                var from = random.Next(0, appended);
+                var to = Math.Min(appended - 1, from + random.Next(0, appended));
+                var plan = await grain.SkipUnownedAsync(from, to, filter, shard, 32, CancellationToken.None);
+                if (plan.Length > 1)
+                    planned++;
+
+                var position = (long)from;
+                foreach (var step in plan)
+                {
+                    var single = await SkipOnceAsync(grain, position, to, filter, shard, CancellationToken.None);
+                    Assert.That(step.First, Is.EqualTo(position), $"round {round}: the plan is contiguous");
+                    Assert.That(single.NextSequence, Is.EqualTo(step.Last + 1), $"round {round}: the step ends where a single skip does");
+                    Assert.That(single.Entries.Count == 1, Is.EqualTo(step.Marker is not null), $"round {round}: the step passes exactly where a single skip does");
+                    if (step.Marker is { } marker)
+                        Assert.That(marker.Key, Is.EqualTo(single.Entries[0].Entry.Key));
+                    position = step.Last + 1;
+                }
+
+                Assert.That(plan.Length, Is.LessThanOrEqualTo(32));
+            }
+        }
+
+        Assert.That(planned, Is.GreaterThan(20), "instrument validation: plans carried several steps");
+    }
+    [Test]
     public async Task A_skip_equals_the_filtered_read_of_its_span_for_random_batches_filters_and_folds()
     {
         var random = new Random(6166);
@@ -294,7 +361,7 @@ public partial class WalShardGrainTests
                 var from = random.Next(0, appended);
                 var to = from + random.Next(0, appended);
 
-                var skip = await grain.SkipUnownedAsync(from, to, filter, null, CancellationToken.None);
+                var skip = await SkipOnceAsync(grain, from, to, filter, null, CancellationToken.None);
                 if (skip.Entries.Count == 0)
                     continue;
 

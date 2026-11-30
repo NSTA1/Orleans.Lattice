@@ -25,9 +25,20 @@ public partial class LeafReplayCoordinatorGrainTests
 
         public TaskCompletionSource? Gate { get; set; }
 
+        /// <summary>Whether the log plans skips over runs a filter excludes, as read zones would.</summary>
+        public bool Planning { get; set; }
+
+        public int SkipCalls;
+
         public ICommitLogReader Reader()
         {
             var reader = Substitute.For<ICommitLogReader>();
+            if (Planning)
+            {
+                reader.SkipUnownedAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<long>(), Arg.Any<WalKeyFilter>(), Arg.Any<int?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+                    .Returns(call => ValueTask.FromResult(Plan(call.ArgAt<long>(2), call.ArgAt<long>(3), call.ArgAt<WalKeyFilter>(4), call.ArgAt<int>(6))));
+            }
+
             reader.ReadAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<CancellationToken>())
                 .Returns(call => Feed(call.ArgAt<long>(2)));
             reader.GetIncarnationAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -45,6 +56,33 @@ public partial class LeafReplayCoordinatorGrainTests
             foreach (var entry in Entries.Where(e => e.Offset > fromExclusive).ToList())
                 yield return entry;
             await Task.Yield();
+        }
+
+        /// <summary>A run of excluded entries is passed, ended by its last; a kept entry is a span to read.</summary>
+        private CommitLogSkip[] Plan(long fromExclusive, long toInclusive, WalKeyFilter filter, int maxSteps)
+        {
+            Interlocked.Increment(ref SkipCalls);
+            var steps = new List<CommitLogSkip>();
+            var window = Entries.Where(e => e.Offset > fromExclusive && e.Offset <= toInclusive).OrderBy(e => e.Offset).ToList();
+            var i = 0;
+            while (i < window.Count && steps.Count < maxSteps)
+            {
+                if (!filter.Excludes(window[i].Mutation.Kind, window[i].Mutation.Key))
+                {
+                    steps.Add(new CommitLogSkip(window[i].Offset, window[i].Offset, default, false));
+                    i++;
+                    continue;
+                }
+
+                var first = window[i].Offset;
+                while (i + 1 < window.Count && filter.Excludes(window[i + 1].Mutation.Kind, window[i + 1].Mutation.Key))
+                    i++;
+                var last = window[i].Mutation;
+                steps.Add(new CommitLogSkip(first, window[i].Offset, last with { Value = null }, true));
+                i++;
+            }
+
+            return steps.ToArray();
         }
 
         public void Append(long offset, string key, byte value) =>
@@ -159,6 +197,35 @@ public partial class LeafReplayCoordinatorGrainTests
         Assert.That(second.Select(e => e.Offset), Is.EqualTo(snapshot.Select(s => s.Offset)));
         Assert.That(second.Select(e => e.Mutation.Key), Is.EqualTo(snapshot.Select(s => s.Key)));
         Assert.That(second.Select(e => e.Mutation.Value), Is.EqualTo(snapshot.Select(s => s.Value)));
+    }
+
+    [Test]
+    public async Task A_reader_owning_scattered_records_crosses_the_window_with_few_skip_plans_in_one_call()
+    {
+        // #6166: a bulk-born leaf owes a span in which its records are scattered among every
+        // other shard's. Asked one skip per span and returning one serve per call, it paid a
+        // WAL-shard round trip per span and a coordinator round trip per few records, holding
+        // its replay permit throughout. A plan carries many spans, and a call serves on while
+        // its slice is small.
+        const int budget = 64;
+        var log = new ControlledLog { Planning = true };
+        for (var i = 0; i < 640; i++)
+            log.Append(i, i % 32 == 7 ? $"mine{i:D4}" : $"other{i:D4}", (byte)i);
+        var (grain, _) = RingGrain(log);
+        var filter = new WalKeyFilter("mine", "minf");
+
+        IReadOnlyList<CommitLogSliceEntry> slice;
+        using (LeafReplayReaderContext.BeginScope("leaf-scattered"))
+            slice = await grain.ReadSliceAsync(-1, 639, budget, filter);
+        var owned = slice.Where(e => e.Mutation.Value is not null).Select(e => e.Offset).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(owned, Is.EqualTo(Enumerable.Range(0, 20).Select(k => (long)((k * 32) + 7))), "every owned record, in order");
+            Assert.That(slice[^1].Offset, Is.EqualTo(639), "one call crossed the window");
+            Assert.That(slice.Count, Is.LessThanOrEqualTo(budget), "the coalesced slice stays within the budget");
+            Assert.That(log.SkipCalls, Is.LessThanOrEqualTo(3), "one plan covers many spans");
+        });
     }
 
     [Test]
