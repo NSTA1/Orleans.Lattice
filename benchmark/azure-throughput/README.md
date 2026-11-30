@@ -104,7 +104,7 @@ journald-backed log capture with no scraper indirection.
 | `scripts/_vm-access.ps1` | SSH target resolution shared by the VM-path scripts: direct to the public FQDN, or through an Azure Bastion tunnel on a `-PrivateNetwork` rig. |
 | `scripts/_run-cohort-helpers.ps1` | Verdict-computation and progress-line helpers `run-cohort.ps1` dot-sources (`run-cohort-aca.ps1` reuses its verdict-block writer and its mid-run freeze detector, and `performance-report.ps1` its steady-state mean). |
 | `scripts/Test-CohortVerdict.ps1` | Regression tests for those helpers against literal log fixtures (pure pwsh, no Azure). |
-| `scripts/Test-PerformanceReportHarness.ps1`, `scripts/Test-Layer3PreseedReport.ps1`, `scripts/Test-Layer3UnseededRetry.ps1`, `scripts/Test-ProducerBoundReport.ps1`, `scripts/Test-Layer3StorageMetrics.ps1`, `scripts/Test-Layer3OverlapHarvest.ps1`, `scripts/Test-Layer3Chart.ps1` | Offline regressions for report grading and replay, VM seed wiring, revision-scoped diagnostic paging, the read-mode preseed gates, the re-run of an `UNSEEDED` read cohort, producer-bound parsing and rendering, and the Layer 3 charts, which drop a workload missing a cell rather than truncating every curve. They load only the report's function definitions, so they need no Azure. |
+| `scripts/Test-PerformanceReportHarness.ps1`, `scripts/Test-Layer3PreseedReport.ps1`, `scripts/Test-Layer3UnseededRetry.ps1`, `scripts/Test-ProducerBoundReport.ps1`, `scripts/Test-Layer3StorageMetrics.ps1`, `scripts/Test-Layer3OverlapHarvest.ps1`, `scripts/Test-Layer3Chart.ps1`, `scripts/Test-AcaDeployReuse.ps1` | Offline regressions for report grading and replay, VM seed wiring, revision-scoped diagnostic paging, the read-mode preseed gates, the re-run of an `UNSEEDED` read cohort, producer-bound parsing and rendering, and the Layer 3 charts, which drop a workload missing a cell rather than truncating every curve. They load only the report's function definitions, so they need no Azure. |
 | `scripts/deploy-aca.ps1` | Layer 3: provisions the multi-silo Azure Container Apps rig and builds its images remotely with `az acr build`. |
 | `scripts/run-cohort-aca.ps1` | Layer 3: one cohort - by default empties the rig's storage first (`-ResetStorage`), pins the silos to exactly N, runs the producer job, parks the silos at zero, then harvests the producer and silo logs from Log Analytics into one cohort log. |
 | `scripts/complete-cohort-aca.ps1` | Layer 3: the second half of a cohort - harvests its producer and silo logs, appends its storage-side metrics, grades it and writes the cohort log from the pending-harvest descriptor `run-cohort-aca.ps1` leaves; run inline, or later with `run-cohort-aca.ps1 -DeferHarvest`. |
@@ -528,7 +528,8 @@ parameters it does not set, `-ResponseTimeoutSec`, `-TxRegistryShards` and
 
 `scripts/deploy-aca.ps1` provisions resource group `rg-<prefix>`, tagged with the prefix
 so teardown can prove it owns the group: a container registry (images built remotely
-with `az acr build`, so no local Docker), one storage account for the WAL, Orleans
+with `az acr build`, so no local Docker; both build in parallel in the background while the
+rest provisions, from a staged copy of just the two projects' closure rather than the repo root), one storage account for the WAL, Orleans
 clustering and grain state, Log Analytics, a Container Apps environment, the silo app,
 and the producer as a manually triggered ACA Job in Orleans-client mode. It does not size
 the silo app for a measurement: each cohort pins its own replica count.
@@ -539,7 +540,7 @@ the silo app for a measurement: each cohort pins its own replica count.
 | `-Location` | `westus3` | Azure region. |
 | `-SiloCpu`, `-SiloMemoryGi` | `4`, `8` | vCPU and GiB per silo replica, also used for the producer job (ranges 1-4 and 1-8). |
 | `-SiloCount` | `2` | Recorded in the run context only; `run-cohort-aca.ps1 -SiloCount` sets the real replica count. |
-| `-ReuseRg` | off | Provision into an existing `rg-<prefix>` from an earlier run (it must carry the rig's tag). Without it, an existing group is refused. |
+| `-ReuseRg` | off | Provision into an existing `rg-<prefix>` from an earlier run (it must carry the rig's tag). Without it, an existing group is refused. Existence checks come from one inventory of the group, and the extra-WAL silo update and park are skipped when the app is already wired to the same accounts. |
 | `-SkipImageBuild` | off | Reuse the images already in the registry, for a `-ReuseRg` redeploy. |
 | `-PrivateNetwork` | off | The policy-compliant private topology: an internal-only environment on a VNet, storage behind a private endpoint with public access and shared keys disabled, a user-assigned identity for the silos, the producer and image pulls, and NAT-gateway egress. Reusing a group provisioned with it (`-ReuseRg`) requires passing it again. |
 | `-WalAccountCount` | `1` | Storage accounts the WAL can be spread across (1-8). Values above 1 add WAL-only accounts `st<prefix>w1..` wired into the silos as keyed WAL providers; `run-cohort-aca.ps1 -WalAccounts` selects how many a cohort uses. A `-ReuseRg` run adds accounts to an existing rig and never removes one. |

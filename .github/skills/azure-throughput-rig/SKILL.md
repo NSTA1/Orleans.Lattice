@@ -47,7 +47,7 @@ of a Layer 3 cohort, see below) and parameterless self-tests of the grading logi
 `pwsh -File` (`Test-CohortVerdict.ps1`, `Test-Layer3PreseedReport.ps1`,
 `Test-Layer3UnseededRetry.ps1`, `Test-ProducerBoundReport.ps1`, `Test-PerformanceReportHarness.ps1`,
 `Test-Layer3StorageMetrics.ps1`, `Test-Layer3OverlapHarvest.ps1`, `Test-Layer3SliceHarvest.ps1`, `Test-Layer3Chart.ps1`, `Test-TreeSizeReport.ps1`,
-`Test-AcaTransientReconcile.ps1`). The Layer 3 sweep itself is
+`Test-AcaTransientReconcile.ps1`, `Test-AcaDeployReuse.ps1`). The Layer 3 sweep itself is
 driven by `benchmark/performance-report.ps1 -Layer 3`, which calls `run-cohort-aca.ps1` per cohort.
 Between cohorts, `Set-AcaSiloCount` (in `aca-common.ps1`) does not return until every superseded
 silo revision has drained (`Wait-AcaRevisionsRetired`), so an old revision's replicas cannot
@@ -253,6 +253,22 @@ the silo app (created resting at zero replicas; `run-cohort-aca.ps1` scales it t
 per cohort), and the producer as an ACA Job in Orleans-client mode -
 and builds and pushes both images.
 
+The two image builds start straight after the registry exists and run in the background,
+in parallel, while storage, network and the environment are provisioned; the script waits
+for them just before creating the silo app and producer job, and fails if either build
+fails (it prints the log tail; full logs are under `benchmark/.run/acr-build-<prefix>-<ts>/`).
+The build context is not the repository root but a staged temp copy of the two projects'
+ProjectReference closure plus the ancestor `Directory.Build.*` files (about 1300 files,
+4 MB packed, versus 6400 files and 57 MB for the root), taken from `git ls-files`, so
+untracked build output never ships. A Dockerfile that starts needing a file outside that
+closure fails its `dotnet publish` loudly.
+
+With `-ReuseRg` the script lists the group once and treats every resource in that
+inventory as existing (anything missing is still probed and created), reads the identity's
+role assignments once, and skips the extra-WAL `containerapp update` and silo park when the
+app already carries exactly the desired wiring. A new or changed WAL account still takes the
+update path.
+
 Before provisioning it registers any of the resource providers it needs
 (`Microsoft.App`, `Microsoft.ContainerRegistry`, `Microsoft.OperationalInsights`,
 `Microsoft.Storage`, plus `Microsoft.Network` and `Microsoft.ManagedIdentity` with
@@ -268,10 +284,10 @@ wait where it left off (the script creates nothing before this step).
 | `-Location <region>` | `westus3` | Azure region. |
 | `-SiloCpu <1..4>` | `4` | vCPU per silo replica, matching the Layer 2 VM's core count. |
 | `-SiloMemoryGi <1..8>` | `8` | Memory per replica; ACA Consumption caps a replica at 4 vCPU / 8 GiB. |
-| `-ReuseRg` | off | Provision into the resource group an earlier run created. |
+| `-ReuseRg` | off | Provision into the resource group an earlier run created. Existence checks are answered from one inventory of the group; missing resources are still created. |
 | `-SkipImageBuild` | off | Reuse the images already in the registry. Only valid with `-ReuseRg`. |
 | `-PrivateNetwork` | off | Internal-only workload-profiles environment on a VNet subnet with NAT-gateway egress, storage with public access and shared keys disabled behind a table private endpoint, and a user-assigned identity for storage (`BENCH_STORAGE_URI`, `BENCH_CLUSTERING_TABLE_SERVICE_URI`, `AZURE_CLIENT_ID`) and ACR pull instead of a connection-string secret and admin credentials. Tags the RG `latticeBenchNetwork=private`. |
-| `-WalAccountCount <1..8>` | `1` | Storage accounts the WAL can be spread across. Values above 1 add WAL-only accounts `st<prefix>w1..` (same auth and network shape as the primary: a private endpoint and the identity's table role on `-PrivateNetwork`, a key-based connection string otherwise) and wire them into the silo app as keyed WAL providers: `BENCH_WAL_EXTRA_ACCOUNT_URIS`, plus one `BENCH_WAL_EXTRA_ACCOUNT_CONN_<i>` secret per account on the public topology. Recorded in the rig context as `walExtraAccounts`. A `-ReuseRg` run adds accounts to an existing app (then parks it) and never drops one it already has. |
+| `-WalAccountCount <1..8>` | `1` | Storage accounts the WAL can be spread across. Values above 1 add WAL-only accounts `st<prefix>w1..` (same auth and network shape as the primary: a private endpoint and the identity's table role on `-PrivateNetwork`, a key-based connection string otherwise) and wire them into the silo app as keyed WAL providers: `BENCH_WAL_EXTRA_ACCOUNT_URIS`, plus one `BENCH_WAL_EXTRA_ACCOUNT_CONN_<i>` secret per account on the public topology. Recorded in the rig context as `walExtraAccounts`. A `-ReuseRg` run adds accounts to an existing app (then parks it) and never drops one it already has; when the app is already wired to exactly these accounts it is left untouched. |
 
 `performance-report.ps1 -PrivateNetwork` passes the switch to `deploy.ps1` (Layers 1 and 2)
 and `deploy-aca.ps1` (Layer 3) when it provisions; a reused rig keeps the mode it was created with.

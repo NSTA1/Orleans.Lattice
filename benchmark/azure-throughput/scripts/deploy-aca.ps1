@@ -12,8 +12,10 @@
 
 	  rg-<prefix>                      (tagged, so teardown can prove ownership)
 	    acr<prefix>                    container registry; images are built
-	                                   REMOTELY with `az acr build`, so this
-	                                   script needs no local Docker daemon
+	                                   REMOTELY with `az acr build` (both in
+	                                   parallel, from a staged copy of just
+	                                   their project closure), so this script
+	                                   needs no local Docker daemon
 	    st<prefix>                     one storage account: WAL + Orleans
 	                                   clustering table + grain storage
 	    log-<prefix>                   Log Analytics (required by ACA)
@@ -170,6 +172,29 @@ function Test-AzShow {
 	return ($LASTEXITCODE -eq 0)
 }
 
+# -ReuseRg resource inventory (see Get-AcaResourceInventory). $null on a fresh
+# group or when the list failed, in which case every check probes as before.
+$inventory = $null
+$roleAssignments = $null
+$tableZoneReady = $false
+# Background image builds and their staged context (section 1a). Declared up
+# front because the trap there covers the whole script.
+$imageBuilds = @()
+$buildContext = $null
+
+function Test-AcaResourcePresent {
+	# A hit in the reuse inventory is authoritative; a miss falls back to the
+	# original per-resource probe, so a resource the snapshot did not list is
+	# never wrongly re-created.
+	param(
+		[Parameter(Mandatory)][string] $Type,
+		[Parameter(Mandatory)][string] $Name,
+		[Parameter(Mandatory)][scriptblock] $Probe
+	)
+	if (Get-AcaInventoryId -Inventory $script:inventory -Type $Type -Name $Name) { return $true }
+	return [bool](& $Probe)
+}
+
 function Grant-AcaRole {
 	# Idempotent role assignment for a freshly created identity. A new
 	# principal takes a short while to replicate into the directory, and until
@@ -179,6 +204,9 @@ function Grant-AcaRole {
 		[Parameter(Mandatory)][string] $Role,
 		[Parameter(Mandatory)][string] $Scope
 	)
+	# -ReuseRg: the identity's assignments were listed once up front, so an
+	# assignment that is already in place costs no further call.
+	if (Test-AcaRoleAssigned -Assignments $script:roleAssignments -Role $Role -Scope $Scope) { return $false }
 	$existing = Invoke-Az @(
 		'role', 'assignment', 'list',
 		'--assignee', $PrincipalId, '--role', $Role, '--scope', $Scope,
@@ -211,7 +239,12 @@ function Grant-AcaRole {
 $providers = @('Microsoft.App', 'Microsoft.ContainerRegistry', 'Microsoft.OperationalInsights', 'Microsoft.Storage')
 if ($PrivateNetwork) { $providers += @('Microsoft.Network', 'Microsoft.ManagedIdentity') }
 $pending = @()
+# One list answers every namespace (one CLI start-up instead of one per
+# namespace); a failed list just means every namespace is checked singly.
+$registered = @("$(Invoke-Az @('provider', 'list', '--query', "[?registrationState=='Registered'].namespace", '-o', 'tsv') -AllowFailure)" -split '\r?\n' |
+	ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($ns in $providers) {
+	if ($registered -contains $ns) { continue }
 	$state = "$(Invoke-Az @('provider', 'show', '--namespace', $ns, '--query', 'registrationState', '-o', 'tsv') -AllowFailure)".Trim()
 	if ($state -eq 'Registered') { continue }
 	Write-Host "[aca] registering resource provider $ns (was '$state')" -ForegroundColor Cyan
@@ -245,6 +278,12 @@ if ($ReuseRg) {
 		throw "$($names.Rg) was provisioned with -PrivateNetwork; pass -PrivateNetwork to reuse it."
 	}
 	Write-Host "[aca] reusing $($names.Rg)" -ForegroundColor Yellow
+	$inventory = Get-AcaResourceInventory -ResourceGroup $names.Rg
+	if ($null -eq $inventory) {
+		Write-Host '[aca] resource inventory unavailable; probing each resource individually' -ForegroundColor DarkYellow
+	} else {
+		Write-Host "[aca] resource inventory: $($inventory.Count) resource(s) in $($names.Rg)" -ForegroundColor Cyan
+	}
 } else {
 	if (Test-AzGroupExists -Name $names.Rg) {
 		throw "Resource group $($names.Rg) already exists. Pass -ReuseRg to provision into it, or pick a different -NamePrefix."
@@ -256,6 +295,71 @@ if ($ReuseRg) {
 		'--location', $Location,
 		'--tags', "$AcaRunTagName=$NamePrefix", 'purpose=orleans-lattice-benchmark', "latticeBenchNetwork=$networkMode"
 	) | Out-Null
+}
+
+# ---------------------------------------------------------------------------
+# 1a. Container registry, then start both image builds IN THE BACKGROUND.
+#
+# The registry comes first so the builds can run while storage, network and
+# the environment are provisioned; they are awaited just before the silo app
+# and producer job, which are the first things that need the images. In
+# private mode the AcrPull grant (section 3) also lands while they run, so the
+# build time still covers its RBAC propagation.
+#
+# `az acr build` uploads the build context and builds in the registry's own
+# build service, so this works from any machine with the CLI and no Docker
+# daemon. The context is a STAGED copy of just the two images' project
+# closure (New-AcaBuildContext), laid out like the repository so the
+# Dockerfiles' repo-root-relative paths resolve unchanged. Packing the whole
+# repository root instead cost ~5 minutes of client-side directory walk per
+# image before either build even queued.
+# ---------------------------------------------------------------------------
+if (-not (Test-AcaResourcePresent -Type 'Microsoft.ContainerRegistry/registries' -Name $names.Acr -Probe { Test-AzResourceExists -Kind 'acr' -Name $names.Acr -ResourceGroup $names.Rg })) {
+	Write-Host "[aca] creating container registry $($names.Acr)" -ForegroundColor Cyan
+	Invoke-Az @(
+		'acr', 'create',
+		'--name', $names.Acr,
+		'--resource-group', $names.Rg,
+		'--sku', 'Basic',
+		'--location', $Location,
+		'--admin-enabled', $(if ($PrivateNetwork) { 'false' } else { 'true' })
+	) | Out-Null
+}
+
+$acrJson = Invoke-Az @('acr', 'show', '--name', $names.Acr, '-o', 'json') | ConvertFrom-Json
+$acrServer = [string]$acrJson.loginServer
+$acrId = [string]$acrJson.id
+$siloImage = "$acrServer/lattice-bench-silo:$NamePrefix"
+$prodImage = "$acrServer/lattice-bench-producer:$NamePrefix"
+
+# If anything below throws while the builds are still running, stop them and
+# remove the staged context rather than leave both behind.
+trap {
+	if ($imageBuilds.Count -gt 0) {
+		$imageBuilds | ForEach-Object { Remove-Job -Job $_.Job -Force -ErrorAction SilentlyContinue }
+	}
+	if ($buildContext -and (Test-Path -LiteralPath $buildContext)) {
+		Remove-Item -LiteralPath $buildContext -Recurse -Force -ErrorAction SilentlyContinue
+	}
+	break
+}
+if (-not $SkipImageBuild) {
+	$buildContext = New-AcaBuildContext -RepoRoot $repoRoot -Tag $NamePrefix -ProjectPaths @(
+		'benchmark/azure-throughput/Silo/VehicleFleetSimulator.AzureThroughput.Silo.csproj',
+		'benchmark/azure-throughput/Producer/VehicleFleetSimulator.AzureThroughput.Producer.csproj'
+	)
+	$buildLogDir = Join-Path (Get-AcaRunRoot) "acr-build-$NamePrefix-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+	New-Item -ItemType Directory -Path $buildLogDir -Force | Out-Null
+	foreach ($img in @(
+		@{ Image = "lattice-bench-silo:$NamePrefix"; Dockerfile = 'benchmark/azure-throughput/Silo/Dockerfile'; Log = 'silo.log' },
+		@{ Image = "lattice-bench-producer:$NamePrefix"; Dockerfile = 'benchmark/azure-throughput/Producer/Dockerfile'; Log = 'producer.log' }
+	)) {
+		Write-Host "[aca] starting remote build of $($img.Image) in the background" -ForegroundColor Cyan
+		$imageBuilds += Start-AcaImageBuild -Registry $names.Acr -Image $img.Image -Dockerfile $img.Dockerfile `
+			-ContextDir $buildContext -LogPath (Join-Path $buildLogDir $img.Log)
+	}
+} else {
+	Write-Host "[aca] -SkipImageBuild: reusing $siloImage" -ForegroundColor Yellow
 }
 
 # ---------------------------------------------------------------------------
@@ -273,42 +377,57 @@ $identityPrincipalId = ''
 $infraSubnetId = ''
 $rolesGranted = $false
 if ($PrivateNetwork) {
-	if (-not (Test-AzShow @('network', 'public-ip', 'show', '-g', $names.Rg, '-n', $net.NatPip))) {
+	if (-not (Test-AcaResourcePresent -Type 'Microsoft.Network/publicIPAddresses' -Name $net.NatPip -Probe { Test-AzShow @('network', 'public-ip', 'show', '-g', $names.Rg, '-n', $net.NatPip) })) {
 		Write-Host "[aca] creating NAT public IP $($net.NatPip)" -ForegroundColor Cyan
 		Invoke-Az @('network', 'public-ip', 'create', '-g', $names.Rg, '-n', $net.NatPip,
 			'-l', $Location, '--sku', 'Standard', '--allocation-method', 'Static', '-o', 'none') | Out-Null
 	}
-	if (-not (Test-AzShow @('network', 'nat', 'gateway', 'show', '-g', $names.Rg, '-n', $net.Nat))) {
+	if (-not (Test-AcaResourcePresent -Type 'Microsoft.Network/natGateways' -Name $net.Nat -Probe { Test-AzShow @('network', 'nat', 'gateway', 'show', '-g', $names.Rg, '-n', $net.Nat) })) {
 		Write-Host "[aca] creating NAT gateway $($net.Nat)" -ForegroundColor Cyan
 		Invoke-Az @('network', 'nat', 'gateway', 'create', '-g', $names.Rg, '-n', $net.Nat,
 			'-l', $Location, '--public-ip-addresses', $net.NatPip, '--idle-timeout', '10', '-o', 'none') | Out-Null
 	}
-	if (-not (Test-AzShow @('network', 'vnet', 'show', '-g', $names.Rg, '-n', $net.Vnet))) {
+	if (-not (Test-AcaResourcePresent -Type 'Microsoft.Network/virtualNetworks' -Name $net.Vnet -Probe { Test-AzShow @('network', 'vnet', 'show', '-g', $names.Rg, '-n', $net.Vnet) })) {
 		Write-Host "[aca] creating VNet $($net.Vnet)" -ForegroundColor Cyan
 		Invoke-Az @('network', 'vnet', 'create', '-g', $names.Rg, '-n', $net.Vnet,
 			'-l', $Location, '--address-prefixes', '10.43.0.0/16', '-o', 'none') | Out-Null
 	}
-	if (-not (Test-AzShow @('network', 'vnet', 'subnet', 'show', '-g', $names.Rg, '--vnet-name', $net.Vnet, '-n', $net.InfraSubnet))) {
+	# One show answers the VNet id and both subnets' existence (the subnets are
+	# child resources, so the group inventory does not list them).
+	$vnetJson = Invoke-Az @('network', 'vnet', 'show', '-g', $names.Rg, '-n', $net.Vnet, '-o', 'json') | ConvertFrom-Json
+	$vnetId = [string]$vnetJson.id
+	$subnetNames = @($vnetJson.subnets | Where-Object { $_ } | ForEach-Object { [string]$_.name })
+	if ($subnetNames -notcontains $net.InfraSubnet) {
 		Invoke-Az @('network', 'vnet', 'subnet', 'create', '-g', $names.Rg, '--vnet-name', $net.Vnet,
 			'-n', $net.InfraSubnet, '--address-prefixes', '10.43.0.0/23',
 			'--delegations', 'Microsoft.App/environments', '--nat-gateway', $net.Nat, '-o', 'none') | Out-Null
 	}
-	if (-not (Test-AzShow @('network', 'vnet', 'subnet', 'show', '-g', $names.Rg, '--vnet-name', $net.Vnet, '-n', $net.PeSubnet))) {
+	if ($subnetNames -notcontains $net.PeSubnet) {
 		Invoke-Az @('network', 'vnet', 'subnet', 'create', '-g', $names.Rg, '--vnet-name', $net.Vnet,
 			'-n', $net.PeSubnet, '--address-prefixes', '10.43.2.0/27',
 			'--private-endpoint-network-policies', 'Disabled', '-o', 'none') | Out-Null
 	}
-	$infraSubnetId = (Invoke-Az @('network', 'vnet', 'subnet', 'show', '-g', $names.Rg, '--vnet-name', $net.Vnet,
-		'-n', $net.InfraSubnet, '--query', 'id', '-o', 'tsv')).Trim()
+	$infraSubnetId = "$vnetId/subnets/$($net.InfraSubnet)"
 
-	if (-not (Test-AzShow @('identity', 'show', '-g', $names.Rg, '-n', $net.Identity))) {
+	# Show first and create only on failure: one call when the identity exists.
+	$idOut = Invoke-Az @('identity', 'show', '-g', $names.Rg, '-n', $net.Identity, '-o', 'json') -AllowFailure
+	if ($LASTEXITCODE -ne 0) {
 		Write-Host "[aca] creating managed identity $($net.Identity)" -ForegroundColor Cyan
 		Invoke-Az @('identity', 'create', '-g', $names.Rg, '-n', $net.Identity, '-l', $Location, '-o', 'none') | Out-Null
+		$idOut = Invoke-Az @('identity', 'show', '-g', $names.Rg, '-n', $net.Identity, '-o', 'json')
 	}
-	$idJson = Invoke-Az @('identity', 'show', '-g', $names.Rg, '-n', $net.Identity, '-o', 'json') | ConvertFrom-Json
+	$idJson = "$idOut" | ConvertFrom-Json
 	$identityId = $idJson.id
 	$identityClientId = $idJson.clientId
 	$identityPrincipalId = $idJson.principalId
+
+	if ($ReuseRg) {
+		# Every assignment the identity holds, once, so Grant-AcaRole skips the
+		# ones already in place (one per storage account plus AcrPull).
+		$raOut = Invoke-Az @('role', 'assignment', 'list', '--assignee', $identityPrincipalId, '--all',
+			'--query', '[].{roleDefinitionName:roleDefinitionName,scope:scope}', '-o', 'json') -AllowFailure
+		if ($LASTEXITCODE -eq 0 -and "$raOut".Trim()) { $roleAssignments = @("$raOut" | ConvertFrom-Json) }
+	}
 }
 
 # ---------------------------------------------------------------------------
@@ -332,7 +451,8 @@ if ($PrivateNetwork) {
 # ---------------------------------------------------------------------------
 function New-AcaBenchStorageAccount {
 	param([Parameter(Mandatory)][string] $Name)
-	if (-not (Test-AzResourceExists -Kind 'storage' -Name $Name -ResourceGroup $names.Rg)) {
+	$storageType = 'Microsoft.Storage/storageAccounts'
+	if (-not (Test-AcaResourcePresent -Type $storageType -Name $Name -Probe { Test-AzResourceExists -Kind 'storage' -Name $Name -ResourceGroup $names.Rg })) {
 		Write-Host "[aca] creating storage account $Name" -ForegroundColor Cyan
 		$storageArgs = @(
 			'storage', 'account', 'create',
@@ -356,17 +476,24 @@ function New-AcaBenchStorageAccount {
 		# Table private endpoint + privatelink DNS. The silo and producer use
 		# Table storage only (WAL, clustering, grain state), so no blob or
 		# queue endpoint is needed.
-		$accountId = (Invoke-Az @('storage', 'account', 'show', '-n', $Name, '-g', $names.Rg, '--query', 'id', '-o', 'tsv')).Trim()
-		$vnetId = (Invoke-Az @('network', 'vnet', 'show', '-g', $names.Rg, '-n', $net.Vnet, '--query', 'id', '-o', 'tsv')).Trim()
-		if (-not (Test-AzShow @('network', 'private-dns', 'zone', 'show', '-g', $names.Rg, '-n', $net.TableZone))) {
-			Invoke-Az @('network', 'private-dns', 'zone', 'create', '-g', $names.Rg, '-n', $net.TableZone, '-o', 'none') | Out-Null
+		$accountId = Get-AcaInventoryId -Inventory $script:inventory -Type $storageType -Name $Name
+		if (-not $accountId) {
+			$accountId = (Invoke-Az @('storage', 'account', 'show', '-n', $Name, '-g', $names.Rg, '--query', 'id', '-o', 'tsv')).Trim()
 		}
-		if (-not (Test-AzShow @('network', 'private-dns', 'link', 'vnet', 'show', '-g', $names.Rg, '-z', $net.TableZone, '-n', "link-$NamePrefix"))) {
-			Invoke-Az @('network', 'private-dns', 'link', 'vnet', 'create', '-g', $names.Rg, '-z', $net.TableZone,
-				'-n', "link-$NamePrefix", '-v', $vnetId, '-e', 'false', '-o', 'none') | Out-Null
+		# The zone and its VNet link are shared by every account, so check them
+		# once per deploy rather than once per account.
+		if (-not $script:tableZoneReady) {
+			if (-not (Test-AcaResourcePresent -Type 'Microsoft.Network/privateDnsZones' -Name $net.TableZone -Probe { Test-AzShow @('network', 'private-dns', 'zone', 'show', '-g', $names.Rg, '-n', $net.TableZone) })) {
+				Invoke-Az @('network', 'private-dns', 'zone', 'create', '-g', $names.Rg, '-n', $net.TableZone, '-o', 'none') | Out-Null
+			}
+			if (-not (Test-AzShow @('network', 'private-dns', 'link', 'vnet', 'show', '-g', $names.Rg, '-z', $net.TableZone, '-n', "link-$NamePrefix"))) {
+				Invoke-Az @('network', 'private-dns', 'link', 'vnet', 'create', '-g', $names.Rg, '-z', $net.TableZone,
+					'-n', "link-$NamePrefix", '-v', $script:vnetId, '-e', 'false', '-o', 'none') | Out-Null
+			}
+			$script:tableZoneReady = $true
 		}
 		$pe = "pe-$Name-table"
-		if (-not (Test-AzShow @('network', 'private-endpoint', 'show', '-g', $names.Rg, '-n', $pe))) {
+		if (-not (Test-AcaResourcePresent -Type 'Microsoft.Network/privateEndpoints' -Name $pe -Probe { Test-AzShow @('network', 'private-endpoint', 'show', '-g', $names.Rg, '-n', $pe) })) {
 			Write-Host "[aca] creating table private endpoint $pe" -ForegroundColor Cyan
 			Invoke-Az @('network', 'private-endpoint', 'create', '-g', $names.Rg, '-n', $pe, '-l', $Location,
 				'--vnet-name', $net.Vnet, '--subnet', $net.PeSubnet,
@@ -399,7 +526,7 @@ $storageTableUri = $primaryAccount.TableUri
 $walExtra = @()
 for ($i = 1; $i -le 7; $i++) {
 	$extraName = Get-AcaWalAccountName -NamePrefix $NamePrefix -Index $i
-	if ($i -lt $WalAccountCount -or ($ReuseRg -and (Test-AzResourceExists -Kind 'storage' -Name $extraName -ResourceGroup $names.Rg))) {
+	if ($i -lt $WalAccountCount -or ($ReuseRg -and (Test-AcaResourcePresent -Type 'Microsoft.Storage/storageAccounts' -Name $extraName -Probe { Test-AzResourceExists -Kind 'storage' -Name $extraName -ResourceGroup $names.Rg }))) {
 		$walExtra += New-AcaBenchStorageAccount -Name $extraName
 	} else {
 		break
@@ -410,65 +537,14 @@ if ($walExtra.Count -gt 0) {
 }
 
 # ---------------------------------------------------------------------------
-# 3. Container registry + remote image build.
+# 3. -PrivateNetwork only: AcrPull for the identity. The registry and the
+#    image builds started in section 1a; granting here, while they run, lets
+#    the build time cover RBAC propagation.
 # ---------------------------------------------------------------------------
-if (-not (Test-AzResourceExists -Kind 'acr' -Name $names.Acr -ResourceGroup $names.Rg)) {
-	Write-Host "[aca] creating container registry $($names.Acr)" -ForegroundColor Cyan
-	Invoke-Az @(
-		'acr', 'create',
-		'--name', $names.Acr,
-		'--resource-group', $names.Rg,
-		'--sku', 'Basic',
-		'--location', $Location,
-		'--admin-enabled', $(if ($PrivateNetwork) { 'false' } else { 'true' })
-	) | Out-Null
-}
-
-$acrServer = (Invoke-Az @('acr', 'show', '--name', $names.Acr, '--query', 'loginServer', '-o', 'tsv')).Trim()
 if ($PrivateNetwork) {
 	# Pull with the identity rather than admin credentials, which tenant policy
-	# commonly disables. Granted before the image build so the build time
-	# covers RBAC propagation.
-	$acrId = (Invoke-Az @('acr', 'show', '--name', $names.Acr, '--query', 'id', '-o', 'tsv')).Trim()
+	# commonly disables.
 	if (Grant-AcaRole -PrincipalId $identityPrincipalId -Role 'AcrPull' -Scope $acrId) { $rolesGranted = $true }
-}
-$siloImage = "$acrServer/lattice-bench-silo:$NamePrefix"
-$prodImage = "$acrServer/lattice-bench-producer:$NamePrefix"
-
-if (-not $SkipImageBuild) {
-	# `az acr build` uploads the build context and builds in the registry's
-	# own build service, so this works from any machine with the CLI and no
-	# Docker daemon. The context is the REPO ROOT because both Dockerfiles
-	# reference src/ and samples/ as well as benchmark/.
-	#
-	# Push-Location matters: --file is resolved against the CURRENT DIRECTORY
-	# rather than against the context argument, so a repo-relative path fails
-	# with "Unable to find ..." when this script is invoked from its own
-	# scripts/ directory. Running the builds from the repo root makes the two
-	# agree.
-	Push-Location $repoRoot
-	try {
-		Write-Host "[aca] building silo image (remote, context=$repoRoot)" -ForegroundColor Cyan
-		Invoke-Az @(
-			'acr', 'build',
-			'--registry', $names.Acr,
-			'--image', "lattice-bench-silo:$NamePrefix",
-			'--file', 'benchmark/azure-throughput/Silo/Dockerfile',
-			'.'
-		) -PassthruOutput
-
-		Write-Host '[aca] building producer image (remote)' -ForegroundColor Cyan
-		Invoke-Az @(
-			'acr', 'build',
-			'--registry', $names.Acr,
-			'--image', "lattice-bench-producer:$NamePrefix",
-			'--file', 'benchmark/azure-throughput/Producer/Dockerfile',
-			'.'
-		) -PassthruOutput
-	}
-	finally { Pop-Location }
-} else {
-	Write-Host "[aca] -SkipImageBuild: reusing $siloImage" -ForegroundColor Yellow
 }
 
 # ---------------------------------------------------------------------------
@@ -481,7 +557,7 @@ if (-not $SkipImageBuild) {
 # same workspace survives a `-ReuseRg` redeploy, so logs from earlier cohorts
 # stay queryable.
 # ---------------------------------------------------------------------------
-if (-not (Test-AzResourceExists -Kind 'workspace' -Name $names.Workspace -ResourceGroup $names.Rg)) {
+if (-not (Test-AcaResourcePresent -Type 'Microsoft.OperationalInsights/workspaces' -Name $names.Workspace -Probe { Test-AzResourceExists -Kind 'workspace' -Name $names.Workspace -ResourceGroup $names.Rg })) {
 	Write-Host "[aca] creating Log Analytics workspace $($names.Workspace)" -ForegroundColor Cyan
 	Invoke-Az @(
 		'monitor', 'log-analytics', 'workspace', 'create',
@@ -504,7 +580,7 @@ $workspaceId = (Invoke-Az @(
 	'--query', 'customerId', '-o', 'tsv'
 )).Trim()
 
-if (-not (Test-AzResourceExists -Kind 'acaenv' -Name $names.Env -ResourceGroup $names.Rg)) {
+if (-not (Test-AcaResourcePresent -Type 'Microsoft.App/managedEnvironments' -Name $names.Env -Probe { Test-AzResourceExists -Kind 'acaenv' -Name $names.Env -ResourceGroup $names.Rg })) {
 	$workspaceKey = (Invoke-Az @(
 		'monitor', 'log-analytics', 'workspace', 'get-shared-keys',
 		'--workspace-name', $names.Workspace, '--resource-group', $names.Rg,
@@ -534,11 +610,14 @@ if (-not (Test-AzResourceExists -Kind 'acaenv' -Name $names.Env -ResourceGroup $
 	Invoke-Az $envArgs | Out-Null
 }
 
-$envId = (Invoke-Az @(
-	'containerapp', 'env', 'show',
-	'--name', $names.Env, '--resource-group', $names.Rg,
-	'--query', 'id', '-o', 'tsv'
-)).Trim()
+$envId = Get-AcaInventoryId -Inventory $inventory -Type 'Microsoft.App/managedEnvironments' -Name $names.Env
+if (-not $envId) {
+	$envId = (Invoke-Az @(
+		'containerapp', 'env', 'show',
+		'--name', $names.Env, '--resource-group', $names.Rg,
+		'--query', 'id', '-o', 'tsv'
+	)).Trim()
+}
 
 $acrUser = ''
 $acrPass = ''
@@ -563,8 +642,9 @@ if ($PrivateNetwork) {
 		Start-Sleep -Seconds 60
 	}
 } else {
-	$acrUser = (Invoke-Az @('acr', 'credential', 'show', '--name', $names.Acr, '--query', 'username', '-o', 'tsv')).Trim()
-	$acrPass = (Invoke-Az @('acr', 'credential', 'show', '--name', $names.Acr, '--query', 'passwords[0].value', '-o', 'tsv')).Trim()
+	$acrCred = Invoke-Az @('acr', 'credential', 'show', '--name', $names.Acr, '-o', 'json') | ConvertFrom-Json
+	$acrUser = [string]$acrCred.username
+	$acrPass = [string]$acrCred.passwords[0].value
 	$registryArgs = @('--registry-server', $acrServer, '--registry-username', $acrUser, '--registry-password', $acrPass)
 	$siloAuthArgs = @()
 	$jobAuthArgs = @()
@@ -597,6 +677,24 @@ if ($walExtraSecrets.Count -gt 0) {
 }
 
 # ---------------------------------------------------------------------------
+# 4b. Wait for the background image builds (section 1a). The app and job
+# below are the first things that pull the images.
+# ---------------------------------------------------------------------------
+if ($imageBuilds.Count -gt 0) {
+	Write-Host '[aca] waiting for the background image builds' -ForegroundColor Cyan
+	try {
+		Wait-AcaImageBuilds -Builds $imageBuilds
+	}
+	finally {
+		$imageBuilds = @()
+		if ($buildContext -and (Test-Path -LiteralPath $buildContext)) {
+			Remove-Item -LiteralPath $buildContext -Recurse -Force -ErrorAction SilentlyContinue
+		}
+		$buildContext = $null
+	}
+}
+
+# ---------------------------------------------------------------------------
 # 5. The silo app and the producer job.
 #
 # Created here with a baseline environment and left RESTING AT ZERO REPLICAS.
@@ -611,7 +709,7 @@ if ($walExtraSecrets.Count -gt 0) {
 # half-way leaves the app at whatever count it was last set to rather than at
 # a default of 1 that nobody remembers to clear.
 # ---------------------------------------------------------------------------
-if (-not (Test-AzResourceExists -Kind 'acaapp' -Name $names.SiloApp -ResourceGroup $names.Rg)) {
+if (-not (Test-AcaResourcePresent -Type 'Microsoft.App/containerApps' -Name $names.SiloApp -Probe { Test-AzResourceExists -Kind 'acaapp' -Name $names.SiloApp -ResourceGroup $names.Rg })) {
 	Write-Host "[aca] creating silo app $($names.SiloApp) (resting at 0 replicas)" -ForegroundColor Cyan
 	# No --ingress: Orleans peers and clients reach a silo on the endpoint it
 	# publishes to the clustering table, not through the environment's HTTP
@@ -649,16 +747,28 @@ if (-not (Test-AzResourceExists -Kind 'acaapp' -Name $names.SiloApp -ResourceGro
 		# A -ReuseRg run that added WAL accounts: the app predates them, so add
 		# their secrets and env now. The update mints a revision, which a
 		# rule-less app holds at one replica, so park it straight afterwards.
-		Write-Host "[aca] wiring $($walExtra.Count) extra WAL account(s) into $($names.SiloApp)" -ForegroundColor Cyan
+		#
+		# When the app already carries exactly this wiring (the common reuse
+		# case: same accounts as last time) the update and park are skipped -
+		# they would mint an identical revision and cost minutes for nothing.
+		# Secret values cannot be read back, so the public topology still
+		# re-sets the secrets, which mints no revision.
 		if ($walExtraSecrets.Count -gt 0) {
 			Invoke-Az (@('containerapp', 'secret', 'set', '--name', $names.SiloApp, '--resource-group', $names.Rg, '--secrets') + $walExtraSecrets + @('-o', 'none')) | Out-Null
 		}
-		Invoke-Az (@('containerapp', 'update', '--name', $names.SiloApp, '--resource-group', $names.Rg, '--set-env-vars') + $walExtraEnv + @('-o', 'none')) | Out-Null
-		Set-AcaSiloCount -Context @{ siloApp = $names.SiloApp; resourceGroup = $names.Rg } -Count 0 -TimeoutSec 300 | Out-Null
+		$siloJson = Invoke-Az @('containerapp', 'show', '--name', $names.SiloApp, '--resource-group', $names.Rg, '-o', 'json') -AllowFailure
+		$wiringCurrent = ($LASTEXITCODE -eq 0) -and (Test-AcaSiloWalWiringCurrent -App ("$siloJson" | ConvertFrom-Json) -DesiredEnv $walExtraEnv)
+		if ($wiringCurrent) {
+			Write-Host "[aca] $($names.SiloApp) already wired to $($walExtra.Count) extra WAL account(s); no update" -ForegroundColor Yellow
+		} else {
+			Write-Host "[aca] wiring $($walExtra.Count) extra WAL account(s) into $($names.SiloApp)" -ForegroundColor Cyan
+			Invoke-Az (@('containerapp', 'update', '--name', $names.SiloApp, '--resource-group', $names.Rg, '--set-env-vars') + $walExtraEnv + @('-o', 'none')) | Out-Null
+			Set-AcaSiloCount -Context @{ siloApp = $names.SiloApp; resourceGroup = $names.Rg } -Count 0 -TimeoutSec 300 | Out-Null
+		}
 	}
 }
 
-if (-not (Test-AzResourceExists -Kind 'acajob' -Name $names.ProducerJob -ResourceGroup $names.Rg)) {
+if (-not (Test-AcaResourcePresent -Type 'Microsoft.App/jobs' -Name $names.ProducerJob -Probe { Test-AzResourceExists -Kind 'acajob' -Name $names.ProducerJob -ResourceGroup $names.Rg })) {
 	Write-Host "[aca] creating producer job $($names.ProducerJob)" -ForegroundColor Cyan
 	# A Job rather than an app: the producer runs a fixed-duration workload
 	# and must then stop. A Job models run-to-completion directly, so the

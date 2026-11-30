@@ -245,6 +245,252 @@ function Test-AzResourceExists {
 	return ($LASTEXITCODE -eq 0)
 }
 
+function Get-AcaResourceInventory {
+	<#
+	.SYNOPSIS
+		One `az resource list` over a reused group, as a lookup keyed by
+		"<type>|<name>" (lower-case) whose value is the resource id.
+	.DESCRIPTION
+		A -ReuseRg deploy used to probe each resource with its own `show`
+		(5-7 s of CLI start-up each, a few dozen of them). One list answers
+		every top-level existence question at once. A hit is authoritative for
+		existence; a MISS is not proof of absence (child resources such as
+		subnets and DNS links are not listed, and the list is a point-in-time
+		snapshot), so callers fall back to the original probe on a miss.
+		Returns $null when the list itself fails, which disables the cache.
+	#>
+	[CmdletBinding()] param([Parameter(Mandatory)][string] $ResourceGroup)
+	$json = Invoke-Az @('resource', 'list', '-g', $ResourceGroup, '--query', '[].{n:name,t:type,id:id}', '-o', 'json') -AllowFailure
+	if ($LASTEXITCODE -ne 0 -or -not "$json".Trim()) { return $null }
+	return (ConvertTo-AcaResourceInventory -Resources @("$json" | ConvertFrom-Json))
+}
+
+function ConvertTo-AcaResourceInventory {
+	[CmdletBinding()] param([AllowEmptyCollection()][object[]] $Resources)
+	$map = @{}
+	foreach ($r in @($Resources | Where-Object { $_ })) {
+		$map["$($r.t)|$($r.n)".ToLowerInvariant()] = [string]$r.id
+	}
+	return $map
+}
+
+function Get-AcaInventoryId {
+	<#
+	.SYNOPSIS
+		The cached resource id for (type, name), or $null on a miss or when no
+		inventory was taken.
+	#>
+	[CmdletBinding()] param(
+		[AllowNull()][hashtable] $Inventory,
+		[Parameter(Mandatory)][string] $Type,
+		[Parameter(Mandatory)][string] $Name
+	)
+	if ($null -eq $Inventory) { return $null }
+	$key = "$Type|$Name".ToLowerInvariant()
+	if ($Inventory.ContainsKey($key)) { return $Inventory[$key] }
+	return $null
+}
+
+function Test-AcaRoleAssigned {
+	<#
+	.SYNOPSIS
+		Whether a cached `role assignment list --all` result already holds
+		(role, scope). A $null cache answers $false so the caller falls back
+		to its own idempotent grant.
+	#>
+	[CmdletBinding()] param(
+		[AllowNull()][AllowEmptyCollection()][object[]] $Assignments,
+		[Parameter(Mandatory)][string] $Role,
+		[Parameter(Mandatory)][string] $Scope
+	)
+	if ($null -eq $Assignments) { return $false }
+	foreach ($a in @($Assignments | Where-Object { $_ })) {
+		if ([string]$a.roleDefinitionName -ieq $Role -and ([string]$a.scope).TrimEnd('/') -ieq $Scope.TrimEnd('/')) { return $true }
+	}
+	return $false
+}
+
+function Test-AcaSiloWalWiringCurrent {
+	<#
+	.SYNOPSIS
+		Whether an existing silo app (the parsed `containerapp show -o json`)
+		already carries exactly the extra-WAL env this deploy would set.
+	.DESCRIPTION
+		On -ReuseRg the deploy used to re-run `containerapp update
+		--set-env-vars` for the extra WAL accounts on every invocation. That
+		update mints a revision which a rule-less app holds at one replica,
+		so it then had to be parked again: minutes of churn that changed
+		nothing when the wiring was already in place. This compares every
+		desired NAME=VALUE pair (a `secretref:` value against the env entry's
+		secretRef) with the first container's env and answers $true only when
+		all match, so any drift - a new account, a changed URI list - still
+		takes the update path.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)] $App,
+		[Parameter(Mandatory)][string[]] $DesiredEnv
+	)
+	$containers = @($App.properties.template.containers)
+	if ($containers.Count -eq 0) { return $false }
+	$current = @{}
+	foreach ($e in @($containers[0].env | Where-Object { $_ })) {
+		$secretRef = if ($e.PSObject.Properties['secretRef']) { [string]$e.secretRef } else { '' }
+		$value = if ($e.PSObject.Properties['value']) { [string]$e.value } else { '' }
+		$current[[string]$e.name] = if ($secretRef) { "secretref:$secretRef" } else { $value }
+	}
+	foreach ($pair in $DesiredEnv) {
+		$eq = $pair.IndexOf('=')
+		if ($eq -lt 1) { return $false }
+		$name = $pair.Substring(0, $eq)
+		if (-not $current.ContainsKey($name) -or $current[$name] -cne $pair.Substring($eq + 1)) { return $false }
+	}
+	return $true
+}
+
+function Get-AcaProjectClosure {
+	<#
+	.SYNOPSIS
+		Every project directory (repo-relative, '/'-separated) reachable from
+		the given csprojs through ProjectReference, plus the directories of the
+		MSBuild files (Directory.Build.*, Directory.Packages.props,
+		NuGet.config, global.json) on each project's ancestor path.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][string] $RepoRoot,
+		[Parameter(Mandatory)][string[]] $ProjectPaths
+	)
+	$root = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
+	$seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+	$queue = [System.Collections.Generic.Queue[string]]::new()
+	foreach ($p in $ProjectPaths) { $queue.Enqueue([System.IO.Path]::GetFullPath((Join-Path $root $p))) }
+	while ($queue.Count -gt 0) {
+		$proj = $queue.Dequeue()
+		if (-not $seen.Add($proj)) { continue }
+		if (-not (Test-Path -LiteralPath $proj)) { throw "Project not found while staging the build context: $proj" }
+		[xml]$xml = Get-Content -LiteralPath $proj -Raw
+		foreach ($node in @($xml.SelectNodes("//*[local-name()='ProjectReference']"))) {
+			$include = $node.GetAttribute('Include')
+			if (-not $include) { continue }
+			$queue.Enqueue([System.IO.Path]::GetFullPath((Join-Path (Split-Path $proj -Parent) ($include -replace '\\', '/'))))
+		}
+	}
+	$paths = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+	$buildFiles = @('Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props', 'NuGet.config', 'nuget.config', 'global.json')
+	foreach ($proj in $seen) {
+		$dir = Split-Path $proj -Parent
+		if (-not $dir.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "Project outside the repository: $proj" }
+		[void]$paths.Add(($dir.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'))
+		for ($d = $dir; $d.Length -ge $root.Length; $d = Split-Path $d -Parent) {
+			foreach ($f in $buildFiles) {
+				$candidate = Join-Path $d $f
+				if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+					[void]$paths.Add(($candidate.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'))
+				}
+			}
+			if ($d.Length -eq $root.Length) { break }
+		}
+	}
+	return @($paths)
+}
+
+function New-AcaBuildContext {
+	<#
+	.SYNOPSIS
+		Stage the minimal Docker build context for the silo and producer images
+		into a fresh temporary directory, laid out exactly like the repository
+		so the Dockerfiles' repo-root-relative paths still resolve.
+	.DESCRIPTION
+		`az acr build <repo root>` packs the context in Python, walking every
+		file under the root and testing it against .dockerignore. On this
+		repository that walk alone took ~5 minutes and was paid twice, once per
+		image, before either build even queued. The two images need only their
+		ProjectReference closure and the MSBuild files above it, so stage that
+		(tracked plus untracked-but-not-ignored files, which is what a local
+		build sees, and so excludes bin/obj) and pack the small copy instead.
+		The repository .dockerignore is NOT copied: nothing it would exclude is
+		staged, and az's translation of it has known quirks (see its header).
+		Returns the staging directory; the caller removes it.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][string] $RepoRoot,
+		[Parameter(Mandatory)][string[]] $ProjectPaths,
+		[string] $Tag = 'ctx'
+	)
+	$closure = Get-AcaProjectClosure -RepoRoot $RepoRoot -ProjectPaths $ProjectPaths
+	$listed = & git -C $RepoRoot ls-files -z --cached --others --exclude-standard -- @closure
+	if ($LASTEXITCODE -ne 0) { throw "git ls-files failed (exit $LASTEXITCODE) while staging the build context." }
+	$files = @(("$listed" -split "`0") | Where-Object { $_ } | Sort-Object -Unique)
+	if ($files.Count -eq 0) { throw 'Staged build context is empty.' }
+	$dest = Join-Path ([System.IO.Path]::GetTempPath()) "lattice-acr-$Tag-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+	New-Item -ItemType Directory -Path $dest | Out-Null
+	$copied = 0
+	$bytes = 0L
+	foreach ($rel in $files) {
+		$src = Join-Path $RepoRoot $rel
+		# A tracked file deleted in the working tree is still listed by --cached.
+		if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+		$target = Join-Path $dest $rel
+		$parent = Split-Path $target -Parent
+		if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+		Copy-Item -LiteralPath $src -Destination $target
+		$copied++
+		$bytes += (Get-Item -LiteralPath $src).Length
+	}
+	Write-Host ("[aca] staged build context: {0} files, {1:N1} MB from {2} closure path(s) -> {3}" -f $copied, ($bytes / 1MB), $closure.Count, $dest) -ForegroundColor Cyan
+	return $dest
+}
+
+function Start-AcaImageBuild {
+	<#
+	.SYNOPSIS
+		Launch one `az acr build` in a background thread job, logging to a file.
+	.DESCRIPTION
+		The silo and producer builds are independent, so they run concurrently
+		instead of back to back. --file is resolved against the job's working
+		directory rather than the context argument, so the job runs from the
+		context directory (a native process inherits the runspace location).
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][string] $Registry,
+		[Parameter(Mandatory)][string] $Image,
+		[Parameter(Mandatory)][string] $Dockerfile,
+		[Parameter(Mandatory)][string] $ContextDir,
+		[Parameter(Mandatory)][string] $LogPath
+	)
+	$azArgs = @('acr', 'build', '--registry', $Registry, '--image', $Image, '--file', $Dockerfile, '.')
+	$job = Start-ThreadJob -Name "acr-build-$Image" -ArgumentList $ContextDir, $azArgs, $LogPath -ScriptBlock {
+		param($dir, $azArgs, $log)
+		Set-Location -LiteralPath $dir
+		& az @azArgs *> $log
+		$LASTEXITCODE
+	}
+	return [pscustomobject]@{ Image = $Image; Job = $job; Log = $LogPath; Started = Get-Date }
+}
+
+function Wait-AcaImageBuilds {
+	<#
+	.SYNOPSIS
+		Wait for every build started by Start-AcaImageBuild and throw, naming
+		each failed image and showing its log tail, if any of them failed.
+	#>
+	[CmdletBinding()] param([Parameter(Mandatory)][object[]] $Builds)
+	$failed = @()
+	foreach ($b in $Builds) {
+		$result = @(Receive-Job -Job $b.Job -Wait -AutoRemoveJob -ErrorAction Continue)
+		$code = if ($result.Count -gt 0 -and "$($result[-1])" -match '^-?\d+$') { [int]"$($result[-1])" } else { -1 }
+		$elapsed = [int]((Get-Date) - $b.Started).TotalSeconds
+		$tail = if (Test-Path -LiteralPath $b.Log) { @(Get-Content -LiteralPath $b.Log -Tail 15) } else { @('(no log)') }
+		if ($code -eq 0) {
+			Write-Host "[aca] image $($b.Image) built in ~${elapsed}s (log: $($b.Log))" -ForegroundColor Green
+		} else {
+			Write-Host "[aca] image $($b.Image) FAILED (exit $code) after ~${elapsed}s; log tail ($($b.Log)):" -ForegroundColor Red
+			$tail | ForEach-Object { Write-Host "    $_" }
+			$failed += $b.Image
+		}
+	}
+	if ($failed.Count -gt 0) { throw "az acr build failed for: $($failed -join ', ')" }
+}
+
 function Assert-AcaRunGroup {
 	<#
 	.SYNOPSIS
