@@ -4734,6 +4734,11 @@ internal sealed partial class BPlusLeafGrain
         if (replaySeededAtEntry)
         {
             await EnsureCoverageLagTimerAsync();
+
+            // #6166: the replay deferred its persist to the timer's first tick. With no timer
+            // to take it, persist it now, after the replay has released its permit.
+            if (_coverageLagTimer is null && IsResidualPendingCheckpointPersistDue(await GetOptionsAsync()))
+                await FlushPendingCheckpointAsync(persistEvenWithoutPendingAdvance: false);
         }
 
         // Step 2 - eagerly publish the cursor IFF the materialiser did
@@ -5197,6 +5202,11 @@ internal sealed partial class BPlusLeafGrain
         var progress = AwaitDiagnostics.Enabled
             ? BeginReplayProgress(atActivation ? (checkpointOverride == -1L ? "activation.cold" : "activation.warm") : driveKind ?? "replay")
             : null;
+
+        // A cold rebuild persists as it always did: its claim is the frontier it re-read.
+        var deferPersists = atActivation && checkpointOverride is null;
+        if (deferPersists)
+            _deferringActivationPersists = true;
         try
         {
             var advanced = await ReplayWalSinceCheckpointCoreAsync(
@@ -5274,6 +5284,8 @@ internal sealed partial class BPlusLeafGrain
         {
             _warmCacheReplaysInFlight--;
             EndReplayProgress(progress);
+            if (deferPersists)
+                _deferringActivationPersists = false;
             if (atActivation)
             {
                 _replayReadCap = null;

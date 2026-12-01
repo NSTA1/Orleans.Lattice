@@ -724,7 +724,7 @@ internal sealed partial class BPlusLeafGrain
     private bool IsCheckpointPersistDue(LatticeOptions options, long pendingEntries) =>
         options.MaterialiserCheckpointInterval == TimeSpan.Zero
         || (!_deferringCutStampPersists
-            && ((!_bankingIncrementalReplayProgress && pendingEntries >= options.MaterialiserCheckpointEntries)
+            && ((!_bankingIncrementalReplayProgress && !_deferringActivationPersists && pendingEntries >= options.MaterialiserCheckpointEntries)
                 || HasIntervalElapsed(options.MaterialiserCheckpointInterval)));
 
     /// <summary>
@@ -747,6 +747,26 @@ internal sealed partial class BPlusLeafGrain
     /// the persisted checkpoint.
     /// </summary>
     private bool _bankingIncrementalReplayProgress;
+
+    /// <summary>
+    /// Set while a warm activation replays (#6166), so the advances its cut stamps and its
+    /// replay banks persist on the interval alone, not on the entry count. On a 6M-key
+    /// tree the cut's persist was half the cost of an activation that the cut carried to
+    /// the head, paid while the activation held a replay permit and before the leaf served
+    /// its first read. The coverage-lag timer's first tick persists the residual instead
+    /// (<see cref="IsResidualPendingCheckpointPersistDue"/>), on a turn that holds no
+    /// permit, and an activation with no timer persists it once the replay has returned.
+    /// Deferral only: every reader follows the persisted checkpoint, which lags the
+    /// pending one exactly as it does inside the coalescing window, and a lost activation
+    /// re-derives the advance from the cut on its next one.
+    /// </summary>
+    private bool _deferringActivationPersists;
+
+    /// <summary>Sets <see cref="_deferringActivationPersists"/> as a warm activation replay does, for tests.</summary>
+    internal bool DeferringActivationPersistsForTest
+    {
+        set => _deferringActivationPersists = value;
+    }
 
     /// <summary>
     /// <c>true</c> when this activation holds a pending checkpoint advance that
