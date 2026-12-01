@@ -615,6 +615,25 @@ internal sealed partial class BPlusLeafGrain
 
         private static long TicksToMs(long ticks) => (long)(ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
 
+        /// <summary>The per-partition steps of the replay loop the census times outside the slice loop.</summary>
+        internal enum Step
+        {
+            /// <summary>The fall-off detector's classification.</summary>
+            Classify,
+
+            /// <summary>The whole partition replay call, its slice loop included.</summary>
+            PartitionCall,
+
+            /// <summary>The warm-cache proof's tail read.</summary>
+            WarmProof,
+        }
+
+        private readonly long[] _stepTicks = new long[(int)Step.WarmProof + 1];
+
+        /// <summary>Charges the time since <paramref name="started"/> (a stopwatch timestamp) to <paramref name="step"/>.</summary>
+        internal void AddStep(Step step, long started) =>
+            _stepTicks[(int)step] += System.Diagnostics.Stopwatch.GetTimestamp() - started;
+
         /// <summary>Where the replay's time went, by <see cref="Phase"/>, in stopwatch ticks.</summary>
         private readonly long[] _phaseTicks = new long[(int)Phase.Settle + 1];
 
@@ -682,6 +701,9 @@ internal sealed partial class BPlusLeafGrain
             AwaitDiagnostics.Add(string.Concat(prefix, ".apply-ms"), TicksToMs(applyTicks - _applyTicksAtStart));
             AwaitDiagnostics.Add(string.Concat(prefix, ".yield-ms"), TicksToMs(yieldTicks - _yieldTicksAtStart));
             AwaitDiagnostics.Add(string.Concat(prefix, ".ceiling-flush-ms"), TicksToMs(ceilingFlushTicks - _ceilingFlushTicksAtStart));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".classify-ms"), TicksToMs(_stepTicks[(int)Step.Classify]));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".partition-call-ms"), TicksToMs(_stepTicks[(int)Step.PartitionCall]));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".warm-proof-ms"), TicksToMs(_stepTicks[(int)Step.WarmProof]));
             AwaitDiagnostics.Add(
                 string.Concat(prefix, ".ms"),
                 (long)System.Diagnostics.Stopwatch.GetElapsedTime(_started).TotalMilliseconds);

@@ -5689,6 +5689,7 @@ internal sealed partial class BPlusLeafGrain
             // per-silo drive cap already bounds how many ask at once.
             if (detector is not null && !(windowEmpty && checkpointOverride is null && activationCut != ActivationCut.None))
             {
+                var classifyStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 var decision = await detector.ClassifyAsync(
                     treeId,
                     partition,
@@ -5696,6 +5697,7 @@ internal sealed partial class BPlusLeafGrain
                     TimeSpan.Zero,
                     resolvedOptions,
                     cancellationToken);
+                census?.AddStep(ActivationReplayCensus.Step.Classify, classifyStarted);
 
                 switch (decision)
                 {
@@ -5771,7 +5773,9 @@ internal sealed partial class BPlusLeafGrain
                 census?.Lap(ActivationReplayCensus.Phase.ShardMap);
             }
 
+            var partitionCallStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
             var (advanced, maxScanned) = await ReplayPartitionAsync(treeId, partition, checkpoint, projection, deferredTerminals, deferredOffsets, partitionsAbsorbed == partitionCount - 1, replayOwnership ?? default, resolvedOptions.WalReplayMaxRecordsPerTurn, resolvedOptions.MaxDurableUnresolvedReplayWork, probedHead, resolvedOptions.MaxLeafReplayEntries, cancellationToken);
+            census?.AddStep(ActivationReplayCensus.Step.PartitionCall, partitionCallStarted);
             partitionsAbsorbed++;
             if (advanced)
                 anyAdvanced = true;
@@ -5789,9 +5793,11 @@ internal sealed partial class BPlusLeafGrain
             // uses for the same question.
             if (warmReplayProven && !_warmCacheReplayFailed && !windowEmpty && replayOwnership is { Filter.IsUnbounded: false })
             {
+                var warmProofStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 var floor = await ReplaySliceReader.AwaitProviderReadAsync(
                     grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{partition}")
                         .GetTailOffsetAsync(cancellationToken), cancellationToken);
+                census?.AddStep(ActivationReplayCensus.Step.WarmProof, warmProofStarted);
                 if (floor > checkpoint + 1)
                     _warmCacheReplayFailed = true;
             }

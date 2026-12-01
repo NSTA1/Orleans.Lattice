@@ -496,6 +496,25 @@ internal sealed partial class BPlusLeafGrain
         return owed;
     }
 
+    /// <summary>Whether some partition's checkpoint is still below a recorded catch-up bound (#6166 census).</summary>
+    private bool IsOwingReportedBoundCatchUp()
+    {
+        if (_catchUpPending is not { } pending)
+        {
+            return false;
+        }
+
+        for (var p = 0; p < pending.Length; p++)
+        {
+            if (pending[p] >= 0 && GetCurrentCheckpointForPartition(p) < pending[p])
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Re-arms every dispatched catch-up bound the leaf has not yet read past (#5851,
     /// a5e2e2ef's N1): called when a coverage-lag drive did not run its replay - deferred,

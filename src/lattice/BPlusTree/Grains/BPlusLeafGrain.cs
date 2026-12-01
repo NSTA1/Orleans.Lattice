@@ -84,6 +84,11 @@ internal sealed partial class BPlusLeafGrain(
             // #6166: why leaves deactivate, so warm activations under a read load can be
             // told apart from first touches.
             AwaitDiagnostics.Count(string.Concat("leaf.deactivate.", reason.ReasonCode.ToString()));
+            if (IsOwingReportedBoundCatchUp())
+            {
+                // The owed catch-up is held only in memory: the next activation pays it.
+                AwaitDiagnostics.Count(string.Concat("leaf.deactivate.owing-catch-up.", reason.ReasonCode.ToString()));
+            }
         }
 
         // Stop the coverage-lag bound before any teardown work. The
