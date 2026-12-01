@@ -4858,6 +4858,12 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private static readonly AsyncLocal<TimeSpan?> DriveSliceReadDeadline = new();
 
+    /// <summary>Slices this activation's replays have read, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replaySlicesRead;
+
+    /// <summary>Entries those slices returned, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replaySliceEntries;
+
     /// <summary>
     /// The silo's drive slice-read deadline in ticks, resolved once (issue
     /// #6007, D1), or <see cref="UnresolvedDriveSliceReadDeadline"/> before it
@@ -8137,11 +8143,6 @@ internal sealed partial class BPlusLeafGrain
     /// the visible-state contract requires us to wait.
     /// </para>
     /// </summary>
-    /// <summary>Slices this activation's replays have read, counted only when the benchmark diagnostic is on (#6166).</summary>
-    private long _replaySlicesRead;
-
-    /// <summary>Entries those slices returned, counted only when the benchmark diagnostic is on (#6166).</summary>
-    private long _replaySliceEntries;
 
     private async Task<(bool Advanced, long MaxScanned)> ReplayPartitionAsync(
         string treeId,
