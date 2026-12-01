@@ -23,7 +23,11 @@ public partial class PublicReplicationApiContractTests
     [Test]
     public async Task ILatticeWalGc_run_once_returns_report_with_tree_name_and_non_negative_counters()
     {
-        var treeId = NextTreeId("gc-run");
+        // The premise is a leaf that has not checkpointed: its birth Zero pin holds the
+        // trim floor at null. The coverage-lag timer's first tick banks the leaf's write
+        // at a jittered point within its period and registers a real cursor, so it is
+        // turned off for this tree rather than raced.
+        var treeId = NextTreeId("gc-run-" + PublicReplicationApiClusterFixture.NoCoverageLagTimerLabel);
         var treeOnA = await CreateReplicatedTreeAsync(treeId);
         var treeOnB = _fixture.TreeOnB(treeId);
 
