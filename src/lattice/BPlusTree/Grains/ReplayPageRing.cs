@@ -370,26 +370,14 @@ internal sealed class ReplayPageRing
         var fillStarted = AwaitDiagnostics.StartedAt();
         var epoch = Epoch;
         var incarnation = Incarnation ?? await (readIncarnation?.Invoke() ?? reader.GetIncarnationAsync(treeId, partition, CancellationToken.None));
-        // The window's offset span bounds the entries it can hold; a window open to
-        // long.MaxValue from -1 overflows, and is then unbounded.
-        var span = toInclusive - fromExclusive;
-        var cap = span < 0 || span >= budget ? budget : (int)Math.Max(1, span);
-        var entries = new List<CommitLogSliceEntry>(Math.Min(cap, 1024));
-        if (reader is ICommitLogPageReader paged)
+        var entries = new List<CommitLogSliceEntry>(Math.Min(budget, 1024));
+        await foreach (var (offset, mutation) in reader.ReadAsync(treeId, partition, fromExclusive, CancellationToken.None))
         {
-            // One storage read for the whole page (issue #6166).
-            await paged.ReadPageAsync(treeId, partition, fromExclusive, toInclusive, cap, entries, CancellationToken.None);
-        }
-        else
-        {
-            await foreach (var (offset, mutation) in reader.ReadAsync(treeId, partition, fromExclusive, CancellationToken.None))
-            {
-                if (offset > toInclusive)
-                    break;
-                entries.Add(new CommitLogSliceEntry(offset, mutation));
-                if (entries.Count >= budget)
-                    break;
-            }
+            if (offset > toInclusive)
+                break;
+            entries.Add(new CommitLogSliceEntry(offset, mutation));
+            if (entries.Count >= budget)
+                break;
         }
 
         var after = await (readIncarnation?.Invoke() ?? reader.GetIncarnationAsync(treeId, partition, CancellationToken.None));

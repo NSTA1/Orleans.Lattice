@@ -16,50 +16,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// projection-checkpoint offset.
 /// </para>
 /// </summary>
-internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLogReader, ICommitLogPageReader
+internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLogReader
 {
     /// <summary>Maximum entries requested per <see cref="IWalShardGrain.ReadAsync"/> call.</summary>
     private const int PageSize = 256;
-
-    /// <inheritdoc />
-    public async ValueTask<int> ReadPageAsync(
-        string treeId,
-        int shardIndex,
-        long fromOffsetExclusive,
-        long toOffsetInclusive,
-        int maxEntries,
-        List<CommitLogSliceEntry> into,
-        CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(treeId);
-        ArgumentNullException.ThrowIfNull(into);
-        if (shardIndex < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(shardIndex), shardIndex, "Shard index must be non-negative.");
-        }
-
-        if (maxEntries < 1 || fromOffsetExclusive == long.MaxValue || toOffsetInclusive <= fromOffsetExclusive)
-        {
-            return 0;
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        var page = await grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{shardIndex}")
-            .ReadAsync(fromOffsetExclusive + 1, maxEntries, cancellationToken).ConfigureAwait(false);
-        var appended = 0;
-        foreach (var sequencedEntry in page.Entries)
-        {
-            if (sequencedEntry.Sequence > toOffsetInclusive)
-            {
-                break;
-            }
-
-            into.Add(new CommitLogSliceEntry(sequencedEntry.Sequence, WalRecordConverter.FromWalRecord(sequencedEntry.Entry)));
-            appended++;
-        }
-
-        return appended;
-    }
 
     /// <inheritdoc />
     public async IAsyncEnumerable<(long Offset, LatticeMutation Mutation)> ReadAsync(

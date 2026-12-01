@@ -409,11 +409,7 @@ from this specification.**
   marker. It equals the concatenation of consecutive budget-sized filtered reads with their
   intermediate markers elided, each examined entry being one `ReadStep`, and its trailing
   marker never passes the covered run, the clamped tail or its last examined offset; it widens
-  only over pages at the incarnation the serve verified. A fill reads a page of a fixed
-  minimum size in one clamped read whatever the reader's budget, and a window that reaches
-  past its cell of that size is filled from the cell's start, so readers that miss at
-  different offsets of one stretch share one read (issue #6166); a page read from below a
-  reader's covered offset is served only above it. A page covers only through the last entry its fill actually
+  only over pages at the incarnation the serve verified. A page covers only through the last entry its fill actually
   returned, never the planned high, and a request is served from the ring only within the
   covered run starting at its low bound; anything above is fetched, never assumed empty
   (A-b). A hole can therefore lie only above the covered offset, which is what a direct
@@ -465,9 +461,6 @@ from this specification.**
   `LeafReplayCoordinatorGrainTests.A_same_id_reset_then_regrow_serves_requests_inside_the_old_coverage_from_storage`,
   `LeafReplayCoordinatorGrainTests.A_duplicate_coordinator_activation_never_serves_pre_reset_pages_after_a_reset`,
   `LeafReplayCoordinatorGrainTests.Concurrent_requests_share_one_incarnation_read_issued_after_they_asked`,
-  `LeafReplayCoordinatorGrainTests.A_narrowed_reader_crossing_a_window_costs_one_storage_read_per_fill_not_per_budget`,
-  `LeafReplayCoordinatorGrainTests.Readers_missing_at_different_offsets_of_one_stretch_join_one_read`,
-  `WalCommitLogReaderTests.ReadPageAsync_reads_one_grain_page_and_keeps_only_the_window`,
   `WalShardIncarnationSiteTests.Every_wal_reset_path_advances_the_partition_incarnation_before_new_appends`,
   `LeafReplayCoordinatorGrainTests.One_leafs_apply_leaves_another_leafs_slice_byte_identical`,
   `LeafReplayCoordinatorGrainTests.A_waiter_past_the_aging_bound_issues_its_own_fill`
@@ -489,7 +482,7 @@ from this specification.**
   `LeafReplayCoordinatorGrainTests.A_reader_owning_scattered_records_crosses_the_window_with_few_skip_plans_in_one_call`,
   `ReplayPageRingColdRestartCensusTests.A_range_only_reader_passes_batches_stamped_for_other_shards_without_reading_them`,
   and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.
-  Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `LeafReplayCoordinatorGrain.ReadIncarnationAsync`, `LeafReplayCoordinatorGrain.AlignFillLow`, `ICommitLogPageReader.ReadPageAsync`, `WalCommitLogReader.ReadPageAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
+  Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `LeafReplayCoordinatorGrain.ReadIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
 - **Scheduling and admission.** Weak fairness applies to `ScheduleReplay`, then
   to a requested `ReadStep`, not to an unsolicited WAL read. Each read consumes
   its request. The timer must be enabled and registered after durable identity

@@ -32,23 +32,12 @@ public partial class LeafReplayCoordinatorGrainTests
 
         public int IncarnationCalls;
 
-        /// <summary>Whether the reader reads a page in one call, as the WAL's commit-log reader does.</summary>
-        public bool Paged { get; set; }
-
-        public int PageReads;
-
         /// <summary>When set, each incarnation read stays pending until the test completes it.</summary>
         public Queue<TaskCompletionSource<long>>? PendingIncarnations { get; set; }
 
         public ICommitLogReader Reader()
         {
-            var reader = Paged ? Substitute.For<ICommitLogReader, ICommitLogPageReader>() : Substitute.For<ICommitLogReader>();
-            if (reader is ICommitLogPageReader paged)
-            {
-                paged.ReadPageAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<List<CommitLogSliceEntry>>(), Arg.Any<CancellationToken>())
-                    .Returns(call => ReadPage(call.ArgAt<long>(2), call.ArgAt<long>(3), call.ArgAt<int>(4), call.ArgAt<List<CommitLogSliceEntry>>(5)));
-            }
-
+            var reader = Substitute.For<ICommitLogReader>();
             if (Planning)
             {
                 reader.SkipUnownedAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<long>(), Arg.Any<WalKeyFilter>(), Arg.Any<int?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -107,16 +96,6 @@ public partial class LeafReplayCoordinatorGrainTests
             }
 
             return steps.ToArray();
-        }
-
-        private async ValueTask<int> ReadPage(long fromExclusive, long toInclusive, int maxEntries, List<CommitLogSliceEntry> into)
-        {
-            Interlocked.Increment(ref PageReads);
-            if (Gate is { } gate)
-                await gate.Task;
-            var page = Entries.Where(e => e.Offset > fromExclusive).Take(maxEntries).TakeWhile(e => e.Offset <= toInclusive).ToList();
-            into.AddRange(page.Select(e => new CommitLogSliceEntry(e.Offset, e.Mutation)));
-            return page.Count;
         }
 
         public void Append(long offset, string key, byte value) =>
@@ -332,47 +311,6 @@ public partial class LeafReplayCoordinatorGrainTests
         Assert.That(await second, Is.EqualTo(1));
         Assert.That(await third, Is.EqualTo(1));
         Assert.That(log.IncarnationCalls - before, Is.EqualTo(2), "three requests cost two reads");
-    }
-
-    [Test]
-    public async Task A_narrowed_reader_crossing_a_window_costs_one_storage_read_per_fill_not_per_budget()
-    {
-        var (grain, log) = RingGrain(new ControlledLog { Paged = true }, ringBytes: 64L << 20);
-        const int entries = 4 * LeafReplayCoordinatorGrain.RingFillEntries;
-        for (var i = 0; i < entries; i++)
-            log.Append(i, "k" + i, (byte)i);
-
-        var from = -1L;
-        while (from < entries - 1)
-        {
-            var slice = await grain.ReadSliceAsync(from, entries - 1, 64);
-            Assert.That(slice, Is.Not.Empty);
-            from = slice[^1].Offset;
-        }
-
-        Assert.That(log.PageReads, Is.EqualTo(4), "a fill reads a whole page in one storage read, whatever the reader's budget");
-    }
-
-    [Test]
-    public async Task Readers_missing_at_different_offsets_of_one_stretch_join_one_read()
-    {
-        var log = new ControlledLog { Paged = true, Gate = new TaskCompletionSource() };
-        var (grain, _) = RingGrain(log, ringBytes: 64L << 20);
-        const int entries = 2 * LeafReplayCoordinatorGrain.RingFillEntries;
-        for (var i = 0; i < entries; i++)
-            log.Append(i, "k" + i, (byte)i);
-
-        var first = grain.ReadSliceAsync(-1, entries - 1, 64);
-        var second = grain.ReadSliceAsync(300, entries - 1, 64);
-        log.Gate.SetResult();
-        var (a, b) = (await first, await second);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(log.PageReads, Is.EqualTo(1), "both misses fall in one cell of the fill grid and share its read");
-            Assert.That(a[0].Offset, Is.Zero);
-            Assert.That(b[0].Offset, Is.EqualTo(301), "a reader joining a page from below its offset is served from its own offset");
-        });
     }
 
     [Test]
