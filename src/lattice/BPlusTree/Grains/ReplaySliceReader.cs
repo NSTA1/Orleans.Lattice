@@ -83,6 +83,7 @@ internal sealed class ReplaySliceReader
     private readonly WalKeyFilter _filter;
     private readonly string? _reader;
     private readonly TimeSpan _readDeadline;
+    private readonly int? _stampedShard;
 
     private int _budget;
 
@@ -125,6 +126,11 @@ internal sealed class ReplaySliceReader
     /// <see cref="ILeafReplayCoordinatorGrain.ReadSliceAsync(long, long, int, WalKeyFilter, CancellationToken)"/>.
     /// </param>
     /// <param name="reader">The replaying leaf's id, recorded by the coordinator as demand (issue #5877).</param>
+    /// <param name="stampedShard">
+    /// The shard index the replay judges records by when it has no shard map
+    /// (<see cref="LeafReplayOwnership.StampedShard"/>), carried with the reader id so
+    /// the WAL shard may pass records stamped for other shards (issue #6166).
+    /// </param>
     /// <param name="readDeadline">
     /// How long one coordinator read may take before it is given up with
     /// <see cref="ReplaySliceReadDeadlineExceededException"/> (issue #6007), or
@@ -138,7 +144,8 @@ internal sealed class ReplaySliceReader
         int initialBudget = InitialBudget,
         WalKeyFilter filter = default,
         string? reader = null,
-        TimeSpan readDeadline = default)
+        TimeSpan readDeadline = default,
+        int? stampedShard = null)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(treeId);
@@ -148,6 +155,7 @@ internal sealed class ReplaySliceReader
         _partition = partition;
         _filter = filter;
         _reader = reader;
+        _stampedShard = stampedShard;
         _readDeadline = readDeadline > TimeSpan.Zero ? readDeadline : Timeout.InfiniteTimeSpan;
         // Clamp rather than throw, and do not "tidy" this into agreement with
         // the validator. The two guards sit on the same value at seams where
@@ -277,7 +285,7 @@ internal sealed class ReplaySliceReader
                 // far the reader has got; it is removed as soon as the call is
                 // issued, so no other call carries it.
                 Task<IReadOnlyList<CommitLogSliceEntry>> read;
-                var readerScope = _reader is null ? null : LeafReplayReaderContext.BeginScope(_reader);
+                var readerScope = _reader is null ? null : LeafReplayReaderContext.BeginScope(_reader, _stampedShard);
                 try
                 {
                     read = !_filter.IsUnbounded
@@ -298,6 +306,7 @@ internal sealed class ReplaySliceReader
                     readerScope?.Dispose();
                 }
                 slice = await AwaitProviderReadAsync(read, readToken);
+                AwaitDiagnostics.Elapsed("leaf.replay.slice", "leaf.replay.slice.us", readStarted, "leaf.replay.slice.over-1s");
                 // The storage-pressure governor's latency signal (issue #5877):
                 // successful reads only, so a cancelled or faulted read cannot
                 // skew the p99 the governor compares against its baseline.

@@ -20,18 +20,32 @@ internal static class LeafReplayReaderContext
         => RequestContext.Get(LatticeEventConstants.ReplayReaderRequestContextKey) as string;
 
     /// <summary>
-    /// Marks the ambient context with <paramref name="reader"/> for the
-    /// lifetime of the returned scope, restoring the prior value on disposal.
+    /// The shard index the current reader judges records by through their stamped shard
+    /// index (issue #6166), or <see langword="null"/> when it judges by a shard map or
+    /// outside a replay scope.
     /// </summary>
-    public static IDisposable BeginScope(string reader)
+    public static int? StampedShard
+        => RequestContext.Get(LatticeEventConstants.ReplayStampedShardRequestContextKey) is int shard ? shard : null;
+
+    /// <summary>
+    /// Marks the ambient context with <paramref name="reader"/>, and with
+    /// <paramref name="stampedShard"/> when it is given, for the lifetime of the
+    /// returned scope, restoring the prior values on disposal.
+    /// </summary>
+    public static IDisposable BeginScope(string reader, int? stampedShard = null)
     {
         ArgumentNullException.ThrowIfNull(reader);
         var previous = Current;
+        var previousShard = StampedShard;
         RequestContext.Set(LatticeEventConstants.ReplayReaderRequestContextKey, reader);
-        return new Scope(previous);
+        if (stampedShard is int shard)
+            RequestContext.Set(LatticeEventConstants.ReplayStampedShardRequestContextKey, shard);
+        else
+            RequestContext.Remove(LatticeEventConstants.ReplayStampedShardRequestContextKey);
+        return new Scope(previous, previousShard);
     }
 
-    private sealed class Scope(string? previous) : IDisposable
+    private sealed class Scope(string? previous, int? previousShard) : IDisposable
     {
         private bool _disposed;
 
@@ -43,6 +57,10 @@ internal static class LeafReplayReaderContext
                 RequestContext.Remove(LatticeEventConstants.ReplayReaderRequestContextKey);
             else
                 RequestContext.Set(LatticeEventConstants.ReplayReaderRequestContextKey, previous);
+            if (previousShard is int shard)
+                RequestContext.Set(LatticeEventConstants.ReplayStampedShardRequestContextKey, shard);
+            else
+                RequestContext.Remove(LatticeEventConstants.ReplayStampedShardRequestContextKey);
         }
     }
 }

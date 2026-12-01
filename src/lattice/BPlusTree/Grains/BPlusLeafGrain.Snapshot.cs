@@ -3276,6 +3276,9 @@ internal sealed partial class BPlusLeafGrain
         var starvationPartitionCount = Math.Max(1, resolved.WalPartitions);
         RearmHintCapture();
 
+        // #6166: renew, or release, the residency an owed catch-up holds.
+        HoldResidentWhileOwingCatchUp();
+
         // Issue #5572. A leaf's own live writes advance its checkpoint here,
         // without a replay, whenever that is safe (BPlusLeafGrain.LiveCheckpoint.cs).
         // Running first is what keeps a live-written leaf off the starved arm

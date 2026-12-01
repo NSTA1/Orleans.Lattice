@@ -185,6 +185,16 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
         // earlier donor transfer and divisions absorbed below the shard root.
         // No other non-read method is newly exempted.
         nameof(IShardRootGrain.SetAsync) => true,
+        // A leaf's hand-off and descent reads (issue #6166): [ReadOnly], they read the
+        // marker row from storage and descend through routing tables, publishing to the
+        // table cache only under its own generation guard, as GetAsync does. Bracketed,
+        // every cold activation's cut and every coverage-lag drive refused the shard
+        // root's optimistic reads for a storage round trip, so a cold wave's reads fell to
+        // the serial path and requested one cold leaf at a time per shard.
+        nameof(IShardRootGrain.GetHandOffMarkerAsync) => true,
+        nameof(IShardRootGrain.GetLiveAdvanceViewAsync) => true,
+        nameof(IShardRootGrain.IsReachableByDescentAsync) => true,
+        nameof(IShardRootGrain.GetDescentVerdictAsync) => true,
         _ => false,
     };
 
@@ -366,6 +376,39 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
         }
 
         LatticeMetrics.ShardRootOptimisticReadOutcomes.Add(delta, _optimisticReadTreeTag, outcome, _optimisticReadTenantTag);
+        if (delta > 0 && AwaitDiagnostics.Enabled && outcome.Value is string arm
+            && OptimisticReadOutcomeCensus.TryGetValue(arm, out var census))
+        {
+            AwaitDiagnostics.Count(census);
+        }
+    }
+
+    /// <summary>
+    /// The benchmark census name of each optimistic-read outcome (issue #6166), built once,
+    /// so counting an outcome allocates nothing.
+    /// </summary>
+    private static readonly Dictionary<string, string> OptimisticReadOutcomeCensus = BuildOptimisticReadOutcomeCensus();
+
+    private static Dictionary<string, string> BuildOptimisticReadOutcomeCensus()
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var tag in new[]
+        {
+            LatticeMetrics.OutcomeOptimisticReadValidatedTag,
+            LatticeMetrics.OutcomeOptimisticReadDisabledTag,
+            LatticeMetrics.OutcomeOptimisticReadBusyTag,
+            LatticeMetrics.OutcomeOptimisticReadGateClosedTag,
+            LatticeMetrics.OutcomeOptimisticReadRoutingCacheMissTag,
+            LatticeMetrics.OutcomeOptimisticReadEpochChangedTag,
+            LatticeMetrics.OutcomeOptimisticReadAbsentTag,
+            LatticeMetrics.OutcomeOptimisticReadLeafGenerationChangedTag,
+        })
+        {
+            if (tag.Value is string arm)
+                names[arm] = "shard.optimistic-read." + arm;
+        }
+
+        return names;
     }
 
     /// <summary>

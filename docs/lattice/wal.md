@@ -1793,7 +1793,11 @@ claimless view, and the leaf advances there by replay instead.
   pre-arm leaf that is neither starved nor stalled does not replay. So when the
   claimless advance, or a split's read position, is held only by a reported bound,
   the leaf's next coverage-lag tick runs the existing replay drive, which reads
-  past it. A hold by concrete close heads is caught up the same way
+  past it. A leaf owing such a read stays resident until it has read past the bound,
+  for at most 30 minutes, because the debt is held only in memory and the drive yields
+  while the replay gate is contended; a leaf that idled out owing it left the read that
+  next activated it to pay it ([#6166](https://github.com/NSTA1/Orleans.Lattice/issues/6166)).
+  A hold by concrete close heads is caught up the same way
   ([#5851](https://github.com/NSTA1/Orleans.Lattice/issues/5851)): the claimless
   advance reads to the close head minus one once its reported bound is passed, and
   a split's read position to the higher of that and the cut's foreign high, which

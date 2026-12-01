@@ -450,6 +450,7 @@ internal sealed partial class WalShardGrain(
         _unstampedWatermark = _nextOffset - 1;
         ResetUnstampedKeys(_nextOffset);
         ResetLeafAuthors(_nextOffset);
+        ResetReadZonesLocked();
         _highestStored = highest;
         InitializeClockFloor();
         // Construct the per-activation drain cancellation source up-front
@@ -897,6 +898,8 @@ internal sealed partial class WalShardGrain(
             else
             {
                 var offset = WalOffsetAllocationCore.Assign(ref _nextOffset);
+                var zoneCursor = default(ReadZoneCursor);
+                NoteReadZoneLocked(in entry, offset, ref zoneCursor, single: true);
                 if (TShape.Stamped)
                 {
                     leafForeign = NoteLeafAuthorLocked(in stamp, offset);
@@ -1151,6 +1154,9 @@ internal sealed partial class WalShardGrain(
         // slot once the table is full.
         var unstampedRun = false;
 
+        // #6166: the read zone this batch's entries extend, however other batches interleave.
+        var zoneCursor = default(ReadZoneCursor);
+
         // #6166: a bulk seed's time in this shard, enqueue (cap waits included) then ack.
         var seedStarted = TShape.Stamped && stamp.IsBulkSeed && AwaitDiagnostics.Enabled
             ? System.Diagnostics.Stopwatch.GetTimestamp()
@@ -1248,6 +1254,7 @@ internal sealed partial class WalShardGrain(
                     {
                         admittedAgainst = _floor;
                         var offset = WalOffsetAllocationCore.Assign(ref _nextOffset);
+                        NoteReadZoneLocked(entries[i], offset, ref zoneCursor, single: count == 1);
                         if (TShape.Stamped)
                         {
                             leafForeign = NoteLeafAuthorLocked(in stamp, offset);
@@ -2895,6 +2902,7 @@ internal sealed partial class WalShardGrain(
             {
                 _nextOffset = RecoveredNextOffsetPastAbandoned(highest, abandonedEndBeforeRead);
                 _highestStored = highest;
+                ResetReadZonesLocked();
                 _stickyFailure = null;
             }
         }
@@ -3379,6 +3387,7 @@ internal sealed partial class WalShardGrain(
         _unstampedWatermark = _nextOffset - 1;
         ResetUnstampedKeys(_nextOffset);
         ResetLeafAuthors(_nextOffset);
+        ResetReadZonesLocked();
         _highestStored = highest;
         InitializeClockFloor();
         // Mirror OnActivateAsync's drain-CTS construction so unit tests

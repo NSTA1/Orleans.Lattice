@@ -291,6 +291,37 @@ internal interface IWalShardGrain : IGrainWithStringKey
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// A skip plan for <c>[<paramref name="fromSequence"/>, <paramref name="toSequenceInclusive"/>]</c>,
+    /// clamped to the durable gap-free prefix (issue #6166), answered from this activation's
+    /// append summaries without a storage read: up to <paramref name="maxSteps"/> contiguous
+    /// steps from <paramref name="fromSequence"/>, each either a span holding no entry the
+    /// reader keeps - passed, ended by its last entry routing-only, which is what
+    /// <see cref="ReadFilteredAsync"/> of the span returns with its intermediate markers
+    /// elided - or a span that may hold one, which the caller reads. An empty plan proves
+    /// nothing, and the caller reads the window.
+    /// </summary>
+    /// <param name="fromSequence">Inclusive starting sequence number.</param>
+    /// <param name="toSequenceInclusive">Inclusive upper bound of the window.</param>
+    /// <param name="filter">The reader's ownership.</param>
+    /// <param name="stampedShard">
+    /// The shard index the reader judges keyed records by through their stamped shard
+    /// index, when it has no shard map, so a record stamped for another shard may also be
+    /// passed; <see langword="null"/> for none. With an unbounded filter and none, nothing
+    /// is skipped.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <remarks>Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> for the same reason as <see cref="ReadAsync"/>.</remarks>
+    /// <param name="maxSteps">The most steps to plan; at least 1.</param>
+    [AlwaysInterleave]
+    ValueTask<WalSkipStep[]> SkipUnownedAsync(
+        long fromSequence,
+        long toSequenceInclusive,
+        WalKeyFilter filter,
+        int? stampedShard,
+        int maxSteps,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Bytes-shaped counterpart to <see cref="ReadAsync"/>. Returns the
     /// same per-shard window of entries strictly greater than or equal
     /// to <paramref name="fromSequence"/>, ascending, up to

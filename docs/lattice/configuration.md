@@ -1152,7 +1152,7 @@ The optimistic read always validates the shard root's routing epoch. Routing-cha
 
 The optimistic read resolves its leaf only from routing tables the serial path has already cached, and reads the primary leaf grain directly rather than through the leaf cache, because a cache replica refreshed mid-split can briefly disagree with the shard root's routing. Serial reads also warm leaf ownership stamps. A matching stamp proves genuine absence as well as a present value; a null without that proof is always re-read serially. Old-wire leaves omit the additive ownership fields and therefore cannot validate when proof is required. Pending-transaction and shadowed-migration replies cannot supply ownership proof because their visibility may require an awaited registry check.
 
-Non-splitting point Sets do not suppress optimistic reads, so present and absent reads can validate during continuous point writes. Other mutations remain conservatively bracketed for their full duration. Disable the option to restore the fully serial read path:
+Non-splitting point Sets do not suppress optimistic reads, so present and absent reads can validate during continuous point writes. Neither do the reads a leaf makes of its shard root while it activates or advances its checkpoint - its hand-off marker, live-advance view and descent verdict - which change no routing state, so a wave of cold activations does not push the shard root's point reads onto the serial path. Other mutations remain conservatively bracketed for their full duration. Disable the option to restore the fully serial read path:
 
 ```csharp verify
 siloBuilder.ConfigureLattice(o => o.OptimisticShardRootPointReads = false);

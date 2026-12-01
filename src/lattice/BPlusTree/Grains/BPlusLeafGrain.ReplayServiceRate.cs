@@ -14,7 +14,9 @@ internal sealed partial class BPlusLeafGrain
     {
         CompleteReplayServiceRateHold(serviceHold);
         var heap = ReadReplayHeapPressure();
-        if (!memoryWithheld && ReplayHeapPressure.IsPressured(heap))
+        var pressured = ReplayHeapPressure.IsPressured(heap);
+        AdjustReplayPagesForHeapPressure(pressured);
+        if (!memoryWithheld && pressured)
             memoryWithheld = TryWithholdReplayPermitOnPressure(LatticeMetrics.PermitAdaptationTriggerOccupancy);
 
         var healthy = completedCleanly && ReplayHeapPressure.IsRelieved(heap);
@@ -25,7 +27,7 @@ internal sealed partial class BPlusLeafGrain
         if (!memoryWithheld && !serviceWithheld && !storageWithheld)
         {
             gate.Release();
-            if (healthy && TryRestoreWithheldReplayPermit())
+            if ((healthy || (completedCleanly && IsMemoryPlateauRestorable(heap))) && TryRestoreWithheldReplayPermit())
                 gate.Release();
         }
 

@@ -39,6 +39,44 @@ public sealed class ReplayPageLedgerTests
     }
 
     [Test]
+    public void Heap_pressure_halves_the_cached_pages_once_per_step_and_relief_doubles_the_cap_back()
+    {
+        // Issue #6166: pages give way to heap pressure, at most once per step, never below
+        // the floor, and come back geometrically once the heap is not pressured.
+        const long MiB = 1024 * 1024;
+        var size = ReplayPageRing.EstimateBytes(Page(-1, 10, valueBytes: 64 * 1024));
+        var pagesNeeded = (int)(4 * ReplayPageLedger.MinPressureCapBytes / size) + 1;
+        var workingSet = new LeafResidentWorkingSet(64L * 1024 * MiB);
+        var ring = Ring(workingSet);
+        for (var i = 0; i < pagesNeeded; i++)
+            Assert.That(ring.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch), Is.True);
+        var before = workingSet.Pages.Bytes;
+        var step = ReplayPageLedger.PressureStepTicks;
+
+        workingSet.Pages.YieldToHeapPressure(10 * step);
+        var halved = workingSet.Pages.Bytes;
+        workingSet.Pages.YieldToHeapPressure(10 * step + 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.GreaterThan(4 * ReplayPageLedger.MinPressureCapBytes), "precondition: the cache is well above the floor");
+            Assert.That(halved, Is.LessThanOrEqualTo(before / 2), "pressure evicted half the cached pages");
+            Assert.That(workingSet.Pages.Bytes, Is.EqualTo(halved), "a second reading within the step evicts nothing more");
+            Assert.That(ring.TryInsert(Page(pagesNeeded * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch) || workingSet.Pages.Bytes <= workingSet.Pages.PressureCap,
+                Is.True, "admission stays within the pressure cap");
+        });
+
+        var capped = workingSet.Pages.PressureCap;
+        workingSet.Pages.RecoverFromHeapPressure(10 * step + 2);
+        Assert.That(workingSet.Pages.PressureCap, Is.EqualTo(capped), "relief within the step moves nothing");
+        workingSet.Pages.RecoverFromHeapPressure(12 * step);
+        Assert.That(workingSet.Pages.PressureCap, Is.EqualTo(2 * capped), "relief doubles the cap");
+        for (var i = 0; i < 64 && workingSet.Pages.PressureCap != long.MaxValue; i++)
+            workingSet.Pages.RecoverFromHeapPressure((14 + 2 * i) * step);
+        Assert.That(workingSet.Pages.PressureCap, Is.EqualTo(long.MaxValue), "sustained relief lifts the cap");
+    }
+
+    [Test]
     public void A_partition_filling_after_another_filled_the_budget_still_caches_its_pages()
     {
         var size = ReplayPageRing.EstimateBytes(Page(-1, 10));

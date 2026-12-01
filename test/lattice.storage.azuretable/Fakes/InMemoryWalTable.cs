@@ -56,6 +56,11 @@ internal sealed class InMemoryWalTable
     /// <summary>Number of queries the client served.</summary>
     public int Queries { get; private set; }
 
+    private int _manifestRowsReturned;
+
+    /// <summary>Manifest rows (row key <c>M...</c>) the pages of every query have returned.</summary>
+    public int ManifestRowsReturned => Volatile.Read(ref _manifestRowsReturned);
+
     /// <summary>
     /// Partition keys whose <see cref="TableTransactionActionType.Add"/>
     /// actions must fail with <c>409 EntityAlreadyExists</c> even when the
@@ -583,6 +588,9 @@ internal sealed class InMemoryWalTable
             {
                 var slice = items.GetRange(i, Math.Min(effective, items.Count - i));
                 var more = i + effective < items.Count;
+                Interlocked.Add(
+                    ref owner._manifestRowsReturned,
+                    slice.Count(row => row.RowKey?.StartsWith(AzureTableWalStorageProvider.ManifestRowKeyPrefix, StringComparison.Ordinal) == true));
                 yield return Page<AzureTableWalEntity>.FromValues(
                     slice,
                     more ? (i + effective).ToString(CultureInfo.InvariantCulture) : null,

@@ -447,6 +447,17 @@ public static class LatticeEventConstants
     internal const string ReplayReaderRequestContextKey = "ol.rrdr";
 
     /// <summary>
+    /// <see cref="Orleans.Runtime.RequestContext"/> key carrying, beside
+    /// <see cref="ReplayReaderRequestContextKey"/>, the shard index a replaying leaf
+    /// judges records by when it has no shard map and falls back to each record's stamped
+    /// shard index (issue #6166). The replay coordinator passes it to the WAL shard's
+    /// skip, which may then pass records stamped for other shards. Absent, nothing is
+    /// passed on that axis. Internal - set through
+    /// <see cref="BPlusTree.Grains.LeafReplayReaderContext"/>.
+    /// </summary>
+    internal const string ReplayStampedShardRequestContextKey = "ol.rrss";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key used to carry an optional
     /// server-side predicate IR (<see cref="LatticePredicateNode"/>) from a
     /// typed predicate overload on the extension layer down into the leaf

@@ -265,11 +265,15 @@ internal sealed partial class BPlusLeafGrain
         _liveAdvanceInFlight = true;
         try
         {
+            // #6166: an activation's cut, step by step, for the benchmark census.
+            var step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
             if (!_carriedClosesRead)
             {
                 // #5851, LA4, as the split: a reader carrying none of the closes the marker
                 // carries would only mismatch the view read after the cut.
                 await ReadLiveAdvanceHandOffAsync();
+                AwaitDiagnostics.Elapsed("leaf.replay.cut.step.handoff", "leaf.replay.cut.step.handoff.us", step);
+                step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
             }
 
             if (!fence.TryGetCutReader(out var reader))
@@ -295,6 +299,8 @@ internal sealed partial class BPlusLeafGrain
             try
             {
                 await ReadConsistentCutAsync(treeId, reader, cut, _cutAdvanceReads!);
+                AwaitDiagnostics.Elapsed("leaf.replay.cut.step.cut-read", "leaf.replay.cut.step.cut-read.us", step);
+                step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
             }
             catch (Exception ex)
             {
@@ -308,6 +314,8 @@ internal sealed partial class BPlusLeafGrain
 
             // Read after the cut, so every record the cut's heads pass predates the view.
             var view = await ReadLiveAdvanceHandOffAsync();
+            AwaitDiagnostics.Elapsed("leaf.replay.cut.step.view", "leaf.replay.cut.step.view.us", step);
+            step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
             if (!IsCutUsable(view, in reader, out var handOff))
             {
                 _cutDecline = view is null ? (_handOffViewTransient ? "view-transient" : "view-unreachable")
@@ -392,9 +400,12 @@ internal sealed partial class BPlusLeafGrain
                 _deferringCutStampPersists = false;
             }
 
+            AwaitDiagnostics.Elapsed("leaf.replay.cut.step.stamps", "leaf.replay.cut.step.stamps.us", step);
+            step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
             if (stamped && IsResidualPendingCheckpointPersistDue(await GetOptionsAsync()))
             {
                 await FlushPendingCheckpointAsync(persistEvenWithoutPendingAdvance: false);
+                AwaitDiagnostics.Elapsed("leaf.replay.cut.step.flush", "leaf.replay.cut.step.flush.us", step);
             }
 
             if (declined is { } early)
@@ -584,6 +595,44 @@ internal sealed partial class BPlusLeafGrain
         internal const long HeavyReadOffsets = 65_536;
 
         private readonly long _started = System.Diagnostics.Stopwatch.GetTimestamp();
+        private readonly long _slicesAtStart;
+        private readonly long _sliceEntriesAtStart;
+        private readonly long _sliceTicksAtStart;
+        private readonly long _applyTicksAtStart;
+        private readonly long _yieldTicksAtStart;
+        private readonly long _ceilingFlushTicksAtStart;
+
+        /// <summary>Starts the census from the leaf's running slice, entry and time counts.</summary>
+        internal ActivationReplayCensus(long slicesRead, long sliceEntries, long sliceTicks, long applyTicks, long yieldTicks, long ceilingFlushTicks)
+        {
+            _slicesAtStart = slicesRead;
+            _sliceEntriesAtStart = sliceEntries;
+            _sliceTicksAtStart = sliceTicks;
+            _applyTicksAtStart = applyTicks;
+            _yieldTicksAtStart = yieldTicks;
+            _ceilingFlushTicksAtStart = ceilingFlushTicks;
+        }
+
+        private static long TicksToMs(long ticks) => (long)(ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+
+        /// <summary>The per-partition steps of the replay loop the census times outside the slice loop.</summary>
+        internal enum Step
+        {
+            /// <summary>The fall-off detector's classification.</summary>
+            Classify,
+
+            /// <summary>The whole partition replay call, its slice loop included.</summary>
+            PartitionCall,
+
+            /// <summary>The warm-cache proof's tail read.</summary>
+            WarmProof,
+        }
+
+        private readonly long[] _stepTicks = new long[(int)Step.WarmProof + 1];
+
+        /// <summary>Charges the time since <paramref name="started"/> (a stopwatch timestamp) to <paramref name="step"/>.</summary>
+        internal void AddStep(Step step, long started) =>
+            _stepTicks[(int)step] += System.Diagnostics.Stopwatch.GetTimestamp() - started;
 
         /// <summary>Where the replay's time went, by <see cref="Phase"/>, in stopwatch ticks.</summary>
         private readonly long[] _phaseTicks = new long[(int)Phase.Settle + 1];
@@ -635,12 +684,26 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
-        /// <summary>Writes the replay's totals under <c>leaf.replay.activation.by-cut.{class}</c>.</summary>
-        internal void Report()
+        /// <summary>
+        /// Writes the replay's totals under <c>leaf.replay.activation.by-cut.{class}</c>, with
+        /// the slices it read, the entries they returned, and the time spent reading them,
+        /// applying entries, yielding the turn and flushing the ceiling between slices, from the
+        /// leaf's running counts.
+        /// </summary>
+        internal void Report(long slicesRead, long sliceEntries, long sliceTicks, long applyTicks, long yieldTicks, long ceilingFlushTicks)
         {
             var prefix = string.Concat("leaf.replay.activation.by-cut.", Class ?? "unclassified");
             AwaitDiagnostics.Count(prefix);
             AwaitDiagnostics.Add(string.Concat(prefix, ".read-offsets"), ReadOffsets);
+            AwaitDiagnostics.Add(string.Concat(prefix, ".slices"), slicesRead - _slicesAtStart);
+            AwaitDiagnostics.Add(string.Concat(prefix, ".slice-entries"), sliceEntries - _sliceEntriesAtStart);
+            AwaitDiagnostics.Add(string.Concat(prefix, ".slice-ms"), TicksToMs(sliceTicks - _sliceTicksAtStart));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".apply-ms"), TicksToMs(applyTicks - _applyTicksAtStart));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".yield-ms"), TicksToMs(yieldTicks - _yieldTicksAtStart));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".ceiling-flush-ms"), TicksToMs(ceilingFlushTicks - _ceilingFlushTicksAtStart));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".classify-ms"), TicksToMs(_stepTicks[(int)Step.Classify]));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".partition-call-ms"), TicksToMs(_stepTicks[(int)Step.PartitionCall]));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".warm-proof-ms"), TicksToMs(_stepTicks[(int)Step.WarmProof]));
             AwaitDiagnostics.Add(
                 string.Concat(prefix, ".ms"),
                 (long)System.Diagnostics.Stopwatch.GetElapsedTime(_started).TotalMilliseconds);

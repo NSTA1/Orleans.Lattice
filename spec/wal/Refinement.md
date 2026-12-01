@@ -422,10 +422,37 @@ from this specification.**
   mismatch dropping the ring. A same-id reset whose leaves restart low would otherwise hit
   pages inside the old coverage without a fill and be served stale entries at reused
   offsets, and a transient duplicate coordinator activation is beyond the reach of any
-  invalidation call, so only the per-serve check closes both. Shared pages are never mutated (A-d).
+  invalidation call, so only the per-serve check closes both. Concurrent serves and fills
+  may share one incarnation read, but only one issued after each of them asked (issue
+  #6166), never the read already in flight when it asked, so every check still observes
+  the incarnation at a point inside its own serve or fill. Shared pages are never mutated (A-d).
   Eviction, including the leaves' advisory demand declarations that order it (issue #5877),
   decides only which pages stay cached, never what a serve returns: a page that is not cached
-  is fetched, so demand changes the number of storage reads and not the refinement.
+  is fetched, so demand changes the number of storage reads and not the refinement. Heap
+  pressure (issue #6166) only lowers the bytes pages may occupy, and relief raises them again,
+  so it too changes reads and not what a serve returns.
+  Before it fills a page for a filtered reader, the coordinator may ask the WAL shard to
+  skip (issue #6166): the shard keeps, in memory and per activation, a summary of each
+  contiguous run of offsets one append batch was assigned - a batch that waits mid-way
+  resumes in a new run, so runs never overlap - with its keys' ordinal span, which slot
+  buckets they hash to, and whether it holds a record no filter excludes, written in the same
+  locked step that assigns each offset, dropped at activation, by a failure resync and by an
+  incarnation advance. A skip passes only whole runs below the durable gap-free tail that
+  cannot hold a record the filter keeps, ending at a run's last offset, and returns that record
+  routing-only, so it is the filtered read of the span with its intermediate markers elided
+  (A-a); a span it cannot pass is read, never assumed empty, and a reader below the first
+  summary reads as before. A leaf with no shard map judges keyed records by their stamped
+  shard index, so the summaries also record which stamped shards their keyed records carry,
+  and such a leaf's skip may also pass records stamped for other shards: the slice then
+  differs from the filtered read only by records the replay's judge rejects, so the leaf's
+  apply, checkpoints and trim are unchanged. A skip that fails - a WAL shard hosted by a silo
+  built before it existed, during a rolling upgrade - proves nothing, and the span is read.
+  The shard answers with a plan of up to a bounded number of consecutive steps, each a run it
+  passes or a span the reader reads, every step exactly what a single skip asked from the
+  previous step's end answers; a plan is used only at the ring epoch it was fetched at. A
+  serve under half the reader's budget may be served on from within the same call, a bounded
+  number of times: the result is the consecutive slices concatenated with intermediate
+  markers elided (A-a), cut to the budget, a prefix of which is itself a slice.
   Production pins it:
   `LeafReplayCoordinatorGrainTests.Ring_projection_equals_provider_filtered_read_for_random_windows_filters_budgets_holes_and_tails`,
   `LeafReplayCoordinatorGrainTests.A_page_filled_at_tail_t_never_serves_entries_appended_after_t_as_absent`,
@@ -433,6 +460,7 @@ from this specification.**
   `LeafReplayCoordinatorGrainTests.A_reset_that_lands_while_a_page_is_read_never_inserts_that_page`,
   `LeafReplayCoordinatorGrainTests.A_same_id_reset_then_regrow_serves_requests_inside_the_old_coverage_from_storage`,
   `LeafReplayCoordinatorGrainTests.A_duplicate_coordinator_activation_never_serves_pre_reset_pages_after_a_reset`,
+  `LeafReplayCoordinatorGrainTests.Concurrent_requests_share_one_incarnation_read_issued_after_they_asked`,
   `WalShardIncarnationSiteTests.Every_wal_reset_path_advances_the_partition_incarnation_before_new_appends`,
   `LeafReplayCoordinatorGrainTests.One_leafs_apply_leaves_another_leafs_slice_byte_identical`,
   `LeafReplayCoordinatorGrainTests.A_waiter_past_the_aging_bound_issues_its_own_fill`
@@ -443,8 +471,18 @@ from this specification.**
   `LeafReplayCoordinatorGrainTests.Replaying_through_wide_ring_slices_leaves_a_leaf_in_the_state_narrow_slices_leave_it`,
   `LeafReplayCoordinatorGrainTests.A_wide_ring_slice_never_widens_across_a_page_read_at_another_incarnation`
   and `LeafReplayCoordinatorGrainTests.A_page_that_closes_a_gap_is_used_whatever_its_position_in_the_run_at_the_wide_budget`;
-  the miss path by `LeafReplayCoordinatorGrainTests.A_filtered_reader_crosses_a_cold_window_it_barely_owns_in_one_call`.
-  Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
+  the miss path by `LeafReplayCoordinatorGrainTests.A_filtered_reader_crosses_a_cold_window_it_barely_owns_in_one_call`;
+  the skip by `WalShardGrainTests.A_skip_equals_the_filtered_read_of_its_span_for_random_batches_filters_and_folds`,
+  `WalShardGrainTests.A_skip_never_passes_a_record_no_filter_excludes`,
+  `WalShardGrainTests.A_skip_answers_only_below_the_durable_tail_and_proves_nothing_after_activation`
+  `WalShardGrainTests.Interleaved_batches_keep_their_own_runs_so_an_owned_batch_is_read_only_at_its_own_offsets`
+  `WalShardGrainTests.A_stamped_skip_never_passes_a_record_the_stamped_judge_keeps_for_random_batches`,
+  `WalShardGrainTests.Folding_keeps_old_history_as_fine_as_new_so_a_seed_span_is_read_only_near_its_owned_records`,
+  `WalShardGrainTests.A_multi_step_plan_is_the_single_skips_it_replaces_for_random_batches`,
+  `LeafReplayCoordinatorGrainTests.A_reader_owning_scattered_records_crosses_the_window_with_few_skip_plans_in_one_call`,
+  `ReplayPageRingColdRestartCensusTests.A_range_only_reader_passes_batches_stamped_for_other_shards_without_reading_them`,
+  and `ReplayPageRingColdRestartCensusTests.A_reader_owning_one_sorted_batch_passes_the_others_without_reading_them`.
+  Production symbols: `LeafReplayCoordinatorGrain.ReadSliceThroughRingAsync`, `LeafReplayCoordinatorGrain.VerifyRingIncarnationAsync`, `LeafReplayCoordinatorGrain.ReadIncarnationAsync`, `ReplayPageRing.FillAsync`, `ReplayPage`, `ReplayPage.Incarnation`, `ReplaySliceProjection.Project`, `ReplaySliceProjection.ProjectWide`, `ReplayPageIndex`, `ICommitLogReader.ReadAsync`, `WalShardFloorState.Incarnation`, `WalShardGrain.AdvanceIncarnationAsync`, `IWalShardGrain.SkipUnownedAsync`, `ICommitLogReader.SkipUnownedAsync`, `IWalShardGrain.GetIncarnationAsync`, `ICommitLogReader.GetIncarnationAsync`.
 - **Scheduling and admission.** Weak fairness applies to `ScheduleReplay`, then
   to a requested `ReadStep`, not to an unsolicited WAL read. Each read consumes
   its request. The timer must be enabled and registered after durable identity

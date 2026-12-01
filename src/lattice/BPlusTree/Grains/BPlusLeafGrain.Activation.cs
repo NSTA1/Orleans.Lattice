@@ -677,6 +677,9 @@ internal sealed partial class BPlusLeafGrain
             RetainedReplayMaxAgeForTest = null;
             Volatile.Write(ref _replayPermitWaitEwmaTicks, 0);
             Volatile.Write(ref _replayPermitWaitSample, 0);
+            Volatile.Write(ref _postCollectionHeapAtMemoryWithhold, 0);
+            Volatile.Write(ref ReplayHeapPressure.PostCollectionReaderForTest, null);
+            LeafResidentWorkingSet.Shared.Pages.ClearHeapPressureForTest();
             Volatile.Write(ref _lastReplayPermitProgress, 0);
             Volatile.Write(ref _lastReplayHolderProgress, 0);
             Volatile.Write(ref ReplayHeapPressure.ReaderForTest, null);
@@ -755,7 +758,77 @@ internal sealed partial class BPlusLeafGrain
             _replayServiceRateController?.Reset();
         }
         RecordReplayPermitAdaptation(LatticeMetrics.PermitAdaptationWithheld, trigger);
+        Volatile.Write(ref _postCollectionHeapAtMemoryWithhold, ReadPostCollectionHeapOrZero());
         return true;
+    }
+
+    /// <summary>
+    /// The heap the last collection had left when the memory arm last withheld a permit
+    /// (issue #6166), or 0 when none was read; compared by <see cref="IsMemoryPlateauRestorable"/>.
+    /// </summary>
+    private static long _postCollectionHeapAtMemoryWithhold;
+
+    /// <summary>The heap the last collection left, or 0 when it cannot be read; never throws.</summary>
+    private static long ReadPostCollectionHeapOrZero()
+    {
+        try
+        {
+            return ReplayHeapPressure.ReadPostCollectionHeapBytes();
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Whether a clean replay may restore a memory-withheld permit although occupancy is
+    /// still above the restore threshold (issue #6166): the heap is below the withholding
+    /// threshold, and the heap the last collection left has not risen since the arm last
+    /// withheld. Withholding admits fewer replays; it cannot shrink memory the replays do
+    /// not hold. A silo whose resident heap settled inside the band - every silo at 6M keys
+    /// - kept all but one permit withheld for good, because occupancy never fell below the
+    /// restore threshold. A heap still climbing, as run 10's did, restores nothing. Both
+    /// readings refine the model's <c>Restore</c>, whose guard is only <c>~pressure</c>.
+    /// Reads the collected heap only when a memory permit is withheld.
+    /// </summary>
+    /// <param name="heap">The occupancy reading the release judged by.</param>
+    internal static bool IsMemoryPlateauRestorable(ReplayHeapReading heap)
+    {
+        if (heap.CeilingBytes <= 0 || ReplayHeapPressure.IsPressured(heap))
+            return false;
+
+        if (Volatile.Read(ref _withheldReplayPermits) - Volatile.Read(ref _serviceWithheldReplayPermits)
+            - Volatile.Read(ref _storageWithheldReplayPermits) <= 0)
+            return false;
+
+        var atWithhold = Volatile.Read(ref _postCollectionHeapAtMemoryWithhold);
+        if (atWithhold <= 0)
+            return false;
+
+        var now = ReadPostCollectionHeapOrZero();
+        return now > 0 && now <= atWithhold;
+    }
+
+    /// <summary>
+    /// Moves the replay page cache's pressure cap with the heap reading (issue #6166):
+    /// pages give way while the heap is pressured and come back once it is not. Never throws.
+    /// </summary>
+    private static void AdjustReplayPagesForHeapPressure(bool pressured)
+    {
+        try
+        {
+            var pages = LeafResidentWorkingSet.Shared.Pages;
+            var now = Stopwatch.GetTimestamp();
+            if (pressured)
+                pages.YieldToHeapPressure(now);
+            else
+                pages.RecoverFromHeapPressure(now);
+        }
+        catch
+        {
+            // Advisory: the permit's disposition must not depend on the cache.
+        }
     }
 
     /// <summary>
@@ -2361,6 +2434,37 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The smoothed permit wait at or above which the replay gate reads as contended
+    /// while its sample is younger than <see cref="ContendedReplayWaitWindow"/>
+    /// (issue #6166).
+    /// </summary>
+    internal static readonly TimeSpan ContendedReplayWait = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// How long a permit-wait sample keeps the gate reading as contended once the
+    /// queue itself has emptied (issue #6166).
+    /// </summary>
+    internal static readonly TimeSpan ContendedReplayWaitWindow = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Whether replays are contending for the gate: a waiter is queued now, or one
+    /// waited at least <see cref="ContendedReplayWait"/> on average within the last
+    /// <see cref="ContendedReplayWaitWindow"/>. A wave of cold activations leaves the
+    /// queue empty for instants between grants; the recent mean spans those
+    /// instants, and lapses on its own once activations stop waiting.
+    /// </summary>
+    internal static bool IsReplayGateContended()
+    {
+        if (Volatile.Read(ref _queuedReplayPermitWaiters) > 0)
+            return true;
+
+        var sample = Volatile.Read(ref _replayPermitWaitSample);
+        return sample != 0
+            && Volatile.Read(ref _replayPermitWaitEwmaTicks) >= ContendedReplayWait.Ticks
+            && Stopwatch.GetElapsedTime(sample) < ContendedReplayWaitWindow;
+    }
+
+    /// <summary>
     /// Reserves a process-wide GC slot and an immediately available shared
     /// replay permit for a drive of <paramref name="origin"/>, sizing the GC
     /// share from the permits in circulation (issue #3610). A failed attempt
@@ -2393,6 +2497,18 @@ internal sealed partial class BPlusLeafGrain
             && IsSweepDriveRefusalOutstanding())
         {
             timerReserve = true;
+            return false;
+        }
+
+        // Issue #6166: a coverage-lag timer drive yields while activations contend for
+        // the gate. A drive holds its permit for the whole replay of a lagging leaf, and
+        // after a bulk seed every leaf lags, so timer drives admitted in the instants a
+        // cold-activation wave left the queue empty filled their share and the
+        // activations serving reads queued behind them. The sweep is not held back: it
+        // alone lifts a floor-holding pin, and its share is the GC model's.
+        if (timer && IsReplayGateContended())
+        {
+            AwaitDiagnostics.Count("leaf.replay.drive.yield-to-contention");
             return false;
         }
 
@@ -3860,6 +3976,7 @@ internal sealed partial class BPlusLeafGrain
     /// </remarks>
     async Task IGrainBase.OnActivateAsync(CancellationToken cancellationToken)
     {
+        AwaitDiagnostics.Elapsed("leaf.activation.pre", "leaf.activation.pre.us", _constructedAt, "leaf.activation.pre.over-1s");
         _reclaimRetired = state.State.ReclaimRetired ? 1 : 0;
 
         if (state.State.TreeId is { } metricPhysicalTreeId)
@@ -4617,6 +4734,11 @@ internal sealed partial class BPlusLeafGrain
         if (replaySeededAtEntry)
         {
             await EnsureCoverageLagTimerAsync();
+
+            // #6166: the replay deferred its persist to the timer's first tick. With no timer
+            // to take it, persist it now, after the replay has released its permit.
+            if (_coverageLagTimer is null && IsResidualPendingCheckpointPersistDue(await GetOptionsAsync()))
+                await FlushPendingCheckpointAsync(persistEvenWithoutPendingAdvance: false);
         }
 
         // Step 2 - eagerly publish the cursor IFF the materialiser did
@@ -4740,6 +4862,24 @@ internal sealed partial class BPlusLeafGrain
     /// another, interleaved turn of the same activation never inherits it.
     /// </summary>
     private static readonly AsyncLocal<TimeSpan?> DriveSliceReadDeadline = new();
+
+    /// <summary>Slices this activation's replays have read, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replaySlicesRead;
+
+    /// <summary>Entries those slices returned, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replaySliceEntries;
+
+    /// <summary>Stopwatch ticks spent reading those slices, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replaySliceTicks;
+
+    /// <summary>Stopwatch ticks spent applying replayed entries, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replayApplyTicks;
+
+    /// <summary>Stopwatch ticks spent in the replay's cooperative yields, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replayYieldTicks;
+
+    /// <summary>Stopwatch ticks spent in the replay's per-slice ceiling flushes, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replayCeilingFlushTicks;
 
     /// <summary>
     /// The silo's drive slice-read deadline in ticks, resolved once (issue
@@ -4929,6 +5069,40 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The growth, short of doubling, that a merged batch must add before
+    /// <see cref="RefreshResidentFootprint"/> re-registers a leaf (issue #6166).
+    /// </summary>
+    internal const long ResidentFootprintRefreshMinBytes = 64 * 1024;
+
+    /// <summary>
+    /// Re-accounts this activation against the resident working set after a merge
+    /// grew it (issue #6166). A leaf a bulk load creates activates before it has a
+    /// tree id, so it never registered, and its seeded rows sat outside every budget
+    /// and were never shed: about 2 GiB of a 6 GiB heap at 6M keys, which held the
+    /// replay memory arm withholding. Registers an unregistered leaf, and re-registers
+    /// one whose footprint has doubled or grown by
+    /// <see cref="ResidentFootprintRefreshMinBytes"/>, so a growing leaf re-registers
+    /// a logarithmic number of times. Synchronous; never on a leaf being shed.
+    /// </summary>
+    private void RefreshResidentFootprint()
+    {
+        if (state.State.TreeId is not { Length: > 0 } || _residency.IsCondemned)
+            return;
+
+        var registered = _residency.Bytes;
+        var unregistered = ReferenceEquals(_residency, LeafResidencyRegistration.None);
+        if (!unregistered && Cache.ResidentFootprintBytes - registered < Math.Max(registered, ResidentFootprintRefreshMinBytes))
+            return;
+
+        var banked = _residency.SnapshotBanked;
+        ReleaseResidentFootprint();
+        RegisterResidentFootprint(banked);
+    }
+
+    /// <summary>Bytes this activation is accounted for in the resident working set; test seam.</summary>
+    internal long ResidentFootprintRegisteredBytesForTest => _residency.Bytes;
+
+    /// <summary>
     /// Returns this activation's bytes to the per-silo resident working set.
     /// Idempotent, so the teardown path can call it without tracking whether the
     /// activation ever registered.
@@ -5033,10 +5207,15 @@ internal sealed partial class BPlusLeafGrain
         _warmCacheReplaysInFlight++;
         if (_warmCacheReplaysInFlight != 1)
             _warmCacheReplayFailed = true;
-        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus() : null;
+        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks) : null;
         var progress = AwaitDiagnostics.Enabled
             ? BeginReplayProgress(atActivation ? (checkpointOverride == -1L ? "activation.cold" : "activation.warm") : driveKind ?? "replay")
             : null;
+
+        // A cold rebuild persists as it always did: its claim is the frontier it re-read.
+        var deferPersists = atActivation && checkpointOverride is null;
+        if (deferPersists)
+            _deferringActivationPersists = true;
         try
         {
             var advanced = await ReplayWalSinceCheckpointCoreAsync(
@@ -5051,7 +5230,7 @@ internal sealed partial class BPlusLeafGrain
                 census?.Lap(ActivationReplayCensus.Phase.Settle);
             }
 
-            census?.Report();
+            census?.Report(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks);
             return advanced;
         }
         catch (OperationCanceledException)
@@ -5114,6 +5293,8 @@ internal sealed partial class BPlusLeafGrain
         {
             _warmCacheReplaysInFlight--;
             EndReplayProgress(progress);
+            if (deferPersists)
+                _deferringActivationPersists = false;
             if (atActivation)
             {
                 _replayReadCap = null;
@@ -5508,6 +5689,7 @@ internal sealed partial class BPlusLeafGrain
             // per-silo drive cap already bounds how many ask at once.
             if (detector is not null && !(windowEmpty && checkpointOverride is null && activationCut != ActivationCut.None))
             {
+                var classifyStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 var decision = await detector.ClassifyAsync(
                     treeId,
                     partition,
@@ -5515,6 +5697,7 @@ internal sealed partial class BPlusLeafGrain
                     TimeSpan.Zero,
                     resolvedOptions,
                     cancellationToken);
+                census?.AddStep(ActivationReplayCensus.Step.Classify, classifyStarted);
 
                 switch (decision)
                 {
@@ -5590,7 +5773,9 @@ internal sealed partial class BPlusLeafGrain
                 census?.Lap(ActivationReplayCensus.Phase.ShardMap);
             }
 
+            var partitionCallStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
             var (advanced, maxScanned) = await ReplayPartitionAsync(treeId, partition, checkpoint, projection, deferredTerminals, deferredOffsets, partitionsAbsorbed == partitionCount - 1, replayOwnership ?? default, resolvedOptions.WalReplayMaxRecordsPerTurn, resolvedOptions.MaxDurableUnresolvedReplayWork, probedHead, resolvedOptions.MaxLeafReplayEntries, cancellationToken);
+            census?.AddStep(ActivationReplayCensus.Step.PartitionCall, partitionCallStarted);
             partitionsAbsorbed++;
             if (advanced)
                 anyAdvanced = true;
@@ -5608,9 +5793,11 @@ internal sealed partial class BPlusLeafGrain
             // uses for the same question.
             if (warmReplayProven && !_warmCacheReplayFailed && !windowEmpty && replayOwnership is { Filter.IsUnbounded: false })
             {
+                var warmProofStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 var floor = await ReplaySliceReader.AwaitProviderReadAsync(
                     grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{partition}")
                         .GetTailOffsetAsync(cancellationToken), cancellationToken);
+                census?.AddStep(ActivationReplayCensus.Step.WarmProof, warmProofStarted);
                 if (floor > checkpoint + 1)
                     _warmCacheReplayFailed = true;
             }
@@ -7750,6 +7937,9 @@ internal sealed partial class BPlusLeafGrain
             advanced ? "the checkpoint advanced" : "the checkpoint was already at or above the ceiling");
     }
 
+    /// <summary>The sweep's head probes, issued together; per activation, reused, cleared after each sweep (#6166).</summary>
+    private Task<long>[]? _sweepHeadProbes;
+
     /// <summary>
     /// Builds the order in which pass 1 absorbs the WAL partitions, together
     /// with the head offset probed for each.
@@ -7802,54 +7992,89 @@ internal sealed partial class BPlusLeafGrain
         List<int>? unprobed = null;
         Exception? firstProbeFault = null;
 
-        for (var p = 0; p < partitionCount; p++)
+        // Issue #6166: every probe is issued before any is awaited. Issued one at a
+        // time, the probes cost one coordinator round trip per partition under the
+        // activation's replay permit - about 215 ms of a cold activation that then read
+        // nothing, on every leaf of a large tree after a seed. The task array is reused.
+        if (_sweepHeadProbes is not { } probes || probes.Length != partitionCount)
+            probes = _sweepHeadProbes = new Task<long>[partitionCount];
+
+        var awaited = 0;
+        try
         {
-            // Outside the try, which would otherwise absorb it as a probe fault
-            // and fall through to a doomed ReplayPartitionAsync (issue #5100).
-            ThrowIfReplayCoordinatorWithdrawn();
-
-            try
+            for (var p = 0; p < partitionCount; p++)
             {
-                var head = await ReplaySliceReader.AwaitProviderReadAsync(
-                    grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{p}")
-                        .GetHeadOffsetAsync(cancellationToken), cancellationToken);
-
-                var checkpoint = checkpointOverride ?? GetPersistedCheckpointForPartition(p);
-                heads[p] = head;
-                probed[p] = true;
-
-                // A partition at the "nothing applied" sentinel (-1) has no
-                // backlog COMPARABLE WITH one that holds a real checkpoint.
-                // Its apparent gap is head + 1, which measures the whole shard
-                // partition's WAL rather than this leaf's own pending work:
-                // the materialiser's per-leaf range filter drops every entry
-                // outside this leaf's key range on iteration, so the real cost
-                // is bounded by the leaf's range, not by the head. Ranking a
-                // MIXED set on that number awards the single drain-eligible
-                // slot to the partition with the LEAST applied - and on legacy
-                // state, where every non-zero partition reads -1, it would do
-                // so systematically. LatticeFallOffLogDetector guards its own
-                // budget trigger with the same `checkpointOffset >= 0` test
-                // and for the same reason (the c2-vi split-sibling incident).
-                //
-                // This is about COMPARABILITY, not about the sentinel being
-                // unrankable in itself - see the all-sentinel case below.
-                comparable[p] = checkpoint >= 0;
-                backlogs[p] = comparable[p] && head > checkpoint ? head - checkpoint : 0L;
+                // Outside the try, which would otherwise absorb it as a probe fault
+                // and fall through to a doomed ReplayPartitionAsync (issue #5100).
+                ThrowIfReplayCoordinatorWithdrawn();
+                try
+                {
+                    probes[p] = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{p}")
+                        .GetHeadOffsetAsync(cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    probes[p] = Task.FromException<long>(ex);
+                }
             }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+
+            for (var p = 0; p < partitionCount; p++, awaited++)
             {
-                // Fail soft, per partition. Aborting the whole sweep here would
-                // be strictly worse than today: nothing has been banked yet, so
-                // a transient probe fault would cost every partition's progress
-                // rather than only its own. Swallowing it silently would be the
-                // fault-masking shape issue #2082 closed on the trimmed-prefix
-                // probe. So: degrade this partition's ordering only, keep its
-                // natural position, and log it.
-                (unprobed ??= []).Add(p);
-                firstProbeFault ??= ex;
-                ObserveReplayCoordinatorFault(ex);
+                ThrowIfReplayCoordinatorWithdrawn();
+
+                try
+                {
+                    var head = await ReplaySliceReader.AwaitProviderReadAsync(probes[p], cancellationToken);
+
+                    var checkpoint = checkpointOverride ?? GetPersistedCheckpointForPartition(p);
+                    heads[p] = head;
+                    probed[p] = true;
+
+                    // A partition at the "nothing applied" sentinel (-1) has no
+                    // backlog COMPARABLE WITH one that holds a real checkpoint.
+                    // Its apparent gap is head + 1, which measures the whole shard
+                    // partition's WAL rather than this leaf's own pending work:
+                    // the materialiser's per-leaf range filter drops every entry
+                    // outside this leaf's key range on iteration, so the real cost
+                    // is bounded by the leaf's range, not by the head. Ranking a
+                    // MIXED set on that number awards the single drain-eligible
+                    // slot to the partition with the LEAST applied - and on legacy
+                    // state, where every non-zero partition reads -1, it would do
+                    // so systematically. LatticeFallOffLogDetector guards its own
+                    // budget trigger with the same `checkpointOffset >= 0` test
+                    // and for the same reason (the c2-vi split-sibling incident).
+                    //
+                    // This is about COMPARABILITY, not about the sentinel being
+                    // unrankable in itself - see the all-sentinel case below.
+                    comparable[p] = checkpoint >= 0;
+                    backlogs[p] = comparable[p] && head > checkpoint ? head - checkpoint : 0L;
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Fail soft, per partition. Aborting the whole sweep here would
+                    // be strictly worse than today: nothing has been banked yet, so
+                    // a transient probe fault would cost every partition's progress
+                    // rather than only its own. Swallowing it silently would be the
+                    // fault-masking shape issue #2082 closed on the trimmed-prefix
+                    // probe. So: degrade this partition's ordering only, keep its
+                    // natural position, and log it.
+                    (unprobed ??= []).Add(p);
+                    firstProbeFault ??= ex;
+                    ObserveReplayCoordinatorFault(ex);
+                }
             }
+        }
+        finally
+        {
+            // A probe left unawaited by a withdrawal or a cancellation is observed, so its
+            // fault is not raised as unobserved; the array is cleared for the next sweep.
+            for (var p = awaited; p < partitionCount; p++)
+            {
+                if (probes[p] is { } pending && (!pending.IsCompleted || pending.IsFaulted))
+                    _ = pending.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            }
+
+            Array.Clear(probes);
         }
 
         if (unprobed is not null)
@@ -7948,6 +8173,7 @@ internal sealed partial class BPlusLeafGrain
     /// the visible-state contract requires us to wait.
     /// </para>
     /// </summary>
+
     private async Task<(bool Advanced, long MaxScanned)> ReplayPartitionAsync(
         string treeId,
         int partition,
@@ -8003,7 +8229,8 @@ internal sealed partial class BPlusLeafGrain
             (await GetOptionsAsync()).WalReplaySliceBudget,
             replayOwnership.Filter,
             ReplayReaderId,
-            DriveSliceReadDeadline.Value ?? Timeout.InfiniteTimeSpan);
+            DriveSliceReadDeadline.Value ?? Timeout.InfiniteTimeSpan,
+            replayOwnership.StampedShard);
 
         // Reuse the head the sweep-order pre-pass already probed when it has
         // one, so ordering the sweep costs no extra grain call. A head probed
@@ -8289,6 +8516,7 @@ internal sealed partial class BPlusLeafGrain
             cancellationToken.ThrowIfCancellationRequested();
 
             IReadOnlyList<CommitLogSliceEntry> slice;
+            var sliceStarted = AwaitDiagnostics.StartedAt();
             try
             {
                 slice = await sliceReader.ReadSliceAsync(
@@ -8306,6 +8534,12 @@ internal sealed partial class BPlusLeafGrain
                         narrowedTo,
                         maxScanned),
                     cancellationToken);
+                if (AwaitDiagnostics.Enabled)
+                {
+                    _replaySlicesRead++;
+                    _replaySliceEntries += slice.Count;
+                    _replaySliceTicks += System.Diagnostics.Stopwatch.GetTimestamp() - sliceStarted;
+                }
             }
             catch (Exception ex) when (IsReadMemoryPressure(ex))
             {
@@ -8685,10 +8919,14 @@ internal sealed partial class BPlusLeafGrain
                         // here).
                         try
                         {
+                            var applyStarted = AwaitDiagnostics.StartedAt();
                             using (LatticeApplyOffsetContext.BeginScope(partition, entry.Offset))
                             {
                                 await ApplyReplayMutationAsync(entry.Mutation);
                             }
+
+                            if (applyStarted != 0)
+                                _replayApplyTicks += System.Diagnostics.Stopwatch.GetTimestamp() - applyStarted;
                         }
                         catch (Exception applyFailure) when (applyFailure is not OperationCanceledException)
                         {
@@ -8805,7 +9043,10 @@ internal sealed partial class BPlusLeafGrain
                 if (maxRecordsPerTurn > 0 && ++recordsSinceYield >= maxRecordsPerTurn)
                 {
                     recordsSinceYield = 0;
+                    var yieldStarted = AwaitDiagnostics.StartedAt();
                     await Task.Yield();
+                    if (yieldStarted != 0)
+                        _replayYieldTicks += System.Diagnostics.Stopwatch.GetTimestamp() - yieldStarted;
                 }
             }
 
@@ -8822,12 +9063,15 @@ internal sealed partial class BPlusLeafGrain
             // (issue #1513), clamped by TryFlushRecoveredCeilingAsync so it can
             // never license a checkpoint (or the materialiser pin) past a
             // not-yet-durably-applied offset.
+            var flushStarted = AwaitDiagnostics.StartedAt();
             await TryFlushRecoveredCeilingAsync(
                 partition,
                 maxScanned,
                 deferredOffsets,
                 projection,
                 cancellationToken);
+            if (flushStarted != 0)
+                _replayCeilingFlushTicks += System.Diagnostics.Stopwatch.GetTimestamp() - flushStarted;
         }
 
         // Pass 1 flushes the checkpoint incrementally over the strictly
@@ -8959,7 +9203,12 @@ internal sealed partial class BPlusLeafGrain
         if (treeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
             return null;
 
-        var suspended = SuspendReplayPermit();
+        // The lookup is made under the replay's permit, after acquisition so the map is
+        // current. It keeps the permit (issue #6166): it returned it for the call (issue
+        // #5775) only because the registry's system-tree leaves replayed under the same
+        // gate, and since #6270 they are exempt from it, so the call needs no permit.
+        // Returning it re-queued the replay behind every waiter - seconds per activation
+        // in a cold mass activation.
         try
         {
             var registry = grainFactory.GetLatticeRegistry();
@@ -8971,13 +9220,6 @@ internal sealed partial class BPlusLeafGrain
         {
             // Best-effort: a registry hiccup must never block leaf recovery.
             // Fall back to the stamp-based filter (pre-#909 behaviour).
-        }
-        finally
-        {
-            // The lookup is made under the replay's permit, after acquisition so
-            // the map is current; it returns the permit for the call (issue #5775).
-            if (suspended is not null)
-                await ResumeReplayPermitAsync(suspended);
         }
 
         return null;

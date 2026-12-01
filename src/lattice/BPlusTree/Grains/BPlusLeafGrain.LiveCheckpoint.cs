@@ -465,6 +465,77 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _catchUpPending[partition] = Math.Max(_catchUpPending[partition], bound);
+        HoldResidentWhileOwingCatchUp();
+    }
+
+    /// <summary>
+    /// How long each refresh keeps a leaf owing a catch-up resident (#6166): longer than the
+    /// coverage-lag timer's longest period, so one missed tick never lets the hold lapse.
+    /// </summary>
+    internal static readonly TimeSpan OwedCatchUpResidencyHold = TimeSpan.FromMinutes(10);
+
+    /// <summary>The longest a leaf is kept resident for one owed catch-up (#6166), bounding its memory.</summary>
+    internal static readonly TimeSpan MaxOwedCatchUpResidency = TimeSpan.FromMinutes(30);
+
+    /// <summary>When this activation began holding itself resident for an owed catch-up; 0 when it is not.</summary>
+    private long _catchUpOwedSince;
+
+    /// <summary>Test seam: replaces the runtime's deactivation delay.</summary>
+    internal Action<TimeSpan>? DelayDeactivationForTest { get; set; }
+
+    /// <summary>
+    /// Keeps this leaf resident while it owes a catch-up, and releases it once it does not
+    /// (#6166). The owed catch-up is held only in memory, and the drive that pays it yields
+    /// while the replay gate is contended, which it is for most of a long bulk seed; a leaf
+    /// that went idle meanwhile deactivated with the debt unpaid, and the read that next
+    /// activated it paid it - ~14 s per partition-heavy catch-up, on the read path. Resident,
+    /// the leaf serves reads from memory and its timer drive pays the debt once the gate
+    /// frees. The hold is bounded by <see cref="MaxOwedCatchUpResidency"/>, after which the
+    /// leaf is collected as before. Called when a bound is recorded and on each coverage-lag
+    /// tick; allocates nothing.
+    /// </summary>
+    internal void HoldResidentWhileOwingCatchUp()
+    {
+        if (!IsOwingReportedBoundCatchUp())
+        {
+            if (_catchUpOwedSince != 0)
+            {
+                _catchUpOwedSince = 0;
+                DelayDeactivation(TimeSpan.Zero);
+                if (AwaitDiagnostics.Enabled)
+                    AwaitDiagnostics.Count("leaf.catch-up.residency.released");
+            }
+
+            return;
+        }
+
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_catchUpOwedSince == 0)
+        {
+            _catchUpOwedSince = now;
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.catch-up.residency.held");
+        }
+        else if (System.Diagnostics.Stopwatch.GetElapsedTime(_catchUpOwedSince, now) >= MaxOwedCatchUpResidency)
+        {
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.catch-up.residency.expired");
+            return;
+        }
+
+        DelayDeactivation(OwedCatchUpResidencyHold);
+    }
+
+    /// <summary>Delays idle collection of this activation by <paramref name="span"/>; zero restores the default.</summary>
+    private void DelayDeactivation(TimeSpan span)
+    {
+        if (DelayDeactivationForTest is { } delay)
+        {
+            delay(span);
+            return;
+        }
+
+        context.ActivationServices.GetService<IGrainRuntime>()?.DelayDeactivation(context, span);
     }
 
     /// <summary>Test seam: the catch-up target recorded at <paramref name="partition"/>; -1 when none.</summary>
@@ -494,6 +565,25 @@ internal sealed partial class BPlusLeafGrain
         }
 
         return owed;
+    }
+
+    /// <summary>Whether some partition's checkpoint is still below a recorded catch-up bound (#6166 census).</summary>
+    private bool IsOwingReportedBoundCatchUp()
+    {
+        if (_catchUpPending is not { } pending)
+        {
+            return false;
+        }
+
+        for (var p = 0; p < pending.Length; p++)
+        {
+            if (pending[p] >= 0 && GetCurrentCheckpointForPartition(p) < pending[p])
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

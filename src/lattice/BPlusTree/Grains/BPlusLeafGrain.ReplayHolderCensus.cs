@@ -116,7 +116,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>Writes the holder lines; runs on the watchdog's timer thread.</summary>
-    private static void WriteReplayHolderSnapshot(long now, Action<string> write)
+    internal static void WriteReplayHolderSnapshot(long now, Action<string> write)
     {
         Dictionary<string, int>? byKind = null;
         for (var i = 0; i < ReplayPermitCensus.Length; i++)
@@ -153,6 +153,41 @@ internal sealed partial class BPlusLeafGrain
             var withheld = Volatile.Read(ref _withheldReplayPermits);
             var service = Volatile.Read(ref _serviceWithheldReplayPermits);
             var storage = Volatile.Read(ref _storageWithheldReplayPermits);
+
+            // #6166: the figures the memory arm judges by - the live in-use estimate it
+            // reads, the heap the last collection left, and its withhold and restore
+            // thresholds - so a withholding silo can be told from a pressured one.
+            var heap = ReplayHeapPressure.Read();
+            var gc = GC.GetGCMemoryInfo();
+            var lastGcHeap = gc.HeapSizeBytes;
+            const long MiB = 1024 * 1024;
+
+            // Where the heap the last collection left sits (#6166): by generation, and how
+            // much of it the bounded caches account for - resident leaves, replay pages and
+            // in-flight hydration - so retention outside every budget shows as the remainder.
+            var generations = gc.GenerationInfo;
+            Span<long> genMib = stackalloc long[5];
+            for (var g = 0; g < genMib.Length; g++)
+                genMib[g] = g < generations.Length ? generations[g].SizeAfterBytes / MiB : -1;
+            var workingSet = LeafResidentWorkingSet.Shared;
+            long leafBytes, ringBytes;
+            int leaves;
+            lock (workingSet.Gate)
+            {
+                leafBytes = workingSet.LeafBytesLocked;
+                ringBytes = workingSet.Pages.BytesLocked;
+                leaves = workingSet.RegisteredCount;
+            }
+
+            // The live set the last gen2 collection found, and how many collections ago it
+            // ran: a gen2 far behind leaves gen2 garbage in the post-collection heap.
+            var background = GC.GetGCMemoryInfo(GCKind.Background);
+            var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+            var lastFull = background.Index >= blocking.Index ? background : blocking;
+            var pressureCap = workingSet.Pages.PressureCap;
+            var heapDetail = string.Create(
+                CultureInfo.InvariantCulture,
+                $" heap.gen0.mib={genMib[0]} heap.gen1.mib={genMib[1]} heap.gen2.mib={genMib[2]} heap.loh.mib={genMib[3]} heap.poh.mib={genMib[4]} heap.frag.mib={gc.FragmentedBytes / MiB} heap.pinned={gc.PinnedObjectsCount} ws.budget.mib={workingSet.BudgetBytes / MiB} ws.leaf.mib={leafBytes / MiB} ws.ring.mib={ringBytes / MiB} ws.leaves={leaves} hydration.inflight.mib={LeafSnapshotHydrationAdmission.Shared.InFlightBytes / MiB} heap.gen2gc.live.mib={lastFull.PromotedBytes / MiB} heap.gen2gc.behind={gc.Index - lastFull.Index} ws.ring.pressurecap.mib={(pressureCap == long.MaxValue ? -1 : pressureCap / MiB)}");
             write(AwaitDiagnostics.FormatLine(
                 "holders",
                 "wal.replay.permit",
@@ -161,7 +196,7 @@ internal sealed partial class BPlusLeafGrain
                 (byKind is null ? "none" : string.Join(' ', byKind.Select(static k => string.Concat(k.Key, "=", k.Value.ToString(CultureInfo.InvariantCulture)))))
                     + string.Create(
                         CultureInfo.InvariantCulture,
-                        $" free={gate?.CurrentCount ?? 0} queued={QueuedReplayPermitWaiters} ceiling={Volatile.Read(ref _replayConcurrencyCeiling)} withheld={withheld} withheld.memory={withheld - service - storage} withheld.service={service} withheld.storage={storage}")));
+                        $" free={gate?.CurrentCount ?? 0} queued={QueuedReplayPermitWaiters} ceiling={Volatile.Read(ref _replayConcurrencyCeiling)} withheld={withheld} withheld.memory={withheld - service - storage} withheld.service={service} withheld.storage={storage} heap.inuse.mib={heap.InUseBytes / MiB} heap.lastgc.mib={lastGcHeap / MiB} heap.ceiling.mib={heap.CeilingBytes / MiB} heap.withhold.mib={heap.CeilingBytes / 100 * ReplayHeapPressure.WithholdOccupancyPercent / MiB} heap.restore.mib={heap.CeilingBytes / 100 * ReplayHeapPressure.RestoreOccupancyPercent / MiB}") + heapDetail));
         }
     }
 }
