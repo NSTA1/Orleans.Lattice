@@ -268,6 +268,32 @@ public class AzureTableWalStorageProviderBatchFetchTests
     }
 
     /// <summary>
+    /// Issue #6166: a read far behind the tail asks the manifest for about the rows its
+    /// window spans, not every row to the tail, and still reads every entry when the
+    /// batches are too small for the first page to hold the window.
+    /// </summary>
+    [TestCase(100, 40, 256)]
+    [TestCase(3, 400, 256)]
+    public async Task A_read_far_behind_the_tail_pages_the_manifest_by_what_its_window_needs(int batchSize, int batches, int maxEntries)
+    {
+        var (provider, table, _) = CreateProvider(concurrency: 8);
+        await using var owned = provider;
+        await AppendBatchesAsync(provider, Enumerable.Repeat(batchSize, batches).ToList());
+        var before = table.ManifestRowsReturned;
+
+        var read = await ReadAllAsync(provider, 10, maxEntries);
+
+        var spanned = ((maxEntries + batchSize - 1) / batchSize) + 1;
+        Assert.Multiple(() =>
+        {
+            Assert.That(read, Has.Count.EqualTo(maxEntries), "every entry of the window is read");
+            Assert.That(read[0], Does.StartWith("11:"));
+            Assert.That(table.ManifestRowsReturned - before, Is.LessThanOrEqualTo(Math.Max(AzureTableWalStorageProvider.MinManifestPage, 5 * spanned)),
+                "the manifest is paged by the window, not read to the tail");
+        });
+    }
+
+    /// <summary>
     /// Detector 5: a fault in batch i surfaces at batch i even though a later
     /// batch was fetched successfully, and nothing from the later batch is
     /// yielded.
