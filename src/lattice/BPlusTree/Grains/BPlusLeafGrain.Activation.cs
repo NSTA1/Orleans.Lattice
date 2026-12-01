@@ -4872,6 +4872,15 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Stopwatch ticks spent reading those slices, counted only when the benchmark diagnostic is on (#6166).</summary>
     private long _replaySliceTicks;
 
+    /// <summary>Stopwatch ticks spent applying replayed entries, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replayApplyTicks;
+
+    /// <summary>Stopwatch ticks spent in the replay's cooperative yields, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replayYieldTicks;
+
+    /// <summary>Stopwatch ticks spent in the replay's per-slice ceiling flushes, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replayCeilingFlushTicks;
+
     /// <summary>
     /// The silo's drive slice-read deadline in ticks, resolved once (issue
     /// #6007, D1), or <see cref="UnresolvedDriveSliceReadDeadline"/> before it
@@ -5198,7 +5207,7 @@ internal sealed partial class BPlusLeafGrain
         _warmCacheReplaysInFlight++;
         if (_warmCacheReplaysInFlight != 1)
             _warmCacheReplayFailed = true;
-        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks) : null;
+        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks) : null;
         var progress = AwaitDiagnostics.Enabled
             ? BeginReplayProgress(atActivation ? (checkpointOverride == -1L ? "activation.cold" : "activation.warm") : driveKind ?? "replay")
             : null;
@@ -5221,7 +5230,7 @@ internal sealed partial class BPlusLeafGrain
                 census?.Lap(ActivationReplayCensus.Phase.Settle);
             }
 
-            census?.Report(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks);
+            census?.Report(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks);
             return advanced;
         }
         catch (OperationCanceledException)
@@ -8904,10 +8913,14 @@ internal sealed partial class BPlusLeafGrain
                         // here).
                         try
                         {
+                            var applyStarted = AwaitDiagnostics.StartedAt();
                             using (LatticeApplyOffsetContext.BeginScope(partition, entry.Offset))
                             {
                                 await ApplyReplayMutationAsync(entry.Mutation);
                             }
+
+                            if (applyStarted != 0)
+                                _replayApplyTicks += System.Diagnostics.Stopwatch.GetTimestamp() - applyStarted;
                         }
                         catch (Exception applyFailure) when (applyFailure is not OperationCanceledException)
                         {
@@ -9024,7 +9037,10 @@ internal sealed partial class BPlusLeafGrain
                 if (maxRecordsPerTurn > 0 && ++recordsSinceYield >= maxRecordsPerTurn)
                 {
                     recordsSinceYield = 0;
+                    var yieldStarted = AwaitDiagnostics.StartedAt();
                     await Task.Yield();
+                    if (yieldStarted != 0)
+                        _replayYieldTicks += System.Diagnostics.Stopwatch.GetTimestamp() - yieldStarted;
                 }
             }
 
@@ -9041,12 +9057,15 @@ internal sealed partial class BPlusLeafGrain
             // (issue #1513), clamped by TryFlushRecoveredCeilingAsync so it can
             // never license a checkpoint (or the materialiser pin) past a
             // not-yet-durably-applied offset.
+            var flushStarted = AwaitDiagnostics.StartedAt();
             await TryFlushRecoveredCeilingAsync(
                 partition,
                 maxScanned,
                 deferredOffsets,
                 projection,
                 cancellationToken);
+            if (flushStarted != 0)
+                _replayCeilingFlushTicks += System.Diagnostics.Stopwatch.GetTimestamp() - flushStarted;
         }
 
         // Pass 1 flushes the checkpoint incrementally over the strictly

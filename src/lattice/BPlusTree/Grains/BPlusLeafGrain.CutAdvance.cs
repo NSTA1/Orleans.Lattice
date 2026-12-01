@@ -598,14 +598,22 @@ internal sealed partial class BPlusLeafGrain
         private readonly long _slicesAtStart;
         private readonly long _sliceEntriesAtStart;
         private readonly long _sliceTicksAtStart;
+        private readonly long _applyTicksAtStart;
+        private readonly long _yieldTicksAtStart;
+        private readonly long _ceilingFlushTicksAtStart;
 
-        /// <summary>Starts the census from the leaf's running slice, entry and slice-time counts.</summary>
-        internal ActivationReplayCensus(long slicesRead, long sliceEntries, long sliceTicks)
+        /// <summary>Starts the census from the leaf's running slice, entry and time counts.</summary>
+        internal ActivationReplayCensus(long slicesRead, long sliceEntries, long sliceTicks, long applyTicks, long yieldTicks, long ceilingFlushTicks)
         {
             _slicesAtStart = slicesRead;
             _sliceEntriesAtStart = sliceEntries;
             _sliceTicksAtStart = sliceTicks;
+            _applyTicksAtStart = applyTicks;
+            _yieldTicksAtStart = yieldTicks;
+            _ceilingFlushTicksAtStart = ceilingFlushTicks;
         }
+
+        private static long TicksToMs(long ticks) => (long)(ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
 
         /// <summary>Where the replay's time went, by <see cref="Phase"/>, in stopwatch ticks.</summary>
         private readonly long[] _phaseTicks = new long[(int)Phase.Settle + 1];
@@ -659,19 +667,21 @@ internal sealed partial class BPlusLeafGrain
 
         /// <summary>
         /// Writes the replay's totals under <c>leaf.replay.activation.by-cut.{class}</c>, with
-        /// the slices it read, the entries they returned and the time spent reading them, from
-        /// the leaf's running counts.
+        /// the slices it read, the entries they returned, and the time spent reading them,
+        /// applying entries, yielding the turn and flushing the ceiling between slices, from the
+        /// leaf's running counts.
         /// </summary>
-        internal void Report(long slicesRead, long sliceEntries, long sliceTicks)
+        internal void Report(long slicesRead, long sliceEntries, long sliceTicks, long applyTicks, long yieldTicks, long ceilingFlushTicks)
         {
             var prefix = string.Concat("leaf.replay.activation.by-cut.", Class ?? "unclassified");
             AwaitDiagnostics.Count(prefix);
             AwaitDiagnostics.Add(string.Concat(prefix, ".read-offsets"), ReadOffsets);
             AwaitDiagnostics.Add(string.Concat(prefix, ".slices"), slicesRead - _slicesAtStart);
             AwaitDiagnostics.Add(string.Concat(prefix, ".slice-entries"), sliceEntries - _sliceEntriesAtStart);
-            AwaitDiagnostics.Add(
-                string.Concat(prefix, ".slice-ms"),
-                (long)((sliceTicks - _sliceTicksAtStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".slice-ms"), TicksToMs(sliceTicks - _sliceTicksAtStart));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".apply-ms"), TicksToMs(applyTicks - _applyTicksAtStart));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".yield-ms"), TicksToMs(yieldTicks - _yieldTicksAtStart));
+            AwaitDiagnostics.Add(string.Concat(prefix, ".ceiling-flush-ms"), TicksToMs(ceilingFlushTicks - _ceilingFlushTicksAtStart));
             AwaitDiagnostics.Add(
                 string.Concat(prefix, ".ms"),
                 (long)System.Diagnostics.Stopwatch.GetElapsedTime(_started).TotalMilliseconds);
