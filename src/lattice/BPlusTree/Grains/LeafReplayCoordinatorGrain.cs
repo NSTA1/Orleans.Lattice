@@ -183,10 +183,10 @@ internal sealed class LeafReplayCoordinatorGrain(
         // recorded before the read and advanced past what it was served.
         var reader = LeafReplayReaderContext.Current;
         if (string.IsNullOrEmpty(reader))
-            return await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, cancellationToken);
+            return await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, null, cancellationToken);
 
         ring.NoteDemand(reader, fromOffsetExclusive, ReplayDemandLeaseTicks);
-        var served = await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, cancellationToken);
+        var served = await ServeFromRingAsync(ring, fromOffsetExclusive, toOffsetInclusive, budget, filter, reader, cancellationToken);
         if (served.Count == 0 || served[^1].Offset >= toOffsetInclusive)
             ring.ClearDemand(reader);
         else
@@ -200,6 +200,7 @@ internal sealed class LeafReplayCoordinatorGrain(
         long toOffsetInclusive,
         int budget,
         WalKeyFilter filter,
+        string? reader,
         CancellationToken cancellationToken)
     {
         while (true)
@@ -221,30 +222,154 @@ internal sealed class LeafReplayCoordinatorGrain(
             }
 
             var restart = false;
-            while (true)
+            Task<(ReplayPage? Page, bool Stale)>[]? ahead = null;
+            var pageBytes = 0L;
+            var allowance = 0L;
+            var runAhead = 0L;
+            var crossing = false;
+            try
             {
-                var (slice, complete, covered) = ReplaySliceProjection.Project(
-                    run, fromOffsetExclusive, toOffsetInclusive, budget, filter);
-                if (complete)
-                    return slice;
-
-                var (page, stale) = await FillOrJoinAsync(ring, covered, toOffsetInclusive, budget, cancellationToken);
-                if (stale || ring.Epoch != epoch)
+                while (true)
                 {
-                    restart = true;
-                    break;
+                    var (slice, complete, covered, examined) = crossing && ring.Incarnation is { } served
+                        ? ReplaySliceProjection.ProjectWide(run, fromOffsetExclusive, toOffsetInclusive, budget, filter, served)
+                        : ToIndexed(ReplaySliceProjection.Project(run, fromOffsetExclusive, toOffsetInclusive, budget, filter));
+
+                    // Issue #6166: a miss is served narrow, one page per call, so readers that
+                    // own data in the window move in step and share each read. A reader that owns
+                    // at most one entry of a full page - a bulk-born leaf catching up through
+                    // every other shard's seed - keeps going, as wide as a hit, rather than
+                    // returning for one call per page; but it runs ahead of the readers that
+                    // return each page only as far as the cache can hold for them, so they do not
+                    // re-read what it passed. With a cache of a few pages it returns as they do.
+                    var widening = false;
+                    if (!crossing)
+                    {
+                        if (complete)
+                        {
+                            if (slice.Length > 1 || covered >= toOffsetInclusive || ring.Incarnation is null || run.Count == 0)
+                                return slice;
+                            if (pageBytes == 0)
+                                pageBytes = ReplayPageRing.EstimateBytes(run[run.Count - 1]);
+                            allowance = ring.Ledger.ReadAheadBytes(ring.DemandCount) / Math.Max(1, pageBytes);
+                            if (allowance == 0)
+                                return slice;
+                            crossing = true;
+                            continue;
+                        }
+                    }
+                    else if (complete)
+                    {
+                        return slice;
+                    }
+                    else if (examined >= budget)
+                    {
+                        if (slice.Length > 1 || runAhead >= allowance)
+                            return slice;
+                        widening = true;
+
+                        // Its position orders eviction while it crosses the span (issue #5877).
+                        if (reader is not null)
+                            ring.NoteDemand(reader, covered, ReplayDemandLeaseTicks);
+                    }
+
+                    // Once a page has shown the reader owns none of it, the pages ahead are read
+                    // together, each from its own low bound: a page covers only through what its
+                    // fill returned, so one that overlaps or leaves a gap is stitched only where
+                    // it is contiguous (condition A-b).
+                    var examineLeft = (long)budget * ReplaySliceProjection.RingExamineFactor - examined;
+                    var span = Math.Min(Math.Max(examineLeft, budget), toOffsetInclusive - covered);
+                    var count = widening
+                        ? (int)Math.Clamp(Math.Min((span + budget - 1) / budget, allowance - runAhead), 1, RingFillAhead)
+                        : 1;
+                    if (widening)
+                        runAhead += count;
+                    ahead ??= System.Buffers.ArrayPool<Task<(ReplayPage? Page, bool Stale)>>.Shared.Rent(RingFillAhead);
+                    for (var i = 0; i < count; i++)
+                        ahead[i] = FillOrJoinAsync(ring, covered + ((long)i * budget), toOffsetInclusive, budget, cancellationToken);
+
+                    (ReplayPage? Page, bool Stale) first;
+                    try
+                    {
+                        first = await ahead[0];
+                    }
+                    catch
+                    {
+                        await DrainAheadAsync(ahead, 1, count);
+                        throw;
+                    }
+
+                    if (first.Stale || ring.Epoch != epoch)
+                    {
+                        restart = true;
+                        await DrainAheadAsync(ahead, 1, count);
+                        break;
+                    }
+
+                    // Storage holds nothing more in the window: a direct read would
+                    // return exactly what is projected.
+                    if (first.Page is null)
+                    {
+                        await DrainAheadAsync(ahead, 1, count);
+                        return slice;
+                    }
+
+                    run.Add(first.Page);
+                    pageBytes = ReplayPageRing.EstimateBytes(first.Page);
+                    for (var i = 1; i < count; i++)
+                    {
+                        // A read-ahead page is optional: a fault, a stale fill or a hole
+                        // leaves the run where the first page left it, and the next round
+                        // fills from there.
+                        try
+                        {
+                            var (page, stale) = await ahead[i];
+                            if (!stale && page is not null && ring.Epoch == epoch)
+                                run.Add(page);
+                        }
+                        catch when (!cancellationToken.IsCancellationRequested)
+                        {
+                        }
+                    }
                 }
-
-                // Storage holds nothing more in the window: a direct read would
-                // return exactly what is projected.
-                if (page is null)
-                    return slice;
-
-                run.Add(page);
+            }
+            finally
+            {
+                if (ahead is not null)
+                    System.Buffers.ArrayPool<Task<(ReplayPage? Page, bool Stale)>>.Shared.Return(ahead, clearArray: true);
             }
 
             if (!restart)
                 return EmptySlice;
+        }
+    }
+
+    /// <summary>
+    /// The most pages a ring miss reads at once (issue #6166): the fills are
+    /// independent reads of the partition from consecutive low bounds, joinable by
+    /// any other reader, so a filtered reader crossing a wide window waits for one
+    /// round of reads per this many pages instead of one per page. Each is bounded
+    /// by the slice budget, so a serve holds at most this many in flight.
+    /// </summary>
+    internal const int RingFillAhead = 8;
+
+    private static ReplaySliceProjection.IndexedProjection ToIndexed(
+        (CommitLogSliceEntry[] Slice, bool Complete, long CoveredThroughInclusive) narrow) =>
+        new(narrow.Slice, narrow.Complete, narrow.CoveredThroughInclusive, 0);
+
+    /// <summary>Observes the fills read ahead that a serve no longer needs; their pages stay cached.</summary>
+    private static async Task DrainAheadAsync(Task<(ReplayPage? Page, bool Stale)>[] ahead, int from, int count)
+    {
+        for (var i = from; i < count; i++)
+        {
+            try
+            {
+                await ahead[i];
+            }
+            catch
+            {
+                // A read-ahead page is optional; its fill already logged the fault.
+            }
         }
     }
 

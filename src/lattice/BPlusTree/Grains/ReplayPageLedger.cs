@@ -129,6 +129,22 @@ internal sealed class ReplayPageLedger
     }
 
     /// <summary>
+    /// The bytes one reader may read ahead of the others without displacing
+    /// what they will need (issue #6166): its even share of the room pages may
+    /// occupy, split across the attached rings and then across the
+    /// <paramref name="readers"/> declared on its own, so the readers of a
+    /// small cache never read ahead into one another's windows.
+    /// </summary>
+    internal long ReadAheadBytes(int readers)
+    {
+        lock (Gate)
+        {
+            var room = Math.Min(_cap, _owner.BudgetBytes - _owner.LeafBytesLocked);
+            return room <= 0 ? 0 : room / Math.Max(1, _rings.Count) / Math.Max(1, readers);
+        }
+    }
+
+    /// <summary>
     /// Admits <paramref name="page"/> into <paramref name="ring"/>, evicting
     /// other pages by the victim order until it fits. Never sheds a leaf and
     /// never evicts the page being inserted (condition AC3).
