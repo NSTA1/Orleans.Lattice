@@ -4864,6 +4864,9 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Entries those slices returned, counted only when the benchmark diagnostic is on (#6166).</summary>
     private long _replaySliceEntries;
 
+    /// <summary>Stopwatch ticks spent reading those slices, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replaySliceTicks;
+
     /// <summary>
     /// The silo's drive slice-read deadline in ticks, resolved once (issue
     /// #6007, D1), or <see cref="UnresolvedDriveSliceReadDeadline"/> before it
@@ -5190,7 +5193,7 @@ internal sealed partial class BPlusLeafGrain
         _warmCacheReplaysInFlight++;
         if (_warmCacheReplaysInFlight != 1)
             _warmCacheReplayFailed = true;
-        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus(_replaySlicesRead, _replaySliceEntries) : null;
+        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks) : null;
         var progress = AwaitDiagnostics.Enabled
             ? BeginReplayProgress(atActivation ? (checkpointOverride == -1L ? "activation.cold" : "activation.warm") : driveKind ?? "replay")
             : null;
@@ -5208,7 +5211,7 @@ internal sealed partial class BPlusLeafGrain
                 census?.Lap(ActivationReplayCensus.Phase.Settle);
             }
 
-            census?.Report(_replaySlicesRead, _replaySliceEntries);
+            census?.Report(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks);
             return advanced;
         }
         catch (OperationCanceledException)
@@ -8486,6 +8489,7 @@ internal sealed partial class BPlusLeafGrain
             cancellationToken.ThrowIfCancellationRequested();
 
             IReadOnlyList<CommitLogSliceEntry> slice;
+            var sliceStarted = AwaitDiagnostics.StartedAt();
             try
             {
                 slice = await sliceReader.ReadSliceAsync(
@@ -8507,6 +8511,7 @@ internal sealed partial class BPlusLeafGrain
                 {
                     _replaySlicesRead++;
                     _replaySliceEntries += slice.Count;
+                    _replaySliceTicks += System.Diagnostics.Stopwatch.GetTimestamp() - sliceStarted;
                 }
             }
             catch (Exception ex) when (IsReadMemoryPressure(ex))
