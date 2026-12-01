@@ -5184,7 +5184,7 @@ internal sealed partial class BPlusLeafGrain
         _warmCacheReplaysInFlight++;
         if (_warmCacheReplaysInFlight != 1)
             _warmCacheReplayFailed = true;
-        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus() : null;
+        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus(_replaySlicesRead, _replaySliceEntries) : null;
         var progress = AwaitDiagnostics.Enabled
             ? BeginReplayProgress(atActivation ? (checkpointOverride == -1L ? "activation.cold" : "activation.warm") : driveKind ?? "replay")
             : null;
@@ -5202,7 +5202,7 @@ internal sealed partial class BPlusLeafGrain
                 census?.Lap(ActivationReplayCensus.Phase.Settle);
             }
 
-            census?.Report();
+            census?.Report(_replaySlicesRead, _replaySliceEntries);
             return advanced;
         }
         catch (OperationCanceledException)
@@ -8137,6 +8137,12 @@ internal sealed partial class BPlusLeafGrain
     /// the visible-state contract requires us to wait.
     /// </para>
     /// </summary>
+    /// <summary>Slices this activation's replays have read, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replaySlicesRead;
+
+    /// <summary>Entries those slices returned, counted only when the benchmark diagnostic is on (#6166).</summary>
+    private long _replaySliceEntries;
+
     private async Task<(bool Advanced, long MaxScanned)> ReplayPartitionAsync(
         string treeId,
         int partition,
@@ -8496,6 +8502,11 @@ internal sealed partial class BPlusLeafGrain
                         narrowedTo,
                         maxScanned),
                     cancellationToken);
+                if (AwaitDiagnostics.Enabled)
+                {
+                    _replaySlicesRead++;
+                    _replaySliceEntries += slice.Count;
+                }
             }
             catch (Exception ex) when (IsReadMemoryPressure(ex))
             {

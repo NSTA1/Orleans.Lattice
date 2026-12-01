@@ -584,6 +584,15 @@ internal sealed partial class BPlusLeafGrain
         internal const long HeavyReadOffsets = 65_536;
 
         private readonly long _started = System.Diagnostics.Stopwatch.GetTimestamp();
+        private readonly long _slicesAtStart;
+        private readonly long _sliceEntriesAtStart;
+
+        /// <summary>Starts the census from the leaf's running slice and entry counts.</summary>
+        internal ActivationReplayCensus(long slicesRead, long sliceEntries)
+        {
+            _slicesAtStart = slicesRead;
+            _sliceEntriesAtStart = sliceEntries;
+        }
 
         /// <summary>Where the replay's time went, by <see cref="Phase"/>, in stopwatch ticks.</summary>
         private readonly long[] _phaseTicks = new long[(int)Phase.Settle + 1];
@@ -635,12 +644,17 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
-        /// <summary>Writes the replay's totals under <c>leaf.replay.activation.by-cut.{class}</c>.</summary>
-        internal void Report()
+        /// <summary>
+        /// Writes the replay's totals under <c>leaf.replay.activation.by-cut.{class}</c>, with
+        /// the slices it read and the entries they returned, from the leaf's running counts.
+        /// </summary>
+        internal void Report(long slicesRead, long sliceEntries)
         {
             var prefix = string.Concat("leaf.replay.activation.by-cut.", Class ?? "unclassified");
             AwaitDiagnostics.Count(prefix);
             AwaitDiagnostics.Add(string.Concat(prefix, ".read-offsets"), ReadOffsets);
+            AwaitDiagnostics.Add(string.Concat(prefix, ".slices"), slicesRead - _slicesAtStart);
+            AwaitDiagnostics.Add(string.Concat(prefix, ".slice-entries"), sliceEntries - _sliceEntriesAtStart);
             AwaitDiagnostics.Add(
                 string.Concat(prefix, ".ms"),
                 (long)System.Diagnostics.Stopwatch.GetElapsedTime(_started).TotalMilliseconds);
