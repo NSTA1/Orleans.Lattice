@@ -66,19 +66,35 @@ public partial class BPlusLeafGrainTests
 
     [Test]
     [NonParallelizable]
-    public void A_pressured_reading_requests_no_collection_when_the_last_full_collection_left_live_heap_in_the_band()
+    public void A_pressured_reading_requests_one_collection_per_runtime_collection_while_the_answer_shows_live_heap()
     {
-        // A heap full of live data is the run-10 shape: a collection would not relieve the
-        // gate, so inducing one only burns CPU, and inducing one per completed collection
-        // would collect back to back.
+        // #6166, 10M: at read start the last full collection the runtime ran was the seed's,
+        // whose live set the seed then released. A live verdict is taken only from the
+        // collection that answered a request; a heap that is live after it induces nothing
+        // more until the runtime collects on its own, so at most one induced per runtime one.
         var collections = 0;
+        long index = 7;
         var pressured = new ReplayHeapReading(RunTenHeapCeilingBytes / 10 * 9, RunTenHeapCeilingBytes);
-        using (SimulatedCollections(() => (7, MidHysteresisBandBytes(RunTenHeapCeilingBytes)), () => collections++))
+        using (SimulatedCollections(() => (index, MidHysteresisBandBytes(RunTenHeapCeilingBytes)), () => collections++))
         {
+            Assert.That(ReplayHeapPressure.TryRequestCollectionOfGarbage(pressured), Is.EqualTo(1),
+                "a runtime collection's live reading may predate a release: collect once to find out");
+
+            index++;
             Assert.Multiple(() =>
             {
-                Assert.That(ReplayHeapPressure.TryRequestCollectionOfGarbage(pressured), Is.EqualTo(-1));
-                Assert.That(collections, Is.Zero);
+                Assert.That(ReplayHeapPressure.TryRequestCollectionOfGarbage(pressured), Is.EqualTo(-1),
+                    "the collection that answered the request found the heap live");
+                Assert.That(ReplayHeapPressure.TryRequestCollectionOfGarbage(pressured), Is.EqualTo(-1),
+                    "and nothing more is requested on that answer");
+            });
+
+            index++;
+            Assert.Multiple(() =>
+            {
+                Assert.That(ReplayHeapPressure.TryRequestCollectionOfGarbage(pressured), Is.EqualTo(1),
+                    "a collection the runtime ran on its own re-arms one request");
+                Assert.That(collections, Is.EqualTo(2));
             });
         }
     }

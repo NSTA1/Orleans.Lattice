@@ -184,6 +184,9 @@ internal static class ReplayHeapPressure
     /// </summary>
     private static int _fullCollectionCountAtRequest = -1;
 
+    /// <summary>The GC index of the full collection that answered the last request; 0 before one has.</summary>
+    private static long _fullCollectionIndexAnswering;
+
     /// <summary>
     /// Clears the request ledger <see cref="TryRequestCollectionOfGarbage"/> rate-limits
     /// by. Test-only.
@@ -192,30 +195,33 @@ internal static class ReplayHeapPressure
     {
         Volatile.Write(ref _fullCollectionIndexAtRequest, 0);
         Volatile.Write(ref _fullCollectionCountAtRequest, -1);
+        Volatile.Write(ref _fullCollectionIndexAnswering, 0);
     }
 
     /// <summary>
     /// Requests a non-blocking full collection when <paramref name="reading"/> is pressured
-    /// but the last completed full collection left occupancy below the <b>restore</b>
-    /// threshold (issue #6166). <see cref="Read"/> counts garbage, so between full
-    /// collections it climbs into the withholding band on garbage alone; withholding
-    /// permits sheds none of it, and the gate stays depressed until the runtime's own
-    /// full collection lands, measured at 10-20 s per episode on the 10M rig while live
-    /// heap sat well below the band. A collection is the only thing that sheds garbage,
-    /// so it is requested at the moment the gate withholds on it.
+    /// (issue #6166). <see cref="Read"/> counts garbage, so between full collections it
+    /// climbs into the withholding band on garbage alone; withholding permits sheds none
+    /// of it, and the gate stays depressed until the runtime's own full collection lands.
+    /// On the 10M rig every read-start withhold episode ended exactly there, the full
+    /// collection freeing half the heap - the bulk seed's released state - after 6-10 s
+    /// with every permit withheld.
     /// <para>
-    /// Nothing here is tuned. A collection is requested only when the last one proved a
-    /// collection would relieve the gate (it left occupancy below the restore threshold),
-    /// so a heap genuinely full of live data never induces one, and at most one request
-    /// is outstanding: the next waits for a later full collection to complete. Requests
-    /// are therefore spaced by at least the hysteresis band's worth of allocation, the
-    /// existing withhold-to-restore gap. Withholding itself is unchanged.
+    /// Nothing here is tuned. At most one request is outstanding: the next waits for a
+    /// later full collection to complete. The first full collection after a request
+    /// answers it, and when it leaves occupancy at or above the restore threshold the heap
+    /// is live, so no further collection is requested until the runtime runs one of its
+    /// own. A heap genuinely full of live data therefore induces at most one collection
+    /// per collection the runtime chose to run. A collection the runtime ran on its own is
+    /// never taken as that evidence: the last one before a seed's state was released still
+    /// counted that state live. Withholding itself is unchanged.
     /// </para>
     /// </summary>
     /// <param name="reading">The occupancy reading the release judged by.</param>
     /// <returns>
     /// <c>1</c> when a collection was requested, <c>-1</c> when pressure was judged live
-    /// (the last full collection left occupancy at or above the restore threshold), and
+    /// (the collection that answered the last request left occupancy at or above the
+    /// restore threshold), and
     /// <c>0</c> otherwise.
     /// </returns>
     internal static int TryRequestCollectionOfGarbage(ReplayHeapReading reading)
@@ -236,7 +242,18 @@ internal static class ReplayHeapPressure
         if (index <= 0 || index <= prior)
             return 0;
 
-        if (occupancy >= ThresholdBytes(reading.CeilingBytes, RestoreOccupancyPercent))
+        // The first full collection seen after a request answers it.
+        var answered = Volatile.Read(ref _fullCollectionIndexAnswering);
+        if (prior > 0 && answered <= prior)
+        {
+            Interlocked.CompareExchange(ref _fullCollectionIndexAnswering, index, answered);
+            answered = Volatile.Read(ref _fullCollectionIndexAnswering);
+        }
+
+        // Only the collection that answered a request is evidence the heap is live: one
+        // the runtime ran on its own may predate the live set's release - the last full
+        // collection of a bulk seed still held the seed's state (#6166).
+        if (index == answered && occupancy >= ThresholdBytes(reading.CeilingBytes, RestoreOccupancyPercent))
             return -1;
 
         if (Interlocked.CompareExchange(ref _fullCollectionIndexAtRequest, index, prior) != prior)
