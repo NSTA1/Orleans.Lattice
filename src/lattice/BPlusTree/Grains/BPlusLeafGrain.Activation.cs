@@ -3908,6 +3908,12 @@ internal sealed partial class BPlusLeafGrain
         /// and never held one.
         /// </summary>
         RefusedAdmission,
+
+        /// <summary>
+        /// A warm activation's sweep and first cut, taken before it queues for a permit
+        /// (issue #6166): metadata round trips that read no slice and hold no permit.
+        /// </summary>
+        PreparingReplay,
     }
 
     /// <summary>
@@ -4224,6 +4230,17 @@ internal sealed partial class BPlusLeafGrain
             _coldRebuildPending = replayStart == LeafReplayStartPolicy.Start.Cold;
             _cacheUnanchored = _coldRebuildPending;
 
+            // Issue #6166: a warm activation takes its sweep and first cut before it queues,
+            // so its permit covers only reads. See PrepareWarmActivationReplayAsync.
+            PreparedActivationReplay? preparedReplay = null;
+            if (replayCheckpointOverride is null)
+            {
+                using (AwaitDiagnostics.Begin("leaf.replay.prepare", context.GrainId))
+                {
+                    preparedReplay = await PrepareWarmActivationReplayAsync(cancellationToken);
+                }
+            }
+
             using (AwaitDiagnostics.Begin("leaf.replay.permit", context.GrainId))
             {
                 replayPermit = await AcquireReplayPermitAsync(rehydratedFromSnapshot, cancellationToken);
@@ -4308,7 +4325,7 @@ internal sealed partial class BPlusLeafGrain
                 context.GrainId,
                 AwaitDiagnostics.Enabled ? (replayCheckpointOverride == -1L ? "cold" : "warm") : null))
             {
-                advanced = await ReplayWalSinceCheckpointAsync(replayCheckpointOverride, cancellationToken, atActivation: true);
+                advanced = await ReplayWalSinceCheckpointAsync(replayCheckpointOverride, cancellationToken, atActivation: true, prepared: preparedReplay);
             }
 
             // The replay read the whole window to head, so a cold rebuild has
@@ -5202,12 +5219,20 @@ internal sealed partial class BPlusLeafGrain
     /// what the cut proves holds nothing it has not read. Where the cut owes a read to the
     /// leaf's own close first, that read runs capped and the cut is taken again after it.
     /// </param>
-    private async Task<bool> ReplayWalSinceCheckpointAsync(long? checkpointOverride, CancellationToken cancellationToken, bool atActivation = false, string? driveKind = null)
+    /// <param name="prepared">
+    /// The sweep and first cut a warm activation took before its permit queue (#6166), used
+    /// by the first pass in place of its own.
+    /// </param>
+    private async Task<bool> ReplayWalSinceCheckpointAsync(long? checkpointOverride, CancellationToken cancellationToken, bool atActivation = false, string? driveKind = null, PreparedActivationReplay? prepared = null)
     {
         _warmCacheReplaysInFlight++;
         if (_warmCacheReplaysInFlight != 1)
             _warmCacheReplayFailed = true;
-        var census = atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks) : null;
+        var census = prepared is { } preparedPass
+            ? preparedPass.Census
+            : atActivation && AwaitDiagnostics.Enabled ? new ActivationReplayCensus(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks) : null;
+        if (prepared is not null)
+            census?.Lap(ActivationReplayCensus.Phase.Permit);
         var progress = AwaitDiagnostics.Enabled
             ? BeginReplayProgress(atActivation ? (checkpointOverride == -1L ? "activation.cold" : "activation.warm") : driveKind ?? "replay")
             : null;
@@ -5219,7 +5244,7 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             var advanced = await ReplayWalSinceCheckpointCoreAsync(
-                checkpointOverride, cancellationToken, atActivation ? ActivationCut.CatchUpAllowed : ActivationCut.None, census);
+                checkpointOverride, cancellationToken, atActivation ? ActivationCut.CatchUpAllowed : ActivationCut.None, census, prepared);
             census?.Lap(ActivationReplayCensus.Phase.Settle);
             if (atActivation && _replayReadCap is not null)
             {
@@ -5399,7 +5424,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <inheritdoc cref="ReplayWalSinceCheckpointAsync"/>
-    private async Task<bool> ReplayWalSinceCheckpointCoreAsync(long? checkpointOverride, CancellationToken cancellationToken, ActivationCut activationCut, ActivationReplayCensus? census = null)
+    private async Task<bool> ReplayWalSinceCheckpointCoreAsync(long? checkpointOverride, CancellationToken cancellationToken, ActivationCut activationCut, ActivationReplayCensus? census = null, PreparedActivationReplay? prepared = null)
     {
         var treeId = state.State.TreeId;
         if (string.IsNullOrEmpty(treeId))
@@ -5500,31 +5525,41 @@ internal sealed partial class BPlusLeafGrain
         // partitions still cannot drain in pass 1. Removing it needs a durable
         // record of unresolved deferred work so a resumed replay need not
         // re-read it; see issue #2089.
-        var sweep = await BuildPassOneSweepOrderAsync(
-            treeId, partitionCount, checkpointOverride, cancellationToken);
-        census?.Lap(ActivationReplayCensus.Phase.Sweep);
-
-        // Issue #6166. A warm activation first passes, by the consistent cut, the span
-        // behind its checkpoint the cut proves holds nothing it has not read, where the
-        // backlog the sweep just probed is worth the cut's calls, and where the cut owes a
-        // read to the leaf's own close first, this pass reads only to it. Never on a cold
-        // rebuild, which re-reads the window to rebuild the cache.
-        if (checkpointOverride is null && activationCut != ActivationCut.None)
+        List<(int Partition, long? ProbedHead)> sweep;
+        if (prepared is { } preparedPass)
         {
-            anyAdvanced |= await TryAdvanceActivationFromCutAsync(
-                sweep, partitionCount, resolvedOptions.WalReplaySliceBudget, activationCut == ActivationCut.CatchUpAllowed, census);
+            // #6166: taken before the permit queue; see PrepareWarmActivationReplayAsync.
+            sweep = preparedPass.Sweep;
+            anyAdvanced |= preparedPass.Advanced;
         }
-        else if (activationCut != ActivationCut.None)
+        else
         {
-            // #6166: a cold rebuild of a leaf that has a checkpoint lost its cache - no
-            // snapshot covered it - where one that never checkpointed had nothing to keep.
-            CountCut(
-                activationCut == ActivationCut.CatchUpAllowed,
-                AwaitDiagnostics.Enabled && AnyPersistedCheckpoint(partitionCount) ? "cold-rebuild.checkpointed" : "cold-rebuild.never-checkpointed",
-                census);
-        }
+            sweep = await BuildPassOneSweepOrderAsync(
+                treeId, partitionCount, checkpointOverride, cancellationToken);
+            census?.Lap(ActivationReplayCensus.Phase.Sweep);
 
-        census?.Lap(ActivationReplayCensus.Phase.Cut);
+            // Issue #6166. A warm activation first passes, by the consistent cut, the span
+            // behind its checkpoint the cut proves holds nothing it has not read, where the
+            // backlog the sweep just probed is worth the cut's calls, and where the cut owes a
+            // read to the leaf's own close first, this pass reads only to it. Never on a cold
+            // rebuild, which re-reads the window to rebuild the cache.
+            if (checkpointOverride is null && activationCut != ActivationCut.None)
+            {
+                anyAdvanced |= await TryAdvanceActivationFromCutAsync(
+                    sweep, partitionCount, resolvedOptions.WalReplaySliceBudget, activationCut == ActivationCut.CatchUpAllowed, census);
+            }
+            else if (activationCut != ActivationCut.None)
+            {
+                // #6166: a cold rebuild of a leaf that has a checkpoint lost its cache - no
+                // snapshot covered it - where one that never checkpointed had nothing to keep.
+                CountCut(
+                    activationCut == ActivationCut.CatchUpAllowed,
+                    AwaitDiagnostics.Enabled && AnyPersistedCheckpoint(partitionCount) ? "cold-rebuild.checkpointed" : "cold-rebuild.never-checkpointed",
+                    census);
+            }
+
+            census?.Lap(ActivationReplayCensus.Phase.Cut);
+        }
 
         // Issue #6166. A warm replay resumes from the leaf's current read position, its
         // pending advance included: that advance is what the next flush persists, so the
