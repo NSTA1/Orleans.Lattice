@@ -2957,6 +2957,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 _timerDriveDeferrals--;
                 ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckDriveDeferred);
+                NoteOwedCatchUpDriveDenied();
 
                 // #6166: a deferred opportunity reads nothing, as a refused one does, so the
                 // fast stall check may act on the same evidence again; spent, the leaf was
@@ -3211,6 +3212,7 @@ internal sealed partial class BPlusLeafGrain
     private void BackOffRefusedTimerDrive()
     {
         ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckDriveRefused);
+        NoteOwedCatchUpDriveDenied();
         _consecutiveTimerDriveRefusals = Math.Min(
             _consecutiveTimerDriveRefusals + 1, MaxTimerDriveDeferralDoublings + 1);
         _timerDriveDeferrals = ComputeTimerDriveDeferrals(

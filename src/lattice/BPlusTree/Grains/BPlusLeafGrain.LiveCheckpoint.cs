@@ -476,11 +476,13 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The longest a leaf owing a catch-up is kept resident without reading any further
-    /// (#6166). Measured from its last progress, not from when it first owed: through a
-    /// long bulk seed the bound keeps rising while drives keep paying it, so a leaf can owe
-    /// for the whole seed and still be converging. A leaf that stops progressing - a bound
-    /// it can never pass - is collected as before. Memory is bounded separately: the
-    /// resident working set sheds leaves by an explicit deactivation the hold never delays.
+    /// while its drives are let in (#6166). Measured from its last progress, not from when it
+    /// first owed: through a long bulk seed the bound keeps rising while drives keep paying it,
+    /// so a leaf can owe for the whole seed and still be converging. Nor does a drive the
+    /// replay gate denied age it: contention, not the leaf, stopped that read. A leaf that
+    /// stops progressing under admitted drives - a bound it can never pass - is collected as
+    /// before. Memory is bounded separately: the resident working set sheds leaves by an
+    /// explicit deactivation the hold never delays.
     /// </summary>
     internal static readonly TimeSpan MaxOwedCatchUpResidency = TimeSpan.FromMinutes(30);
 
@@ -495,6 +497,23 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>Whether the current hold has lapsed without progress; counted once.</summary>
     private bool _catchUpHoldLapsed;
+
+    /// <summary>
+    /// Whether a drive owed for this leaf's catch-up was denied since the last tick - deferred,
+    /// refused admission or yielded to queued replays (#6166). A denied drive read nothing
+    /// because it was not let in, which is no evidence the leaf cannot progress.
+    /// </summary>
+    private bool _catchUpDriveDenied;
+
+    /// <summary>
+    /// Records that a drive which would have paid this leaf's catch-up was not let in (#6166),
+    /// so the hold's no-progress clock does not age across it. A no-op when nothing is owed.
+    /// </summary>
+    internal void NoteOwedCatchUpDriveDenied()
+    {
+        if (_catchUpOwedSince != 0)
+            _catchUpDriveDenied = true;
+    }
 
     /// <summary>Test seam: replaces the runtime's deactivation delay.</summary>
     internal Action<TimeSpan>? DelayDeactivationForTest { get; set; }
@@ -519,6 +538,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 _catchUpOwedSince = 0;
                 _catchUpHoldLapsed = false;
+                _catchUpDriveDenied = false;
                 DelayDeactivation(TimeSpan.Zero);
                 if (AwaitDiagnostics.Enabled)
                     AwaitDiagnostics.Count("leaf.catch-up.residency.released");
@@ -529,6 +549,8 @@ internal sealed partial class BPlusLeafGrain
 
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
         var progress = SumCurrentCheckpoints(_catchUpPending!.Length);
+        var denied = _catchUpDriveDenied;
+        _catchUpDriveDenied = false;
         if (_catchUpOwedSince == 0)
         {
             _catchUpOwedSince = now;
@@ -547,6 +569,16 @@ internal sealed partial class BPlusLeafGrain
                 if (AwaitDiagnostics.Enabled)
                     AwaitDiagnostics.Count("leaf.catch-up.residency.renewed-after-lapse");
             }
+        }
+        else if (denied && !_catchUpHoldLapsed)
+        {
+            // The clock counts only time its drives were let in: a drive the replay gate
+            // refused, deferred or yielded read nothing for want of admission, which a long
+            // seed's contention extends for as long as the seed runs (10M: 1,373 holds
+            // expired while their drives were refused, and those leaves' first reads paid).
+            _catchUpOwedSince = now;
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.catch-up.residency.paused-denied");
         }
         else if (System.Diagnostics.Stopwatch.GetElapsedTime(_catchUpOwedSince, now) >= (MaxOwedCatchUpResidencyForTest ?? MaxOwedCatchUpResidency))
         {

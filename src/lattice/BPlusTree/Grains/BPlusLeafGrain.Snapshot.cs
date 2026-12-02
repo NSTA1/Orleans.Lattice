@@ -3150,6 +3150,7 @@ internal sealed partial class BPlusLeafGrain
         if (QueuedReplayPermitWaiters > 0)
         {
             ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckDriveYielded);
+            NoteOwedCatchUpDriveDenied();
             _fastCheckpointStallTicks = CheckpointStallTicksBeforeDrive - 1;
             return;
         }
@@ -3352,6 +3353,7 @@ internal sealed partial class BPlusLeafGrain
                 // storm - so this background drive yields to them, and stays owed: the next
                 // tick that finds the gate free drives it.
                 ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckDriveYielded);
+                NoteOwedCatchUpDriveDenied();
                 _consecutiveCheckpointStallTicks = CheckpointStallTicksBeforeDrive - 1;
                 return;
             }
