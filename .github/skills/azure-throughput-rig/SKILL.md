@@ -349,9 +349,12 @@ same load per silo.
 | `-TreeSizeLadder <csv>` | `''` | Read modes only: `BENCH_TREE_SIZE_LADDER`, strictly ascending tree sizes. One producer execution grows one tree to each size (bulk-appending only new keys) and reads `-DurationSec` over every seeded key after each, on the same warm silos. Supersedes the four preseed/read-space options. Ceiling and `--replica-timeout` widen for the largest seed plus every measurement. |
 
 **Tree-size sweep (`benchmark/tree-size-report.ps1 -NamePrefix <prefix>`).** Runs one
-`run-cohort-aca.ps1 -TreeSizeLadder` cohort per silo count: the 1-silo cohort walks `-Sizes`
-(default 1 M, 3 M, 10 M, 30 M keys), the `-SiloCounts` 2 and 4 cohorts walk `-SiloAxisSizes`
-(1 M, 10 M, 30 M). Measurement is on warm silos by design: re-reading a bulk-loaded tree on a
+`run-cohort-aca.ps1 -TreeSizeLadder` cohort per silo count: the `-LadderSilos` cohort (default 1,
+and it must be one of `-SiloCounts`) walks `-Sizes`
+(default 1 M, 3 M, 10 M, 30 M keys) and carries the main table and its knee; the other
+`-SiloCounts` (default 1, 2, 4) walk `-SiloAxisSizes`
+(1 M, 10 M, 30 M). `-SiloCounts 4 -LadderSilos 4` runs the whole ladder on four silos only;
+`-Resume` refuses a `-LadderSilos` that differs from the state's. Measurement is on warm silos by design: re-reading a bulk-loaded tree on a
 freshly started cluster cold-replays the WAL leaf by leaf and grades `WEDGE`. The driver splits
 each cohort log on `[producer] tree-size-rung index=.. rung=.. phase=seed|measure|end utc=<ISO-8601>`
 markers (logs without `utc=` still parse; they just get no resource peaks);

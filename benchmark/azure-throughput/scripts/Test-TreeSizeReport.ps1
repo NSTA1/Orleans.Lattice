@@ -199,6 +199,20 @@ try {
     Assert-Case 'seed row n4' ($seed.Block -match '\| 4 \| 20 s \(50,000\) \| _not measured_ \|')
     Assert-Case 'seed meta drops load keys' ($seed.Block -notmatch 'vehiclesPerSilo=')
 
+    $s4 = [ordered]@{}; foreach ($k in $state.Keys) { $s4[$k] = $state[$k] }
+    $s4['ladderSilos'] = 4; $s4['siloCounts'] = @(4)
+    $s4['cohorts'] = [ordered]@{ 'ladder-n4' = [ordered]@{ verdict = 'HEALTHY'; rungs = [ordered]@{
+                '1m' = New-Rung 0 1000000 40000 2.0; '3m' = New-Rung 1000000 2000000 80000 2.8; '10m' = New-Rung 3000000 7000000 300000 9.0 } } }
+    Assert-Case 'ladderSilos=4 uses full sizes' ((Get-TreeSizeLadderFor -State $s4 -Silos 4) -join ',' -eq '1000000,3000000,10000000')
+    $k4 = Get-TreeSizeKnee -State $s4
+    Assert-Case 'ladderSilos=4 knee' ($k4.Within -eq 3000000 -and $k4.Exceeded -eq 10000000)
+    $l4 = Render-TreeSizeLadder -State $s4
+    Assert-Case 'ladderSilos=4 summary' ($l4.Block -match "4 silos' read P95 stayed within 1.5x")
+    Assert-Case 'ladderSilos=4 meta' ($l4.Block -match 'ladderSilos=4')
+    Assert-Case 'ladderSilos=1 summary' ($ladder.Block -match "One silo's read P95 stayed within")
+    $null = Render-TreeSizeSilos -State $s4
+    $null = Render-TreeSizeSeed -State $s4
+
     # --- Read verifier: parsing and INCONSISTENT ----------------------------
     $vlog = Join-Path $tmp 'verify.log'
     @(

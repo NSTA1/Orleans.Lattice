@@ -38,6 +38,9 @@ param(
 	[int[]] $Sizes = @(1000000, 3000000, 10000000, 30000000),
 	[int[]] $SiloAxisSizes = @(1000000, 10000000, 30000000),
 	[int[]] $SiloCounts = @(1, 2, 4),
+	# The silo count that runs the full -Sizes ladder (the main table and its knee); the
+	# other -SiloCounts run only -SiloAxisSizes. Must be one of -SiloCounts.
+	[int] $LadderSilos = 1,
 	[int] $DurationSec = 60,
 	[int] $VehiclesPerSilo = 1000,
 	[int] $TickHz = 5,
@@ -496,10 +499,24 @@ function Get-TreeSizeRung {
 	return Merge-TreeSizeRepeats -Samples $samples -SpreadGatePct ([double]$gate) -SpreadFloorMs ([double]$floor)
 }
 
+function Get-TreeSizeLadderSilos {
+	<# The silo count that runs the full -Sizes ladder (state ladderSilos; 1 for older state). #>
+	param([Parameter(Mandatory)] $State)
+	$v = Get-StateValue -Container $State -Key 'ladderSilos'
+	if ($null -eq $v -or [int]$v -lt 1) { return 1 }
+	return [int]$v
+}
+
+function Format-TreeSizeSiloPhrase {
+	param([Parameter(Mandatory)][int] $Silos)
+	if ($Silos -eq 1) { return 'one silo' }
+	return "$Silos silos"
+}
+
 function Get-TreeSizeLadderFor {
-	<# The rungs one silo count's cohort runs: every -Sizes rung on one silo, the silo-axis rungs otherwise. #>
+	<# The rungs one silo count's cohort runs: every -Sizes rung on the ladder silo count, the silo-axis rungs otherwise. #>
 	param([Parameter(Mandatory)] $State, [Parameter(Mandatory)][int] $Silos)
-	if ($Silos -eq 1) { return @($State.sizes | ForEach-Object { [long]$_ } | Sort-Object) }
+	if ($Silos -eq (Get-TreeSizeLadderSilos -State $State)) { return @($State.sizes | ForEach-Object { [long]$_ } | Sort-Object) }
 	return @($State.siloAxisSizes | ForEach-Object { [long]$_ } | Sort-Object)
 }
 
@@ -544,11 +561,12 @@ function Get-TreeSizeKnee {
 	#>
 	param([Parameter(Mandatory)] $State)
 	$within = $null; $first = $null
-	$base = Get-TreeSizeBaseline -State $State -Silos 1
+	$ls = Get-TreeSizeLadderSilos -State $State
+	$base = Get-TreeSizeBaseline -State $State -Silos $ls
 	if ($null -eq $base) { return @{ Within = $null; Exceeded = $null; Baseline = $null } }
 	$factor = Get-TreeSizeKneeFactor -State $State
-	foreach ($size in (Get-TreeSizeLadderFor -State $State -Silos 1)) {
-		$c = Get-TreeSizeRung -State $State -Silos 1 -Size $size
+	foreach ($size in (Get-TreeSizeLadderFor -State $State -Silos $ls)) {
+		$c = Get-TreeSizeRung -State $State -Silos $ls -Size $size
 		if (-not (Test-TreeSizeMeasureUsable $c) -or -not (Test-TreeSizeRungConsistent $c)) { continue }
 		if ($null -ne $first) { continue }
 		if ([long]$size -ne $base.Size -and (Test-TreeSizeDegraded -Rung $c -Baseline $base.Rung -KneeFactor $factor)) {
@@ -604,21 +622,25 @@ function Render-TreeSizeLadder {
 	param([Parameter(Mandatory)] $State)
 	$nl = "`r`n"
 	$meta = New-TreeSizeBaseMeta -State $State
-	$sizes = Get-TreeSizeLadderFor -State $State -Silos 1
+	$ls = Get-TreeSizeLadderSilos -State $State
+	$phrase = Format-TreeSizeSiloPhrase -Silos $ls
+	$possessive = if ($ls -eq 1) { "One silo's" } else { "$ls silos'" }
+	$sizes = Get-TreeSizeLadderFor -State $State -Silos $ls
 	$meta['sizes'] = ($sizes | ForEach-Object { Format-SizeTag $_ }) -join ','
+	if ($ls -ne 1) { $meta['ladderSilos'] = "$ls" }
 	$factor = Get-TreeSizeKneeFactor -State $State
-	$base = Get-TreeSizeBaseline -State $State -Silos 1
+	$base = Get-TreeSizeBaseline -State $State -Silos $ls
 	$meta['kneeFactor'] = "$factor"
 	$floorMeta = Get-StateValue -Container $State -Key 'spreadFloorMs'
 	if ($null -ne $floorMeta) { $meta['spreadFloorMs'] = "$floorMeta" }
 	if ($null -ne $base) { $meta['baseline'] = Format-SizeTag $base.Size; $meta['baselineP95Ms'] = '{0:0.###}' -f [double]$base.Rung.p95Ms }
-	$meta['methodology'] = 'one producer execution grows a fresh tree on one silo rung by rung with bulk-append seeding of only the new keys, then reads uniformly over every seeded key on the same warm cluster; read latency is the producer-side per-key GetAsync latency over t>=15s of each rung, quantiles are histogram bucket upper edges; peak silo CPU and memory are the highest one-minute Azure Monitor UsageNanoCores and WorkingSetBytes maxima between the rung seed and end markers, as a share of the replica limit'
+	$meta['methodology'] = 'one producer execution grows a fresh tree on ' + $phrase + ' rung by rung with bulk-append seeding of only the new keys, then reads uniformly over every seeded key on the same warm cluster; read latency is the producer-side per-key GetAsync latency over t>=15s of each rung, quantiles are histogram bucket upper edges; peak silo CPU and memory are the highest one-minute Azure Monitor UsageNanoCores and WorkingSetBytes maxima between the rung seed and end markers, as a share of the replica limit'
 	$sb = [System.Text.StringBuilder]::new()
 	[void]$sb.Append('| Tree size | Seed segment | Seed time | Seed rate (keys/s) | Read p50 | Read p95 | Read p99 | Read p99.9 | Reads measured | Peak silo CPU | Peak silo memory | Degraded vs baseline |').Append($nl)
 	[void]$sb.Append('|----------:|-------------:|----------:|-------------------:|---------:|---------:|---------:|-----------:|---------------:|--------------:|-----------------:|:-----------------:|').Append($nl)
 	$n = 0
 	foreach ($size in $sizes) {
-		$rung = Get-TreeSizeRung -State $State -Silos 1 -Size $size
+		$rung = Get-TreeSizeRung -State $State -Silos $ls -Size $size
 		$segment = 'n/a'; $seedTime = 'n/a'; $seedRate = 'n/a'
 		if (Test-TreeSizeSeedUsable $rung) {
 			$segment = Format-TreeSize ([long]$rung.seedSegmentEntries)
@@ -641,9 +663,9 @@ function Render-TreeSizeLadder {
 	$fx = '{0:0.##}x' -f $factor
 	$baseText = if ($null -ne $base) { "its $(Format-TreeSize $base.Size)-key baseline ($(Format-Ms $base.Rung.p95Ms))" } else { 'its baseline' }
 	$summary = if ($null -ne $knee.Exceeded -and $null -ne $knee.Within) {
-		"One silo's read P95 stayed within $fx of $baseText up to $(Format-TreeSize $knee.Within) keys and degraded at $(Format-TreeSize $knee.Exceeded)."
+		"$possessive read P95 stayed within $fx of $baseText up to $(Format-TreeSize $knee.Within) keys and degraded at $(Format-TreeSize $knee.Exceeded)."
 	} elseif ($null -ne $knee.Within) {
-		"One silo's read P95 stayed within $fx of $baseText at every size measured, up to $(Format-TreeSize $knee.Within) keys; the knee lies beyond the ladder."
+		"$possessive read P95 stayed within $fx of $baseText at every size measured, up to $(Format-TreeSize $knee.Within) keys; the knee lies beyond the ladder."
 	} else { 'No ladder size has been measured yet.' }
 	$block = (Render-TreeSizeMeta -Layer 'treesize' -Meta $meta) + $nl + $nl + $sb.ToString() + $nl + $summary + $nl + $nl + '<!-- perf-table:treesize:end -->'
 	return @{ Block = $block; Meta = $meta; CohortN = $n }
@@ -814,7 +836,7 @@ if ($DryRun) {
 }
 
 if (-not $NamePrefix) { throw '-NamePrefix is required (the rig deploy-aca.ps1 provisioned).' }
-if ($SiloCounts -notcontains 1) { throw '-SiloCounts must include 1: the ladder runs on one silo.' }
+if ($SiloCounts -notcontains $LadderSilos) { throw "-SiloCounts must include -LadderSilos ($LadderSilos): the full ladder runs on that silo count." }
 foreach ($s in $SiloAxisSizes) { if ($Sizes -notcontains $s) { throw "-SiloAxisSizes value $s is not one of -Sizes." } }
 $Sizes = @($Sizes | Sort-Object -Unique)
 $SiloAxisSizes = @($SiloAxisSizes | Sort-Object -Unique)
@@ -829,6 +851,9 @@ $state = $null
 if ($Resume -and (Test-Path $statePath)) {
 	$state = Get-Content $statePath -Raw | ConvertFrom-Json -AsHashtable
 	Write-Host "[tree-size] resuming from $statePath" -ForegroundColor Cyan
+	$prevLadder = if ($state.Contains('ladderSilos')) { [int]$state['ladderSilos'] } else { 1 }
+	if ($prevLadder -ne $LadderSilos) { throw "-LadderSilos $LadderSilos does not match the resumed state's ladderSilos ($prevLadder)." }
+	$state['ladderSilos'] = $LadderSilos
 }
 if ($null -eq $state) {
 	$state = [ordered]@{
@@ -836,7 +861,7 @@ if ($null -eq $state) {
 		gitSha = (& git -C $repoRoot rev-parse --short HEAD).Trim()
 		measuredDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
 		workloadMode = $WorkloadMode; vehiclesPerSilo = $VehiclesPerSilo; tickHz = $TickHz; durationSec = $DurationSec
-		grainCollectionAgeSec = $GrainCollectionAgeSec; degradeP95Ms = $DegradeP95Ms; sizes = $Sizes; siloAxisSizes = $SiloAxisSizes; siloCounts = $SiloCounts
+		grainCollectionAgeSec = $GrainCollectionAgeSec; degradeP95Ms = $DegradeP95Ms; sizes = $Sizes; siloAxisSizes = $SiloAxisSizes; siloCounts = $SiloCounts; ladderSilos = $LadderSilos
 		cohorts = [ordered]@{}
 	}
 }
