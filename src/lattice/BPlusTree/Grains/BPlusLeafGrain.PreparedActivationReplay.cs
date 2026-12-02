@@ -51,6 +51,25 @@ internal sealed partial class BPlusLeafGrain
             var options = await GetOptionsAsync();
             _replayAdmissionPhase = ReplayAdmissionPhase.PreparingReplay;
             var partitionCount = Math.Max(1, options.WalPartitions);
+            census?.Lap(ActivationReplayCensus.Phase.Sweep);
+            if (partitionCount > 1)
+            {
+                (List<(int Partition, long? ProbedHead)> Sweep, bool Advanced)? cutFirst;
+                using (AwaitDiagnostics.Begin("leaf.replay.prepare.cut", context.GrainId))
+                {
+                    cutFirst = await TryTakeActivationCutFirstAsync(partitionCount, options.WalReplaySliceBudget, census);
+                }
+
+                census?.Lap(ActivationReplayCensus.Phase.Cut);
+                if (cutFirst is { } taken)
+                    return new PreparedActivationReplay(taken.Sweep, taken.Advanced, census);
+
+                // No cut was read, so nothing was stamped: probe the heads as before.
+                var probedSweep = await BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, cancellationToken);
+                census?.Lap(ActivationReplayCensus.Phase.Sweep);
+                return new PreparedActivationReplay(probedSweep, false, census);
+            }
+
             var sweep = await BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, cancellationToken);
             census?.Lap(ActivationReplayCensus.Phase.Sweep);
 

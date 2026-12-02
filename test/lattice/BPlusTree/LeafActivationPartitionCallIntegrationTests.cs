@@ -50,7 +50,7 @@ public sealed class LeafActivationPartitionCallIntegrationTests
     }
 
     [Test]
-    public async Task A_warm_activation_with_nothing_to_replay_makes_no_shard_map_lookup_no_tail_read_and_two_calls_per_partition()
+    public async Task A_warm_activation_with_nothing_to_replay_makes_no_shard_map_lookup_no_tail_read_and_one_call_per_partition()
     {
         var lattice = _cluster.GrainFactory.GetGrain<ILattice>(Tree);
         for (var c = 0; c < 4; c++)
@@ -109,9 +109,10 @@ public sealed class LeafActivationPartitionCallIntegrationTests
             .Sum(kv => kv.Value);
         Assert.Multiple(() =>
         {
-            // The sweep's head probe and the consistent cut. The fall-off detector and the
+            // The consistent cut alone: its read returns each partition's readable head, so the
+            // sweep is ordered from it and probes nothing (#6166). The fall-off detector and the
             // warm proof have nothing to judge over an empty window.
-            Assert.That(partitionCalls, Is.EqualTo(2 * Partitions), "a warm activation with nothing to replay calls each partition twice");
+            Assert.That(partitionCalls, Is.EqualTo(Partitions), "a warm activation with nothing to replay calls each partition once");
 
             // The detector's tail read is an exclusive storage round trip on the partition's
             // WAL shard grain, which every leaf of the tree shares. It leaves the leaf's
