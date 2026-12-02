@@ -648,6 +648,9 @@ internal sealed partial class BPlusLeafGrain
             /// <summary>The consistent cut, its view read and its stamps.</summary>
             Cut,
 
+            /// <summary>A warm activation's queue wait for its permit, after its cut (issue #6166).</summary>
+            Permit,
+
             /// <summary>The registry's shard map, the permit returned and queued for again around it.</summary>
             ShardMap,
 
@@ -735,6 +738,7 @@ internal sealed partial class BPlusLeafGrain
     {
         ActivationReplayCensus.Phase.Sweep => "sweep",
         ActivationReplayCensus.Phase.Cut => "cut",
+        ActivationReplayCensus.Phase.Permit => "permit",
         ActivationReplayCensus.Phase.ShardMap => "shard-map",
         ActivationReplayCensus.Phase.Partitions => "partitions",
         _ => "settle",
