@@ -273,28 +273,14 @@ internal sealed partial class BPlusLeafGrain
         {
             // #6166: an activation's cut, step by step, for the benchmark census.
             var step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
-            if (!_carriedClosesRead)
-            {
-                // #5851, LA4, as the split: a reader carrying none of the closes the marker
-                // carries would only mismatch the view read after the cut.
-                await ReadLiveAdvanceHandOffAsync();
-                AwaitDiagnostics.Elapsed("leaf.replay.cut.step.handoff", "leaf.replay.cut.step.handoff.us", step);
-                step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
-            }
 
-            if (!fence.TryGetCutReader(out var reader))
-            {
-                _cutDecline = "no-reader";
-                return CutAdvanceOutcome.NotTaken;
-            }
-
-            if (atActivation)
-            {
-                // No activation token: every activation's records are foreign to it, as a
-                // resumed close reads them (#5837, rule R).
-                reader = reader with { Activation = Guid.Empty };
-            }
-
+            // #5851, LA4: a reader must carry every close the marker carries, or the view read
+            // after the cut mismatches it and the cut is not usable (IsCutUsable). An
+            // activation's first cut no longer reads the hand-off state first to learn them
+            // (#6166): most markers carry none, and the read was a third of every first-touch
+            // activation after a seed. The view after the cut records the closes on the fence,
+            // so a cut that missed one is read once more with them, never used without them.
+            var reReadForCloses = !_carriedClosesRead;
             if (_cutAdvanceScratch is not { } cut || cut.Length != partitions)
             {
                 cut = _cutAdvanceScratch = new WalSplitCut[partitions];
@@ -302,49 +288,78 @@ internal sealed partial class BPlusLeafGrain
                 _cutCatchUpBounds = new long[partitions];
             }
 
-            try
+            WalAppendStamp reader;
+            LiveAdvanceHandOff handOff;
+            while (true)
             {
-                await ReadConsistentCutAsync(treeId, reader, cut, _cutAdvanceReads!);
-                AwaitDiagnostics.Elapsed("leaf.replay.cut.step.cut-read", "leaf.replay.cut.step.cut-read.us", step);
-                step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
-                _cutHeadsRead = true;
-            }
-            catch (Exception ex)
-            {
-                ResolveLogger()?.LogDebug(
-                    ex,
-                    "Leaf {LeafId}: could not read a consistent cut; its checkpoint advances by replay (#6166).",
-                    context.GrainId);
-                _cutDecline = "cut-read-failed";
-                return CutAdvanceOutcome.NotTaken;
-            }
-
-            if (backlogGate >= 0)
-            {
-                // #6166: the cut's heads are the readable heads a sweep probes, so the
-                // activation's backlog gate is judged here, before the view a small backlog
-                // would not repay.
-                long backlog = 0;
-                for (var p = 0; p < partitions; p++)
+                if (!fence.TryGetCutReader(out reader))
                 {
-                    var checkpoint = GetCurrentCheckpointForPartition(p);
-                    if (checkpoint >= 0 && cut[p].Head - 1 > checkpoint)
-                        backlog += cut[p].Head - 1 - checkpoint;
-                }
-
-                if (backlog <= backlogGate)
-                {
-                    _cutDecline = "backlog-under-gate";
+                    _cutDecline = "no-reader";
                     return CutAdvanceOutcome.NotTaken;
                 }
-            }
 
-            // Read after the cut, so every record the cut's heads pass predates the view.
-            var view = await ReadLiveAdvanceHandOffAsync();
-            AwaitDiagnostics.Elapsed("leaf.replay.cut.step.view", "leaf.replay.cut.step.view.us", step);
-            step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
-            if (!IsCutUsable(view, in reader, out var handOff))
-            {
+                if (atActivation)
+                {
+                    // No activation token: every activation's records are foreign to it, as a
+                    // resumed close reads them (#5837, rule R).
+                    reader = reader with { Activation = Guid.Empty };
+                }
+
+                try
+                {
+                    await ReadConsistentCutAsync(treeId, reader, cut, _cutAdvanceReads!);
+                    AwaitDiagnostics.Elapsed("leaf.replay.cut.step.cut-read", "leaf.replay.cut.step.cut-read.us", step);
+                    step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
+                    _cutHeadsRead = true;
+                }
+                catch (Exception ex)
+                {
+                    ResolveLogger()?.LogDebug(
+                        ex,
+                        "Leaf {LeafId}: could not read a consistent cut; its checkpoint advances by replay (#6166).",
+                        context.GrainId);
+                    _cutDecline = "cut-read-failed";
+                    return CutAdvanceOutcome.NotTaken;
+                }
+
+                if (backlogGate >= 0)
+                {
+                    // #6166: the cut's heads are the readable heads a sweep probes, so the
+                    // activation's backlog gate is judged here, before the view a small backlog
+                    // would not repay.
+                    long backlog = 0;
+                    for (var p = 0; p < partitions; p++)
+                    {
+                        var checkpoint = GetCurrentCheckpointForPartition(p);
+                        if (checkpoint >= 0 && cut[p].Head - 1 > checkpoint)
+                            backlog += cut[p].Head - 1 - checkpoint;
+                    }
+
+                    if (backlog <= backlogGate)
+                    {
+                        _cutDecline = "backlog-under-gate";
+                        return CutAdvanceOutcome.NotTaken;
+                    }
+                }
+
+                // Read after the cut, so every record the cut's heads pass predates the view.
+                var view = await ReadLiveAdvanceHandOffAsync();
+                AwaitDiagnostics.Elapsed("leaf.replay.cut.step.view", "leaf.replay.cut.step.view.us", step);
+                step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
+                if (IsCutUsable(view, in reader, out handOff))
+                {
+                    break;
+                }
+
+                if (reReadForCloses && view is { Clear: true } && _carriedClosesRead)
+                {
+                    // The view taught the fence the closes this reader did not carry.
+                    reReadForCloses = false;
+                    if (AwaitDiagnostics.Enabled)
+                        AwaitDiagnostics.Count("leaf.cut.closes-reread");
+                    continue;
+                }
+
                 _cutDecline = view is null ? (_handOffViewTransient ? "view-transient" : "view-unreachable")
                     : view.Value.ShardHeldOpen ? "shard-held-open"
                     : !view.Value.Clear ? "view-not-clear"
