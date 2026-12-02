@@ -3403,13 +3403,23 @@ internal sealed partial class BPlusLeafGrain
         // long MaterialiserCheckpointInterval. It costs at most one persist per
         // tick, in place of the drive this advance replaces (issue #5572).
         var flushPending = liveAdvanced || IsResidualPendingCheckpointPersistDue(resolved);
-        using (AwaitDiagnostics.Begin(
-            "leaf.timer.coverage-lag", context.GrainId, AwaitDiagnostics.Enabled ? "arm=bank-pin flush=" + flushPending : null))
+        if (!liveAdvanced && IsActivationBankDeferred(resolved.LeafSnapshotMaxCoverageLagSeconds))
         {
-            await BankDurablePinCoreAsync(
-                starvationPartitionCount,
-                flushPendingCheckpoint: flushPending,
-                cancellationToken);
+            // #6166: see IsActivationBankDeferred.
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.bank.activation-deferred");
+        }
+        else
+        {
+            _activationBankDeferredFrom = 0;
+            using (AwaitDiagnostics.Begin(
+                "leaf.timer.coverage-lag", context.GrainId, AwaitDiagnostics.Enabled ? "arm=bank-pin flush=" + flushPending : null))
+            {
+                await BankDurablePinCoreAsync(
+                    starvationPartitionCount,
+                    flushPendingCheckpoint: flushPending,
+                    cancellationToken);
+            }
         }
 
         // #5851 (a5e2e2ef's ruling 2). A pre-arm leaf whose claimless advance or split
