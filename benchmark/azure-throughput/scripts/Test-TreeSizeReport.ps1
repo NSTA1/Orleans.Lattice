@@ -54,7 +54,7 @@ try {
         '[producer] tree-size-rung index=0 rung=1000000 phase=measure'
         '[producer] read-latency t=12.0s count=100 p50Ms=9.0 p95Ms=40.0 p99Ms=80.0 maxMs=120.0'
         '[producer] read-latency-final window=total unit=key count=300000 p50Ms=1.200 p95Ms=9.500 p99Ms=30.000 maxMs=120.000'
-        '[producer] read-latency-final window=steady unit=key count=225000 p50Ms=1.100 p95Ms=2.000 p99Ms=4.000 maxMs=60.000'
+        '[producer] read-latency-final window=steady unit=key count=225000 p50Ms=1.100 p95Ms=2.000 p99Ms=4.000 p999Ms=8.000 maxMs=60.000'
         '[silo] FINAL ops=300,000 failed=0 discarded=0 elapsed=61.0s unresolved=0 unresolvedFlushes=0'
         '[producer] DONE total=300000'
         '[producer] tree-size-rung index=0 rung=1000000 phase=end'
@@ -76,6 +76,7 @@ try {
     $r1 = $l.rungs['1m']; $r3 = $l.rungs['3m']; $r10 = $l.rungs['10m']
     Assert-Case 'rung 1 seed segment' ($r1.seedSegmentStart -eq 0 -and $r1.seedSegmentEntries -eq 1000000 -and $r1.seedElapsedMs -eq 40000)
     Assert-Case 'rung 1 steady window chosen' ($r1.p95Ms -eq 2.0 -and $r1.readCount -eq 225000)
+    Assert-Case 'p999 parsed' ($r1.p999Ms -eq 8.0 -and $r1.p99Ms -eq 4.0 -and $r1.maxMs -eq 60.0)
     Assert-Case 'rung 1 usable' ((Test-TreeSizeMeasureUsable $r1) -and (Test-TreeSizeSeedUsable $r1))
     Assert-Case 'rung 2 seed segment' ($r3.seedSegmentStart -eq 1000000 -and $r3.seedSegmentEntries -eq 2000000)
     Assert-Case 'rung 2 does not see rung 1 latency' ($r3.p95Ms -eq 9.0)
@@ -106,6 +107,7 @@ try {
     ) | Set-Content $shuffled
     $s = Read-TreeSizeLadderLog -Path $shuffled
     $s1 = $s.rungs['1m']
+    Assert-Case 'legacy line without p999 parses' ($null -eq $s1.p999Ms -and $s1.maxMs -eq 142.934)
     Assert-Case 'reordered steady line still attributed' ($s1.p95Ms -eq 5.311 -and $s1.readCount -eq 225102 -and $s1.done)
     Assert-Case 'reordered rung usable' ((Test-TreeSizeMeasureUsable $s1) -and (Test-TreeSizeSeedUsable $s1) -and $s1.seedElapsedMs -eq 537254)
 
@@ -120,7 +122,7 @@ try {
     # --- Knee and rendering -------------------------------------------------
     function New-Rung([long] $Start, [long] $Entries, [long] $Ms, [double] $P95) {
         [ordered]@{ hasEnd = $true; seedMethod = 'bulk-append'; seedSegmentStart = $Start; seedSegmentEntries = $Entries; seedElapsedMs = $Ms
-            p50Ms = 1.0; p95Ms = $P95; p99Ms = $P95 * 2; readCount = 1000; failed = 0; unresolved = 0 }
+            p50Ms = 1.0; p95Ms = $P95; p99Ms = $P95 * 2; p999Ms = $P95 * 3; readCount = 1000; failed = 0; unresolved = 0 }
     }
     $state = [ordered]@{
         region = 'westus3'; dotnetVersion = '10.0'; gitSha = 'abc1234'; measuredDate = '2026-11-22'
@@ -143,7 +145,7 @@ try {
     $ladder = Render-TreeSizeLadder -State $state
     Assert-Case 'ladder cohortN' ($ladder.CohortN -eq 3)
     Assert-Case 'ladder summary' ($ladder.Block -match 'stayed within 1.5x of its 1 M-key baseline \(2.00 ms\) up to 3 M keys and degraded at 10 M')
-    Assert-Case 'ladder row' ($ladder.Block -match '\| 10 M \| 7 M \| 5 min 00 s \| 23,333 \| 1.00 ms \| 9.00 ms \| 18.0 ms \| 1,000 \| yes \|')
+    Assert-Case 'ladder row' ($ladder.Block -match '\| 10 M \| 7 M \| 5 min 00 s \| 23,333 \| 1.00 ms \| 9.00 ms \| 18.0 ms \| 27.0 ms \| 1,000 \| yes \|')
     Assert-Case 'ladder CRLF header' ($ladder.Block.StartsWith("<!-- perf-table:treesize:start`r`n  schema=v1`r`n"))
 
     $silos = Render-TreeSizeSilos -State $state

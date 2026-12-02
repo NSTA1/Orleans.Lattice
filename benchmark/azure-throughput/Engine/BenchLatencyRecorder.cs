@@ -87,12 +87,13 @@ public sealed class BenchLatencyRecorder
             count += buckets[i];
             max = i;
         }
-        if (count == 0) return new LatencySummary(0, 0, 0, 0, 0);
+        if (count == 0) return new LatencySummary(0, 0, 0, 0, 0, 0);
         return new LatencySummary(
             count,
             Quantile(buckets, count, 0.50) / 1000.0,
             Quantile(buckets, count, 0.95) / 1000.0,
             Quantile(buckets, count, 0.99) / 1000.0,
+            Quantile(buckets, count, 0.999) / 1000.0,
             UpperMicros(max) / 1000.0);
     }
 
@@ -114,10 +115,11 @@ public sealed class BenchLatencyRecorder
 /// <param name="P50Ms">Median.</param>
 /// <param name="P95Ms">95th percentile.</param>
 /// <param name="P99Ms">99th percentile.</param>
+/// <param name="P999Ms">99.9th percentile.</param>
 /// <param name="MaxMs">Largest sample's bucket upper edge.</param>
-public readonly record struct LatencySummary(long Count, double P50Ms, double P95Ms, double P99Ms, double MaxMs)
+public readonly record struct LatencySummary(long Count, double P50Ms, double P95Ms, double P99Ms, double P999Ms, double MaxMs)
 {
-    /// <summary>Formats the summary as the <c>count= p50= p95= p99= max=</c> tokens the report parses.</summary>
+    /// <summary>Formats the summary as the <c>count= p50= p95= p99= p999= max=</c> tokens the report parses.</summary>
     public string Format() =>
-        FormattableString.Invariant($"count={Count} p50Ms={P50Ms:0.000} p95Ms={P95Ms:0.000} p99Ms={P99Ms:0.000} maxMs={MaxMs:0.000}");
+        FormattableString.Invariant($"count={Count} p50Ms={P50Ms:0.000} p95Ms={P95Ms:0.000} p99Ms={P99Ms:0.000} p999Ms={P999Ms:0.000} maxMs={MaxMs:0.000}");
 }

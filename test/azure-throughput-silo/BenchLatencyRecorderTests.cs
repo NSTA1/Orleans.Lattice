@@ -21,6 +21,7 @@ public sealed class BenchLatencyRecorderTests
             Assert.That(summary.P50Ms, Is.InRange(500, 500 * 1.05));
             Assert.That(summary.P95Ms, Is.InRange(950, 950 * 1.05));
             Assert.That(summary.P99Ms, Is.InRange(990, 990 * 1.05));
+            Assert.That(summary.P999Ms, Is.InRange(999, 999 * 1.05));
             Assert.That(summary.MaxMs, Is.InRange(1000, 1000 * 1.05));
         });
     }
@@ -55,7 +56,7 @@ public sealed class BenchLatencyRecorderTests
     public void Empty_and_non_positive_samples_summarise_safely()
     {
         var recorder = new BenchLatencyRecorder();
-        Assert.That(recorder.Total(), Is.EqualTo(new LatencySummary(0, 0, 0, 0, 0)));
+        Assert.That(recorder.Total(), Is.EqualTo(new LatencySummary(0, 0, 0, 0, 0, 0)));
 
         recorder.RecordMicros(0);
         recorder.RecordMicros(double.NaN);
@@ -65,7 +66,7 @@ public sealed class BenchLatencyRecorderTests
     [Test]
     public void Format_emits_the_tokens_the_report_parses()
     {
-        var text = new LatencySummary(3, 1.5, 2.25, 3, 4).Format();
-        Assert.That(text, Is.EqualTo("count=3 p50Ms=1.500 p95Ms=2.250 p99Ms=3.000 maxMs=4.000"));
+        var text = new LatencySummary(3, 1.5, 2.25, 3, 3.5, 4).Format();
+        Assert.That(text, Is.EqualTo("count=3 p50Ms=1.500 p95Ms=2.250 p99Ms=3.000 p999Ms=3.500 maxMs=4.000"));
     }
 }

@@ -137,7 +137,7 @@ function Read-TreeSizeSegment {
 		hasEnd = $false; done = $false
 		seedMethod = $null; seedEntries = $null; seedElapsedMs = $null; seedAttempts = $null
 		seedSegmentStart = $null; seedSegmentEntries = $null
-		p50Ms = $null; p95Ms = $null; p99Ms = $null; maxMs = $null; readCount = $null
+		p50Ms = $null; p95Ms = $null; p99Ms = $null; p999Ms = $null; maxMs = $null; readCount = $null
 		failed = $null; unresolved = $null
 		verifyVerified = $null; verifyMismatch = $null; verifyMissing = $null; verifyUnverifiable = $null
 	}
@@ -167,7 +167,8 @@ function Read-TreeSizeSegment {
 	}
 
 	# Prefer the per-key steady window; fall back to any steady window.
-	$lat = [regex]::Matches($Text, '\[producer\] read-latency-final window=steady unit=(\w+) count=([\d,]+) p50Ms=([\d.]+) p95Ms=([\d.]+) p99Ms=([\d.]+) maxMs=([\d.]+)')
+	# p999Ms is optional so logs from before it was emitted still parse.
+	$lat = [regex]::Matches($Text, '\[producer\] read-latency-final window=steady unit=(\w+) count=([\d,]+) p50Ms=([\d.]+) p95Ms=([\d.]+) p99Ms=([\d.]+)(?: p999Ms=([\d.]+))? maxMs=([\d.]+)')
 	$pick = $null
 	foreach ($l in $lat) { if ($l.Groups[1].Value -eq 'key') { $pick = $l } }
 	if ($null -eq $pick -and $lat.Count -gt 0) { $pick = $lat[$lat.Count - 1] }
@@ -177,7 +178,8 @@ function Read-TreeSizeSegment {
 		$result.p50Ms = [double]::Parse($pick.Groups[3].Value, $inv)
 		$result.p95Ms = [double]::Parse($pick.Groups[4].Value, $inv)
 		$result.p99Ms = [double]::Parse($pick.Groups[5].Value, $inv)
-		$result.maxMs = [double]::Parse($pick.Groups[6].Value, $inv)
+		if ($pick.Groups[6].Success) { $result.p999Ms = [double]::Parse($pick.Groups[6].Value, $inv) }
+		$result.maxMs = [double]::Parse($pick.Groups[7].Value, $inv)
 	}
 	$fin = [regex]::Matches($Text, '\[silo\] FINAL ops=[\d,]+ failed=([\d,]+)[^\r\n]*')
 	if ($fin.Count -gt 0) {
@@ -306,6 +308,8 @@ function Merge-TreeSizeRepeats {
 	$merged['p50Ms'] = Get-TreeSizeMedian @($usable | ForEach-Object { [double]$_.p50Ms })
 	$merged['p95Ms'] = $median
 	$merged['p99Ms'] = Get-TreeSizeMedian @($usable | ForEach-Object { [double]$_.p99Ms })
+	$p999s = @($usable | ForEach-Object { Get-StateValue -Container $_ -Key 'p999Ms' } | Where-Object { $null -ne $_ } | ForEach-Object { [double]$_ })
+	$merged['p999Ms'] = if ($p999s.Count -gt 0) { Get-TreeSizeMedian $p999s } else { $null }
 	$merged['seedElapsedMs'] = Get-TreeSizeMedian @($usable | ForEach-Object { [double]$_.seedElapsedMs })
 	$merged['readCount'] = [long](Get-TreeSizeMedian @($usable | ForEach-Object { [double]$_.readCount }))
 	$merged['repeats'] = $usable.Count
@@ -526,8 +530,8 @@ function Render-TreeSizeLadder {
 	if ($null -ne $base) { $meta['baseline'] = Format-SizeTag $base.Size; $meta['baselineP95Ms'] = '{0:0.###}' -f [double]$base.Rung.p95Ms }
 	$meta['methodology'] = 'one producer execution grows a fresh tree on one silo rung by rung with bulk-append seeding of only the new keys, then reads uniformly over every seeded key on the same warm cluster; read latency is the producer-side per-key GetAsync latency over t>=15s of each rung, quantiles are histogram bucket upper edges'
 	$sb = [System.Text.StringBuilder]::new()
-	[void]$sb.Append('| Tree size | Seed segment | Seed time | Seed rate (keys/s) | Read p50 | Read p95 | Read p99 | Reads measured | Degraded vs baseline |').Append($nl)
-	[void]$sb.Append('|----------:|-------------:|----------:|-------------------:|---------:|---------:|---------:|---------------:|:-----------------:|').Append($nl)
+	[void]$sb.Append('| Tree size | Seed segment | Seed time | Seed rate (keys/s) | Read p50 | Read p95 | Read p99 | Read p99.9 | Reads measured | Degraded vs baseline |').Append($nl)
+	[void]$sb.Append('|----------:|-------------:|----------:|-------------------:|---------:|---------:|---------:|-----------:|---------------:|:-----------------:|').Append($nl)
 	$n = 0
 	foreach ($size in $sizes) {
 		$rung = Get-TreeSizeRung -State $State -Silos 1 -Size $size
@@ -538,14 +542,14 @@ function Render-TreeSizeLadder {
 			$seedRate = Format-Rate $rung.seedSegmentEntries $rung.seedElapsedMs
 		}
 		if (-not (Test-TreeSizeRungConsistent $rung)) {
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-Ms $rung.p95Ms) | $(Format-Ms $rung.p99Ms) | $(if ($null -ne $rung.readCount) { '{0:N0}' -f [long]$rung.readCount } else { '-' }) | INCONSISTENT |").Append($nl)
+			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-Ms $rung.p95Ms) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $(if ($null -ne $rung.readCount) { '{0:N0}' -f [long]$rung.readCount } else { '-' }) | INCONSISTENT |").Append($nl)
 		} elseif (Test-TreeSizeMeasureUsable $rung) {
 			$n++
 			$isBase = ($null -ne $base -and [long]$size -eq $base.Size)
 			$ok = Get-TreeSizeVerdict -Rung $rung -Baseline $(if ($null -ne $base) { $base.Rung } else { $null }) -KneeFactor $factor -IsBaseline:$isBase
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-TreeSizeP95 $rung) | $(Format-Ms $rung.p99Ms) | $('{0:N0}' -f [long]$rung.readCount) | $ok |").Append($nl)
+			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-TreeSizeP95 $rung) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $('{0:N0}' -f [long]$rung.readCount) | $ok |").Append($nl)
 		} else {
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | _not measured_ | _not measured_ | _not measured_ | - | - |").Append($nl)
+			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | _not measured_ | _not measured_ | _not measured_ | _not measured_ | - | - |").Append($nl)
 		}
 	}
 	$meta['cohortN'] = "$n"
