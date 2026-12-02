@@ -191,6 +191,66 @@ function Read-TreeSizeSegment {
 	return $result
 }
 
+function ConvertFrom-TreeSizeMarkerUtc {
+	<#
+	.SYNOPSIS
+		The utc= stamp of one tree-size-rung marker as a UTC DateTime, or $null
+		when the marker has none (logs older than the stamp) or it is malformed.
+	#>
+	param([AllowEmptyString()][string] $Line)
+	$m = [regex]::Match("$Line", '(?:^|\s)utc=(\S+)')
+	if (-not $m.Success) { return $null }
+	$dto = [DateTimeOffset]::MinValue
+	$styles = [System.Globalization.DateTimeStyles]::AssumeUniversal
+	if (-not [DateTimeOffset]::TryParse($m.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$dto)) { return $null }
+	return $dto.UtcDateTime
+}
+
+function Get-TreeSizeRungResourcePeak {
+	<#
+	.SYNOPSIS
+		Peak silo CPU (cores) and working-set memory (bytes) over one rung's
+		seed-to-end window, from a parsed [silo-resources] line. Every field is
+		$null when the line is absent or unavailable, the rung lacks either
+		stamp, or no metric minute falls inside the window: a peak is never
+		borrowed from outside the rung it is reported against.
+	#>
+	param($Resources, $SinceUtc, $UntilUtc)
+	$out = [ordered]@{ peakCpuCores = $null; peakMemBytes = $null; cpuLimitCores = $null; memLimitBytes = $null }
+	if ($null -eq $Resources -or $null -eq $SinceUtc -or $null -eq $UntilUtc) { return $out }
+	if (-not (Get-Command Get-SiloResourcePeak -ErrorAction SilentlyContinue)) { return $out }
+	if ([datetime]$UntilUtc -lt [datetime]$SinceUtc) { return $out }
+	try {
+		$out.peakCpuCores = Get-SiloResourcePeak -Series $Resources.Cpu -SinceUtc $SinceUtc -UntilUtc $UntilUtc
+		$out.peakMemBytes = Get-SiloResourcePeak -Series $Resources.Mem -SinceUtc $SinceUtc -UntilUtc $UntilUtc
+	} catch { $out.peakCpuCores = $null; $out.peakMemBytes = $null }
+	if ($null -ne $Resources.CpuLimitCores -and [double]$Resources.CpuLimitCores -gt 0) { $out.cpuLimitCores = [double]$Resources.CpuLimitCores }
+	if ($null -ne $Resources.MemLimitBytes -and [double]$Resources.MemLimitBytes -gt 0) { $out.memLimitBytes = [double]$Resources.MemLimitBytes }
+	return $out
+}
+
+function Format-TreeSizeCpu {
+	param($Rung)
+	$v = Get-StateValue -Container $Rung -Key 'peakCpuCores'
+	if ($null -eq $v) { return 'n/a' }
+	$inv = [System.Globalization.CultureInfo]::InvariantCulture
+	$text = ([double]$v).ToString('0.00', $inv) + ' cores'
+	$lim = Get-StateValue -Container $Rung -Key 'cpuLimitCores'
+	if ($null -ne $lim -and [double]$lim -gt 0) { $text += ' (' + (100.0 * [double]$v / [double]$lim).ToString('0', $inv) + '%)' }
+	return $text
+}
+
+function Format-TreeSizeMem {
+	param($Rung)
+	$v = Get-StateValue -Container $Rung -Key 'peakMemBytes'
+	if ($null -eq $v) { return 'n/a' }
+	$inv = [System.Globalization.CultureInfo]::InvariantCulture
+	$text = ([double]$v / 1GB).ToString('0.00', $inv) + ' GiB'
+	$lim = Get-StateValue -Container $Rung -Key 'memLimitBytes'
+	if ($null -ne $lim -and [double]$lim -gt 0) { $text += ' (' + (100.0 * [double]$v / [double]$lim).ToString('0', $inv) + '%)' }
+	return $text
+}
+
 function Read-TreeSizeLadderLog {
 	<#
 	.SYNOPSIS
@@ -211,10 +271,21 @@ function Read-TreeSizeLadderLog {
 	# segment is assembled from those occurrences rather than cut by markers.
 	$rungByIndex = [ordered]@{}
 	$endIndexes = @{}
+	$seedUtc = @{}
+	$endUtc = @{}
 	foreach ($m in [regex]::Matches($text, '\[producer\] tree-size-rung index=(\d+) rung=(\d+) phase=(\w+)[^\r\n]*')) {
 		$idx = $m.Groups[1].Value
 		if (-not $rungByIndex.Contains($idx)) { $rungByIndex[$idx] = $m.Groups[2].Value }
-		if ($m.Groups[3].Value -eq 'end') { $endIndexes[$idx] = $m.Value }
+		$utc = ConvertFrom-TreeSizeMarkerUtc $m.Value
+		if ($m.Groups[3].Value -eq 'seed' -and $null -ne $utc -and -not $seedUtc.ContainsKey($idx)) { $seedUtc[$idx] = $utc }
+		if ($m.Groups[3].Value -eq 'end') {
+			$endIndexes[$idx] = $m.Value
+			if ($null -ne $utc) { $endUtc[$idx] = $utc }
+		}
+	}
+	$resources = $null
+	if (Get-Command Read-SiloResourcesLine -ErrorAction SilentlyContinue) {
+		try { $resources = Read-SiloResourcesLine -Text $text } catch { $resources = $null }
 	}
 	$finals = [regex]::Matches($text, '\[silo\] FINAL ops=[^\r\n]*')
 	$steady = [regex]::Matches($text, '\[producer\] read-latency-final window=steady [^\r\n]*')
@@ -234,7 +305,13 @@ function Read-TreeSizeLadderLog {
 	}
 
 	$rungs = [ordered]@{}
-	foreach ($k in $segments.Keys) { $rungs[(Format-SizeTag ([long]$k))] = Read-TreeSizeSegment -Text $segments[$k] }
+	foreach ($idx in @($rungByIndex.Keys)) {
+		$k = $rungByIndex[$idx]
+		$parsed = Read-TreeSizeSegment -Text $segments[$k]
+		$peak = Get-TreeSizeRungResourcePeak -Resources $resources -SinceUtc $seedUtc[$idx] -UntilUtc $endUtc[$idx]
+		foreach ($f in $peak.Keys) { $parsed[$f] = $peak[$f] }
+		$rungs[(Format-SizeTag ([long]$k))] = $parsed
+	}
 	return [ordered]@{
 		verdict = $verdict
 		ladderComplete = [regex]::IsMatch($text, '\[producer\] tree-size-ladder complete ')
@@ -310,6 +387,13 @@ function Merge-TreeSizeRepeats {
 	$merged['p99Ms'] = Get-TreeSizeMedian @($usable | ForEach-Object { [double]$_.p99Ms })
 	$p999s = @($usable | ForEach-Object { Get-StateValue -Container $_ -Key 'p999Ms' } | Where-Object { $null -ne $_ } | ForEach-Object { [double]$_ })
 	$merged['p999Ms'] = if ($p999s.Count -gt 0) { Get-TreeSizeMedian $p999s } else { $null }
+	foreach ($rk in @('peakCpuCores', 'peakMemBytes')) {
+		$rv = @($usable | ForEach-Object { Get-StateValue -Container $_ -Key $rk } | Where-Object { $null -ne $_ } | ForEach-Object { [double]$_ })
+		$merged[$rk] = if ($rv.Count -gt 0) { Get-TreeSizeMedian $rv } else { $null }
+	}
+	foreach ($lk in @('cpuLimitCores', 'memLimitBytes')) {
+		$merged[$lk] = @($usable | ForEach-Object { Get-StateValue -Container $_ -Key $lk } | Where-Object { $null -ne $_ }) | Select-Object -First 1
+	}
 	$merged['seedElapsedMs'] = Get-TreeSizeMedian @($usable | ForEach-Object { [double]$_.seedElapsedMs })
 	$merged['readCount'] = [long](Get-TreeSizeMedian @($usable | ForEach-Object { [double]$_.readCount }))
 	$merged['repeats'] = $usable.Count
@@ -528,10 +612,10 @@ function Render-TreeSizeLadder {
 	$floorMeta = Get-StateValue -Container $State -Key 'spreadFloorMs'
 	if ($null -ne $floorMeta) { $meta['spreadFloorMs'] = "$floorMeta" }
 	if ($null -ne $base) { $meta['baseline'] = Format-SizeTag $base.Size; $meta['baselineP95Ms'] = '{0:0.###}' -f [double]$base.Rung.p95Ms }
-	$meta['methodology'] = 'one producer execution grows a fresh tree on one silo rung by rung with bulk-append seeding of only the new keys, then reads uniformly over every seeded key on the same warm cluster; read latency is the producer-side per-key GetAsync latency over t>=15s of each rung, quantiles are histogram bucket upper edges'
+	$meta['methodology'] = 'one producer execution grows a fresh tree on one silo rung by rung with bulk-append seeding of only the new keys, then reads uniformly over every seeded key on the same warm cluster; read latency is the producer-side per-key GetAsync latency over t>=15s of each rung, quantiles are histogram bucket upper edges; peak silo CPU and memory are the highest one-minute Azure Monitor UsageNanoCores and WorkingSetBytes maxima between the rung seed and end markers, as a share of the replica limit'
 	$sb = [System.Text.StringBuilder]::new()
-	[void]$sb.Append('| Tree size | Seed segment | Seed time | Seed rate (keys/s) | Read p50 | Read p95 | Read p99 | Read p99.9 | Reads measured | Degraded vs baseline |').Append($nl)
-	[void]$sb.Append('|----------:|-------------:|----------:|-------------------:|---------:|---------:|---------:|-----------:|---------------:|:-----------------:|').Append($nl)
+	[void]$sb.Append('| Tree size | Seed segment | Seed time | Seed rate (keys/s) | Read p50 | Read p95 | Read p99 | Read p99.9 | Reads measured | Peak silo CPU | Peak silo memory | Degraded vs baseline |').Append($nl)
+	[void]$sb.Append('|----------:|-------------:|----------:|-------------------:|---------:|---------:|---------:|-----------:|---------------:|--------------:|-----------------:|:-----------------:|').Append($nl)
 	$n = 0
 	foreach ($size in $sizes) {
 		$rung = Get-TreeSizeRung -State $State -Silos 1 -Size $size
@@ -542,14 +626,14 @@ function Render-TreeSizeLadder {
 			$seedRate = Format-Rate $rung.seedSegmentEntries $rung.seedElapsedMs
 		}
 		if (-not (Test-TreeSizeRungConsistent $rung)) {
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-Ms $rung.p95Ms) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $(if ($null -ne $rung.readCount) { '{0:N0}' -f [long]$rung.readCount } else { '-' }) | INCONSISTENT |").Append($nl)
+			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-Ms $rung.p95Ms) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $(if ($null -ne $rung.readCount) { '{0:N0}' -f [long]$rung.readCount } else { '-' }) | $(Format-TreeSizeCpu $rung) | $(Format-TreeSizeMem $rung) | INCONSISTENT |").Append($nl)
 		} elseif (Test-TreeSizeMeasureUsable $rung) {
 			$n++
 			$isBase = ($null -ne $base -and [long]$size -eq $base.Size)
 			$ok = Get-TreeSizeVerdict -Rung $rung -Baseline $(if ($null -ne $base) { $base.Rung } else { $null }) -KneeFactor $factor -IsBaseline:$isBase
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-TreeSizeP95 $rung) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $('{0:N0}' -f [long]$rung.readCount) | $ok |").Append($nl)
+			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-TreeSizeP95 $rung) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $('{0:N0}' -f [long]$rung.readCount) | $(Format-TreeSizeCpu $rung) | $(Format-TreeSizeMem $rung) | $ok |").Append($nl)
 		} else {
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | _not measured_ | _not measured_ | _not measured_ | _not measured_ | - | - |").Append($nl)
+			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | _not measured_ | _not measured_ | _not measured_ | _not measured_ | - | - | - | - |").Append($nl)
 		}
 	}
 	$meta['cohortN'] = "$n"

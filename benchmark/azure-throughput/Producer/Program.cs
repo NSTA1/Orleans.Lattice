@@ -524,17 +524,17 @@ static async Task RunTreeSizeLadderAsync(
     {
         var rung = ladder[i];
         var rungSettings = settings with { PreseedKeyCount = rung };
-        Console.WriteLine($"[producer] tree-size-rung index={i} rung={rung} phase=seed from={seeded}");
+        Console.WriteLine($"[producer] tree-size-rung index={i} rung={rung} phase=seed from={seeded} utc={DateTime.UtcNow:O}");
         await PreseedWithRetryAsync(lattice, rungSettings, seeded, ct).ConfigureAwait(false);
         seeded = rung;
         await PostSeedSettleAsync(settings.TreeId, ct).ConfigureAwait(false);
 
-        Console.WriteLine($"[producer] tree-size-rung index={i} rung={rung} phase=measure");
+        Console.WriteLine($"[producer] tree-size-rung index={i} rung={rung} phase=measure utc={DateTime.UtcNow:O}");
         var generator = CreateChannelGenerator(vehicleCount, rung);
         var engine = new BenchIngestEngine(clusterClient, rungSettings, lifetime, new NoOpBenchSaturationGate(), logger);
         await RunGeneratorAndDrainAsync(generator,
             token => engine.DrainAsync(lattices, generator.Reader, token), ct).ConfigureAwait(false);
-        Console.WriteLine($"[producer] tree-size-rung index={i} rung={rung} phase=end");
+        Console.WriteLine($"[producer] tree-size-rung index={i} rung={rung} phase=end utc={DateTime.UtcNow:O}");
     }
     Console.WriteLine($"[producer] tree-size-ladder complete rungs={ladder.Length} seeded={seeded}");
 }

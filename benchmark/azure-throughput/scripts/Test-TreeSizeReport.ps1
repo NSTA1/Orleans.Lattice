@@ -23,6 +23,8 @@ foreach ($function in $ast.FindAll({
     . ([scriptblock]::Create($function.Extent.Text))
 }
 
+. (Join-Path $PSScriptRoot '_silo-resources.ps1')
+
 $passed = 0
 function Assert-Case([string] $Name, [bool] $Condition) {
     if (-not $Condition) { throw "FAIL: $Name" }
@@ -110,6 +112,37 @@ try {
     Assert-Case 'legacy line without p999 parses' ($null -eq $s1.p999Ms -and $s1.maxMs -eq 142.934)
     Assert-Case 'reordered steady line still attributed' ($s1.p95Ms -eq 5.311 -and $s1.readCount -eq 225102 -and $s1.done)
     Assert-Case 'reordered rung usable' ((Test-TreeSizeMeasureUsable $s1) -and (Test-TreeSizeSeedUsable $s1) -and $s1.seedElapsedMs -eq 537254)
+    Assert-Case 'no utc stamps yields n/a peaks' ($null -eq $s1.peakCpuCores -and $null -eq $s1.peakMemBytes -and (Format-TreeSizeCpu $s1) -eq 'n/a')
+
+    # --- Peak silo CPU / memory per rung window -------------------------------
+    $rlog = Join-Path $tmp 'resources.log'
+    @(
+        '[producer] tree-size-rung index=0 rung=100000 phase=seed from=0 utc=2026-11-22T01:00:10.0000000Z'
+        '[producer] preseed treeId=ts-1 entries=100000 payloadBytes=245 method=bulk-append chunkSize=16384 attempts=7 elapsedMs=9000 segmentStart=0 segmentEntries=100000'
+        '[producer] tree-size-rung index=0 rung=100000 phase=measure utc=2026-11-22T01:01:00.0000000Z'
+        '[producer] read-latency-final window=steady unit=key count=1,000 p50Ms=1.000 p95Ms=2.000 p99Ms=3.000 p999Ms=3.500 maxMs=4.000'
+        '[producer] tree-size-rung index=0 rung=100000 phase=end utc=2026-11-22T01:02:05.0000000Z'
+        '[producer] tree-size-rung index=1 rung=300000 phase=seed from=100000 utc=2026-11-22T01:02:06.0000000Z'
+        '[producer] preseed treeId=ts-1 entries=300000 payloadBytes=245 method=bulk-append chunkSize=16384 attempts=7 elapsedMs=9000 segmentStart=100000 segmentEntries=200000'
+        '[producer] tree-size-rung index=1 rung=300000 phase=measure utc=2026-11-22T01:03:00.0000000Z'
+        '[producer] read-latency-final window=steady unit=key count=1,000 p50Ms=1.000 p95Ms=2.000 p99Ms=3.000 p999Ms=3.500 maxMs=4.000'
+        '[producer] tree-size-rung index=1 rung=300000 phase=end utc=2026-11-22T01:04:30.0000000Z'
+        '[silo-resources] cpuLimitCores=4 memLimitBytes=8589934592 peakCpuCores=3.9 peakMemBytes=6442450944 cpuMinutes=2026-11-22T00:59/3.9,2026-11-22T01:00/1.0,2026-11-22T01:01/2.0,2026-11-22T01:02/1.5,2026-11-22T01:03/3.0,2026-11-22T01:05/3.9 memMinutes=2026-11-22T00:59/6442450944,2026-11-22T01:00/1073741824,2026-11-22T01:01/2147483648,2026-11-22T01:02/2684354560,2026-11-22T01:03/4294967296,2026-11-22T01:05/6442450944'
+    ) | Set-Content $rlog
+    $rl = Read-TreeSizeLadderLog -Path $rlog
+    $ra = $rl.rungs['100k']; $rb = $rl.rungs['300k']
+    Assert-Case 'rung peak cpu within window' ($ra.peakCpuCores -eq 2.0 -and $rb.peakCpuCores -eq 3.0)
+    Assert-Case 'rung peak mem within window' ($ra.peakMemBytes -eq 2684354560 -and $rb.peakMemBytes -eq 4294967296)
+    Assert-Case 'rung limits carried' ($ra.cpuLimitCores -eq 4 -and $ra.memLimitBytes -eq 8589934592)
+    Assert-Case 'cpu formatted' ((Format-TreeSizeCpu $rb) -eq '3.00 cores (75%)')
+    Assert-Case 'mem formatted' ((Format-TreeSizeMem $rb) -eq '4.00 GiB (50%)')
+    $ulog = Join-Path $tmp 'unavailable.log'
+    @(Get-Content $rlog | Where-Object { $_ -notlike '`[silo-resources`]*' }) + '[silo-resources] unavailable=metrics-query-failed' | Set-Content $ulog
+    $ua = (Read-TreeSizeLadderLog -Path $ulog).rungs['100k']
+    Assert-Case 'unavailable resources yields n/a' ($null -eq $ua.peakCpuCores -and (Format-TreeSizeMem $ua) -eq 'n/a' -and $ua.p95Ms -eq 2.0)
+    $nlog = Join-Path $tmp 'nores.log'
+    @(Get-Content $rlog | Where-Object { $_ -notlike '`[silo-resources`]*' }) | Set-Content $nlog
+    Assert-Case 'absent resources line yields n/a' ($null -eq (Read-TreeSizeLadderLog -Path $nlog).rungs['300k'].peakCpuCores)
 
     # --- Formatting ---------------------------------------------------------
     Assert-Case 'size format M' ((Format-TreeSize 30000000) -eq '30 M')
@@ -124,6 +157,11 @@ try {
         [ordered]@{ hasEnd = $true; seedMethod = 'bulk-append'; seedSegmentStart = $Start; seedSegmentEntries = $Entries; seedElapsedMs = $Ms
             p50Ms = 1.0; p95Ms = $P95; p99Ms = $P95 * 2; p999Ms = $P95 * 3; readCount = 1000; failed = 0; unresolved = 0 }
     }
+    $pa = New-Rung 0 1 1 1.0; $pa['peakCpuCores'] = 1.0; $pa['cpuLimitCores'] = 4.0
+    $pb = New-Rung 0 1 1 1.0; $pb['peakCpuCores'] = 3.0; $pb['peakMemBytes'] = 2GB
+    $pc = New-Rung 0 1 1 1.0; $pc['peakCpuCores'] = 2.0; $pc['peakMemBytes'] = 4GB
+    $pm = Merge-TreeSizeRepeats -Samples @($pa, $pb, $pc)
+    Assert-Case 'merge medians peaks' ($pm.peakCpuCores -eq 2.0 -and $pm.peakMemBytes -eq 3GB -and $pm.cpuLimitCores -eq 4.0)
     $state = [ordered]@{
         region = 'westus3'; dotnetVersion = '10.0'; gitSha = 'abc1234'; measuredDate = '2026-11-22'
         workloadMode = 'get-point'; vehiclesPerSilo = 1000; tickHz = 5; durationSec = 60; degradeP95Ms = 5.0
@@ -145,7 +183,7 @@ try {
     $ladder = Render-TreeSizeLadder -State $state
     Assert-Case 'ladder cohortN' ($ladder.CohortN -eq 3)
     Assert-Case 'ladder summary' ($ladder.Block -match 'stayed within 1.5x of its 1 M-key baseline \(2.00 ms\) up to 3 M keys and degraded at 10 M')
-    Assert-Case 'ladder row' ($ladder.Block -match '\| 10 M \| 7 M \| 5 min 00 s \| 23,333 \| 1.00 ms \| 9.00 ms \| 18.0 ms \| 27.0 ms \| 1,000 \| yes \|')
+    Assert-Case 'ladder row' ($ladder.Block -match '\| 10 M \| 7 M \| 5 min 00 s \| 23,333 \| 1.00 ms \| 9.00 ms \| 18.0 ms \| 27.0 ms \| 1,000 \| n/a \| n/a \| yes \|')
     Assert-Case 'ladder CRLF header' ($ladder.Block.StartsWith("<!-- perf-table:treesize:start`r`n  schema=v1`r`n"))
 
     $silos = Render-TreeSizeSilos -State $state

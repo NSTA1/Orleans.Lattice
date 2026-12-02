@@ -42,11 +42,11 @@ All scripts live under `benchmark/azure-throughput/scripts/`. The single-VM scri
 environment and `-ParametersFile` to point at an explicit parameters file; the Layer 3 ACA
 scripts (`deploy-aca`, `run-cohort-aca`) take a mandatory `-NamePrefix` and read no
 parameters file. The folder also holds dot-sourced helper modules (`_run-cohort-helpers.ps1`,
-`_storage-metrics.ps1`, `aca-common.ps1`), `complete-cohort-aca.ps1` (the harvest-and-grade half
+`_storage-metrics.ps1`, `_silo-resources.ps1`, `aca-common.ps1`), `complete-cohort-aca.ps1` (the harvest-and-grade half
 of a Layer 3 cohort, see below) and parameterless self-tests of the grading logic, run with
 `pwsh -File` (`Test-CohortVerdict.ps1`, `Test-Layer3PreseedReport.ps1`,
 `Test-Layer3UnseededRetry.ps1`, `Test-ProducerBoundReport.ps1`, `Test-PerformanceReportHarness.ps1`,
-`Test-Layer3StorageMetrics.ps1`, `Test-Layer3OverlapHarvest.ps1`, `Test-Layer3SliceHarvest.ps1`, `Test-Layer3Chart.ps1`, `Test-TreeSizeReport.ps1`,
+`Test-Layer3StorageMetrics.ps1`, `Test-Layer3OverlapHarvest.ps1`, `Test-Layer3SliceHarvest.ps1`, `Test-Layer3Chart.ps1`, `Test-TreeSizeReport.ps1`, `Test-Layer3SiloResources.ps1`,
 `Test-AcaTransientReconcile.ps1`, `Test-AcaDeployReuse.ps1`). The Layer 3 sweep itself is
 driven by `benchmark/performance-report.ps1 -Layer 3`, which calls `run-cohort-aca.ps1` per cohort.
 Between cohorts, `Set-AcaSiloCount` (in `aca-common.ps1`) does not return until every superseded
@@ -353,11 +353,16 @@ same load per silo.
 (default 1 M, 3 M, 10 M, 30 M keys), the `-SiloCounts` 2 and 4 cohorts walk `-SiloAxisSizes`
 (1 M, 10 M, 30 M). Measurement is on warm silos by design: re-reading a bulk-loaded tree on a
 freshly started cluster cold-replays the WAL leaf by leaf and grades `WEDGE`. The driver splits
-each cohort log on `[producer] tree-size-rung index=.. rung=.. phase=seed|measure|end` markers;
+each cohort log on `[producer] tree-size-rung index=.. rung=.. phase=seed|measure|end utc=<ISO-8601>`
+markers (logs without `utc=` still parse; they just get no resource peaks);
 each rung's seed line gives seed timing per silo count and size. It
 publishes `docs/lattice/performance-tree-size.md` from the producer's
-`[producer] read-latency-final window=total|steady unit=key|batch count=.. p50Ms=.. p95Ms=.. p99Ms=.. maxMs=..`
-lines (steady preferred) and the seed line's `elapsedMs=.. segmentStart=.. segmentEntries=..`;
+`[producer] read-latency-final window=total|steady unit=key|batch count=.. p50Ms=.. p95Ms=.. p99Ms=.. p999Ms=.. maxMs=..`
+lines (steady preferred; the table shows p50/p95/p99/p99.9, not max) and the seed line's
+`elapsedMs=.. segmentStart=.. segmentEntries=..`. Its Peak silo CPU and Peak silo memory
+columns take the highest per-minute value of the cohort's `[silo-resources]` line between a
+rung's `seed` and `end` markers (inclusive, minute granularity), shown as cores / GiB and a share
+of the replica limit; a rung with no markers' `utc=` or an `unavailable=` line renders `n/a`;
 `-DegradeP95Ms` (default 5) marks the largest size whose p95 stays within it.
 `-PreseedStallSec` (900) and `-PreseedKeysPerSecFloor` (250) pass through to each cohort, and
 `-GrainCollectionAgeSec` (60) sets the silos' `BENCH_GRAIN_COLLECTION_AGE_SEC`. State is
@@ -704,6 +709,13 @@ Key lines in the silo log:
   cell the median, rendered in the multi-silo doc's `perf-storage:layer3` table: a timed-out
   column, and one sentence under it giving the worst cohort's throttled share. Not part of
   the grade.
+- `[silo-resources] cpuLimitCores=.. memLimitBytes=.. peakCpuCores=.. peakMemBytes=..
+  cpuMinutes=<utc-minute>/<cores>,... memMinutes=<utc-minute>/<bytes>,...` - Layer 3 only, one
+  per cohort, written by `complete-cohort-aca.ps1` (helpers in `_silo-resources.ps1`) from the
+  silo app's Azure Monitor `UsageNanoCores` and `WorkingSetBytes` maxima at one-minute grain
+  over the cohort window, the max across replicas each minute.   Limits come from the rig
+  context's `siloCpu` / `siloMemoryGi` (0 when absent, so no share is shown). Metrics that never landed read `unavailable=<reason>`, never
+  zeros. `tree-size-report.ps1` slices the minute series per rung; not part of the grade.
 
 The CPU, RSS, and diagnostics lines appear only in the printed summary, not in the log:
 `Silo CPU : avg ..% / peak ..%` (of one vCPU) and `Silo RSS peak` come from the per-second

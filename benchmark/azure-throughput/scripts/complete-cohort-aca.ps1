@@ -194,6 +194,13 @@ if ($storageLines.Count -gt 0) {
 	Add-Content -Path $logPath -Encoding utf8 -Value $storageLines
 	foreach ($l in $storageLines) { Write-Host "[cohort] $l" -ForegroundColor DarkGray }
 }
+# Per-replica silo CPU and memory over the cohort, as one '[silo-resources]'
+# line (busiest pod per minute). Context only, never part of the grade.
+if ($siloRevision) {
+	$resourcesLine = Get-AcaSiloResourceMetricsLine -Context $ctx -RevisionName $siloRevision -SinceUtc $startedUtc -UntilUtc $producerEndUtc
+	Add-Content -Path $logPath -Encoding utf8 -Value $resourcesLine
+	Write-Host "[cohort] $(if ($resourcesLine.Length -gt 200) { $resourcesLine.Substring(0, 200) + ' ...' } else { $resourcesLine })" -ForegroundColor DarkGray
+}
 Add-Content -Path $logPath -Encoding utf8 -Value (Format-CohortVerdictLogBlock `
 	-VerdictState $verdictState -VerdictDetail $verdictDetail -DrainTailSamples 0)
 $verdictColour = if ($verdictState -eq 'HEALTHY') { 'Green' } else { 'Red' }

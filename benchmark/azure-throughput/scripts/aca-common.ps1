@@ -11,6 +11,7 @@ Set-StrictMode -Version Latest
 
 # Storage-side cohort telemetry parsing (Format-StorageMetricsLine and friends).
 . (Join-Path $PSScriptRoot '_storage-metrics.ps1')
+. (Join-Path $PSScriptRoot '_silo-resources.ps1')
 
 # Tag stamped on every resource group this rig creates. Invoke-AcaTeardown
 # will not delete a group that does not carry it.
@@ -1313,6 +1314,61 @@ function Get-AcaStorageMetricsLine {
 	} catch {
 		Write-Warning "[aca] storage metrics for $StorageAccount unavailable: $($_.Exception.Message)"
 		return Format-StorageMetricsLine -Account $StorageAccount -Role $Role -Unavailable 'query-failed'
+	}
+}
+
+function Get-AcaSiloResourceMetricsLine {
+	<#
+	.SYNOPSIS
+		Read the silo app's per-replica CPU and memory for a cohort window and
+		return its '[silo-resources]' cohort-log line.
+	.DESCRIPTION
+		Queries UsageNanoCores and WorkingSetBytes (Maximum, one-minute grain)
+		filtered to the cohort's silo revision and split by pod, and keeps the
+		busiest pod per minute (_silo-resources.ps1). Metrics land a few
+		minutes late, so the query is retried until the series reaches the
+		window's last minutes, up to -MaxWaitSec; whatever has landed by then
+		is reported, and an empty series reads 'unavailable'. Never throws:
+		resource figures are context, not part of the grade.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
+		[Parameter(Mandatory)][string] $RevisionName,
+		[Parameter(Mandatory)][datetime] $SinceUtc,
+		[Parameter(Mandatory)][datetime] $UntilUtc,
+		[int] $MaxWaitSec = 300
+	)
+	try {
+		$sub = (Invoke-Az @('account', 'show', '--query', 'id', '-o', 'tsv')).Trim()
+		$resource = "/subscriptions/$sub/resourceGroups/$($Context.resourceGroup)/providers/Microsoft.App/containerApps/$($Context.siloApp)"
+		$start = [datetime]::new($SinceUtc.Ticks - ($SinceUtc.Ticks % [TimeSpan]::TicksPerMinute), [DateTimeKind]::Utc)
+		$end = [datetime]::new($UntilUtc.Ticks - ($UntilUtc.Ticks % [TimeSpan]::TicksPerMinute), [DateTimeKind]::Utc).AddMinutes(2)
+		$wantMinute = $end.AddMinutes(-4).ToString('yyyy-MM-ddTHH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+		$cpuLimit = if ($Context.Contains('siloCpu') -and $Context.siloCpu) { [double]$Context.siloCpu } else { 0.0 }
+		$memLimit = if ($Context.Contains('siloMemoryGi') -and $Context.siloMemoryGi) { [double]$Context.siloMemoryGi * 1GB } else { 0.0 }
+		$deadline = (Get-Date).AddSeconds($MaxWaitSec)
+		while ($true) {
+			$json = Invoke-Az -TransientRetries 2 (@('monitor', 'metrics', 'list', '--resource', $resource,
+				'--metrics', 'UsageNanoCores', 'WorkingSetBytes', '--aggregation', 'Maximum', '--interval', 'PT1M',
+				'--filter', "revisionName eq '$RevisionName' and podName eq '*'",
+				'--start-time', $start.ToString('yyyy-MM-ddTHH:mm:ssZ'), '--end-time', $end.ToString('yyyy-MM-ddTHH:mm:ssZ'), '-o', 'json')) |
+				ForEach-Object { [string]$_ }
+			$json = @($json) -join "`n"
+			$metrics = ConvertFrom-SiloResourceMetricsResponse -Json $json
+			$last = if ($metrics.Cpu.Count -gt 0) { @($metrics.Cpu.Keys)[-1] } else { $null }
+			$complete = ($null -ne $last) -and ([string]::CompareOrdinal($last, $wantMinute) -ge 0)
+			if ($complete -or (Get-Date) -ge $deadline) {
+				if ($metrics.Cpu.Count -eq 0 -and $metrics.Mem.Count -eq 0) {
+					return Format-SiloResourcesLine -Unavailable 'no-points-reported'
+				}
+				return Format-SiloResourcesLine -Metrics $metrics -CpuLimitCores $cpuLimit -MemLimitBytes $memLimit
+			}
+			Write-Host "[aca]   waiting for silo resource metrics of $RevisionName" -ForegroundColor DarkGray
+			Start-Sleep -Seconds 30
+		}
+	} catch {
+		Write-Warning "[aca] silo resource metrics for $RevisionName unavailable: $($_.Exception.Message)"
+		return Format-SiloResourcesLine -Unavailable 'query-failed'
 	}
 }
 
