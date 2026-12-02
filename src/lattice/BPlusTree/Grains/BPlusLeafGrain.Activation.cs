@@ -8023,9 +8023,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var heads = new long[partitionCount];
-        var backlogs = new long[partitionCount];
         var probed = new bool[partitionCount];
-        var comparable = new bool[partitionCount];
         List<int>? unprobed = null;
         Exception? firstProbeFault = null;
 
@@ -8061,30 +8059,8 @@ internal sealed partial class BPlusLeafGrain
 
                 try
                 {
-                    var head = await ReplaySliceReader.AwaitProviderReadAsync(probes[p], cancellationToken);
-
-                    var checkpoint = checkpointOverride ?? GetPersistedCheckpointForPartition(p);
-                    heads[p] = head;
+                    heads[p] = await ReplaySliceReader.AwaitProviderReadAsync(probes[p], cancellationToken);
                     probed[p] = true;
-
-                    // A partition at the "nothing applied" sentinel (-1) has no
-                    // backlog COMPARABLE WITH one that holds a real checkpoint.
-                    // Its apparent gap is head + 1, which measures the whole shard
-                    // partition's WAL rather than this leaf's own pending work:
-                    // the materialiser's per-leaf range filter drops every entry
-                    // outside this leaf's key range on iteration, so the real cost
-                    // is bounded by the leaf's range, not by the head. Ranking a
-                    // MIXED set on that number awards the single drain-eligible
-                    // slot to the partition with the LEAST applied - and on legacy
-                    // state, where every non-zero partition reads -1, it would do
-                    // so systematically. LatticeFallOffLogDetector guards its own
-                    // budget trigger with the same `checkpointOffset >= 0` test
-                    // and for the same reason (the c2-vi split-sibling incident).
-                    //
-                    // This is about COMPARABILITY, not about the sentinel being
-                    // unrankable in itself - see the all-sentinel case below.
-                    comparable[p] = checkpoint >= 0;
-                    backlogs[p] = comparable[p] && head > checkpoint ? head - checkpoint : 0L;
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -8125,6 +8101,62 @@ internal sealed partial class BPlusLeafGrain
                     treeId,
                     string.Join(",", unprobed),
                     context.GrainId);
+        }
+
+        OrderPassOneSweep(order, heads, probed, checkpointOverride);
+        return order;
+    }
+
+    /// <summary>
+    /// The pass-one sweep order from heads already read - a warm activation's consistent cut
+    /// reads every partition's readable head, so its sweep needs no probes of its own (#6166).
+    /// </summary>
+    private List<(int Partition, long? ProbedHead)> PassOneSweepFromCut(WalSplitCut[] cut)
+    {
+        var heads = new long[cut.Length];
+        var probed = new bool[cut.Length];
+        for (var p = 0; p < cut.Length; p++)
+        {
+            heads[p] = cut[p].Head;
+            probed[p] = true;
+        }
+
+        var order = new List<(int Partition, long? ProbedHead)>(cut.Length);
+        OrderPassOneSweep(order, heads, probed, checkpointOverride: null);
+        return order;
+    }
+
+    /// <summary>Appends every partition to <paramref name="order"/>, ranked as <see cref="BuildPassOneSweepOrderAsync"/> ranks them.</summary>
+    private void OrderPassOneSweep(List<(int Partition, long? ProbedHead)> order, long[] heads, bool[] probed, long? checkpointOverride)
+    {
+        var partitionCount = heads.Length;
+        var backlogs = new long[partitionCount];
+        var comparable = new bool[partitionCount];
+        for (var p = 0; p < partitionCount; p++)
+        {
+            if (!probed[p])
+                continue;
+
+            var checkpoint = checkpointOverride ?? GetPersistedCheckpointForPartition(p);
+
+            // A partition at the "nothing applied" sentinel (-1) has no
+            // backlog COMPARABLE WITH one that holds a real checkpoint.
+            // Its apparent gap is head + 1, which measures the whole shard
+            // partition's WAL rather than this leaf's own pending work:
+            // the materialiser's per-leaf range filter drops every entry
+            // outside this leaf's key range on iteration, so the real cost
+            // is bounded by the leaf's range, not by the head. Ranking a
+            // MIXED set on that number awards the single drain-eligible
+            // slot to the partition with the LEAST applied - and on legacy
+            // state, where every non-zero partition reads -1, it would do
+            // so systematically. LatticeFallOffLogDetector guards its own
+            // budget trigger with the same `checkpointOffset >= 0` test
+            // and for the same reason (the c2-vi split-sibling incident).
+            //
+            // This is about COMPARABILITY, not about the sentinel being
+            // unrankable in itself - see the all-sentinel case below.
+            comparable[p] = checkpoint >= 0;
+            backlogs[p] = comparable[p] && heads[p] > checkpoint ? heads[p] - checkpoint : 0L;
         }
 
         // ALL-SENTINEL CASE. When no partition holds a real checkpoint, every
@@ -8178,8 +8210,6 @@ internal sealed partial class BPlusLeafGrain
 
         foreach (var p in indices)
             order.Add((p, probed[p] ? heads[p] : null));
-
-        return order;
     }
 
     /// <summary>

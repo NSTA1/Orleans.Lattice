@@ -244,8 +244,14 @@ internal sealed partial class BPlusLeafGrain
     /// cut is read for no activation, and every activation's records bound it.
     /// </param>
     /// <returns>What the drive that asked should do next.</returns>
-    internal async Task<CutAdvanceOutcome> TryAdvanceCheckpointFromCutAsync(int partitions, bool atActivation = false)
+    /// <param name="backlogGate">
+    /// An activation's backlog gate (#6166): when non-negative, a cut whose heads leave at
+    /// most this many offsets behind the leaf's checkpoints is read for its heads alone and
+    /// declined as <c>backlog-under-gate</c>, before the view and the stamps.
+    /// </param>
+    internal async Task<CutAdvanceOutcome> TryAdvanceCheckpointFromCutAsync(int partitions, bool atActivation = false, long backlogGate = -1)
     {
+        _cutHeadsRead = false;
         if (_liveAdvanceInFlight
             || !IsCutAdvanceQuiescent(atActivation)
             || _appendFence is not { } fence
@@ -301,6 +307,7 @@ internal sealed partial class BPlusLeafGrain
                 await ReadConsistentCutAsync(treeId, reader, cut, _cutAdvanceReads!);
                 AwaitDiagnostics.Elapsed("leaf.replay.cut.step.cut-read", "leaf.replay.cut.step.cut-read.us", step);
                 step = atActivation ? AwaitDiagnostics.StartedAt() : 0;
+                _cutHeadsRead = true;
             }
             catch (Exception ex)
             {
@@ -310,6 +317,26 @@ internal sealed partial class BPlusLeafGrain
                     context.GrainId);
                 _cutDecline = "cut-read-failed";
                 return CutAdvanceOutcome.NotTaken;
+            }
+
+            if (backlogGate >= 0)
+            {
+                // #6166: the cut's heads are the readable heads a sweep probes, so the
+                // activation's backlog gate is judged here, before the view a small backlog
+                // would not repay.
+                long backlog = 0;
+                for (var p = 0; p < partitions; p++)
+                {
+                    var checkpoint = GetCurrentCheckpointForPartition(p);
+                    if (checkpoint >= 0 && cut[p].Head - 1 > checkpoint)
+                        backlog += cut[p].Head - 1 - checkpoint;
+                }
+
+                if (backlog <= backlogGate)
+                {
+                    _cutDecline = "backlog-under-gate";
+                    return CutAdvanceOutcome.NotTaken;
+                }
             }
 
             // Read after the cut, so every record the cut's heads pass predates the view.
@@ -491,6 +518,50 @@ internal sealed partial class BPlusLeafGrain
 
         // A checkpoint only moves forward, so the sum rises exactly where one was stamped.
         return SumCurrentCheckpoints(partitions) > before;
+    }
+
+    /// <summary>Whether the latest <see cref="TryAdvanceCheckpointFromCutAsync"/> read every partition's cut.</summary>
+    private bool _cutHeadsRead;
+
+    /// <summary>Test seam: <see cref="TryTakeActivationCutFirstAsync"/> with no census.</summary>
+    internal Task<(List<(int Partition, long? ProbedHead)> Sweep, bool Advanced)?> TryTakeActivationCutFirstForTestAsync(int partitions, int sliceBudget) =>
+        TryTakeActivationCutFirstAsync(partitions, sliceBudget, census: null);
+
+    /// <summary>
+    /// A warm activation's first cut, taken before any head probe (#6166): the cut reads every
+    /// partition's readable head, one call to each WAL shard, where the sweep's probes made two
+    /// calls to each for the same value. The sweep is then ordered from the cut's heads, and
+    /// the backlog gate is judged on them after the read, before the view. On the 10M rig the
+    /// probes were about a third of each first-touch activation after the seed.
+    /// </summary>
+    /// <returns>
+    /// The sweep and whether the cut stamped any partition, or <see langword="null"/> when no
+    /// cut was read, in which case the caller probes as before.
+    /// </returns>
+    private async Task<(List<(int Partition, long? ProbedHead)> Sweep, bool Advanced)?> TryTakeActivationCutFirstAsync(
+        int partitions, int sliceBudget, ActivationReplayCensus? census)
+    {
+        ResolveCommitLogWriter();
+        var before = SumCurrentCheckpoints(partitions);
+        CutAdvanceOutcome outcome;
+        using (AwaitDiagnostics.Begin("leaf.replay.cut", context.GrainId))
+        {
+            outcome = await TryAdvanceCheckpointFromCutAsync(
+                partitions, atActivation: true, backlogGate: (long)Math.Max(1, sliceBudget) * (partitions + 2));
+        }
+
+        if (_cutDecline == "backlog-under-gate")
+            CountCut(firstPass: true, "backlog-under-gate", census);
+        else
+            CountCut(firstPass: true, outcome, _cutDecline, census);
+
+        if (!_cutHeadsRead)
+            return null;
+
+        if (outcome == CutAdvanceOutcome.CatchUp)
+            _replayReadCap = _cutCatchUpBounds;
+
+        return (PassOneSweepFromCut(_cutAdvanceScratch!), SumCurrentCheckpoints(partitions) > before);
     }
 
     /// <summary>The sum of every partition's current checkpoint.</summary>
