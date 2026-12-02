@@ -162,6 +162,125 @@ internal static class ReplayHeapPressure
     }
 
     /// <summary>
+    /// Test-only replacement for the last completed full collection's GC index and the
+    /// occupancy it left, so <see cref="TryRequestCollectionOfGarbage"/> can be driven
+    /// without collecting.
+    /// </summary>
+    internal static Func<(long Index, long OccupancyBytes)>? FullCollectionReaderForTest;
+
+    /// <summary>Test-only replacement for the induced collection itself.</summary>
+    internal static Action? CollectorForTest;
+
+    /// <summary>
+    /// The GC index of the last completed full collection when a collection was last
+    /// requested; a further request waits for a later one to complete.
+    /// </summary>
+    private static long _fullCollectionIndexAtRequest;
+
+    /// <summary>
+    /// <see cref="GC.CollectionCount(int)"/> for the oldest generation when a collection
+    /// was last requested, so a release can tell no full collection has run since without
+    /// reading (and allocating) the collection info.
+    /// </summary>
+    private static int _fullCollectionCountAtRequest = -1;
+
+    /// <summary>The GC index of the full collection that answered the last request; 0 before one has.</summary>
+    private static long _fullCollectionIndexAnswering;
+
+    /// <summary>
+    /// Clears the request ledger <see cref="TryRequestCollectionOfGarbage"/> rate-limits
+    /// by. Test-only.
+    /// </summary>
+    internal static void ResetCollectionRequestForTest()
+    {
+        Volatile.Write(ref _fullCollectionIndexAtRequest, 0);
+        Volatile.Write(ref _fullCollectionCountAtRequest, -1);
+        Volatile.Write(ref _fullCollectionIndexAnswering, 0);
+    }
+
+    /// <summary>
+    /// Requests a non-blocking full collection when <paramref name="reading"/> is pressured
+    /// (issue #6166). <see cref="Read"/> counts garbage, so between full collections it
+    /// climbs into the withholding band on garbage alone; withholding permits sheds none
+    /// of it, and the gate stays depressed until the runtime's own full collection lands.
+    /// On the 10M rig every read-start withhold episode ended exactly there, the full
+    /// collection freeing half the heap - the bulk seed's released state - after 6-10 s
+    /// with every permit withheld.
+    /// <para>
+    /// Nothing here is tuned. At most one request is outstanding: the next waits for a
+    /// later full collection to complete. The first full collection after a request
+    /// answers it, and when it leaves occupancy at or above the restore threshold the heap
+    /// is live, so no further collection is requested until the runtime runs one of its
+    /// own. A heap genuinely full of live data therefore induces at most one collection
+    /// per collection the runtime chose to run. A collection the runtime ran on its own is
+    /// never taken as that evidence: the last one before a seed's state was released still
+    /// counted that state live. Withholding itself is unchanged.
+    /// </para>
+    /// </summary>
+    /// <param name="reading">The occupancy reading the release judged by.</param>
+    /// <returns>
+    /// <c>1</c> when a collection was requested, <c>-1</c> when pressure was judged live
+    /// (the collection that answered the last request left occupancy at or above the
+    /// restore threshold), and
+    /// <c>0</c> otherwise.
+    /// </returns>
+    internal static int TryRequestCollectionOfGarbage(ReplayHeapReading reading)
+    {
+        if (!IsPressured(reading))
+            return 0;
+
+        var fullReader = Volatile.Read(ref FullCollectionReaderForTest);
+        if (fullReader is null && Volatile.Read(ref ReaderForTest) is not null)
+            return 0;
+
+        var real = fullReader is null;
+        if (real && GC.CollectionCount(GC.MaxGeneration) == Volatile.Read(ref _fullCollectionCountAtRequest))
+            return 0;
+
+        var (index, occupancy) = real ? ReadLastFullCollection() : fullReader!();
+        var prior = Volatile.Read(ref _fullCollectionIndexAtRequest);
+        if (index <= 0 || index <= prior)
+            return 0;
+
+        // The first full collection seen after a request answers it.
+        var answered = Volatile.Read(ref _fullCollectionIndexAnswering);
+        if (prior > 0 && answered <= prior)
+        {
+            Interlocked.CompareExchange(ref _fullCollectionIndexAnswering, index, answered);
+            answered = Volatile.Read(ref _fullCollectionIndexAnswering);
+        }
+
+        // Only the collection that answered a request is evidence the heap is live: one
+        // the runtime ran on its own may predate the live set's release - the last full
+        // collection of a bulk seed still held the seed's state (#6166).
+        if (index == answered && occupancy >= ThresholdBytes(reading.CeilingBytes, RestoreOccupancyPercent))
+            return -1;
+
+        if (Interlocked.CompareExchange(ref _fullCollectionIndexAtRequest, index, prior) != prior)
+            return 0;
+
+        Volatile.Write(ref _fullCollectionCountAtRequest, real ? GC.CollectionCount(GC.MaxGeneration) : -1);
+        var collector = Volatile.Read(ref CollectorForTest);
+        if (collector is not null)
+            collector();
+        else
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
+        return 1;
+    }
+
+    /// <summary>
+    /// The last completed full collection, background or blocking: its GC index and the
+    /// occupancy it left (heap less fragmentation, the measure <see cref="Read"/> uses).
+    /// </summary>
+    private static (long Index, long OccupancyBytes) ReadLastFullCollection()
+    {
+        var background = GC.GetGCMemoryInfo(GCKind.Background);
+        var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+        var last = background.Index >= blocking.Index ? background : blocking;
+        return (last.Index, last.HeapSizeBytes - last.FragmentedBytes);
+    }
+
+    /// <summary>
     /// Reads current heap occupancy against the resolved ceiling.
     /// <para>
     /// The occupancy term is <see cref="GC.GetTotalMemory(bool)"/> with
