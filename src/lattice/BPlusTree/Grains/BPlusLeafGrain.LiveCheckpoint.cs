@@ -474,11 +474,27 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     internal static readonly TimeSpan OwedCatchUpResidencyHold = TimeSpan.FromMinutes(10);
 
-    /// <summary>The longest a leaf is kept resident for one owed catch-up (#6166), bounding its memory.</summary>
+    /// <summary>
+    /// The longest a leaf owing a catch-up is kept resident without reading any further
+    /// (#6166). Measured from its last progress, not from when it first owed: through a
+    /// long bulk seed the bound keeps rising while drives keep paying it, so a leaf can owe
+    /// for the whole seed and still be converging. A leaf that stops progressing - a bound
+    /// it can never pass - is collected as before. Memory is bounded separately: the
+    /// resident working set sheds leaves by an explicit deactivation the hold never delays.
+    /// </summary>
     internal static readonly TimeSpan MaxOwedCatchUpResidency = TimeSpan.FromMinutes(30);
 
-    /// <summary>When this activation began holding itself resident for an owed catch-up; 0 when it is not.</summary>
+    /// <summary>Test seam: overrides <see cref="MaxOwedCatchUpResidency"/>.</summary>
+    internal TimeSpan? MaxOwedCatchUpResidencyForTest { get; set; }
+
+    /// <summary>When this activation last renewed its hold on progress; 0 when it is not holding.</summary>
     private long _catchUpOwedSince;
+
+    /// <summary>The sum of the leaf's checkpoints when <see cref="_catchUpOwedSince"/> was last set.</summary>
+    private long _catchUpProgressMark;
+
+    /// <summary>Whether the current hold has lapsed without progress; counted once.</summary>
+    private bool _catchUpHoldLapsed;
 
     /// <summary>Test seam: replaces the runtime's deactivation delay.</summary>
     internal Action<TimeSpan>? DelayDeactivationForTest { get; set; }
@@ -490,9 +506,10 @@ internal sealed partial class BPlusLeafGrain
     /// that went idle meanwhile deactivated with the debt unpaid, and the read that next
     /// activated it paid it - ~14 s per partition-heavy catch-up, on the read path. Resident,
     /// the leaf serves reads from memory and its timer drive pays the debt once the gate
-    /// frees. The hold is bounded by <see cref="MaxOwedCatchUpResidency"/>, after which the
-    /// leaf is collected as before. Called when a bound is recorded and on each coverage-lag
-    /// tick; allocates nothing.
+    /// frees. The hold lapses once the leaf has read nothing further for
+    /// <see cref="MaxOwedCatchUpResidency"/>, after which it is collected as before, and is
+    /// renewed if it progresses again. Called when a bound is recorded and on each
+    /// coverage-lag tick; allocates nothing.
     /// </summary>
     internal void HoldResidentWhileOwingCatchUp()
     {
@@ -501,6 +518,7 @@ internal sealed partial class BPlusLeafGrain
             if (_catchUpOwedSince != 0)
             {
                 _catchUpOwedSince = 0;
+                _catchUpHoldLapsed = false;
                 DelayDeactivation(TimeSpan.Zero);
                 if (AwaitDiagnostics.Enabled)
                     AwaitDiagnostics.Count("leaf.catch-up.residency.released");
@@ -510,16 +528,35 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var progress = SumCurrentCheckpoints(_catchUpPending!.Length);
         if (_catchUpOwedSince == 0)
         {
             _catchUpOwedSince = now;
+            _catchUpProgressMark = progress;
             if (AwaitDiagnostics.Enabled)
                 AwaitDiagnostics.Count("leaf.catch-up.residency.held");
         }
-        else if (System.Diagnostics.Stopwatch.GetElapsedTime(_catchUpOwedSince, now) >= MaxOwedCatchUpResidency)
+        else if (progress > _catchUpProgressMark)
         {
-            if (AwaitDiagnostics.Enabled)
-                AwaitDiagnostics.Count("leaf.catch-up.residency.expired");
+            // A checkpoint only moves forward, so a larger sum is a read past the mark.
+            _catchUpOwedSince = now;
+            _catchUpProgressMark = progress;
+            if (_catchUpHoldLapsed)
+            {
+                _catchUpHoldLapsed = false;
+                if (AwaitDiagnostics.Enabled)
+                    AwaitDiagnostics.Count("leaf.catch-up.residency.renewed-after-lapse");
+            }
+        }
+        else if (System.Diagnostics.Stopwatch.GetElapsedTime(_catchUpOwedSince, now) >= (MaxOwedCatchUpResidencyForTest ?? MaxOwedCatchUpResidency))
+        {
+            if (!_catchUpHoldLapsed)
+            {
+                _catchUpHoldLapsed = true;
+                if (AwaitDiagnostics.Enabled)
+                    AwaitDiagnostics.Count("leaf.catch-up.residency.expired");
+            }
+
             return;
         }
 

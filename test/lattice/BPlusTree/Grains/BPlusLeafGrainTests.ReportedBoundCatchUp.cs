@@ -120,6 +120,32 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
+    public async Task An_owed_catch_up_hold_lapses_only_without_progress_and_renews_on_progress()
+    {
+        // #6166, 10M: the bound rises through a long seed while drives keep paying it, so a
+        // cap counted from the first owe dropped converging leaves and their next read paid.
+        var grain = CreateGrain(options: new LatticeOptions { WalPartitions = 2 });
+        var holds = new List<TimeSpan>();
+        grain.DelayDeactivationForTest = holds.Add;
+        grain.MaxOwedCatchUpResidencyForTest = TimeSpan.Zero;
+
+        grain.NoteReportedBoundCatchUp(0, 2, 100);
+        Assert.That(holds, Has.Count.EqualTo(1), "precondition: the recorded bound held the leaf");
+
+        grain.HoldResidentWhileOwingCatchUp();
+        Assert.That(holds, Has.Count.EqualTo(1), "a hold with no progress past its cap lapses");
+
+        using (LatticeApplyOffsetContext.BeginScope(0, 10))
+        {
+            await ((ILeafProjection)grain).SetCheckpointOffsetAsync(10, CancellationToken.None);
+        }
+
+        grain.HoldResidentWhileOwingCatchUp();
+        Assert.That(holds, Is.EqualTo(new[] { BPlusLeafGrain.OwedCatchUpResidencyHold, BPlusLeafGrain.OwedCatchUpResidencyHold }),
+            "progress renews a lapsed hold");
+    }
+
+    [Test]
     [NonParallelizable]
     public async Task A_catch_up_drive_refused_admission_is_owed_again()
     {
