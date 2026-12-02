@@ -4328,6 +4328,8 @@ internal sealed partial class BPlusLeafGrain
                 AwaitDiagnostics.Enabled ? (replayCheckpointOverride == -1L ? "cold" : "warm") : null))
             {
                 advanced = await ReplayWalSinceCheckpointAsync(replayCheckpointOverride, cancellationToken, atActivation: true, prepared: preparedReplay);
+                if (advanced && replayCheckpointOverride is null && _replayEntriesAppliedThisActivation == 0)
+                    _activationBankDeferredFrom = Stopwatch.GetTimestamp();
             }
 
             // The replay read the whole window to head, so a cold rebuild has
