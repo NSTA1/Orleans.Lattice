@@ -147,6 +147,57 @@ public partial class BPlusLeafGrainTests
 
     [Test]
     [NonParallelizable]
+    public async Task An_owed_catch_up_hold_does_not_lapse_across_a_drive_the_replay_gate_refused()
+    {
+        // #6166, 10M e8b0fa6e: through the seed the gate refused the drives that would have paid
+        // owed catch-ups, 1,373 holds expired on that alone, and the first reads paid ~22 s each.
+        BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        var held = 0;
+        SemaphoreSlim? gate = null;
+        try
+        {
+            var wal = new GrowingWal();
+            wal.GrowTo(0);
+            var (grain, _, _, _) = CreateLeafForCoverageRepair(
+                persistedCheckpoint: 0,
+                treeId: UniqueCoverageRepairTreeId("owed-hold-refused-drive"),
+                maxConcurrentReplays: TimerAdmissionCeiling,
+                replayCoordinator: wal.Coordinator);
+            await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
+            var holds = new List<TimeSpan>();
+            grain.DelayDeactivationForTest = holds.Add;
+            grain.MaxOwedCatchUpResidencyForTest = TimeSpan.Zero;
+
+            grain.NoteReportedBoundCatchUp(0, 1, 5);
+            Assert.That(grain.TakeReportedBoundCatchUp(), Is.True, "precondition: the bound is owed");
+            gate = BPlusLeafGrain.ReplayConcurrencyGateForTest!;
+            held = HoldTimerShare(gate);
+            await grain.DispatchTimerDriveAsync(1, "arm=reported-bound-catch-up");
+
+            grain.HoldResidentWhileOwingCatchUp();
+            var afterRefusal = holds.Count;
+            grain.HoldResidentWhileOwingCatchUp();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(grain.GetCurrentCheckpointForPartition(0), Is.LessThan(5L), "precondition: the refused drive read nothing");
+                Assert.That(afterRefusal, Is.EqualTo(2), "a refused drive is no evidence the leaf cannot progress: the hold is renewed");
+                Assert.That(holds, Has.Count.EqualTo(2), "a tick with no denied drive and no progress still lapses the hold");
+            });
+        }
+        finally
+        {
+            if (gate is not null)
+            {
+                ReleaseTimerShare(gate, held);
+            }
+
+            BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
     public async Task A_catch_up_drive_refused_admission_is_owed_again()
     {
         // N1: a dispatched catch-up whose drive never ran its replay is re-armed, so the
