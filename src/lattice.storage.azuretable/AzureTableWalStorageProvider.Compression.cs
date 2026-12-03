@@ -115,7 +115,7 @@ public sealed partial class AzureTableWalStorageProvider
         }
 
         var maxCompressedLength = compressor.GetMaxCompressedLength(encoded.Length);
-        var rented = ArrayPool<byte>.Shared.Rent(maxCompressedLength);
+        var rented = LargeBufferRental.Rent(maxCompressedLength);
         try
         {
             var written = compressor.Compress(encoded, rented.AsSpan(0, maxCompressedLength));
@@ -133,7 +133,7 @@ public sealed partial class AzureTableWalStorageProvider
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            LargeBufferRental.Return(rented);
         }
     }
 
@@ -172,8 +172,8 @@ public sealed partial class AzureTableWalStorageProvider
     /// <summary>
     /// Pooled counterpart of <see cref="DecompressPayload"/> for the filtered
     /// read (issue #3565): a compressed row is inflated into a buffer rented
-    /// from <see cref="ArrayPool{T}.Shared"/>, which the caller owns through
-    /// <paramref name="rented"/> and must return, so a row that turns out to be
+    /// from <see cref="LargeBufferRental"/>, which the caller owns through
+    /// <paramref name="rented"/> and must return there, so a row that turns out to be
     /// excluded costs no allocation. An uncompressed row is returned in place and
     /// leaves <paramref name="rented"/> <see langword="null"/>.
     /// </summary>
@@ -188,7 +188,7 @@ public sealed partial class AzureTableWalStorageProvider
         }
 
         var compressor = ResolveDecompressor(payload, compressionTag, out var uncompressedLength);
-        rented = ArrayPool<byte>.Shared.Rent(uncompressedLength);
+        rented = LargeBufferRental.Rent(uncompressedLength);
         var destination = rented.AsSpan(0, uncompressedLength);
         compressor.Decompress(payload.AsSpan(CompressedLengthPrefixBytes), destination, uncompressedLength);
         return destination;
