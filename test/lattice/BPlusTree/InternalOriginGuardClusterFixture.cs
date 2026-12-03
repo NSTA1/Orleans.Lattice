@@ -20,11 +20,31 @@ public sealed class InternalOriginGuardClusterFixture
 {
     public TestCluster Cluster { get; private set; } = null!;
 
+    /// <summary>
+    /// When true the silos listen on real TCP sockets, so an independently built
+    /// Orleans client can connect to the gateway (the default in-memory transport
+    /// is reachable only by the cluster's own client).
+    /// </summary>
+    public bool UseTcpTransport { get; init; }
+
+    /// <summary>
+    /// Optional extra builder configuration, applied after the fixture's own silo
+    /// configurator so anything it registers (for example an observing grain call
+    /// filter) runs after the capability-stripping filter.
+    /// </summary>
+    public Action<TestClusterBuilder>? ConfigureBuilder { get; init; }
+
     public async Task InitializeAsync()
     {
         var builder = new TestClusterBuilder();
+        if (UseTcpTransport)
+        {
+            builder.Options.ConnectionTransport = ConnectionTransportType.TcpSocket;
+        }
+
         builder.UseSharedInMemoryWal();
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+        ConfigureBuilder?.Invoke(builder);
         Cluster = builder.Build();
         await Cluster.DeployAsync();
         await SharedInMemoryWal.AssertAllSilosShareOneWalAsync(Cluster);

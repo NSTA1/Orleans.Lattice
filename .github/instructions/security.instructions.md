@@ -68,6 +68,40 @@ gate will tell you if you forget.
 
 ## Surface-specific invariants
 
+### Authorization decision (`src/lattice.auth`)
+- A matched operator-layer rule (every id outside `tenant:`, including `Tree:*`
+  and `app:`) is final, allow or deny. The tenant layer runs only when no operator
+  rule matches, only on a tenant data tree `t/{tenant}/{name}`, and only with that
+  tree owner's rules; a range filter composes the two layers per key on operator
+  coverage, not on the operator rule's effect.
+- `Telemetry` and `AppInstall` are conferred only by a tree-scope allow on
+  `LatticeScope.ClusterWideTreeId` (`Telemetry` also by a platform allow over one
+  tenant's capability scope), never by a key or prefix rule on the sentinel, a
+  data-plane grant, the tenant layer or the default effect. An unmatched
+  control-plane request is denied whatever the default effect, a key-filtered
+  allow is refused where a whole-scope allow is required, and bootstrap
+  administrators are the one root of trust. A batch is authorized only when every
+  (tree, key) pair is, before any intent is placed.
+- These are model-checked by `spec/auth-decision/` (`AuthDecision`), which also
+  publishes the `Allowed(caller, op, scope)` contract the other authorization
+  modules assume; its refinement note names the detector test for each guard.
+
+### Orleans gateway trust boundary (`src/lattice`, `src/lattice.auth`)
+- The Orleans client gateway port admits **trusted infrastructure only**;
+  untrusted callers use the gRPC and HTTP facades. Orleans does not authenticate
+  the client id a gateway connection announces, so the capability-stripping
+  filter's `hosted-{silo}` recognition (own address or live member) is a
+  plausibility check, not authentication: a client that names a live silo's
+  hosted id keeps the reserved capability keys (#5346,
+  `HostedClientProvenanceGapIntegrationTests`). Never describe that check as
+  authenticating provenance, and never add a capability path that relies on it
+  alone.
+- `AddLatticeAuth` registers `GatewayTrustBoundaryWarner`, which warns at
+  start-up when a gateway has no inbound connection middleware (no TLS). Orleans
+  keeps `UseTls`'s `TlsOptions` in a closure, not in DI, so the client-certificate
+  mode is not observable; with middleware present the warner logs that it cannot
+  verify the mode. Do not upgrade that log to a positive assurance.
+
 ### MCP tool authorization (`src/lattice.api.mcp`)
 - The tool authorizer is consulted at **both** enforcement points - `tools/list`
   advertisement (session configurator) and `tools/call` invocation (credential
@@ -78,7 +112,9 @@ gate will tell you if you forget.
   in a permissive authorizer. This is secure-by-default; do not add an implicit
   allow fallback.
 - The `lattice_capabilities` meta-tool is the only ungated advertisement; do not
-  widen the ungated set.
+  widen the ungated set. `lattice_list_regions` is advertised only to a caller
+  holding a facade grant, and its invocation re-checks that grant as well as the
+  authorizer, because a session's tool collection outlives a revocation (#6205).
 - Discovery must not advertise a capability the caller does not hold. The two
   scopeless operations, which name no tree (`LatticeOperation.Telemetry` and
   `LatticeOperation.AppInstall`), are carried only from an Allow rule written at
@@ -107,6 +143,9 @@ gate will tell you if you forget.
   its size (#4056). Unknown argument names are further reduced to a safe character
   set, truncated, and capped in number (#3972). An authorization denial is never
   marked as a client error; it surfaces as a denial.
+- These are model-checked by `spec/mcp-tool-auth/` (`McpToolAuthorization`), over
+  the `Allowed(caller, op, scope)` contract of `spec/auth-decision/`; its
+  refinement note names the detector test for each guard.
 
 ### Telemetry metric-name allow-list (`src/lattice.api.telemetry`, consumed by `src/lattice.api.mcp.telemetry`)
 - The PromQL `__name__` / metric-name allow-list fails closed: an unparseable,
@@ -132,6 +171,20 @@ gate will tell you if you forget.
   call or range-guardrail evaluation, and applies the allow-list only after it
   (#3645). Discovery decides only which tools are offered; a tool gated only there
   is not gated at all, because a tool name is guessable.
+- A `Telemetry` grant can be confined to one tenant: a platform rule over
+  `LatticeScope.TenantCapability(tenant)`, the tenant's control-plane capability id
+  `_lattice_tenant_admin_{tenant}` (#5582). Only the curated facade honours it, through
+  `TelemetryTenantScopeResolver.AuthorizeAsync`: it tries the cluster-wide capability
+  first, then the capability scope of the caller's *validated* active tenant (resolved
+  through `ITenantContextResolver`, never a request field; the default tenant has no
+  such scope), and the tenant it authorizes is the tenant it pins, so a confined grant
+  never widens and never consults platform-operator validation. That pinning is safe
+  only because every series selector in every catalogue template carries the `$scope$`
+  slot (`TelemetryTemplateScopeGateTests`) and the `tenant` label is derived from the
+  tree id where a series is published, never caller-supplied. The MCP telemetry tools
+  evaluate caller-supplied PromQL that cannot be pinned, so they stay cluster-wide
+  only; do not route them through the confined grant. `Admin` and `Telemetry` on the
+  capability id are independent, and tenant-tier rules never carry `Telemetry`.
 
 ### Replication receiver enrollment gate (`src/lattice.replication`)
 - The receiver gate lives at the **applier seam** (`ReplicationApplier.ApplyAsync` /
@@ -151,13 +204,20 @@ gate will tell you if you forget.
   including the dead-letter decorator's single-entry and per-entry branches (#4021).
   The inbound rows are capped, because an admitted run's origin id is still the
   peer's own claim; a new pair beyond the cap is not recorded.
+- These are model-checked by `ReplicationAdmission` in `spec/replication-admission/`,
+  whose merge mode is an open set of write classes; its refinement note names the
+  detector test for each guard.
 
 ### Replication origin binding (`src/lattice.replication`, `src/lattice.replication.grpc`)
 - A body-declared origin cluster id is never an authorization input on its own.
   The gRPC receiver refuses a data-plane call that consumes one (push,
   content-manifest exchange, peer high-water-mark read), and every saga control
   call, unless the transport-stamped origin header is present and names the same
-  cluster; an absent header is refused rather than tolerated (#3893).
+  cluster; an absent header is refused rather than tolerated (#3893). A push is also
+  refused when any entry of its batch names an origin other than the batch's
+  (`ReplicationAdmittedPeer.EnsureEntriesFromCaller`), because the applier keys the
+  high-water mark, dedupe and inbound contact on each entry's own origin; no conforming
+  sender relays, so the sender is the only origin a receiver accepts from it (#6220).
 - `LatticeReplicationSecurityOptions.BindCredentialToOriginCluster` defaults to
   `true` (#4082). With it on, the receiver's gRPC authentication interceptor also
   requires the presented credential to equal the secret this cluster would itself
@@ -167,8 +227,20 @@ gate will tell you if you forget.
   proves only that the caller holds some accepted secret. A missing origin, an
   origin with no configured secret, and a mismatch are one indistinguishable
   `PermissionDenied`, compared in constant time. An estate running an asymmetric
-  per-peer secret scheme must set it to `false`, and must then not rely on a claimed
++
++  origin for any security decision.
   origin for any security decision.
+- Every method bound on the replication gRPC host is registered with one
+  admitted-peer seam (`ReplicationAdmittedPeer`) under its admission class, and the
+  interceptor refuses a method of the replication services the seam does not
+  register (`Unimplemented`, before any credential). A new cross-cluster service
+  registers its methods and calls the seam's checks
+  (`ReplicationAdmittedPeer.EnsureDeclaredOriginIsCaller`,
+  `ReplicationAdmittedPeer.CredentialBoundOrigin`) rather than re-implementing
+  them. `ReplicationAdmittedPeerTests` enumerates every bound method and fails on an
+  unregistered one. This is model-checked by `ReplicationOriginBinding` in
+  `spec/replication-admission/`; its refinement note names the detector test for
+  each guard and the gaps it does not yet close.
 - A coordinated-restore participant acting on a **remote** coordinator's saga runs
   its restore steps under system origin (peer authority), because the operator was
   authorized on the coordinator cluster and the saga carries no user identity
@@ -208,7 +280,11 @@ gate will tell you if you forget.
   tree's local writes before the failure propagates, so the decision is redelivered
   without the tree staying fenced. Do not widen it to other saga participants, or
   move it to the saga service or participant grain, where it would elevate
-  host-registered participants too.
+  host-registered participants too. This is model-checked by `RestorePeerAuthority`
+  in `spec/replication-admission/` (`PeerAuthorityBounded`,
+  `OwnSagaCommitNeedsDurableDecision`, `NoStrandedFence`), over the admitted-peer
+  seam `ReplicationOriginBinding` checks; its refinement note names the detector
+  test for each guard and the gaps it does not yet close.
 
 ### Identity-directory validation (`src/lattice.membership`, `src/lattice.api.auth`)
 - Administrative membership-reference create paths (`UpsertGroupAsync`,
@@ -221,6 +297,12 @@ gate will tell you if you forget.
   before any system-origin write.
 - Ordering is fixed: authorize, then validate, then the system-origin write. Do not
   reorder validation after the write.
+- The tenant administration facades apply the same gate - a real provider active and
+  `ValidationRequired` set - before their writes: tenant creation and delegated
+  tenant-admin grants (`LatticeTenantAdmin`, `LatticeTenantAccessAdmin`) require the
+  id to resolve, whatever kind it resolves to, while the tenant identity directory
+  (`LatticeTenantDirectoryAdmin`) also enforces the expected kind, as the cluster
+  paths do.
 
 ### Explorer web head (`src/lattice.explorer`)
 - Per-user auth, connection, and credential services are **scoped** (per Blazor
@@ -248,6 +330,10 @@ gate will tell you if you forget.
   the rest of the hardening set) via middleware on the Explorer branch, using
   static header values (no per-response allocation). Applies to both the standalone
   and the mountable/co-hosted host.
+- The app-frame endpoint is the one exemption from `X-Frame-Options: DENY`. It lifts
+  that header only for a file it actually serves, never by path match, and the
+  bootstrap document replaces the Explorer policy with its own sandboxed CSP carrying
+  `frame-ancestors 'self'` (`AppFrameEndpointRouteBuilderExtensions`, `AppFrameRoute`).
 
 ### Installable apps (`src/lattice.apps`, `src/lattice.api.apps`, `src/lattice.api.apps.grpc`, `src/lattice.api.mcp.apps`)
 - `LatticeOperation.AppInstall` is a scopeless, cluster-wide capability. It is
@@ -302,6 +388,14 @@ gate will tell you if you forget.
   upgrade whose `AppInstallRequest.ExpectedManifestDigest` differs from the digest of
   the manifest re-resolved at commit is refused before anything is recorded (#4021).
   A review-then-install client must send the digest; the Explorer does.
+- **The installable-app seams' formal model is `spec/apps-install/`.** Module
+  `AppsInstall` (over the authorization contract's abstract `Allowed`) checks the
+  cluster-wide `AppInstall` gate, the manifest digest pin, the role compiler's
+  refusal of scopeless capabilities and reserved trees, system-origin-only `app:`
+  rules with a non-disclosing refused delete, the alias tree-ownership guard
+  binding every caller, and the app UI bridge's non-disclosure of an app not
+  installed at the requested revision. Its mutations and detectors are in
+  `spec/apps-install/Refinement.md`. Change the model with the seam.
 
 ### Delegated tenant access administration (`src/lattice.auth`, `src/lattice.membership`, `src/lattice.tenancy`, `src/lattice.api.tenantadmin`, `src/lattice.api.tenantadmin.grpc`, `src/lattice.api.auth`, `src/lattice.apps`)
 - **Operator verdicts are final.** The operator layer - every rule whose id is not in
@@ -372,12 +466,90 @@ gate will tell you if you forget.
   silo whose clock runs behind still removes the entry. A cap withdrawal is retried a
   bounded number of times, and one that never lands is reported as a
   `LatticeQuotaExceededException` saying the cap may stay exceeded, never as success.
+- **A death is not proof a silo stopped.** A tenant registry write returns only after
+  every silo that could trust the old policy has acknowledged the new epoch or let its
+  lease lapse, and a fresh `TenantPolicyEpochGrain` or `AppRegistryEpochGrain`
+  activation holds every advance for one lease plus the margin, in case a previous
+  activation granted leases still live. It may end that grace early only once every
+  member has leased from it, or has been seen dead by it for one lease plus the margin:
+  a silo falsely declared dead keeps serving on a lease from the previous activation
+  until it learns it is dead (#5719). Both grains record the first sighting of each
+  death per activation and measure the window from it. Such a silo can also commit a
+  registry write after its declaration and stop before publishing it, so every silo
+  re-invalidates its tenant and app-registry snapshots on a fixed cadence for a
+  false-death horizon after any newly-dead silo, and the tenant registry refuses writes
+  on a silo membership reports dead (#6216). That assumes a silo falsely declared dead
+  stops within the horizon (`LatticeTenancyOptions.FalseDeathHorizon`). Model-checked by
+  `spec/tenant-isolation/` (`TenantIsolation`: `NoStaleAuthority` and
+  `NoEarlyGraceRelease`); its refinement note names the detector for each guard.
 - **The conformance suite is the regression guard.** `TenantAccessConformanceTests`
   (`test/lattice.api.tenantadmin/Security/`, Category `Integration`, filter
   `FullyQualifiedName~TenantAccessConformanceTests`) proves the invariants above end to
   end on a real cluster: layering, confinement, claim stripping, isolation, revocation,
   feature-off equivalence, deletion purge, break-glass removal and caps under
   concurrency. Run it, and extend it, when you change any of these seams.
+- **The formal model is `spec/tenant-access-admin/`.** Module `TenantAccessAuthorization`
+  (over the authorization contract's abstract `Allowed`, `spec/auth-decision/`) checks
+  tenant-tier rule confinement, the reserved `t/` namespace, claim stripping whatever
+  the flag, feature-off inertness, authorize-before-disclose and the authorize, validate,
+  write order, each with a mutation that turns it red and detectors in
+  `spec/tenant-access-admin/RefinementAuthorization.md`. Change the model with the seam.
+  Module `TenantAccessMembership` checks the concurrency half: the last-admin guard
+  re-applied to the merged record inside the registry compare-and-set loop and
+  counting only admissible entries, removals stamped later than the slot they
+  supersede on a lagging silo, and admin-set, member-set and role-binding entries
+  that arrive by replication or restore never letting another tenant's group count,
+  with detectors in `spec/tenant-access-admin/RefinementMembership.md`.
+- **A registry update never creates a record.** `ITenantRegistry.PutAsync` (and the
+  guarded put) merges into a stored record and throws `TenantRecordNotFoundException`
+  when there is none; only `ITenantRegistry.CreateAsync`, used by tenant creation and
+  seeding, creates. A facade that read a record before its tenant was deleted is
+  refused instead of re-creating the tenant, with its stale status, admins and grants,
+  from that copy (#6230). Never seed or create a tenant through `PutAsync`.
+- **The cross-tenant grant protocol's formal model is `spec/tenant-grants/`.** Module
+  `TenantGrants` (over the authorization contract's abstract `Allowed`, with snapshot
+  freshness in the form `spec/tenant-isolation/` guarantees) checks two-party
+  activation, each grant step on its own side, either party able to revoke,
+  non-disclosure of unoffered grants and unregistered tenants, and cross-tenant reads
+  admitted only under the reader's own authorization and an active grant, with the
+  staleness after a returned revocation bounded by the publication window. Its
+  mutations and detectors are in `spec/tenant-grants/Refinement.md`. Change the model
+  with the seam.
+
+### Admin audit trail (`src/lattice.auth`, every administration facade)
+- **Every committed protected mutation has exactly one audit record attributing the
+  principal the facade authorized.** `LatticeAdminAudit.RunAsync` writes the intent
+  before the commit and refuses the call when it cannot (fail closed); the final record
+  is written create-only by `AdminAuditStore.WriteFinalAsync`, by the caller or by the
+  reconciler, never both. The actor is the resolved caller subject, never a request id.
+- **A record never claims more than the evidence proves.** Committed comes only from
+  the call's own result, taken from the store's merge against the stored record (for
+  tenant records, `IGuardedTenantRegistry.PutProbedAsync` with a
+  `TenantStoredRecordProbe`), never from the authorization read; no change only when
+  `AdminAuditEvidence.CheckMovementAsync` proves nothing has written the anchor since
+  the intent (a truncated or replay-headed history window is unproven, never unmoved);
+  a fault that may follow the commit, or an accepted activation, stays pending.
+  The reconciler (`AdminAuditEvidence.ResolveAsync`) never records Committed, records
+  not committed only past the maximum pending age, and resolves only its own region's
+  intents. Every refusal, of a read or a mutation, writes one Denied record or is
+  counted; records carry allow-listed, bounded fields only. A replicated or restored
+  record is applied as data and never re-audited.
+- **The formal model is `spec/audit-trail/`.** Module `AdminAuditTrail` checks these
+  properties, each with a mutation that turns it red and detectors in
+  `spec/audit-trail/Refinement.md`. Change the model with the seam.
+
+### Tenant tree-count admission (`src/lattice.tenancy`, consumed by `src/lattice.api.treeadmin`)
+- **Every registry row a tenant adds passes tree-count admission.** `MaxTreeCount`
+  bounds the rows under the tenant's prefix, read authoritatively from the registry at
+  the decision. A create, and an alias onto a logical id that has no registry row,
+  both pass `ITenantAdmissionController.IsTreeCreateAdmittedAsync` against that one
+  count, after authorization and before the registry write; a re-point of an existing
+  logical id adds no row and is not charged. Admission does not reserve, so concurrent
+  admissions can overshoot by the number in flight. The design, its mutations and its
+  detectors are `TenantTreeCount` in
+  [`spec/tenant-quotas/`](../../spec/tenant-quotas/RefinementTreeCount.md). In the
+  tree-admin facade the alias check is `LatticeTreeAdmin.SetTreeAliasAsync`; do not add a
+  verb that writes a registry row without it.
 
 ## Release-status note for security fixes
 

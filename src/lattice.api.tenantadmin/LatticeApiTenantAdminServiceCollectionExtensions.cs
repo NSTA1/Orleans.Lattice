@@ -104,7 +104,8 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
             sp.GetRequiredService<IOptions<ClusterOptions>>(),
             sp.GetService<ILatticeMembershipContext>(),
             sp.GetService<ILatticeIdentityDirectory>(),
-            sp.GetService<IOptionsMonitor<LatticeIdentityDirectoryOptions>>()));
+            sp.GetService<IOptionsMonitor<LatticeIdentityDirectoryOptions>>(),
+            sp.GetService<ILatticeAdminAuditTrail>()));
 
         // T20 per-tenant region residency. The two-tier fail-closed authorizer
         // (operator authorizes the allowed set; tenant-admin sets residency within
@@ -141,7 +142,8 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
             sp.GetRequiredService<ITenantAdminClock>(),
             sp.GetRequiredService<IOptions<ClusterOptions>>(),
             sp.GetService<ILatticeIdentityDirectory>(),
-            sp.GetService<IOptionsMonitor<LatticeIdentityDirectoryOptions>>()));
+            sp.GetService<IOptionsMonitor<LatticeIdentityDirectoryOptions>>(),
+            auditTrail: sp.GetService<ILatticeAdminAuditTrail>()));
 
         // N2 cross-tenant grant administration. The two-step agreement surface -
         // the granting tenant offers, the grantee approves or rejects, and either
@@ -156,7 +158,8 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
             sp.GetRequiredService<ITenantRegistry>(),
             sp.GetRequiredService<TenantRegionResidencyAuthorizer>(),
             sp.GetRequiredService<ITenantAdminClock>(),
-            sp.GetRequiredService<IOptions<ClusterOptions>>()));
+            sp.GetRequiredService<IOptions<ClusterOptions>>(),
+            sp.GetService<ILatticeAdminAuditTrail>()));
 
         // T21 tenant self-awareness. The read-only counterpart to the lifecycle
         // facade: it projects the caller's current tenant, the tenants it may
@@ -182,6 +185,13 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
         builder.Services.TryAddSingleton<ILatticeTenantQuotaUsage>(sp => new LatticeTenantQuotaUsage(
             sp.GetRequiredService<TenantRegionResidencyAuthorizer>(),
             sp.GetRequiredService<ITenantUsageReader>()));
+
+        // The tenant-admin reader of the durable admin audit trail (#3638): the
+        // caller's validated tenant's own partition only, final records only.
+        builder.Services.TryAddSingleton<ILatticeTenantAuditLog>(sp => new LatticeTenantAuditLog(
+            sp.GetRequiredService<TenantRegionResidencyAuthorizer>(),
+            sp.GetRequiredService<IGrainFactory>(),
+            sp.GetService<ILatticeAdminAuditTrail>()));
 
         // Delegated tenant access administration (epic #4154). The tenant directory
         // facade (tenant groups, group members, the tenant member set) and the tenant
