@@ -17,4 +17,10 @@ public enum ChapterStatus
 
     /// <summary>A chapter it consumes failed or was blocked, so it never ran. Never a pass.</summary>
     Blocked,
+
+    /// <summary>
+    /// It ran and called <c>Assert.Ignore</c> - a contract naming an open known defect. Never a
+    /// pass, so it blocks its dependants, but it does not fail the leg.
+    /// </summary>
+    Ignored,
 }

@@ -67,6 +67,7 @@ public static class StoryReport
         ChapterStatus.Passed => "passed",
         ChapterStatus.StoodIn => "stood in",
         ChapterStatus.Failed => "FAILED",
+        ChapterStatus.Ignored => "ignored",
         _ => "BLOCKED",
     };
 

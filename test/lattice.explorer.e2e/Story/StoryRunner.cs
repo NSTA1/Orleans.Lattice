@@ -153,6 +153,10 @@ public sealed class StoryRunner
 
             return new ChapterResult(entry.Id, ChapterStatus.Passed, [], null, clock.Elapsed);
         }
+        catch (IgnoreException ex)
+        {
+            return new ChapterResult(entry.Id, ChapterStatus.Ignored, [], ex, clock.Elapsed);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException || !_session.CancellationToken.IsCancellationRequested)
         {
             return new ChapterResult(entry.Id, ChapterStatus.Failed, [], ex, clock.Elapsed);
