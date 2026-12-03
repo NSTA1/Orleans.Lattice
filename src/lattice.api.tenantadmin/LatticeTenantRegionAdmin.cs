@@ -159,7 +159,7 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
         // view, so a concurrent change from another writer is not silently
         // absent from the reported allowed set.
         var merged = changed
-            ? await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false)
+            ? await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false)
             : record;
 
         return new TenantRegionAuthorizationResult
@@ -264,7 +264,7 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
         var merged = record;
         if (added is not null || removed is not null)
         {
-            merged = await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+            merged = await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
 
             // Post-merge re-check of the last-resident-region invariant against
             // the registry's committed join. Only a call that removed something
@@ -324,7 +324,7 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
             merged.SetRegionStatus(removed[i], priorStatuses[i], _clock.Next(), _writerId);
         }
 
-        await _registry.PutAsync(merged, cancellationToken).ConfigureAwait(false);
+        await _registry.PutExistingAsync(merged, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

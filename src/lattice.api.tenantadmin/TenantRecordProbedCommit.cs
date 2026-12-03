@@ -33,11 +33,11 @@ internal static class TenantRecordProbedCommit
         if (registry is IGuardedTenantRegistry guarded)
         {
             var probe = new TenantStoredRecordProbe(storedMatches);
-            var merged = await guarded.PutProbedAsync(record, probe, validateMerged: null, cancellationToken).ConfigureAwait(false);
+            var merged = await TenantRegistryWrites.RequireExistingAsync(() => guarded.PutProbedAsync(record, probe, validateMerged: null, cancellationToken)).ConfigureAwait(false);
             return (merged, probe.Matched);
         }
 
-        var committed = await registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+        var committed = await registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
         return (committed, true);
     }
 }

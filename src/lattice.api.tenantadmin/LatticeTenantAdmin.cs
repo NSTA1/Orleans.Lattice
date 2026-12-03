@@ -211,7 +211,7 @@ internal sealed class LatticeTenantAdmin : ILatticeTenantAdmin
         // it composes with concurrent registry writes and a re-run of an already
         // interrupted delete is a stamp-advancing no-op.
         record.SetStatus(TenantStatus.Suspended, TenantRemovalStamp.ForStatus(_clock, record), _writerId);
-        await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+        await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
 
         // Cascade the delete to the tenant's trees before removing the definition,
         // so an interrupted delete leaves the registry record (a retriable state)
@@ -262,7 +262,7 @@ internal sealed class LatticeTenantAdmin : ILatticeTenantAdmin
         // stamp-advancing idempotent write.
         var applied = TenantQuotasMapping.ToQuotas(quotas);
         record.SetQuotas(applied, _clock.Next(), _writerId);
-        await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+        await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
 
         return new TenantQuotasUpdateResult
         {
@@ -313,7 +313,7 @@ internal sealed class LatticeTenantAdmin : ILatticeTenantAdmin
         }
 
         record.SetStatus(target, TenantRemovalStamp.ForStatus(_clock, record), _writerId);
-        var merged = await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+        var merged = await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
 
         // Report the status that landed, not the one requested: a later write racing
         // this one can still win the merge.

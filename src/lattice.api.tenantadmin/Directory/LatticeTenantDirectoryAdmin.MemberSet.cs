@@ -94,7 +94,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
                         memberCap);
 
                     record.AddMemberSubject(storedId, _clock.Next(), _writerId);
-                    var merged = await _registry.PutAsync(record, ct).ConfigureAwait(false);
+                    var merged = await _registry.PutExistingAsync(record, ct).ConfigureAwait(false);
 
                     // Verify-and-compensate on the committed join (see the type remarks):
                     // concurrent adds from stale reads can each pass the check above, and the
@@ -106,7 +106,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
                             async ct =>
                             {
                                 merged.RemoveMemberSubject(storedId, TenantRemovalStamp.ForMemberEntry(_clock, merged, storedId), _writerId);
-                                await _registry.PutAsync(merged, ct).ConfigureAwait(false);
+                                await _registry.PutExistingAsync(merged, ct).ConfigureAwait(false);
                             },
                             _logger,
                             tenant,

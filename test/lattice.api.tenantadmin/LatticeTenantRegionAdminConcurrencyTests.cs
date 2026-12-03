@@ -79,7 +79,7 @@ public sealed class LatticeTenantRegionAdminConcurrencyTests
 
         Assert.That(
             async () => await admin.SetResidencyAsync("acme", ["region-a", "region-b"]),
-            Throws.TypeOf<TenantRecordNotFoundException>());
+            Throws.TypeOf<TenantNotFoundException>(), "reported as the public not-found every binding maps (#6241)");
         Assert.That(registry.Peek(Acme.Value!), Is.Null, "the deleted tenant stays deleted");
     }
     [Test]

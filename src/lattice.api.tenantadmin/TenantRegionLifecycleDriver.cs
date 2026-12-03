@@ -159,7 +159,7 @@ internal sealed class TenantRegionLifecycleDriver
             return current;
         }
 
-        var merged = await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+        var merged = await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
         return merged.GetRegionStatus(regionId);
     }
 
@@ -188,7 +188,7 @@ internal sealed class TenantRegionLifecycleDriver
             return current;
         }
 
-        var merged = await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+        var merged = await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
         return merged.GetRegionStatus(regionId);
     }
 }

@@ -18,7 +18,7 @@ public sealed partial class LatticeTenantAccessAdminTests
 
         Assert.That(
             async () => await admin.AddAdminSubjectAsync(Tenant, "bob@example.com"),
-            Throws.TypeOf<TenantRecordNotFoundException>());
+            Throws.TypeOf<TenantNotFoundException>(), "reported as the public not-found every binding maps (#6241)");
         Assert.That(registry.Peek(Tenant), Is.Null, "the deleted tenant stays deleted");
     }
 }
