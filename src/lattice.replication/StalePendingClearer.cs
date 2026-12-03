@@ -73,44 +73,29 @@ internal static class StalePendingClearer
             ?? ShardMap.GetOrCreateDefaultShared(
                 LatticeConstants.DefaultVirtualShardCount,
                 LatticeConstants.DefaultShardCount);
-        var allSlots = new int[shardMap.VirtualShardCount];
-        for (var i = 0; i < allSlots.Length; i++)
-        {
-            allSlots[i] = i;
-        }
-
-        // Per leftover saga, the shards whose leaves hold a bucket of it.
+        // Per leftover saga, the shards whose leaves hold a bucket of it. Each
+        // shard's leaf chain is walked independently and concurrently (bounded);
+        // the per-shard results are then merged in shard order, so the map's
+        // insertion order - and with it the order sagas are settled below - is
+        // exactly what a shard-by-shard sequential walk produced.
+        var perShard = await WalkShardsAsync(
+            grainFactory, physicalTreeId, shardMap, cancellationToken,
+            m => m.TransactionId != Guid.Empty
+                && string.Equals(m.OriginClusterId, sourceClusterId, StringComparison.Ordinal)
+                && (onlyTransactions is null || onlyTransactions.Contains(m.TransactionId))
+                && (!carriedSagas.Contains(m.TransactionId) || decidedSagas.ContainsKey(m.TransactionId)))
+            .ConfigureAwait(false);
         var leftover = new Dictionary<Guid, List<int>>();
-        foreach (var shardIndex in shardMap.GetPhysicalShardIndices())
+        foreach (var (shardIndex, txids) in perShard)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{shardIndex}");
-            var leafId = await shard.GetLeftmostLeafIdAsync().ConfigureAwait(false);
-            while (leafId is not null)
+            foreach (var txid in txids)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId.Value);
-                var page = await leaf.GetPendingMutationsForSlotsAndNextSiblingAsync(allSlots, shardMap.VirtualShardCount).ConfigureAwait(false);
-                foreach (var m in page.Mutations)
+                if (!leftover.TryGetValue(txid, out var shards))
                 {
-                    if (m.TransactionId != Guid.Empty
-                        && string.Equals(m.OriginClusterId, sourceClusterId, StringComparison.Ordinal)
-                        && (onlyTransactions is null || onlyTransactions.Contains(m.TransactionId))
-                        && (!carriedSagas.Contains(m.TransactionId) || decidedSagas.ContainsKey(m.TransactionId)))
-                    {
-                        if (!leftover.TryGetValue(m.TransactionId, out var shards))
-                        {
-                            leftover[m.TransactionId] = shards = new List<int>();
-                        }
-
-                        if (!shards.Contains(shardIndex))
-                        {
-                            shards.Add(shardIndex);
-                        }
-                    }
+                    leftover[txid] = shards = new List<int>();
                 }
 
-                leafId = page.NextSibling;
+                shards.Add(shardIndex);
             }
         }
 
@@ -174,14 +159,56 @@ internal static class StalePendingClearer
             ?? ShardMap.GetOrCreateDefaultShared(
                 LatticeConstants.DefaultVirtualShardCount,
                 LatticeConstants.DefaultShardCount);
+        var perShard = await WalkShardsAsync(
+            grainFactory, physicalTreeId, shardMap, cancellationToken,
+            m => m.TransactionId != Guid.Empty
+                && string.Equals(m.OriginClusterId, sourceClusterId, StringComparison.Ordinal))
+            .ConfigureAwait(false);
+        foreach (var (_, txids) in perShard)
+        {
+            pending.UnionWith(txids);
+        }
+
+        return pending;
+    }
+
+    /// <summary>
+    /// Walks every physical shard's leaf chain, concurrently across shards and
+    /// bounded by <see cref="BoundedFanOut.DefaultWidth"/>, and returns per shard
+    /// (in the shard map's physical-index order) the distinct transaction ids of
+    /// the pending buckets <paramref name="match"/> accepts, in first-seen order.
+    /// </summary>
+    /// <remarks>
+    /// The shards' chains are disjoint and each is still walked strictly in
+    /// sibling order, so only the latency of the walk changes: a shard-by-shard
+    /// walk paid every shard's chain end to end, this one pays the longest
+    /// chain. Every leaf read is a pure read (no buckets are settled during the
+    /// walk), so overlapping them cannot reorder any write.
+    /// </remarks>
+    private static async Task<(int ShardIndex, List<Guid> TransactionIds)[]> WalkShardsAsync(
+        IGrainFactory grainFactory,
+        string physicalTreeId,
+        ShardMap shardMap,
+        CancellationToken cancellationToken,
+        Func<PendingMutationSnapshot, bool> match)
+    {
         var allSlots = new int[shardMap.VirtualShardCount];
         for (var i = 0; i < allSlots.Length; i++)
         {
             allSlots[i] = i;
         }
 
-        foreach (var shardIndex in shardMap.GetPhysicalShardIndices())
+        var shardIndices = shardMap.GetPhysicalShardIndices();
+        cancellationToken.ThrowIfCancellationRequested();
+        return await BoundedFanOut.RunAsync(
+            shardIndices.Count,
+            BoundedFanOut.DefaultWidth,
+            slot => WalkShardAsync(shardIndices[slot]),
+            cancellationToken).ConfigureAwait(false);
+
+        async Task<(int ShardIndex, List<Guid> TransactionIds)> WalkShardAsync(int shardIndex)
         {
+            var found = new List<Guid>();
             cancellationToken.ThrowIfCancellationRequested();
             var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{shardIndex}");
             var leafId = await shard.GetLeftmostLeafIdAsync().ConfigureAwait(false);
@@ -192,17 +219,16 @@ internal static class StalePendingClearer
                 var page = await leaf.GetPendingMutationsForSlotsAndNextSiblingAsync(allSlots, shardMap.VirtualShardCount).ConfigureAwait(false);
                 foreach (var m in page.Mutations)
                 {
-                    if (m.TransactionId != Guid.Empty
-                        && string.Equals(m.OriginClusterId, sourceClusterId, StringComparison.Ordinal))
+                    if (match(m) && !found.Contains(m.TransactionId))
                     {
-                        pending.Add(m.TransactionId);
+                        found.Add(m.TransactionId);
                     }
                 }
 
                 leafId = page.NextSibling;
             }
-        }
 
-        return pending;
+            return (shardIndex, found);
+        }
     }
 }

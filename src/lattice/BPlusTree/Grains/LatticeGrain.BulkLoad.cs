@@ -436,8 +436,10 @@ internal sealed partial class LatticeGrain
         cancellationToken.ThrowIfCancellationRequested();
         await EnforceWholeTreeAsync(LatticeOperation.Admin, cancellationToken);
         var registry = grainFactory.GetLatticeRegistry();
-        await EnsureRegisteredForConfigurationAsync(registry, nameof(SetPublishEventsEnabledAsync));
-        await registry.SetPublishEventsAsync(TreeId, enabled);
+        await SetConfigurationRegisteringAsync(
+            registry,
+            nameof(SetPublishEventsEnabledAsync),
+            r => r.SetPublishEventsAsync(TreeId, enabled));
         // Make sure this activation re-reads the registry next time it publishes
         // so the override takes effect immediately locally.
         _eventsGate.Invalidate();
@@ -453,8 +455,10 @@ internal sealed partial class LatticeGrain
         cancellationToken.ThrowIfCancellationRequested();
         await EnforceWholeTreeAsync(LatticeOperation.Admin, cancellationToken);
         var registry = grainFactory.GetLatticeRegistry();
-        await EnsureRegisteredForConfigurationAsync(registry, nameof(SetHistoryRetentionAsync));
-        await registry.SetHistoryRetentionAsync(TreeId, mode, window);
+        await SetConfigurationRegisteringAsync(
+            registry,
+            nameof(SetHistoryRetentionAsync),
+            r => r.SetHistoryRetentionAsync(TreeId, mode, window));
         LatticeMetrics.ConfigChanged.Add(1,
             new KeyValuePair<string, object?>(LatticeMetrics.TagTree, MetricTreeId),
             new KeyValuePair<string, object?>(LatticeMetrics.TagConfig, "history_retention"),
@@ -472,14 +476,30 @@ internal sealed partial class LatticeGrain
     /// a write, and registering it would silently undo the purge (issue #4219).
     /// Runs outside any registry turn, so the extra registry hops cannot re-enter
     /// it.
+    /// <para>
+    /// The setter is tried first, because it already refuses a missing row with
+    /// <see cref="LatticeTreeNotRegisteredException"/> before writing anything.
+    /// A registered tree - the common case - therefore costs one registry call
+    /// instead of an existence probe plus the setter. Only on that refusal is the
+    /// purge checked, the id registered and the setter retried.
+    /// </para>
     /// </summary>
-    private async Task EnsureRegisteredForConfigurationAsync(ILatticeRegistry registry, string operation)
+    private async Task SetConfigurationRegisteringAsync(
+        ILatticeRegistry registry, string operation, Func<ILatticeRegistry, Task> setter)
     {
-        if (await registry.ExistsAsync(TreeId))
+        try
+        {
+            await setter(registry);
             return;
+        }
+        catch (LatticeTreeNotRegisteredException)
+        {
+        }
+
         if (await PurgedTreeRegistrationGuard.IsPurgedAsync(grainFactory, TreeId))
             throw new LatticeTreeNotRegisteredException(TreeId, operation);
         await registry.RegisterAsync(TreeId);
+        await setter(registry);
     }
 
     public async Task<HistoryRetentionSettings> GetHistoryRetentionAsync(CancellationToken cancellationToken = default)
