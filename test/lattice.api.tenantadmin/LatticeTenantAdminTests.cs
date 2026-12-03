@@ -544,6 +544,27 @@ public sealed partial class LatticeTenantAdminTests
     }
 
     [Test]
+    public void SetTenantQuotasAsync_of_a_tenant_deleted_mid_write_reports_it_not_found()
+    {
+        // The tenant is deleted between the facade's read and its write. The
+        // registry refuses the update with its internal not-found; the facade must
+        // report the public TenantNotFoundException every binding maps (#6241).
+        var registry = new DeletingTenantRegistry(Tenant);
+        registry.Seed(ActiveRecord(Tenant));
+        var facade = new LatticeTenantAdmin(
+            registry,
+            new TenantAdminAccessAuthorizer(new FixedGate(true), null),
+            new IncrementingClock(),
+            new StubCascade(0),
+            Options.Create(new ClusterOptions()),
+            null);
+
+        Assert.That(async () => await facade.SetTenantQuotasAsync(Tenant, TenantQuotasDescriptor.Unbounded),
+            Throws.TypeOf<TenantNotFoundException>());
+        Assert.That(registry.Peek(Tenant), Is.Null, "the deleted tenant stays deleted");
+    }
+
+    [Test]
     public void SetTenantQuotasAsync_of_the_reserved_default_tenant_is_rejected()
     {
         var registry = new FakeTenantRegistry();

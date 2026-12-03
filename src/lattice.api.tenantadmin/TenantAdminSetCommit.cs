@@ -72,8 +72,8 @@ internal static class TenantAdminSetCommit
         if (registry is IGuardedTenantRegistry guarded)
         {
             return probe is null
-                ? await guarded.PutGuardedAsync(record, Guard, cancellationToken).ConfigureAwait(false)
-                : await guarded.PutProbedAsync(record, probe, Guard, cancellationToken).ConfigureAwait(false);
+                ? await TenantRegistryWrites.RequireExistingAsync(() => guarded.PutGuardedAsync(record, Guard, cancellationToken)).ConfigureAwait(false)
+                : await TenantRegistryWrites.RequireExistingAsync(() => guarded.PutProbedAsync(record, probe, Guard, cancellationToken)).ConfigureAwait(false);
         }
 
         var fresh = await registry.GetAsync(record.Id, cancellationToken).ConfigureAwait(false);
@@ -83,14 +83,14 @@ internal static class TenantAdminSetCommit
             Guard(current.Clone().MergeFrom(record));
         }
 
-        var committed = await registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+        var committed = await registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
         if (committed.AdmissibleAdminSubjectCount == 0)
         {
             committed.AddAdminSubject(
                 removedAdminEntry,
                 HybridLogicalClock.Tick(Later(clock.Next(), record.Subjects[removedAdminEntry].Clock)),
                 writerId);
-            await registry.PutAsync(committed, cancellationToken).ConfigureAwait(false);
+            await registry.PutExistingAsync(committed, cancellationToken).ConfigureAwait(false);
             throw new TenantLastAdminSubjectException(tenantId, removedAdminEntry);
         }
 

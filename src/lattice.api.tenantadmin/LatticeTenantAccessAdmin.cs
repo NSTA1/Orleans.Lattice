@@ -194,7 +194,7 @@ internal sealed class LatticeTenantAccessAdmin : ILatticeTenantAccessAdmin
         // join, so the response is built from the merged record rather than this
         // caller's pre-merge local view - a concurrent membership write from
         // another replica is therefore reflected instead of silently dropped.
-        var merged = await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+        var merged = await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
 
         return new TenantAdminSubjectChangeResult
         {

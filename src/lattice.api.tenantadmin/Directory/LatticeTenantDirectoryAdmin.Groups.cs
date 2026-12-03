@@ -218,7 +218,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
 
         if (!inAdminSet)
         {
-            await _registry.PutAsync(record, cancellationToken).ConfigureAwait(false);
+            await _registry.PutExistingAsync(record, cancellationToken).ConfigureAwait(false);
             return;
         }
 

@@ -415,7 +415,7 @@ internal sealed class LatticeTenantGrantAdmin : ILatticeTenantGrantAdmin
                     cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (TenantRecordNotFoundException)
+        catch (TenantNotFoundException)
         {
             // The granting tenant was deleted after its record was read. The update
             // is refused rather than re-creating it, and the outcome is reported
