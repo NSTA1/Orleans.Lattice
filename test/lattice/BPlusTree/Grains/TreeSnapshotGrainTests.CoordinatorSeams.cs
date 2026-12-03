@@ -61,6 +61,8 @@ public partial class TreeSnapshotGrainTests
         var registry = Substitute.For<ILatticeRegistry>();
         grainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
         registry.ExistsAsync(Arg.Any<string>()).Returns(false);
+        registry.RegisterAndGetEntryAsync(Arg.Any<string>(), Arg.Any<TreeRegistryEntry?>())
+            .Returns(c => Task.FromResult<(bool, TreeRegistryEntry?)>((true, c.ArgAt<TreeRegistryEntry?>(1))));
         registry.GetEntryAsync(Arg.Any<string>()).Returns(Task.FromResult<TreeRegistryEntry?>(
             new TreeRegistryEntry
             {

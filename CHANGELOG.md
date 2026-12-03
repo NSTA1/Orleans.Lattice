@@ -28,6 +28,11 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 - **Formal - MCP tool authorization model.** MCP tool advertisement and invocation are model-checked in lock-step across policy changes: one ungated meta-tool, the per-tool minimum, cluster-wide-only telemetry tools and a validated active tenant. ([#6052](https://github.com/NSTA1/Orleans.Lattice/issues/6052)) (`repository-wide`)
 - **Formal - Coordinated-restore peer authority model.** A restore participant's authority is model-checked: system origin only for a credential-bound current peer on enrolled trees and sources, no backup-existence oracle, own-saga commits only once decided, and no stranded write fence. ([#6192](https://github.com/NSTA1/Orleans.Lattice/issues/6192)) (`repository-wide`)
 
+### Changed
+
+- **Performance - Fewer registry hops on config and snapshot starts.** Setting a tree's event publishing or history retention calls the registry setter directly, registering only a missing tree, and a snapshot registers its destination in one call that also refuses an existing one. ([#6299](https://github.com/NSTA1/Orleans.Lattice/pull/6299)) (`Orleans.Lattice`)
+- **Performance - Stale-pending clears walk shards concurrently.** Reseed drain and peer decommission walk every shard's leaf chain at once, bounded at 32, instead of shard by shard; sagas still settle in the same order. ([#6299](https://github.com/NSTA1/Orleans.Lattice/pull/6299)) (`Orleans.Lattice.Replication`)
+
 ### Fixed
 
 - **Scan - Scans no longer skip a leaf after a misrouted seek.** A scan page now checks that the leaf it lands on covers its start key and steps along the leaf chain to the owning leaf when it does not, so a stale route can no longer drop that leaf's rows. ([#5615](https://github.com/NSTA1/Orleans.Lattice/issues/5615)) (`Orleans.Lattice`)
