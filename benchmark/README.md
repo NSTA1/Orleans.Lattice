@@ -722,7 +722,7 @@ single-silo replay. The rig scripts and their parameters are described in
 [`azure-throughput/README.md`](azure-throughput/README.md#layer-3-multi-silo-azure-container-apps).
 
 A companion driver, `tree-size-report.ps1`, uses the same Layer 3 rig to measure how
-point-read latency changes as one tree grows (1 M to 30 M keys by default, at 1, 2 and 4
+point-read latency changes as one tree grows (1 M to 10 M keys by default, at 1, 2 and 4
 silos, plus seed timing) and rewrites
 [`docs/lattice/performance-tree-size.md`](../docs/lattice/performance-tree-size.md); see
 [`azure-throughput/README.md`](azure-throughput/README.md#tree-size-sweep).

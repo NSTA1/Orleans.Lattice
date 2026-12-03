@@ -372,7 +372,8 @@ Use these documents for day-to-day use and operations:
 - [Benchmarks](docs/lattice/benchmarks.md) - prerequisites, running benchmarks, interpreting results.
 - [Performance: single-silo guide](docs/lattice/performance-single-silo.md) - approximate single-silo throughput and latency, measured against real Azure Tables.
 - [Performance: multi-silo scaling guide](docs/lattice/performance-multi-silo.md) - how that throughput responds as silos are added.
-- [Performance: tree size](docs/lattice/performance-tree-size.md) - how point-read latency changes as one tree grows to 30 million keys, and how long a bulk seed takes.- Performance methodology - how each performance table is produced and how to read it: [Layer 1](docs/lattice/performance-methodology-layer1.md) (in-process cost per call), [Layer 2](docs/lattice/performance-methodology-layer2.md) (one silo on Azure Tables), and [Layer 3](docs/lattice/performance-methodology-layer3.md) (scaling from one to eight silos).
+- [Performance: tree size](docs/lattice/performance-tree-size.md) - how point-read latency changes as one tree grows to 10 million keys, and how long a bulk seed takes.
+- Performance methodology - how each performance table is produced and how to read it: [Layer 1](docs/lattice/performance-methodology-layer1.md) (in-process cost per call), [Layer 2](docs/lattice/performance-methodology-layer2.md) (one silo on Azure Tables), [Layer 3](docs/lattice/performance-methodology-layer3.md) (scaling from one to eight silos), and [tree size](docs/lattice/performance-methodology-tree-size.md) (point-read latency as one tree grows).
 - [Troubleshooting](docs/lattice/troubleshooting.md) - symptom-driven diagnosis: reading a `DiagnoseAsync` report, storage-provider write failures, split activity, slow scans, and stale reads.
 
 For internals (the "how"):

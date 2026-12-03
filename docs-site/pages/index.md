@@ -64,7 +64,7 @@ FORM: Order diagram, candidate 7 of 7, seed a5e4ebc3. Staging: one proportional 
 2. [Tree sizing](docs/lattice/tree-sizing.md) Resize a live tree's leaf and internal-node limits, with an undo window.
 3. [WAL tuning](docs/lattice/wal-tuning.md) How the write-ahead log's concurrency limits meet a durable backend's throughput envelope.
 4. [Multi-silo scaling](docs/lattice/performance-multi-silo.md) What each workload gains as silos are added, measured on real Azure Storage.
-5. [Tree size](docs/lattice/performance-tree-size.md) How point-read latency changes as one tree grows to 30 million keys.
+5. [Tree size](docs/lattice/performance-tree-size.md) How point-read latency changes as one tree grows to 10 million keys.
 6. [Metrics](docs/lattice/metrics.md) Runtime telemetry through `System.Diagnostics.Metrics`, for any OpenTelemetry exporter.
 7. [Dashboards](docs/lattice.dashboards/README.md) Bundled Grafana dashboards for the Lattice meters.
 8. [Troubleshooting](docs/lattice/troubleshooting.md) Symptom-driven diagnosis, starting from a `DiagnoseAsync` report.

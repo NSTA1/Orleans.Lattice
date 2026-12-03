@@ -629,8 +629,8 @@ throughput sweeps: how point-read latency changes as **one tree grows**. It driv
   `[producer] tree-size-rung index=.. rung=.. phase=seed|measure|end` markers, and the
   driver splits the cohort log on them. A run ends with
   `[producer] tree-size-ladder complete rungs=.. seeded=..`.
-- **Ladder** (`-Sizes`, default 1 M, 3 M, 10 M, 30 M keys) at 1 silo.
-- **Silo axis** (`-SiloAxisSizes`, default 1 M, 10 M, 30 M, at `-SiloCounts` 2 and 4,
+- **Ladder** (`-Sizes`, default 1 M, 3 M, 6 M, 10 M keys) at 1 silo.
+- **Silo axis** (`-SiloAxisSizes`, default 1 M and 10 M, at `-SiloCounts` 2 and 4,
   plus the 1-silo ladder), with the offered load per silo held constant.
 - **Seed timing.** Every rung's seed line records its `elapsedMs`, so each cohort also
   yields the cumulative time to seed every size at its silo count.
@@ -652,8 +652,8 @@ only when no chunk lands for that long, and `-PreseedKeysPerSecFloor` (default 2
 sizes the execution ceiling. `-GrainCollectionAgeSec` (default 0, the Orleans default)
 sets the silos' `BENCH_GRAIN_COLLECTION_AGE_SEC`. A short age speeds a large seed, because
 leaves the seed has passed deactivate instead of running their periodic timers, but leave
-it unset for published numbers: a bulk-loaded leaf has no persisted checkpoint, so each
-reactivation replays its whole WAL partition, and at 60 s the 3 M-key read p95 rose to
+it unset for published numbers: a bulk-loaded leaf's checkpoint is the WAL position at which it was loaded, so
+each reactivation replays its partition from there, and at 60 s the 3 M-key read p95 rose to
 10-24 s.
 
 **Consistency, not just latency.** Every read is also checked for correctness, and

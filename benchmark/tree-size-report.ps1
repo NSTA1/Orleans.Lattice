@@ -16,13 +16,13 @@
 	which this script uses to split the cohort log into one segment per rung.
 
 	Measuring on warm silos is deliberate: a bulk-loaded tree opened by freshly
-	started silos replays its WAL leaf by leaf, serialised per partition, so a
+	started silos replays the WAL appended since each leaf's load, leaf by leaf, serialised per partition, so a
 	cold cluster measures recovery rather than steady-state reads.
 
 	Three generated blocks are rendered into docs/lattice/performance-tree-size.md:
 
-	  treesize        - the one-silo ladder (-Sizes): seed segment, seed time and
-	                    read p50/p95/p99 per rung.
+	  treesize        - the -LadderSilos ladder (-Sizes): seed time and rate, read
+	                    p50/p95/p99/p99.9 and peak silo CPU and memory per rung.
 	  treesize-silos  - read p95 (p50) per tree size (-SiloAxisSizes) and silo
 	                    count (-SiloCounts), same offered load per silo.
 	  treesize-seed   - cumulative seed time to reach each -SiloAxisSizes size,
@@ -35,8 +35,8 @@
 [CmdletBinding()]
 param(
 	[string] $NamePrefix,
-	[int[]] $Sizes = @(1000000, 3000000, 10000000, 30000000),
-	[int[]] $SiloAxisSizes = @(1000000, 10000000, 30000000),
+	[int[]] $Sizes = @(1000000, 3000000, 6000000, 10000000),
+	[int[]] $SiloAxisSizes = @(1000000, 10000000),
 	[int[]] $SiloCounts = @(1, 2, 4),
 	# The silo count that runs the full -Sizes ladder (the main table and its knee); the
 	# other -SiloCounts run only -SiloAxisSizes. Must be one of -SiloCounts.
@@ -53,11 +53,12 @@ param(
 	[double] $DegradeFactor = 2.0,
 	[string] $WorkloadMode = 'get-point',
 	# Silo grain collection age (BENCH_GRAIN_COLLECTION_AGE_SEC); 0 keeps the Orleans
-	# default. A short age speeds a large seed, but a bulk-loaded leaf has no persisted
-	# checkpoint, so every reactivation replays its WAL partition and the read
+	# default. A short age speeds a large seed, but a bulk-loaded leaf's checkpoint is
+	# the WAL position it was loaded at, so every reactivation replays the WAL since and the read
 	# measurement collapses. Leave it at 0 for published numbers.
 	[int] $GrainCollectionAgeSec = 0,
-	# Fail a rung's seed only when no chunk lands for this long.
+	# Fail a rung's seed when no chunk lands for this long (a chunk that fails eight times,
+	# or with a non-transient error, also fails it).
 	[int] $PreseedStallSec = 900,
 	# Seed rate the execution ceiling assumes (keys/s).
 	[int] $PreseedKeysPerSecFloor = 250,
@@ -443,17 +444,6 @@ function Get-TreeSizeKneeFactor {
 	return [double]$f
 }
 
-function Get-TreeSizeVerdict {
-	<# The 'Degraded vs baseline' cell: INCONSISTENT, baseline, yes or no ('wide' appended when the band is wide). #>
-	param($Rung, $Baseline, [double] $KneeFactor = 1.5, [switch] $IsBaseline)
-	if (-not (Test-TreeSizeRungConsistent $Rung)) { return 'INCONSISTENT' }
-	$v = if ($IsBaseline -or $null -eq $Baseline) { 'baseline' }
-		elseif (Test-TreeSizeDegraded -Rung $Rung -Baseline $Baseline -KneeFactor $KneeFactor) { 'yes' }
-		else { 'no' }
-	if ([bool](Get-StateValue -Container $Rung -Key 'spreadWide')) { $v += ' (wide)' }
-	return $v
-}
-
 function Format-TreeSizeP95 {
 	<# Read p95, with the repeat range when more than one repeat was merged. #>
 	param($Rung)
@@ -636,8 +626,8 @@ function Render-TreeSizeLadder {
 	if ($null -ne $base) { $meta['baseline'] = Format-SizeTag $base.Size; $meta['baselineP95Ms'] = '{0:0.###}' -f [double]$base.Rung.p95Ms }
 	$meta['methodology'] = 'one producer execution grows a fresh tree on ' + $phrase + ' rung by rung with bulk-append seeding of only the new keys, then reads uniformly over every seeded key on the same warm cluster; read latency is the producer-side per-key GetAsync latency over t>=15s of each rung, quantiles are histogram bucket upper edges; peak silo CPU and memory are the highest one-minute Azure Monitor UsageNanoCores and WorkingSetBytes maxima between the rung seed and end markers, as a share of the replica limit'
 	$sb = [System.Text.StringBuilder]::new()
-	[void]$sb.Append('| Tree size | Seed segment | Seed time | Seed rate (keys/s) | Read p50 | Read p95 | Read p99 | Read p99.9 | Reads measured | Peak silo CPU | Peak silo memory | Degraded vs baseline |').Append($nl)
-	[void]$sb.Append('|----------:|-------------:|----------:|-------------------:|---------:|---------:|---------:|-----------:|---------------:|--------------:|-----------------:|:-----------------:|').Append($nl)
+	[void]$sb.Append('| Tree size | Seed segment | Seed time | Seed rate (keys/s) | Read p50 | Read p95 | Read p99 | Read p99.9 | Reads measured | Peak silo CPU | Peak silo memory |').Append($nl)
+	[void]$sb.Append('|----------:|-------------:|----------:|-------------------:|---------:|---------:|---------:|-----------:|---------------:|--------------:|-----------------:|').Append($nl)
 	$n = 0
 	foreach ($size in $sizes) {
 		$rung = Get-TreeSizeRung -State $State -Silos $ls -Size $size
@@ -648,14 +638,14 @@ function Render-TreeSizeLadder {
 			$seedRate = Format-Rate $rung.seedSegmentEntries $rung.seedElapsedMs
 		}
 		if (-not (Test-TreeSizeRungConsistent $rung)) {
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-Ms $rung.p95Ms) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $(if ($null -ne $rung.readCount) { '{0:N0}' -f [long]$rung.readCount } else { '-' }) | $(Format-TreeSizeCpu $rung) | $(Format-TreeSizeMem $rung) | INCONSISTENT |").Append($nl)
+			[void]$sb.Append("| $(Format-TreeSize $size) INCONSISTENT | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-Ms $rung.p95Ms) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $(if ($null -ne $rung.readCount) { '{0:N0}' -f [long]$rung.readCount } else { '-' }) | $(Format-TreeSizeCpu $rung) | $(Format-TreeSizeMem $rung) |").Append($nl)
 		} elseif (Test-TreeSizeMeasureUsable $rung) {
 			$n++
-			$isBase = ($null -ne $base -and [long]$size -eq $base.Size)
-			$ok = Get-TreeSizeVerdict -Rung $rung -Baseline $(if ($null -ne $base) { $base.Rung } else { $null }) -KneeFactor $factor -IsBaseline:$isBase
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $(Format-TreeSizeP95 $rung) | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $('{0:N0}' -f [long]$rung.readCount) | $(Format-TreeSizeCpu $rung) | $(Format-TreeSizeMem $rung) | $ok |").Append($nl)
+			$p95 = Format-TreeSizeP95 $rung
+			if ([bool](Get-StateValue -Container $rung -Key 'spreadWide')) { $p95 += ' (wide)' }
+			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | $(Format-Ms $rung.p50Ms) | $p95 | $(Format-Ms $rung.p99Ms) | $(Format-Ms (Get-StateValue -Container $rung -Key 'p999Ms')) | $('{0:N0}' -f [long]$rung.readCount) | $(Format-TreeSizeCpu $rung) | $(Format-TreeSizeMem $rung) |").Append($nl)
 		} else {
-			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | _not measured_ | _not measured_ | _not measured_ | _not measured_ | - | - | - | - |").Append($nl)
+			[void]$sb.Append("| $(Format-TreeSize $size) | $segment | $seedTime | $seedRate | _not measured_ | _not measured_ | _not measured_ | _not measured_ | - | - | - |").Append($nl)
 		}
 	}
 	$meta['cohortN'] = "$n"
@@ -741,7 +731,11 @@ function Render-TreeSizeNote {
 	$lead = "> Measured $($Meta['rowsMeasured']) on Azure Container Apps (Consumption) in $($Meta['region']) (.NET $($Meta['dotnet'])) at git sha $($Meta['gitSha']), n=$($Meta['cohortN'])"
 	$cohorts = if ($Meta.Contains('repeats')) { "$($Meta['repeats']) ladder cohorts" } else { 'one ladder cohort' }
 	switch ($Layer) {
-		'treesize' { return "$lead rungs of $cohorts$(if ($Meta.Contains('repeats')) { ', each rung the median of the cohorts' }). Each rung offers $($Meta['vehiclesPerSilo']) vehicles x $($Meta['tickHz']) Hz of point reads for $($Meta['durationSec']) s on the warm silo that seeded it." }
+		'treesize' {
+			$silos = if ($Meta.Contains('ladderSilos')) { [long]$Meta['ladderSilos'] } else { 1L }
+			$readsPerSec = ([long]$Meta['vehiclesPerSilo'] * [long]$Meta['tickHz'] * $silos).ToString('N0', [Globalization.CultureInfo]::InvariantCulture)
+			return "$lead rungs of $cohorts$(if ($Meta.Contains('repeats')) { ', each rung the median of the cohorts' }). Each rung offers $readsPerSec point reads/s for $($Meta['durationSec']) s on the warm silos that seeded it."
+		}
 		'treesize-silos' { return "$lead cells, silo counts $($Meta['siloCounts']), $cohorts per silo count. Offered load scales with the silo count; all silo counts share one Azure Storage account." }
 		'treesize-seed' { return "$lead cells, silo counts $($Meta['siloCounts']); every silo count seeded its own fresh tree on one Azure Storage account." }
 		default { throw "Unknown layer '$Layer'" }
@@ -763,10 +757,16 @@ function Update-TreeSizeDoc {
 	param([Parameter(Mandatory)][string] $Content, [Parameter(Mandatory)] $State)
 	$ladder = Render-TreeSizeLadder -State $State
 	$Content = Set-TreeSizeBlock -Content $Content -Layer 'treesize' -Block $ladder.Block -Note (Render-TreeSizeNote -Layer 'treesize' -Meta $ladder.Meta)
-	$silos = Render-TreeSizeSilos -State $State
-	$Content = Set-TreeSizeBlock -Content $Content -Layer 'treesize-silos' -Block $silos.Block -Note (Render-TreeSizeNote -Layer 'treesize-silos' -Meta $silos.Meta)
-	$seed = Render-TreeSizeSeed -State $State
-	$Content = Set-TreeSizeBlock -Content $Content -Layer 'treesize-seed' -Block $seed.Block -Note (Render-TreeSizeNote -Layer 'treesize-seed' -Meta $seed.Meta)
+	# The silo-axis and seed blocks are optional: the published page carries only
+	# the ladder, so each is rendered only where its marker pair is present.
+	if ($Content.Contains('<!-- perf-table:treesize-silos:start')) {
+		$silos = Render-TreeSizeSilos -State $State
+		$Content = Set-TreeSizeBlock -Content $Content -Layer 'treesize-silos' -Block $silos.Block -Note (Render-TreeSizeNote -Layer 'treesize-silos' -Meta $silos.Meta)
+	}
+	if ($Content.Contains('<!-- perf-table:treesize-seed:start')) {
+		$seed = Render-TreeSizeSeed -State $State
+		$Content = Set-TreeSizeBlock -Content $Content -Layer 'treesize-seed' -Block $seed.Block -Note (Render-TreeSizeNote -Layer 'treesize-seed' -Meta $seed.Meta)
+	}
 	return $Content
 }
 

@@ -16,7 +16,9 @@ This page shows what adding silos buys: the same workloads as the
 than the cluster can complete, so every figure is the cluster's limit at that
 size. Each cell is the median of up to three 45-second runs, called cohorts;
 [how Layer 3 is measured](performance-methodology-layer3.md) explains the rig,
-the method and what bounds the results.
+the method and what bounds the results. For how point-read latency holds up
+as one tree grows to millions of keys on the same rig, see
+[tree-size read latency](performance-tree-size.md).
 
 Read the shape of each curve rather than its absolute level. The rig holds
 everything but the silo count constant (one storage account, a fixed shard

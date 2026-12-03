@@ -344,16 +344,16 @@ same load per silo.
 | `-DeferHarvest` | off | Return once the producer has finished and the silos are parked, with `PendingHarvestPath` on the returned object; run `complete-cohort-aca.ps1 -PendingHarvestPath <path>` later to harvest, grade and write the log. The harvest is pinned to the cohort's execution name and silo revision, so its timing changes nothing measured. |
 | `-PreseedKeyCount <N>` / `-PreseedStartOffset <N>` | `0` / `0` | Read modes only: `BENCH_PRESEED_KEY_COUNT` / `BENCH_PRESEED_START_OFFSET` on the producer. Seed `N` keys (`0` = the fleet) starting at key index `offset`, so a cohort extends a tree an earlier cohort seeded (pair with the same `-TreeId`, `-WalTable`, `-GrainStateTable` and `-ResetStorage:$false`, which also suffixes `BENCH_CLUSTER_ID` with a per-cohort stamp). The execution ceiling and the job's `--replica-timeout` widen by the seed's keys over 300 k. |
 | `-PreseedSkip` | off | Read modes only: `BENCH_PRESEED_SKIP=1`, reuse the tree as already seeded to `-PreseedKeyCount` (`[producer] preseed ... method=reuse segmentEntries=0`). |
-| `-PreseedStallSec <0..86400>` / `-PreseedKeysPerSecFloor <10..100000>` | `0` / `1000` | Read modes only. `BENCH_PRESEED_STALL_SEC` on the producer: fail the seed only when no chunk has landed for that long (`0` = off). The execution ceiling and `--replica-timeout` (capped at 86,400 s) are sized for the seed at the rate floor. |
+| `-PreseedStallSec <0..86400>` / `-PreseedKeysPerSecFloor <10..100000>` | `0` / `1000` | Read modes only. `BENCH_PRESEED_STALL_SEC` on the producer: fail the seed when no chunk has landed for that long (`0` = off); a chunk that fails eight times, or with a non-transient error, also fails it. The execution ceiling and `--replica-timeout` (capped at 86,400 s) are sized for the seed at the rate floor. |
 | `-ReadKeySpace <N>` | `0` | `BENCH_READ_KEY_SPACE`: read modes stride over `N` seeded keys rather than the fleet's own (`0` = the fleet). |
 | `-TreeSizeLadder <csv>` | `''` | Read modes only: `BENCH_TREE_SIZE_LADDER`, strictly ascending tree sizes. One producer execution grows one tree to each size (bulk-appending only new keys) and reads `-DurationSec` over every seeded key after each, on the same warm silos. Supersedes the four preseed/read-space options. Ceiling and `--replica-timeout` widen for the largest seed plus every measurement. |
 
 **Tree-size sweep (`benchmark/tree-size-report.ps1 -NamePrefix <prefix>`).** Runs one
 `run-cohort-aca.ps1 -TreeSizeLadder` cohort per silo count: the `-LadderSilos` cohort (default 1,
 and it must be one of `-SiloCounts`) walks `-Sizes`
-(default 1 M, 3 M, 10 M, 30 M keys) and carries the main table and its knee; the other
+(default 1 M, 3 M, 6 M, 10 M keys) and carries the main table and its knee; the other
 `-SiloCounts` (default 1, 2, 4) walk `-SiloAxisSizes`
-(1 M, 10 M, 30 M). `-SiloCounts 4 -LadderSilos 4` runs the whole ladder on four silos only;
+(1 M, 10 M). `-SiloCounts 4 -LadderSilos 4` runs the whole ladder on four silos only;
 `-Resume` refuses a `-LadderSilos` that differs from the state's. Measurement is on warm silos by design: re-reading a bulk-loaded tree on a
 freshly started cluster cold-replays the WAL leaf by leaf and grades `WEDGE`. The driver splits
 each cohort log on `[producer] tree-size-rung index=.. rung=.. phase=seed|measure|end utc=<ISO-8601>`
@@ -361,14 +361,14 @@ markers (logs without `utc=` still parse; they just get no resource peaks);
 each rung's seed line gives seed timing per silo count and size. It
 publishes `docs/lattice/performance-tree-size.md` from the producer's
 `[producer] read-latency-final window=total|steady unit=key|batch count=.. p50Ms=.. p95Ms=.. p99Ms=.. p999Ms=.. maxMs=..`
-lines (steady preferred; the table shows p50/p95/p99/p99.9, not max) and the seed line's
+lines (the steady window is used; the table shows p50/p95/p99/p99.9, not max) and the seed line's
 `elapsedMs=.. segmentStart=.. segmentEntries=..`. Its Peak silo CPU and Peak silo memory
 columns take the highest per-minute value of the cohort's `[silo-resources]` line between a
 rung's `seed` and `end` markers (inclusive, minute granularity), shown as cores / GiB and a share
 of the replica limit; a rung with no markers' `utc=` or an `unavailable=` line renders `n/a`;
-`-DegradeP95Ms` (default 5) marks the largest size whose p95 stays within it.
+`-DegradeP95Ms` is retired: the knee is the first rung whose p95 is at least `-KneeFactor` (1.5) x the baseline's.
 `-PreseedStallSec` (900) and `-PreseedKeysPerSecFloor` (250) pass through to each cohort, and
-`-GrainCollectionAgeSec` (60) sets the silos' `BENCH_GRAIN_COLLECTION_AGE_SEC`. State is
+`-GrainCollectionAgeSec` (0, the Orleans default) sets the silos' `BENCH_GRAIN_COLLECTION_AGE_SEC`. State is
 `benchmark/.run/tree-size-report/<prefix>/state.json`; `-Resume`, `-DryRun` and
 `-SkipDocUpdate` behave as on `performance-report.ps1`.
 

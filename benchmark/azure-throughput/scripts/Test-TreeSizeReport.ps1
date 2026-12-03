@@ -183,7 +183,7 @@ try {
     $ladder = Render-TreeSizeLadder -State $state
     Assert-Case 'ladder cohortN' ($ladder.CohortN -eq 3)
     Assert-Case 'ladder summary' ($ladder.Block -match 'stayed within 1.5x of its 1 M-key baseline \(2.00 ms\) up to 3 M keys and degraded at 10 M')
-    Assert-Case 'ladder row' ($ladder.Block -match '\| 10 M \| 7 M \| 5 min 00 s \| 23,333 \| 1.00 ms \| 9.00 ms \| 18.0 ms \| 27.0 ms \| 1,000 \| n/a \| n/a \| yes \|')
+    Assert-Case 'ladder row' ($ladder.Block -match '(?m)\| 10 M \| 7 M \| 5 min 00 s \| 23,333 \| 1.00 ms \| 9.00 ms \| 18.0 ms \| 27.0 ms \| 1,000 \| n/a \| n/a \|\r?$')
     Assert-Case 'ladder CRLF header' ($ladder.Block.StartsWith("<!-- perf-table:treesize:start`r`n  schema=v1`r`n"))
 
     $silos = Render-TreeSizeSilos -State $state
@@ -229,7 +229,6 @@ try {
     Assert-Case 'no verify line is consistent' (Test-TreeSizeRungConsistent $r1)
     $missingRung = New-Rung 0 100000 9000 2.0; $missingRung['verifyMismatch'] = 0; $missingRung['verifyMissing'] = 1
     Assert-Case 'missing key is inconsistent' (-not (Test-TreeSizeRungConsistent $missingRung))
-    Assert-Case 'inconsistent verdict' ((Get-TreeSizeVerdict -Rung $v1 -Baseline $null) -eq 'INCONSISTENT')
     Assert-Case 'inconsistent repeat wins merge' ((Merge-TreeSizeRepeats -Samples @((New-Rung 0 1 1 1.0), $missingRung, (New-Rung 0 1 1 1.0))) -eq $missingRung)
 
     $bad = [ordered]@{}; foreach ($k in $state.Keys) { $bad[$k] = $state[$k] }
@@ -238,7 +237,7 @@ try {
     $badKnee = Get-TreeSizeKnee -State $bad
     Assert-Case 'knee skips inconsistent rung' ($badKnee.Within -eq 1000000 -and $badKnee.Exceeded -eq 10000000)
     Assert-Case 'inconsistent rung not usable' ((Get-TreeSizeUsableRungCount -Cohort $bad.cohorts['ladder-n1'] -Ladder @(1000000, 3000000, 10000000)) -eq 2)
-    Assert-Case 'inconsistent row rendered' ((Render-TreeSizeLadder -State $bad).Block -match '\| 3 M \|[^\r\n]*\| INCONSISTENT \|')
+    Assert-Case 'inconsistent row rendered' ((Render-TreeSizeLadder -State $bad).Block -match '\| 3 M INCONSISTENT \|')
     Assert-Case 'cohort inconsistent detected' (Test-TreeSizeCohortInconsistent $bad.cohorts['ladder-n1'])
     Assert-Case 'clean cohort not inconsistent' (-not (Test-TreeSizeCohortInconsistent $state.cohorts['ladder-n1']) -and -not (Test-TreeSizeCohortInconsistent $null))
 
@@ -258,11 +257,10 @@ try {
     Assert-Case 'repeat range' ($m1.p95MinMs -eq 2.0 -and $m1.p95MaxMs -eq 2.2 -and -not $m1.spreadWide)
     $m3 = Get-TreeSizeRung -State $rep -Silos 1 -Size 3000000
     Assert-Case 'wide spread flagged' ($m3.spreadWide -and $m3.p95Ms -eq 4.2)
-    Assert-Case 'wide degraded verdict' ((Get-TreeSizeVerdict -Rung $m3 -Baseline $m1 -KneeFactor 1.5) -eq 'yes (wide)')
     $repBlock = (Render-TreeSizeLadder -State $rep).Block
     Assert-Case 'range rendered' ($repBlock -match '2\.10 ms \[2\.00 ms - 2\.20 ms, n=3\]')
-    Assert-Case 'wide rendered' ($repBlock -match '\| 3 M \|[^\r\n]*\| yes \(wide\) \|')
-    Assert-Case 'baseline rendered' ($repBlock -match '\| 1 M \|[^\r\n]*\| baseline \|')
+    Assert-Case 'wide rendered' ($repBlock -match '\| 3 M \|[^\r\n]*n=3\] \(wide\) \|')
+    Assert-Case 'no degraded column' ($repBlock -notmatch 'Degraded vs baseline')
     Assert-Case 'single repeat unaffected' ((Get-TreeSizeRung -State $state -Silos 1 -Size 1000000).p95Ms -eq 2.0)
     $wobble = @((New-Rung 0 1 1 2.895), (New-Rung 0 1 1 3.596), (New-Rung 0 1 1 4.095))
     Assert-Case 'spread under floor not wide' (-not (Merge-TreeSizeRepeats -Samples $wobble -SpreadGatePct 30 -SpreadFloorMs 1.5).spreadWide)
