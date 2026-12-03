@@ -286,7 +286,7 @@ public interface ILatticeBackupControl
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns><see langword="true"/> when the schedule exists; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentException"><paramref name="name"/> is not a valid schedule name.</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures, or no schedule has the name and the caller lacks the tenant-wide (or cluster-wide) backup grant; the two are deliberately indistinguishable.</exception>
     /// <exception cref="NotSupportedException">The implementation does not support backup-set schedules.</exception>
     Task<bool> CancelBackupSetScheduleAsync(
         string name,
@@ -305,7 +305,7 @@ public interface ILatticeBackupControl
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns><see langword="true"/> when a schedule was removed; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentException"><paramref name="name"/> is not a valid schedule name.</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures, or no schedule has the name and the caller lacks the tenant-wide (or cluster-wide) backup grant; the two are deliberately indistinguishable.</exception>
     /// <exception cref="NotSupportedException">The implementation does not support backup-set schedules.</exception>
     Task<bool> RemoveBackupSetScheduleAsync(
         string name,
@@ -322,7 +322,7 @@ public interface ILatticeBackupControl
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The schedule's status, or <see langword="null"/>.</returns>
     /// <exception cref="ArgumentException"><paramref name="name"/> is not a valid schedule name.</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures, or no schedule has the name and the caller lacks the tenant-wide (or cluster-wide) backup grant; the two are deliberately indistinguishable.</exception>
     /// <exception cref="NotSupportedException">The implementation does not support backup-set schedules.</exception>
     Task<BackupSetScheduleStatus?> GetBackupSetScheduleStatusAsync(
         string name,
@@ -343,7 +343,7 @@ public interface ILatticeBackupControl
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="name"/> is not a valid schedule name.</exception>
     /// <exception cref="KeyNotFoundException">No schedule has the name.</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures, or no schedule has the name and the caller lacks the tenant-wide (or cluster-wide) backup grant; the two are deliberately indistinguishable.</exception>
     /// <exception cref="NotSupportedException">The implementation does not support backup-set schedule progress reads.</exception>
     Task<BackupSetScheduleRunProgress?> GetBackupSetScheduleProgressAsync(
         string name,
@@ -374,7 +374,7 @@ public interface ILatticeBackupControl
     /// <returns><see langword="true"/> when a run was started.</returns>
     /// <exception cref="ArgumentException"><paramref name="name"/> is not a valid schedule name.</exception>
     /// <exception cref="KeyNotFoundException">No schedule has the name.</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to back up a tree the set captures, or no schedule has the name and the caller lacks the tenant-wide (or cluster-wide) backup grant; the two are deliberately indistinguishable.</exception>
     /// <exception cref="NotSupportedException">The implementation does not support backup-set schedules.</exception>
     Task<bool> RunBackupSetScheduleNowAsync(
         string name,

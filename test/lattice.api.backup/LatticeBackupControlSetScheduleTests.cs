@@ -214,6 +214,92 @@ public sealed class LatticeBackupControlSetScheduleTests
         Assert.That(kept!.RetainedSets.Single().Members.Select(m => m.TreeId), Is.EqualTo(new[] { a, b }));
     }
 
+    [Test]
+    public async Task Absent_and_unauthorized_schedule_names_are_indistinguishable_on_every_verb()
+    {
+        // Regression (#6292): the verbs authorized only when the schedule existed, so
+        // an ungranted caller saw null / false / KeyNotFoundException for an absent
+        // name and a denial for a present one - a same-tenant name-existence oracle.
+        await _fixture.InitializeAsync();
+        var (a, b) = await SeedAsync();
+        var ungranted = _fixture.CreateControlWith(
+            new BackupAccessAuthorizer(new TreeDenyingAccessGate(a, b, "*"), membership: null));
+        var verbs = new (string Verb, Func<Task> Call)[]
+        {
+            ("status", () => ungranted.GetBackupSetScheduleStatusAsync("probe")),
+            ("progress", () => ungranted.GetBackupSetScheduleProgressAsync("probe")),
+            ("cancel", () => ungranted.CancelBackupSetScheduleAsync("probe")),
+            ("remove", () => ungranted.RemoveBackupSetScheduleAsync("probe", deleteRetainedSets: true)),
+            ("run-now", () => ungranted.RunBackupSetScheduleNowAsync("probe")),
+            ("replace", () => ungranted.ScheduleBackupSetAsync(Request("probe", a, b))),
+        };
+
+        var absent = new List<string>();
+        foreach (var (_, call) in verbs)
+        {
+            absent.Add(await DenialMessageAsync(call));
+        }
+
+        await _fixture.Control.ScheduleBackupSetAsync(Request("probe", a, b));
+        var present = new List<string>();
+        foreach (var (_, call) in verbs)
+        {
+            present.Add(await DenialMessageAsync(call));
+        }
+
+        var kept = await _fixture.Control.GetBackupSetScheduleStatusAsync("probe");
+        Assert.Multiple(() =>
+        {
+            for (var i = 0; i < verbs.Length; i++)
+            {
+                Assert.That(present[i], Is.EqualTo(absent[i]), verbs[i].Verb);
+            }
+
+            Assert.That(kept!.IsScheduled, Is.True, "no denied verb touched the schedule");
+        });
+    }
+
+    [Test]
+    public async Task An_absent_schedule_reads_as_absent_to_a_caller_holding_the_wide_grant()
+    {
+        // The wide grant covers every schedule the tenant can hold, so reporting an
+        // absent name discloses nothing that caller could not list (#6292).
+        await _fixture.InitializeAsync();
+        var (a, b) = await SeedAsync();
+        var wide = _fixture.CreateControlWith(
+            new BackupAccessAuthorizer(new TreeDenyingAccessGate(a, b), membership: null));
+
+        var status = await wide.GetBackupSetScheduleStatusAsync("absent");
+        var cancelled = await wide.CancelBackupSetScheduleAsync("absent");
+        var removed = await wide.RemoveBackupSetScheduleAsync("absent", deleteRetainedSets: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(status, Is.Null);
+            Assert.That(cancelled, Is.False);
+            Assert.That(removed, Is.False);
+            Assert.That(async () => await wide.GetBackupSetScheduleProgressAsync("absent"),
+                Throws.InstanceOf<KeyNotFoundException>());
+            Assert.That(async () => await wide.RunBackupSetScheduleNowAsync("absent"),
+                Throws.InstanceOf<KeyNotFoundException>());
+        });
+    }
+
+    private static async Task<string> DenialMessageAsync(Func<Task> call)
+    {
+        try
+        {
+            await call();
+        }
+        catch (LatticeAuthorizationDeniedException denied)
+        {
+            return denied.Message;
+        }
+
+        Assert.Fail("the ungranted call was not denied");
+        return string.Empty;
+    }
+
     private async Task WaitForRunAsync(string name)
     {
         BackupSetScheduleStatus? status = null;
