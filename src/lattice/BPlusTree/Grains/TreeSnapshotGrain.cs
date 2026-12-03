@@ -205,14 +205,13 @@ internal sealed class TreeSnapshotGrain(
             ? optionsResolver.Resolve(SourceTreeId, sourceEntry)
             : await optionsResolver.ResolveAsync(SourceTreeId);
 
-        // Validate destination tree doesn't already exist.
-        if (await registry.ExistsAsync(destinationTreeId))
-            throw new InvalidOperationException(
-                $"Destination tree '{destinationTreeId}' already exists. Choose a new tree ID.");
-
+        // The destination must not already exist. That is enforced by the
+        // registration itself (requireNewDestination), which observes the row
+        // and creates it in one registry call, rather than by a separate
+        // ExistsAsync probe ahead of it.
         await InitiateSnapshotStateCoreAsync(destinationTreeId, mode, sourceResolved.ShardCount,
             maxLeafKeys, maxInternalChildren, operationId, logicalTreeId,
-            releasesShadowForwardOnCompletion, sourceEntry);
+            releasesShadowForwardOnCompletion, sourceEntry, requireNewDestination: true);
         await StartCoordinatorAsync();
     }
 
@@ -254,7 +253,7 @@ internal sealed class TreeSnapshotGrain(
         string destinationTreeId, SnapshotMode mode, int shardCount,
         int? maxLeafKeys, int? maxInternalChildren, string? operationId,
         string? logicalTreeId, bool releasesShadowForwardOnCompletion,
-        TreeRegistryEntry? sourceEntry)
+        TreeRegistryEntry? sourceEntry, bool requireNewDestination = false)
     {
         var registry = grainFactory.GetLatticeRegistry();
         var routingTreeId = string.IsNullOrEmpty(logicalTreeId) ? SourceTreeId : logicalTreeId;
@@ -280,7 +279,22 @@ internal sealed class TreeSnapshotGrain(
             maxLeafKeys,
             maxInternalChildren,
             derivedFrom: releasesShadowForwardOnCompletion ? null : logicalTreeId);
-        await registry.RegisterAsync(destinationTreeId, entry);
+        if (requireNewDestination)
+        {
+            // The front door refuses an existing destination. Registering and
+            // observing whether this call created the row is one registry hop,
+            // where a separate existence probe followed by RegisterAsync was two
+            // (and left a window between them). Nothing below has run yet, so a
+            // refusal leaves the grain's state untouched.
+            var (created, _) = await registry.RegisterAndGetEntryAsync(destinationTreeId, entry);
+            if (!created)
+                throw new InvalidOperationException(
+                    $"Destination tree '{destinationTreeId}' already exists. Choose a new tree ID.");
+        }
+        else
+        {
+            await registry.RegisterAsync(destinationTreeId, entry);
+        }
 
         // Pin the physical tree the copy reads. A resized tree's logical id
         // aliases its live data to the resized copy, while the shards under the
