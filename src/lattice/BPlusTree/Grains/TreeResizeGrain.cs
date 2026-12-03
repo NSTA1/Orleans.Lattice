@@ -77,6 +77,39 @@ internal sealed class TreeResizeGrain(
     private readonly SemaphoreSlim _undoIntentGate = new(1, 1);
 
     /// <summary>
+    /// How long a before-swap unwind waits for the destination's discard before
+    /// it resets the resize regardless. The discard persists its own discarded
+    /// mark first and keeps running on the deletion grain after the wait ends;
+    /// awaiting it in full let a slow WAL trim outlast the caller's response
+    /// timeout, so the bootstrap coordinator's abort failed every tick and the
+    /// superseded copy was never released (issue #5569).
+    /// </summary>
+    internal TimeSpan BeforeSwapDiscardWait { get; set; } = TimeSpan.FromSeconds(10);
+
+    private async Task AwaitBeforeSwapDiscardAsync(Task discard, string destinationTreeId)
+    {
+        if (await Task.WhenAny(discard, Task.Delay(BeforeSwapDiscardWait)).ConfigureAwait(true) == discard)
+        {
+            await discard.ConfigureAwait(true);
+            return;
+        }
+
+        _ = discard.ContinueWith(
+            static (t, s) =>
+            {
+                var (log, tree) = ((ILogger, string))s!;
+                log.LogWarning(t.Exception, "Background discard of resize destination {Tree} failed", tree);
+            },
+            ((ILogger)Logger, destinationTreeId),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        Logger.LogInformation(
+            "Discard of resize destination {Tree} still running after {Wait}; resetting the resize without waiting",
+            destinationTreeId, BeforeSwapDiscardWait);
+    }
+
+    /// <summary>
     /// The resize fields the interleaved reads report, as last persisted.
     /// </summary>
     private readonly record struct DurableResize(
@@ -1136,7 +1169,7 @@ internal sealed class TreeResizeGrain(
             // recovered, so its WAL retention is released now rather than
             // held for the soft-delete window (issue #3930).
             var destDeletion = grainFactory.GetGrain<ITreeDeletionGrain>(snapshotTreeId);
-            await destDeletion.DiscardDerivedPhysicalTreeAsync();
+            await AwaitBeforeSwapDiscardAsync(destDeletion.DiscardDerivedPhysicalTreeAsync(), snapshotTreeId);
 
             // Snapshot every field ResetResizeState clears so a transient
             // WriteStateAsync failure does not leave in-memory state below
