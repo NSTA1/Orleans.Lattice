@@ -1743,6 +1743,13 @@ a.lt-chain__text:hover {
   pointer-events: none;
 }
 
+/* While a modal is open, drop the toasts beneath its scrim (z-index 1000) so a
+   toast cannot cover, or intercept clicks on, the dialog's actions on a narrow
+   viewport. The toasts stay in the DOM, so the live region still announces. */
+:root:has(.lt-dialog-layer) .lt-toasts {
+  z-index: 990;
+}
+
 .lt-toast {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

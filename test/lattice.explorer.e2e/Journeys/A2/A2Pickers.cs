@@ -88,11 +88,22 @@ internal static class A2Pickers
     }
 
     /// <summary>
-    /// Waits for a toast that says <paramref name="text"/>. The newest match is awaited,
-    /// because a rule recorded on several trees raises the same toast once per tree.
+    /// Waits for a toast that says <paramref name="text"/>, then dismisses it as a reader does.
+    /// The newest match is awaited, because a rule recorded on several trees raises the same
+    /// toast once per tree. Toasts stay until dismissed, so on a narrow viewport an undismissed
+    /// stack covers the bottom of the page and intercepts the persona's next click.
     /// </summary>
     /// <param name="toasts">The shell's toast messages.</param>
     /// <param name="text">What the toast says.</param>
-    public static Task ExpectToastAsync(ILocator toasts, string text) =>
-        Expect(toasts.Filter(new() { HasText = text }).Last).ToBeVisibleAsync();
+    public static async Task ExpectToastAsync(ILocator toasts, string text)
+    {
+        await Expect(toasts.Filter(new() { HasText = text }).Last).ToBeVisibleAsync();
+        var dismiss = toasts.Page.GetByRole(AriaRole.Button, new() { Name = $"Dismiss: {text}" });
+        for (var remaining = await dismiss.CountAsync(); remaining > 0; remaining--)
+        {
+            await dismiss.First.ClickAsync();
+        }
+
+        await Expect(dismiss).ToHaveCountAsync(0);
+    }
 }

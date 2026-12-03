@@ -78,6 +78,12 @@ public abstract class StoryRunFixture(string storyline)
             case ChapterStatus.StoodIn:
                 Assert.Ignore($"{chapter} is {result.Detail}.");
                 return;
+            case ChapterStatus.Ignored:
+                // The chapter ignored itself (a contract naming an open defect): carry the ignore
+                // to the leg and block its dependants by the same issue, rather than failing.
+                _knownDefectBlocks[chapter] = IssueIn(result.Failure?.Message) ?? chapter;
+                Assert.Ignore($"{chapter} {result.Detail}");
+                return;
             default:
                 var isImplemented = _runner.Order.First(entry => entry.Id == chapter).IsImplemented;
                 if (KnownDefectFor(result, isImplemented, KnownDefectIssues) is { } issue)
@@ -94,6 +100,9 @@ public abstract class StoryRunFixture(string storyline)
                 return;
         }
     }
+
+    private static string? IssueIn(string? message) =>
+        message is null ? null : System.Text.RegularExpressions.Regex.Match(message, "#[0-9]+") is { Success: true } match ? match.Value : null;
 
     /// <summary>
     /// The issue that tracks <paramref name="result"/>'s failure, or <see langword="null"/> when

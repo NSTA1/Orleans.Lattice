@@ -112,6 +112,39 @@ public sealed class StoryRunnerSelfTests
         });
     }
 
+    /// <summary>
+    /// A chapter that calls <c>Assert.Ignore</c> (a contract naming an open defect) is ignored,
+    /// not failed, and still blocks its dependant.
+    /// </summary>
+    [Test]
+    public async Task An_ignoring_chapter_is_ignored_not_failed_and_blocks_its_dependant()
+    {
+        var producerContract = new DelegateContract(
+            StubStory.Producer,
+            _ =>
+            {
+                Assert.Ignore("KNOWN DEFECT #5569: stub");
+                return Task.CompletedTask;
+            },
+            _ => Task.CompletedTask);
+        var plan = new[]
+        {
+            new StoryPlanEntry(StubStory.Producer, [], null),
+            new StoryPlanEntry(StubStory.Consumer, [StubStory.Producer], typeof(StubConsumerChapter)),
+        };
+        var session = new StorySession(StubStory.Storyline, JourneyRunMode.Story, null, new ChapterContracts([producerContract]), StoryPlan.Graph(plan), ArtifactsDirectory);
+
+        var results = (await new StoryRunner(session, plan, verifyContracts: false).RunAllAsync()).ToDictionary(result => result.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(results[StubStory.Producer].Status, Is.EqualTo(ChapterStatus.Ignored));
+            Assert.That(results[StubStory.Producer].Detail, Does.Contain("#5569"));
+            Assert.That(results[StubStory.Producer].Holds, Is.False);
+            Assert.That(results[StubStory.Consumer].Status, Is.EqualTo(ChapterStatus.Blocked));
+        });
+    }
+
     /// <summary>A stand-in with no contract fails, naming F6, and blocks its dependant.</summary>
     [Test]
     public async Task A_missing_journey_without_a_contract_fails_and_blocks()
