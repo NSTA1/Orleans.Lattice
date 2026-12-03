@@ -40,7 +40,7 @@ public sealed partial class AzureTableWalStorageProvider
     /// <param name="table">The WAL table.</param>
     /// <param name="treeId">The WAL's tree id.</param>
     /// <param name="shardIndex">The WAL partition index.</param>
-    /// <param name="manifestFilter">The manifest-row filter, ascending by start offset.</param>
+    /// <param name="manifestPartitionKey">The shard's manifest partition.</param>
     /// <param name="firstWantedOffset">The first offset the window wants, already clamped to the trim watermark.</param>
     /// <param name="toOffsetInclusive">The window's last offset, or <see cref="long.MaxValue"/> for an open window.</param>
     /// <param name="upperRowKeyClause">The batch query's row-key upper bound clause.</param>
@@ -50,7 +50,7 @@ public sealed partial class AzureTableWalStorageProvider
         TableClient table,
         string treeId,
         int shardIndex,
-        string manifestFilter,
+        string manifestPartitionKey,
         long firstWantedOffset,
         long toOffsetInclusive,
         string upperRowKeyClause,
@@ -60,8 +60,7 @@ public sealed partial class AzureTableWalStorageProvider
         var concurrency = Math.Max(1, _options.ReadBatchFetchConcurrency);
         using var fetchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var inFlight = new Queue<(Task<List<AzureTableWalEntity>> Rows, long Extent)>();
-        var manifest = table
-            .QueryAsync<AzureTableWalEntity>(manifestFilter, cancellationToken: cancellationToken)
+        var manifest = QueryManifestRowsAsync(table, manifestPartitionKey, firstWantedOffset, maxEntries, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
         var manifestDone = false;
         var consumed = 0;
@@ -167,6 +166,75 @@ public sealed partial class AzureTableWalStorageProvider
             }
 
             await manifest.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The manifest rows a read asks for in its first page (issue #6166).</summary>
+    internal const int MinManifestPage = 8;
+
+    /// <summary>The most manifest rows one page asks for: the service's own page limit.</summary>
+    internal const int MaxManifestPage = 1000;
+
+    /// <summary>The manifest columns a read uses: the batch start in the row key, and its last offset.</summary>
+    private static readonly string[] ManifestReadColumns = [nameof(AzureTableWalEntity.RowKey), nameof(AzureTableWalEntity.Offset)];
+
+    /// <summary>
+    /// The manifest rows a read of <paramref name="maxEntries"/> asks for first: enough
+    /// full batches to hold the window when it starts part-way into one, and at least
+    /// <see cref="MinManifestPage"/>.
+    /// </summary>
+    internal static int FirstManifestPage(int maxEntries) =>
+        (int)Math.Clamp(((long)maxEntries + (2L * MaxEntriesPerBatch) - 2) / MaxEntriesPerBatch, MinManifestPage, MaxManifestPage);
+
+    /// <summary>
+    /// Streams the manifest rows a read from <paramref name="firstWantedOffset"/> walks, in
+    /// start-offset order, a page at a time (issue #6166). An unbounded query returned up
+    /// to <see cref="MaxManifestPage"/> rows to a reader far behind the tail, which
+    /// needed a handful: a batch holds up to <see cref="MaxEntriesPerBatch"/> entries, so a
+    /// replay page fill paid for hundreds of rows it never used. The first page is sized
+    /// for the read, each later one is four times larger up to the service limit, and
+    /// each starts after the last row key the previous one returned, so a read of many
+    /// small batches still needs few round trips. Only the row key and offset are read.
+    /// </summary>
+    internal static async IAsyncEnumerable<AzureTableWalEntity> QueryManifestRowsAsync(
+        TableClient table,
+        string manifestPartitionKey,
+        long firstWantedOffset,
+        int maxEntries,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        string? after = null;
+        var page = FirstManifestPage(maxEntries);
+        while (true)
+        {
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("wal.azure.manifest.query");
+
+            var taken = 0;
+            await foreach (var row in table
+                .QueryAsync<AzureTableWalEntity>(
+                    BuildManifestReadFilter(manifestPartitionKey, firstWantedOffset, after),
+                    maxPerPage: page,
+                    select: ManifestReadColumns,
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false))
+            {
+                if (AwaitDiagnostics.Enabled)
+                    AwaitDiagnostics.Count("wal.azure.manifest.rows");
+                after = row.RowKey;
+                taken++;
+                yield return row;
+
+                // Stop before the query asks the service for its next page.
+                if (taken == page)
+                    break;
+            }
+
+            // The query ended short of the page, so the manifest holds nothing further.
+            if (taken < page)
+                yield break;
+
+            page = Math.Min(page * 4, MaxManifestPage);
         }
     }
 

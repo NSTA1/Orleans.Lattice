@@ -11,6 +11,7 @@ Set-StrictMode -Version Latest
 
 # Storage-side cohort telemetry parsing (Format-StorageMetricsLine and friends).
 . (Join-Path $PSScriptRoot '_storage-metrics.ps1')
+. (Join-Path $PSScriptRoot '_silo-resources.ps1')
 
 # Tag stamped on every resource group this rig creates. Invoke-AcaTeardown
 # will not delete a group that does not carry it.
@@ -123,7 +124,9 @@ function Invoke-Az {
 		and growing. Pass it ONLY for idempotent calls: a CLI fault can hide a
 		call the service applied, so retrying `containerapp update` (which
 		mints a revision and would tear down the cluster the cohort just
-		formed) or `job start` (a second execution) is wrong. One transient
+		formed) or `job start` (a second execution) is wrong; those two go
+		through Invoke-AcaSiloUpdate and Start-AcaJobExecution, which
+		reconcile against the service's state instead. One transient
 		`az containerapp job update` fault ("The command failed with an
 		unexpected error ... Expecting property name enclosed in double
 		quotes") cost a Layer 3 cohort before this existed.
@@ -166,7 +169,10 @@ function Test-AzTransientFailure {
 	#>
 	[CmdletBinding()] param([AllowNull()][AllowEmptyCollection()][object[]] $Output)
 	$text = (@($Output) | ForEach-Object { [string]$_ }) -join "`n"
-	return ($text -match 'The command failed with an unexpected error|Connection aborted|ConnectionResetError|RemoteDisconnected|\((TooManyRequests|ServiceUnavailable|InternalServerError|GatewayTimeout|BadGateway)\)|Read timed out|timed out')
+	# 10054 / "forcibly closed" is the Windows form of a connection reset, and
+	# it has been observed inside the CLI's own status poll after the service
+	# had already accepted the request (see Invoke-AcaSiloUpdate).
+	return ($text -match 'The command failed with an unexpected error|Connection aborted|ConnectionResetError|Connection reset|WinError 10054|forcibly closed by the remote host|RemoteDisconnected|IncompleteRead|ChunkedEncodingError|Max retries exceeded|\((TooManyRequests|ServiceUnavailable|InternalServerError|GatewayTimeout|BadGateway)\)|Read timed out|timed out')
 }
 
 function Complete-AzOutput {
@@ -238,6 +244,252 @@ function Test-AzResourceExists {
 	}
 	Invoke-Az ($cmd + @('--name', $Name, '--resource-group', $ResourceGroup, '-o', 'none')) -AllowFailure | Out-Null
 	return ($LASTEXITCODE -eq 0)
+}
+
+function Get-AcaResourceInventory {
+	<#
+	.SYNOPSIS
+		One `az resource list` over a reused group, as a lookup keyed by
+		"<type>|<name>" (lower-case) whose value is the resource id.
+	.DESCRIPTION
+		A -ReuseRg deploy used to probe each resource with its own `show`
+		(5-7 s of CLI start-up each, a few dozen of them). One list answers
+		every top-level existence question at once. A hit is authoritative for
+		existence; a MISS is not proof of absence (child resources such as
+		subnets and DNS links are not listed, and the list is a point-in-time
+		snapshot), so callers fall back to the original probe on a miss.
+		Returns $null when the list itself fails, which disables the cache.
+	#>
+	[CmdletBinding()] param([Parameter(Mandatory)][string] $ResourceGroup)
+	$json = Invoke-Az @('resource', 'list', '-g', $ResourceGroup, '--query', '[].{n:name,t:type,id:id}', '-o', 'json') -AllowFailure
+	if ($LASTEXITCODE -ne 0 -or -not "$json".Trim()) { return $null }
+	return (ConvertTo-AcaResourceInventory -Resources @("$json" | ConvertFrom-Json))
+}
+
+function ConvertTo-AcaResourceInventory {
+	[CmdletBinding()] param([AllowEmptyCollection()][object[]] $Resources)
+	$map = @{}
+	foreach ($r in @($Resources | Where-Object { $_ })) {
+		$map["$($r.t)|$($r.n)".ToLowerInvariant()] = [string]$r.id
+	}
+	return $map
+}
+
+function Get-AcaInventoryId {
+	<#
+	.SYNOPSIS
+		The cached resource id for (type, name), or $null on a miss or when no
+		inventory was taken.
+	#>
+	[CmdletBinding()] param(
+		[AllowNull()][hashtable] $Inventory,
+		[Parameter(Mandatory)][string] $Type,
+		[Parameter(Mandatory)][string] $Name
+	)
+	if ($null -eq $Inventory) { return $null }
+	$key = "$Type|$Name".ToLowerInvariant()
+	if ($Inventory.ContainsKey($key)) { return $Inventory[$key] }
+	return $null
+}
+
+function Test-AcaRoleAssigned {
+	<#
+	.SYNOPSIS
+		Whether a cached `role assignment list --all` result already holds
+		(role, scope). A $null cache answers $false so the caller falls back
+		to its own idempotent grant.
+	#>
+	[CmdletBinding()] param(
+		[AllowNull()][AllowEmptyCollection()][object[]] $Assignments,
+		[Parameter(Mandatory)][string] $Role,
+		[Parameter(Mandatory)][string] $Scope
+	)
+	if ($null -eq $Assignments) { return $false }
+	foreach ($a in @($Assignments | Where-Object { $_ })) {
+		if ([string]$a.roleDefinitionName -ieq $Role -and ([string]$a.scope).TrimEnd('/') -ieq $Scope.TrimEnd('/')) { return $true }
+	}
+	return $false
+}
+
+function Test-AcaSiloWalWiringCurrent {
+	<#
+	.SYNOPSIS
+		Whether an existing silo app (the parsed `containerapp show -o json`)
+		already carries exactly the extra-WAL env this deploy would set.
+	.DESCRIPTION
+		On -ReuseRg the deploy used to re-run `containerapp update
+		--set-env-vars` for the extra WAL accounts on every invocation. That
+		update mints a revision which a rule-less app holds at one replica,
+		so it then had to be parked again: minutes of churn that changed
+		nothing when the wiring was already in place. This compares every
+		desired NAME=VALUE pair (a `secretref:` value against the env entry's
+		secretRef) with the first container's env and answers $true only when
+		all match, so any drift - a new account, a changed URI list - still
+		takes the update path.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)] $App,
+		[Parameter(Mandatory)][string[]] $DesiredEnv
+	)
+	$containers = @($App.properties.template.containers)
+	if ($containers.Count -eq 0) { return $false }
+	$current = @{}
+	foreach ($e in @($containers[0].env | Where-Object { $_ })) {
+		$secretRef = if ($e.PSObject.Properties['secretRef']) { [string]$e.secretRef } else { '' }
+		$value = if ($e.PSObject.Properties['value']) { [string]$e.value } else { '' }
+		$current[[string]$e.name] = if ($secretRef) { "secretref:$secretRef" } else { $value }
+	}
+	foreach ($pair in $DesiredEnv) {
+		$eq = $pair.IndexOf('=')
+		if ($eq -lt 1) { return $false }
+		$name = $pair.Substring(0, $eq)
+		if (-not $current.ContainsKey($name) -or $current[$name] -cne $pair.Substring($eq + 1)) { return $false }
+	}
+	return $true
+}
+
+function Get-AcaProjectClosure {
+	<#
+	.SYNOPSIS
+		Every project directory (repo-relative, '/'-separated) reachable from
+		the given csprojs through ProjectReference, plus the directories of the
+		MSBuild files (Directory.Build.*, Directory.Packages.props,
+		NuGet.config, global.json) on each project's ancestor path.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][string] $RepoRoot,
+		[Parameter(Mandatory)][string[]] $ProjectPaths
+	)
+	$root = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
+	$seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+	$queue = [System.Collections.Generic.Queue[string]]::new()
+	foreach ($p in $ProjectPaths) { $queue.Enqueue([System.IO.Path]::GetFullPath((Join-Path $root $p))) }
+	while ($queue.Count -gt 0) {
+		$proj = $queue.Dequeue()
+		if (-not $seen.Add($proj)) { continue }
+		if (-not (Test-Path -LiteralPath $proj)) { throw "Project not found while staging the build context: $proj" }
+		[xml]$xml = Get-Content -LiteralPath $proj -Raw
+		foreach ($node in @($xml.SelectNodes("//*[local-name()='ProjectReference']"))) {
+			$include = $node.GetAttribute('Include')
+			if (-not $include) { continue }
+			$queue.Enqueue([System.IO.Path]::GetFullPath((Join-Path (Split-Path $proj -Parent) ($include -replace '\\', '/'))))
+		}
+	}
+	$paths = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+	$buildFiles = @('Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props', 'NuGet.config', 'nuget.config', 'global.json')
+	foreach ($proj in $seen) {
+		$dir = Split-Path $proj -Parent
+		if (-not $dir.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "Project outside the repository: $proj" }
+		[void]$paths.Add(($dir.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'))
+		for ($d = $dir; $d.Length -ge $root.Length; $d = Split-Path $d -Parent) {
+			foreach ($f in $buildFiles) {
+				$candidate = Join-Path $d $f
+				if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+					[void]$paths.Add(($candidate.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'))
+				}
+			}
+			if ($d.Length -eq $root.Length) { break }
+		}
+	}
+	return @($paths)
+}
+
+function New-AcaBuildContext {
+	<#
+	.SYNOPSIS
+		Stage the minimal Docker build context for the silo and producer images
+		into a fresh temporary directory, laid out exactly like the repository
+		so the Dockerfiles' repo-root-relative paths still resolve.
+	.DESCRIPTION
+		`az acr build <repo root>` packs the context in Python, walking every
+		file under the root and testing it against .dockerignore. On this
+		repository that walk alone took ~5 minutes and was paid twice, once per
+		image, before either build even queued. The two images need only their
+		ProjectReference closure and the MSBuild files above it, so stage that
+		(tracked plus untracked-but-not-ignored files, which is what a local
+		build sees, and so excludes bin/obj) and pack the small copy instead.
+		The repository .dockerignore is NOT copied: nothing it would exclude is
+		staged, and az's translation of it has known quirks (see its header).
+		Returns the staging directory; the caller removes it.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][string] $RepoRoot,
+		[Parameter(Mandatory)][string[]] $ProjectPaths,
+		[string] $Tag = 'ctx'
+	)
+	$closure = Get-AcaProjectClosure -RepoRoot $RepoRoot -ProjectPaths $ProjectPaths
+	$listed = & git -C $RepoRoot ls-files -z --cached --others --exclude-standard -- @closure
+	if ($LASTEXITCODE -ne 0) { throw "git ls-files failed (exit $LASTEXITCODE) while staging the build context." }
+	$files = @(("$listed" -split "`0") | Where-Object { $_ } | Sort-Object -Unique)
+	if ($files.Count -eq 0) { throw 'Staged build context is empty.' }
+	$dest = Join-Path ([System.IO.Path]::GetTempPath()) "lattice-acr-$Tag-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+	New-Item -ItemType Directory -Path $dest | Out-Null
+	$copied = 0
+	$bytes = 0L
+	foreach ($rel in $files) {
+		$src = Join-Path $RepoRoot $rel
+		# A tracked file deleted in the working tree is still listed by --cached.
+		if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+		$target = Join-Path $dest $rel
+		$parent = Split-Path $target -Parent
+		if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+		Copy-Item -LiteralPath $src -Destination $target
+		$copied++
+		$bytes += (Get-Item -LiteralPath $src).Length
+	}
+	Write-Host ("[aca] staged build context: {0} files, {1:N1} MB from {2} closure path(s) -> {3}" -f $copied, ($bytes / 1MB), $closure.Count, $dest) -ForegroundColor Cyan
+	return $dest
+}
+
+function Start-AcaImageBuild {
+	<#
+	.SYNOPSIS
+		Launch one `az acr build` in a background thread job, logging to a file.
+	.DESCRIPTION
+		The silo and producer builds are independent, so they run concurrently
+		instead of back to back. --file is resolved against the job's working
+		directory rather than the context argument, so the job runs from the
+		context directory (a native process inherits the runspace location).
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][string] $Registry,
+		[Parameter(Mandatory)][string] $Image,
+		[Parameter(Mandatory)][string] $Dockerfile,
+		[Parameter(Mandatory)][string] $ContextDir,
+		[Parameter(Mandatory)][string] $LogPath
+	)
+	$azArgs = @('acr', 'build', '--registry', $Registry, '--image', $Image, '--file', $Dockerfile, '.')
+	$job = Start-ThreadJob -Name "acr-build-$Image" -ArgumentList $ContextDir, $azArgs, $LogPath -ScriptBlock {
+		param($dir, $azArgs, $log)
+		Set-Location -LiteralPath $dir
+		& az @azArgs *> $log
+		$LASTEXITCODE
+	}
+	return [pscustomobject]@{ Image = $Image; Job = $job; Log = $LogPath; Started = Get-Date }
+}
+
+function Wait-AcaImageBuilds {
+	<#
+	.SYNOPSIS
+		Wait for every build started by Start-AcaImageBuild and throw, naming
+		each failed image and showing its log tail, if any of them failed.
+	#>
+	[CmdletBinding()] param([Parameter(Mandatory)][object[]] $Builds)
+	$failed = @()
+	foreach ($b in $Builds) {
+		$result = @(Receive-Job -Job $b.Job -Wait -AutoRemoveJob -ErrorAction Continue)
+		$code = if ($result.Count -gt 0 -and "$($result[-1])" -match '^-?\d+$') { [int]"$($result[-1])" } else { -1 }
+		$elapsed = [int]((Get-Date) - $b.Started).TotalSeconds
+		$tail = if (Test-Path -LiteralPath $b.Log) { @(Get-Content -LiteralPath $b.Log -Tail 15) } else { @('(no log)') }
+		if ($code -eq 0) {
+			Write-Host "[aca] image $($b.Image) built in ~${elapsed}s (log: $($b.Log))" -ForegroundColor Green
+		} else {
+			Write-Host "[aca] image $($b.Image) FAILED (exit $code) after ~${elapsed}s; log tail ($($b.Log)):" -ForegroundColor Red
+			$tail | ForEach-Object { Write-Host "    $_" }
+			$failed += $b.Image
+		}
+	}
+	if ($failed.Count -gt 0) { throw "az acr build failed for: $($failed -join ', ')" }
 }
 
 function Assert-AcaRunGroup {
@@ -324,7 +576,7 @@ function Get-AcaStaleSiloEnvNames {
 		'--resource-group', $Context.resourceGroup,
 		'--query', 'properties.template.containers[0].env',
 		'-o', 'json'
-	)
+	) -TransientRetries 3
 	$current = @($json | ConvertFrom-Json)
 	$wanted = @{}
 	foreach ($kv in $EnvVars) { $wanted[($kv -split '=', 2)[0]] = $true }
@@ -337,6 +589,350 @@ function Get-AcaStaleSiloEnvNames {
 		$e.name
 	}
 	return @($stale)
+}
+
+function Get-AcaActiveSiloRevisionNames {
+	<#
+	.SYNOPSIS
+		Names of the silo app's active revisions. Fail-closed: throws when the
+		list cannot be read, because "no active revisions" and "the list call
+		failed" are opposite situations (see Set-AcaSiloCount).
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
+		[string] $Purpose = 'listing'
+	)
+	for ($attempt = 1; $attempt -le 3; $attempt++) {
+		# The list is a read, so transient faults are retried inside each
+		# attempt as well as across attempts.
+		$tsv = Invoke-Az @(
+			'containerapp', 'revision', 'list',
+			'--name', $Context.siloApp,
+			'--resource-group', $Context.resourceGroup,
+			'--all',
+			'--query', "[?properties.active].name",
+			'-o', 'tsv'
+		) -AllowFailure -TransientRetries 2
+		if ($LASTEXITCODE -eq 0) {
+			return @(([string]$tsv -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+		}
+		Write-Warning "[aca] revision list failed (attempt $attempt/3) while $Purpose $($Context.siloApp); retrying"
+		Start-Sleep -Seconds 5
+	}
+	throw "Could not enumerate active revisions for $($Context.siloApp) while $Purpose. Replicas may still be running and billing; check: az containerapp revision list -n $($Context.siloApp) -g $($Context.resourceGroup) --all"
+}
+
+function Invoke-AcaRevisionDeactivate {
+	<#
+	.SYNOPSIS
+		Deactivate one silo revision, best-effort. Deactivation is idempotent
+		(it mints nothing), so transient faults are retried; a persistent
+		failure is left to the caller's authoritative replica wait.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
+		[Parameter(Mandatory)][string] $Revision
+	)
+	Invoke-Az @(
+		'containerapp', 'revision', 'deactivate',
+		'--name', $Context.siloApp,
+		'--resource-group', $Context.resourceGroup,
+		'--revision', $Revision,
+		'-o', 'none'
+	) -AllowFailure -TransientRetries 2 | Out-Null
+}
+
+function Wait-AcaSiloDrained {
+	<#
+	.SYNOPSIS
+		Block until the silo app reports zero running replicas, re-deactivating
+		any revision that turns active meanwhile, and granting a slow drain
+		extra time once every revision is confirmed inactive.
+	.DESCRIPTION
+		Two observed failures shaped this. A drain outlasted a 300 s deadline
+		with the count still at 1, and the next park saw 0/0 at once, so the
+		replicas were merely slow to stop. And a `containerapp update` that
+		the CLI reported as failed (a connection reset in its status poll) had
+		in fact landed, so its revision could turn active AFTER the park had
+		listed and deactivated everything.
+
+		So every -RevisitEvery polls while replicas remain, the active
+		revisions are re-listed and any still active is deactivated again
+		(idempotent). When -TimeoutSec expires and the latest listing showed
+		no active revision, the deadline is extended once by -DrainGraceSec:
+		nothing is left to do but wait. Otherwise, or when the grace also
+		expires, it throws.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
+		[int] $TimeoutSec = 300,
+		[int] $DrainGraceSec = 300,
+		[ValidateRange(1, 100)][int] $RevisitEvery = 6
+	)
+	$deadline = (Get-Date).AddSeconds($TimeoutSec)
+	$graceGranted = $false
+	$allInactive = $false
+	$lastSeen = -1
+	for ($poll = 1; ; $poll++) {
+		$json = Invoke-Az @(
+			'containerapp', 'replica', 'list',
+			'--name', $Context.siloApp,
+			'--resource-group', $Context.resourceGroup,
+			'-o', 'json'
+		) -AllowFailure
+		$running = -1
+		if ($LASTEXITCODE -eq 0) {
+			$running = 0
+			if ($json -and $json.Trim()) {
+				try {
+					$running = @(($json | ConvertFrom-Json) | Where-Object { $_.properties.runningState -eq 'Running' }).Count
+				} catch { $running = -1 }
+			}
+		}
+		if ($running -ne $lastSeen) {
+			$shown = if ($running -lt 0) { '?' } else { "$running" }
+			Write-Host "[aca]   replicas running: $shown/0" -ForegroundColor DarkGray
+			$lastSeen = $running
+		}
+		if ($running -eq 0) { return }
+
+		if ($poll % $RevisitEvery -eq 0) {
+			try {
+				$late = @(Get-AcaActiveSiloRevisionNames -Context $Context -Purpose 'draining')
+				foreach ($rev in $late) {
+					Write-Warning "[aca] revision $rev is active while parking $($Context.siloApp) (a late-landing update?); deactivating it again"
+					Invoke-AcaRevisionDeactivate -Context $Context -Revision $rev
+				}
+				$allInactive = ($late.Count -eq 0)
+			} catch {
+				Write-Warning "[aca] could not re-check active revisions while draining: $_"
+				$allInactive = $false
+			}
+		}
+
+		if ((Get-Date) -ge $deadline) {
+			if (-not $graceGranted -and $allInactive -and $DrainGraceSec -gt 0) {
+				$graceGranted = $true
+				$deadline = (Get-Date).AddSeconds($DrainGraceSec)
+				Write-Warning "[aca] $($Context.siloApp) still drains $running replica(s) after ${TimeoutSec}s with every revision inactive; waiting up to ${DrainGraceSec}s more"
+			} else {
+				throw "Timed out after ${TimeoutSec}s$(if ($graceGranted) { " (+${DrainGraceSec}s drain grace)" }) waiting for $($Context.siloApp) to report 0 running replicas (last saw $lastSeen)."
+			}
+		}
+		Start-Sleep -Seconds 5
+	}
+}
+
+function Get-AcaSiloUpdateState {
+	<#
+	.SYNOPSIS
+		The silo app's latest revision, provisioning state and pinned replica
+		range - the evidence Invoke-AcaSiloUpdate reconciles against. Returns
+		$null when the read fails (after transient retries).
+	#>
+	[CmdletBinding()] param([Parameter(Mandatory)][System.Collections.IDictionary] $Context)
+	$json = Invoke-Az @(
+		'containerapp', 'show',
+		'--name', $Context.siloApp,
+		'--resource-group', $Context.resourceGroup,
+		'--query', '{rev:properties.latestRevisionName,state:properties.provisioningState,min:properties.template.scale.minReplicas,max:properties.template.scale.maxReplicas}',
+		'-o', 'json'
+	) -AllowFailure -TransientRetries 3
+	if ($LASTEXITCODE -ne 0 -or -not $json -or -not $json.Trim()) { return $null }
+	try { return ($json | ConvertFrom-Json) } catch { return $null }
+}
+
+function Invoke-AcaSiloUpdate {
+	<#
+	.SYNOPSIS
+		Run the cohort's single `az containerapp update`, reconciling a
+		transient CLI fault against the app's state instead of retrying it
+		blindly.
+	.DESCRIPTION
+		The update is not idempotent: every applied call mints a revision, and
+		a second one supersedes the cluster the first one formed (see
+		Set-AcaSiloCount). But a transient fault does not mean the call was
+		not applied. Observed: the PUT was accepted, then a connection reset
+		(WinError 10054) hit the CLI's status poll, so az exited non-zero
+		while revision --0000014 was minted and reached 1 replica. Treating
+		that as failure aborted a healthy cohort; retrying it would have
+		torn the cluster down.
+
+		So on a transient fault this polls the app (Get-AcaSiloUpdateState):
+		- latestRevisionName differs from the pre-update snapshot: the update
+		  landed. Proceed.
+		- provisioning still in progress: keep waiting.
+		- provisioning settled, same revision, for -NotLandedConfirmations
+		  consecutive polls: it did not land. Re-issue, up to -MaxAttempts
+		  calls in total. Exception: a settled app already pinned at -Count
+		  whose latest revision is active is the desired state (an update that
+		  changed nothing mints no revision), so that also proceeds.
+		Anything else - a non-transient failure, an unreadable state, a
+		reconcile that times out - throws rather than guessing.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
+		[Parameter(Mandatory)][string[]] $UpdateArgs,
+		[Parameter(Mandatory)][int] $Count,
+		[ValidateRange(1, 3)][int] $MaxAttempts = 2,
+		[int] $ReconcileTimeoutSec = 600,
+		[ValidateRange(1, 20)][int] $NotLandedConfirmations = 3,
+		[int] $PollSec = 10
+	)
+	$before = Get-AcaSiloUpdateState -Context $Context
+	if ($null -eq $before) {
+		throw "Could not read $($Context.siloApp)'s latest revision before updating it, so a transient update fault could not be reconciled; refusing to update blind. Check: az containerapp show -n $($Context.siloApp) -g $($Context.resourceGroup)"
+	}
+	$beforeRev = [string]$before.rev
+	for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+		$out = Invoke-Az $UpdateArgs -AllowFailure
+		$code = $LASTEXITCODE
+		if ($code -eq 0) { return }
+		if (-not (Test-AzTransientFailure -Output @($out))) {
+			throw "az $($UpdateArgs -join ' ') failed (exit $code): $out"
+		}
+		Write-Warning "[aca] containerapp update failed transiently (exit $code, attempt $attempt/$MaxAttempts); reconciling against latestRevisionName (was $beforeRev) instead of retrying"
+
+		$verdict = $null
+		$settledSame = 0
+		$deadline = (Get-Date).AddSeconds($ReconcileTimeoutSec)
+		while ($null -eq $verdict) {
+			$now = Get-AcaSiloUpdateState -Context $Context
+			if ($null -ne $now) {
+				$state = [string]$now.state
+				$settled = $state -in @('Succeeded', 'Failed', 'Canceled')
+				if ([string]$now.rev -and [string]$now.rev -ne $beforeRev) {
+					$verdict = 'landed'
+					Write-Host "[aca]   update landed despite the fault: latest revision $($now.rev) (state $state, replicas $($now.min)-$($now.max))" -ForegroundColor DarkGray
+				} elseif ($settled) {
+					$settledSame++
+					if ($settledSame -ge $NotLandedConfirmations) {
+						$pinned = ("$($now.min)" -eq "$Count") -and ("$($now.max)" -eq "$Count")
+						if ($state -eq 'Succeeded' -and $pinned -and (Test-AcaRevisionActive -Context $Context -Revision $beforeRev)) {
+							$verdict = 'landed'
+							Write-Host "[aca]   update was a no-op: $beforeRev is active and already pinned at $Count" -ForegroundColor DarkGray
+						} else {
+							$verdict = 'not-landed'
+						}
+					}
+				} else {
+					$settledSame = 0
+				}
+			}
+			if ($null -eq $verdict) {
+				if ((Get-Date) -ge $deadline) {
+					throw "containerapp update of $($Context.siloApp) failed transiently and its outcome could not be determined within ${ReconcileTimeoutSec}s (latest revision still $beforeRev, last state $(if ($now) { $now.state } else { 'unreadable' })). Not retrying blind; check: az containerapp revision list -n $($Context.siloApp) -g $($Context.resourceGroup) --all"
+				}
+				Start-Sleep -Seconds $PollSec
+			}
+		}
+		if ($verdict -eq 'landed') { return }
+		Write-Warning "[aca] update provably did not land ($beforeRev still latest, provisioning settled); re-issuing"
+	}
+	throw "containerapp update of $($Context.siloApp) did not land after $MaxAttempts attempt(s), each failing transiently."
+}
+
+function Test-AcaRevisionActive {
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
+		[Parameter(Mandatory)][string] $Revision
+	)
+	$r = Invoke-Az @(
+		'containerapp', 'revision', 'show',
+		'--name', $Context.siloApp,
+		'--resource-group', $Context.resourceGroup,
+		'--revision', $Revision,
+		'--query', 'properties.active',
+		'-o', 'tsv'
+	) -AllowFailure -TransientRetries 2
+	return ($LASTEXITCODE -eq 0 -and ([string]$r).Trim() -eq 'true')
+}
+
+function Get-AcaJobExecutionNames {
+	<#
+	.SYNOPSIS
+		Names of the producer job's executions, or $null when the list cannot
+		be read (after transient retries).
+	#>
+	[CmdletBinding()] param([Parameter(Mandatory)][System.Collections.IDictionary] $Context)
+	$tsv = Invoke-Az @(
+		'containerapp', 'job', 'execution', 'list',
+		'--name', $Context.producerJob,
+		'--resource-group', $Context.resourceGroup,
+		'--query', '[].name',
+		'-o', 'tsv'
+	) -AllowFailure -TransientRetries 3
+	if ($LASTEXITCODE -ne 0) { return $null }
+	# The comma keeps an empty list (a job never run) from unrolling to $null,
+	# which would read as an unreadable list.
+	return , @(([string]$tsv -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+function Start-AcaJobExecution {
+	<#
+	.SYNOPSIS
+		Start the producer job and return the execution name, reconciling a
+		transient CLI fault against the execution list instead of retrying it.
+	.DESCRIPTION
+		`job start` is not idempotent: a blind retry after a hidden success
+		runs a second producer against the same cluster. On a transient fault
+		(or an unparseable success) this polls the execution list for a name
+		that was not there before the start. Exactly one new execution: it
+		started; return it. More than one: ambiguous, throw. None within
+		-ReconcileTimeoutSec: it did not start; re-issue, up to -MaxAttempts
+		calls in total.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
+		[ValidateRange(1, 3)][int] $MaxAttempts = 2,
+		[int] $ReconcileTimeoutSec = 180,
+		[int] $PollSec = 10
+	)
+	$before = Get-AcaJobExecutionNames -Context $Context
+	if ($null -eq $before) {
+		throw "Could not list $($Context.producerJob)'s executions before starting it, so a transient start fault could not be reconciled; refusing to start blind."
+	}
+	for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+		$out = Invoke-Az @(
+			'containerapp', 'job', 'start',
+			'--name', $Context.producerJob,
+			'--resource-group', $Context.resourceGroup,
+			'-o', 'json'
+		) -AllowFailure
+		$code = $LASTEXITCODE
+		if ($code -eq 0) {
+			$name = $null
+			try { $name = [string](($out | ConvertFrom-Json).name) } catch { $name = $null }
+			if ($name) { return $name }
+			Write-Warning "[aca] job start succeeded but its output named no execution; reconciling against the execution list"
+		} elseif (-not (Test-AzTransientFailure -Output @($out))) {
+			throw "az containerapp job start --name $($Context.producerJob) failed (exit $code): $out"
+		} else {
+			Write-Warning "[aca] job start failed transiently (exit $code, attempt $attempt/$MaxAttempts); reconciling against the execution list instead of retrying"
+		}
+
+		$deadline = (Get-Date).AddSeconds($ReconcileTimeoutSec)
+		while ($true) {
+			$now = Get-AcaJobExecutionNames -Context $Context
+			if ($null -ne $now) {
+				$new = @($now | Where-Object { $_ -notin $before })
+				if ($new.Count -eq 1) {
+					Write-Host "[aca]   job start landed despite the fault: execution $($new[0])" -ForegroundColor DarkGray
+					return $new[0]
+				}
+				if ($new.Count -gt 1) {
+					throw "job start of $($Context.producerJob) is ambiguous after a transient fault: $($new.Count) new executions ($($new -join ', ')). Stop the extras before rerunning."
+				}
+			}
+			if ((Get-Date) -ge $deadline) { break }
+			Start-Sleep -Seconds $PollSec
+		}
+		if ($code -eq 0) {
+			throw "job start of $($Context.producerJob) reported success but no new execution appeared within ${ReconcileTimeoutSec}s."
+		}
+		Write-Warning "[aca] job start provably did not land (no new execution within ${ReconcileTimeoutSec}s); re-issuing"
+	}
+	throw "job start of $($Context.producerJob) did not land after $MaxAttempts attempt(s), each failing transiently."
 }
 
 function Set-AcaSiloCount {
@@ -392,44 +988,24 @@ function Set-AcaSiloCount {
 		# So distinguish them by asking the platform for the replica count,
 		# and only treat an empty active-revision list as success when the app
 		# genuinely has no replicas.
-		$active = @()
-		$listOk = $false
-		for ($attempt = 1; $attempt -le 3 -and -not $listOk; $attempt++) {
-			$tsv = Invoke-Az @(
-				'containerapp', 'revision', 'list',
-				'--name', $Context.siloApp,
-				'--resource-group', $Context.resourceGroup,
-				'--all',
-				'--query', "[?properties.active].name",
-				'-o', 'tsv'
-			) -AllowFailure
-			if ($LASTEXITCODE -eq 0) {
-				$listOk = $true
-				$active = @(($tsv -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-			} else {
-				Write-Warning "[aca] revision list failed (attempt $attempt/3) while parking $($Context.siloApp); retrying"
-				Start-Sleep -Seconds 5
-			}
-		}
-		if (-not $listOk) {
-			throw "Could not enumerate active revisions for $($Context.siloApp) while parking it at zero. Replicas may still be running and billing; check: az containerapp revision list -n $($Context.siloApp) -g $($Context.resourceGroup) --all"
-		}
-
+		$active = @(Get-AcaActiveSiloRevisionNames -Context $Context -Purpose 'parking')
 		foreach ($rev in $active) {
 			Write-Host "[aca]   deactivating revision $rev" -ForegroundColor DarkGray
-			Invoke-Az @(
-				'containerapp', 'revision', 'deactivate',
-				'--name', $Context.siloApp,
-				'--resource-group', $Context.resourceGroup,
-				'--revision', $rev,
-				'-o', 'none'
-			) -AllowFailure | Out-Null
+			Invoke-AcaRevisionDeactivate -Context $Context -Revision $rev
 		}
 		if ($active.Count -eq 0) {
 			Write-Host "[aca]   no active revisions to deactivate" -ForegroundColor DarkGray
 		}
-		Wait-AcaSiloReplicas -Context $Context -Expected 0 -TimeoutSec $TimeoutSec | Out-Null
-		# Wait-AcaSiloReplicas lists replicas WITHOUT --revision, so it only
+		# Wait for zero replicas. A drain has been observed to outlast 300 s
+		# with the count still reading 1 (the next cohort's park then saw 0/0
+		# at once), so a fixed deadline turned a slow drain into a failed
+		# park. Wait-AcaSiloDrained re-deactivates any revision that turns
+		# active while it waits - an update that landed behind a transient CLI
+		# fault mints exactly such a late revision - and grants the drain
+		# -DrainGraceSec more once every revision is confirmed inactive,
+		# because then nothing is left to do but wait.
+		Wait-AcaSiloDrained -Context $Context -TimeoutSec $TimeoutSec -DrainGraceSec $TimeoutSec
+		# Wait-AcaSiloDrained lists replicas WITHOUT --revision, so it only
 		# sees the latest revision. A deactivated revision keeps its replicas
 		# draining for 30-60 s after that check passes, and those replicas
 		# would overlap the next cohort's warm-up (#3588). Block until every
@@ -483,7 +1059,9 @@ function Set-AcaSiloCount {
 		}
 	}
 	$updateArgs += @('--min-replicas', "$Count", '--max-replicas', "$Count", '-o', 'none')
-	Invoke-Az $updateArgs | Out-Null
+	# Not Invoke-Az -TransientRetries: the update is not idempotent (see
+	# Invoke-AcaSiloUpdate, which reconciles a transient fault instead).
+	Invoke-AcaSiloUpdate -Context $Context -UpdateArgs $updateArgs -Count $Count
 
 	$replicas = Wait-AcaSiloReplicas -Context $Context -Expected $Count -TimeoutSec $TimeoutSec
 
@@ -619,7 +1197,7 @@ function Set-AcaSiloMultipleRevisionMode {
 		'--query', 'properties.configuration.activeRevisionsMode',
 		'-o', 'tsv'
 	)
-	$mode = "$(Invoke-Az $query -AllowFailure)".Trim()
+	$mode = "$(Invoke-Az $query -AllowFailure -TransientRetries 3)".Trim()
 	if ($mode -ieq 'Multiple') { return }
 
 	Write-Host "[aca]   switching $($Context.siloApp) from '$mode' to Multiple revision mode (a Single-mode update reactivates the parked revision)" -ForegroundColor DarkGray
@@ -629,8 +1207,8 @@ function Set-AcaSiloMultipleRevisionMode {
 		'--resource-group', $Context.resourceGroup,
 		'--mode', 'multiple',
 		'-o', 'none'
-	) | Out-Null
-	$mode = "$(Invoke-Az $query -AllowFailure)".Trim()
+	) -TransientRetries 3 | Out-Null
+	$mode = "$(Invoke-Az $query -AllowFailure -TransientRetries 3)".Trim()
 	if ($mode -ine 'Multiple') {
 		throw "Could not put $($Context.siloApp) in Multiple revision mode (reads '$mode'). A Single-mode update would reactivate the parked revision against deleted tables, so the cohort is not run."
 	}
@@ -739,6 +1317,61 @@ function Get-AcaStorageMetricsLine {
 	}
 }
 
+function Get-AcaSiloResourceMetricsLine {
+	<#
+	.SYNOPSIS
+		Read the silo app's per-replica CPU and memory for a cohort window and
+		return its '[silo-resources]' cohort-log line.
+	.DESCRIPTION
+		Queries UsageNanoCores and WorkingSetBytes (Maximum, one-minute grain)
+		filtered to the cohort's silo revision and split by pod, and keeps the
+		busiest pod per minute (_silo-resources.ps1). Metrics land a few
+		minutes late, so the query is retried until the series reaches the
+		window's last minutes, up to -MaxWaitSec; whatever has landed by then
+		is reported, and an empty series reads 'unavailable'. Never throws:
+		resource figures are context, not part of the grade.
+	#>
+	[CmdletBinding()] param(
+		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
+		[Parameter(Mandatory)][string] $RevisionName,
+		[Parameter(Mandatory)][datetime] $SinceUtc,
+		[Parameter(Mandatory)][datetime] $UntilUtc,
+		[int] $MaxWaitSec = 300
+	)
+	try {
+		$sub = (Invoke-Az @('account', 'show', '--query', 'id', '-o', 'tsv')).Trim()
+		$resource = "/subscriptions/$sub/resourceGroups/$($Context.resourceGroup)/providers/Microsoft.App/containerApps/$($Context.siloApp)"
+		$start = [datetime]::new($SinceUtc.Ticks - ($SinceUtc.Ticks % [TimeSpan]::TicksPerMinute), [DateTimeKind]::Utc)
+		$end = [datetime]::new($UntilUtc.Ticks - ($UntilUtc.Ticks % [TimeSpan]::TicksPerMinute), [DateTimeKind]::Utc).AddMinutes(2)
+		$wantMinute = $end.AddMinutes(-4).ToString('yyyy-MM-ddTHH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+		$cpuLimit = if ($Context.Contains('siloCpu') -and $Context.siloCpu) { [double]$Context.siloCpu } else { 0.0 }
+		$memLimit = if ($Context.Contains('siloMemoryGi') -and $Context.siloMemoryGi) { [double]$Context.siloMemoryGi * 1GB } else { 0.0 }
+		$deadline = (Get-Date).AddSeconds($MaxWaitSec)
+		while ($true) {
+			$json = Invoke-Az -TransientRetries 2 (@('monitor', 'metrics', 'list', '--resource', $resource,
+				'--metrics', 'UsageNanoCores', 'WorkingSetBytes', '--aggregation', 'Maximum', '--interval', 'PT1M',
+				'--filter', "revisionName eq '$RevisionName' and podName eq '*'",
+				'--start-time', $start.ToString('yyyy-MM-ddTHH:mm:ssZ'), '--end-time', $end.ToString('yyyy-MM-ddTHH:mm:ssZ'), '-o', 'json')) |
+				ForEach-Object { [string]$_ }
+			$json = @($json) -join "`n"
+			$metrics = ConvertFrom-SiloResourceMetricsResponse -Json $json
+			$last = if ($metrics.Cpu.Count -gt 0) { @($metrics.Cpu.Keys)[-1] } else { $null }
+			$complete = ($null -ne $last) -and ([string]::CompareOrdinal($last, $wantMinute) -ge 0)
+			if ($complete -or (Get-Date) -ge $deadline) {
+				if ($metrics.Cpu.Count -eq 0 -and $metrics.Mem.Count -eq 0) {
+					return Format-SiloResourcesLine -Unavailable 'no-points-reported'
+				}
+				return Format-SiloResourcesLine -Metrics $metrics -CpuLimitCores $cpuLimit -MemLimitBytes $memLimit
+			}
+			Write-Host "[aca]   waiting for silo resource metrics of $RevisionName" -ForegroundColor DarkGray
+			Start-Sleep -Seconds 30
+		}
+	} catch {
+		Write-Warning "[aca] silo resource metrics for $RevisionName unavailable: $($_.Exception.Message)"
+		return Format-SiloResourcesLine -Unavailable 'query-failed'
+	}
+}
+
 function Get-AcaActiveSiloRevision {
 	<#
 	.SYNOPSIS
@@ -770,7 +1403,7 @@ function Get-AcaActiveSiloRevision {
 		'--resource-group', $Context.resourceGroup,
 		'--query', "[?properties.active].{name:name,created:properties.createdTime}",
 		'-o', 'json'
-	) -AllowFailure
+	) -AllowFailure -TransientRetries 3
 	if ($LASTEXITCODE -ne 0 -or -not $json -or -not $json.Trim()) { return $null }
 	try { $rows = @($json | ConvertFrom-Json) } catch { return $null }
 	$active = @($rows | Where-Object { $_ -and $_.name } | ForEach-Object {
@@ -1155,6 +1788,105 @@ function Get-AcaJobLog {
 	}
 }
 
+function ConvertTo-AcaUtcDateTime {
+	<#
+	.SYNOPSIS
+		Normalise a Log Analytics timestamp (a DateTime from ConvertFrom-Json,
+		or an ISO-8601 string) to a UTC DateTime.
+	#>
+	[CmdletBinding()] param([Parameter(Mandatory)][AllowNull()][object] $Value)
+	if ($Value -is [datetime]) {
+		if ($Value.Kind -eq [DateTimeKind]::Local) { return $Value.ToUniversalTime() }
+		if ($Value.Kind -eq [DateTimeKind]::Unspecified) { return [datetime]::SpecifyKind($Value, [DateTimeKind]::Utc) }
+		return $Value
+	}
+	return [DateTimeOffset]::Parse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
+function Get-AcaSiloLogSlicePlan {
+	<#
+	.SYNOPSIS
+		Split a silo-log harvest into per-replica time slices, each small
+		enough to fetch in one Log Analytics query.
+	.DESCRIPTION
+		Pure: takes the planner's per-replica, per-minute counts and returns
+		the slices, so it is tested without Azure. Each replica's minutes are
+		packed, in time order, into contiguous slices of at most -MaxRows rows
+		and -MaxBytes bytes of log text. Boundaries fall on whole minutes, so
+		the census reduction's one-minute bins never straddle two slices. A
+		replica's first slice starts at the window start and its last ends at
+		the window end (inclusive), so together the slices cover the whole
+		window and a row cannot fall between two of them. A single minute
+		over either bound becomes a slice of its own, which the fetch pages.
+	.OUTPUTS
+		Objects with Replica, StartUtc, EndUtc, EndInclusive, Rows, Bytes,
+		ordered by replica (ordinal) then start.
+	#>
+	[CmdletBinding()] param(
+		[AllowEmptyCollection()][object[]] $Counts,
+		[Parameter(Mandatory)][datetime] $SinceUtc,
+		[Parameter(Mandatory)][datetime] $UntilUtc,
+		[ValidateRange(1, 500000)][long] $MaxRows = 50000,
+		[ValidateRange(1, [long]::MaxValue)][long] $MaxBytes = 16MB
+	)
+	$since = ConvertTo-AcaUtcDateTime $SinceUtc
+	$until = ConvertTo-AcaUtcDateTime $UntilUtc
+	$byReplica = [System.Collections.Generic.SortedDictionary[string, System.Collections.Generic.List[object]]]::new([StringComparer]::Ordinal)
+	foreach ($c in @($Counts)) {
+		if ($null -eq $c -or [long]$c.n -le 0) { continue }
+		$r = [string]$c.ContainerGroupName_s
+		if (-not $byReplica.ContainsKey($r)) { $byReplica[$r] = [System.Collections.Generic.List[object]]::new() }
+		$byReplica[$r].Add([pscustomobject]@{ Minute = (ConvertTo-AcaUtcDateTime $c.m); Rows = [long]$c.n; Bytes = [long]$c.bytes })
+	}
+	$plan = [System.Collections.Generic.List[object]]::new()
+	foreach ($r in $byReplica.Keys) {
+		$minutes = @($byReplica[$r] | Sort-Object -Property Minute)
+		$groups = [System.Collections.Generic.List[object]]::new()
+		$cur = $null
+		foreach ($m in $minutes) {
+			if ($null -ne $cur -and (($cur.Rows + $m.Rows) -gt $MaxRows -or ($cur.Bytes + $m.Bytes) -gt $MaxBytes)) {
+				$groups.Add($cur); $cur = $null
+			}
+			if ($null -eq $cur) { $cur = [pscustomobject]@{ Start = $m.Minute; Rows = 0L; Bytes = 0L } }
+			$cur.Rows += $m.Rows; $cur.Bytes += $m.Bytes
+		}
+		if ($null -ne $cur) { $groups.Add($cur) }
+		for ($i = 0; $i -lt $groups.Count; $i++) {
+			$last = $i -eq $groups.Count - 1
+			$plan.Add([pscustomobject]@{
+				Replica      = $r
+				StartUtc     = if ($i -eq 0) { $since } else { $groups[$i].Start }
+				EndUtc       = if ($last) { $until } else { $groups[$i + 1].Start }
+				EndInclusive = $last
+				Rows         = $groups[$i].Rows
+				Bytes        = $groups[$i].Bytes
+			})
+		}
+	}
+	return $plan.ToArray()
+}
+
+function Merge-AcaSiloLogRows {
+	<#
+	.SYNOPSIS
+		Merge silo-log rows fetched by independent slices into one
+		deterministic order: TimeGenerated, then replica, then line text
+		(ordinal) - the order the single global query used to impose.
+	#>
+	[CmdletBinding()] param([AllowEmptyCollection()][object[]] $Rows)
+	$items = @($Rows | Where-Object { $null -ne $_ })
+	if ($items.Count -eq 0) { return }
+	$keys = [string[]]::new($items.Count)
+	for ($i = 0; $i -lt $items.Count; $i++) {
+		$ticks = (ConvertTo-AcaUtcDateTime $items[$i].TimeGenerated).Ticks
+		$keys[$i] = $ticks.ToString('D20', [System.Globalization.CultureInfo]::InvariantCulture) + [char]0 + [string]$items[$i].ContainerGroupName_s + [char]0 + [string]$items[$i].Log_s
+	}
+	$arr = [object[]]$items
+	# Cast explicitly: the generic overload PowerShell otherwise binds sorts a copy of the items.
+	[Array]::Sort([Array]$keys, [Array]$arr, [System.Collections.IComparer][StringComparer]::Ordinal)
+	return $arr
+}
+
 function Get-AcaSiloLog {
 	<#
 	.SYNOPSIS
@@ -1192,57 +1924,152 @@ function Get-AcaSiloLog {
 		Orleans' 'Failed to address message' error (Orleans.Messaging[100071])
 		is counted rather than harvested. Parking the silos makes every
 		in-flight message unroutable at once, and at six silos that logged
-		124,000 copies (208 MB) in 30 seconds, after the measurement: paged
-		200 rows at a time, the harvest took about 40 minutes per cohort.
+		124,000 copies (208 MB) in 30 seconds, after the measurement.
 		Each replica's copies become one '[aca-silo ...] suppressed N' line
 		with the first and last timestamp, so the burst stays visible.
+		Orleans' 'Dropping expired message' warning
+		(Orleans.Messaging[101038], Messaging_DroppingExpiredMessage) is
+		treated the same way: an overloaded large-tree cohort logged more than
+		21,000 per replica. Each suppressed event id gets its own line per
+		replica.
+
+		With -IncludeDiagnostics the await-diag watchdog's repetitive lines
+		are also reduced server-side unless -RawDiagnostics is given:
+		`[await-diag] state=pending` and `state=suppressed` lines (periodic
+		re-reports of waits still in flight, and of rate-limited done lines)
+		are dropped, and `[await-diag] state=census` lines are cut to the
+		latest per replica, census name and UTC minute. `done`, `holder` and
+		`holders` lines, and every other line, are kept. No grader reads the
+		dropped lines; the per-minute census keeps any time split possible.
+
+		The harvest is planned, then fetched in parallel. All queries share
+		one ingestion snapshot (ingestion_time() <= a time pinned once), so
+		the slices describe one consistent set of rows. A planner query
+		counts rows and bytes per replica per minute; Get-AcaSiloLogSlicePlan
+		packs them into per-replica time slices under -SliceMaxRows rows and
+		16 MB; the slices run -ThrottleLimit at a time, each with transient
+		retries; and Merge-AcaSiloLogRows restores the global order. The
+		previous form paged one globally ordered query 5,000 rows at a time,
+		and every page re-ran and re-sorted the whole window: a 550,000-line
+		harvest took about 1.5 hours. A slice is paged only when one minute
+		of one replica exceeds the slice bound.
+
+		-OnlyPrefixes restricts the harvest to lines starting with one of the
+		given prefixes (the fast-path census and holders query) and skips the
+		suppressed-event count.
 	#>
 	[CmdletBinding()] param(
 		[Parameter(Mandatory)][System.Collections.IDictionary] $Context,
 		[Parameter(Mandatory)][datetime] $SinceUtc,
 		[Parameter(Mandatory)][datetime] $UntilUtc,
 		[string] $RevisionName,
-		[switch] $IncludeDiagnostics
+		[switch] $IncludeDiagnostics,
+		[switch] $RawDiagnostics,
+		[string[]] $OnlyPrefixes,
+		[ValidateRange(1, 32)][int] $ThrottleLimit = 8,
+		[ValidateRange(100, 200000)][int] $SliceMaxRows = 50000
 	)
 	# Single line - see the rationale in Get-AcaJobLog. A multi-line query is
 	# truncated to a bare table scan by az.cmd, which is precisely how this
 	# harvest once returned three experiments' worth of unfiltered logs.
 	$revFilter = if ($RevisionName) { " | where RevisionName_s == '$RevisionName'" } else { '' }
 	if ($IncludeDiagnostics -and -not $RevisionName) { throw 'Silo diagnostics require the cohort RevisionName.' }
-	$noise = "Log_s contains 'Messaging[100071]'"
+	# High-volume Orleans events counted server-side instead of harvested.
+	$suppressedEvents = @(
+		@{ Id = '100071'; Text = 'Failed to address message' },
+		@{ Id = '101038'; Text = 'Dropping expired message' }
+	)
+	$noise = (@($suppressedEvents | ForEach-Object { "Log_s contains 'Messaging[$($_.Id)]'" }) -join ' or ')
+	$eventCase = 'case(' + (@($suppressedEvents | ForEach-Object { "Log_s contains 'Messaging[$($_.Id)]', '$($_.Id)'" }) -join ', ') + ", '')"
 	$lineFilter = if ($IncludeDiagnostics) { " | where not($noise)" } else { " | where Log_s startswith '[phaseA]'" }
-	# Freeze ingestion membership across pages, and keep each response well
-	# below Log Analytics' size limit: it can truncate before the row limit.
-	$snapshot = [datetime]::UtcNow.ToString('o')
-	$baseQuery = "ContainerAppConsoleLogs_CL | where TimeGenerated between (datetime($($SinceUtc.ToString('o'))) .. datetime($($UntilUtc.ToString('o')))) | where ingestion_time() <= datetime($snapshot) | where ContainerAppName_s == '$($Context.siloApp)'$revFilter$lineFilter | project TimeGenerated, ContainerGroupName_s, Log_s | order by TimeGenerated asc, ContainerGroupName_s asc, Log_s asc | serialize row = row_number()"
-	$pageSize = 200
-	$rows = [System.Collections.Generic.List[object]]::new()
-	for ($offset = 0; ; $offset += $pageSize) {
-		$kql = "$baseQuery | where row > $offset and row <= $($offset + $pageSize) | project-away row"
-		$json = Invoke-Az @(
-			'monitor', 'log-analytics', 'query',
-			'--workspace', $Context.workspaceId,
-			'--analytics-query', $kql,
-			'-o', 'json'
-		) -AllowFailure -TransientRetries 3
-		if ($LASTEXITCODE -ne 0) { throw "[aca] silo log query failed. Query: $kql" }
-		# @() around the whole if: an if-statement assignment unrolls its
-		# value, so an empty page ('[]', the page after a harvest whose row
-		# count is an exact multiple of the page size) arrives as $null, and
-		# $null.Count throws under strict mode, failing the cohort's harvest.
-		$page = @(if ($json -and $json.Trim()) { $json | ConvertFrom-Json -ErrorAction Stop })
-		foreach ($row in $page) { $rows.Add($row) }
-		if ($page.Count -lt $pageSize) { break }
-		if ($rows.Count -ge 200000) { throw '[aca] silo log query reached its row limit; diagnostics may be truncated.' }
+	if ($OnlyPrefixes) {
+		$lineFilter += ' | where ' + (@($OnlyPrefixes | ForEach-Object { "Log_s startswith '$($_ -replace "'", "\'")'" }) -join ' or ')
 	}
+	$reduce = $IncludeDiagnostics -and -not $RawDiagnostics
+	if ($reduce) {
+		$lineFilter += " | where not(Log_s startswith '[await-diag] state=pending ' or Log_s startswith '[await-diag] state=suppressed ')"
+	}
+	# Freeze ingestion membership across every query of the harvest.
+	$snapshot = [datetime]::UtcNow.ToString('o')
+	$windowFilter = "where TimeGenerated between (datetime($($SinceUtc.ToString('o'))) .. datetime($($UntilUtc.ToString('o')))) | where ingestion_time() <= datetime($snapshot) | where ContainerAppName_s == '$($Context.siloApp)'$revFilter"
+	# The rows of one replica and time range, reduced, as TimeGenerated,
+	# ContainerGroupName_s, Log_s. Census lines keep the latest per replica,
+	# census name (the third space-separated token, 'region=<name>') and minute.
+	$source = {
+		param([string] $Range)
+		$base = "ContainerAppConsoleLogs_CL | $windowFilter$Range$lineFilter | project TimeGenerated, ContainerGroupName_s, Log_s"
+		if (-not $reduce) { return $base }
+		$census = "Log_s startswith '[await-diag] state=census '"
+		return "let src = $base; union (src | where not($census)), (src | where $census | summarize arg_max(TimeGenerated, Log_s) by ContainerGroupName_s, cn = tostring(split(Log_s, ' ')[2]), cm = bin(TimeGenerated, 1m) | project TimeGenerated, ContainerGroupName_s, Log_s)"
+	}
+	$query = {
+		param([string] $Kql, [string] $What)
+		$json = Invoke-Az @('monitor', 'log-analytics', 'query', '--workspace', $Context.workspaceId, '--analytics-query', $Kql, '-o', 'json') -AllowFailure -TransientRetries 3
+		if ($LASTEXITCODE -ne 0) { throw "[aca] silo log $What query failed. Query: $Kql" }
+		# @() around the whole if: an if-statement assignment unrolls its
+		# value, so an empty result ('[]') arrives as $null, and $null.Count
+		# throws under strict mode, failing the cohort's harvest.
+		return , @(if ($json -and $json.Trim()) { $json | ConvertFrom-Json -ErrorAction Stop })
+	}
+
+	$planKql = "$(& $source '') | summarize n = count(), bytes = sum(strlen(Log_s)) by ContainerGroupName_s, m = bin(TimeGenerated, 1m) | order by ContainerGroupName_s asc, m asc"
+	$counts = & $query $planKql 'plan'
+	$plan = @(Get-AcaSiloLogSlicePlan -Counts $counts -SinceUtc $SinceUtc -UntilUtc $UntilUtc -MaxRows $SliceMaxRows)
+	$planned = 0L; foreach ($s in $plan) { $planned += $s.Rows }
+	if ($planned -ge 3000000) { throw "[aca] silo log harvest of $planned rows exceeds its 3,000,000-row limit; diagnostics would be truncated." }
+	$sliceQueries = @(foreach ($s in $plan) {
+		$end = if ($s.EndInclusive) { '<=' } else { '<' }
+		$range = " | where ContainerGroupName_s == '$($s.Replica)' and TimeGenerated >= datetime($($s.StartUtc.ToString('o'))) and TimeGenerated $end datetime($($s.EndUtc.ToString('o')))"
+		$kql = & $source $range
+		# A slice over the bound is one minute of one replica too large to
+		# split further: page it, ordered, within the slice only.
+		$pages = [Math]::Max(1, [int][Math]::Ceiling($s.Rows / [double]$SliceMaxRows))
+		if ($pages -eq 1) { $kql }
+		else {
+			for ($p = 0; $p -lt $pages; $p++) {
+				"$kql | order by TimeGenerated asc, Log_s asc | serialize row = row_number() | where row > $($p * $SliceMaxRows) and row <= $(($p + 1) * $SliceMaxRows) | project-away row"
+			}
+		}
+	})
+
+	$fetched = [System.Collections.Generic.List[object]]::new()
+	if ($ThrottleLimit -le 1 -or $sliceQueries.Count -le 1) {
+		foreach ($kql in $sliceQueries) { foreach ($row in (& $query $kql 'slice')) { $fetched.Add($row) } }
+	} else {
+		# Runspaces start empty: carry the az helpers in by definition.
+		$defs = @{}
+		foreach ($f in 'Invoke-Az', 'Test-AzTransientFailure', 'Complete-AzOutput') { $defs[$f] = (Get-Item "function:$f").ScriptBlock.ToString() }
+		$workspace = [string]$Context.workspaceId
+		$results = @($sliceQueries | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
+			$d = $using:defs
+			foreach ($k in $d.Keys) { Set-Item -Path "function:$k" -Value ([scriptblock]::Create($d[$k])) }
+			$kql = $_
+			try {
+				$json = Invoke-Az @('monitor', 'log-analytics', 'query', '--workspace', $using:workspace, '--analytics-query', $kql, '-o', 'json') -AllowFailure -TransientRetries 3
+				if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
+				[pscustomobject]@{ Kql = $kql; Error = $null; Rows = @(if ($json -and $json.Trim()) { $json | ConvertFrom-Json -ErrorAction Stop }) }
+			} catch {
+				[pscustomobject]@{ Kql = $kql; Error = [string]$_; Rows = @() }
+			}
+		})
+		$failed = @($results | Where-Object { $_.Error })
+		if ($failed.Count -gt 0) { throw "[aca] silo log slice query failed ($($failed[0].Error)). Query: $($failed[0].Kql)" }
+		foreach ($r in $results) { foreach ($row in @($r.Rows)) { $fetched.Add($row) } }
+	}
+	if ($fetched.Count -ne $planned) {
+		Write-Warning "[aca] silo log harvest fetched $($fetched.Count) row(s) against $planned planned from $($sliceQueries.Count) slice query(ies)."
+	}
+	$rows = @(Merge-AcaSiloLogRows -Rows $fetched.ToArray())
+
 	$suppressed = @()
-	if ($IncludeDiagnostics) {
-		$countQuery = "ContainerAppConsoleLogs_CL | where TimeGenerated between (datetime($($SinceUtc.ToString('o'))) .. datetime($($UntilUtc.ToString('o')))) | where ingestion_time() <= datetime($snapshot) | where ContainerAppName_s == '$($Context.siloApp)'$revFilter | where $noise | summarize n = count(), t0 = min(TimeGenerated), t1 = max(TimeGenerated) by ContainerGroupName_s | order by ContainerGroupName_s asc"
-		$json = Invoke-Az @('monitor', 'log-analytics', 'query', '--workspace', $Context.workspaceId, '--analytics-query', $countQuery, '-o', 'json') -AllowFailure -TransientRetries 3
-		if ($LASTEXITCODE -ne 0) { throw "[aca] silo log count query failed. Query: $countQuery" }
-		$counts = @(if ($json -and $json.Trim()) { $json | ConvertFrom-Json -ErrorAction Stop })
+	if ($IncludeDiagnostics -and -not $OnlyPrefixes) {
+		$countQuery = "ContainerAppConsoleLogs_CL | $windowFilter | where $noise | extend e = $eventCase | summarize n = count(), t0 = min(TimeGenerated), t1 = max(TimeGenerated) by ContainerGroupName_s, e | order by ContainerGroupName_s asc, e asc"
+		$counts = & $query $countQuery 'count'
 		$suppressed = @($counts | Where-Object { $_ -and [long]$_.n -gt 0 } | ForEach-Object {
-			"[aca-silo time=$($_.t0) replica=$($_.ContainerGroupName_s)] suppressed $([long]$_.n) 'Failed to address message' lines (Orleans.Messaging[100071]) up to $($_.t1); counted, not harvested"
+			$row = $_
+			$id = [string]$row.e
+			$text = @($suppressedEvents | Where-Object { $_.Id -eq $id } | ForEach-Object { $_.Text })[0]
+			"[aca-silo time=$($row.t0) replica=$($row.ContainerGroupName_s)] suppressed $([long]$row.n) '$text' lines (Orleans.Messaging[$id]) up to $($row.t1); counted, not harvested"
 		})
 	}
 	return @(@($rows | ForEach-Object {

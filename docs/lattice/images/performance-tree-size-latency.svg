@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="760" height="440" fill="#ffffff"/>
+<text x="380.0" y="24" text-anchor="middle" font-size="16" font-weight="600" fill="#24292f">GetAsync steady p50, p95 and p99 by tree size</text>
+<text x="380.0" y="44" text-anchor="middle" font-size="12" fill="#57606a">Latency (ms, log scale), 4 silos, 2,500 uniform reads/s</text>
+<line x1="70" y1="370.0" x2="740" y2="370.0" stroke="#d0d7de"/>
+<text x="62" y="374.0" text-anchor="end" font-size="12" fill="#57606a">1</text>
+<line x1="70" y1="266.7" x2="740" y2="266.7" stroke="#d0d7de"/>
+<text x="62" y="270.7" text-anchor="end" font-size="12" fill="#57606a">10</text>
+<line x1="70" y1="163.3" x2="740" y2="163.3" stroke="#d0d7de"/>
+<text x="62" y="167.3" text-anchor="end" font-size="12" fill="#57606a">100</text>
+<line x1="70" y1="60.0" x2="740" y2="60.0" stroke="#d0d7de"/>
+<text x="62" y="64.0" text-anchor="end" font-size="12" fill="#57606a">1000</text>
+<text x="18" y="215.0" transform="rotate(-90 18 215.0)" text-anchor="middle" font-size="12" fill="#57606a">ms</text>
+<rect x="98.5" y="322.2" width="34.9" height="47.8" fill="#4e79a7"><title>1M p50: 2.9 ms</title></rect>
+<text x="115.9" y="318.2" text-anchor="middle" font-size="10" fill="#24292f">2.9</text>
+<rect x="135.3" y="275.6" width="34.9" height="94.4" fill="#f28e2b"><title>1M p95: 8.19 ms</title></rect>
+<text x="152.8" y="271.6" text-anchor="middle" font-size="10" fill="#24292f">8.19</text>
+<rect x="172.2" y="240.5" width="34.9" height="129.5" fill="#59a14f"><title>1M p99: 17.9 ms</title></rect>
+<text x="189.6" y="236.5" text-anchor="middle" font-size="10" fill="#24292f">17.9</text>
+<text x="153.8" y="390" text-anchor="middle" font-size="13" fill="#24292f">1M keys</text>
+<rect x="266.0" y="312.5" width="34.9" height="57.5" fill="#4e79a7"><title>3M p50: 3.6 ms</title></rect>
+<text x="283.4" y="308.5" text-anchor="middle" font-size="10" fill="#24292f">3.6</text>
+<rect x="302.8" y="203.7" width="34.9" height="166.3" fill="#f28e2b"><title>3M p95: 40.7 ms</title></rect>
+<text x="320.2" y="199.7" text-anchor="middle" font-size="10" fill="#24292f">40.7</text>
+<rect x="339.7" y="133.6" width="34.9" height="236.4" fill="#59a14f"><title>3M p99: 194 ms</title></rect>
+<text x="357.1" y="129.6" text-anchor="middle" font-size="10" fill="#24292f">194</text>
+<text x="321.2" y="390" text-anchor="middle" font-size="13" fill="#24292f">3M keys</text>
+<rect x="433.5" y="295.1" width="34.9" height="74.9" fill="#4e79a7"><title>6M p50: 5.31 ms</title></rect>
+<text x="450.9" y="291.1" text-anchor="middle" font-size="10" fill="#24292f">5.31</text>
+<rect x="470.3" y="151.2" width="34.9" height="218.8" fill="#f28e2b"><title>6M p95: 131 ms</title></rect>
+<text x="487.8" y="147.2" text-anchor="middle" font-size="10" fill="#24292f">131</text>
+<rect x="507.2" y="114.2" width="34.9" height="255.8" fill="#59a14f"><title>6M p99: 299 ms</title></rect>
+<text x="524.6" y="110.2" text-anchor="middle" font-size="10" fill="#24292f">299</text>
+<text x="488.8" y="390" text-anchor="middle" font-size="13" fill="#24292f">6M keys</text>
+<rect x="601.0" y="254.2" width="34.9" height="115.8" fill="#4e79a7"><title>10M p50: 13.2 ms</title></rect>
+<text x="618.4" y="250.2" text-anchor="middle" font-size="10" fill="#24292f">13.2</text>
+<rect x="637.8" y="129.8" width="34.9" height="240.2" fill="#f28e2b"><title>10M p95: 211 ms</title></rect>
+<text x="655.2" y="125.8" text-anchor="middle" font-size="10" fill="#24292f">211</text>
+<rect x="674.7" y="69.5" width="34.9" height="300.5" fill="#59a14f"><title>10M p99: 809 ms</title></rect>
+<text x="692.1" y="65.5" text-anchor="middle" font-size="10" fill="#24292f">809</text>
+<text x="656.2" y="390" text-anchor="middle" font-size="13" fill="#24292f">10M keys</text>
+<line x1="70" y1="370" x2="740" y2="370" stroke="#57606a"/>
+<rect x="260.0" y="412" width="12" height="12" fill="#4e79a7"/><text x="278.0" y="422" font-size="12" fill="#24292f">p50</text>
+<rect x="350.0" y="412" width="12" height="12" fill="#f28e2b"/><text x="368.0" y="422" font-size="12" fill="#24292f">p95</text>
+<rect x="440.0" y="412" width="12" height="12" fill="#59a14f"/><text x="458.0" y="422" font-size="12" fill="#24292f">p99</text>
+</svg>

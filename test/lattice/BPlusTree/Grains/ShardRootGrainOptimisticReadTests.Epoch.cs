@@ -44,6 +44,10 @@ public sealed partial class ShardRootGrainOptimisticReadTests
     [TestCase(nameof(IShardRootGrain.GetManyAsync))]
     [TestCase(nameof(IShardRootGrain.PublishLeafByteFootprintAsync))]
     [TestCase(nameof(IShardRootGrain.SetAsync))]
+    [TestCase(nameof(IShardRootGrain.GetHandOffMarkerAsync))]
+    [TestCase(nameof(IShardRootGrain.GetLiveAdvanceViewAsync))]
+    [TestCase(nameof(IShardRootGrain.IsReachableByDescentAsync))]
+    [TestCase(nameof(IShardRootGrain.GetDescentVerdictAsync))]
     public void IsRoutingNeutralMethod_exempts_only_the_audited_calls(string methodName)
     {
         Assert.That(ShardRootGrain.IsRoutingNeutralMethod(methodName), Is.True);
@@ -69,7 +73,7 @@ public sealed partial class ShardRootGrainOptimisticReadTests
             .Distinct()
             .ToArray();
 
-        Assert.That(exempt, Has.Length.EqualTo(7));
+        Assert.That(exempt, Has.Length.EqualTo(11));
     }
 
     [Test]
@@ -97,12 +101,41 @@ public sealed partial class ShardRootGrainOptimisticReadTests
         {
             nameof(IShardRootGrain.ExistsAsync),
             nameof(IShardRootGrain.GetAsync),
+            nameof(IShardRootGrain.GetDescentVerdictAsync),
+            nameof(IShardRootGrain.GetHandOffMarkerAsync),
+            nameof(IShardRootGrain.GetLiveAdvanceViewAsync),
             nameof(IShardRootGrain.GetManyAsync),
             nameof(IShardRootGrain.GetWithVersionAsync),
+            nameof(IShardRootGrain.IsReachableByDescentAsync),
             nameof(IShardRootGrain.PublishLeafByteFootprintAsync),
             nameof(IShardRootGrain.SetAsync),
             nameof(IShardRootGrain.TryGetOptimisticAsync),
         }));
+    }
+
+    [Test]
+    public async Task A_leafs_live_advance_view_read_in_flight_does_not_refuse_an_optimistic_read()
+    {
+        // Issue #6166: every cold activation's cut reads its shard root's live-advance
+        // view, a storage round trip. Bracketed as a routing mutation, it refused the
+        // shard's optimistic reads for its whole duration, sending a cold wave's reads to
+        // the serial path one cold leaf at a time per shard.
+        var (grain, _, leaf, _) = CreateGrain();
+        var filter = (IIncomingGrainCallFilter)grain;
+        var view = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var start = grain.RoutingEpoch;
+        leaf.GetWithVersionAsync("k1").Returns(Stamped(Bytes("v1")));
+
+        var filtered = filter.Invoke(CallContext(typeof(IShardRootGrain), nameof(IShardRootGrain.GetLiveAdvanceViewAsync), view.Task));
+        var duringView = await grain.TryGetOptimisticAsync("k1");
+        view.SetResult();
+        await filtered;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(duringView.IsValidated, Is.True, "the view read refused the optimistic read");
+            Assert.That(grain.RoutingEpoch, Is.EqualTo(start), "the view read bumped the routing epoch");
+        });
     }
 
     [Test]

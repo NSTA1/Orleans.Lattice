@@ -2118,8 +2118,16 @@ internal sealed partial class BPlusLeafGrain
             }
             else
             {
+                var saveStarted = AwaitDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0L;
                 kept = await snapshotGrain.SaveAsync(blob, cancellationToken)
                     == LeafSnapshotSaveOutcome.Kept;
+                if (saveStarted != 0L)
+                {
+                    // #6166: snapshot saves, against the drives and seeds that make them.
+                    AwaitDiagnostics.Count("leaf.snapshot.save");
+                    AwaitDiagnostics.Add("leaf.snapshot.save.ms", (long)Stopwatch.GetElapsedTime(saveStarted).TotalMilliseconds);
+                    AwaitDiagnostics.Add("leaf.snapshot.save.rows", Cache.Count);
+                }
             }
 
             if (!kept)
@@ -2474,9 +2482,17 @@ internal sealed partial class BPlusLeafGrain
     /// documented to govern periodic capture only.
     /// </para>
     /// </summary>
+    /// <param name="fromCheckpointPersist">Whether a checkpoint persist, which advances the cadence, is the caller.</param>
+    /// <param name="cancellationToken">Bounds the capture.</param>
+    /// <param name="allowCoverageCapture">
+    /// Whether the ordinary capture of a checkpoint ahead of coverage may run;
+    /// <see langword="false"/> only for a stall drive inside its pin-publish interval
+    /// (#6166). The coverage-deficit escape and the zero-coverage repair run either way.
+    /// </param>
     private async Task MaybeRunPeriodicSnapshotRecheckAsync(
         bool fromCheckpointPersist,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool allowCoverageCapture = true)
     {
         if (state.State.TreeId is null)
         {
@@ -2601,6 +2617,15 @@ internal sealed partial class BPlusLeafGrain
         // being absorbed silently.
         if (await TryRepairZeroCoverageAsync(Math.Max(1, resolved.WalPartitions), cancellationToken))
         {
+            return;
+        }
+
+        if (!allowCoverageCapture)
+        {
+            // #6166: a stall drive inside its pin-publish interval. The capture would only
+            // make bankable a pin the drive does not publish; the drive that next publishes
+            // it, the coverage-lag full pass and deactivation each capture first.
+            AwaitDiagnostics.Count("leaf.drive.capture-deferred");
             return;
         }
 
@@ -3125,12 +3150,13 @@ internal sealed partial class BPlusLeafGrain
         if (QueuedReplayPermitWaiters > 0)
         {
             ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckDriveYielded);
+            NoteOwedCatchUpDriveDenied();
             _fastCheckpointStallTicks = CheckpointStallTicksBeforeDrive - 1;
             return;
         }
 
         _fastStallEvidenceSpent = true;
-        await DispatchTimerDriveAsync(partitionCount, "arm=stalled-drive-fast");
+        await DispatchTimerDriveAsync(partitionCount, "arm=stalled-drive-fast", cutFirst: true);
     }
 
     /// <summary>
@@ -3258,6 +3284,9 @@ internal sealed partial class BPlusLeafGrain
         var starvationPartitionCount = Math.Max(1, resolved.WalPartitions);
         RearmHintCapture();
 
+        // #6166: renew, or release, the residency an owed catch-up holds.
+        HoldResidentWhileOwingCatchUp();
+
         // Issue #5572. A leaf's own live writes advance its checkpoint here,
         // without a replay, whenever that is safe (BPlusLeafGrain.LiveCheckpoint.cs).
         // Running first is what keeps a live-written leaf off the starved arm
@@ -3273,6 +3302,12 @@ internal sealed partial class BPlusLeafGrain
 
         if (IsStarvedOfDurableCheckpoint(starvationPartitionCount))
         {
+            if (IsAwaitingBirthHint())
+            {
+                // #6166: the hint its creator is about to apply supplies the checkpoint.
+                return;
+            }
+
             ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckNoDurableCheckpoint);
 
             // The drive runs MaybeRunPeriodicSnapshotRecheckAsync itself, after
@@ -3282,7 +3317,11 @@ internal sealed partial class BPlusLeafGrain
             // which would re-decline on the pre-replay reading.
             // Dispatched onto an interleaving turn rather than awaited here:
             // see DispatchTimerDriveAsync.
-            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=starved-drive");
+            // #6166: the cut first, as the stalled arm takes it. A leaf born or caught up
+            // while every partition was still empty holds -1 everywhere, and its replay
+            // read the whole log; the cut passes what it cannot own, or caps the replay at
+            // what it can, and a Reached bank still runs the recheck this drive exists for.
+            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=starved-drive", cutFirst: true);
             return;
         }
 
@@ -3321,11 +3360,12 @@ internal sealed partial class BPlusLeafGrain
                 // storm - so this background drive yields to them, and stays owed: the next
                 // tick that finds the gate free drives it.
                 ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckDriveYielded);
+                NoteOwedCatchUpDriveDenied();
                 _consecutiveCheckpointStallTicks = CheckpointStallTicksBeforeDrive - 1;
                 return;
             }
 
-            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=stalled-drive");
+            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=stalled-drive", cutFirst: true);
             return;
         }
 
@@ -3370,13 +3410,23 @@ internal sealed partial class BPlusLeafGrain
         // long MaterialiserCheckpointInterval. It costs at most one persist per
         // tick, in place of the drive this advance replaces (issue #5572).
         var flushPending = liveAdvanced || IsResidualPendingCheckpointPersistDue(resolved);
-        using (AwaitDiagnostics.Begin(
-            "leaf.timer.coverage-lag", context.GrainId, AwaitDiagnostics.Enabled ? "arm=bank-pin flush=" + flushPending : null))
+        if (!liveAdvanced && IsActivationBankDeferred(resolved.LeafSnapshotMaxCoverageLagSeconds))
         {
-            await BankDurablePinCoreAsync(
-                starvationPartitionCount,
-                flushPendingCheckpoint: flushPending,
-                cancellationToken);
+            // #6166: see IsActivationBankDeferred.
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.bank.activation-deferred");
+        }
+        else
+        {
+            _activationBankDeferredFrom = 0;
+            using (AwaitDiagnostics.Begin(
+                "leaf.timer.coverage-lag", context.GrainId, AwaitDiagnostics.Enabled ? "arm=bank-pin flush=" + flushPending : null))
+            {
+                await BankDurablePinCoreAsync(
+                    starvationPartitionCount,
+                    flushPendingCheckpoint: flushPending,
+                    cancellationToken);
+            }
         }
 
         // #5851 (a5e2e2ef's ruling 2). A pre-arm leaf whose claimless advance or split
@@ -3393,7 +3443,7 @@ internal sealed partial class BPlusLeafGrain
         // drive's replay sets the checkpoint only to what it contiguously read (W1).
         if (TakeReportedBoundCatchUp())
         {
-            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=reported-bound-catch-up");
+            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=reported-bound-catch-up", cutFirst: true);
         }
     }
 

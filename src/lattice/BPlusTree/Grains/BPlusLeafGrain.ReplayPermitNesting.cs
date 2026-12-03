@@ -16,7 +16,12 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// every other activation on the silo queues or is refused meanwhile.
 /// </para>
 /// <para>
-/// The shard-map lookup, the forward and the status resolve each return the
+/// The shard-map lookup no longer returns its permit (issue #6166): since #6270 the
+/// registry's system-tree leaves are exempt from the gate, so that call cannot wait on
+/// a permit, and re-queueing for it cost a cold mass activation seconds per leaf.
+/// </para>
+/// <para>
+/// The forward and the status resolve each return the
 /// permit to the gate for the length of the call and queue for it again
 /// afterwards, in FIFO order behind any waiter already queued. That keeps the
 /// replay's apply order and its flush and reconciliation steps unchanged. The

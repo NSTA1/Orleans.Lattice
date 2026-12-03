@@ -560,6 +560,7 @@ var walAppendDispatchTimeoutBanner = $"default({LatticeOptions.DefaultWalAppendD
 var walFlushPreflightTimeoutBanner = $"default({LatticeOptions.DefaultWalFlushPreflightTimeout.TotalSeconds:0.##}s)";
 Console.WriteLine($"[silo] treeId={treeId} walTable={walTable} tcpPort={tcpPort} batch={batchSize} flushMs={flushMs} flushConcurrency={flushConcurrency} walPartitions={walPartitions} walMaxPending={walMaxPending} walAppendCoalescing={walAppendCoalescing} walReplayQueueDepth={walReplayQueueDepth} shardCountOverride={shardCountOverride} pipelinePhase2={pipelinePhase2} eliminateCandidateRow={eliminateCandidateRow} phase2CoalescingMs={phaseTwoCoalescingMs} walNetworkTimeoutSec={walNetworkTimeoutSec} walPhase2CommitTimeout={walPhase2CommitTimeoutBanner} walAppendDispatchTimeout={walAppendDispatchTimeoutBanner} walFlushPreflightTimeout={walFlushPreflightTimeoutBanner} totalDurationSec={totalDurationSec} responseTimeoutSec={responseTimeoutSec} clustering={clusteringMode} ingestMode={ingestMode} siloClusterPort={siloClusterPort} gatewayPort={gatewayPort} leafStorageKind={leafStorageKind} leafStorageTable={leafStorageTable} leafStorageNumGrains={leafStorageNumGrains} workloadMode={BenchWorkloadMetadata.FormatWorkloadMode(workloadMode)} atomicBatchSize={atomicBatchSize} preseedKeyCount={preseedKeyCount} preseedWillFire={preseedWillFire} walAccounts={walAccounts} walAccountsRequested={walAccountsRequested} walExtraAccounts={walExtraAccountUris.Length}");
 Console.WriteLine($"[silo] auth={(string.IsNullOrEmpty(storageConn) ? $"managed-identity {storageUri}" : "connection-string")}");
+Console.WriteLine(BenchHostIdentity.Describe("silo"));
 // F-086: echo the saturation knobs so the cohort log shows the exact
 // values the TCP-read gating + the silo's sampler use. A "default"
 // suffix on the sample interval is implicit when the env-var was not
@@ -651,6 +652,23 @@ builder.UseOrleans(silo =>
     {
         o.ResponseTimeout = TimeSpan.FromSeconds(responseTimeoutSec);
     });
+
+    // Tree-size seed lever (BENCH_GRAIN_COLLECTION_AGE_SEC). A bulk-append seed
+    // touches each packed leaf once and never again, but the leaf stays active
+    // for the Orleans collection age (15 min by default) and runs its periodic
+    // coverage-lag timer, so silo CPU and memory grow with the seeded key count.
+    // A short age lets idle seeded leaves deactivate. 0 (the default) keeps the
+    // Orleans default.
+    var grainCollectionAgeSec = ReadIntAllowZero("BENCH_GRAIN_COLLECTION_AGE_SEC", 0);
+    if (grainCollectionAgeSec > 0)
+    {
+        silo.Configure<GrainCollectionOptions>(o =>
+        {
+            o.CollectionAge = TimeSpan.FromSeconds(grainCollectionAgeSec);
+            o.CollectionQuantum = TimeSpan.FromSeconds(Math.Max(5, Math.Min(60, grainCollectionAgeSec / 4)));
+        });
+        Console.WriteLine($"[silo] grain-collection ageSec={grainCollectionAgeSec}");
+    }
 
     // Diagnostic-only grain-turn occupancy filter (BENCH_GRAIN_TURN_DIAG_MS).
     var grainTurnDiagMs = VehicleFleetSimulator.AzureThroughput.Silo.GrainTurnDiagnosticsFilter.ParseThresholdMs(
@@ -1247,7 +1265,11 @@ internal sealed class TcpIngestService(
         // (directory-cache race) and transient activation cancellations -
         // a shard warm-up probe that activates a grain whose state read
         // times out against a transiently-throttled storage account
-        // surfaces as a bare TaskCanceledException. Without this, that
+        // surfaces as a bare TaskCanceledException. A response timeout
+        // (TimeoutException) is retried too: against a tree whose leaves
+        // replay a long WAL on first activation, the first warm-up call
+        // can outlive the response timeout while the next one succeeds.
+        // Without this, that
         // cancellation escaped the loop and (because the silo runs with
         // BackgroundServiceExceptionBehavior=StopHost) killed the host,
         // producing a spurious WEDGE on pinned re-runs (issue #821). The
@@ -1287,12 +1309,14 @@ internal sealed class TcpIngestService(
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested
                 && (IsOrleansMessageRejection(ex)
                     || WarmUpRetryClassifier.IsTransientActivationCancellation(ex)
-                    || WarmUpRetryClassifier.IsTransientPlacementConvergence(ex)))
+                    || WarmUpRetryClassifier.IsTransientPlacementConvergence(ex)
+                    || WarmUpRetryClassifier.IsTransientRequestTimeout(ex)))
             {
                 lastWarmUpException = ex;
                 var backoffMs = Math.Min(100 * (1 << (warmUpAttempt - 1)), MaxWarmUpBackoffMs);
                 var kind = IsOrleansMessageRejection(ex) ? "REJECTED"
                     : WarmUpRetryClassifier.IsTransientPlacementConvergence(ex) ? "PLACEMENT-CONVERGING"
+                    : WarmUpRetryClassifier.IsTransientRequestTimeout(ex) ? "TIMEOUT"
                     : "TRANSIENT-CANCEL";
                 Console.WriteLine($"[silo] warmup treeId={settings.TreeId} attempt={warmUpAttempt} {kind} ({ex.GetType().Name}: {Truncate(ex.Message, 160)}); backing off {backoffMs}ms before retry");
                 try

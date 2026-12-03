@@ -377,6 +377,29 @@ internal sealed partial class BPlusLeafGrain
     private HashSet<int>? _hintedUncoveredPartitions;
 
     /// <summary>
+    /// How long a leaf born in this activation waits for the birth hint its creator applies
+    /// after the birth (#6166) before its coverage-lag tick drives it as starved: a split's
+    /// sibling, or a bulk append's leaf, whose hint follows the graft's narrow.
+    /// </summary>
+    internal static readonly TimeSpan BirthHintGrace = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The <see cref="Stopwatch"/> timestamp until which this activation awaits its birth hint
+    /// (<see cref="BirthHintGrace"/>); 0 when it awaits none.
+    /// </summary>
+    private long _birthHintAwaitedUntil;
+
+    /// <summary>
+    /// Whether this leaf, born in this activation, still awaits the birth hint its creator
+    /// applies after the birth (#6166). Its rows came with the birth, so a starvation drive
+    /// before the hint lands replays every partition from its start for nothing: under load
+    /// the hint follows the birth by the shard root's whole serial turn, and a born leaf's
+    /// first coverage tick, jittered across the coverage-lag period, can land in between.
+    /// </summary>
+    private bool IsAwaitingBirthHint() =>
+        _birthHintAwaitedUntil != 0 && Stopwatch.GetTimestamp() < _birthHintAwaitedUntil;
+
+    /// <summary>
     /// Marks <paramref name="partition"/> when a hint delivered to this leaf - a split
     /// sibling's birth hint from its donor, or a bulk switch's - would give it its first
     /// checkpoint while no durable snapshot covers it (#5877). The leaf's own split
@@ -700,8 +723,18 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool IsCheckpointPersistDue(LatticeOptions options, long pendingEntries) =>
         options.MaterialiserCheckpointInterval == TimeSpan.Zero
-        || (!_bankingIncrementalReplayProgress && pendingEntries >= options.MaterialiserCheckpointEntries)
-        || HasIntervalElapsed(options.MaterialiserCheckpointInterval);
+        || (!_deferringCutStampPersists
+            && ((!_bankingIncrementalReplayProgress && !_deferringActivationPersists && pendingEntries >= options.MaterialiserCheckpointEntries)
+                || HasIntervalElapsed(options.MaterialiserCheckpointInterval)));
+
+    /// <summary>
+    /// Set while a consistent cut stamps its partitions (#6166), so each stamp records its
+    /// advance pending and the cut persists them in one flush after its last stamp, where
+    /// <see cref="IsResidualPendingCheckpointPersistDue"/> judges them as each stamp would
+    /// have. Deferral only: every reader follows the persisted checkpoint, which lags the
+    /// pending one exactly as it does inside the coalescing window.
+    /// </summary>
+    private bool _deferringCutStampPersists;
 
     /// <summary>
     /// Set while a catch-up replay records an incremental bank (issue #5851, O3a), so
@@ -714,6 +747,26 @@ internal sealed partial class BPlusLeafGrain
     /// the persisted checkpoint.
     /// </summary>
     private bool _bankingIncrementalReplayProgress;
+
+    /// <summary>
+    /// Set while a warm activation replays (#6166), so the advances its cut stamps and its
+    /// replay banks persist on the interval alone, not on the entry count. On a 6M-key
+    /// tree the cut's persist was half the cost of an activation that the cut carried to
+    /// the head, paid while the activation held a replay permit and before the leaf served
+    /// its first read. The coverage-lag timer's first tick persists the residual instead
+    /// (<see cref="IsResidualPendingCheckpointPersistDue"/>), on a turn that holds no
+    /// permit, and an activation with no timer persists it once the replay has returned.
+    /// Deferral only: every reader follows the persisted checkpoint, which lags the
+    /// pending one exactly as it does inside the coalescing window, and a lost activation
+    /// re-derives the advance from the cut on its next one.
+    /// </summary>
+    private bool _deferringActivationPersists;
+
+    /// <summary>Sets <see cref="_deferringActivationPersists"/> as a warm activation replay does, for tests.</summary>
+    internal bool DeferringActivationPersistsForTest
+    {
+        set => _deferringActivationPersists = value;
+    }
 
     /// <summary>
     /// <c>true</c> when this activation holds a pending checkpoint advance that
@@ -809,6 +862,13 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var held = HoldBackUncoveredHints(pending);
+        if (held is not null)
+        {
+            // #6166: this activation ends with a checkpoint no capture covered, so its next
+            // activation replays that partition from its persisted start.
+            AwaitDiagnostics.Count("leaf.deactivate.hint-left-unpersisted");
+        }
+
         if (pending.Count == 0)
         {
             _pendingCheckpointOffsetsByPartition = held;

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
@@ -73,10 +74,17 @@ internal sealed partial class BPlusLeafGrain
     /// persisted.
     /// </param>
     /// <param name="cancellationToken">Bounds the flush, the recheck and the publish.</param>
+    /// <param name="publishPin">
+    /// Whether to publish the pin the bank makes bankable, and to capture the snapshot that
+    /// makes it so; <see langword="false"/> only for a stall drive inside its pin-publish
+    /// interval (#6166), which flushes and runs the recheck's escapes alone.
+    /// </param>
+    /// <remarks>See <see cref="IsDrivePinPublishDue"/> for why a drive may not publish.</remarks>
     private async Task BankDurablePinCoreAsync(
         int partitionCount,
         bool flushPendingCheckpoint,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool publishPin = true)
     {
         if (_starvationDriveInFlight || _warmRescueInFlight)
         {
@@ -92,7 +100,8 @@ internal sealed partial class BPlusLeafGrain
         {
             await MaybeRunPeriodicSnapshotRecheckAsync(
                 fromCheckpointPersist: false,
-                cancellationToken);
+                cancellationToken,
+                allowCoverageCapture: publishPin);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -103,7 +112,7 @@ internal sealed partial class BPlusLeafGrain
                 context.GrainId);
         }
 
-        if (!IsDurablePinBehindBankableOffset(partitionCount))
+        if (!publishPin || !IsDurablePinBehindBankableOffset(partitionCount))
         {
             return;
         }
@@ -122,4 +131,74 @@ internal sealed partial class BPlusLeafGrain
                 context.GrainId);
         }
     }
+
+    /// <summary>
+    /// When this activation's stall drive last published the durable pin, as a
+    /// <see cref="Stopwatch"/> timestamp; 0 before it first does (#6166).
+    /// </summary>
+    private long _lastDrivePinPublish;
+
+    /// <summary>
+    /// Set while a stall drive inside its pin-publish interval runs its cut and bank, so
+    /// the checkpoint flush it makes does not mirror the pin either (#6166). Cleared in the
+    /// drive's own frame; a flush interleaved in that window mirrors on its next persist.
+    /// </summary>
+    private bool _drivePinQuiet;
+
+    /// <summary>
+    /// Whether a stall drive should publish the durable pin (#6166): the first in this
+    /// activation, and then at most once per coverage-lag period. During an ingest every
+    /// resident leaf's checkpoint stalls behind the moving heads and is driven every few
+    /// stall ticks; each drive's persist mirrored the pin and its bank published it, so the
+    /// tree's few shared pin grains queued the reports of every resident leaf, and a bulk
+    /// seed's birth pins - written through to those grains - waited behind them. The pin is
+    /// a restart backstop and a WAL GC trim input; one that lags only retains more WAL, the
+    /// GC runs far less often than the period, and the coverage-lag full pass and the
+    /// deactivation flush still publish it.
+    /// </summary>
+    /// <param name="coverageLagSeconds">The tree's coverage-lag period, in seconds.</param>
+    private bool IsDrivePinPublishDue(int coverageLagSeconds) =>
+        _lastDrivePinPublish == 0
+        || coverageLagSeconds <= 0
+        || Stopwatch.GetElapsedTime(_lastDrivePinPublish) >= TimeSpan.FromSeconds(coverageLagSeconds);
+
+    /// <summary>
+    /// When this activation's warm replay advanced its checkpoint by its consistent cut alone,
+    /// applying no record, as a <see cref="Stopwatch"/> timestamp; 0 once its first bank has
+    /// run, or when there was none to defer (#6166). A replay that applied records banks on
+    /// its next tick as before: its cache holds rows no snapshot covers yet.
+    /// </summary>
+    private long _activationBankDeferredFrom;
+
+    /// <summary>
+    /// Whether the coverage-lag tick should still hold back the bank step a warm activation's
+    /// replay left due (#6166): the checkpoint persist the activation deferred, the snapshot
+    /// capture over it, and the durable pin publish to every pin shard. The first tick of
+    /// every leaf woken after a seed ran all three within seconds of its activation, so a
+    /// tree's whole first-touch working set reported to the pin shards inside the same few
+    /// seconds - about one pin call per partition per activation, as many grain calls as the
+    /// activations' own cuts - while those activations were what reads were waiting on.
+    /// <para>
+    /// The step is spread across the tree's coverage-lag bound, at a point fixed per leaf by
+    /// its grain id: the bound is how far coverage may already lag, so a deferral inside it
+    /// adds no lag the option does not allow. Nothing durable is claimed meanwhile - the
+    /// persisted checkpoint, coverage and pin stay where they were, consistent with each other,
+    /// and a restart re-takes the same cut. A live write's advance, the WAL GC's explicit bank
+    /// and the deactivation flush are not deferred.
+    /// </para>
+    /// </summary>
+    /// <param name="coverageLagSeconds">The tree's coverage-lag bound, in seconds.</param>
+    internal bool IsActivationBankDeferred(int coverageLagSeconds)
+    {
+        if (_activationBankDeferredFrom == 0 || coverageLagSeconds <= 0)
+            return false;
+
+        // A fraction in [0, 1) fixed per leaf, so leaves woken together bank apart.
+        var mixed = (ulong)(uint)context.GrainId.GetHashCode() * 0x9E3779B97F4A7C15UL;
+        var fraction = (mixed >> 11) / (double)(1UL << 53);
+        return Stopwatch.GetElapsedTime(_activationBankDeferredFrom) < TimeSpan.FromSeconds(coverageLagSeconds * fraction);
+    }
+
+    /// <summary>Test seam: marks this activation's bank as deferred from now, as a warm replay that advanced does.</summary>
+    internal void DeferActivationBankForTest() => _activationBankDeferredFrom = Stopwatch.GetTimestamp();
 }

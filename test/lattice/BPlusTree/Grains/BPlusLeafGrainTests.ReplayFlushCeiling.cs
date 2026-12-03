@@ -719,6 +719,44 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
+    public async Task The_sweep_order_head_probes_are_issued_together_not_one_after_another()
+    {
+        // Issue #6166: issued one at a time, the probes cost one coordinator round trip
+        // per partition under the activation's replay permit - about 215 ms of every cold
+        // activation of a large tree, most of which then read nothing. Partition 1's probe
+        // must be asked while partition 0's is still outstanding.
+        var p0 = BuildObservableCoordinator(head: 3, sliceSize: 2, tail: 0, onRead: null, FlushSet(1, "a1"), FlushSet(2, "a2"));
+        var p0Answered = 0;
+        var p0HeadReads = 0;
+        p0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+            Interlocked.Increment(ref p0HeadReads) == 1
+                ? Task.Delay(300).ContinueWith(_ =>
+                {
+                    Volatile.Write(ref p0Answered, 1);
+                    return 3L;
+                }, TaskScheduler.Default)
+                : Task.FromResult(3L));
+
+        var p1 = BuildObservableCoordinator(head: 3, sliceSize: 2, tail: 0, onRead: null, FlushSet(1, "b1"), FlushSet(2, "b2"));
+        bool? askedWhileP0Outstanding = null;
+        p1.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            askedWhileP0Outstanding ??= Volatile.Read(ref p0Answered) == 0;
+            return Task.FromResult(3L);
+        });
+
+        var grain = BuildFlushCeilingLeaf(NewFlushCeilingState(), [p0, p1], new InMemorySnapshotStore().Stub);
+        await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(askedWhileP0Outstanding, Is.True, "partition 1's probe waited for partition 0's answer");
+            Assert.That(await grain.GetAsync("a2"), Is.Not.Null);
+            Assert.That(await grain.GetAsync("b2"), Is.Not.Null);
+        });
+    }
+
+    [Test]
     public async Task All_partitions_at_the_sentinel_are_still_ranked_by_head_so_ordering_survives_a_cold_start()
     {
         // The pass-1 sweep ranks partitions by backlog and awards the single

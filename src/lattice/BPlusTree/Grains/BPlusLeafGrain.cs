@@ -22,6 +22,13 @@ internal sealed partial class BPlusLeafGrain(
     IGrainContext IGrainBase.GrainContext => context;
 
     /// <summary>
+    /// When this activation was constructed, for the benchmark census (#6166): the span to
+    /// <see cref="IGrainBase.OnActivateAsync"/> is Orleans' own activation work - the leaf's
+    /// state load and lifecycle - before any of the leaf's. 0 when the diagnostic is off.
+    /// </summary>
+    private readonly long _constructedAt = AwaitDiagnostics.StartedAt();
+
+    /// <summary>
     /// The origin a row rebuilt from a WAL record stores (issue #5524): the
     /// record's own-write stamp becomes <see langword="null"/>, as a live own
     /// write stores it, and a peer's id is kept. Resolved under the logical
@@ -72,6 +79,17 @@ internal sealed partial class BPlusLeafGrain(
         // array rather than resolved options so the observation adds no await
         // and no new failure mode to the teardown path.
         var checkpointAtEntry = SumPersistedCheckpointsAcrossPartitions();
+        if (AwaitDiagnostics.Enabled)
+        {
+            // #6166: why leaves deactivate, so warm activations under a read load can be
+            // told apart from first touches.
+            AwaitDiagnostics.Count(string.Concat("leaf.deactivate.", reason.ReasonCode.ToString()));
+            if (IsOwingReportedBoundCatchUp())
+            {
+                // The owed catch-up is held only in memory: the next activation pays it.
+                AwaitDiagnostics.Count(string.Concat("leaf.deactivate.owing-catch-up.", reason.ReasonCode.ToString()));
+            }
+        }
 
         // Stop the coverage-lag bound before any teardown work. The
         // deactivation capture below supersedes it for this activation, and a
@@ -3073,6 +3091,7 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var partitionCount = Math.Max(1, (await GetOptionsAsync()).WalPartitions);
+        await CatchUpBeforeFrontierReadAsync();
 
         // Issue #5766: the frontier and the rows are read in one synchronous step,
         // frontier first, so every record at or below it is in the rows and every
@@ -3082,6 +3101,42 @@ internal sealed partial class BPlusLeafGrain(
             frontier[p] = GetCurrentCheckpointForPartition(p);
 
         return new LeafNarrowResult { Rows = CopyRowsAtOrAbove(string.Empty), ReadFrontier = frontier };
+    }
+
+    /// <summary>
+    /// Replays this leaf up to the WAL head before a bulk load reads its rows and
+    /// frontier (issue #6160), so the leaves the load births start near the head
+    /// rather than at this leaf's stale checkpoint. A bulk append gets the same
+    /// catch-up from the shard root, which drives the rightmost leaf before it
+    /// reads the append tail; it is never run inside NarrowHighKeyAsync, where it
+    /// would reorder the frontier read against the rows the narrow relocates.
+    /// </summary>
+    /// <remarks>
+    /// The graft caps the birth hint at this frontier (issues #5752, #5766): a
+    /// record of the relocated range that this leaf has not applied must lie
+    /// above it, or no leaf ever applies it. Without a catch-up the frontier is
+    /// wherever this leaf last replayed, which for a leaf that serves only live
+    /// writes is far behind the head, and the cap then holds every born leaf
+    /// there, so the cold replay each one owes grows with the WAL. Catching up
+    /// first bounds that replay by what the WAL gained during the load itself.
+    /// <para>
+    /// This reuses the starvation drive, which is permit-gated, budget-bounded and
+    /// idempotent, and keeps the frontier's meaning: every record the replay
+    /// reached is applied, and the checkpoint stays clamped behind unresolved
+    /// prepares. It is best-effort. A drive that is refused, times out, is already
+    /// running or finds the projection stale leaves the frontier where it was,
+    /// which is the conservative cap this method only ever raises.
+    /// </para>
+    /// </remarks>
+    private async Task CatchUpBeforeFrontierReadAsync()
+    {
+        try
+        {
+            await DriveStarvedCheckpointAsync(StarvationDriveOrigin.WalGcSweep);
+        }
+        catch (LeafProjectionStaleException)
+        {
+        }
     }
 
     private bool WouldNarrowHighKey(string highKeyExclusive) =>
@@ -3338,6 +3393,8 @@ internal sealed partial class BPlusLeafGrain(
             NoteHintAtUncoveredPartition(p, offsetsByPartition[p]);
             await ApplyCheckpointHintAsync(p, offsetsByPartition[p]);
         }
+
+        _birthHintAwaitedUntil = 0;
     }
 
     public async Task InitializeSiblingAsync(SiblingInitialization init)
@@ -3345,7 +3402,13 @@ internal sealed partial class BPlusLeafGrain(
         var bornHere = false;
         using var routingMutation = EnterLeafRoutingMutation();
         _warmCacheTopologyChanged = true;
+
+        // #6166: a birth's phases, by kind, so what grows with the tree can be told apart.
+        var birthKind = init.SplitBirth ? "leaf.birth.split" : "leaf.birth.append";
+        var birthStarted = AwaitDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0L;
+        var birthPhase = birthStarted;
         await AwaitReplayBarrierAsync();
+        birthPhase = BirthPhaseMark(birthKind, ".barrier", birthPhase);
 
         // Batched birth-time seeding for a freshly created split sibling.
         // Collapses the five separate gated setter RPCs (tree id, shard
@@ -3359,6 +3422,7 @@ internal sealed partial class BPlusLeafGrain(
         // partially-seeded sibling is safe. The seal is unioned rather than
         // write-once for the same reason, stated at its own site below.
         await _splitGate.WaitAsync().ConfigureAwait(true);
+        birthPhase = BirthPhaseMark(birthKind, ".gate", birthPhase);
         try
         {
             // Snapshot the pre-seed values so a thrown PersistAsync can
@@ -3475,6 +3539,7 @@ internal sealed partial class BPlusLeafGrain(
                 changed = true;
             }
 
+            birthPhase = BirthPhaseMark(birthKind, ".state", birthPhase);
             if (changed)
             {
                 // A split sibling is a topology seed: an unbound donor (#1744) mints
@@ -3484,6 +3549,7 @@ internal sealed partial class BPlusLeafGrain(
                 try
                 {
                     await PersistAsync();
+                    birthPhase = BirthPhaseMark(birthKind, ".persist", birthPhase);
                 }
                 catch
                 {
@@ -3534,9 +3600,42 @@ internal sealed partial class BPlusLeafGrain(
         // no-op rather than seeding against an empty consumer id.
         if (state.State.TreeId is not null)
         {
+            if (bornHere && init.AwaitsBirthHint && GetCurrentCheckpointForPartition(0) < 0)
+            {
+                // #6166: the creator applies the birth hint after this call returns.
+                _birthHintAwaitedUntil = Stopwatch.GetTimestamp() + (long)(BirthHintGrace.TotalSeconds * Stopwatch.Frequency);
+            }
+
+            // From here: the post-gate steps (reachability proof, birth-hint latch) are not timed.
+            birthPhase = birthPhase != 0L ? Stopwatch.GetTimestamp() : 0L;
             await SeedDurableMaterialiserBlockPinAsync(init.WalHeadsAtBirth);
+            birthPhase = BirthPhaseMark(birthKind, ".pin", birthPhase);
             await EnsureCoverageLagTimerAsync();
+            BirthPhaseMark(birthKind, ".timer", birthPhase);
         }
+
+        if (birthStarted != 0L)
+        {
+            AwaitDiagnostics.Count(birthKind);
+            AwaitDiagnostics.Add(string.Concat(birthKind, ".us"), (long)Stopwatch.GetElapsedTime(birthStarted).TotalMicroseconds);
+        }
+    }
+
+    /// <summary>
+    /// Adds the microseconds since <paramref name="start"/> to the census of
+    /// <paramref name="kind"/>'s <paramref name="phase"/> and returns now; a no-op returning 0
+    /// for a start of 0 (#6166).
+    /// </summary>
+    private static long BirthPhaseMark(string kind, string phase, long start)
+    {
+        if (start == 0L)
+        {
+            return 0L;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        AwaitDiagnostics.Add(string.Concat(kind, phase, ".us"), (long)Stopwatch.GetElapsedTime(start, now).TotalMicroseconds);
+        return now;
     }
 
     /// <summary>
@@ -4071,7 +4170,14 @@ internal sealed partial class BPlusLeafGrain(
         };
     }
 
-    public async Task MergeEntriesAsync(Dictionary<string, LwwValue<byte[]>> entries)
+    public Task MergeEntriesAsync(Dictionary<string, LwwValue<byte[]>> entries) =>
+        MergeEntriesCoreAsync(entries, default);
+
+    /// <inheritdoc />
+    public Task MergeEntriesStampedAsync(Dictionary<string, LwwValue<byte[]>> entries, WalRoutingStamp routing) =>
+        MergeEntriesCoreAsync(entries, StampedRouting(routing));
+
+    private async Task MergeEntriesCoreAsync(Dictionary<string, LwwValue<byte[]>> entries, WalRoutingStamp routing)
     {
         using var routingMutation = EnterLeafRoutingMutation();
         await AwaitReplayBarrierAsync();
@@ -4220,6 +4326,13 @@ internal sealed partial class BPlusLeafGrain(
                         mergeOffsets = await AppendTransferAfterStaleAsync(writer!, segment, walEntries!, walCount, stale);
                     }
                 }
+                else if (routing != default)
+                {
+                    // #6166: a shard root's routed merge is this leaf's own append, attributed
+                    // to it alone, rather than an unrouted one every leaf of the partition
+                    // must read past (C4).
+                    mergeOffsets = await AppendManyRoutedAsync(writer!, segment, routing);
+                }
                 else
                 {
                     mergeOffsets = await writer!.AppendManyAsync(segment);
@@ -4235,6 +4348,11 @@ internal sealed partial class BPlusLeafGrain(
                     new KeyValuePair<string, object?>(LatticeMetrics.TagTree, MetricTreeId),
                     new KeyValuePair<string, object?>(LatticeMetrics.TagKind, "merge"),
                     LatticeTenantLabel.ForTree(treeId));
+                if (AwaitDiagnostics.Enabled && BulkSeedScope.Value is not null)
+                {
+                    // #6166: a bulk seed's WAL append, against bulk.append.ms.seed.merge.
+                    AwaitDiagnostics.Add("bulk.append.ms.seed.merge.wal", (long)elapsedMs);
+                }
             }
         }
         }
@@ -4289,6 +4407,7 @@ internal sealed partial class BPlusLeafGrain(
                 state.State.Clock = maxIncoming;
             PublishVersionAdvance(maxIncoming);
             BumpLocalRevision();
+            RefreshResidentFootprint();
         }
 
         // Forward the projection-hash delta to the parent internal

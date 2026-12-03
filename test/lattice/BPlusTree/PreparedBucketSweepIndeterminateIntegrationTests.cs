@@ -81,6 +81,9 @@ public sealed class PreparedBucketSweepIndeterminateIntegrationTests
 
             var firstLeaf = await source.GetLeftmostLeafIdAsync();
             Assert.That(firstLeaf, Is.Not.Null);
+            Assert.That(await grains.GetGrain<IBPlusLeafGrain>(firstLeaf!.Value).GetPendingKeysAsync(), Does.Contain("k"),
+                "precondition: the prepare is still pending on the source, not settled there by the leaf itself");
+
             var slots = Enumerable.Range(0, LatticeConstants.DefaultVirtualShardCount).ToArray();
             var progress = new PreparedBucketSweepProgress();
 
@@ -104,11 +107,12 @@ public sealed class PreparedBucketSweepIndeterminateIntegrationTests
             siloBuilder.ConfigureLattice(o =>
             {
                 o.TxDecisionRetention = Retention;
-                // The sweep must be the only path that settles the parked prepare.
-                // Left enabled, the coverage-lag timer's first (jittered) tick sees
-                // the never-checkpointed leaf as starved, drives a WAL replay, and
-                // replay's self-terminalise pass settles the prepare first, so the
-                // sweep reports Replayed == 0 (#6226). 0 disables that timer.
+
+                // The leaf's coverage-lag timer drives a never-checkpointed leaf on its
+                // first (jittered) fire, and that drive's replay settles any resident
+                // prepare whose decision is recorded (pass 2.5), which empties the
+                // bucket this test needs the sweep to find. Disable it so the prepare
+                // stays pending on the source until the sweep runs.
                 o.LeafSnapshotMaxCoverageLagSeconds = 0;
             });
             siloBuilder.UseInMemoryReminderService();

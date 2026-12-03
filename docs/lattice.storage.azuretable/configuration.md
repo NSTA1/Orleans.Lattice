@@ -236,6 +236,8 @@ How many per-batch row queries one WAL read may have in flight at once. Every ap
 
 What a read returns does not change: rows are consumed strictly in offset order, so the entries, their order, the entry cap and a filtered read's trailing routing-only entry are identical to the serial read. A batch is started early only while the batches already in flight cannot fill the window by their manifest extents, so no batch is queried that the serial read would not have queried; when the extents over-state the rows present, the window is filled by later rounds.
 
+The manifest rows that locate those batches are read a page at a time (issue #6166). The first page holds about as many rows as the read's entry cap can span, since a batch holds at most 100 entries; each later page is four times larger, up to the service's 1,000-row page. Only each row's key and last offset are read. A read far behind the tail therefore no longer receives up to 1,000 manifest rows to use a handful of them.
+
 Default is 8. `1` restores the serial read, and values below `1` are treated as `1`. The cost is request rate: peak table queries per second scale with this value times the number of concurrent readers, which during a cold restart is the silo's WAL replay permit count (`LatticeOptions.WalMaterialiserMaxConcurrentReplays`). Lower it if the account throttles reads.
 
 ```csharp verify

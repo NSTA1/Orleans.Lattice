@@ -356,13 +356,20 @@ internal sealed class ReplayPageRing
     /// reset (condition I2). Runs on no caller's token, because several
     /// requests may be waiting on it.
     /// </summary>
+    /// <param name="readIncarnation">
+    /// Reads the partition incarnation in place of <paramref name="reader"/>, so the
+    /// coordinator can share one read among concurrent requests; each read it returns
+    /// must be issued after the call that asks for it.
+    /// </param>
     /// <returns>The page read, or <see langword="null"/> when the window held nothing or a reset landed during the read.</returns>
     public async Task<ReplayPage?> FillAsync(
-        ICommitLogReader reader, string treeId, int partition, long fromExclusive, long toInclusive, int budget)
+        ICommitLogReader reader, string treeId, int partition, long fromExclusive, long toInclusive, int budget,
+        Func<ValueTask<long>>? readIncarnation = null)
     {
         ArgumentNullException.ThrowIfNull(reader);
+        var fillStarted = AwaitDiagnostics.StartedAt();
         var epoch = Epoch;
-        var incarnation = Incarnation ?? await reader.GetIncarnationAsync(treeId, partition, CancellationToken.None);
+        var incarnation = Incarnation ?? await (readIncarnation?.Invoke() ?? reader.GetIncarnationAsync(treeId, partition, CancellationToken.None));
         var entries = new List<CommitLogSliceEntry>(Math.Min(budget, 1024));
         await foreach (var (offset, mutation) in reader.ReadAsync(treeId, partition, fromExclusive, CancellationToken.None))
         {
@@ -373,7 +380,9 @@ internal sealed class ReplayPageRing
                 break;
         }
 
-        var after = await reader.GetIncarnationAsync(treeId, partition, CancellationToken.None);
+        var after = await (readIncarnation?.Invoke() ?? reader.GetIncarnationAsync(treeId, partition, CancellationToken.None));
+        AwaitDiagnostics.Elapsed("leaf.replay.ring.fill", "leaf.replay.ring.fill.us", fillStarted, "leaf.replay.ring.fill.over-1s");
+        AwaitDiagnostics.Add("leaf.replay.ring.fill.entries", entries.Count);
         if (after != incarnation)
         {
             if (Epoch == epoch)

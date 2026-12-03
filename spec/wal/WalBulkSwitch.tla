@@ -19,7 +19,7 @@
 (*  - Begin: in the shard root's serial turn, store the birth hint and    *)
 (*    open the switch's marker token in one write. The hint is the stored *)
 (*    one of an earlier attempt, else the heads of a fence that folds the *)
-(*    run's completed switches, else the run's hint, else the heads now.  *)
+(*    run's completed switches, else the heads now (#6160).               *)
 (*  - Create: N is created holding the bulk entry, and the graft intent is *)
 (*    persisted. N reads from the log's start until Finish.               *)
 (*  - Narrow: O drains the commits it admitted (#5706), narrows its bound  *)
@@ -57,11 +57,11 @@ EXTENDS Integers, FiniteSets
 
 (***************************************************************************)
 (* Instance. WithRun: the shard holds a completed switch of an earlier     *)
-(* chunk of the run, and possibly the run's hint. WithCrash: the shard     *)
-(* root may die once, before or during the graft. WithTimeout: O's drain   *)
-(* may miss its deadline. NeverWritten = 1 (WithSkip): the shard has no   *)
-(* root when the load begins (#5812, B2); O exists only if a batch write  *)
-(* seeds it.                                                               *)
+(* chunk of the run, possibly begun by this activation. WithCrash: the    *)
+(* shard root may die once, before or during the graft. WithTimeout: O's  *)
+(* drain may miss its deadline. NeverWritten = 1 (WithSkip): the shard    *)
+(* has no root when the load begins (#5812, B2); O exists only if a batch *)
+(* write seeds it.                                                         *)
 (***************************************************************************)
 CONSTANTS WithRun, WithCrash, WithTimeout, NeverWritten
 
@@ -99,7 +99,7 @@ VARIABLES
     tokOpen,    \* the current operation's switch token is open on the marker
     prevOpen,   \* the run's earlier, completed switch is open (WithRun)
     prevHint,   \* its stored hint; Null when absent
-    runHint,    \* the shard root activation's run hint; Null when absent
+    runActive,  \* the shard root activation has begun a switch since the run closed
     bulkAt,     \* the head when the bulk entry was stamped; Null before Begin
     copied,     \* the rows the narrow handed back, in the shard root's memory
     relocOk,    \* the narrow moved every row of the range
@@ -117,13 +117,21 @@ VARIABLES
     wm,         \* the partition's unstamped watermark; Null when nothing was reported
     closeHead,  \* the head the last close of the operation's token recorded; Null before
     seedUnder,  \* how each allocated seed record was admitted
-    aborted     \* the operation has been abandoned once before publication
+    aborted,    \* the operation has been abandoned once before publication
+    leafClose,  \* #6166: the close head N's own marker records; Null before
+    shardClose, \* #6166: the shard marker retains the operation's close
+    compactBulk, \* #6166: the shard marker's compacted bulk heads; Null when none
+    laterFenced \* #6166: a later fence of the run has folded into the compacted bulk heads
 
 vars == <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen,
-          prevHint, runHint, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed,
-          oUp, midLoad, skip, published, seedSt, seedGen, gen, wm, closeHead, seedUnder, aborted>>
+          prevHint, runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed,
+          oUp, midLoad, skip, published, seedSt, seedGen, gen, wm, closeHead, seedUnder, aborted,
+          leafClose, shardClose, compactBulk, laterFenced>>
 
 seedVars == <<oUp, midLoad, skip, published, seedSt, seedGen, gen, wm, closeHead, seedUnder, aborted>>
+
+\* #6166: where the switch's close is recorded, and what the shard marker's retention folds.
+fenceVars == <<leafClose, shardClose, compactBulk, laterFenced>>
 
 Allocated == {o \in Offs : author[o] # NoAuthor}
 
@@ -141,7 +149,7 @@ TypeOK ==
     /\ tokOpen \in BOOLEAN
     /\ prevOpen \in BOOLEAN
     /\ prevHint \in {Null, 0}
-    /\ runHint \in {Null} \cup 0..MaxOff
+    /\ runActive \in BOOLEAN
     /\ bulkAt \in {Null} \cup 0..MaxOff
     /\ copied \subseteq Offs
     /\ relocOk \in BOOLEAN
@@ -160,10 +168,14 @@ TypeOK ==
     /\ closeHead \in {Null} \cup 0..MaxOff
     /\ seedUnder \in [Offs -> SeedClasses]
     /\ aborted \in BOOLEAN
+    /\ leafClose \in {Null} \cup 0..MaxOff
+    /\ shardClose \in BOOLEAN
+    /\ compactBulk \in {Null} \cup 0..MaxOff
+    /\ laterFenced \in BOOLEAN
 
 (* WithRun: an earlier chunk's switch is open with its stored hint (heads  *)
-(* read at the run's start, 0 here), and the activation may still hold the *)
-(* run's hint or, after a restart, not.                                    *)
+(* read at the run's start, 0 here), and the activation may have begun    *)
+(* the run or, after a restart, not.                                       *)
 Init ==
     /\ next = 0
     /\ author = [o \in Offs |-> NoAuthor]
@@ -178,7 +190,7 @@ Init ==
     /\ tokOpen = FALSE
     /\ prevOpen = WithRun
     /\ prevHint = IF WithRun THEN 0 ELSE Null
-    /\ runHint \in IF WithRun THEN {Null, 0} ELSE {Null}
+    /\ runActive \in IF WithRun THEN BOOLEAN ELSE {FALSE}
     /\ bulkAt = Null
     /\ copied = {}
     /\ relocOk = FALSE
@@ -197,8 +209,15 @@ Init ==
     /\ closeHead = Null
     /\ seedUnder = [o \in Offs |-> "na"]
     /\ aborted = FALSE
+    /\ leafClose = Null
+    /\ shardClose = FALSE
+    /\ compactBulk = Null
+    /\ laterFenced = FALSE
 
 Min2(x, y) == IF x <= y THEN x ELSE y
+
+\* The larger of two heads, either possibly Null.
+MaxN(x, y) == IF x = Null THEN y ELSE IF y = Null THEN x ELSE IF x >= y THEN x ELSE y
 
 Alloc(a) ==
     /\ next < MaxOff
@@ -217,9 +236,9 @@ PreWrite ==
     /\ \A o \in Offs : author[o] # "p"
     /\ Alloc("p")
     /\ rowsO' = rowsO \cup {next}
-    /\ UNCHANGED <<rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint, runHint,
+    /\ UNCHANGED <<rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint, runActive,
                    bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
-    /\ UNCHANGED seedVars
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* CommitAlloc: O admits a write of K inside its declared span, counts it  *)
 (* among its admitted mutations, and its record is allocated; it is stored *)
@@ -231,9 +250,9 @@ CommitAlloc ==
     /\ Alloc("c")
     /\ cst' = "flight"
     /\ cCounted' = TRUE
-    /\ UNCHANGED <<rowsO, rpO, fO, narrowed, phase, hint, tokOpen, prevOpen, prevHint, runHint,
+    /\ UNCHANGED <<rowsO, rpO, fO, narrowed, phase, hint, tokOpen, prevOpen, prevHint, runActive,
                    bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
-    /\ UNCHANGED seedVars
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* CommitStore: the admitted commit is stored on O. After a narrow it lies *)
 (* outside O's declared span, where nothing reads it or relocates it.      *)
@@ -242,8 +261,8 @@ CommitStore ==
     /\ cst' = "stored"
     /\ rowsO' = rowsO \cup {CHOOSE o \in Offs : author[o] = "c"}
     /\ UNCHANGED <<next, author, rpO, fO, narrowed, cCounted, phase, hint, tokOpen, prevOpen, prevHint,
-                   runHint, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
-    /\ UNCHANGED seedVars
+                   runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* ReplayO: O replays the next record. While it declares K's range it    *)
 (* holds it if another author wrote it (its own records it already        *)
@@ -255,8 +274,8 @@ ReplayO ==
     /\ rpO' = rpO + 1
     /\ rowsO' = IF author[rpO + 1] \in {"f", "s"} /\ ~narrowed THEN rowsO \cup {rpO + 1} ELSE rowsO
     /\ UNCHANGED <<next, author, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint,
-                   runHint, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
-    /\ UNCHANGED seedVars
+                   runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* ForeignAlloc: a record of K's range by another author (a hand-off      *)
 (* initiator), held only by replay: before the narrow O reaches it by its  *)
@@ -264,9 +283,9 @@ ReplayO ==
 ForeignAlloc ==
     /\ \A o \in Offs : author[o] # "f"
     /\ Alloc("f")
-    /\ UNCHANGED <<rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint, runHint,
+    /\ UNCHANGED <<rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint, runActive,
                    bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
-    /\ UNCHANGED seedVars
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (***************************************************************************)
 (* The switch.                                                             *)
@@ -274,24 +293,24 @@ ForeignAlloc ==
 
 (* Begin (ShardRootGrain.BeginBulkSwitchAsync). The run's completed switch *)
 (* is folded by one fence when the cadence is reached (any time, here) or  *)
-(* when the activation holds neither a stored nor a run hint; the fence's  *)
-(* heads are then the hint. The hint and the open token are one write.     *)
+(* when the activation holds no stored hint and has begun no run; the     *)
+(* fence's heads are then the hint. The hint and the open token are one   *)
+(* write.                                                                 *)
 Begin ==
     /\ phase \in {"pre", "retry"}
     /\ IF WithSkip /\ ~oUp /\ ~tokOpen
        THEN \* #5812, B2: a never-written shard opens no token and stores no hint.
             /\ skip' = TRUE
-            /\ UNCHANGED <<hint, tokOpen, runHint, prevOpen, prevHint, gen, closeHead>>
+            /\ UNCHANGED <<hint, tokOpen, runActive, prevOpen, prevHint, gen, closeHead>>
        ELSE /\ skip' = FALSE
             /\ \E cadence \in BOOLEAN :
-                LET fold == prevOpen /\ (cadence \/ (hint = Null /\ runHint = Null))
-                    h == IF hint # Null THEN hint
-                         ELSE IF fold THEN next
-                         ELSE IF runHint # Null THEN runHint
-                         ELSE next
+                LET fold == prevOpen /\ (cadence \/ (hint = Null /\ ~runActive))
+                    \* #6160: no earlier chunk's hint is reused; the fold's fence
+                    \* heads and a fresh head read are both the head now.
+                    h == IF hint # Null THEN hint ELSE next
                 IN /\ hint' = h
                    /\ tokOpen' = TRUE
-                   /\ runHint' = h
+                   /\ runActive' = TRUE
                    /\ prevOpen' = (prevOpen /\ ~fold)
                    /\ prevHint' = IF fold THEN Null ELSE prevHint
                    \* The fold's fence re-claims the generation at every partition.
@@ -301,6 +320,7 @@ Begin ==
     /\ bulkAt' = IF bulkAt = Null THEN next ELSE bulkAt
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, copied, relocOk, nUp, heldN, rpN,
                    crashed, oUp, midLoad, published, seedSt, seedGen, wm, seedUnder, aborted>>
+    /\ UNCHANGED fenceVars
 
 (* Create: N is created holding the bulk entry, reading from the log's     *)
 (* start, and the graft intent is persisted.                               *)
@@ -314,8 +334,9 @@ Create ==
     \* never-written path seeds unstamped.
     /\ seedGen' = IF tokOpen THEN gen ELSE 0
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
-                   runHint, bulkAt, copied, relocOk, heldN, rpN, crashed, oUp, midLoad, skip, published, gen, wm,
+                   runActive, bulkAt, copied, relocOk, heldN, rpN, crashed, oUp, midLoad, skip, published, gen, wm,
                    closeHead, seedUnder, aborted>>
+    /\ UNCHANGED fenceVars
 
 (* SeedAlloc (BPlusLeafGrain.MergeBulkSeedAsync, WalShardGrain's bulk-seed *)
 (* admission): N's seed record is allocated, and N holds it. An unstamped  *)
@@ -331,9 +352,10 @@ SeedAlloc ==
     /\ seedUnder' = [seedUnder EXCEPT ![next] =
                         IF seedGen = 0 THEN "reported" ELSE IF tokOpen THEN "open" ELSE "none"]
     /\ seedSt' = "done"
-    /\ UNCHANGED <<rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint, runHint,
+    /\ UNCHANGED <<rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint, runActive,
                    bulkAt, copied, relocOk, nUp, rpN, crashed, oUp, midLoad, skip, published, seedGen, gen,
                    closeHead, aborted>>
+    /\ UNCHANGED fenceVars
 
 (* SeedRefused: a stamped seed whose generation a close has re-claimed     *)
 (* above is refused as stale; nothing is allocated.                        *)
@@ -343,8 +365,9 @@ SeedRefused ==
     /\ seedGen < gen
     /\ seedSt' = "none"
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen,
-                   prevHint, runHint, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed, oUp, midLoad, skip,
+                   prevHint, runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed, oUp, midLoad, skip,
                    published, seedGen, gen, wm, closeHead, seedUnder, aborted>>
+    /\ UNCHANGED fenceVars
 
 (* BatchMidLoad (WithSkip; ShardRootGrain.EnsureRootSlowAsync under a      *)
 (* batch write): before the load publishes, a batch write seeds a root O   *)
@@ -358,9 +381,10 @@ BatchMidLoad ==
     /\ oUp' = TRUE
     /\ midLoad' = TRUE
     /\ rowsO' = {next}
-    /\ UNCHANGED <<rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint, runHint,
+    /\ UNCHANGED <<rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen, prevHint, runActive,
                    bulkAt, copied, relocOk, nUp, heldN, rpN, crashed, skip, published, seedSt, seedGen, gen, wm,
                    closeHead, seedUnder, aborted>>
+    /\ UNCHANGED fenceVars
 
 (* Publish (ShardRootGrain.TryPublishNeverWrittenAsync, review Q2): on the *)
 (* never-written path, once the seed is in, the check that the shard has   *)
@@ -378,9 +402,10 @@ Publish ==
        ELSE /\ tokOpen' = TRUE
             /\ skip' = FALSE
             /\ UNCHANGED <<published, phase>>
-    /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, prevOpen, prevHint, runHint,
+    /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, prevOpen, prevHint, runActive,
                    bulkAt, copied, relocOk, nUp, heldN, rpN, crashed, oUp, midLoad, seedSt, seedGen, gen, wm,
                    closeHead, seedUnder, aborted>>
+    /\ UNCHANGED fenceVars
 
 (* Abort: the operation's call fails before publication (a seed outran     *)
 (* the response timeout, say) and its caller retries it from Begin. The    *)
@@ -391,8 +416,9 @@ Abort ==
     /\ aborted' = TRUE
     /\ phase' = "retry"
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
-                   runHint, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed, oUp, midLoad, skip, published,
+                   runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed, oUp, midLoad, skip, published,
                    seedSt, seedGen, gen, wm, closeHead, seedUnder>>
+    /\ UNCHANGED fenceVars
 
 (* Narrow (BPlusLeafGrain.NarrowHighKeyAsync): drain the counted commits   *)
 (* (only when it would narrow), narrow and link, and hand back a copy of   *)
@@ -411,10 +437,11 @@ Narrow ==
     /\ relocOk' = ~narrowed
     /\ fO' = rpO
     /\ phase' = "narrowed"
-    /\ UNCHANGED <<next, author, rowsO, rpO, cst, cCounted, hint, tokOpen, prevOpen, prevHint, runHint,
+    /\ UNCHANGED <<next, author, rowsO, rpO, cst, cCounted, hint, tokOpen, prevOpen, prevHint, runActive,
                    bulkAt, nUp, heldN, rpN, crashed>>
     /\ published' = TRUE
     /\ UNCHANGED <<oUp, midLoad, skip, seedSt, seedGen, gen, wm, closeHead, seedUnder, aborted>>
+    /\ UNCHANGED fenceVars
 
 (* NarrowTimeout: the drain misses its deadline, nothing is narrowed, and  *)
 (* the graft takes the 10.2.0 path: it links N and applies no hint.        *)
@@ -429,9 +456,10 @@ NarrowTimeout ==
     /\ relocOk' = FALSE
     /\ phase' = "dropped"
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
-                   runHint, bulkAt, copied, nUp, heldN, rpN, crashed>>
+                   runActive, bulkAt, copied, nUp, heldN, rpN, crashed>>
     /\ published' = TRUE
     /\ UNCHANGED <<oUp, midLoad, skip, seedSt, seedGen, gen, wm, closeHead, seedUnder, aborted>>
+    /\ UNCHANGED fenceVars
 
 (* Deliver (ShardRootGrain.RelocateIntoGraftedLeavesAsync): the copy is    *)
 (* merged into N with its stamps.                                          *)
@@ -440,8 +468,8 @@ Deliver ==
     /\ heldN' = heldN \cup copied
     /\ phase' = "delivered"
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
-                   runHint, bulkAt, copied, relocOk, nUp, rpN, crashed>>
-    /\ UNCHANGED seedVars
+                   runActive, bulkAt, copied, relocOk, nUp, rpN, crashed>>
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* Drop (BPlusLeafGrain.DropRelocatedRowsAsync): only once delivered, O    *)
 (* drops exactly the rows it handed back.                                  *)
@@ -450,8 +478,8 @@ Drop ==
     /\ rowsO' = rowsO \ copied
     /\ phase' = "dropped"
     /\ UNCHANGED <<next, author, rpO, fO, narrowed, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
-                   runHint, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
-    /\ UNCHANGED seedVars
+                   runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* Finish (ShardRootGrain.FinishBulkSwitchAsync): N's read position        *)
 (* becomes the stored hint only when every row was relocated, capped at   *)
@@ -463,8 +491,8 @@ Finish ==
     /\ phase' = "finished"
     /\ rpN' = IF relocOk /\ hint # Null THEN Min2(hint - 1, fO) ELSE rpN
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
-                   runHint, bulkAt, copied, relocOk, nUp, heldN, crashed>>
-    /\ UNCHANGED seedVars
+                   runActive, bulkAt, copied, relocOk, nUp, heldN, crashed>>
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* Close (ShardRootGrain.CloseBulkSwitchesAsync): one fence closes every   *)
 (* completed switch, every open token but a pending graft's (an abandoned  *)
@@ -476,7 +504,7 @@ Close ==
     /\ prevHint' = Null
     /\ tokOpen' = (tokOpen /\ Pending)
     /\ hint' = IF Pending THEN hint ELSE Null
-    /\ runHint' = Null
+    /\ runActive' = FALSE
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, phase, bulkAt, copied, relocOk,
                    nUp, heldN, rpN, crashed>>
     \* Every close re-claims the generation at every partition (C1), refusing a
@@ -484,21 +512,57 @@ Close ==
     /\ gen' = IF gen < MaxGen THEN gen + 1 ELSE gen
     /\ closeHead' = IF tokOpen /\ ~Pending THEN next ELSE closeHead
     /\ UNCHANGED <<oUp, midLoad, skip, published, seedSt, seedGen, wm, seedUnder, aborted>>
+    \* #6166 (ShardRootGrain.RecordBulkBirthClosesAsync): the fence records the
+    \* operation's close on the marker of every leaf it creates - their count was
+    \* stored when the switch began, so a leaf created after the close finds it
+    \* there - before the shard marker's close, max-merged with a close an earlier
+    \* attempt left there; the shard marker retains the close until its retention
+    \* folds it. A close of the run's earlier switch only is no close of N's. The
+    \* never-written load (WithSkip) stores no count.
+    /\ leafClose' = IF closeHead' # closeHead /\ ~WithSkip THEN MaxN(leafClose, closeHead') ELSE leafClose
+    /\ shardClose' = (shardClose \/ closeHead' # closeHead)
+    /\ UNCHANGED <<compactBulk, laterFenced>>
+
+(* Evict (HandOffMarkerCore.EvictOldestClose): the shard marker's retention *)
+(* folds the operation's close into its compacted bulk heads.               *)
+Evict ==
+    /\ shardClose
+    /\ shardClose' = FALSE
+    /\ compactBulk' = MaxN(compactBulk, closeHead)
+    /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen,
+                   prevHint, runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed,
+                   leafClose, laterFenced>>
+    /\ UNCHANGED seedVars
+
+(* LaterFence: a later fence of the run closes switches whose ranges lie    *)
+(* to the right of N's, at the head now, and the retention folds that close *)
+(* into the same compacted bulk heads (#6166: the fold that held every old  *)
+(* leaf of a long seed to the run's newest folded fence).                  *)
+LaterFence ==
+    /\ ~laterFenced
+    /\ closeHead # Null
+    /\ laterFenced' = TRUE
+    /\ compactBulk' = MaxN(compactBulk, next)
+    /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen,
+                   prevHint, runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed,
+                   shardClose>>
+    /\ leafClose' = leafClose
+    /\ UNCHANGED seedVars
 
 (* Crash (WithCrash): the shard root dies once. Its memory goes (the run   *)
-(* hint, the copy). Before the graft intent the client retries the        *)
+(* run, the copy). Before the graft intent the client retries the         *)
 (* operation from Begin; after it the graft resumes from the narrow.       *)
 Crash ==
     /\ WithCrash
     /\ ~crashed
     /\ phase \in {"begun", "narrowed", "delivered", "dropped"}
     /\ crashed' = TRUE
-    /\ runHint' = Null
+    /\ runActive' = FALSE
     /\ copied' = {}
     /\ phase' = IF phase = "begun" THEN "retry" ELSE "created"
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
                    bulkAt, relocOk, nUp, heldN, rpN>>
-    /\ UNCHANGED seedVars
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* Replay: once its switch is finished, N applies the next record.         *)
 Replay ==
@@ -507,8 +571,8 @@ Replay ==
     /\ rpN' = rpN + 1
     /\ heldN' = heldN \cup {rpN + 1}
     /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, phase, hint, tokOpen, prevOpen,
-                   prevHint, runHint, bulkAt, copied, relocOk, nUp, crashed>>
-    /\ UNCHANGED seedVars
+                   prevHint, runActive, bulkAt, copied, relocOk, nUp, crashed>>
+    /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* A behaviour may stop anywhere: this is a safety model.                  *)
 Stutter == UNCHANGED vars
@@ -534,6 +598,8 @@ Next ==
     \/ Close
     \/ Crash
     \/ Replay
+    \/ Evict
+    \/ LaterFence
     \/ Stutter
 
 Spec == Init /\ [][Next]_vars
@@ -595,4 +661,23 @@ ReplacedRootRelocated == published /\ midLoad => narrowed
 (* to a claim head, relies on it for the records it does not hold.        *)
 SwitchCloseCoversPriorAllocations ==
     [][closeHead' # closeHead => \A o \in Allocated : o < closeHead']_vars
+
+(* #6166: the head N must have read to before it may pass, without reading, *)
+(* a record it does not hold. A leaf whose own marker holds its birth close *)
+(* reads that close and none of the shard's bulk-switch closes; any other    *)
+(* reads the shard's retained close and its compacted bulk heads.           *)
+ShardRequired == MaxN(IF shardClose THEN closeHead ELSE Null, compactBulk)
+RequiredN == IF leafClose # Null THEN leafClose ELSE ShardRequired
+
+(* #6166, the guarantee to the core module: N is never held below the head  *)
+(* its switch's close recorded, wherever that close is recorded and however *)
+(* the shard marker's retention folds it.                                   *)
+BirthCloseHeld == (nUp /\ closeHead # Null) => (RequiredN # Null /\ RequiredN >= closeHead)
+
+(* #6166, the cost the separation buys: a later fence of the run, folded by *)
+(* the shard marker's retention, never holds N past the head its own        *)
+(* switch's close recorded. Its mutation is the pre-#6166 behaviour, in     *)
+(* which every leaf read the shard's compacted heads and an old leaf of a   *)
+(* long seed replayed to the run's newest folded fence.                     *)
+EvictionSparesBirthClose == leafClose # Null => RequiredN <= closeHead
 =============================================================================

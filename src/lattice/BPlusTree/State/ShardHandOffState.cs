@@ -74,4 +74,32 @@ internal sealed class ShardHandOffState : ILatticeBinaryPersistedState, Orleans.
     /// </summary>
     [Id(7)]
     public Guid? ReseedLineage { get; set; }
+
+    /// <summary>
+    /// The per-partition maximum of the heads of every bulk-switch close evicted from
+    /// <see cref="Closes"/> (#6166). Kept apart from <see cref="CompactedHeads"/>: a leaf whose
+    /// bulk birth close is recorded on its own marker is held by that close, not by these,
+    /// so folding a run's later fences never holds it past the switch that bore it.
+    /// </summary>
+    [Id(8)]
+    public long[] CompactedBulkHeads { get; set; } = [];
+
+    /// <summary>
+    /// How many leaves each bulk append still open on the marker created, by operation id
+    /// (#6166): their keys are derived from the operation, so the fence that closes the
+    /// switch records its heads on each leaf's own marker. Removed with the switch's hint.
+    /// </summary>
+    [Id(9)]
+    public Dictionary<string, int> BulkLeafCounts { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The rightmost leaf each bulk append still open on the marker narrows, by operation id
+    /// (#6166): a leaf no bulk append bore - the shard's first leaf, or a bulk load's last -
+    /// whose own marker holds no birth close otherwise reads the shard's folded bulk closes,
+    /// to the run's newest fence, though every later switch lies to the right of its range.
+    /// The fence that closes the switch records its heads on that leaf's marker too.
+    /// Removed with the switch's hint.
+    /// </summary>
+    [Id(10)]
+    public Dictionary<string, Guid> BulkNarrowedLeaves { get; set; } = new(StringComparer.Ordinal);
 }

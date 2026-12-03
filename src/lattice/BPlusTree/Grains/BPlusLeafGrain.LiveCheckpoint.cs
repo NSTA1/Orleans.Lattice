@@ -225,7 +225,26 @@ internal sealed partial class BPlusLeafGrain
     private bool IsLiveAdvanceQuiescent(bool withinDrive) =>
         DrainRefusedUnallocatedAppends()
         && _liveOwnHigh is not null
-        && state.State.TreeId is { Length: > 0 }
+        && IsAdvanceQuiescentCore(withinDrive);
+
+    /// <summary>
+    /// <see cref="IsLiveAdvanceQuiescent"/> without requiring an own append (#6166): what
+    /// an advance to a consistent cut's head needs, since it vouches for every own append
+    /// below the head only once each is applied.
+    /// </summary>
+    /// <param name="inActivationReplay">
+    /// The caller is the activation's own replay (#6166): the barrier it runs inside holds
+    /// every data operation back, so nothing it would wait for can interleave, and a saga's
+    /// deferred work recorded durably is not yet restored, so its presence alone refuses.
+    /// </param>
+    private bool IsCutAdvanceQuiescent(bool inActivationReplay = false) =>
+        DrainRefusedUnallocatedAppends()
+        && (!inActivationReplay || state.State.UnresolvedReplayWork is not { Count: > 0 })
+        && IsAdvanceQuiescentCore(withinDrive: false, inActivationReplay);
+
+    /// <summary>The quiescence both advances share: <see cref="LeafLiveAdvanceCore.IsQuiescent"/> over this activation.</summary>
+    private bool IsAdvanceQuiescentCore(bool withinDrive, bool inActivationReplay = false) =>
+        state.State.TreeId is { Length: > 0 }
         && LeafLiveAdvanceCore.IsQuiescent(
             poisoned: _liveAdvancePoisoned,
             unappliedAppends: _liveAppendsUnapplied,
@@ -233,8 +252,9 @@ internal sealed partial class BPlusLeafGrain
             // completed, or none was ever armed - in a silo the activation hook
             // always arms one, so the second case is a directly constructed grain.
             // AwaitReplayBarrierAsync applies the same rule; a retired barrier is
-            // not treated as clear here.
-            replayBarrierClear: (_replayBarrierSatisfied || !_replayBarrierArmed) && !_replayBarrierRetired,
+            // not treated as clear here. The activation's replay is the barrier's
+            // own work, so it counts as clear there.
+            replayBarrierClear: (_replayBarrierSatisfied || !_replayBarrierArmed || inActivationReplay) && !_replayBarrierRetired,
             replayInFlight: (!withinDrive && _starvationDriveInFlight) || _warmRescueInFlight,
             sagaPending: (_pendingTx is not null && _pendingTx.Count != 0)
                 || (_pendingTxDeltas is not null && _pendingTxDeltas.Count != 0));
@@ -320,9 +340,7 @@ internal sealed partial class BPlusLeafGrain
                 }
 
                 var claimRaised = fence.TryGetArmingView(p, out var claimHead, out var unstampedSeen);
-                var closeHead = Math.Max(
-                    HandOffMarkerCore.RequiredHead(handOff.LeafMarker, low, high, p),
-                    HandOffMarkerCore.HeadAt(handOff.ShardCloseHeads, p));
+                var closeHead = LiveAdvanceCloseHead(handOff, low, high, p);
                 var hasReport = false;
                 var reportedBound = -1L;
                 if (!claimRaised)
@@ -392,11 +410,7 @@ internal sealed partial class BPlusLeafGrain
                     continue;
                 }
 
-                var stampedFrom = GetCurrentCheckpointForPartition(p);
-                _liveAdvanceStamp = (p, target);
-                await StampCheckpointHintAsync(p, target);
-                _liveAdvanceStamp = null;
-                _checkpointLiveAdvancedSinceStallCheck += Math.Max(0, GetCurrentCheckpointForPartition(p) - stampedFrom);
+                await StampAdvanceAsync(p, target, live: true);
                 advanced = true;
             }
 
@@ -451,6 +465,146 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _catchUpPending[partition] = Math.Max(_catchUpPending[partition], bound);
+        HoldResidentWhileOwingCatchUp();
+    }
+
+    /// <summary>
+    /// How long each refresh keeps a leaf owing a catch-up resident (#6166): longer than the
+    /// coverage-lag timer's longest period, so one missed tick never lets the hold lapse.
+    /// </summary>
+    internal static readonly TimeSpan OwedCatchUpResidencyHold = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// The longest a leaf owing a catch-up is kept resident without reading any further
+    /// while its drives are let in (#6166). Measured from its last progress, not from when it
+    /// first owed: through a long bulk seed the bound keeps rising while drives keep paying it,
+    /// so a leaf can owe for the whole seed and still be converging. Nor does a drive the
+    /// replay gate denied age it: contention, not the leaf, stopped that read. A leaf that
+    /// stops progressing under admitted drives - a bound it can never pass - is collected as
+    /// before. Memory is bounded separately: the resident working set sheds leaves by an
+    /// explicit deactivation the hold never delays.
+    /// </summary>
+    internal static readonly TimeSpan MaxOwedCatchUpResidency = TimeSpan.FromMinutes(30);
+
+    /// <summary>Test seam: overrides <see cref="MaxOwedCatchUpResidency"/>.</summary>
+    internal TimeSpan? MaxOwedCatchUpResidencyForTest { get; set; }
+
+    /// <summary>When this activation last renewed its hold on progress; 0 when it is not holding.</summary>
+    private long _catchUpOwedSince;
+
+    /// <summary>The sum of the leaf's checkpoints when <see cref="_catchUpOwedSince"/> was last set.</summary>
+    private long _catchUpProgressMark;
+
+    /// <summary>Whether the current hold has lapsed without progress; counted once.</summary>
+    private bool _catchUpHoldLapsed;
+
+    /// <summary>
+    /// Whether a drive owed for this leaf's catch-up was denied since the last tick - deferred,
+    /// refused admission or yielded to queued replays (#6166). A denied drive read nothing
+    /// because it was not let in, which is no evidence the leaf cannot progress.
+    /// </summary>
+    private bool _catchUpDriveDenied;
+
+    /// <summary>
+    /// Records that a drive which would have paid this leaf's catch-up was not let in (#6166),
+    /// so the hold's no-progress clock does not age across it. A no-op when nothing is owed.
+    /// </summary>
+    internal void NoteOwedCatchUpDriveDenied()
+    {
+        if (_catchUpOwedSince != 0)
+            _catchUpDriveDenied = true;
+    }
+
+    /// <summary>Test seam: replaces the runtime's deactivation delay.</summary>
+    internal Action<TimeSpan>? DelayDeactivationForTest { get; set; }
+
+    /// <summary>
+    /// Keeps this leaf resident while it owes a catch-up, and releases it once it does not
+    /// (#6166). The owed catch-up is held only in memory, and the drive that pays it yields
+    /// while the replay gate is contended, which it is for most of a long bulk seed; a leaf
+    /// that went idle meanwhile deactivated with the debt unpaid, and the read that next
+    /// activated it paid it - ~14 s per partition-heavy catch-up, on the read path. Resident,
+    /// the leaf serves reads from memory and its timer drive pays the debt once the gate
+    /// frees. The hold lapses once the leaf has read nothing further for
+    /// <see cref="MaxOwedCatchUpResidency"/>, after which it is collected as before, and is
+    /// renewed if it progresses again. Called when a bound is recorded and on each
+    /// coverage-lag tick; allocates nothing.
+    /// </summary>
+    internal void HoldResidentWhileOwingCatchUp()
+    {
+        if (!IsOwingReportedBoundCatchUp())
+        {
+            if (_catchUpOwedSince != 0)
+            {
+                _catchUpOwedSince = 0;
+                _catchUpHoldLapsed = false;
+                _catchUpDriveDenied = false;
+                DelayDeactivation(TimeSpan.Zero);
+                if (AwaitDiagnostics.Enabled)
+                    AwaitDiagnostics.Count("leaf.catch-up.residency.released");
+            }
+
+            return;
+        }
+
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var progress = SumCurrentCheckpoints(_catchUpPending!.Length);
+        var denied = _catchUpDriveDenied;
+        _catchUpDriveDenied = false;
+        if (_catchUpOwedSince == 0)
+        {
+            _catchUpOwedSince = now;
+            _catchUpProgressMark = progress;
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.catch-up.residency.held");
+        }
+        else if (progress > _catchUpProgressMark)
+        {
+            // A checkpoint only moves forward, so a larger sum is a read past the mark.
+            _catchUpOwedSince = now;
+            _catchUpProgressMark = progress;
+            if (_catchUpHoldLapsed)
+            {
+                _catchUpHoldLapsed = false;
+                if (AwaitDiagnostics.Enabled)
+                    AwaitDiagnostics.Count("leaf.catch-up.residency.renewed-after-lapse");
+            }
+        }
+        else if (denied && !_catchUpHoldLapsed)
+        {
+            // The clock counts only time its drives were let in: a drive the replay gate
+            // refused, deferred or yielded read nothing for want of admission, which a long
+            // seed's contention extends for as long as the seed runs (10M: 1,373 holds
+            // expired while their drives were refused, and those leaves' first reads paid).
+            _catchUpOwedSince = now;
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.catch-up.residency.paused-denied");
+        }
+        else if (System.Diagnostics.Stopwatch.GetElapsedTime(_catchUpOwedSince, now) >= (MaxOwedCatchUpResidencyForTest ?? MaxOwedCatchUpResidency))
+        {
+            if (!_catchUpHoldLapsed)
+            {
+                _catchUpHoldLapsed = true;
+                if (AwaitDiagnostics.Enabled)
+                    AwaitDiagnostics.Count("leaf.catch-up.residency.expired");
+            }
+
+            return;
+        }
+
+        DelayDeactivation(OwedCatchUpResidencyHold);
+    }
+
+    /// <summary>Delays idle collection of this activation by <paramref name="span"/>; zero restores the default.</summary>
+    private void DelayDeactivation(TimeSpan span)
+    {
+        if (DelayDeactivationForTest is { } delay)
+        {
+            delay(span);
+            return;
+        }
+
+        context.ActivationServices.GetService<IGrainRuntime>()?.DelayDeactivation(context, span);
     }
 
     /// <summary>Test seam: the catch-up target recorded at <paramref name="partition"/>; -1 when none.</summary>
@@ -480,6 +634,25 @@ internal sealed partial class BPlusLeafGrain
         }
 
         return owed;
+    }
+
+    /// <summary>Whether some partition's checkpoint is still below a recorded catch-up bound (#6166 census).</summary>
+    private bool IsOwingReportedBoundCatchUp()
+    {
+        if (_catchUpPending is not { } pending)
+        {
+            return false;
+        }
+
+        for (var p = 0; p < pending.Length; p++)
+        {
+            if (pending[p] >= 0 && GetCurrentCheckpointForPartition(p) < pending[p])
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -760,6 +933,7 @@ internal sealed partial class BPlusLeafGrain
             return null;
         }
 
+        _handOffViewTransient = false;
         try
         {
             var leafKey = context.GrainId.GetGuidKey();
@@ -772,8 +946,9 @@ internal sealed partial class BPlusLeafGrain
             {
                 // #5876, D2: an undecided descent is no verdict - no latch, no proof, no
                 // promotion, and at the split cut no hint; the leaf appends unstamped for a
-                // backoff (R1).
-                _appendFence?.OnReachabilityUndecided();
+                // backoff (R1), unless it is not yet proven (#6166).
+                _appendFence?.OnLiveViewUndecided();
+                _handOffViewTransient = true;
                 return null;
             }
 
@@ -849,10 +1024,20 @@ internal sealed partial class BPlusLeafGrain
                 }
             }
 
-            return new LiveAdvanceHandOff(clear, leafMarker, view.CloseHeads);
+            // #6166: a leaf whose own marker holds its bulk birth close, and whose range is
+            // still bounded and unwidened, is held by that close rather than by the shard's
+            // bulk-switch closes, which past the marker's retention fold every switch of a
+            // run together.
+            var shardCloseHeads = view.BulkSeparated
+                && leafMarker.BulkBirthClose == LeafHandOffState.BulkBirthCloseRecorded
+                && high is not null
+                    ? view.NonBulkCloseHeads
+                    : view.CloseHeads;
+            return new LiveAdvanceHandOff(clear, leafMarker, shardCloseHeads, view.HeldOpen);
         }
         catch (Exception ex)
         {
+            _handOffViewTransient = true;
             ResolveLogger()?.LogDebug(
                 ex,
                 "Leaf {LeafId}: could not read its hand-off state; its checkpoint advances by replay this tick (epic #5605).",
@@ -883,11 +1068,19 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Reused by each advance tick's marker read to collect the pending donor closes (#5837).</summary>
     private List<WalPendingClose>? _pendingDonorClosesScratch;
 
+    /// <summary>
+    /// Set by <see cref="ReadLiveAdvanceHandOffAsync"/> when it returned no view for a
+    /// reason that clears on its own (#6166): a descent undecided while the shard's routing
+    /// moved (#5876), or a read that failed. Not set for an unreachable verdict.
+    /// </summary>
+    private bool _handOffViewTransient;
+
     /// <summary>The hand-off conditions one advance tick read.</summary>
     /// <param name="Clear">The marker state is initialised and nothing overlapping the leaf is open.</param>
     /// <param name="LeafMarker">The leaf's own marker, whose closes bound the replay per partition.</param>
     /// <param name="ShardCloseHeads">The shard marker's close heads bearing on the leaf; <see langword="null"/> when none.</param>
-    private readonly record struct LiveAdvanceHandOff(bool Clear, LeafHandOffState LeafMarker, long[]? ShardCloseHeads);
+    /// <param name="ShardHeldOpen">A token open on the shard's marker overlaps the leaf (#6166).</param>
+    private readonly record struct LiveAdvanceHandOff(bool Clear, LeafHandOffState LeafMarker, long[]? ShardCloseHeads, bool ShardHeldOpen = false);
 
     /// <summary>
     /// Releases the counted appends the writer reported refused without allocating

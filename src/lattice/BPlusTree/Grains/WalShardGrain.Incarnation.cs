@@ -26,6 +26,12 @@ internal sealed partial class WalShardGrain
         {
             var previous = floorState.State.Incarnation;
             floorState.State.Incarnation = previous + 1;
+
+            // The partition is being reset or rewritten: no zone may describe its offsets (Z4).
+            lock (_stateGate)
+            {
+                ResetReadZonesLocked();
+            }
             try
             {
                 await floorState.WriteStateAsync().ConfigureAwait(true);

@@ -14,7 +14,11 @@ internal sealed partial class BPlusLeafGrain
     {
         CompleteReplayServiceRateHold(serviceHold);
         var heap = ReadReplayHeapPressure();
-        if (!memoryWithheld && ReplayHeapPressure.IsPressured(heap))
+        var pressured = ReplayHeapPressure.IsPressured(heap);
+        AdjustReplayPagesForHeapPressure(pressured);
+        if (pressured)
+            RequestCollectionOfGarbage(heap);
+        if (!memoryWithheld && pressured)
             memoryWithheld = TryWithholdReplayPermitOnPressure(LatticeMetrics.PermitAdaptationTriggerOccupancy);
 
         var healthy = completedCleanly && ReplayHeapPressure.IsRelieved(heap);
@@ -25,11 +29,32 @@ internal sealed partial class BPlusLeafGrain
         if (!memoryWithheld && !serviceWithheld && !storageWithheld)
         {
             gate.Release();
-            if (healthy && TryRestoreWithheldReplayPermit())
+            if ((healthy || (completedCleanly && IsMemoryPlateauRestorable(heap))) && TryRestoreWithheldReplayPermit())
                 gate.Release();
         }
 
         RecordReplayPermitHold(acquiredAt, metricTreeId, treeId);
+    }
+
+    /// <summary>
+    /// Asks <see cref="ReplayHeapPressure.TryRequestCollectionOfGarbage"/> for a full
+    /// collection when the pressure is garbage the last full collection did not see
+    /// (issue #6166). Never throws: the permit's disposition must not depend on it.
+    /// </summary>
+    private static void RequestCollectionOfGarbage(ReplayHeapReading heap)
+    {
+        try
+        {
+            var outcome = ReplayHeapPressure.TryRequestCollectionOfGarbage(heap);
+            if (outcome != 0 && AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count(outcome > 0
+                    ? "wal.replay.permit.memory.collect.requested"
+                    : "wal.replay.permit.memory.collect.declined-live");
+        }
+        catch
+        {
+            // Advisory, like the page-cache adjustment beside it.
+        }
     }
 
     /// <summary>

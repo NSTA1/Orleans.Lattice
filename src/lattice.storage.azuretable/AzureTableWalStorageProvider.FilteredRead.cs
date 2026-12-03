@@ -56,7 +56,6 @@ public sealed partial class AzureTableWalStorageProvider
         var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
         var firstWantedOffset = ClampToTrimWatermark(manifestPartitionKey, Math.Max(0L, fromOffsetExclusive + 1L));
-        var manifestFilter = BuildManifestReadFilter(manifestPartitionKey, firstWantedOffset);
         var upperRowKey = BuildEntryRowKey(toOffsetInclusive);
         var routing = filter.IsUnbounded ? null : _routing;
 
@@ -65,7 +64,7 @@ public sealed partial class AzureTableWalStorageProvider
             table,
             treeId,
             shardIndex,
-            manifestFilter,
+            manifestPartitionKey,
             firstWantedOffset,
             toOffsetInclusive,
             $"RowKey le '{upperRowKey}'",
