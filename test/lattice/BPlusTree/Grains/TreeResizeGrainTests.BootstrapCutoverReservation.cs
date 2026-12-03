@@ -81,4 +81,37 @@ public partial class TreeResizeGrainTests
         Assert.That(state.State.BootstrapCopyCutover, Is.False);
         Assert.That(state.State.AliasReservationId, Is.Null);
     }
+
+    [Test]
+    public async Task A_superseded_held_bootstrap_copy_stops_draining_and_is_refused_as_ready()
+    {
+        // Issue #5569: a superseded copy kept slicing, timing out every tick and
+        // queueing the coordinator's abort behind each slice.
+        var (grain, state, _, factory, _) = CreateGrain();
+        SeedHeldBootstrapCopy(state, ResizePhase.Snapshot);
+        factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .ResolveAsync(TreeId).Returns(Task.FromResult(TreeId + "/remediated"));
+        var snapshot = factory.GetGrain<ITreeSnapshotGrain>(TreeId);
+
+        await grain.ProcessNextPhaseAsync();
+
+        await snapshot.DidNotReceive().RunSnapshotSliceAsync();
+        Assert.That(state.State.Phase, Is.EqualTo(ResizePhase.Snapshot));
+        Assert.ThrowsAsync<InvalidOperationException>(
+            () => grain.IsBootstrapCopyReadyAsync(BootstrapOperationId));
+    }
+
+    [Test]
+    public async Task A_current_held_bootstrap_copy_keeps_draining_and_reports_not_ready()
+    {
+        var (grain, state, _, factory, _) = CreateGrain();
+        SeedHeldBootstrapCopy(state, ResizePhase.Snapshot);
+        var snapshot = factory.GetGrain<ITreeSnapshotGrain>(TreeId);
+        snapshot.RunSnapshotSliceAsync().Returns(false);
+
+        await grain.ProcessNextPhaseAsync();
+
+        await snapshot.Received(1).RunSnapshotSliceAsync();
+        Assert.That(await grain.IsBootstrapCopyReadyAsync(BootstrapOperationId), Is.False);
+    }
 }

@@ -280,6 +280,18 @@ internal sealed class TreeResizeGrain(
     /// <inheritdoc />
     public Task<bool> IsBootstrapCopyReadyAsync(string operationId)
     {
+        // A copy the phase loop found superseded will never become cut-over-able,
+        // so it is refused here rather than reported as not-yet-ready, which the
+        // coordinator would wait on indefinitely (issue #5569).
+        if (_supersededBootstrapOperationId is { } superseded
+            && string.Equals(superseded, operationId, StringComparison.Ordinal)
+            && string.Equals(state.State.OperationId, operationId, StringComparison.Ordinal))
+        {
+            return Task.FromException<bool>(new InvalidOperationException(
+                $"Bootstrap copy operation '{operationId}' for tree '{TreeId}' was superseded by another "
+                + "alias change while it drained; it cannot be cut over and must be discarded."));
+        }
+
         var durable = DurableResizeState;
         return Task.FromResult(
             durable.InProgress
@@ -1372,6 +1384,22 @@ internal sealed class TreeResizeGrain(
             }
 
             if (!AwaitingBootstrapCutover) await ReserveAliasAsync();
+            else if (state.State.Phase == ResizePhase.Snapshot && await IsBootstrapCopySupersededAsync())
+            {
+                // Slicing a copy that can never be cut over only contends with the
+                // live tree and queues the coordinator's abort behind a 30-second
+                // slice (issue #5569). Stop draining and let the coordinator's
+                // readiness poll observe the supersession and discard the copy.
+                if (_supersededBootstrapOperationId is null)
+                {
+                    Logger.LogWarning(
+                        "Bootstrap copy operation {OperationId} for tree {TreeId} was superseded by another alias change; draining stopped until it is discarded",
+                        state.State.OperationId, TreeId);
+                }
+                _supersededBootstrapOperationId = state.State.OperationId;
+                return;
+            }
+
             switch (state.State.Phase)
             {
                 case ResizePhase.Snapshot:
@@ -1835,17 +1863,39 @@ internal sealed class TreeResizeGrain(
             throw;
         }
 
-        var source = state.State.OldPhysicalTreeId;
-        var current = await grainFactory.GetLatticeRegistry().ResolveAsync(TreeId);
-        if (source is not null
-            && !string.Equals(current, source, StringComparison.Ordinal)
-            && !string.Equals(current, state.State.SnapshotTreeId, StringComparison.Ordinal))
+        var (superseded, current) = await ResolveBootstrapSupersessionAsync();
+        if (superseded)
         {
             await ReleaseAliasAsync();
             throw new InvalidOperationException(
                 $"Bootstrap copy operation '{operationId}' for tree '{TreeId}' was taken from physical tree "
-                + $"'{source}', but the tree now resolves to '{current}'; another alias change superseded the copy.");
+                + $"'{state.State.OldPhysicalTreeId}', but the tree now resolves to '{current}'; another alias change superseded the copy.");
         }
+    }
+
+    /// <summary>
+    /// Operation id of a held-for-bootstrap copy the phase loop found superseded,
+    /// or <see langword="null"/>. Activation-local on purpose: a fresh activation
+    /// re-derives it on its first tick from the registry.
+    /// </summary>
+    private string? _supersededBootstrapOperationId;
+
+    private async Task<bool> IsBootstrapCopySupersededAsync() =>
+        (await ResolveBootstrapSupersessionAsync()).Superseded;
+
+    /// <summary>
+    /// A bootstrap copy is superseded when the logical tree resolves to neither the
+    /// physical tree the copy was taken from nor the copy itself: writes made
+    /// through the newer alias never reached the copy.
+    /// </summary>
+    private async Task<(bool Superseded, string? Current)> ResolveBootstrapSupersessionAsync()
+    {
+        var source = state.State.OldPhysicalTreeId;
+        var current = await grainFactory.GetLatticeRegistry().ResolveAsync(TreeId);
+        var superseded = source is not null
+            && !string.Equals(current, source, StringComparison.Ordinal)
+            && !string.Equals(current, state.State.SnapshotTreeId, StringComparison.Ordinal);
+        return (superseded, current);
     }
 
     private async Task ReserveAliasAsync()

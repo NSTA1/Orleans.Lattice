@@ -1,7 +1,6 @@
 using Orleans.Lattice.Api.Data;
 using Orleans.Lattice.Api.Data.Grpc;
 using Orleans.Lattice.Backup;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
 
@@ -31,13 +30,6 @@ public sealed class A10Contract() : ChapterContract("A10")
 
     /// <summary>The catalogue wait's absolute deadline, however steadily the count rises.</summary>
     private static readonly TimeSpan CatalogueCeiling = TimeSpan.FromMinutes(5);
-
-    /// <summary>
-    /// Under replay-permit starvation (#5569) the backup-catalogue index view's leaves are refused
-    /// replay admission, so every listing read fails with back-pressure or times out. The wrapper
-    /// runs only when no read returned a listing at all; a listing read short stays strict.
-    /// </summary>
-    private static readonly KnownDefect CatalogueStarved = new KnownDefect("#5569", "under replay-permit starvation the backup-catalogue index view's leaves are refused replay admission, so every catalogue listing read fails or times out and A10's backups cannot be verified");
 
     /// <summary>The lines' backup scope.</summary>
     public static BackupScopeSelector LinesScope => BackupScopeSelector.WholeTree(Names.Trees.FactoryLines);
@@ -121,39 +113,24 @@ public sealed class A10Contract() : ChapterContract("A10")
             CatalogueCeiling,
             catalogue => $"{HistoricalCount(catalogue)} historical, {expected.Count(name => catalogue.Any(manifest => manifest.Name == name))}/{expected.Count} named, {SetMemberCount(catalogue)} set members, {catalogue.Count} rows");
 
-        if (listing.Unreadable)
+        Require(!listing.Unreadable, $"the backup catalogue can be read ({listing.Failure})");
+        var catalogue = listing.Rows;
+        var trajectory = listing.Failure is null ? string.Empty : $"; {listing.Failure}";
+        Require(
+            HistoricalCount(catalogue) >= Names.Backups.HistoricalCount,
+            $"the 60 historical telemetry backups are catalogued ({HistoricalCount(catalogue)} listed{trajectory})");
+        RequireBackup(context, catalogue, Names.Backups.OrdersPrefix0001, BackupKind.Full, BackupScopeSelector.Prefix(Names.Trees.FactoryOrders, Names.Orders.BackupPrefix));
+        RequireBackup(context, catalogue, Names.Backups.OrdersKey42, BackupKind.Full, BackupScopeSelector.Key(Names.Trees.FactoryOrders, Names.Orders.Order42));
+        if (!offboarded)
         {
-            // No read returned a listing at all: every one failed with back-pressure or a
-            // timeout, or hung until the bound cut it. That is the starved index view (#5569),
-            // not a catalogue that lists nothing; a listing that is read and comes up short
-            // stays strict below.
-            await CatalogueStarved.ReproducesAsync(() =>
-            {
-                NUnit.Framework.Assert.That(listing.SuccessfulReads, NUnit.Framework.Is.Zero, "no catalogue read completed while the wait ran");
-                return Task.CompletedTask;
-            });
-            NUnit.Framework.TestContext.Progress.WriteLine($"A10 verify: KNOWN DEFECT #5569, the backup catalogue could not be read - {listing.Failure}");
+            // C3 deletes lines-full's manifest from storage and prunes its catalogue row.
+            RequireBackup(context, catalogue, Names.Backups.LinesFull, BackupKind.Full, LinesScope);
         }
-        else
-        {
-            var catalogue = listing.Rows;
-            var trajectory = listing.Failure is null ? string.Empty : $"; {listing.Failure}";
-            Require(
-                HistoricalCount(catalogue) >= Names.Backups.HistoricalCount,
-                $"the 60 historical telemetry backups are catalogued ({HistoricalCount(catalogue)} listed{trajectory})");
-            RequireBackup(context, catalogue, Names.Backups.OrdersPrefix0001, BackupKind.Full, BackupScopeSelector.Prefix(Names.Trees.FactoryOrders, Names.Orders.BackupPrefix));
-            RequireBackup(context, catalogue, Names.Backups.OrdersKey42, BackupKind.Full, BackupScopeSelector.Key(Names.Trees.FactoryOrders, Names.Orders.Order42));
-            if (!offboarded)
-            {
-                // C3 deletes lines-full's manifest from storage and prunes its catalogue row.
-                RequireBackup(context, catalogue, Names.Backups.LinesFull, BackupKind.Full, LinesScope);
-            }
 
-            RequireBackup(context, catalogue, Names.Backups.LinesInc1, BackupKind.Incremental, LinesScope);
-            var set = catalogue.Where(manifest => manifest.SetName == Names.Backups.FactorySet1).ToList();
-            RequireEqual(set.Count, 2, $"factory-set-1 holds two backups, the orders and the lines{trajectory}");
-            Require(set.Select(member => member.SetId).Distinct().Count() == 1, "factory-set-1's members share one set");
-        }
+        RequireBackup(context, catalogue, Names.Backups.LinesInc1, BackupKind.Incremental, LinesScope);
+        var set = catalogue.Where(manifest => manifest.SetName == Names.Backups.FactorySet1).ToList();
+        RequireEqual(set.Count, 2, $"factory-set-1 holds two backups, the orders and the lines{trajectory}");
+        Require(set.Select(member => member.SetId).Distinct().Count() == 1, "factory-set-1's members share one set");
 
         Require(
             await ContractCalls.GetAsync(facades.Data, Names.Trees.FactoryLines, StoryData.LineDeletedBeforeRepair) is null,

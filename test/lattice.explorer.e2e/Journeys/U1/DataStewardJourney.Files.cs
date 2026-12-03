@@ -1,10 +1,8 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.Playwright;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using static Microsoft.Playwright.Assertions;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
@@ -14,8 +12,6 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.U1;
 /// <summary>Steps 8 to 11: a tree seeded from a CSV, an import cancelled and its tree deleted, the corrections, and an export.</summary>
 public sealed partial class DataStewardJourney
 {
-    private static readonly KnownDefect StarvedSeed = new KnownDefect("#5569", "under replay-permit starvation the seed's bulk appends to a new tree's shards time out at 30 s, so the Import dialog says it could not seed the tree");
-
     private async Task SeedTheArchiveFromACsvAsync()
     {
         var archive = Names.Trees.FactoryOrdersArchive;
@@ -36,8 +32,7 @@ public sealed partial class DataStewardJourney
         await Expect(import.State).ToHaveAttributeAsync("data-lt-import-state", new Regex("^(succeeded|failed)$"), new() { Timeout = 300_000 });
         if (await import.State.GetAttributeAsync("data-lt-import-state") == "failed")
         {
-            await StandInForAStarvedSeedAsync(import, archive);
-            return;
+            Assert.Fail($"The archive's seed failed: {(await import.Dialog.InnerTextAsync()).ReplaceLineEndings(" ")}");
         }
 
         Assert.That(await import.CommittedAsync(), Is.EqualTo(Names.Files.ArchiveRows), "every row of the archive was written");
@@ -49,66 +44,6 @@ public sealed partial class DataStewardJourney
         await Expect(_tree.KeyLinks.First).ToHaveTextAsync(StoryData.Archive[0].Key, new() { Timeout = PanelSettled.BoundMs });
         Coverage.Hit("use-case:data/import-csv-new-tree");
         await CheckpointAsync("8", "archive-keys", "The new tree holds the October orders");
-    }
-
-    /// <summary>
-    /// The seed failed. Under replay-permit starvation (#5569) the seed's bulk appends to the new
-    /// tree's shards time out at 30 s, and the dialog says it could not seed the tree; that is
-    /// recorded as a known defect, and the archive later chapters read is written as priya through
-    /// the Data API instead, as U1's contract does. Any other failure fails the step.
-    /// </summary>
-    private async Task StandInForAStarvedSeedAsync(DataImportDialog import, string archive)
-    {
-        var failure = (await import.Dialog.InnerTextAsync()).ReplaceLineEndings(" ");
-        if (!failure.Contains("could not seed this tree", StringComparison.Ordinal))
-        {
-            Assert.Fail($"The archive's seed failed: {failure}");
-        }
-
-        await StarvedSeed.ReproducesAsync(async () =>
-            await Expect(import.Dialog).ToContainTextAsync("could not seed this tree"));
-        await CheckpointAsync("8", "seed-failed", "Under replay-permit starvation the seed's writes time out, and the dialog says the tree could not be seeded (#5569)");
-
-        await import.Done.ClickAsync();
-        await Expect(import.Dialog).ToHaveCountAsync(0);
-        var data = ContractFacades.Of(_context, Personas.Priya.Id).Data;
-        await WriteArchiveWhileAdvancingAsync(data, archive);
-        Assert.That(await ContractCalls.CountPrefixAsync(data, archive, "order/"), Is.EqualTo(Names.Files.ArchiveRows), "the stand-in wrote every row of the archive");
-
-        // Load the tree's plain address, not a reload: the page still carries ?import=seed, which
-        // would open the Import dialog again over the content and intercept the next step's clicks.
-        await _priya.Shell.GotoAsync("/data/" + archive);
-        await Expect(_tree.KeyLinks.First).ToHaveTextAsync(StoryData.Archive[0].Key, new() { Timeout = 120_000 });
-        await CheckpointAsync("8", "archive-keys", "The new tree holds the October orders, written through the Data API in place of the starved seed");
-    }
-
-    /// <summary>
-    /// Writes the archive through the Data API in batches, judged by whether the writing advances,
-    /// not by one fixed window: a transient failure (#5743 maps a grain timeout to DeadlineExceeded
-    /// or Unavailable) retries the batch, and the wait fails only when no batch lands for three
-    /// minutes, or the whole write runs past fifteen.
-    /// </summary>
-    private static async Task WriteArchiveWhileAdvancingAsync(Api.Data.Grpc.LatticeDataApiGrpcClient data, string archive)
-    {
-        var batches = StoryData.Archive.Chunk(100).ToArray();
-        var written = 0;
-        await ContractWait.UntilAdvancingAsync(
-            $"writing the archive to {archive}",
-            async () =>
-            {
-                var batch = batches[written];
-                await data.SetManyAsync(new Api.Data.Grpc.DataSetManyRequest
-                {
-                    TreeId = archive,
-                    Upserts = [.. batch.Select(entry => new Api.Data.DataEntry { Key = entry.Key, Value = entry.Value })],
-                });
-                written++;
-                return written == batches.Length;
-            },
-            () => written,
-            stall: TimeSpan.FromMinutes(3),
-            ceiling: TimeSpan.FromMinutes(15),
-            () => $"{written} of {batches.Length} batches of 100 written");
     }
 
     private async Task CancelAnOversizedImportAndDeleteItsTreeAsync()
@@ -128,15 +63,12 @@ public sealed partial class DataStewardJourney
         await CheckpointAsync("9", "importing", "history-2025.ndjson, 500,000 lines, streams in");
 
         await import.Stop.ClickAsync();
-        var starved = await ExpectStoppedOrStarvedAsync(import);
+        await ExpectStoppedAsync(import);
         var committed = await import.CommittedAsync();
-        if (!starved)
-        {
-            var written = committed.ToString("N0", CultureInfo.InvariantCulture) + (committed == 1 ? " entry" : " entries");
-            await Expect(import.Result).ToContainTextAsync($"Stopped. {written} were written before the stop, and nothing after it.");
-            Assert.That(committed, Is.LessThan(Names.Files.History2025Lines), "stopped within seconds, the import did not finish");
-            await CheckpointAsync("9", "stopped", $"Cancelled within seconds: the import reports exactly what it committed ({written})");
-        }
+        var written = committed.ToString("N0", CultureInfo.InvariantCulture) + (committed == 1 ? " entry" : " entries");
+        await Expect(import.Result).ToContainTextAsync($"Stopped. {written} were written before the stop, and nothing after it.");
+        Assert.That(committed, Is.LessThan(Names.Files.History2025Lines), "stopped within seconds, the import did not finish");
+        await CheckpointAsync("9", "stopped", $"Cancelled within seconds: the import reports exactly what it committed ({written})");
 
         await import.Done.ClickAsync();
         await Expect(import.Dialog).ToHaveCountAsync(0);
@@ -150,10 +82,7 @@ public sealed partial class DataStewardJourney
             await Expect(_tree.KeyLinks.First).ToHaveTextAsync(Names.Orders.Key(1), new() { Timeout = PanelSettled.BoundMs });
         }
 
-        if (!starved)
-        {
-            Coverage.Hit("use-case:data/import-cancel");
-        }
+        Coverage.Hit("use-case:data/import-cancel");
 
         await _tree.DeleteTree.ClickAsync();
         var confirm = await _tree.TypeConfirmationAsync("Delete this tree?", history);
@@ -167,7 +96,7 @@ public sealed partial class DataStewardJourney
 
     /// <summary>
     /// How long a stopped seed may take to end. The chunk in flight when the stop lands is still
-    /// committed, and under starvation (#5569) the stream resumes it up to
+    /// committed, and the stream may resume it up to
     /// <see cref="TreeBulkLoadStreamOptions.DefaultMaxResumeAttempts"/> times at 30 s each before
     /// the commit, about 150 s in all; the bound doubles that.
     /// </summary>
@@ -175,29 +104,17 @@ public sealed partial class DataStewardJourney
 
     /// <summary>
     /// Waits for the stopped import to end. A seed still commits the chunk it holds when the stop
-    /// lands, and under replay-permit starvation (#5569) that commit times out, so the run ends
-    /// Failed saying it could not seed the tree; that is recorded as the starved seed. Any other
-    /// end fails the step.
+    /// lands, so the run ends once that commit does; an import that ends Failed fails the step.
     /// </summary>
-    /// <returns><see langword="true"/> when the seed starved; <see langword="false"/> when it stopped.</returns>
-    private static async Task<bool> ExpectStoppedOrStarvedAsync(DataImportDialog import)
+    private static async Task ExpectStoppedAsync(DataImportDialog import)
     {
         await Expect(import.State).ToHaveAttributeAsync("data-lt-import-state", new Regex("^(succeeded|failed|stopped|cancelled)$"), new() { Timeout = StoppedSeedEndMs });
-        if (await import.State.GetAttributeAsync("data-lt-import-state") != "failed")
+        if (await import.State.GetAttributeAsync("data-lt-import-state") == "failed")
         {
-            await import.ExpectEndAsync("stopped", PanelSettled.BoundMs);
-            return false;
+            Assert.Fail($"The stopped import failed: {(await import.Dialog.InnerTextAsync()).ReplaceLineEndings(" ")}");
         }
 
-        var failure = (await import.Dialog.InnerTextAsync()).ReplaceLineEndings(" ");
-        if (!failure.Contains("could not seed this tree", StringComparison.Ordinal))
-        {
-            Assert.Fail($"The stopped import failed: {failure}");
-        }
-
-        await StarvedSeed.ReproducesAsync(async () =>
-            await Expect(import.Dialog).ToContainTextAsync("could not seed this tree"));
-        return true;
+        await import.ExpectEndAsync("stopped", PanelSettled.BoundMs);
     }
 
     private async Task ApplyTheCorrectionsAsync()
