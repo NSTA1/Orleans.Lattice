@@ -297,6 +297,12 @@ gate will tell you if you forget.
   before any system-origin write.
 - Ordering is fixed: authorize, then validate, then the system-origin write. Do not
   reorder validation after the write.
+- The tenant administration facades apply the same gate - a real provider active and
+  `ValidationRequired` set - before their writes: tenant creation and delegated
+  tenant-admin grants (`LatticeTenantAdmin`, `LatticeTenantAccessAdmin`) require the
+  id to resolve, whatever kind it resolves to, while the tenant identity directory
+  (`LatticeTenantDirectoryAdmin`) also enforces the expected kind, as the cluster
+  paths do.
 
 ### Explorer web head (`src/lattice.explorer`)
 - Per-user auth, connection, and credential services are **scoped** (per Blazor
@@ -324,6 +330,10 @@ gate will tell you if you forget.
   the rest of the hardening set) via middleware on the Explorer branch, using
   static header values (no per-response allocation). Applies to both the standalone
   and the mountable/co-hosted host.
+- The app-frame endpoint is the one exemption from `X-Frame-Options: DENY`. It lifts
+  that header only for a file it actually serves, never by path match, and the
+  bootstrap document replaces the Explorer policy with its own sandboxed CSP carrying
+  `frame-ancestors 'self'` (`AppFrameEndpointRouteBuilderExtensions`, `AppFrameRoute`).
 
 ### Installable apps (`src/lattice.apps`, `src/lattice.api.apps`, `src/lattice.api.apps.grpc`, `src/lattice.api.mcp.apps`)
 - `LatticeOperation.AppInstall` is a scopeless, cluster-wide capability. It is
