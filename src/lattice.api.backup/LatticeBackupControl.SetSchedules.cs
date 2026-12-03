@@ -35,20 +35,6 @@ internal sealed partial class LatticeBackupControl
             request.IncludeNewTrees, request.ExcludedTreePrefixes);
         var prefix = await ResolveTenantTreePrefixAsync(cancellationToken).ConfigureAwait(false);
 
-        // Re-registering a name replaces that schedule, and its next run applies
-        // the new retention to the sets it already retains - deleting backups of
-        // trees the new request may not name. The caller must therefore hold the
-        // grant over the existing schedule (its trees and every retained set's
-        // members) as well as over the new request.
-        var existing = await SetScheduleGrain(prefix, request.Name).GetStatusAsync().ConfigureAwait(false);
-        if (existing is not null)
-        {
-            foreach (var scope in AuthorizationScopes(existing, prefix))
-            {
-                await _authorizer.AuthorizeBackupAsync(scope, cancellationToken).ConfigureAwait(false);
-            }
-        }
-
         LatticeBackupSetScheduleRequest effective;
         BackupSetScheduleTarget target;
         if (request.Membership == BackupSetMembershipMode.Explicit)
@@ -91,9 +77,23 @@ internal sealed partial class LatticeBackupControl
                 prefix, request.IncludeNewTrees ? Array.Empty<BackupScopeSelector>() : resolved, excluded);
         }
 
-        return await SetScheduleGrain(prefix, request.Name)
-            .ScheduleAsync(effective, target)
-            .ConfigureAwait(false);
+        // Re-registering a name replaces that schedule, and its next run applies
+        // the new retention to the sets it already retains - deleting backups of
+        // trees the new request may not name. The caller must therefore hold the
+        // grant over the existing schedule (its trees and every retained set's
+        // members) as well as over the new request. The new request is authorized
+        // first and the existing schedule refused with the uniform denial, so a
+        // caller without the grant learns nothing about which names are taken
+        // (issue #6292).
+        var grain = SetScheduleGrain(prefix, request.Name);
+        var existing = await grain.GetStatusAsync().ConfigureAwait(false);
+        if (existing is not null
+            && !await IsScheduleAuthorizedAsync(existing, prefix, cancellationToken).ConfigureAwait(false))
+        {
+            throw ScheduleDenied(request.Name);
+        }
+
+        return await grain.ScheduleAsync(effective, target).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -183,6 +183,15 @@ internal sealed partial class LatticeBackupControl
     /// over it fail-closed, returning a <see langword="null"/> status when no
     /// schedule has the name.
     /// </summary>
+    /// <remarks>
+    /// Absent and unauthorized names are indistinguishable to a caller without the
+    /// grant (issue #6292). A schedule's authorization scopes are read from its own
+    /// state, so an absent name has none to check; reporting it absent is therefore
+    /// reserved for a caller holding the tenant-wide (or cluster-wide) grant, which
+    /// already covers every schedule the tenant can hold and lists them all. Any
+    /// other caller receives <see cref="ScheduleDenied"/> for an absent name, the
+    /// same denial a present schedule outside its grant produces.
+    /// </remarks>
     private async Task<(ILatticeBackupSetSchedulerGrain Grain, BackupSetScheduleStatus? Status, string? Prefix)> AuthorizeExistingScheduleAsync(
         string name,
         CancellationToken cancellationToken)
@@ -191,16 +200,24 @@ internal sealed partial class LatticeBackupControl
         var prefix = await ResolveTenantTreePrefixAsync(cancellationToken).ConfigureAwait(false);
         var grain = SetScheduleGrain(prefix, name);
         var status = await grain.GetStatusAsync().ConfigureAwait(false);
-        if (status is not null)
+        var authorized = status is null
+            ? await IsBackupAuthorizedAsync(WideScope(prefix), cancellationToken).ConfigureAwait(false)
+            : await IsScheduleAuthorizedAsync(status, prefix, cancellationToken).ConfigureAwait(false);
+        if (!authorized)
         {
-            foreach (var scope in AuthorizationScopes(status, prefix))
-            {
-                await _authorizer.AuthorizeBackupAsync(scope, cancellationToken).ConfigureAwait(false);
-            }
+            throw ScheduleDenied(name);
         }
 
         return (grain, status, prefix);
     }
+
+    /// <summary>
+    /// The single denial a caller without the grant receives for a schedule name,
+    /// whether or not a schedule has it. It names only the caller-supplied name, so
+    /// it discloses neither the schedule's existence nor the trees it captures.
+    /// </summary>
+    private static LatticeAuthorizationDeniedException ScheduleDenied(string name) =>
+        new($"Access denied: the caller is not authorized over backup-set schedule '{name}', or no such schedule exists.");
 
     private async ValueTask<bool> IsScheduleAuthorizedAsync(
         BackupSetScheduleStatus status, string? prefix, CancellationToken cancellationToken)
