@@ -1809,9 +1809,9 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // We need every batch where endOffsetInclusive >= firstWantedOffset.
         // The RowKey lower bound seeks past batches that cannot overlap,
         // and the Offset term drops the few that end before the wanted
-        // offset; the rest are yielded in order.
-        var manifestFilter = BuildManifestReadFilter(manifestPartitionKey, firstWantedOffset);
-
+        // offset; the rest are yielded in order, a few at a time
+        // (QueryManifestRowsAsync).
+        //
         // Each batch's rows are bracketed by `lt 'F'`, the whole E-prefix space:
         // every row in a batch partition is an entry row (no HEAD sentinel in the
         // per-batch schema). Batches are fetched ahead concurrently but consumed
@@ -1820,7 +1820,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             table,
             treeId,
             shardIndex,
-            manifestFilter,
+            manifestPartitionKey,
             firstWantedOffset,
             long.MaxValue,
             "RowKey lt 'F'",
@@ -1871,8 +1871,6 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
         var firstWantedOffset = ClampToTrimWatermark(manifestPartitionKey, Math.Max(0L, fromOffsetExclusive + 1L));
 
-        var manifestFilter = BuildManifestReadFilter(manifestPartitionKey, firstWantedOffset);
-
         // Accumulate the byte segments and offsets in parallel. For
         // uncompressed rows (the default) the segment wraps the row's
         // Payload array directly - one fewer allocation per entry than
@@ -1883,8 +1881,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // resulting arrays outlive the synchronous return of this method.
         var segments = new List<ArraySegment<byte>>(Math.Min(maxEntries, 256));
         var offsets = new List<long>(Math.Min(maxEntries, 256));
-        await foreach (var manifestRow in table
-            .QueryAsync<AzureTableWalEntity>(manifestFilter, cancellationToken: cancellationToken)
+        await foreach (var manifestRow in QueryManifestRowsAsync(table, manifestPartitionKey, firstWantedOffset, maxEntries, cancellationToken)
             .ConfigureAwait(false))
         {
             if (segments.Count >= maxEntries)
@@ -2481,11 +2478,13 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// <param name="manifestPartitionKey">The shard's manifest partition key.</param>
     /// <param name="firstWantedOffset">The first offset the read must return.</param>
     /// <returns>The OData filter selecting the overlapping manifest rows.</returns>
-    internal static string BuildManifestReadFilter(string manifestPartitionKey, long firstWantedOffset)
+    internal static string BuildManifestReadFilter(string manifestPartitionKey, long firstWantedOffset, string? afterRowKey = null)
     {
         ArgumentNullException.ThrowIfNull(manifestPartitionKey);
-        var lowestOverlappingStart = Math.Max(0L, firstWantedOffset - MaxEntriesPerBatch + 1L);
-        return $"PartitionKey eq '{Escape(manifestPartitionKey)}' and RowKey ge '{BuildManifestRowKey(lowestOverlappingStart)}' and RowKey lt '{TailRowKey}' and Offset ge {firstWantedOffset.ToString(CultureInfo.InvariantCulture)}";
+        var lower = afterRowKey is null
+            ? $"RowKey ge '{BuildManifestRowKey(Math.Max(0L, firstWantedOffset - MaxEntriesPerBatch + 1L))}'"
+            : $"RowKey gt '{Escape(afterRowKey)}'";
+        return $"PartitionKey eq '{Escape(manifestPartitionKey)}' and {lower} and RowKey lt '{TailRowKey}' and Offset ge {firstWantedOffset.ToString(CultureInfo.InvariantCulture)}";
     }
 
     /// <summary>

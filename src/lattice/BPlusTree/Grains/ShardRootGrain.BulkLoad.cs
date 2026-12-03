@@ -242,9 +242,14 @@ internal sealed partial class ShardRootGrain
     /// <para>
     /// <b>Never written (#5812, B2).</b> A shard with no root has no leaf, so it holds
     /// no row for a switch to protect and no write in flight to drain. It opens no
-    /// marker, captures no hint and runs no fence: its leaves are seeded unstamped,
-    /// which every partition admits and reports, and they read from the log's start as
-    /// a fresh shard's leaves already do. The skip is decided at publish (review Q2):
+    /// marker and runs no fence: its leaves are seeded unstamped, which every partition
+    /// admits and reports. It reads every partition's head before the first leaf is
+    /// born and, once its root is published, hands those heads to the leaves as their
+    /// checkpoint hint (issue #6152). A write reaches a leaf only after the shard has a
+    /// root, so no row of this shard lies below those heads, and a reactivation replays
+    /// only the tail written after the load instead of the whole partition. A crash
+    /// before the hint lands leaves the leaves reading from the log's start, which is
+    /// slower but complete. The skip is decided at publish (review Q2):
     /// with the root-seed gate held, the publish checks that the shard still has no
     /// root and swaps its own in, in one synchronous segment, so a batch write that
     /// seeds a root afterwards finds the loaded one, and one that seeded a root first
@@ -264,14 +269,29 @@ internal sealed partial class ShardRootGrain
     {
         var switched = seededRoot is not null || state.State.RootNodeId is not null;
         var seedRouting = WalRoutingStamp.Unstamped;
+        long[]? switchHint = null;
         if (switched)
         {
             // Epic #5605, member 3: the switch's birth hint and its marker, stored before
             // the first leaf is created; the seed is stamped only after the marker is
             // durably open (review C1).
-            await BeginBulkSwitchAsync(operationId, null);
+            switchHint = await BeginBulkSwitchAsync(operationId, null);
             seedRouting = await BulkSeedRoutingAsync(operationId);
         }
+
+        // Issue #6152: a never-written shard's leaves bank the pre-seed heads as their
+        // replay floor once the root is published, so a reactivation replays only the
+        // tail written after the load rather than the whole partition.
+        var birthHeads = switched ? null : await CaptureBulkBirthHeadsAsync();
+
+        // Issue #6160: a switched load's leaves take their hint as they are born, before
+        // their rows, so no coverage tick finds a loaded leaf holding live data with no
+        // checkpoint and replays its partitions from the log's start.
+        var seedHint = switchHint is not null && (state.State.RootNodeId ?? seededRoot) is { } replacedRoot
+            ? await EarlyBulkBirthHintAsync(
+                switchHint,
+                await CollectReplacedLeavesAsync(replacedRoot, state.State.RootNodeId is null || state.State.RootIsLeaf))
+            : null;
 
         RecordWrite(entryCount);
 
@@ -281,13 +301,18 @@ internal sealed partial class ShardRootGrain
         var maxChildren = options.MaxInternalChildren;
 
         var (leafIds, separators) = PlanBulkLoadLeaves(shardKey, operationId, planPrefix, maxLeafKeys, entryCount, keyAt);
-        await SeedBulkLoadLeavesAsync(leafIds, separators, maxLeafKeys, entryCount, seedRouting, buildBatch);
+        await SeedBulkLoadLeavesAsync(leafIds, separators, maxLeafKeys, entryCount, seedRouting, buildBatch, seedHint);
 
         var (root, rootIsLeaf) = await BuildBulkLoadRootAsync(operationId, leafIds, separators, maxChildren);
         if (!switched)
         {
             if (await TryPublishNeverWrittenAsync(operationId, root, rootIsLeaf))
             {
+                var hint = BPlusLeafGrain.HeadsAsCheckpoints(birthHeads!);
+                await BoundedFanOut.ForEachAsync(
+                    leafIds,
+                    BoundedFanOut.DefaultWidth,
+                    leafId => grainFactory.GetGrain<IBPlusLeafGrain>(leafId).SetCheckpointOffsetHintsAsync(hint));
                 return;
             }
 
@@ -351,11 +376,15 @@ internal sealed partial class ShardRootGrain
     {
         await EnsureRoutingGenerationAsync();
         var routing = AdmissionRoutingStamp();
-        return routing.IsSet
-            && HasHandOffStorage()
-            && (await LoadHandOffMarkerAsync()).Open.ContainsKey(BulkHandOffToken(operationId))
-            ? routing
-            : WalRoutingStamp.Unstamped;
+        if (!routing.IsSet || !HasHandOffStorage())
+        {
+            AwaitDiagnostics.Count(!routing.IsSet ? "bulk.seed-routing.gate-closed" : "bulk.seed-routing.no-storage");
+            return WalRoutingStamp.Unstamped;
+        }
+
+        var open = (await LoadHandOffMarkerAsync()).Open.ContainsKey(BulkHandOffToken(operationId));
+        AwaitDiagnostics.Count(open ? "bulk.seed-routing.routed" : "bulk.seed-routing.token-not-open");
+        return open ? routing : WalRoutingStamp.Unstamped;
     }
 
     /// <summary>
@@ -522,6 +551,63 @@ internal sealed partial class ShardRootGrain
         }
 
         return frontierKnown ? frontier : null;
+    }
+
+    /// <summary>
+    /// The hint the leaves a switched bulk load creates take as they are born
+    /// (issue #6160): <paramref name="hint"/>, the load's stored birth hint, capped per
+    /// partition at the lowest replay frontier of <paramref name="sourceLeaves"/>, the
+    /// replaced root's leaves, read now. <see langword="null"/>, applying nothing, when
+    /// no hint is stored, there is no source leaf, or any of them cannot report a
+    /// frontier.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Without it the hint landed only after the retire relocated the replaced rows. A
+    /// loaded leaf that ticked in between held live data with no checkpoint, took the
+    /// starved arm and replayed every partition from the log's start.
+    /// </para>
+    /// <para>
+    /// Reading the frontier this early is safe because the retire relocates every row
+    /// of every replaced leaf unconditionally. A leaf's frontier only rises, so this one
+    /// is at or below the one the retire reads later. A record a replaced leaf has not
+    /// applied lies above it and is replayed by the loaded leaf that owns it, and a row
+    /// it applies after this read is relocated at the retire. The later hint only ever
+    /// raises this one.
+    /// </para>
+    /// <para>
+    /// A bulk append does not use it. Its narrow of the old rightmost leaf may fail or
+    /// time out, leaving that leaf's rows unrelocated, and then the appended leaves must
+    /// replay from the log's start; a hint applied before the narrow would skip them.
+    /// </para>
+    /// </remarks>
+    private async Task<long[]?> EarlyBulkBirthHintAsync(long[]? hint, IReadOnlyList<GrainId> sourceLeaves)
+    {
+        if (hint is null || sourceLeaves.Count == 0 || !BulkGraftSeamsAvailable)
+            return null;
+
+        long[]? frontier = null;
+        foreach (var leafId in sourceLeaves)
+        {
+            LeafNarrowResult copied;
+            try
+            {
+                copied = await grainFactory.GetGrain<IBPlusLeafGrain>(leafId).CopyRowsForBulkLoadAsync();
+            }
+            catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+            {
+                return null;
+            }
+
+            if (copied.ReadFrontier is not { } leafFrontier)
+                return null;
+            if (frontier is null)
+                frontier = (long[])leafFrontier.Clone();
+            else
+                MinPerPartitionInPlace(frontier, leafFrontier);
+        }
+
+        return frontier is null ? null : CapAtReadFrontier(hint, frontier);
     }
 
     /// <summary>
@@ -716,7 +802,8 @@ internal sealed partial class ShardRootGrain
         int maxLeafKeys,
         int entryCount,
         WalRoutingStamp seedRouting,
-        Func<int, int, Dictionary<string, LwwValue<byte[]>>> buildBatch)
+        Func<int, int, Dictionary<string, LwwValue<byte[]>>> buildBatch,
+        long[]? seedHint = null)
     {
         var slots = new int[leafIds.Count];
         for (int i = 0; i < slots.Length; i++)
@@ -745,7 +832,13 @@ internal sealed partial class ShardRootGrain
                     HighKeyExclusive = slot + 1 < leafIds.Count ? separators[slot + 1] : null,
                     PrevSibling = slot > 0 ? leafIds[slot - 1] : null,
                     NextSibling = slot + 1 < leafIds.Count ? leafIds[slot + 1] : null,
+                    AwaitsBirthHint = seedHint is not null,
                 });
+
+                if (seedHint is not null)
+                {
+                    await leaf.SetCheckpointOffsetHintsAsync(seedHint);
+                }
 
                 var start = slot * maxLeafKeys;
                 var count = Math.Min(maxLeafKeys, entryCount - start);
@@ -913,6 +1006,7 @@ internal sealed partial class ShardRootGrain
         }
 
         RecordWrite(sortedEntries.Count);
+        var phase = BulkPhaseStart();
 
         if (state.State.PendingBulkGraft is not null)
         {
@@ -954,6 +1048,21 @@ internal sealed partial class ShardRootGrain
         // GetAppendTailAsync and NarrowHighKeyAsync are new leaf methods, so while an
         // older silo may host the leaf the append takes the 10.2.0 path: fill by count,
         // graft without narrowing, relocate nothing. See BulkGraftSeamsAvailable.
+        // Issue #6160: the appended leaves start at the old rightmost leaf's read
+        // frontier (NarrowHighKeyAsync caps the switch's hint there), so a rightmost
+        // leaf that has not replayed what the WAL already holds makes every leaf this
+        // chunk grafts replay that backlog cold on its first activation, and the
+        // backlog - and so each chunk's cost - grows with the run. One drive here
+        // brings the leaf to the head before the tail is read, so the right edge and
+        // the below-edge split see the rows it applies. It runs before the switch
+        // opens and outside the narrow: a catch-up inside the narrow reorders the
+        // frontier read against the rows it relocates. Best effort - a leaf that
+        // cannot be driven now (saturated, or awaiting a rebuild) leaves the append
+        // exactly as it was before this drive, starting at its lagging frontier.
+        phase = BulkPhaseMark("bulk.append.ms.prepare", phase);
+        await CatchUpRightmostLeafAsync(rightmostLeaf);
+        phase = BulkPhaseMark("bulk.append.ms.catch-up", phase);
+
         var (graftSeams, existingCount, rightEdge) = await ReadAppendTailAsync(rightmostLeaf);
 
         // Entries the right edge cannot take: at or below the shard's highest key,
@@ -964,6 +1073,22 @@ internal sealed partial class ShardRootGrain
             ? null
             : (await rightmostLeaf.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive;
         var belowEdge = CountBelowEdge(sortedEntries, rightEdge, lowBound);
+
+        // #6166: an earlier attempt of this operation that failed after seeding its leaves
+        // fixed their layout - ids are derived from the operation, and a leaf keeps the
+        // range it was first born declaring - while the old rightmost leaf, not yet
+        // narrowed, replays those seeds and moves its right edge up. Laying the retry out
+        // from that moved edge reuses the same leaves under other ranges, and keys land
+        // in leaves whose declared range excludes them. Only a re-delivery puts entries
+        // below the edge, so only then is the first attempt's layout looked up.
+        var priorLayoutLow = belowEdge > 0 && graftSeams
+            ? await PriorAttemptLayoutLowAsync(operationId, rightmostLeafId, lowBound)
+            : null;
+        if (priorLayoutLow is not null)
+        {
+            belowEdge = FirstAtOrAbove(sortedEntries, priorLayoutLow);
+        }
+
         int idx = 0;
         if (belowEdge > 0)
         {
@@ -981,7 +1106,10 @@ internal sealed partial class ShardRootGrain
             }
         }
 
-        int space = maxLeafKeys - existingCount;
+        phase = BulkPhaseMark("bulk.append.ms.tail", phase);
+
+        // Under the first attempt's layout the fill already landed below its first leaf.
+        int space = priorLayoutLow is null ? maxLeafKeys - existingCount : 0;
 
         if (space > 0 && idx < sortedEntries.Count)
         {
@@ -992,9 +1120,22 @@ internal sealed partial class ShardRootGrain
                 clock = HybridLogicalClock.Tick(clock);
                 batch[sortedEntries[idx].Key] = LwwValue<byte[]>.Create(sortedEntries[idx].Value, clock);
             }
+            AwaitDiagnostics.Count("bulk.fill");
             await WalFenceSeamRetry.RunAsync(
-                () => rightmostLeaf.MergeEntriesAsync(batch), WalFenceSeamRetry.CallerShardCoordinator, TreeId);
+                () => FillRightmostLeafAsync(rightmostLeaf, batch), WalFenceSeamRetry.CallerShardCoordinator, TreeId);
             CollectMirroredRows(mirrored, batch);
+
+            // Issue #6164: the fill is live writes the drive above did not see,
+            // so the frontier the narrow reads would stay where the drive left it
+            // - at -1 on a fresh tree, where the cap then drops the birth hint and
+            // every leaf this chunk grafts replays the whole WAL later. Banking
+            // the fill here keeps the frontier at the head.
+            phase = BulkPhaseMark("bulk.append.ms.fill", phase);
+            if (idx < sortedEntries.Count)
+            {
+                await CatchUpRightmostLeafAsync(rightmostLeaf);
+                phase = BulkPhaseMark("bulk.append.ms.catch-up", phase);
+            }
         }
 
         if (idx >= sortedEntries.Count)
@@ -1007,15 +1148,19 @@ internal sealed partial class ShardRootGrain
 
         // Epic #5605, member 3: the switch's birth hint and its marker, stored before
         // the first appended leaf is created. The marker covers the appended range
-        // only; the old rightmost leaf is narrowed to its low bound.
-        await BeginBulkSwitchAsync(operationId, sortedEntries[idx].Key);
+        // only; the old rightmost leaf is narrowed to its low bound. #6166: the count of
+        // leaves the append creates rides the same write, so the fence that closes the
+        // switch can record its heads on each of them.
+        var newLeafCount = 1 + (sortedEntries.Count - idx - 1) / maxLeafKeys;
+        await BeginBulkSwitchAsync(operationId, sortedEntries[idx].Key, bornLeaves: newLeafCount, narrowedLeaf: rightmostLeafId.GetGuidKey());
 
         // #5812: the appended leaves are seeded under the open switch with the bulk-seed
         // class, so the seed claims no append epoch for a leaf not yet grafted.
         var seedRouting = await BulkSeedRoutingAsync(operationId);
+        var awaitsBirthHint = HasHandOffStorage();
+        phase = BulkPhaseMark("bulk.append.ms.switch", phase);
 
         var graftEntries = new List<GraftEntry>();
-        var newLeafCount = 1 + (sortedEntries.Count - idx - 1) / maxLeafKeys;
         var newLeafIds = new GrainId[newLeafCount];
         for (var i = 0; i < newLeafCount; i++)
         {
@@ -1043,6 +1188,7 @@ internal sealed partial class ShardRootGrain
             // create intent naming it (issue #4654). The leaf is born declaring
             // the range it owns, up to the next appended leaf's separator and open
             // at the tail (issue #5460; see SeedBulkLoadLeavesAsync).
+            var initStarted = phase != 0 ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
             using (LatticeNewLeafIntentContext.BeginScope(newId))
             {
                 await newLeaf.InitializeSiblingAsync(new SiblingInitialization
@@ -1053,16 +1199,28 @@ internal sealed partial class ShardRootGrain
                     HighKeyExclusive = idx < sortedEntries.Count ? sortedEntries[idx].Key : null,
                     PrevSibling = leafIndex > 0 ? newLeafIds[leafIndex - 1] : null,
                     NextSibling = leafIndex + 1 < newLeafCount ? newLeafIds[leafIndex + 1] : null,
+
+                    // #6166: the switch's close applies the birth hint it stored.
+                    AwaitsBirthHint = awaitsBirthHint,
                 });
             }
+            // #6166: the seed phase split per appended leaf - its birth, then its rows.
+            var mergeStarted = BulkPhaseMark("bulk.append.ms.seed.init", initStarted);
             await WalFenceSeamRetry.RunAsync(
                 () => MergeBulkSeedAsync(newLeaf, batch, seedRouting), WalFenceSeamRetry.CallerShardCoordinator, TreeId);
+            BulkPhaseMark("bulk.append.ms.seed.merge", mergeStarted);
+            if (mergeStarted != 0)
+            {
+                AwaitDiagnostics.Count("bulk.append.seed.leaves");
+            }
+
             CollectMirroredRows(mirrored, batch);
 
             graftEntries.Add(new GraftEntry { SeparatorKey = separator, LeafId = newId });
             leafIndex++;
         }
 
+        phase = BulkPhaseMark("bulk.append.ms.seed", phase);
         NoteStructuralRoutingChange(); // #5876
         state.State.PendingBulkGraft = new PendingBulkGraft
         {
@@ -1074,7 +1232,129 @@ internal sealed partial class ShardRootGrain
         await WriteShardStateAsync();
 
         await CompleteBulkGraftAsync();
+        phase = BulkPhaseMark("bulk.append.ms.graft", phase);
         await MirrorBulkAppendAsync(mirrored, sortedEntries);
+        BulkPhaseMark("bulk.append.ms.mirror", phase);
+    }
+
+    /// <summary>
+    /// Starts timing one bulk append's phases on the benchmark census (#6166): 0, and so
+    /// no timing, when the diagnostic is disabled. Counts the call, so each phase's summed
+    /// milliseconds divide into a mean per append.
+    /// </summary>
+    private static long BulkPhaseStart()
+    {
+        if (!AwaitDiagnostics.Enabled)
+        {
+            return 0;
+        }
+
+        AwaitDiagnostics.Count("bulk.append.calls");
+        return System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    /// <summary>Adds the time since <paramref name="start"/> to <paramref name="region"/>'s census total and returns now; a no-op for 0.</summary>
+    private static long BulkPhaseMark(string region, long start)
+    {
+        if (start == 0)
+        {
+            return 0;
+        }
+
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        AwaitDiagnostics.Add(region, (long)System.Diagnostics.Stopwatch.GetElapsedTime(start, now).TotalMilliseconds);
+        return now;
+    }
+
+    /// <summary>
+    /// Fills <paramref name="rightmostLeaf"/>'s free space with <paramref name="batch"/>
+    /// as the leaf's own routed write (#6166). Sent unrouted, the fill was admitted
+    /// unstamped (C4) and raised the partition's unstamped watermark over its keys, which
+    /// on a tree of many shards lie in every shard's leaf ranges: each leaf's consistent
+    /// cut then owed a read to the newest fill, near the head. A re-claimed generation is
+    /// retried under the current one, and a leaf on an earlier build fills unrouted.
+    /// </summary>
+    private async Task FillRightmostLeafAsync(IBPlusLeafGrain rightmostLeaf, Dictionary<string, LwwValue<byte[]>> batch)
+    {
+        await EnsureRoutingGenerationAsync();
+        var routing = AdmissionRoutingStamp();
+        WalFenceSeamRetry? fenceRetry = null;
+        while (!routing.ForcesUnstamped)
+        {
+            try
+            {
+                await rightmostLeaf.MergeEntriesStampedAsync(batch, routing);
+                return;
+            }
+            catch (WalRoutingGenerationStaleException stale)
+            {
+                fenceRetry = await NextRoutingRetryAsync(fenceRetry, stale);
+                routing = AdmissionRoutingStamp();
+            }
+            catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+            {
+                break;
+            }
+        }
+
+        await rightmostLeaf.MergeEntriesAsync(batch);
+    }
+
+    /// <summary>
+    /// Drives <paramref name="rightmostLeaf"/> to the WAL head (issues #6160,
+    /// #6164). Best effort: a leaf that cannot be driven now (saturated, or
+    /// awaiting a rebuild) keeps its lagging frontier, which only makes the
+    /// graft's cap more conservative.
+    /// </summary>
+    private static async Task CatchUpRightmostLeafAsync(IBPlusLeafGrain rightmostLeaf)
+    {
+        try
+        {
+            await rightmostLeaf.DriveStarvedCheckpointAsync();
+        }
+        catch (Exception ex) when (ex is LatticeSaturatedException or LeafProjectionStaleException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// The low bound an earlier attempt of bulk append <paramref name="operationId"/> gave
+    /// its first leaf (#6166), when that attempt seeded its leaves but never grafted them and
+    /// the retry must keep their layout; otherwise <see langword="null"/>. The first leaf's
+    /// id is derived from the operation, and a leaf keeps the range it was first born
+    /// declaring, so the bound outlives the switch's close. It is the layout to keep only
+    /// while it lies inside the current rightmost leaf's range, which that attempt was to
+    /// narrow, and that leaf is not one of the operation's own: a later operation that
+    /// grafted beyond it, or this one having grafted, leaves the below-edge path as it is.
+    /// One call, made only on a re-delivery.
+    /// </summary>
+    private async Task<string?> PriorAttemptLayoutLowAsync(string operationId, GrainId rightmostLeafId, string? rightmostLow)
+    {
+        var first = grainFactory.GetGrain<IBPlusLeafGrain>(
+            DeterministicGuid($"{context.GrainId.Key}/append/{operationId}/leaf/0"));
+        if (first.GetGrainId() == rightmostLeafId)
+        {
+            return null;
+        }
+
+        var low = (await first.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive;
+        return low is not null && (rightmostLow is null || string.CompareOrdinal(low, rightmostLow) > 0) ? low : null;
+    }
+
+    /// <summary>The index of the first entry at or above <paramref name="key"/>; the entries sort ordinally.</summary>
+    private static int FirstAtOrAbove(List<KeyValuePair<string, byte[]>> sortedEntries, string key)
+    {
+        int lo = 0, hi = sortedEntries.Count;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) >>> 1;
+            if (string.CompareOrdinal(sortedEntries[mid].Key, key) < 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+
+        return lo;
     }
 
     /// <summary>
@@ -1256,6 +1536,17 @@ internal sealed partial class ShardRootGrain
         // with the gate closed, so it never abandons rows a first attempt stranded.
         var readFrontier = await NarrowAndRelocateAsync(graft, existingLeaf);
 
+        // The appended leaves were born, armed their coverage timers, and are about to
+        // wait out the link loop; their read position is set before it, so no first
+        // tick finds them starved and replays every partition from its start (#6153).
+        var newLeafIds = new GrainId[graft.NewLeaves.Count];
+        for (var i = 0; i < newLeafIds.Length; i++)
+            newLeafIds[i] = graft.NewLeaves[i].LeafId;
+        if (readFrontier is not null)
+        {
+            await ApplyBulkBirthHintAsync(graft.OperationId, newLeafIds, readFrontier);
+        }
+
         // Re-asserts the link for the 10.2.0 path and for a graft resumed after the
         // narrow; a no-op persist-wise once the narrow linked it.
         await existingLeaf.SetNextSiblingAsync(graft.NewLeaves[0].LeafId);
@@ -1371,13 +1662,10 @@ internal sealed partial class ShardRootGrain
             }
         }
 
-        // The appended leaves are routable. Their read position becomes the birth hint
-        // only when the relocation above moved every row they own whose records predate
-        // it; the switch is left for the run's fence (epic #5605, member 3).
-        var newLeafIds = new GrainId[graft.NewLeaves.Count];
-        for (var i = 0; i < newLeafIds.Length; i++)
-            newLeafIds[i] = graft.NewLeaves[i].LeafId;
-        await FinishBulkSwitchAsync(graft.OperationId, newLeafIds, relocated: readFrontier is not null, closeNow: false, readFrontier);
+        // The appended leaves are routable, and already read from the birth hint when the
+        // relocation above moved every row they own whose records predate it; the switch
+        // is left for the run's fence (epic #5605, member 3).
+        await FinishBulkSwitchAsync(graft.OperationId, newLeafIds, relocated: readFrontier is not null, closeNow: false, readFrontier, applyHint: false);
 
         NoteStructuralRoutingChange(); // #5876
         state.State.PendingBulkGraft = null;

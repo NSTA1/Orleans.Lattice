@@ -18,13 +18,14 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// window it covers.
 /// </para>
 /// <para>
-/// <b>The hint of a run (review C1 of #5702).</b> A hint may be any head read before the
-/// operation's first leaf is born: a lower hint is never above a record the leaf has not
-/// applied, it only lengthens the replay. So a chunk reuses the previous chunk's hint, or
-/// the heads of the fence it folds, and reads the partitions' heads only when the shard
-/// holds neither - the first chunk of a run. The reuse is bounded by the fence cadence,
-/// and the replay it adds is paid only by a leaf rehydrated before its checkpoint has
-/// advanced past it.
+/// <b>Each chunk reads its own heads (issue #6160).</b> A hint may be any head read before
+/// the operation's first leaf is born: a lower hint is never above a record the leaf has
+/// not applied, it only lengthens the replay. Review C1 of #5702 therefore let a chunk
+/// reuse the previous chunk's hint. But the replay that adds is every record the run has
+/// appended since that hint, so a seed of many chunks hands each later chunk's leaves a
+/// longer replay, and the seed's cost grows with the size of the log. A chunk therefore
+/// takes the heads of the fence it folds, or reads the partitions' heads itself - one
+/// head read per partition, which costs no claim and no row write.
 /// </para>
 /// <para>
 /// <b>Why the hint is applied only at the switch's end.</b> A leaf whose checkpoint is
@@ -71,10 +72,11 @@ internal sealed partial class ShardRootGrain
     internal static readonly TimeSpan BulkSwitchIdleClose = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// The hint the current run of bulk chunks reuses; <see langword="null"/> between runs
-    /// and on a fresh activation, when the next chunk reads the heads or folds a fence.
+    /// Whether this activation has begun a bulk switch since the run last closed;
+    /// <see langword="false"/> between runs and on a fresh activation, when a completed
+    /// switch on the marker is one an earlier activation abandoned (review N1 of #5702).
     /// </summary>
-    private long[]? _bulkRunHint;
+    private bool _bulkRunActive;
 
     /// <summary>The one-shot timer that ends a run; registered once, re-armed per chunk.</summary>
     private IGrainTimer? _bulkIdleCloseTimer;
@@ -86,9 +88,9 @@ internal sealed partial class ShardRootGrain
     /// Begins bulk operation <paramref name="operationId"/>'s switch while the append-fence
     /// gate is open: stores its birth hint and opens its marker over
     /// <c>[<paramref name="lowInclusive"/>, open)</c>, in one write. The hint is the one a
-    /// previous attempt stored, else the heads of the fence this call folds, else the run's,
-    /// else the partitions' heads read now. When <see cref="BulkSwitchesPerFence"/> completed
-    /// switches are open, or any are and the activation holds no run hint, they are closed
+    /// previous attempt stored, else the heads of the fence this call folds, else the
+    /// partitions' heads read now (issue #6160). When <see cref="BulkSwitchesPerFence"/> completed
+    /// switches are open, or any are and the activation has begun no run, they are closed
     /// by one fence and the close lands in the same write as the open. Called in the
     /// operation's serial turn, before it creates its first leaf. Returns the stored hint,
     /// or <see langword="null"/> while the gate is closed or the silo provides no marker
@@ -101,7 +103,7 @@ internal sealed partial class ShardRootGrain
     /// never-written fallback of #5812): no hint is stored or applied, so they read from
     /// the log's start, and only the marker opens.
     /// </param>
-    private async Task<long[]?> BeginBulkSwitchAsync(string operationId, string? lowInclusive, bool withHint = true)
+    private async Task<long[]?> BeginBulkSwitchAsync(string operationId, string? lowInclusive, bool withHint = true, int bornLeaves = 0, Guid narrowedLeaf = default)
     {
         if (!IsAppendFenceGateOpen() || !HasHandOffStorage())
         {
@@ -112,23 +114,25 @@ internal sealed partial class ShardRootGrain
         marker.BulkBirthHints.TryGetValue(operationId, out var stored);
 
         // Review N1 of #5702: an abandoned switch counts here, so a fresh activation,
-        // which holds no run hint, closes it before it opens anything.
+        // which has begun no run, closes it before it opens anything.
         var completed = CountCompletedBulkSwitches(marker, operationId);
         List<string>? closing = null;
         long[]? fenceHeads = null;
-        if (completed >= BulkSwitchesPerFence || (completed > 0 && stored is null && _bulkRunHint is null))
+        if (completed >= BulkSwitchesPerFence || (completed > 0 && stored is null && !_bulkRunActive))
         {
             closing = CollectCompletedBulkSwitches(marker, operationId);
             fenceHeads = await FenceBulkSwitchesAsync(drainBatchWrites: true);
+            await RecordBulkBirthClosesAsync(marker, closing, fenceHeads);
         }
 
         // Heads are exclusive and a hint is an inclusive checkpoint, so every head
-        // becomes a hint one below it (issue #5760); a stored or run hint already is.
+        // becomes a hint one below it (issue #5760); a stored hint already is. No
+        // earlier chunk's hint is reused: its leaves would replay every record the run
+        // appended since (issue #6160).
         var hint = !withHint
             ? null
             : stored
                 ?? (fenceHeads is null ? null : BPlusLeafGrain.HeadsAsCheckpoints(fenceHeads))
-                ?? _bulkRunHint
                 ?? BPlusLeafGrain.HeadsAsCheckpoints(await CaptureBulkBirthHeadsAsync());
         var token = BulkHandOffToken(operationId);
         var opened = false;
@@ -146,12 +150,24 @@ internal sealed partial class ShardRootGrain
                     }
 
                     changed |= m.BulkBirthHints.Remove(op);
+                    changed |= m.BulkLeafCounts.Remove(op);
+                    changed |= m.BulkNarrowedLeaves.Remove(op);
                 }
             }
 
             if (hint is not null)
             {
                 changed |= m.BulkBirthHints.TryAdd(operationId, hint);
+            }
+
+            if (bornLeaves > 0)
+            {
+                changed |= m.BulkLeafCounts.TryAdd(operationId, bornLeaves);
+            }
+
+            if (narrowedLeaf != Guid.Empty)
+            {
+                changed |= m.BulkNarrowedLeaves.TryAdd(operationId, narrowedLeaf);
             }
 
             opened = HandOffMarkerCore.Open(m, token, lowInclusive, null);
@@ -162,7 +178,7 @@ internal sealed partial class ShardRootGrain
 
         // A stored array is never mutated once stored (review C2), so none is cloned.
         var durable = updated.BulkBirthHints.TryGetValue(operationId, out var d) ? d : null;
-        _bulkRunHint = durable;
+        _bulkRunActive = true;
         return durable;
     }
 
@@ -193,12 +209,17 @@ internal sealed partial class ShardRootGrain
     /// those leaves never applied is replayed by the new leaf that owns it. With none,
     /// no hint is applied and the new leaves read from the log's start, as in 10.2.0.
     /// </param>
+    /// <param name="applyHint">
+    /// <see langword="false"/> when the caller already applied the hint by
+    /// <see cref="ApplyBulkBirthHintAsync(string, IReadOnlyList{GrainId}, long[])"/>.
+    /// </param>
     private async Task FinishBulkSwitchAsync(
         string operationId,
         IReadOnlyList<GrainId> leaves,
         bool relocated,
         bool closeNow,
-        long[]? readFrontier = null)
+        long[]? readFrontier = null,
+        bool applyHint = true)
     {
         if (!HasHandOffStorage())
         {
@@ -212,13 +233,9 @@ internal sealed partial class ShardRootGrain
             return;
         }
 
-        if (hint is not null && relocated && readFrontier is not null && leaves.Count > 0)
+        if (applyHint && relocated)
         {
-            var applied = CapAtReadFrontier(hint, readFrontier);
-            await BoundedFanOut.ForEachAsync(
-                leaves,
-                BoundedFanOut.DefaultWidth,
-                leafId => grainFactory.GetGrain<IBPlusLeafGrain>(leafId).SetCheckpointOffsetHintsAsync(applied));
+            await ApplyBulkBirthHintAsync(hint, leaves, readFrontier);
         }
 
         if (closeNow)
@@ -245,7 +262,7 @@ internal sealed partial class ShardRootGrain
     /// </param>
     private async Task CloseBulkSwitchesAsync(bool drainBatchWrites)
     {
-        _bulkRunHint = null;
+        _bulkRunActive = false;
         if (!HasHandOffStorage())
         {
             return;
@@ -259,6 +276,7 @@ internal sealed partial class ShardRootGrain
 
         var closing = CollectCompletedBulkSwitches(marker, currentOperationId: null);
         var heads = await FenceBulkSwitchesAsync(drainBatchWrites);
+        await RecordBulkBirthClosesAsync(marker, closing, heads);
         var closed = 0;
         await UpdateHandOffMarkerAsync(m =>
         {
@@ -271,12 +289,70 @@ internal sealed partial class ShardRootGrain
                 }
 
                 changed |= m.BulkBirthHints.Remove(op);
+                changed |= m.BulkLeafCounts.Remove(op);
+                changed |= m.BulkNarrowedLeaves.Remove(op);
             }
 
             return changed | closed > 0;
         });
 
         RecordBulkSwitchMarkers(0, closed);
+    }
+
+    /// <summary>
+    /// How many leaf markers a fence writes a bulk birth close to at once (#6166): the
+    /// writes are independent rows, so they overlap, bounded so one fence never holds more
+    /// than this many storage calls in flight.
+    /// </summary>
+    internal const int BulkBirthCloseWriteConcurrency = 32;
+
+    /// <summary>
+    /// Records the fence's <paramref name="heads"/> on the marker of every leaf each bulk
+    /// append in <paramref name="closing"/> created (#6166), before the shard marker's close
+    /// of the same switches is written: until then the switch's open token holds those
+    /// leaves. A leaf is then held by its own copy of the close, which the shard marker's
+    /// retention never folds into a later fence's heads. The leaves' keys are derived from
+    /// the operation, as the append derived them, so only their count is stored. A write
+    /// that fails fails the fence, and the switches stay open for the next one.
+    /// </summary>
+    private async Task RecordBulkBirthClosesAsync(ShardHandOffState marker, List<string> closing, long[] heads)
+    {
+        if (!HasHandOffStorage())
+        {
+            return;
+        }
+
+        var storage = HandOffStorage();
+        var shardKey = context.GrainId.Key.ToString()!;
+        Task[]? writes = null;
+        foreach (var op in closing)
+        {
+            var token = BulkHandOffToken(op);
+            if (marker.BulkNarrowedLeaves.TryGetValue(op, out var narrowed))
+            {
+                // The leaf the switch narrowed, unless a bulk append bore it (#6166).
+                await HandOffMarkerRows.UpdateLeafAsync(storage, narrowed, m => HandOffMarkerCore.RecordNarrowedBirthClose(m, token, heads));
+            }
+
+            if (!marker.BulkLeafCounts.TryGetValue(op, out var count) || count <= 0)
+            {
+                continue;
+            }
+
+            writes ??= new Task[Math.Min(BulkBirthCloseWriteConcurrency, count)];
+            for (var start = 0; start < count; start += writes.Length)
+            {
+                var batch = Math.Min(writes.Length, count - start);
+                for (var j = 0; j < batch; j++)
+                {
+                    var leaf = DeterministicGuid($"{shardKey}/append/{op}/leaf/{start + j}");
+                    writes[j] = HandOffMarkerRows.UpdateLeafAsync(storage, leaf, m => HandOffMarkerCore.RecordBulkBirthClose(m, token, heads));
+                }
+
+                await Task.WhenAll(new ReadOnlySpan<Task>(writes, 0, batch));
+                Array.Clear(writes);
+            }
+        }
     }
 
     /// <summary>
@@ -460,6 +536,39 @@ internal sealed partial class ShardRootGrain
         }
 
         return capped;
+    }
+
+    /// <summary>
+    /// Applies bulk operation <paramref name="operationId"/>'s stored birth hint, capped at
+    /// <paramref name="readFrontier"/>, to <paramref name="leaves"/>. A bulk append calls it
+    /// before it links the leaves, so a leaf's first coverage tick does not find it starved
+    /// of a checkpoint and replay every partition from its start (issue #6153). A no-op
+    /// when the operation stored no hint. Idempotent.
+    /// </summary>
+    private async Task ApplyBulkBirthHintAsync(string operationId, IReadOnlyList<GrainId> leaves, long[] readFrontier)
+    {
+        if (!HasHandOffStorage())
+        {
+            return;
+        }
+
+        var marker = await LoadHandOffMarkerAsync();
+        marker.BulkBirthHints.TryGetValue(operationId, out var hint);
+        await ApplyBulkBirthHintAsync(hint, leaves, readFrontier);
+    }
+
+    private async Task ApplyBulkBirthHintAsync(long[]? hint, IReadOnlyList<GrainId> leaves, long[]? readFrontier)
+    {
+        if (hint is null || readFrontier is null || leaves.Count == 0)
+        {
+            return;
+        }
+
+        var applied = CapAtReadFrontier(hint, readFrontier);
+        await BoundedFanOut.ForEachAsync(
+            leaves,
+            BoundedFanOut.DefaultWidth,
+            leafId => grainFactory.GetGrain<IBPlusLeafGrain>(leafId).SetCheckpointOffsetHintsAsync(applied));
     }
 
     /// <summary>

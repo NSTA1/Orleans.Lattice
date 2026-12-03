@@ -42,11 +42,12 @@ All scripts live under `benchmark/azure-throughput/scripts/`. The single-VM scri
 environment and `-ParametersFile` to point at an explicit parameters file; the Layer 3 ACA
 scripts (`deploy-aca`, `run-cohort-aca`) take a mandatory `-NamePrefix` and read no
 parameters file. The folder also holds dot-sourced helper modules (`_run-cohort-helpers.ps1`,
-`_storage-metrics.ps1`, `aca-common.ps1`), `complete-cohort-aca.ps1` (the harvest-and-grade half
+`_storage-metrics.ps1`, `_silo-resources.ps1`, `aca-common.ps1`), `complete-cohort-aca.ps1` (the harvest-and-grade half
 of a Layer 3 cohort, see below) and parameterless self-tests of the grading logic, run with
 `pwsh -File` (`Test-CohortVerdict.ps1`, `Test-Layer3PreseedReport.ps1`,
 `Test-Layer3UnseededRetry.ps1`, `Test-ProducerBoundReport.ps1`, `Test-PerformanceReportHarness.ps1`,
-`Test-Layer3StorageMetrics.ps1`, `Test-Layer3OverlapHarvest.ps1`, `Test-Layer3Chart.ps1`). The Layer 3 sweep itself is
+`Test-Layer3StorageMetrics.ps1`, `Test-Layer3OverlapHarvest.ps1`, `Test-Layer3SliceHarvest.ps1`, `Test-Layer3Chart.ps1`, `Test-TreeSizeReport.ps1`, `Test-Layer3SiloResources.ps1`,
+`Test-AcaTransientReconcile.ps1`, `Test-AcaDeployReuse.ps1`). The Layer 3 sweep itself is
 driven by `benchmark/performance-report.ps1 -Layer 3`, which calls `run-cohort-aca.ps1` per cohort.
 Between cohorts, `Set-AcaSiloCount` (in `aca-common.ps1`) does not return until every superseded
 silo revision has drained (`Wait-AcaRevisionsRetired`), so an old revision's replicas cannot
@@ -252,6 +253,22 @@ the silo app (created resting at zero replicas; `run-cohort-aca.ps1` scales it t
 per cohort), and the producer as an ACA Job in Orleans-client mode -
 and builds and pushes both images.
 
+The two image builds start straight after the registry exists and run in the background,
+in parallel, while storage, network and the environment are provisioned; the script waits
+for them just before creating the silo app and producer job, and fails if either build
+fails (it prints the log tail; full logs are under `benchmark/.run/acr-build-<prefix>-<ts>/`).
+The build context is not the repository root but a staged temp copy of the two projects'
+ProjectReference closure plus the ancestor `Directory.Build.*` files (about 1300 files,
+4 MB packed, versus 6400 files and 57 MB for the root), taken from `git ls-files`, so
+untracked build output never ships. A Dockerfile that starts needing a file outside that
+closure fails its `dotnet publish` loudly.
+
+With `-ReuseRg` the script lists the group once and treats every resource in that
+inventory as existing (anything missing is still probed and created), reads the identity's
+role assignments once, and skips the extra-WAL `containerapp update` and silo park when the
+app already carries exactly the desired wiring. A new or changed WAL account still takes the
+update path.
+
 Before provisioning it registers any of the resource providers it needs
 (`Microsoft.App`, `Microsoft.ContainerRegistry`, `Microsoft.OperationalInsights`,
 `Microsoft.Storage`, plus `Microsoft.Network` and `Microsoft.ManagedIdentity` with
@@ -267,10 +284,10 @@ wait where it left off (the script creates nothing before this step).
 | `-Location <region>` | `westus3` | Azure region. |
 | `-SiloCpu <1..4>` | `4` | vCPU per silo replica, matching the Layer 2 VM's core count. |
 | `-SiloMemoryGi <1..8>` | `8` | Memory per replica; ACA Consumption caps a replica at 4 vCPU / 8 GiB. |
-| `-ReuseRg` | off | Provision into the resource group an earlier run created. |
+| `-ReuseRg` | off | Provision into the resource group an earlier run created. Existence checks are answered from one inventory of the group; missing resources are still created. |
 | `-SkipImageBuild` | off | Reuse the images already in the registry. Only valid with `-ReuseRg`. |
 | `-PrivateNetwork` | off | Internal-only workload-profiles environment on a VNet subnet with NAT-gateway egress, storage with public access and shared keys disabled behind a table private endpoint, and a user-assigned identity for storage (`BENCH_STORAGE_URI`, `BENCH_CLUSTERING_TABLE_SERVICE_URI`, `AZURE_CLIENT_ID`) and ACR pull instead of a connection-string secret and admin credentials. Tags the RG `latticeBenchNetwork=private`. |
-| `-WalAccountCount <1..8>` | `1` | Storage accounts the WAL can be spread across. Values above 1 add WAL-only accounts `st<prefix>w1..` (same auth and network shape as the primary: a private endpoint and the identity's table role on `-PrivateNetwork`, a key-based connection string otherwise) and wire them into the silo app as keyed WAL providers: `BENCH_WAL_EXTRA_ACCOUNT_URIS`, plus one `BENCH_WAL_EXTRA_ACCOUNT_CONN_<i>` secret per account on the public topology. Recorded in the rig context as `walExtraAccounts`. A `-ReuseRg` run adds accounts to an existing app (then parks it) and never drops one it already has. |
+| `-WalAccountCount <1..8>` | `1` | Storage accounts the WAL can be spread across. Values above 1 add WAL-only accounts `st<prefix>w1..` (same auth and network shape as the primary: a private endpoint and the identity's table role on `-PrivateNetwork`, a key-based connection string otherwise) and wire them into the silo app as keyed WAL providers: `BENCH_WAL_EXTRA_ACCOUNT_URIS`, plus one `BENCH_WAL_EXTRA_ACCOUNT_CONN_<i>` secret per account on the public topology. Recorded in the rig context as `walExtraAccounts`. A `-ReuseRg` run adds accounts to an existing app (then parks it) and never drops one it already has; when the app is already wired to exactly these accounts it is left untouched. |
 
 `performance-report.ps1 -PrivateNetwork` passes the switch to `deploy.ps1` (Layers 1 and 2)
 and `deploy-aca.ps1` (Layer 3) when it provisions; a reused rig keeps the mode it was created with.
@@ -280,9 +297,12 @@ membership, runs the producer job, parks the silos, then hands a pending-harvest
 (`<cohort log>.pending.json`: execution name, silo revision, cohort window, storage accounts) to
 `complete-cohort-aca.ps1`, which harvests the producer and silo logs from Log Analytics, appends
 one `[storage-metrics]` line per storage account the cohort used, grades the cohort and writes
-the cohort log. Orleans' `Failed to address message` errors (`Orleans.Messaging[100071]`) are
-counted, not harvested: one `[aca-silo ...] suppressed N` line per replica. Parking six silos
-logged 124,000 of them in 30 s (#5100), which the 200-row paging took about 40 minutes to fetch. With `-DeferHarvest` it returns after parking instead, leaving
+the cohort log. Orleans' `Failed to address message` errors (`Orleans.Messaging[100071]`) and
+`Dropping expired message` warnings (`Orleans.Messaging[101038]`) are counted, not harvested:
+one `[aca-silo ...] suppressed N` line per replica and event id. Parking six silos
+logged 124,000 of the first in 30 s (#5100), which the then 200-row paging took about 40 minutes to
+fetch, and an overloaded large-tree cohort logged over 21,000 of the second per replica,
+past the harvest's then 200,000-row limit. Paging re-ran and re-sorted the whole window per page, so a 550,000-line harvest took about 1.5 hours. The harvest now pins one ingestion snapshot, counts rows and bytes per replica per minute, plans slices of at most 50,000 rows and 16 MB each (`Get-AcaSiloLogSlicePlan`), fetches them in parallel (`ForEach-Object -Parallel`, throttle 8, each with transient retries; a slice the count undershot is paged within itself only) and merges them by time, replica and line (`Merge-AcaSiloLogRows`). A harvest of 3,000,000 rows or more fails. By default it also drops `[await-diag] state=pending` and `state=suppressed` lines server-side and keeps census lines at the latest per replica, census name and minute (enough for a pre/post-activation split); `-RawSiloDiagnostics` keeps the raw stream. Every grade input is a producer line, so `complete-cohort-aca.ps1` prints `[cohort] early verdict=..` and writes `<cohort log>.fast.log` (producer lines plus the census and holders lines, via `Get-AcaSiloLog -OnlyPrefixes`) before the full silo harvest; the final verdict is the same. With `-DeferHarvest` it returns after parking instead, leaving
 `complete-cohort-aca.ps1 -PendingHarvestPath <path>` to the caller. The silos are scaled back to
 zero in a `finally` either way. Its load parameters are **per silo**, so every cell offers the
 same load per silo.
@@ -320,20 +340,64 @@ same load per silo.
 | `-SettleSec <N>` | `30` | Wait after scaling for cluster membership before the producer starts. |
 | `-FreezeWedgeSec <N>` | `60` | Longest tolerated mid-run freeze (cumulative ops not advancing while work is in flight) before the cell is graded `WEDGE` rather than `HEALTHY`; `0` disables the check. |
 | `-WalAccounts <1..8>` | `1` | Storage accounts the cohort's WAL partitions are spread across (`BENCH_WAL_ACCOUNTS` on silos and producer): the primary plus `WalAccounts-1` extra accounts. Fails before anything bills if the rig has fewer (`deploy-aca.ps1 -WalAccountCount`). `-ResetStorage` also empties every extra account. |
+| `-RawSiloDiagnostics` | off | Harvest the raw silo diagnostic stream: keep await-diag `state=pending` / `state=suppressed` lines and every census line, which the harvest otherwise reduces server-side. Recorded in the pending-harvest descriptor. |
 | `-DeferHarvest` | off | Return once the producer has finished and the silos are parked, with `PendingHarvestPath` on the returned object; run `complete-cohort-aca.ps1 -PendingHarvestPath <path>` later to harvest, grade and write the log. The harvest is pinned to the cohort's execution name and silo revision, so its timing changes nothing measured. |
+| `-PreseedKeyCount <N>` / `-PreseedStartOffset <N>` | `0` / `0` | Read modes only: `BENCH_PRESEED_KEY_COUNT` / `BENCH_PRESEED_START_OFFSET` on the producer. Seed `N` keys (`0` = the fleet) starting at key index `offset`, so a cohort extends a tree an earlier cohort seeded (pair with the same `-TreeId`, `-WalTable`, `-GrainStateTable` and `-ResetStorage:$false`, which also suffixes `BENCH_CLUSTER_ID` with a per-cohort stamp). The execution ceiling and the job's `--replica-timeout` widen by the seed's keys over 300 k. |
+| `-PreseedSkip` | off | Read modes only: `BENCH_PRESEED_SKIP=1`, reuse the tree as already seeded to `-PreseedKeyCount` (`[producer] preseed ... method=reuse segmentEntries=0`). |
+| `-PreseedStallSec <0..86400>` / `-PreseedKeysPerSecFloor <10..100000>` | `0` / `1000` | Read modes only. `BENCH_PRESEED_STALL_SEC` on the producer: fail the seed when no chunk has landed for that long (`0` = off); a chunk that fails eight times, or with a non-transient error, also fails it. The execution ceiling and `--replica-timeout` (capped at 86,400 s) are sized for the seed at the rate floor. |
+| `-ReadKeySpace <N>` | `0` | `BENCH_READ_KEY_SPACE`: read modes stride over `N` seeded keys rather than the fleet's own (`0` = the fleet). |
+| `-TreeSizeLadder <csv>` | `''` | Read modes only: `BENCH_TREE_SIZE_LADDER`, strictly ascending tree sizes. One producer execution grows one tree to each size (bulk-appending only new keys) and reads `-DurationSec` over every seeded key after each, on the same warm silos. Supersedes the four preseed/read-space options. Ceiling and `--replica-timeout` widen for the largest seed plus every measurement. |
+
+**Tree-size sweep (`benchmark/tree-size-report.ps1 -NamePrefix <prefix>`).** Runs one
+`run-cohort-aca.ps1 -TreeSizeLadder` cohort per silo count: the `-LadderSilos` cohort (default 1,
+and it must be one of `-SiloCounts`) walks `-Sizes`
+(default 1 M, 3 M, 6 M, 10 M keys) and carries the main table and its knee; the other
+`-SiloCounts` (default 1, 2, 4) walk `-SiloAxisSizes`
+(1 M, 10 M). `-SiloCounts 4 -LadderSilos 4` runs the whole ladder on four silos only;
+`-Resume` refuses a `-LadderSilos` that differs from the state's. Measurement is on warm silos by design: re-reading a bulk-loaded tree on a
+freshly started cluster cold-replays the WAL leaf by leaf and grades `WEDGE`. The driver splits
+each cohort log on `[producer] tree-size-rung index=.. rung=.. phase=seed|measure|end utc=<ISO-8601>`
+markers (logs without `utc=` still parse; they just get no resource peaks);
+each rung's seed line gives seed timing per silo count and size. It
+publishes `docs/lattice/performance-tree-size.md` from the producer's
+`[producer] read-latency-final window=total|steady unit=key|batch count=.. p50Ms=.. p95Ms=.. p99Ms=.. p999Ms=.. maxMs=..`
+lines (the steady window is used; the table shows p50/p95/p99/p99.9, not max) and the seed line's
+`elapsedMs=.. segmentStart=.. segmentEntries=..`. Its Peak silo CPU and Peak silo memory
+columns take the highest per-minute value of the cohort's `[silo-resources]` line between a
+rung's `seed` and `end` markers (inclusive, minute granularity), shown as cores / GiB and a share
+of the replica limit; a rung with no markers' `utc=` or an `unavailable=` line renders `n/a`;
+`-DegradeP95Ms` is retired: the knee is the first rung whose p95 is at least `-KneeFactor` (1.5) x the baseline's.
+`-PreseedStallSec` (900) and `-PreseedKeysPerSecFloor` (250) pass through to each cohort, and
+`-GrainCollectionAgeSec` (0, the Orleans default) sets the silos' `BENCH_GRAIN_COLLECTION_AGE_SEC`. State is
+`benchmark/.run/tree-size-report/<prefix>/state.json`; `-Resume`, `-DryRun` and
+`-SkipDocUpdate` behave as on `performance-report.ps1`.
 
 **Transient `az` faults.** `Invoke-Az -TransientRetries N` re-runs a call whose output names a
 transient CLI or service fault (`Test-AzTransientFailure`: the CLI's "unexpected error" crash on a
-malformed response, a dropped connection, 429/500/502/503/504, a read timeout), 10 s apart and
-growing. Only idempotent calls use it: the producer `job update` (it only sets env vars; one such
-crash dropped a cohort before) and the Log Analytics queries of the job-log and silo-log
-harvests (one failed query dropped another). Never add it to `containerapp update` (each call mints a
-revision, so a retry after a hidden success tears down the cohort's cluster) or `job start` (a
-second execution). A cohort that still throws is skipped, and `-Resume` tops its cell up: new
+malformed response, a dropped or reset connection including WinError 10054, 429/500/502/503/504, a
+read timeout), 10 s apart and growing. Only idempotent calls use it: the producer `job update` (it
+only sets env vars; one such crash dropped a cohort before), the revision and app reads, the
+revision-mode set and deactivate, and the Log Analytics queries of the job-log and silo-log
+harvests (one failed query dropped another). Never add it to `containerapp update` (each call mints
+a revision, so a retry after a hidden success tears down the cohort's cluster) or `job start` (a
+second execution). Those two reconcile against service state instead. `Invoke-AcaSiloUpdate`
+snapshots the app's latest revision, provisioning state and min/max replicas before the update; on
+a transient failure it polls until the outcome is decided. A new revision means the update landed
+and the cohort proceeds. This is the common case: a 10054 reset hit the CLI's status poll after
+the PUT was accepted, and the revision came up healthy while the cohort aborted. A settled state
+with the old revision is landed only if it is a no-op (`Succeeded`, already pinned at the count,
+revision active); otherwise the update is re-issued once. An undecidable outcome throws rather
+than guessing. `Start-AcaJobExecution` likewise diffs the execution list before and after: exactly
+one new execution is returned, none is re-issued, more than one throws. The park is fault-tolerant
+too: `Wait-AcaSiloDrained` re-lists revisions every sixth poll and re-deactivates any that turned
+active again (a late-landing update). If the deadline passes with every revision inactive, the
+drain was merely slow, so it waits up to `TimeoutSec` more (once) instead of failing, and the
+cohort's `finally` park only warns. `Test-AcaTransientReconcile.ps1` pins all of these with a
+stubbed `az`. A cohort that still throws is skipped, and `-Resume` tops its cell up: new
 cohorts are tagged after the highest recorded tag (`c4` after `c2`, `c3`), never by count, which
 would overwrite an existing log. The harvests wrap every `if`-assigned query result in `@()`: an
 `if` assignment turns an empty array into `$null`, whose `.Count` throws under strict mode, so a
-silo log whose row count was an exact multiple of the 200-row page once failed a cohort's harvest.
+silo log whose row count was an exact multiple of the page size once failed a cohort's harvest.
 
 **Silo env does not persist between cohorts.** Each cohort applies its silo env with one
 `az containerapp update --set-env-vars`, which merges into the app's existing environment, so
@@ -412,7 +476,7 @@ table. Tables state the usable throughput cohort count per row, and a failed att
 cannot preserve an older result under the new run's metadata.
 
 Layer 3 harvest retains revision-scoped silo diagnostics with timestamp and replica identity
-in 200-row pages under one ingestion snapshot. Non-phaseA lines carry an `[aca-silo ...]`
+in parallel per-replica time slices under one ingestion snapshot. Non-phaseA lines carry an `[aca-silo ...]`
 prefix so they cannot pollute the producer throughput series. The `set-point-mv` view name
 is `bench-{treeId}` for both registration and lag reporting, isolating durable checkpoints
 between cohorts that rotate their source tree but retain VM grain-state storage.
@@ -532,6 +596,12 @@ rate vars are set for you by `run-cohort.ps1`'s `-Vehicles` / `-TickHz` / `-Dura
 | `BENCH_WARMUP_GATE_SETTLE_SEC` | 5 | Extra delay after the gate opens, absorbing manifest skew between silos. `0` disables. |
 | `BENCH_WARMUP_BUDGET_SEC` | 480 | Producer, Orleans-client mode only: wall-clock ceiling (clamped to 30-3600 s) on the warm-up retry loop, so a warm-up that keeps hitting the response timeout is abandoned rather than billing N silos. `run-cohort-aca.ps1 -WarmUpBudgetSec` sets it (default 400). |
 | `BENCH_PRESEED_BUDGET_SEC` | max(300, keys / 1,000) | Producer, read modes only: wall-clock budget for the Layer 3 read-mode preseed. The default scales with the key count (`BenchPreseed.BudgetFor`), because the keyspace is vehicles per silo x silos while one storage account absorbs the seed; `run-cohort-aca.ps1` widens its execution ceiling by the same excess over 300 s. Set it only to override the scaled default. |
+| `BENCH_PRESEED_KEY_COUNT` / `BENCH_PRESEED_START_OFFSET` | 0 / 0 | Producer, read modes only: seed this many keys (0 = the fleet) starting at this key index, streamed in 16,384-key chunks; a `[producer] preseed-progress` line marks every 1,048,576 keys. `run-cohort-aca.ps1 -PreseedKeyCount` / `-PreseedStartOffset`. |
+| `BENCH_PRESEED_STALL_SEC` | 0 (off) | Producer, read modes only: fail the preseed when no chunk has landed for this many seconds (the ERROR line reports `stalled=true`). With it set and `BENCH_PRESEED_BUDGET_SEC` unset, the wall-clock budget is infinite. `run-cohort-aca.ps1 -PreseedStallSec`. |
+| `BENCH_PRESEED_SKIP` | 0 | Producer, read modes only: `1` skips the seed and reuses the tree as seeded (`method=reuse`). |
+| `BENCH_POSTSEED_SETTLE_SEC` | 0 | Producer: seconds to stay idle after the seed (each ladder rung's included) before the measured phase, logged as `[producer] postseed-settle`; `0` measures at once. Clamped to 0-3600. |
+| `BENCH_READ_KEY_SPACE` | 0 (the fleet) | Producer: read modes stride over this many seeded keys, so reads cover a large tree rather than a fleet-sized hot set. |
+| `BENCH_PROBE` / `BENCH_PROBE_PARALLELISM` | unset / 4 | Producer, Orleans-client mode: `verify-all` runs the read-only correctness probe against the existing tree `BENCH_TREE_ID` instead of a cohort, with no reshard, warm-up, WAL spread or seed. It batch-reads every key in `[0, BENCH_PRESEED_KEY_COUNT)` in seed-aligned 16,384-key chunks (this many at a time), point-reads each miss, and logs `[probe] key offset=.. chunk=.. verdict=absent|point-present|point-mismatch|mismatch` (first 2,000), a `[probe] chunk offset=..` line per chunk with a loss, `[probe] count entries=..`, every `[probe] orphan ...` from the orphaned-leaf survey, then `[producer] probe DONE`. `BENCH_PROBE_STEPS` (default `verify,count,orphans`) selects and orders the steps, so `orphans` alone runs only the survey (`[probe] orphan-survey-progress` per batch); `count` gets one attempt. `BENCH_PROBE_RANGE=start:end` narrows the verify step to those key indexes. Run it with the storage kept (`-ResetStorage:$false`). |
 | `BENCH_INFLIGHT_TAIL_BUDGET_SEC` | 12 | How long the ingest engine may spend draining in-flight flushes before emitting `FINAL`; work that settles inside it lands in `ops` or `failed`, work still in flight when it expires is reported as `unresolved=`. Layer 2 grades it `WEDGE`, because its rungs are sub-saturation; Layer 3 carries it as data on a cohort that kept completing work (its saturation backlog, outside the completed-ops throughput), as it does failures, and leaves stalled cohorts to the freeze rule. The default fits the VM unit's 30 s systemd stop window, and `run-cohort.ps1` warns above 18; `run-cohort-aca.ps1 -InFlightTailBudgetSec` raises it (default 120), as ACA jobs have no stop window. |
 | `BENCH_REPORT_SEC` | 1 | stdout `ops/sec` report interval (s). |
 | `BENCH_PHASEA_REPORT_SEC` | 10 | Cadence (s) of the Phase A latency-attribution `[phaseA]` diagnostic lines (count, min, p50/p75/p90/p99 and max per instrument/tree/shard/phase/status window). `performance-report.ps1` publishes a cohort's per-call quantiles by merging windows weighted by call count (`Merge-PhaseAWindows`, a piecewise-linear model of each window, since raw samples are not logged): on Layer 2 the windows lying inside the steady-state window, on Layer 3 every window at t>=15s of every silo (their clocks cannot be aligned to the producer's). It used to publish only the last window, which on a 45 s get-many cohort read p50 0.64 ms against 3.70 ms merged. `0` disables. |
@@ -539,6 +609,7 @@ rate vars are set for you by `run-cohort.ps1`'s `-Vehicles` / `-TickHz` / `-Dura
 | `BENCH_GRAIN_TURN_DIAG_MS` | unset (off) | Positive threshold (ms) for a grain-turn occupancy filter on lattice grains: each incoming grain call running at least that long inside its activation prints `[turn-diag] state=done ms=.. grain=.. method=..`, and calls still running are summarised periodically as `state=pending ... count=N`. It times execution, not mailbox queueing, so a long `done` on a non-reentrant grain is the turn that blocked its callers. Diagnostic only. |
 | `LATTICE_BENCH_AWAIT_DIAG_MS` | unset (off) | Library-side positive threshold (ms) for named await regions inside the lattice grains (leaf replay, split and relocate steps, leaf timer arms such as `leaf.timer.coverage-lag arm=..` and `leaf.timer.digest`, shard serial-turn and point-write waits, `tx.terminal-hlc-leaf`). Prints `[await-diag] state=done|pending|suppressed region=.. ms=.. grain=..`; output is rate-limited per region. Read once at process start; diagnostic only. |
 | `BENCH_DISABLE_STORAGE_USAGE_POLLER` | empty | Set to `1` to disable the storage-usage poller for the cohort (`StorageUsagePollInterval = 0`). |
+| `BENCH_GRAIN_COLLECTION_AGE_SEC` | unset (Orleans default, 15 min) | Silo: Orleans `GrainCollectionOptions.CollectionAge` in seconds, with `CollectionQuantum` = clamp(age/4, 5..60 s); logged as `[silo] grain-collection ageSec=N`. The tree-size sweep sets 60 so seeded leaves deactivate rather than each running its periodic timers for the rest of the cohort. Diagnostic: published numbers otherwise use the default. |
 
 ### Multi-silo cluster (Layer 3)
 
@@ -615,7 +686,10 @@ Key lines in the silo log:
   advancing for `-FreezeWedgeSec` seconds while work was in flight, the `FINAL` line reported
   `unresolved > 0`, or a `-WalAccounts` > 1 cohort's log lacks the producer's `wal-placement`
   line. A saturated Layer 3 cohort that kept completing work stays `HEALTHY`, its failures
-  carried as data rather than as `FAILED`.
+  carried as data rather than as `FAILED`. A read cohort whose `[producer] read-verify-final`
+  lines report any `mismatch` or `missing` read (the read verifier, `BENCH_READ_VERIFY_SAMPLE`,
+  on by default) is graded `INCONSISTENT` instead, overriding both: a correctness failure,
+  never retried away and never counted as HEALTHY.
 - `[silo] wal-placement treeId=.. accounts=N partitions=M version=.. -> 0:default,1:acct1,...` - emitted when
   `BENCH_WAL_ACCOUNTS > 1`; confirms which account each WAL partition landed on. Its
   absence (with accounts >1) means the arm ran single-account, unless a
@@ -638,6 +712,13 @@ Key lines in the silo log:
   cell the median, rendered in the multi-silo doc's `perf-storage:layer3` table: a timed-out
   column, and one sentence under it giving the worst cohort's throttled share. Not part of
   the grade.
+- `[silo-resources] cpuLimitCores=.. memLimitBytes=.. peakCpuCores=.. peakMemBytes=..
+  cpuMinutes=<utc-minute>/<cores>,... memMinutes=<utc-minute>/<bytes>,...` - Layer 3 only, one
+  per cohort, written by `complete-cohort-aca.ps1` (helpers in `_silo-resources.ps1`) from the
+  silo app's Azure Monitor `UsageNanoCores` and `WorkingSetBytes` maxima at one-minute grain
+  over the cohort window, the max across replicas each minute.   Limits come from the rig
+  context's `siloCpu` / `siloMemoryGi` (0 when absent, so no share is shown). Metrics that never landed read `unavailable=<reason>`, never
+  zeros. `tree-size-report.ps1` slices the minute series per rung; not part of the grade.
 
 The CPU, RSS, and diagnostics lines appear only in the printed summary, not in the log:
 `Silo CPU : avg ..% / peak ..%` (of one vCPU) and `Silo RSS peak` come from the per-second

@@ -52,6 +52,15 @@ internal readonly struct LeafReplayOwnership
     public WalKeyFilter Filter { get; }
 
     /// <summary>
+    /// The shard index the judge resolves the shard axis by when it has no shard map:
+    /// each keyed record's stamped <see cref="LatticeMutation.ShardIndex"/> must equal it
+    /// (issue #6166). <see langword="null"/> when the judge uses a map, which the
+    /// <see cref="Filter"/> carries, or the leaf has no shard. A record stamped for
+    /// another shard is one the judge rejects, so a WAL shard may pass it unread.
+    /// </summary>
+    public int? StampedShard => _shardMap is { Slots.Length: > 0 } ? null : _shardIndex;
+
+    /// <summary>
     /// Captures the leaf's current ownership from its persisted state and the
     /// replay's resolved shard map.
     /// </summary>

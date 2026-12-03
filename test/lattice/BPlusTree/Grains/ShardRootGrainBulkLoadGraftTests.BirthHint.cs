@@ -156,7 +156,18 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
             Assert.That(marker.Closes.Single(c => c.Token == "bulk:op-hint").Heads, Is.Not.Empty.And.All.EqualTo(CloseHead),
                 "the close records the heads the routing-generation re-claim returned");
             Assert.That(marker.BulkBirthHints, Does.Not.ContainKey("op-hint"), "the hint is removed with the close");
+            Assert.That(marker.BulkNarrowedLeaves, Does.Not.ContainKey("op-hint"), "the narrowed leaf is removed with the close");
             Assert.That(marker.RoutingGeneration, Is.GreaterThan(0), "the close raised the routing generation");
+        });
+
+        // #6166: the narrowed leaf, which no bulk append bore, is held by the switch's own
+        // close rather than by the shard's folded bulk closes.
+        var narrowedMarker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, existing.GetGuidKey())).State;
+        Assert.Multiple(() =>
+        {
+            Assert.That(narrowedMarker.BulkBirthClose, Is.EqualTo(LeafHandOffState.BulkBirthCloseRecorded),
+                "the leaf the switch narrowed kept reading the shard's folded bulk closes");
+            Assert.That(narrowedMarker.Closes.Single(c => c.Token == "bulk:op-hint").Heads, Is.Not.Empty.And.All.EqualTo(CloseHead));
         });
 
         Assert.That(hintedAtClose, Is.EqualTo(appended.Count), "the hint is applied before the fence closes the switch");
@@ -317,7 +328,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
     }
 
     [Test]
-    public async Task A_bulk_load_applies_its_hint_to_every_leaf_after_draining_the_replaced_root()
+    public async Task A_bulk_load_applies_its_hint_to_every_leaf_before_its_seed_and_after_draining_the_replaced_root()
     {
         var rig = CreateHintRig();
         var seeded = rig.H.AddLeaf();
@@ -336,10 +347,16 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         Assert.That(loaded, Has.Count.EqualTo(3), "every loaded leaf reads from the hint");
         Assert.That(loaded.SelectMany(l => HintAppliedTo(l)!), Is.All.EqualTo(BirthHint));
 
-        // The replaced root's rows are merged into the loaded tree before any loaded
-        // leaf's read position moves past them.
+        // Issue #6160: each loaded leaf reads from the hint before its first row lands,
+        // capped at the replaced root's read frontier, so it is never starved of a
+        // checkpoint while the load runs. The replaced root is drained afterwards and the
+        // hint applied again once the loaded leaves are linked.
         Received.InOrder(() =>
         {
+            seededLeaf.CopyRowsForBulkLoadAsync();
+            loaded[0].InitializeSiblingAsync(Arg.Any<SiblingInitialization>());
+            loaded[0].SetCheckpointOffsetHintsAsync(Arg.Any<long[]>());
+            loaded[0].MergeBulkSeedAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<WalRoutingStamp>());
             seededLeaf.CopyRowsForBulkLoadAsync();
             loaded[0].SetCheckpointOffsetHintsAsync(Arg.Any<long[]>());
         });
@@ -437,26 +454,81 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         rig.Wal.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IWalShardGrain.ClaimRoutingGenerationAsync));
 
     [Test]
-    public async Task The_next_chunk_of_a_run_reuses_the_runs_hint_and_reads_no_heads()
+    public async Task The_next_chunk_of_a_run_reads_fresh_heads_rather_than_reusing_the_runs_hint()
     {
-        // Review C1 of #5702. The reused hint was read before this chunk began, so it is
-        // no higher than the heads at its first leaf's birth: it never lies above a record
-        // the chunk's leaves have not applied, it only lengthens their replay.
+        // Issue #6160 (superseding review C1 of #5702): a hint reused from the run's first
+        // chunk is valid but stale, so each later chunk's leaves replayed every record the
+        // run appended before them - a replay that grows with the run. Each chunk now takes
+        // the heads at its own begin, which are no higher than its first leaf's birth.
         var rig = CreateHintRig(advancingHeads: true);
         var first = await rig.H.Grain.BeginBulkSwitchForTestingAsync("chunk-1", "a");
         var readsAfterFirst = HeadReads(rig);
 
         var second = await rig.H.Grain.BeginBulkSwitchForTestingAsync("chunk-2", "m");
+        var readsAfterSecond = HeadReads(rig);
 
         var headNow = await rig.Coordinator.GetHeadOffsetAsync(CancellationToken.None);
         Assert.Multiple(() =>
         {
             Assert.That(readsAfterFirst, Is.GreaterThan(0), "precondition: the run's first chunk read the heads");
-            Assert.That(HeadReads(rig) - readsAfterFirst, Is.EqualTo(1), "the second chunk read no heads (one read is this test's own)");
-            Assert.That(second, Is.EqualTo(first), "the second chunk reuses the run's hint");
-            Assert.That(second, Is.All.LessThan(headNow), "the reused hint is below the heads at the chunk's begin");
+            Assert.That(readsAfterSecond, Is.GreaterThan(readsAfterFirst), "the second chunk read the heads again");
+            Assert.That(second!.Zip(first!, (s, f) => s > f), Is.All.True, "the second chunk's hint is past the first's");
+            Assert.That(second, Is.All.LessThan(headNow), "the hint is below the heads after the chunk's begin");
             Assert.That(Claims(rig), Is.Zero, "no fence ran");
         });
+    }
+
+    [Test]
+    public async Task A_bulk_load_caps_its_leaves_seed_hint_at_the_replaced_roots_read_frontier()
+    {
+        // Issue #6160: the seed-time hint is applied before the replaced root is drained,
+        // so a leaf must not read past a record the replaced root has not yet applied.
+        var rig = CreateHintRig();
+        var seeded = rig.H.AddLeaf();
+        var seededLeaf = rig.H.Leaf(seeded);
+        rig.H.State.State.RootNodeId = seeded;
+        rig.H.State.State.RootIsLeaf = true;
+        var frontier = Enumerable.Repeat(BirthHint - 5, 64).ToArray();
+        seededLeaf.CopyRowsForBulkLoadAsync().Returns(CopiedForLoad([], frontier));
+
+        await rig.H.Grain.BulkLoadRawAsync("load", RawEntries(5));
+
+        var seedHints = rig.H.Leaves.Values
+            .Where(l => l != seededLeaf)
+            .Select(l => l.ReceivedCalls()
+                .Where(c => c.GetMethodInfo().Name == nameof(IBPlusLeafGrain.SetCheckpointOffsetHintsAsync))
+                .Select(c => (long[])c.GetArguments()[0]!)
+                .FirstOrDefault())
+            .Where(h => h is not null)
+            .ToList();
+        Assert.That(seedHints, Is.Not.Empty, "the loaded leaves receive a hint at their seed");
+        Assert.That(seedHints.SelectMany(h => h!), Is.All.EqualTo(BirthHint - 5), "the hint is capped at the frontier");
+    }
+
+    [Test]
+    public async Task A_bulk_load_whose_replaced_root_reports_no_frontier_applies_no_seed_hint()
+    {
+        var rig = CreateHintRig();
+        var seeded = rig.H.AddLeaf();
+        var seededLeaf = rig.H.Leaf(seeded);
+        rig.H.State.State.RootNodeId = seeded;
+        rig.H.State.State.RootIsLeaf = true;
+        seededLeaf.CopyRowsForBulkLoadAsync().Returns(Task.FromResult(new LeafNarrowResult { Rows = [], ReadFrontier = null }));
+
+        await rig.H.Grain.BulkLoadRawAsync("load", RawEntries(5));
+
+        foreach (var leaf in rig.H.Leaves.Values.Where(l => l != seededLeaf))
+        {
+            var calls = leaf.ReceivedCalls().Select(c => c.GetMethodInfo().Name).ToList();
+            var seed = calls.IndexOf(nameof(IBPlusLeafGrain.MergeBulkSeedAsync));
+            if (seed < 0)
+            {
+                continue;
+            }
+
+            Assert.That(calls.Take(seed), Has.No.Member(nameof(IBPlusLeafGrain.SetCheckpointOffsetHintsAsync)),
+                "with no frontier to cap it, no hint is applied before the seed");
+        }
     }
 
     [Test]
@@ -576,6 +648,68 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
     }
 
     [Test]
+    public async Task A_bulk_append_applies_its_hint_to_each_appended_leaf_before_linking_it_into_its_parent()
+    {
+        // Issue #6153: an appended leaf arms its coverage-lag timer when it is born. A
+        // tick before the hint lands finds no durable checkpoint and replays every
+        // partition from the log's start, and the hint that lands afterwards is ignored.
+        // Linking the leaves is the long part of the graft, so the hint must not wait
+        // for it.
+        var rig = CreateHintRig();
+        var existing = rig.H.AddLeaf();
+        rig.H.Leaf(existing).GetAppendTailAsync().Returns((2, "a"));
+        var root = rig.H.AddInternal(childrenAreLeaves: true, child: existing);
+        rig.H.State.State.RootNodeId = root;
+        rig.H.State.State.RootIsLeaf = false;
+
+        var unhintedAtLink = new List<GrainId>();
+        rig.H.Internal(root).AcceptSplitAsync(Arg.Any<string>(), Arg.Any<GrainId>())
+            .Returns(call =>
+            {
+                var child = call.ArgAt<GrainId>(1);
+                if (HintAppliedTo(rig.H.Leaf(child)) is null)
+                    unhintedAtLink.Add(child);
+                return Task.FromResult<SplitResult?>(null);
+            });
+
+        await rig.H.Grain.BulkAppendAsync("op-hint", Pairs(5));
+
+        await rig.H.Internal(root).Received().AcceptSplitAsync(Arg.Any<string>(), Arg.Any<GrainId>());
+        Assert.That(unhintedAtLink, Is.Empty, "every appended leaf reads from the hint before it is linked");
+        foreach (var (low, leaf) in LeavesByBirthLow(rig.H))
+        {
+            var applies = leaf.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IBPlusLeafGrain.SetCheckpointOffsetHintsAsync));
+            Assert.That(applies, Is.EqualTo(1), $"the appended leaf at {low} is handed the hint once");
+        }
+    }
+
+    [Test]
+    public async Task The_next_chunk_of_a_run_does_not_reuse_a_hint_read_from_an_empty_partition()
+    {
+        // Issue #6153: a hint below zero is no checkpoint, so a leaf handed one stays
+        // starved and replays the partition from the log's start. A run whose first
+        // chunk read an empty partition must read the heads again rather than hand
+        // every later chunk of the run that same nothing.
+        var rig = CreateHintRig();
+        var head = 0L;
+        rig.Coordinator.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(_ => Task.FromResult(head));
+
+        var first = await rig.H.Grain.BeginBulkSwitchForTestingAsync("chunk-1", "a");
+        head = BirthHead;
+        var second = await rig.H.Grain.BeginBulkSwitchForTestingAsync("chunk-2", "m");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.Not.Empty.And.All.EqualTo(-1), "precondition: the first chunk read empty partitions");
+            Assert.That(second, Is.All.EqualTo(BirthHint), "the second chunk reads the heads the log has now");
+            Assert.That(Claims(rig), Is.Zero, "no fence ran");
+        });
+
+        var third = await rig.H.Grain.BeginBulkSwitchForTestingAsync("chunk-3", "t");
+        Assert.That(third, Is.EqualTo(second), "the third chunk reads the heads again, which have not moved");
+    }
+
+    [Test]
     public async Task A_graft_whose_old_leaf_reports_no_frontier_applies_no_hint()
     {
         // An old leaf an earlier attempt narrowed cannot say how far it had replayed
@@ -653,10 +787,11 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
     }
 
     [Test]
-    public async Task A_bulk_load_with_no_replaced_root_applies_no_hint()
+    public async Task A_bulk_load_with_no_replaced_root_hints_its_leaves_with_the_pre_seed_heads()
     {
-        // No leaf declared the range before the load, so none can say how far it had
-        // replayed: the loaded leaves read from the log's start, as in 10.2.0.
+        // Issue #6152: a never-written shard holds no row below the heads read before its
+        // first leaf is born, so its loaded leaves bank those heads rather than replaying
+        // the whole log on every reactivation.
         var rig = CreateHintRig();
 
         await rig.H.Grain.BulkLoadRawAsync("load", RawEntries(5));
@@ -664,7 +799,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         Assert.That(rig.H.Leaves.Values, Is.Not.Empty, "precondition: the load created leaves");
         foreach (var leaf in rig.H.Leaves.Values)
         {
-            Assert.That(HintAppliedTo(leaf), Is.Null);
+            Assert.That(HintAppliedTo(leaf), Is.Not.Null.And.All.EqualTo(BirthHint));
         }
 
         Assert.That((await ShardMarkerAsync(rig)).Open, Is.Empty, "the switch still closes");

@@ -125,69 +125,64 @@ try {
     Assert-Case 'view registration uses source-scoped identity' ($siloSource.Contains('views.AddView(BenchWorkloadMetadata.ViewNameFor(treeId), treeId,'))
     Assert-Case 'lag reporter uses same identity as registration' ($engineSource.Contains('BenchWorkloadMetadata.ViewNameFor(settings.TreeId)') -and $engineSource.Contains('new ViewLagMeterProbe(viewName)'))
 
-    $script:query = ''; $script:response = @(
+    # The stubbed workspace answers the planner (per replica, per minute
+    # counts), the suppressed-event count, and each slice from one row set.
+    $script:sliceQueries = [System.Collections.Generic.List[string]]::new(); $script:planQuery = ''; $script:countQuery = ''
+    $script:rowsSet = @(
         @{ TimeGenerated = '2026-10-13T12:00:00Z'; ContainerGroupName_s = 'replica-a'; Log_s = '[phaseA] t=1s instrument=test' },
         @{ TimeGenerated = '2026-10-13T12:00:01Z'; ContainerGroupName_s = 'replica-b'; Log_s = 'fail: root-cause' },
         @{ TimeGenerated = '2026-10-13T12:00:02Z'; ContainerGroupName_s = 'replica-b'; Log_s = '[silo] t=2s ops=999 ops/sec=999 inFlight=1' }
-    ) | ConvertTo-Json
-    $script:countQuery = ''
+    )
+    $script:sliceResponse = $null
     function Invoke-Az {
         param([string[]] $Arguments, [switch] $AllowFailure, [int] $TransientRetries)
         $kql = $Arguments[$Arguments.IndexOf('--analytics-query') + 1]
         $global:LASTEXITCODE = 0
-        if ($kql.Contains('summarize n = count()')) {
+        if ($kql.Contains('by ContainerGroupName_s, e |')) {
             $script:countQuery = $kql
-            return (@(@{ ContainerGroupName_s = 'replica-b'; n = 124000; t0 = '2026-10-13T12:00:03Z'; t1 = '2026-10-13T12:00:33Z' }) | ConvertTo-Json -AsArray)
+            return (@(
+                @{ ContainerGroupName_s = 'replica-b'; e = '100071'; n = 124000; t0 = '2026-10-13T12:00:03Z'; t1 = '2026-10-13T12:00:33Z' },
+                @{ ContainerGroupName_s = 'replica-b'; e = '101038'; n = 21000; t0 = '2026-10-13T12:00:04Z'; t1 = '2026-10-13T12:00:34Z' }
+            ) | ConvertTo-Json -AsArray)
         }
-        $script:query = $kql
-        return $script:response
+        if ($kql.Contains('bytes = sum(strlen(Log_s))')) {
+            $script:planQuery = $kql
+            return (@($script:rowsSet | Group-Object { $_.ContainerGroupName_s } | ForEach-Object {
+                @{ ContainerGroupName_s = $_.Name; m = '2026-10-13T12:00:00Z'; n = $_.Count; bytes = 100 * $_.Count }
+            }) | ConvertTo-Json -AsArray)
+        }
+        $script:sliceQueries.Add($kql)
+        if ($null -ne $script:sliceResponse) { return $script:sliceResponse }
+        $replica = [regex]::Match($kql, "ContainerGroupName_s == '([^']+)'").Groups[1].Value
+        return (@($script:rowsSet | Where-Object { $_.ContainerGroupName_s -eq $replica }) | ConvertTo-Json -AsArray)
     }
     $ctx = @{ siloApp = 'silo'; workspaceId = 'workspace' }
-    $lines = Get-AcaSiloLog $ctx ([datetime]'2026-10-13T12:00:00Z') ([datetime]'2026-10-13T13:00:00Z') -RevisionName 'current' -IncludeDiagnostics
-    Assert-Case 'diagnostic harvest pins revision' ($script:query.Contains("RevisionName_s == 'current'") -and -not $script:query.Contains("where Log_s startswith"))
+    $lines = Get-AcaSiloLog $ctx ([datetime]'2026-10-13T12:00:00Z') ([datetime]'2026-10-13T13:00:00Z') -RevisionName 'current' -IncludeDiagnostics -ThrottleLimit 1
+    Assert-Case 'diagnostic harvest pins revision' ($script:sliceQueries.Count -eq 2 -and @($script:sliceQueries + $script:planQuery | Where-Object { -not $_.Contains("RevisionName_s == 'current'") -or $_.Contains("where Log_s startswith '[phaseA]'") }).Count -eq 0)
     Assert-Case 'phaseA parser surface unchanged' ($lines[0] -eq '[phaseA] t=1s instrument=test')
     Assert-Case 'root cause includes replica and timestamp' ($lines[1] -match 'replica=replica-b.*root-cause')
     Assert-Case 'silo progress cannot contaminate producer throughput' ($lines[2] -notmatch '^\[silo\]')
-    Assert-Case 'unroutable-message noise is excluded from the paged harvest' ($script:query.Contains("where not(Log_s contains 'Messaging[100071]')"))
-    Assert-Case 'the excluded noise is counted per replica, pinned to the revision' ($script:countQuery.Contains("RevisionName_s == 'current'") -and $lines[3] -match "^\[aca-silo time=[^\]]+ replica=replica-b\] suppressed 124000 'Failed to address message' lines")
-    Assert-Case 'the count line cannot enter the throughput or phaseA series' ($lines[3] -notmatch '^\[(silo|phaseA|producer)\]')
+    Assert-Case 'unroutable-message and expired-message noise is excluded from the sliced harvest' ($script:sliceQueries[0].Contains("where not(Log_s contains 'Messaging[100071]' or Log_s contains 'Messaging[101038]')"))
+    Assert-Case 'the excluded noise is counted per replica and event id, pinned to the revision' ($script:countQuery.Contains("RevisionName_s == 'current'") -and $script:countQuery.Contains('by ContainerGroupName_s, e') -and $lines[3] -match "^\[aca-silo time=[^\]]+ replica=replica-b\] suppressed 124000 'Failed to address message' lines \(Orleans\.Messaging\[100071\]\)")
+    Assert-Case 'expired-message drops are counted on their own line' ($lines.Count -eq 5 -and $lines[4] -match "^\[aca-silo time=[^\]]+ replica=replica-b\] suppressed 21000 'Dropping expired message' lines \(Orleans\.Messaging\[101038\]\)")
+    Assert-Case 'the count lines cannot enter the throughput or phaseA series' (@($lines[3..4] | Where-Object { $_ -match '^\[(silo|phaseA|producer)\]' }).Count -eq 0)
+    $snapshots = @(@($script:sliceQueries) + $script:planQuery + $script:countQuery | ForEach-Object { [regex]::Match($_, 'ingestion_time\(\) <= datetime\(([^)]+)\)').Groups[1].Value } | Sort-Object -Unique)
+    Assert-Case 'every harvest query shares one ingestion snapshot' ($snapshots.Count -eq 1 -and $snapshots[0].Length -gt 0)
+    Assert-Case 'await-diag pending and suppressed lines are reduced by default' ($script:sliceQueries[0].Contains("where not(Log_s startswith '[await-diag] state=pending ' or Log_s startswith '[await-diag] state=suppressed ')") -and $script:sliceQueries[0].Contains('arg_max(TimeGenerated, Log_s) by ContainerGroupName_s'))
+    $script:sliceQueries.Clear()
+    $null = Get-AcaSiloLog $ctx ([datetime]'2026-10-13T12:00:00Z') ([datetime]'2026-10-13T13:00:00Z') -RevisionName 'current' -IncludeDiagnostics -RawDiagnostics -ThrottleLimit 1
+    Assert-Case 'RawDiagnostics keeps the full await-diag stream' (-not $script:sliceQueries[0].Contains('[await-diag]') -and -not $script:sliceQueries[0].Contains('arg_max'))
     $threw = $false
     try { Get-AcaSiloLog $ctx ([datetime]::UtcNow) ([datetime]::UtcNow) -IncludeDiagnostics | Out-Null } catch { $threw = $true }
     Assert-Case 'full diagnostics refuse unscoped revision' $threw
-    $script:response = 'not JSON'; $threw = $false
-    try { Get-AcaSiloLog $ctx ([datetime]::UtcNow) ([datetime]::UtcNow) -RevisionName 'current' | Out-Null } catch { $threw = $true }
+    $script:sliceResponse = 'not JSON'; $threw = $false
+    try { Get-AcaSiloLog $ctx ([datetime]'2026-10-13T12:00:00Z') ([datetime]'2026-10-13T13:00:00Z') -RevisionName 'current' -ThrottleLimit 1 | Out-Null } catch { $threw = $true }
     Assert-Case 'malformed diagnostics never silently disappear' $threw
-    $script:pages = [System.Collections.Generic.List[string]]::new()
-    function Invoke-Az {
-        param([string[]] $Arguments, [switch] $AllowFailure, [int] $TransientRetries)
-        $kql = $Arguments[$Arguments.IndexOf('--analytics-query') + 1]
-        $global:LASTEXITCODE = 0
-        if ($kql.Contains('summarize n = count()')) { return '[]' }
-        $script:pages.Add($kql)
-        $n = if ($script:pages.Count -eq 1) { 200 } else { 1 }
-        return (@(1..$n | ForEach-Object {
-            @{ TimeGenerated = '2026-10-13T12:00:00Z'; ContainerGroupName_s = 'replica'; Log_s = "error $_" }
-        }) | ConvertTo-Json -Compress)
-    }
-    $lines = Get-AcaSiloLog $ctx ([datetime]::UtcNow.AddHours(-1)) ([datetime]::UtcNow) -RevisionName 'current' -IncludeDiagnostics
-    Assert-Case 'diagnostics page beyond first bounded response' ($lines.Count -eq 201 -and $script:pages.Count -eq 2 -and $script:pages[1].Contains('row > 200 and row <= 400'))
-    $snapshots = @($script:pages | ForEach-Object { [regex]::Match($_, 'ingestion_time\(\) <= datetime\(([^)]+)\)').Groups[1].Value } | Sort-Object -Unique)
-    # A harvest whose row count is an exact multiple of the page size ends on
-    # an empty page; under strict mode that once failed the cohort's harvest.
-    $script:pages = [System.Collections.Generic.List[string]]::new()
-    function Invoke-Az {
-        param([string[]] $Arguments, [switch] $AllowFailure, [int] $TransientRetries)
-        $kql = $Arguments[$Arguments.IndexOf('--analytics-query') + 1]
-        $global:LASTEXITCODE = 0
-        if ($kql.Contains('summarize n = count()')) { return '[]' }
-        $script:pages.Add($kql)
-        if ($script:pages.Count -gt 1) { return '[]' }
-        return (@(1..200 | ForEach-Object { @{ TimeGenerated = '2026-10-13T12:00:00Z'; ContainerGroupName_s = 'replica'; Log_s = "error $_" } }) | ConvertTo-Json -Compress)
-    }
-    $lines = Get-AcaSiloLog $ctx ([datetime]::UtcNow.AddHours(-1)) ([datetime]::UtcNow) -RevisionName 'current' -IncludeDiagnostics
-    Assert-Case 'a harvest ending on an empty page completes' ($lines.Count -eq 200 -and $script:pages.Count -eq 2)
-    Assert-Case 'diagnostic pagination uses one ingestion snapshot' ($snapshots.Count -eq 1 -and $snapshots[0].Length -gt 0)
-
+    # An empty slice result ('[]') under strict mode once failed a harvest.
+    $script:sliceResponse = '[]'
+    $lines = @(Get-AcaSiloLog $ctx ([datetime]'2026-10-13T12:00:00Z') ([datetime]'2026-10-13T13:00:00Z') -RevisionName 'current' -ThrottleLimit 1 3>$null)
+    Assert-Case 'a harvest with an empty slice completes' ($lines.Count -eq 0)
+    $script:sliceResponse = $null
     function New-MetaHeaderForLayer2 { param($State, $RowsAgg, $Existing) return @{ cohortN = '1'; date = 'today' } }
     function Render-ProvenanceNote { param($Layer, $Meta) return '> measured today' }
     $Layer1Rows = @()

@@ -65,24 +65,6 @@ if ($state -ne 'Succeeded') {
 }
 
 $lines = Get-AcaJobLog -Context $ctx -ExecutionName $execName -SinceUtc $startedUtc -TreeId $TreeId -MaxWaitSec $harvestWait
-$siloLines = Get-AcaSiloLog -Context $ctx -SinceUtc $startedUtc -UntilUtc ((Get-Date).ToUniversalTime()) -RevisionName $siloRevision -IncludeDiagnostics
-
-# Sort the silo half by its `t=` timestamp so the cohort log reads in run
-# order. Read-SiloLogStats merges every [phaseA] window of every silo, so
-# the order no longer changes a published figure; Log Analytics returns
-# rows ordered by ingestion-stamped TimeGenerated across N replicas, which
-# interleaves the replicas arbitrarily.
-$siloLines = @($siloLines | Sort-Object -Property @{ Expression = {
-	if ($_ -match 't=\s*([\d.]+)s') { [double]$Matches[1] } else { [double]::MaxValue }
-} })
-
-# One combined log per cohort, producer first. Read-SiloLogStats reads
-# throughput from the producer's `[silo] t=` lines and per-call quantiles
-# from the silos' `[phaseA]` lines, and it is the *same* function Layer 2
-# uses, so the two layers cannot drift apart on what a cell means.
-Set-Content -Path $logPath -Value (@($lines) + @($siloLines)) -Encoding utf8
-Write-Host "[cohort] harvested $($lines.Count) producer + $($siloLines.Count) silo line(s) -> $logPath" -ForegroundColor Green
-
 # Grade the cohort and append the verdict block the report parser reads.
 #
 # Layer 2's Resolve-CohortVerdict is deliberately NOT reused here, and
@@ -154,9 +136,53 @@ if (-not $producerDone) {
 	$verdictState = 'WEDGE'
 	$verdictDetail = " (WAL placement across $walAccounts accounts not confirmed: no '[producer] wal-placement' line)"
 }
+# A read that returned other bytes than the seed wrote, or a seeded key read
+# back absent, is a correctness failure: it outranks every throughput grade,
+# and no non-HEALTHY cohort is published.
+$verify = Get-CohortReadVerifyFailures -Lines @($lines)
+if ($null -ne $verify -and $verify.Failed) {
+	$verdictState = 'INCONSISTENT'
+	$verdictDetail = (' (read verifier: {0:N0} mismatched, {1:N0} missing)' -f $verify.Mismatch, $verify.Missing)
+}
 if ($verdictState -eq 'HEALTHY' -and $unresolvedAtFinal -gt 0) {
 	$verdictDetail = (' (saturation backlog: {0:N0} entries still in flight at FINAL; carried as data, not completed throughput)' -f $unresolvedAtFinal)
 }
+
+# Every grade input above is a producer line, so the verdict is decided
+# before the silo harvest and cannot depend on it. Print it now and write a
+# small '<cohort log>.fast.log' (producer lines plus the silo census and
+# holders diagnostics, a few targeted queries) so a cohort can be read
+# minutes before its full silo harvest lands. The fast log is a preview: a
+# failure to write it never fails the cohort.
+Write-Host "[cohort] early verdict=$verdictState$verdictDetail" -ForegroundColor $(if ($verdictState -eq 'HEALTHY') { 'Green' } else { 'Red' })
+try {
+	$fastSilo = @(Get-AcaSiloLog -Context $ctx -SinceUtc $startedUtc -UntilUtc ((Get-Date).ToUniversalTime()) -RevisionName $siloRevision -IncludeDiagnostics -OnlyPrefixes '[await-diag] state=census', '[await-diag] state=holders' 3>$null)
+	Set-Content -Path "$logPath.fast.log" -Value (@($lines) + $fastSilo + @("Verdict      : $verdictState$verdictDetail")) -Encoding utf8
+	Write-Host "[cohort] fast log: $($lines.Count) producer + $($fastSilo.Count) census/holders line(s) -> $logPath.fast.log" -ForegroundColor DarkGray
+} catch {
+	Write-Warning "[cohort] fast log skipped: $($_.Exception.Message)"
+}
+
+# Await-diag pending/suppressed lines are reduced server-side unless the
+# cohort asked for the raw stream (run-cohort-aca.ps1 -RawSiloDiagnostics).
+$rawDiagnostics = ($pending.PSObject.Properties.Name -contains 'rawDiagnostics') -and [bool]$pending.rawDiagnostics
+$siloLines = Get-AcaSiloLog -Context $ctx -SinceUtc $startedUtc -UntilUtc ((Get-Date).ToUniversalTime()) -RevisionName $siloRevision -IncludeDiagnostics -RawDiagnostics:$rawDiagnostics
+
+# Sort the silo half by its `t=` timestamp so the cohort log reads in run
+# order. Read-SiloLogStats merges every [phaseA] window of every silo, so
+# the order no longer changes a published figure; Log Analytics returns
+# rows ordered by ingestion-stamped TimeGenerated across N replicas, which
+# interleaves the replicas arbitrarily.
+$siloLines = @($siloLines | Sort-Object -Property @{ Expression = {
+	if ($_ -match 't=\s*([\d.]+)s') { [double]$Matches[1] } else { [double]::MaxValue }
+} })
+
+# One combined log per cohort, producer first. Read-SiloLogStats reads
+# throughput from the producer's `[silo] t=` lines and per-call quantiles
+# from the silos' `[phaseA]` lines, and it is the *same* function Layer 2
+# uses, so the two layers cannot drift apart on what a cell means.
+Set-Content -Path $logPath -Value (@($lines) + @($siloLines)) -Encoding utf8
+Write-Host "[cohort] harvested $($lines.Count) producer + $($siloLines.Count) silo line(s) -> $logPath" -ForegroundColor Green
 
 # Storage-side telemetry for every account the cohort used, appended as
 # '[storage-metrics]' lines that performance-report.ps1 aggregates per cell.
@@ -167,6 +193,13 @@ $storageLines = @(foreach ($acct in @($pending.storageAccounts)) {
 if ($storageLines.Count -gt 0) {
 	Add-Content -Path $logPath -Encoding utf8 -Value $storageLines
 	foreach ($l in $storageLines) { Write-Host "[cohort] $l" -ForegroundColor DarkGray }
+}
+# Per-replica silo CPU and memory over the cohort, as one '[silo-resources]'
+# line (busiest pod per minute). Context only, never part of the grade.
+if ($siloRevision) {
+	$resourcesLine = Get-AcaSiloResourceMetricsLine -Context $ctx -RevisionName $siloRevision -SinceUtc $startedUtc -UntilUtc $producerEndUtc
+	Add-Content -Path $logPath -Encoding utf8 -Value $resourcesLine
+	Write-Host "[cohort] $(if ($resourcesLine.Length -gt 200) { $resourcesLine.Substring(0, 200) + ' ...' } else { $resourcesLine })" -ForegroundColor DarkGray
 }
 Add-Content -Path $logPath -Encoding utf8 -Value (Format-CohortVerdictLogBlock `
 	-VerdictState $verdictState -VerdictDetail $verdictDetail -DrainTailSamples 0)

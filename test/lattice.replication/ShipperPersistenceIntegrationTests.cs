@@ -182,6 +182,9 @@ public class ShipperPersistenceIntegrationTests
         public ValueTask<WalShardPage> ReadFilteredAsync(long fromSequence, long toSequenceInclusive, int maxEntries, WalKeyFilter filter, CancellationToken cancellationToken)
             => throw new NotSupportedException("The leaf replay read is not exercised by the framing-only shipper path.");
 
+        public ValueTask<WalSkipStep[]> SkipUnownedAsync(long fromSequence, long toSequenceInclusive, WalKeyFilter filter, int? stampedShard, int maxSteps, CancellationToken cancellationToken)
+            => ValueTask.FromResult(Array.Empty<WalSkipStep>());
+
         public ValueTask<long> GetNextSequenceAsync(CancellationToken cancellationToken) =>
             ValueTask.FromResult((long)Entries.Count);
 

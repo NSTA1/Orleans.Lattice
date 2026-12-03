@@ -128,6 +128,44 @@ public class BPlusLeafGrainResidentWorkingSetTests
     }
 
     [Test]
+    public async Task A_leaf_given_its_tree_after_activation_is_accounted_once_merged_rows_arrive()
+    {
+        // Issue #6166: a bulk load creates a leaf that activates with no tree id, so it
+        // never registered, and its seeded rows sat outside every budget and were never
+        // shed - about 2 GiB of a 6 GiB heap at 6M keys.
+        var workingSet = new LeafResidentWorkingSet(64L * 1024 * 1024);
+        var treeId = UniqueResidencyTree();
+        var (grain, _, state) = CreateLeaf(workingSet, treeId, preloadedSnapshot: null, persistedCheckpoint: -1L, walHead: 0L);
+        state.State.TreeId = null;
+
+        await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
+        Assert.That(workingSet.RegisteredCount, Is.Zero, "precondition: a leaf with no tree id never registers");
+
+        await grain.SetTreeIdAsync(treeId);
+        await grain.MergeEntriesAsync(Rows(0, 64));
+        var afterFirst = grain.ResidentFootprintRegisteredBytesForTest;
+        await grain.MergeEntriesAsync(Rows(64, 1));
+        var afterSmall = grain.ResidentFootprintRegisteredBytesForTest;
+        await grain.MergeEntriesAsync(Rows(65, 128));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(workingSet.RegisteredCount, Is.EqualTo(1), "re-registration replaces the entry");
+            Assert.That(afterFirst, Is.GreaterThanOrEqualTo(64L * 1024), "the merged rows are accounted");
+            Assert.That(afterSmall, Is.EqualTo(afterFirst), "a small merge does not re-register");
+            Assert.That(workingSet.ResidentBytes, Is.GreaterThanOrEqualTo(192L * 1024), "a doubled footprint re-registers");
+        });
+
+        static Dictionary<string, LwwValue<byte[]>> Rows(int from, int count)
+        {
+            var rows = new Dictionary<string, LwwValue<byte[]>>(count);
+            for (var i = from; i < from + count; i++)
+                rows[$"k{i:D5}"] = LwwValue<byte[]>.Create(new byte[1024], HybridLogicalClock.Tick(default));
+            return rows;
+        }
+    }
+
+    [Test]
     public async Task A_snapshot_backed_activation_is_accounted()
     {
         var workingSet = new LeafResidentWorkingSet(64L * 1024 * 1024);

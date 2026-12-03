@@ -450,6 +450,7 @@ internal sealed partial class WalShardGrain(
         _unstampedWatermark = _nextOffset - 1;
         ResetUnstampedKeys(_nextOffset);
         ResetLeafAuthors(_nextOffset);
+        ResetReadZonesLocked();
         _highestStored = highest;
         InitializeClockFloor();
         // Construct the per-activation drain cancellation source up-front
@@ -897,6 +898,8 @@ internal sealed partial class WalShardGrain(
             else
             {
                 var offset = WalOffsetAllocationCore.Assign(ref _nextOffset);
+                var zoneCursor = default(ReadZoneCursor);
+                NoteReadZoneLocked(in entry, offset, ref zoneCursor, single: true);
                 if (TShape.Stamped)
                 {
                     leafForeign = NoteLeafAuthorLocked(in stamp, offset);
@@ -905,6 +908,7 @@ internal sealed partial class WalShardGrain(
                 if (RaisesUnstampedWatermark(TShape.Stamped, in stamp, in entry))
                 {
                     _unstampedWatermark = offset;
+                    CountUnstampedSource(TShape.Stamped, in stamp, in entry);
                     NoteUnstampedKeyLocked(in entry, offset);
                     terminalMisuse = TShape.Stamped && stamp.IsCoordinatorTerminal;
                 }
@@ -1145,6 +1149,18 @@ internal sealed partial class WalShardGrain(
         var batchRegistered = false;
         var terminalMisuses = 0;
         var generationLoadTried = false;
+
+        // #6166: whether the batch's previous entry was tabled, so a sorted batch extends one
+        // slot once the table is full.
+        var unstampedRun = false;
+
+        // #6166: the read zone this batch's entries extend, however other batches interleave.
+        var zoneCursor = default(ReadZoneCursor);
+
+        // #6166: a bulk seed's time in this shard, enqueue (cap waits included) then ack.
+        var seedStarted = TShape.Stamped && stamp.IsBulkSeed && AwaitDiagnostics.Enabled
+            ? System.Diagnostics.Stopwatch.GetTimestamp()
+            : 0L;
         try
         {
             for (var i = 0; i < count; i++)
@@ -1172,6 +1188,11 @@ internal sealed partial class WalShardGrain(
                     }
                     if (atCap)
                     {
+                        if (seedStarted != 0L)
+                        {
+                            AwaitDiagnostics.Count("wal.shard.seed.cap-wait");
+                        }
+
                         try { await headTask!.ConfigureAwait(true); } catch { /* surfaced via TCSs */ }
                         if (Volatile.Read(ref _stickyFailure) is { } stickyMid)
                         {
@@ -1233,6 +1254,7 @@ internal sealed partial class WalShardGrain(
                     {
                         admittedAgainst = _floor;
                         var offset = WalOffsetAllocationCore.Assign(ref _nextOffset);
+                        NoteReadZoneLocked(entries[i], offset, ref zoneCursor, single: count == 1);
                         if (TShape.Stamped)
                         {
                             leafForeign = NoteLeafAuthorLocked(in stamp, offset);
@@ -1241,7 +1263,8 @@ internal sealed partial class WalShardGrain(
                         if (RaisesUnstampedWatermark(TShape.Stamped, in stamp, entries[i]))
                         {
                             _unstampedWatermark = offset;
-                            NoteUnstampedKeyLocked(entries[i], offset);
+                            CountUnstampedSource(TShape.Stamped, in stamp, entries[i]);
+                            unstampedRun = NoteUnstampedKeyLocked(entries[i], offset, unstampedRun);
                             if (TShape.Stamped && stamp.IsCoordinatorTerminal)
                             {
                                 terminalMisuses++;
@@ -1394,6 +1417,8 @@ internal sealed partial class WalShardGrain(
             }
         }
 
+        var acksStarted = seedStarted != 0L ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+
         // Await every per-entry ack. The first one's completion is the
         // batch's commit point in the common case (every entry shares
         // one flush window); when the batch was cut over mid-stream
@@ -1403,6 +1428,21 @@ internal sealed partial class WalShardGrain(
         {
             await acks[i].Task.ConfigureAwait(true);
         }
+
+        if (acksStarted != 0L)
+        {
+            AwaitDiagnostics.Count("wal.shard.seed.batch");
+            AwaitDiagnostics.Add("wal.shard.seed.enqueue.us", (long)System.Diagnostics.Stopwatch.GetElapsedTime(seedStarted, acksStarted).TotalMicroseconds);
+            AwaitDiagnostics.Add("wal.shard.seed.ack.us", (long)System.Diagnostics.Stopwatch.GetElapsedTime(acksStarted).TotalMicroseconds);
+            int inFlight;
+            lock (_stateGate)
+            {
+                inFlight = _inFlight.Count;
+            }
+
+            AwaitDiagnostics.Add("wal.shard.seed.in-flight", inFlight);
+        }
+
         return TShape.Complete(offsets, admittedCount, unstampedWatermark, fenceOutcome);
     }
 
@@ -2862,6 +2902,7 @@ internal sealed partial class WalShardGrain(
             {
                 _nextOffset = RecoveredNextOffsetPastAbandoned(highest, abandonedEndBeforeRead);
                 _highestStored = highest;
+                ResetReadZonesLocked();
                 _stickyFailure = null;
             }
         }
@@ -3346,6 +3387,7 @@ internal sealed partial class WalShardGrain(
         _unstampedWatermark = _nextOffset - 1;
         ResetUnstampedKeys(_nextOffset);
         ResetLeafAuthors(_nextOffset);
+        ResetReadZonesLocked();
         _highestStored = highest;
         InitializeClockFloor();
         // Mirror OnActivateAsync's drain-CTS construction so unit tests

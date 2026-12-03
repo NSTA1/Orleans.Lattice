@@ -62,6 +62,51 @@ public sealed class StarvationReplayAdmissionTests
         Assert.That(gate.CurrentCount, Is.EqualTo(6));
     }
 
+    /// <summary>
+    /// Issue #6166: a coverage-lag timer drive yields while a replay is queued; the
+    /// sweep, which alone lifts a floor-holding pin, does not.
+    /// </summary>
+    [Test]
+    public void A_timer_drive_yields_to_a_queued_replay_and_the_sweep_does_not()
+    {
+        BPlusLeafGrain.SeedReplayAdmissionStateForTest(ceiling: 6, queued: 1);
+        using var gate = new SemaphoreSlim(6, 6);
+        Assert.Multiple(() =>
+        {
+            Assert.That(BPlusLeafGrain.TryAcquireStarvationReplayPermit(gate, Timer), Is.False, "the timer drive yielded");
+            Assert.That(gate.CurrentCount, Is.EqualTo(6), "the yield took no permit");
+        });
+        Assert.That(BPlusLeafGrain.TryAcquireStarvationReplayPermit(gate, Sweep), Is.True, "the sweep kept its share");
+        BPlusLeafGrain.ReleaseStarvationReplayPermit(gate);
+        Assert.That(gate.CurrentCount, Is.EqualTo(6));
+    }
+
+    /// <summary>
+    /// Issue #6166: a cold-activation wave leaves the queue empty for instants between
+    /// grants. A recent contended permit wait keeps a timer drive out across them, and
+    /// lapses once it is older than the window or the mean falls below the bound.
+    /// </summary>
+    [Test]
+    public void A_timer_drive_yields_to_a_recent_contended_wait_until_it_lapses()
+    {
+        BPlusLeafGrain.SeedReplayAdmissionStateForTest(ceiling: 6, queued: 0);
+        using var gate = new SemaphoreSlim(6, 6);
+        var contended = BPlusLeafGrain.ContendedReplayWait;
+
+        BPlusLeafGrain.SeedReplayPermitWaitStateForTest(contended, sinceLastProgress: null);
+        Assert.That(BPlusLeafGrain.TryAcquireStarvationReplayPermit(gate, Timer), Is.False, "a fresh contended wait holds the timer back");
+
+        BPlusLeafGrain.SeedReplayPermitWaitStateForTest(
+            contended, sinceLastProgress: null, sinceLastSample: BPlusLeafGrain.ContendedReplayWaitWindow + TimeSpan.FromSeconds(1));
+        Assert.That(BPlusLeafGrain.TryAcquireStarvationReplayPermit(gate, Timer), Is.True, "an aged contended wait has lapsed");
+        BPlusLeafGrain.ReleaseStarvationReplayPermit(gate);
+
+        BPlusLeafGrain.SeedReplayPermitWaitStateForTest(contended - TimeSpan.FromMilliseconds(1), sinceLastProgress: null);
+        Assert.That(BPlusLeafGrain.TryAcquireStarvationReplayPermit(gate, Timer), Is.True, "a fresh wait below the bound is not contention");
+        BPlusLeafGrain.ReleaseStarvationReplayPermit(gate);
+        Assert.That(gate.CurrentCount, Is.EqualTo(6));
+    }
+
     [TestCase(2, 1)]
     [TestCase(6, 3)]
     public void Ordinary_replay_owners_do_not_consume_gc_reservations(int ceiling, int share)

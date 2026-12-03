@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -328,6 +329,7 @@ internal sealed class PublicReplicationApiClusterFixture
         // the silo configurator. Tests that need to assert on
         // ReplicatedTrees inspect LatticeReplicationOptions directly.
         siloBuilder.Services.AddSingleton<ILatticeMergeModeResolver, AllowAllLwwRegisterResolver>();
+        siloBuilder.Services.AddSingleton<IConfigureOptions<LatticeOptions>, NoCoverageLagTimerForLabelledTrees>();
 
         // Capture this silo's IServiceProvider into the cluster-id map
         // so the delivering transport can route to the destination's
@@ -335,6 +337,33 @@ internal sealed class PublicReplicationApiClusterFixture
         // the silo's own ServiceProvider is fully built.
         siloBuilder.Services.AddSingleton(new ClusterServiceLocatorRegistration(clusterId));
         siloBuilder.Services.AddHostedService<ClusterServiceProviderRegistrar>();
+    }
+
+    /// <summary>
+    /// The tree-id label that turns off the leaf coverage-lag timer for a tree
+    /// (<see cref="LatticeOptions.LeafSnapshotMaxCoverageLagSeconds"/> = 0), for a test
+    /// whose premise is that no leaf of the tree has checkpointed yet.
+    /// </summary>
+    public const string NoCoverageLagTimerLabel = "no-coverage-lag";
+
+    /// <summary>
+    /// Turns the coverage-lag timer off for trees whose id carries
+    /// <see cref="NoCoverageLagTimerLabel"/>, routed by label as the merge-mode resolver
+    /// below routes CRDT trees. The timer's first tick lands at a jittered point within
+    /// its period (10 s by default) and banks a leaf's own writes, which registers the
+    /// leaf's cursor; a test asserting the state before that bank otherwise races it.
+    /// </summary>
+    private sealed class NoCoverageLagTimerForLabelledTrees : IConfigureNamedOptions<LatticeOptions>
+    {
+        public void Configure(string? name, LatticeOptions options)
+        {
+            if (name is not null && name.Contains(NoCoverageLagTimerLabel, StringComparison.Ordinal))
+            {
+                options.LeafSnapshotMaxCoverageLagSeconds = 0;
+            }
+        }
+
+        public void Configure(LatticeOptions options) => Configure(Options.DefaultName, options);
     }
 
     private sealed class AllowAllLwwRegisterResolver : ILatticeMergeModeResolver

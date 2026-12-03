@@ -35,8 +35,18 @@ internal static class AwaitDiagnostics
     /// <summary>Completed-await lines emitted per region per second before suppression.</summary>
     internal const int DoneLinesPerRegionPerSecond = 20;
 
+    /// <summary>
+    /// Watchdog periods between census reports (issue #6166). A census line carries a
+    /// cumulative count, so reporting every period only repeated it; at the default
+    /// five-second period this reports every thirty seconds.
+    /// </summary>
+    internal const int CensusEveryPeriods = 6;
+
+    private static int _periodsSinceCensus;
+
     private static readonly ConcurrentDictionary<long, Pending> InFlight = new();
     private static readonly ConcurrentDictionary<string, RegionStats> Regions = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, long[]> Census = new(StringComparer.Ordinal);
     private static long _nextId;
     private static Timer? _watchdog;
 
@@ -71,6 +81,74 @@ internal static class AwaitDiagnostics
             return task;
 
         return TimeSlowAsync(task, region, grain, detail);
+    }
+
+    /// <summary>
+    /// Counts one occurrence of <paramref name="name"/>, whatever its duration; the watchdog
+    /// reports every name's cumulative count on a <c>state=census</c> line each period, so a
+    /// decision that never runs long is visible too. A no-op when the diagnostic is disabled.
+    /// Pass a constant: the name is the key.
+    /// </summary>
+    internal static void Count(string name)
+    {
+        if (!Enabled)
+            return;
+
+        EnsureWatchdog();
+        Interlocked.Increment(ref Census.GetOrAdd(name, static _ => NewCensusCell())[0]);
+    }
+
+    /// <summary>
+    /// Adds <paramref name="amount"/> to <paramref name="name"/>'s census total, reported as
+    /// <see cref="Count"/>'s are; paired with a <see cref="Count"/> it gives a mean. A no-op
+    /// when the diagnostic is disabled. Pass a constant: the name is the key.
+    /// </summary>
+    internal static void Add(string name, long amount)
+    {
+        if (!Enabled)
+            return;
+
+        EnsureWatchdog();
+        Interlocked.Add(ref Census.GetOrAdd(name, static _ => NewCensusCell())[0], amount);
+    }
+
+    /// <summary>
+    /// Counts one timed span under <paramref name="countName"/> and adds its elapsed
+    /// microseconds since <paramref name="started"/> (a stopwatch timestamp) under
+    /// <paramref name="microsecondsName"/>, so the census gives the span's mean; a span of a
+    /// second or more is also counted under <paramref name="slowName"/> when one is given.
+    /// A no-op when the diagnostic is disabled or <paramref name="started"/> is 0. Pass
+    /// constants: the names are the keys.
+    /// </summary>
+    internal static void Elapsed(string countName, string microsecondsName, long started, string? slowName = null)
+    {
+        if (!Enabled || started == 0)
+            return;
+
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        Count(countName);
+        Add(microsecondsName, (long)elapsed.TotalMicroseconds);
+        if (slowName is not null && elapsed.TotalSeconds >= 1)
+            Count(slowName);
+    }
+
+    /// <summary>A stopwatch timestamp when the diagnostic is enabled, otherwise 0, for <see cref="Elapsed"/>.</summary>
+    internal static long StartedAt() => Enabled ? Stopwatch.GetTimestamp() : 0;
+
+    private static Action<long, Action<string>>? _snapshot;
+
+    /// <summary>
+    /// Registers a point-in-time snapshot the watchdog writes each period after the census:
+    /// it is passed the period's timestamp and the line writer. The first registration wins;
+    /// a no-op when the diagnostic is disabled.
+    /// </summary>
+    internal static void RegisterSnapshot(Action<long, Action<string>> snapshot)
+    {
+        if (!Enabled)
+            return;
+
+        EnsureWatchdog();
+        Interlocked.CompareExchange(ref _snapshot, snapshot, null);
     }
 
     private static async Task<T> TimeSlowAsync<T>(Task<T> task, string region, GrainId grain, string? detail)
@@ -159,10 +237,40 @@ internal static class AwaitDiagnostics
                         string.Create(CultureInfo.InvariantCulture, $"count={suppressed}")));
                 }
             }
+
+            if (++_periodsSinceCensus >= CensusEveryPeriods)
+            {
+                _periodsSinceCensus = 0;
+                WriteChangedCensus(Census, Write);
+            }
+
+            Volatile.Read(ref _snapshot)?.Invoke(now, Write);
         }
         catch
         {
             // A diagnostic must never fault the timer thread.
+        }
+    }
+
+    /// <summary>A census cell: the cumulative count, then the count last reported (-1 before the first).</summary>
+    internal static long[] NewCensusCell() => [0, -1];
+
+    /// <summary>
+    /// Writes a census line for each name whose cumulative count changed since its last
+    /// line (issue #6166). The latest line per name still carries its total, so a reader
+    /// that keeps the last line per name sees the same figures, while names that stopped
+    /// moving - most of them once a phase ends - stop costing a line every report.
+    /// </summary>
+    internal static void WriteChangedCensus(IEnumerable<KeyValuePair<string, long[]>> census, Action<string> write)
+    {
+        foreach (var (name, cell) in census)
+        {
+            var count = Interlocked.Read(ref cell[0]);
+            if (count == cell[1])
+                continue;
+
+            cell[1] = count;
+            write(FormatLine("census", name, 0, null, string.Create(CultureInfo.InvariantCulture, $"count={count}")));
         }
     }
 
