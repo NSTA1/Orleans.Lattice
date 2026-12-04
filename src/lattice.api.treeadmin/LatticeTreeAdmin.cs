@@ -1771,11 +1771,15 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
         // boundary: rebinding a live view requires Admin on the source it currently
         // tails as well as on the one it is being moved to. A first-time create (no
         // incumbent) and an idempotent re-create over the same source are unaffected.
+        //
+        // The refusal names only the caller's view name: the incumbent's source is
+        // a tree the caller holds nothing on, so naming it would disclose it.
         var incumbent = await TryResolveViewAsync(effectiveViewName, cancellationToken).ConfigureAwait(false);
         if (incumbent is { } existing
-            && !string.Equals(existing.SourceTreeId, effectiveSourceTreeId, StringComparison.Ordinal))
+            && !string.Equals(existing.SourceTreeId, effectiveSourceTreeId, StringComparison.Ordinal)
+            && !await _authorizer.IsTreeAdminAuthorizedAsync(existing.SourceTreeId, cancellationToken).ConfigureAwait(false))
         {
-            await _authorizer.AuthorizeTreeAdminAsync(existing.SourceTreeId, cancellationToken).ConfigureAwait(false);
+            throw ViewDenied(viewName);
         }
 
         await _viewFactory!.CreateAsync(source, effectiveViewName, descriptor, cancellationToken)
@@ -1791,9 +1795,9 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
     {
         RequireViews();
         var effectiveViewName = await EffectiveViewNameAsync(viewName, cancellationToken).ConfigureAwait(false);
-        var resolved =
-            await ResolveViewAsync(effectiveViewName, cancellationToken).ConfigureAwait(false);
-        await _authorizer.AuthorizeTreeReadAsync(resolved.SourceTreeId, cancellationToken).ConfigureAwait(false);
+        var resolved = await AuthorizeViewAsync(viewName, effectiveViewName, requireAdmin: false, cancellationToken)
+                .ConfigureAwait(false)
+            ?? throw ViewNotFound(viewName);
 
         return await CaptureViewStatusAsync(effectiveViewName, viewName, resolved, cancellationToken)
             .ConfigureAwait(false);
@@ -1808,17 +1812,14 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
 
         // Documented as idempotent for an already-absent view, so resolution must
         // not fault here the way it does for the verbs that report a view's live
-        // state. Nothing is disclosed by succeeding: the existence distinction is
-        // already observable through every other view verb, and a view that IS
-        // present is still authorized against its source before it can be torn
-        // down.
-        var resolved = await TryResolveViewAsync(effectiveViewName, cancellationToken).ConfigureAwait(false);
+        // state - but only for a caller entitled to learn the view is absent. Any
+        // other caller receives the same denial whether or not the view exists.
+        var resolved = await AuthorizeViewAsync(viewName, effectiveViewName, requireAdmin: true, cancellationToken)
+            .ConfigureAwait(false);
         if (resolved is null)
         {
             return;
         }
-
-        await _authorizer.AuthorizeTreeAdminAsync(resolved.Value.SourceTreeId, cancellationToken).ConfigureAwait(false);
 
         await _viewFactory!.DeleteAsync(effectiveViewName, cancellationToken).ConfigureAwait(false);
     }
@@ -2057,8 +2058,54 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
     private async Task<(string SourceTreeId, bool IsAggregation, string? ProviderKey, string? ProjectionVersion)> ResolveViewAsync(
         string viewName, CancellationToken cancellationToken)
         => await TryResolveViewAsync(viewName, cancellationToken).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException(
-                $"No materialised view named '{viewName}' is registered on this cluster.");
+            ?? throw ViewNotFound(viewName);
+
+    private static KeyNotFoundException ViewNotFound(string viewName) =>
+        new($"No materialised view named '{viewName}' is registered on this cluster.");
+
+    /// <summary>
+    /// Resolves the view <paramref name="effectiveViewName"/> names and authorizes the
+    /// caller over its source, returning the resolution when the caller may act on it
+    /// and <see langword="null"/> when the view must be reported absent.
+    /// </summary>
+    /// <remarks>
+    /// Authorizing only a resolved view made every per-view verb an existence oracle:
+    /// an absent name answered not-found, and a present one outside the caller's grant
+    /// answered a denial that also named the hidden source tree. The answer now depends
+    /// only on whether the caller is authorized. A caller that is not receives
+    /// <see cref="ViewDenied"/> whether or not the view exists, unless the view is
+    /// absent and the caller holds the cluster-wide Telemetry grant that lists every
+    /// view, in which case absence is no secret.
+    /// </remarks>
+    private async Task<(string SourceTreeId, bool IsAggregation, string? ProviderKey, string? ProjectionVersion)?> AuthorizeViewAsync(
+        string viewName, string effectiveViewName, bool requireAdmin, CancellationToken cancellationToken)
+    {
+        var resolved = await TryResolveViewAsync(effectiveViewName, cancellationToken).ConfigureAwait(false);
+        if (resolved is { } view)
+        {
+            var authorized = requireAdmin
+                ? await _authorizer.IsTreeAdminAuthorizedAsync(view.SourceTreeId, cancellationToken).ConfigureAwait(false)
+                : await _authorizer.IsTreeReadAuthorizedAsync(view.SourceTreeId, cancellationToken).ConfigureAwait(false);
+            if (authorized)
+            {
+                return view;
+            }
+        }
+        else if (await _authorizer.IsClusterTelemetryAuthorizedAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        throw ViewDenied(viewName);
+    }
+
+    /// <summary>
+    /// The single denial a caller without the grant receives for a view name, whether
+    /// or not a view has it. It names only the caller-supplied name, so it discloses
+    /// neither the view's existence nor the source tree it tails.
+    /// </summary>
+    private static LatticeAuthorizationDeniedException ViewDenied(string viewName) =>
+        new($"Access denied: the caller is not authorized over view '{viewName}', or no such view exists.");
 
     /// <summary>
     /// The non-throwing half of <see cref="ResolveViewAsync"/>: resolves the view's
