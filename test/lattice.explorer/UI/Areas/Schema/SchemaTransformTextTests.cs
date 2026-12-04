@@ -118,4 +118,105 @@ public sealed class SchemaTransformTextTests
         Assert.That(step, Does.Contain("..."));
         Assert.That(step, Does.Not.Contain("leaf"));
     }
+
+    [Test]
+    public void Steps_passthrough_without_children_copies_the_value_unchanged()
+    {
+        var bare = new LatticeValueTransform { Kind = LatticeValueTransformKind.Passthrough };
+
+        Assert.That(SchemaTransformText.Steps(bare), Is.EqualTo(new[] { "Copies the value unchanged." }));
+    }
+
+    [Test]
+    public void Steps_nested_passthroughs_are_described_as_one_step_each()
+    {
+        var transform = LatticeValueTransform.Passthrough(
+            LatticeValueTransform.Passthrough(),
+            LatticeValueTransform.Passthrough(LatticeValueTransform.DropMember("a")),
+            LatticeValueTransform.Passthrough(LatticeValueTransform.DropMember("a"), LatticeValueTransform.DropMember("b")));
+
+        Assert.That(SchemaTransformText.Steps(transform), Is.EqualTo(new[]
+        {
+            "Copies the value unchanged.",
+            "Applies 1 nested step.",
+            "Applies 2 nested steps.",
+        }));
+    }
+
+    [Test]
+    public void Steps_exactly_the_cap_lists_every_step_without_a_count()
+    {
+        var operations = Enumerable.Range(0, SchemaTransformText.MaximumSteps)
+            .Select(index => LatticeValueTransform.DropMember("m" + index))
+            .ToArray();
+
+        var steps = SchemaTransformText.Steps(LatticeValueTransform.Passthrough(operations));
+
+        Assert.That(steps, Has.Count.EqualTo(SchemaTransformText.MaximumSteps));
+        Assert.That(steps[^1], Is.EqualTo("Removes m31."));
+    }
+
+    [Test]
+    public void Steps_empty_paths_read_as_the_value()
+    {
+        var transform = LatticeValueTransform.Passthrough(
+            new LatticeValueTransform { Kind = LatticeValueTransformKind.DropMember },
+            new LatticeValueTransform { Kind = LatticeValueTransformKind.RenameMember, MemberPath = string.Empty, ToPath = "b" },
+            LatticeValueTransform.SetMember("x", new LatticeValueTransform { Kind = LatticeValueTransformKind.Member }));
+
+        Assert.That(SchemaTransformText.Steps(transform), Is.EqualTo(new[]
+        {
+            "Removes the value.",
+            "Renames the value to b.",
+            "Sets x to the value of the value.",
+        }));
+    }
+
+    [Test]
+    public void Steps_compute_with_an_unknown_operator_is_a_computation_over_its_operands()
+    {
+        var transform = LatticeValueTransform.SetMember(
+            "x",
+            LatticeValueTransform.Compute(
+                (LatticeComputeOperator)99,
+                LatticeValueTransform.Member("a"),
+                LatticeValueTransform.Member("b"),
+                LatticeValueTransform.Member("c")));
+
+        Assert.That(
+            SchemaTransformText.Steps(transform).Single(),
+            Is.EqualTo("Sets x to a computation over the value of a, the value of b and the value of c."));
+    }
+
+    [Test]
+    public void Steps_single_operand_concat_has_no_separator()
+    {
+        var transform = LatticeValueTransform.SetMember(
+            "x",
+            LatticeValueTransform.Compute(LatticeComputeOperator.Concat, LatticeValueTransform.Member("a")));
+
+        Assert.That(SchemaTransformText.Steps(transform).Single(), Is.EqualTo("Sets x to the text of the value of a joined."));
+    }
+
+    [Test]
+    public void Steps_malformed_values_are_named_rather_than_guessed()
+    {
+        var transform = LatticeValueTransform.Passthrough(
+            LatticeValueTransform.SetMember("a", new LatticeValueTransform { Kind = LatticeValueTransformKind.Compute }),
+            LatticeValueTransform.SetMember(
+                "b",
+                new LatticeValueTransform
+                {
+                    Kind = LatticeValueTransformKind.Conditional,
+                    Children = [LatticeValueTransform.Member("only")],
+                }),
+            LatticeValueTransform.SetMember("c", LatticeValueTransform.DropMember("nested")));
+
+        Assert.That(SchemaTransformText.Steps(transform), Is.EqualTo(new[]
+        {
+            "Sets a to a value this page cannot describe.",
+            "Sets b to a value this page cannot describe.",
+            "Sets c to a value this page cannot describe.",
+        }));
+    }
 }
