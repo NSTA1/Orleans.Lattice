@@ -150,12 +150,31 @@ public sealed class ReplayPageLedgerTests
         var ring = Ring(workingSet);
         for (var i = 0; i < pages; i++)
             Assert.That(ring.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch), Is.True);
+        var inUse = workingSet.Pages.Bytes;
+
+        workingSet.Pages.TrimSpeculative(ring.LastUsedAt + ReplayPageLedger.SpeculativeRingGraceTicks + 1);
 
         Assert.Multiple(() =>
         {
-            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 5 / 4 + size));
+            Assert.That(inUse, Is.EqualTo(pages * size), "a ring in use keeps its head for the next wave");
+            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes));
             Assert.That(ring.Pages[0].FromExclusive, Is.EqualTo(-1), "the head of the log, which the next wave reads first, is kept");
         });
+    }
+
+    [Test]
+    public void Pages_every_reader_has_passed_are_bounded_while_the_ring_is_in_use()
+    {
+        var size = ReplayPageRing.EstimateBytes(Page(-1, 10, valueBytes: 64 * 1024));
+        var pages = (int)(3 * ReplayPageLedger.SpeculativePageBytes / size) + 1;
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        workingSet.Pages.Configure(LatticeOptions.AutoWalReplayPageRingBytes);
+        var ring = Ring(workingSet);
+        ring.NoteDemand("reader", long.MaxValue / 2, leaseTicks: long.MaxValue / 4, now: System.Diagnostics.Stopwatch.GetTimestamp());
+        for (var i = 0; i < pages; i++)
+            Assert.That(ring.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch), Is.True);
+
+        Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 5 / 4 + size));
     }
 
     [Test]
@@ -172,7 +191,7 @@ public sealed class ReplayPageLedgerTests
         var demanded = workingSet.Pages.Bytes;
 
         ring.ClearDemand("reader");
-        var freed = workingSet.Pages.TrimSpeculative(System.Diagnostics.Stopwatch.GetTimestamp());
+        var freed = workingSet.Pages.TrimSpeculative(ring.LastUsedAt + ReplayPageLedger.SpeculativeRingGraceTicks + 1);
 
         Assert.Multiple(() =>
         {

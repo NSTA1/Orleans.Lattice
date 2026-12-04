@@ -34,9 +34,11 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// near-ties across partitions fall back to the larger page).</item>
 /// </list>
 /// An auto-sized cache also keeps no more than
-/// <see cref="SpeculativePageBytes"/> of the first two kinds (issue #6150): they
+/// <see cref="SpeculativePageBytes"/> of the first kind, and of the second kind on
+/// rings unused for <see cref="SpeculativeRingGraceTicks"/> (issue #6150): they
 /// serve only a reader that has not yet declared itself, so holding them up to the
-/// working set's budget only grows the heap.
+/// working set's budget only grows the heap. A ring still in use keeps its head for
+/// the wave that follows.
 /// Demand only orders eviction: a page is served or not by the projection and
 /// the incarnation check alone, so a stale or missing declaration costs storage
 /// reads, never correctness (condition DT2).
@@ -87,10 +89,19 @@ internal sealed class ReplayPageLedger
     /// <summary>
     /// The most bytes an auto-sized cache keeps of pages no live reader still needs
     /// (16 MiB, issue #6150): pages every declared reader has passed, and the pages of
-    /// rings with no declared reader. Pages a reader still needs stay governed by the
+    /// rings with no declared reader that have gone unused for
+    /// <see cref="SpeculativeRingGraceTicks"/>. Pages a reader still needs stay governed by the
     /// working set alone, so a wave still shares its reads.
     /// </summary>
     internal const long SpeculativePageBytes = 16L * 1024 * 1024;
+
+    /// <summary>
+    /// How long a ring with no declared reader goes unused before its pages count
+    /// toward <see cref="SpeculativePageBytes"/> (5 s): until then the next admission
+    /// wave of a busy partition still reads its head, and trimming it would turn
+    /// every wave into storage reads.
+    /// </summary>
+    internal static readonly long SpeculativeRingGraceTicks = 5 * System.Diagnostics.Stopwatch.Frequency;
 
     /// <summary>The speculative bound in force, or <see cref="long.MaxValue"/> when none.</summary>
     private long _speculativeCap = long.MaxValue;
@@ -237,7 +248,13 @@ internal sealed class ReplayPageLedger
             var candidates = System.Buffers.ArrayPool<Candidate>.Shared.Rent(count);
             try
             {
-                EvictRankedLocked(candidates, now, 0, maxClass: 1, keepBytes: _speculativeCap);
+                EvictRankedLocked(
+                    candidates,
+                    now,
+                    0,
+                    maxClass: 1,
+                    keepBytes: _speculativeCap,
+                    classOneUsedBy: now - SpeculativeRingGraceTicks);
             }
             finally
             {
@@ -420,17 +437,24 @@ internal sealed class ReplayPageLedger
         }
     }
 
-    private void EvictRankedLocked(Candidate[] candidates, long now, long excess, int maxClass = int.MaxValue, long keepBytes = 0)
+    private void EvictRankedLocked(
+        Candidate[] candidates,
+        long now,
+        long excess,
+        int maxClass = int.MaxValue,
+        long keepBytes = 0,
+        long classOneUsedBy = long.MaxValue)
     {
         var n = 0;
         var eligible = 0L;
         foreach (var ring in _rings)
         {
             var demand = ring.LiveDemand(now);
+            var keepClassOne = ring.LastUsedAt > classOneUsedBy;
             foreach (var slot in ring.SlotsLocked)
             {
                 var rank = Rank(slot, demand);
-                if (rank.Class > maxClass)
+                if (rank.Class > maxClass || (rank.Class == 1 && keepClassOne))
                     continue;
                 candidates[n] = new Candidate(ring, slot, rank, n++);
                 eligible += slot.Bytes;
