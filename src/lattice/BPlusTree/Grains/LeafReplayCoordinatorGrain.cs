@@ -146,10 +146,50 @@ internal sealed class LeafReplayCoordinatorGrain(
             var ledger = (context.ActivationServices.GetService<LeafResidentWorkingSet>() ?? LeafResidentWorkingSet.Shared).Pages;
             ledger.Configure(budget);
             _ring = new ReplayPageRing(ledger);
+            StartIdleReleaseTimer();
         }
 
         return _ring;
     }
+
+    /// <summary>How long a ring goes unused before the pages no reader needs are released (issue #6150).</summary>
+    internal static readonly TimeSpan ReplayPageIdleRelease = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a ring goes unused before every page is released, declared readers or not (issue #6150).</summary>
+    internal static readonly TimeSpan ReplayPageIdleAbandon = TimeSpan.FromMinutes(2);
+
+    private static readonly TimeSpan ReplayPageIdleCheckPeriod = TimeSpan.FromSeconds(10);
+
+    private IGrainTimer? _idleReleaseTimer;
+
+    private void StartIdleReleaseTimer()
+    {
+        try
+        {
+            _idleReleaseTimer = this.RegisterGrainTimer(
+                ReleaseIdlePagesAsync,
+                new GrainTimerCreationOptions(ReplayPageIdleCheckPeriod, ReplayPageIdleCheckPeriod) { Interleave = true });
+        }
+        catch
+        {
+            // No grain runtime (unit-test harness); the ring is then released only
+            // by eviction and deactivation, as before.
+            _idleReleaseTimer = null;
+        }
+    }
+
+    private Task ReleaseIdlePagesAsync(CancellationToken cancellationToken)
+    {
+        ReleaseIdlePages(Stopwatch.GetTimestamp());
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Releases the ring's pages if it has gone idle; the timer's body, exposed for tests.</summary>
+    internal long ReleaseIdlePages(long now) =>
+        _ring?.ReleaseIfIdle(
+            now,
+            (long)(ReplayPageIdleRelease.TotalSeconds * Stopwatch.Frequency),
+            (long)(ReplayPageIdleAbandon.TotalSeconds * Stopwatch.Frequency)) ?? 0;
 
     /// <inheritdoc />
     public Task DeclareReplayDemandAsync(string reader, long nextExclusive)
@@ -701,6 +741,8 @@ internal sealed class LeafReplayCoordinatorGrain(
 
     Task IGrainBase.OnDeactivateAsync(DeactivationReason reason, CancellationToken token)
     {
+        _idleReleaseTimer?.Dispose();
+        _idleReleaseTimer = null;
         _ring?.Clear();
         return Task.CompletedTask;
     }

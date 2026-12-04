@@ -276,6 +276,38 @@ internal sealed class ReplayPageLedger
         return before - _bytes;
     }
 
+    /// <summary>
+    /// Drops the pages of an idle <paramref name="ring"/> that no live reader still
+    /// needs (issue #6150): every page when none is declared or
+    /// <paramref name="ignoreDemand"/> is set, otherwise those every declared
+    /// reader has passed.
+    /// </summary>
+    /// <returns>The bytes freed.</returns>
+    internal long ReleaseIdle(ReplayPageRing ring, long now, bool ignoreDemand)
+    {
+        var demand = ignoreDemand ? Array.Empty<long>() : ring.LiveDemand(now);
+        lock (Gate)
+        {
+            if (ring.IsDetachedLocked)
+                return 0;
+
+            long freed;
+            int dropped;
+            if (demand.Length == 0)
+            {
+                dropped = ring.SlotsLocked.Length;
+                freed = ring.DropAllLocked();
+            }
+            else
+            {
+                (freed, dropped) = ring.DropThroughLocked(demand[0]);
+            }
+
+            ReleaseLocked(freed, dropped);
+            return freed;
+        }
+    }
+
     /// <summary>Releases the bytes and pages a ring dropped on its own (a reset).</summary>
     internal void ReleaseLocked(long bytes, int pages)
     {
