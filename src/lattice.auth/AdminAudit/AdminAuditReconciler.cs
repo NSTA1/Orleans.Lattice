@@ -105,6 +105,38 @@ internal sealed class AdminAuditReconciler(
             }
         }
 
+        // Every stale intent's final key is probed with one batched read instead of
+        // one GetAsync per intent. The probe is only a short-circuit for an intent the
+        // caller already finalized: the final write below is create-only, so a final
+        // that lands after this read still admits exactly one writer, exactly as it
+        // did when the read ran just before each intent. A failed batch falls back to
+        // the per-intent read so one fault still costs only the intents it touches.
+        Dictionary<string, byte[]>? finals = null;
+        if (stale.Count > 0)
+        {
+            try
+            {
+                var finalKeys = new List<string>(stale.Count);
+                foreach (var intent in stale)
+                {
+                    finalKeys.Add(AdminAuditKeys.Final(intent));
+                }
+
+                using (LatticeAccessGateContext.EnterSystemOrigin())
+                {
+                    finals = await tree.GetManyAsync(finalKeys, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "The admin audit reconciler's batched final probe failed; probing per intent.");
+            }
+        }
+
         var finalized = 0;
         foreach (var intent in stale)
         {
@@ -114,7 +146,10 @@ internal sealed class AdminAuditReconciler(
                 // the leftover intent; the final record stands.
                 using (LatticeAccessGateContext.EnterSystemOrigin())
                 {
-                    if (await tree.GetAsync(AdminAuditKeys.Final(intent), cancellationToken).ConfigureAwait(false) is not null)
+                    var alreadyFinal = finals is not null
+                        ? finals.ContainsKey(AdminAuditKeys.Final(intent))
+                        : await tree.GetAsync(AdminAuditKeys.Final(intent), cancellationToken).ConfigureAwait(false) is not null;
+                    if (alreadyFinal)
                     {
                         await tree.DeleteAsync(AdminAuditKeys.Pending(intent.OperationId), cancellationToken).ConfigureAwait(false);
                         continue;

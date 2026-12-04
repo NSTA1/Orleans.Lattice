@@ -47,6 +47,20 @@ internal sealed class InMemoryAuditLattice
             .Returns(call => Task.FromResult(_rows.Remove(call.ArgAt<string>(0))));
         Lattice.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(_rows.TryGetValue(call.ArgAt<string>(0), out var row) ? row.Value : null));
+        Lattice.GetManyAsync(Arg.Any<List<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var found = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                foreach (var key in call.ArgAt<List<string>>(0))
+                {
+                    if (_rows.TryGetValue(key, out var row))
+                    {
+                        found[key] = row.Value;
+                    }
+                }
+
+                return Task.FromResult(found);
+            });
         Lattice.GetWithVersionAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(_rows.TryGetValue(call.ArgAt<string>(0), out var row)
                 ? new VersionedValue { Value = row.Value, Version = row.Version }

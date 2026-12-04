@@ -1195,6 +1195,16 @@ internal sealed class LatticeTagIndexContext : ILatticeTagIndex
             var builder = _grainFactory.BeginAtomicWrite(opId)
                 .ForTree(treeId).Set(key, value)
                 .ForTree(_indexTreeId);
+
+            // The covered-tree marker for this subject tree, when this handle has
+            // not yet recorded it, is staged into the same atomic write rather than
+            // authored as a separate index-tree write after the saga commits. The
+            // marker is an idempotent presence row on the index tree the saga
+            // already writes, so folding it in saves that follow-up write (and,
+            // under a flag mode, its separate state read) and makes the marker
+            // commit atomically with the membership rows it describes instead of
+            // trailing them.
+            var stageMarker = !IsHinted(treeId);
             if (FlagMode)
             {
                 // Every row is minted against its own current state, so the
@@ -1208,7 +1218,7 @@ internal sealed class LatticeTagIndexContext : ILatticeTagIndex
                 // access gate withholds as absent, which GetAsync also returned
                 // as null. Validation is hoisted ahead of the read so a rejected
                 // tag costs no round trip at all.
-                var rowKeys = new List<string>(tags.Length * 2);
+                var rowKeys = new List<string>((tags.Length * 2) + 1);
                 foreach (var tag in tags)
                 {
                     ValidateTag(tag);
@@ -1216,10 +1226,15 @@ internal sealed class LatticeTagIndexContext : ILatticeTagIndex
                     rowKeys.Add(KeyRowKey(treeId, key, tag));
                 }
 
+                if (stageMarker)
+                {
+                    rowKeys.Add(CoveredMarkerKey(treeId));
+                }
+
                 var states = await _indexTree.GetManyAsync(rowKeys, cancellationToken).ConfigureAwait(false);
 
                 // Staged in the order the per-tag loop staged them: tag-major
-                // row, then its key-major mirror, tag by tag.
+                // row, then its key-major mirror, tag by tag, then the marker.
                 foreach (var rowKey in rowKeys)
                 {
                     var (state, delta) = MintFlagEnableRow(states.GetValueOrDefault(rowKey));
@@ -1234,10 +1249,18 @@ internal sealed class LatticeTagIndexContext : ILatticeTagIndex
                     builder.Set(RowKey(tag, treeId, key), Flag);
                     builder.Set(KeyRowKey(treeId, key, tag), Flag);
                 }
+
+                if (stageMarker)
+                {
+                    builder.Set(CoveredMarkerKey(treeId), Flag);
+                }
             }
             await builder.CommitAsync(cancellationToken).ConfigureAwait(false);
             MarkAccepted(treeId);
-            await EnsureHintAsync(treeId, cancellationToken).ConfigureAwait(false);
+            if (stageMarker)
+            {
+                await RecordHintedAsync(treeId).ConfigureAwait(false);
+            }
             return;
         }
 
@@ -1787,19 +1810,9 @@ internal sealed class LatticeTagIndexContext : ILatticeTagIndex
         }
     }
 
-    private async Task EnsureHintAsync(string treeId, CancellationToken cancellationToken)
-    {
-        // The cache is only a write-dedup memo here (reads go to GetCoveredTrees-
-        // Async, which is authoritative): a stale cache at worst issues a
-        // redundant idempotent marker write, never a missed one.
-        if (IsHinted(treeId))
-        {
-            return;
-        }
-        await WriteRowAsync(CoveredMarkerKey(treeId), cancellationToken).ConfigureAwait(false);
-        await RecordHintedAsync(treeId).ConfigureAwait(false);
-    }
-
+    // The hint cache is only a write-dedup memo (reads go to GetCoveredTreesAsync,
+    // which is authoritative): a stale cache at worst stages a redundant idempotent
+    // marker write, never a missed one.
     private bool IsHinted(string treeId) =>
         Volatile.Read(ref _caches.HintedTrees) is { } hinted && hinted.ContainsKey(treeId);
 

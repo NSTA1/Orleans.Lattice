@@ -272,6 +272,56 @@ public sealed class AdminAuditReconcilerTests
     }
 
     [Test]
+    public async Task Sweep_probes_every_stale_intents_final_key_with_one_batched_read()
+    {
+        var (harness, first) = await PendingAsync();
+        var second = await harness.Trail().BeginAsync(AdminAuditHarness.Request(), CancellationToken.None);
+        var third = await harness.Trail().BeginAsync(AdminAuditHarness.Request(), CancellationToken.None);
+        foreach (var intent in new[] { first, second, third })
+        {
+            await AdminAuditStore.WriteFinalAsync(
+                harness.GrainFactory, intent with { Outcome = LatticeAdminAuditOutcome.Committed }, CancellationToken.None);
+            harness.Audit.Put(AdminAuditKeys.Pending(intent.OperationId), AdminAuditStore.Serialize(intent));
+        }
+
+        harness.Time.Advance(harness.Options.AdminAuditReconcileLease);
+        harness.Audit.Lattice.ClearReceivedCalls();
+
+        var finalized = await harness.Reconciler().SweepAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(finalized, Is.Zero);
+            Assert.That(harness.Audit.Records().Values.Select(r => r.Outcome), Is.All.EqualTo(LatticeAdminAuditOutcome.Committed));
+            Assert.That(harness.Audit.Records(), Has.Count.EqualTo(3));
+        });
+        await harness.Audit.Lattice.Received(1).GetManyAsync(
+            Arg.Is<List<string>>(keys => keys.Count == 3), Arg.Any<CancellationToken>());
+        await harness.Audit.Lattice.DidNotReceive().GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Sweep_falls_back_to_per_intent_probes_when_the_batched_read_fails()
+    {
+        var (harness, intent) = await PendingAsync();
+        await AdminAuditStore.WriteFinalAsync(
+            harness.GrainFactory, intent with { Outcome = LatticeAdminAuditOutcome.Committed }, CancellationToken.None);
+        harness.Audit.Put(AdminAuditKeys.Pending(intent.OperationId), AdminAuditStore.Serialize(intent));
+        harness.Time.Advance(harness.Options.AdminAuditReconcileLease);
+        harness.Audit.Lattice.GetManyAsync(Arg.Any<List<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<Dictionary<string, byte[]>>(new TimeoutException("store unavailable")));
+
+        var finalized = await harness.Reconciler().SweepAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(finalized, Is.Zero);
+            Assert.That(harness.Audit.Records().Single().Value.Outcome, Is.EqualTo(LatticeAdminAuditOutcome.Committed));
+        });
+        await harness.Audit.Lattice.Received(1).GetAsync(AdminAuditKeys.Final(intent), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public async Task Sweep_ages_out_final_records_past_the_time_to_live_and_keeps_pending_intents()
     {
         var harness = new AdminAuditHarness();
