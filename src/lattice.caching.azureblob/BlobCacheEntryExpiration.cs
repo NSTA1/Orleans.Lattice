@@ -62,7 +62,7 @@ internal static class BlobCacheEntryExpiration
         DateTimeOffset? absolute;
         if (options.AbsoluteExpirationRelativeToNow.HasValue)
         {
-            absolute = now + options.AbsoluteExpirationRelativeToNow.Value;
+            absolute = SaturatingAdd(now, options.AbsoluteExpirationRelativeToNow.Value);
         }
         else if (options.AbsoluteExpiration.HasValue)
         {
@@ -86,7 +86,7 @@ internal static class BlobCacheEntryExpiration
         DateTimeOffset? effective;
         if (sliding.HasValue)
         {
-            var candidate = now + sliding.Value;
+            var candidate = SaturatingAdd(now, sliding.Value);
             effective = absolute.HasValue && candidate > absolute.Value ? absolute.Value : candidate;
         }
         else
@@ -177,7 +177,7 @@ internal static class BlobCacheEntryExpiration
             return null;
         }
 
-        var candidate = now + values.Sliding.Value;
+        var candidate = SaturatingAdd(now, values.Sliding.Value);
         if (values.Absolute.HasValue && candidate > values.Absolute.Value)
         {
             candidate = values.Absolute.Value;
@@ -192,6 +192,12 @@ internal static class BlobCacheEntryExpiration
         // metadata either.
         return values.Effective.HasValue && candidate > values.Effective.Value ? candidate : null;
     }
+
+    // DistributedCacheEntryOptions accepts any positive window, including
+    // TimeSpan.MaxValue as "effectively never expires"; plain addition would
+    // throw once the instant passes DateTimeOffset.MaxValue.
+    private static DateTimeOffset SaturatingAdd(DateTimeOffset now, TimeSpan delta)
+        => delta >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now + delta;
 
     private static string FormatTicks(long ticks) => ticks.ToString(CultureInfo.InvariantCulture);
 

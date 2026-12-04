@@ -483,7 +483,9 @@ internal sealed class ShardHealingOrchestratorGrain(
         // until the new shape has had time to settle. Recorded before the
         // decision so the very sweep that saw the split also starts the window.
         if (sample.IsSplitting && options.ShardHealingCooldown > TimeSpan.Zero)
-            state.State.CooldownUntilUtc = nowUtc + options.ShardHealingCooldown;
+            state.State.CooldownUntilUtc = options.ShardHealingCooldown >= DateTime.MaxValue - nowUtc
+                ? DateTime.MaxValue
+                : nowUtc + options.ShardHealingCooldown;
 
         var decision = ShardHealingDecisionCore.Decide(in sample, in policy);
 
