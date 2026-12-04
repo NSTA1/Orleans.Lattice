@@ -156,7 +156,7 @@ public sealed class ReplayPageLedgerTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(inUse, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 5 / 4 + size));
+            Assert.That(inUse, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 7 / 4 + size), "a ring in use keeps at most half the bound again");
             Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes));
             Assert.That(ring.Pages[0].FromExclusive, Is.EqualTo(-1), "the head of the log, which the next wave reads first, is kept");
         });
@@ -180,7 +180,7 @@ public sealed class ReplayPageLedgerTests
         {
             Assert.That(high.Pages, Has.Count.EqualTo(6 * perMiB), "a partition far along its log keeps its head too");
             Assert.That(low.Pages[0].FromExclusive, Is.EqualTo(-1));
-            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 5 / 4 + size));
+            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 7 / 4 + size));
         });
     }
 
@@ -195,11 +195,11 @@ public sealed class ReplayPageLedgerTests
         var busy = Ring(workingSet);
         for (var i = 0; i < 4 * perMiB; i++)
             Assert.That(idle.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), idle.Epoch), Is.True);
-        for (var i = 0; i < 64 * perMiB && workingSet.Pages.Bytes <= ReplayPageLedger.SpeculativePageBytes; i++)
+        for (var i = 0; i < 64 * perMiB && workingSet.Pages.Bytes <= ReplayPageLedger.SpeculativePageBytes * 3 / 2; i++)
             Assert.That(busy.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), busy.Epoch), Is.True);
         var busyPages = busy.Pages.Count;
         var idlePages = idle.Pages.Count;
-        Assert.That(workingSet.Pages.Bytes, Is.GreaterThan(ReplayPageLedger.SpeculativePageBytes));
+        Assert.That(workingSet.Pages.Bytes, Is.GreaterThan(ReplayPageLedger.SpeculativePageBytes * 3 / 2));
 
         var now = busy.LastUsedAt + ReplayPageLedger.SpeculativeRingGraceTicks + 1;
         busy.Touch(now);
@@ -210,7 +210,7 @@ public sealed class ReplayPageLedgerTests
             Assert.That(busy.Pages, Has.Count.EqualTo(busyPages), "a partition still replaying keeps its pages while an idle one has some to give");
             Assert.That(idle.Pages, Has.Count.LessThan(idlePages));
             Assert.That(idle.Pages[0].FromExclusive, Is.EqualTo(-1));
-            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes));
+            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 3 / 2), "a ring in use keeps at most half the bound again");
         });
     }
 
