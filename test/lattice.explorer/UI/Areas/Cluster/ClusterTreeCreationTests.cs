@@ -17,7 +17,7 @@ namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Cluster;
 /// </summary>
 [TestFixture]
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
-public sealed class ClusterTreeCreationTests : ClusterTestContext
+public sealed partial class ClusterTreeCreationTests : ClusterTestContext
 {
     private static readonly ClusterTreeCreationRequest Request = new("factory-orders", 4, 256, 64);
 

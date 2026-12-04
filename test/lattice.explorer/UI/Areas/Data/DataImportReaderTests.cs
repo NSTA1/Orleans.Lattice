@@ -9,7 +9,7 @@ namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Data;
 /// <c>key=value</c> - including every way a line is refused and every way a file is.
 /// </summary>
 [TestFixture]
-public sealed class DataImportReaderTests
+public sealed partial class DataImportReaderTests
 {
     [TestCase("/id", true)]
     [TestCase("order/{/id}", true)]
