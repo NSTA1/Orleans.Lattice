@@ -132,6 +132,24 @@ projections and `GrainMerkleWalkLocalTreeTests` pins the one-call adapter budget
   bootstrap admission floor are outside this module.
 - The receiver dedup is an unbounded set here; production bounds it and falls
   back on the origin low watermark.
+- Production's re-replay and fallback omit any row whose identity the peer
+  already acknowledged as accepted under its current leaf digest for that
+  range (`DeliveredIdentityMemory`, #5714). Such a row maps to an identity
+  already in `applied`, so the omitted `RepairMsg` is exactly the identical
+  re-ship `DedupSound` says may be suppressed: the model step that ships it is
+  refined by one that does not, followed by the stuttering dedup deliveries it
+  would have caused. Budget is charged for rows actually sent, which is never
+  more than the model charges. A pass whose every row was omitted ships nothing
+  and resets the breaker, as the model's empty fallback plan does. Any change
+  to the peer's digest for a range forgets what was delivered into it, so the
+  omission cannot outlive the peer state it was justified against. The case
+  that motivates it, a strict-schema receiver that accepts a row into its dead
+  letters rather than its projection, is outside the model; there no re-ship
+  can heal the divergence, so omitting it only removes unbounded repair
+  traffic. Detectors:
+  `ReplicationDigestProbeGrainTests.Repair_over_a_dead_lettered_divergence_does_not_re_ship_forever`
+  and
+  `ReplicationDigestProbeGrainTests.Repair_re_ships_a_delivered_row_once_the_peer_digest_changes`.
 
 ## Verification evidence
 

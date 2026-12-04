@@ -202,7 +202,8 @@ public partial class ReplicationDigestProbeGrainTests
             WalShardPage walPage,
             IReadOnlyList<SnapshotEntry> snapshotRows,
             HybridLogicalClock peerCursor,
-            WalShardPage? retiredWalPage = null)
+            WalShardPage? retiredWalPage = null,
+            Func<byte[]>? peerLeafHash = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("digest-probe-grain", Tree));
@@ -258,7 +259,7 @@ public partial class ReplicationDigestProbeGrainTests
         // Localise: a single-leaf root that diverges at depth 0 covers the whole
         // keyspace, so any orphan key falls inside the localised repair range.
         transport.ProbeMerkleWalkAsync(Peer, Arg.Any<MerkleWalkProbeRequest>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new MerkleWalkProbeResponse { Available = true, Digest = Digest(new byte[] { 9, 9, 9 }) }));
+            .Returns(_ => Task.FromResult(new MerkleWalkProbeResponse { Available = true, Digest = Digest(peerLeafHash?.Invoke() ?? new byte[] { 9, 9, 9 }) }));
         transport.GetPeerHighWaterMarkAsync(
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(peerCursor));

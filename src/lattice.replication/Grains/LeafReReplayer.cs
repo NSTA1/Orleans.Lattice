@@ -38,6 +38,12 @@ internal static class LeafReReplayer
     /// <param name="maxEntries">Soft cap on entries re-shipped per pass; never splits an atomic batch.</param>
     /// <param name="maxBytes">Soft cap on the estimated re-shipped payload bytes per pass; never splits an atomic batch.</param>
     /// <param name="cancellationToken">A token to observe for cancellation.</param>
+    /// <param name="alreadyDelivered">
+    /// Optional filter naming the entries the peer already accepted while its
+    /// digest for the entry's range is unchanged (issue #5714). A single entry, or
+    /// an atomic batch whose every selected member matches, is not re-shipped and
+    /// does not count against the caps.
+    /// </param>
     /// <returns>The outcome of the pass.</returns>
     public static async Task<LeafReReplayOutcome> ReplayAsync(
         string treeName,
@@ -49,7 +55,8 @@ internal static class LeafReReplayer
         ILeafReReplaySink sink,
         int maxEntries,
         long maxBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<WalRecord, bool>? alreadyDelivered = null)
     {
         ArgumentNullException.ThrowIfNull(treeName);
         ArgumentNullException.ThrowIfNull(peer);
@@ -163,6 +170,20 @@ internal static class LeafReReplayer
             return c != 0 ? c : a.AtomicBatchIndex.CompareTo(b.AtomicBatchIndex);
         });
 
+        // 3b. Drop the units the peer already accepted under its current digest.
+        //     A diverted row (for example a strict-ingest dead letter) is acked
+        //     as accepted but never applied, so re-shipping it cannot converge
+        //     the range; skipping it ends the per-round re-ship loop (#5714).
+        if (alreadyDelivered is not null && RemoveDelivered(chosen, alreadyDelivered) && chosen.Count == 0)
+        {
+            RecordSkipped(treeName, peer, LeafReReplaySkipReason.AlreadyDelivered);
+            return new LeafReReplayOutcome
+            {
+                RangesProcessed = ranges.Count,
+                SkipReason = LeafReReplaySkipReason.AlreadyDelivered,
+            };
+        }
+
         // 4. Apply the soft caps as whole units (single entries or complete
         //    atomic batches). Always ship at least one unit; never split a batch.
         var capped = ApplyCaps(chosen, maxEntries, maxBytes);
@@ -189,6 +210,26 @@ internal static class LeafReReplayer
             EntriesReReplayed = shipped,
             SkipReason = LeafReReplaySkipReason.None,
         };
+    }
+
+    private static bool RemoveDelivered(List<WalRecord> chosen, Func<WalRecord, bool> alreadyDelivered)
+    {
+        // An atomic batch is skipped only when every member is delivered, so a
+        // batch is never split by the filter.
+        HashSet<Guid>? undeliveredTx = null;
+        foreach (var e in chosen)
+        {
+            if (e.AtomicBatchSize > 0 && e.TransactionId != Guid.Empty && !alreadyDelivered(e))
+            {
+                undeliveredTx ??= [];
+                undeliveredTx.Add(e.TransactionId);
+            }
+        }
+
+        var removed = chosen.RemoveAll(e => e.AtomicBatchSize > 0 && e.TransactionId != Guid.Empty
+            ? undeliveredTx is null || !undeliveredTx.Contains(e.TransactionId)
+            : alreadyDelivered(e));
+        return removed > 0;
     }
 
     private static List<WalRecord> ApplyCaps(List<WalRecord> chosen, int maxEntries, long maxBytes)

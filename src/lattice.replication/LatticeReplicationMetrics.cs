@@ -1920,8 +1920,9 @@ public static class LatticeReplicationMetrics
     /// garbage-collected past the divergence point. Tagged by
     /// <see cref="TagTree"/>, <see cref="TagPeer"/>, and <see cref="TagReason"/>;
     /// the reason value is one of <see cref="LeafReReplaySkipDisabled"/>,
-    /// <see cref="LeafReReplaySkipRangeEmpty"/>, or
-    /// <see cref="LeafReReplaySkipWalTrimmed"/>. A
+    /// <see cref="LeafReReplaySkipRangeEmpty"/>,
+    /// <see cref="LeafReReplaySkipWalTrimmed"/>, or
+    /// <see cref="LeafReReplaySkipAlreadyDelivered"/>. A
     /// <see cref="LeafReReplaySkipWalTrimmed"/> skip is the operator-only alert
     /// signal: the repair cannot proceed from the WAL. It and a
     /// <see cref="LeafReReplaySkipRangeEmpty"/> skip over localised ranges hand
@@ -1966,6 +1967,16 @@ public static class LatticeReplicationMetrics
     public const string LeafReReplaySkipWalTrimmed = "wal_trimmed";
 
     /// <summary>
+    /// <see cref="TagReason"/> value on <see cref="LeafReReplaySkipped"/>: every
+    /// eligible entry in the localised ranges was already delivered to, and
+    /// accepted by, the peer while the peer's leaf digest for its range has not
+    /// changed since, so the receiver diverted it (for example a strict-ingest
+    /// dead letter) and re-shipping it cannot converge the range. Corresponds to
+    /// <see cref="LeafReReplaySkipReason.AlreadyDelivered"/>.
+    /// </summary>
+    public const string LeafReReplaySkipAlreadyDelivered = "already_delivered";
+
+    /// <summary>
     /// Maps a <see cref="LeafReReplaySkipReason"/> to its canonical
     /// <see cref="TagReason"/> string value for <see cref="LeafReReplaySkipped"/>.
     /// </summary>
@@ -1976,6 +1987,7 @@ public static class LatticeReplicationMetrics
         LeafReReplaySkipReason.Disabled => LeafReReplaySkipDisabled,
         LeafReReplaySkipReason.RangeEmpty => LeafReReplaySkipRangeEmpty,
         LeafReReplaySkipReason.WalTrimmed => LeafReReplaySkipWalTrimmed,
+        LeafReReplaySkipReason.AlreadyDelivered => LeafReReplaySkipAlreadyDelivered,
         _ => LeafReReplaySkipRangeEmpty,
     };
 
@@ -2028,8 +2040,9 @@ public static class LatticeReplicationMetrics
     /// or the scoped export yielded no committed entries. Tagged by
     /// <see cref="TagTree"/>, <see cref="TagPeer"/>, and <see cref="TagReason"/>;
     /// the reason value is one of <see cref="BootstrapFallbackSkipDisabled"/>,
-    /// <see cref="BootstrapFallbackSkipRangeEmpty"/>, or
-    /// <see cref="BootstrapFallbackSkipEmpty"/>. A
+    /// <see cref="BootstrapFallbackSkipRangeEmpty"/>,
+    /// <see cref="BootstrapFallbackSkipEmpty"/>, or
+    /// <see cref="BootstrapFallbackSkipAlreadyDelivered"/>. A
     /// <see cref="BootstrapFallbackSkipDisabled"/> skip is the operator-only
     /// signal: a divergence that re-replay could not repair from the WAL is
     /// available for the fallback, but the host has not opted in.
@@ -2071,6 +2084,15 @@ public static class LatticeReplicationMetrics
     public const string BootstrapFallbackSkipEmpty = "empty";
 
     /// <summary>
+    /// <see cref="TagReason"/> value on <see cref="BootstrapFallbackSkipped"/>:
+    /// every committed-projection entry in the divergent ranges was already
+    /// delivered to, and accepted by, the peer while the peer's leaf digest for
+    /// its range has not changed since, so the receiver diverted it. Corresponds
+    /// to <see cref="BootstrapFallbackSkipReason.AlreadyDelivered"/>.
+    /// </summary>
+    public const string BootstrapFallbackSkipAlreadyDelivered = "already_delivered";
+
+    /// <summary>
     /// Maps a <see cref="BootstrapFallbackSkipReason"/> to its canonical
     /// <see cref="TagReason"/> string value for
     /// <see cref="BootstrapFallbackSkipped"/>.
@@ -2082,6 +2104,7 @@ public static class LatticeReplicationMetrics
         BootstrapFallbackSkipReason.Disabled => BootstrapFallbackSkipDisabled,
         BootstrapFallbackSkipReason.RangeEmpty => BootstrapFallbackSkipRangeEmpty,
         BootstrapFallbackSkipReason.Empty => BootstrapFallbackSkipEmpty,
+        BootstrapFallbackSkipReason.AlreadyDelivered => BootstrapFallbackSkipAlreadyDelivered,
         _ => BootstrapFallbackSkipEmpty,
     };
 

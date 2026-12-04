@@ -50,6 +50,7 @@ internal static class MerkleWalkLocaliser
                 Localised = false,
                 LeavesLocalised = 0,
                 LocalisedRanges = Array.Empty<LeafReReplayRange>(),
+                LocalisedRemoteDigests = Array.Empty<LeafProjectionDigest>(),
                 DepthReached = 0,
                 AbortReason = MerkleWalkAbortReason.None,
                 BytesInspected = 0,
@@ -67,6 +68,7 @@ internal static class MerkleWalkLocaliser
                 Localised = false,
                 LeavesLocalised = 0,
                 LocalisedRanges = Array.Empty<LeafReReplayRange>(),
+                LocalisedRemoteDigests = Array.Empty<LeafProjectionDigest>(),
                 DepthReached = state.DepthReached,
                 AbortReason = state.Abort,
                 BytesInspected = state.BytesInspected,
@@ -81,6 +83,7 @@ internal static class MerkleWalkLocaliser
                 Localised = true,
                 LeavesLocalised = state.LeavesLocalised,
                 LocalisedRanges = state.Ranges,
+                LocalisedRemoteDigests = state.RemoteDigests,
                 DepthReached = state.DepthReached,
                 AbortReason = MerkleWalkAbortReason.None,
                 BytesInspected = state.BytesInspected,
@@ -94,6 +97,7 @@ internal static class MerkleWalkLocaliser
             Localised = false,
             LeavesLocalised = 0,
             LocalisedRanges = Array.Empty<LeafReReplayRange>(),
+                LocalisedRemoteDigests = Array.Empty<LeafProjectionDigest>(),
             DepthReached = state.DepthReached,
             AbortReason = MerkleWalkAbortReason.None,
             BytesInspected = state.BytesInspected,
@@ -166,6 +170,7 @@ internal static class MerkleWalkLocaliser
                     StartKey = rangeStart,
                     EndKey = rangeEnd,
                 });
+                state.RemoteDigests.Add(remote.Digest);
                 if (depth > state.DepthReached)
                 {
                     state.DepthReached = depth;
@@ -237,5 +242,7 @@ internal static class MerkleWalkLocaliser
         public int DepthReached;
         public long BytesInspected;
         public readonly List<LeafReReplayRange> Ranges = [];
+
+        public readonly List<LeafProjectionDigest> RemoteDigests = [];
     }
 }

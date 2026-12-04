@@ -20,8 +20,8 @@ receiver bootstrap drains from a peer's export - and is filed under the logical
 tree's id. A backup restore writes below the strict check and never produces an
 entry (see [strict-mode ingest](schema-enforcement.md#strict-mode-ingest)). With
 anti-entropy auto-remediation on (off by default), a diverted plain row stays a
-divergence and is re-shipped every probe round, but each re-delivery of the same
-source write rewrites its one record rather than filing another (see the source
+divergence, but repair re-ships it only after the peer's leaf digest for its range
+changes, and each re-delivery of the same source write rewrites its one record rather than filing another (see the source
 identity below; [#5714](https://github.com/NSTA1/Orleans.Lattice/issues/5714)).
 A dead-lettered
 entry of a replicated atomic batch is left out of that batch, and the receiver

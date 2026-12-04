@@ -43,6 +43,11 @@ internal static class BootstrapFallbackPlanner
     /// <param name="maxEntries">Soft cap on committed entries re-shipped per pass; always ships at least one.</param>
     /// <param name="maxBytes">Soft cap on the estimated re-shipped payload bytes per pass; always ships at least one.</param>
     /// <param name="cancellationToken">A token to observe for cancellation.</param>
+    /// <param name="alreadyDelivered">
+    /// Optional filter naming the rows the peer already accepted while its digest
+    /// for the row's range is unchanged (issue #5714). A matching row is not
+    /// re-shipped and does not count against the caps.
+    /// </param>
     /// <returns>The outcome of the pass.</returns>
     public static async Task<BootstrapFallbackOutcome> PlanAsync(
         string treeName,
@@ -53,7 +58,8 @@ internal static class BootstrapFallbackPlanner
         ILeafReReplaySink sink,
         int maxEntries,
         long maxBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<WalRecord, bool>? alreadyDelivered = null)
     {
         ArgumentNullException.ThrowIfNull(treeName);
         ArgumentNullException.ThrowIfNull(peer);
@@ -76,6 +82,7 @@ internal static class BootstrapFallbackPlanner
 
         var chosen = new List<WalRecord>();
         long bytes = 0;
+        var skippedDelivered = 0;
         await foreach (var entry in stream.Entries.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             // Committed rows only: skip prepared (not-yet-decided) saga rows and
@@ -110,6 +117,12 @@ internal static class BootstrapFallbackPlanner
                     ExpiresAtTicks = entry.ExpiresAtTicks,
                 };
 
+            if (alreadyDelivered is not null && alreadyDelivered(record))
+            {
+                skippedDelivered++;
+                continue;
+            }
+
             var est = EstimateBytes(record);
 
             // Always ship the first entry (list empty); thereafter stop once the
@@ -126,11 +139,14 @@ internal static class BootstrapFallbackPlanner
 
         if (chosen.Count == 0)
         {
-            RecordSkipped(treeName, peer, BootstrapFallbackSkipReason.Empty);
+            var reason = skippedDelivered > 0
+                ? BootstrapFallbackSkipReason.AlreadyDelivered
+                : BootstrapFallbackSkipReason.Empty;
+            RecordSkipped(treeName, peer, reason);
             return new BootstrapFallbackOutcome
             {
                 RangesProcessed = ranges.Count,
-                SkipReason = BootstrapFallbackSkipReason.Empty,
+                SkipReason = reason,
             };
         }
 
