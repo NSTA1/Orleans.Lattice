@@ -1697,6 +1697,80 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
+    /// Upper bound on sibling hops <see cref="AlignScanLandingLeafAsync"/> takes
+    /// to reach the leaf owning a seek key before it falls back to the edge leaf.
+    /// </summary>
+    private const int MaxScanLandingAlignHops = 64;
+
+    /// <summary>
+    /// Verifies that the leaf a scan page descended to for <paramref name="seekKey"/>
+    /// actually covers that key, and steps along the sibling chain toward the
+    /// owner when it does not (issue 5615).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A page walk reads its landing leaf and then its siblings in one direction
+    /// only, so a landing leaf on the wrong side of the seek key silently skips
+    /// the owner's rows: forward, a leaf whose low bound is above the seek key
+    /// drops <c>[seekKey, low)</c>; reverse, a leaf whose high bound is at or
+    /// below the (exclusive) seek key drops <c>[high, seekKey)</c>. Nothing
+    /// downstream can detect the gap - the chain watermark only rejects rows at
+    /// or behind what was already yielded - so the page completes cleanly with
+    /// keys missing. A stale cached route or an anomalous separator is enough
+    /// to cause it.
+    /// </para>
+    /// <para>
+    /// The correction only ever moves in the direction that widens what the
+    /// walk reads (left for forward, right for reverse). Every walk already
+    /// filters rows by its range bounds and chain watermark, so landing too
+    /// early costs reads but never correctness. A leaf with an unbounded edge
+    /// on the relevant side trivially covers the seek key. On a detected
+    /// misroute the routing cache is cleared so later descents re-read the
+    /// internal nodes.
+    /// </para>
+    /// </remarks>
+    private async Task<GrainId> AlignScanLandingLeafAsync(GrainId leafId, string seekKey, bool forward)
+    {
+        var hops = 0;
+        while (true)
+        {
+            var leaf = ResolveLeafGrain(leafId);
+            GrainId? step;
+            if (forward)
+            {
+                var link = await leaf.GetKeyRangeAndPrevSiblingAsync();
+                var low = link.KeyRange.LowKeyInclusive;
+                if (low is null || string.CompareOrdinal(low, seekKey) <= 0)
+                    break;
+                step = link.PrevSibling;
+            }
+            else
+            {
+                var link = await leaf.GetKeyRangeAndNextSiblingAsync();
+                var high = link.KeyRange.HighKeyExclusive;
+                if (high is null || string.CompareOrdinal(high, seekKey) >= 0)
+                    break;
+                step = link.NextSibling;
+            }
+
+            if (hops == 0)
+            {
+                _routingTableCache.Clear();
+                logger.LogWarning(
+                    "ShardRootGrain {Shard} scan descent for seek key '{SeekKey}' landed on leaf {Leaf}, which does not cover it ({Direction}); realigning along the sibling chain.",
+                    context.GrainId, seekKey, leafId, forward ? "forward" : "reverse");
+            }
+
+            if (step is null || ++hops > MaxScanLandingAlignHops)
+                return forward ? await TraverseToLeftmostLeafAsync() : await TraverseToRightmostLeafAsync();
+
+            leafId = await DescendToLeafAsync(step.Value, rightmost: forward);
+        }
+
+        return leafId;
+    }
+
+    /// <summary>
     /// Type-correcting edge descent for <see cref="TraverseToLeftmostLeafAsync"/>
     /// and <see cref="TraverseToRightmostLeafAsync"/>: if the flag-trusting edge
     /// walk stopped on a node that is not actually a leaf grain - a

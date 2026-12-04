@@ -4262,6 +4262,8 @@ internal sealed partial class ShardRootGrain(
         // flag could have steered the traversal onto an internal node; if so
         // re-descend to the leftmost leaf rather than blind-casting it.
         leafId = await DescendToLeafAsync(leafId, rightmost: false);
+        if (!state.State.RootIsLeaf && seekKey is not null)
+            leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: true);
         var keys = BeginScanPageRows<string>(scan, pageSize);
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-keys-seek] tree={TreeId} seek={seekKey ?? "-"} effectiveStart={effectiveStart ?? "-"} leaf={leafId}");
@@ -4451,6 +4453,8 @@ internal sealed partial class ShardRootGrain(
         // flag steered the traversal onto an internal node, re-descend to the
         // rightmost leaf rather than blind-casting it (issue 899).
         leafId = await DescendToLeafAsync(leafId, rightmost: true);
+        if (!state.State.RootIsLeaf && seekKey is not null)
+            leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: false);
         var keys = BeginScanPageRows<string>(scan, pageSize);
         HashSet<int>? movedSet = null;
         var chain = ScanChainCursor.Reverse();
@@ -4622,6 +4626,8 @@ internal sealed partial class ShardRootGrain(
         // leaf if a corrupt ChildrenAreLeaves flag returned an internal node
         // rather than blind-casting it (issue 899).
         leafId = await DescendToLeafAsync(leafId, rightmost: false);
+        if (!state.State.RootIsLeaf && seekKey is not null)
+            leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: true);
         scan.Phase = ScanPagePhase.LeafWalk;
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-entries-seek] tree={TreeId} seek={seekKey ?? "-"} effectiveStart={effectiveStart ?? "-"} leaf={leafId}");
@@ -4797,6 +4803,8 @@ internal sealed partial class ShardRootGrain(
         // leaf if a corrupt ChildrenAreLeaves flag returned an internal node
         // rather than blind-casting it (issue 899).
         leafId = await DescendToLeafAsync(leafId, rightmost: true);
+        if (!state.State.RootIsLeaf && seekKey is not null)
+            leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: false);
         scan.Phase = ScanPagePhase.LeafWalk;
         while (entries.Count < pageSize)
         {
@@ -4964,6 +4972,8 @@ internal sealed partial class ShardRootGrain(
         // Guard: re-descend to a real leaf if the start node is internal
         // (issue 899).
         leafId = await DescendToLeafAsync(leafId, rightmost: false);
+        if (!state.State.RootIsLeaf && seekKey is not null)
+            leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: true);
         scan.Phase = ScanPagePhase.LeafWalk;
         while (keys.Count < pageSize)
         {
@@ -5105,6 +5115,8 @@ internal sealed partial class ShardRootGrain(
         // Guard: re-descend to a real leaf if the start node is internal
         // (issue 899).
         leafId = await DescendToLeafAsync(leafId, rightmost: false);
+        if (!state.State.RootIsLeaf && seekKey is not null)
+            leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: true);
         scan.Phase = ScanPagePhase.LeafWalk;
         while (entries.Count < pageSize)
         {
