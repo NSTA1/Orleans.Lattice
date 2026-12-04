@@ -1967,14 +1967,22 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
         ThrowIfSystemDataTree(effectiveTreeId);
         await _authorizer.AuthorizeTreeAdminAsync(effectiveTreeId, cancellationToken).ConfigureAwait(false);
 
-        var tree = _grainFactory.GetGrain<ILattice>(effectiveTreeId);
-        await tree
-            .SetHistoryRetentionAsync(ToRetentionMode(mode), window, cancellationToken)
+        var engineMode = ToRetentionMode(mode);
+        await _grainFactory.GetGrain<ILattice>(effectiveTreeId)
+            .SetHistoryRetentionAsync(engineMode, window, cancellationToken)
             .ConfigureAwait(false);
 
-        // Read back the effective policy so the caller sees the resolved shape, mirroring
-        // how the snapshot verb returns the observable status after orchestrating.
-        var settings = await tree.GetHistoryRetentionAsync(cancellationToken).ConfigureAwait(false);
+        // The effective policy is computed from the values just written rather than
+        // read back: the registry stores the mode and window verbatim (a null clears
+        // the override), and the grain's read maps an absent mode to MetadataOnly and
+        // an absent window to zero. Reading back cost a tree-grain call plus a
+        // registry call per set, and a concurrent setter landing in between would
+        // have made the reply report someone else's write instead of this one.
+        var settings = new HistoryRetentionSettings
+        {
+            Mode = engineMode ?? HistoryRetentionMode.MetadataOnly,
+            Window = window ?? TimeSpan.Zero,
+        };
         return ToRetention(treeId, settings);
     }
 

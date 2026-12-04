@@ -11,8 +11,8 @@ namespace Orleans.Lattice.Api.TreeAdmin.Tests;
 /// verbs authorize whole-tree <c>Admin</c> fail-closed and reject a reserved system
 /// tree id; the retention read authorizes whole-tree <c>Read</c>. Each wraps the
 /// public <see cref="ILattice"/> surface: compaction bypasses the policy cooldown via
-/// the operator trigger, and retention-set reads the effective policy back after
-/// applying the change. Driven purely with substitutes and a hand-written access gate
+/// the operator trigger, and retention-set computes the effective policy from the
+/// values it applied rather than reading it back. Driven purely with substitutes and a hand-written access gate
 /// - no cluster.
 /// </summary>
 [TestFixture]
@@ -160,37 +160,40 @@ public sealed class LatticeTreeAdminCompactionTests
     // ----- SetHistoryRetention -----
 
     [Test]
-    public async Task SetHistoryRetentionAsync_admin_gated_applies_mapped_override_and_reads_back()
+    public async Task SetHistoryRetentionAsync_admin_gated_applies_mapped_override_without_reading_back()
     {
         var factory = Substitute.For<IGrainFactory>();
         var tree = WireTree(factory);
-        tree.GetHistoryRetentionAsync(Arg.Any<CancellationToken>())
-            .Returns(new HistoryRetentionSettings { Mode = HistoryRetentionMode.FullValue, Window = TimeSpan.FromDays(1) });
         var facade = Create(factory);
 
         var retention = await facade.SetHistoryRetentionAsync(TreeId, TreeHistoryRetentionMode.FullValue, TimeSpan.FromDays(1));
 
         await tree.Received(1).SetHistoryRetentionAsync(HistoryRetentionMode.FullValue, TimeSpan.FromDays(1), Arg.Any<CancellationToken>());
-        await tree.Received(1).GetHistoryRetentionAsync(Arg.Any<CancellationToken>());
+        await tree.DidNotReceive().GetHistoryRetentionAsync(Arg.Any<CancellationToken>());
         Assert.Multiple(() =>
         {
+            Assert.That(retention.TreeId, Is.EqualTo(TreeId));
             Assert.That(retention.Mode, Is.EqualTo(TreeHistoryRetentionMode.FullValue));
             Assert.That(retention.Window, Is.EqualTo(TimeSpan.FromDays(1)));
         });
     }
 
     [Test]
-    public async Task SetHistoryRetentionAsync_passes_null_overrides_through_to_clear()
+    public async Task SetHistoryRetentionAsync_passes_null_overrides_through_and_reports_defaults()
     {
         var factory = Substitute.For<IGrainFactory>();
         var tree = WireTree(factory);
-        tree.GetHistoryRetentionAsync(Arg.Any<CancellationToken>())
-            .Returns(new HistoryRetentionSettings { Mode = HistoryRetentionMode.MetadataOnly, Window = TimeSpan.Zero });
         var facade = Create(factory);
 
-        await facade.SetHistoryRetentionAsync(TreeId, null, null);
+        var retention = await facade.SetHistoryRetentionAsync(TreeId, null, null);
 
         await tree.Received(1).SetHistoryRetentionAsync(null, null, Arg.Any<CancellationToken>());
+        await tree.DidNotReceive().GetHistoryRetentionAsync(Arg.Any<CancellationToken>());
+        Assert.Multiple(() =>
+        {
+            Assert.That(retention.Mode, Is.EqualTo(TreeHistoryRetentionMode.MetadataOnly));
+            Assert.That(retention.Window, Is.EqualTo(TimeSpan.Zero));
+        });
     }
 
     [Test]

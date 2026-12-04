@@ -101,8 +101,9 @@ public partial class LatticeTagIndexRoundTripBatchingTests
             KeyMajorRow(TreeId, "k1", "red"),
             TagMajorRow("green", TreeId, "k1"),
             KeyMajorRow(TreeId, "k1", "green"),
+            "\0covered\0" + TreeId,
         ];
-        long[] expectedCounters = [1, 1, 4, 1];
+        long[] expectedCounters = [1, 1, 4, 1, 1];
 
         Assert.That(indexSlice.Entries.Select(e => e.Key), Is.EqualTo(expectedKeys));
         Assert.That(indexSlice.EntryDeltas, Is.Not.Null);
@@ -118,6 +119,29 @@ public partial class LatticeTagIndexRoundTripBatchingTests
                 Assert.That(state.Enables.Max(d => d.Counter), Is.EqualTo(expectedCounters[i]), expectedKeys[i]);
             });
         }
+    }
+
+    [TestCase(LatticeMergeMode.LwwRegister)]
+    [TestCase(LatticeMergeMode.OrFlag)]
+    [TestCase(LatticeMergeMode.RwFlag)]
+    public async Task Atomic_commit_stages_the_covered_marker_in_the_saga_once_per_tree(LatticeMergeMode mode)
+    {
+        var (tree, ctx, commits) = CreateAtomicFlagMode(mode);
+        var marker = "\0covered\0" + TreeId;
+
+        await ctx.CommitValueWithTagsAsync(TreeId, "k1", [1], ["red"], TagConsistency.Atomic, CancellationToken.None);
+        await ctx.CommitValueWithTagsAsync(TreeId, "k2", [2], ["red"], TagConsistency.Atomic, CancellationToken.None);
+
+        // The marker used to be a separate index-tree write after the first
+        // commit; it now rides the first saga and is never written directly.
+        Assert.Multiple(() =>
+        {
+            Assert.That(commits, Has.Count.EqualTo(2));
+            Assert.That(commits[0].Single(b => b.TreeId != TreeId).Entries.Select(e => e.Key), Does.Contain(marker));
+            Assert.That(commits[1].Single(b => b.TreeId != TreeId).Entries.Select(e => e.Key), Does.Not.Contain(marker));
+            Assert.That(tree.TotalWriteCalls, Is.Zero);
+            Assert.That(tree.CrdtDeltaKeys, Is.Empty);
+        });
     }
 
     [Test]

@@ -1137,7 +1137,7 @@ public interface ILatticeTreeAdmin
     /// the tree's registry entry and survives silo restarts. This configures retention
     /// only - it never trips a view rebuild and is absorbed forward (already-written rows
     /// keep their stamped shape; new rows adopt the new policy). Returns the effective
-    /// policy read back after the change.
+    /// policy the change established.
     /// </summary>
     /// <param name="treeId">The tree whose retention policy to set. Must not be <c>null</c> or empty.</param>
     /// <param name="mode">The retention mode for LWW value bytes, or <c>null</c> to clear the override.</param>
