@@ -52,6 +52,13 @@ internal sealed class LatticeCrossTreeTxGrain(
     private const string StateWriteGrainType = "cross-tree-tx";
 
     /// <summary>
+    /// How long, from <see cref="CrossTreeTxState.StartedAtTicks"/>, the
+    /// coordinator keeps retrying a prepare dispatch that faults before it
+    /// decides <see cref="CrossTreeTxPhase.Aborted"/> (issue #2304).
+    /// </summary>
+    internal static readonly TimeSpan PrepareDecideByDeadline = TimeSpan.FromMinutes(30);
+
+    /// <summary>
     /// Set once a coordinator state write loses an optimistic-concurrency
     /// (ETag) check (issue #3572). The write may have landed, so the cached
     /// ETag is stale and every later write would fail the same way: the
@@ -346,6 +353,7 @@ internal sealed class LatticeCrossTreeTxGrain(
         }
 
         CrossTreePrepareVote[] votes;
+        var pastDeadline = false;
         try
         {
             votes = await Task.WhenAll(voteTasks);
@@ -354,11 +362,32 @@ internal sealed class LatticeCrossTreeTxGrain(
         {
             // A participant threw rather than returning a vote (transient
             // routing/storage error). Leave the coordinator in Preparing so the
-            // keepalive reminder retries the whole prepare phase idempotently.
+            // keepalive reminder retries the whole prepare phase idempotently -
+            // until the decide-by deadline passes (issue #2304). Past it, a
+            // participant that still cannot vote counts as a nack and the
+            // saga aborts, so a participant that never answers cannot hold every
+            // prepared sibling's staged writes, and this coordinator, forever.
+            // Nothing is decided yet, so aborting is always safe; a participant
+            // that parks after the abort finalizes itself from its own keepalive.
+            if (!IsPastPrepareDeadline())
+            {
+                Logger.LogWarning(ex,
+                    "Cross-tree saga {OperationId} prepare dispatch faulted; will retry.",
+                    OperationId);
+                throw;
+            }
+
             Logger.LogWarning(ex,
-                "Cross-tree saga {OperationId} prepare dispatch faulted; will retry.",
+                "Cross-tree saga {OperationId} prepare dispatch faulted past its decide-by deadline; aborting.",
                 OperationId);
-            throw;
+            pastDeadline = true;
+            votes = new CrossTreePrepareVote[voteTasks.Length];
+            for (var i = 0; i < voteTasks.Length; i++)
+            {
+                votes[i] = voteTasks[i].IsCompletedSuccessfully
+                    ? voteTasks[i].Result
+                    : CrossTreePrepareVote.Failed;
+            }
         }
 
         var anyFailed = false;
@@ -396,14 +425,26 @@ internal sealed class LatticeCrossTreeTxGrain(
         {
             state.State.Phase = CrossTreeTxPhase.Aborted;
             state.State.Outcome = CrossTreeAtomicWriteOutcome.PreconditionFailed;
-            state.State.FailureMessage = anyFailed
-                ? $"Cross-tree atomic write '{OperationId}' aborted: a participating tree failed to prepare."
-                : null;
+            state.State.FailureMessage = pastDeadline
+                ? $"Cross-tree atomic write '{OperationId}' aborted: a participating tree did not prepare within {PrepareDecideByDeadline}."
+                : anyFailed
+                    ? $"Cross-tree atomic write '{OperationId}' aborted: a participating tree failed to prepare."
+                    : null;
         }
 
         _decisionUnconfirmed = true;
         await WriteCoordinatorStateAsync("decision");
         _decisionUnconfirmed = false;
+    }
+
+    /// <summary>
+    /// Whether <see cref="PrepareDecideByDeadline"/> has elapsed since the
+    /// saga started. A state with no recorded start never expires.
+    /// </summary>
+    private bool IsPastPrepareDeadline()
+    {
+        var started = state.State.StartedAtTicks;
+        return started > 0 && DateTime.UtcNow.Ticks - started > PrepareDecideByDeadline.Ticks;
     }
 
     /// <summary>
