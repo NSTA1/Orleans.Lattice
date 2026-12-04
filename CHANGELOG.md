@@ -30,6 +30,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Changed
 
+- **Performance - View maintainers batch view-tree writes.** Drain survivors and rebuild projections write non-expiring rows with one SetMany call instead of one call per key, and clearing a view generation issues a single range delete. ([#6303](https://github.com/NSTA1/Orleans.Lattice/pull/6303)) (`Orleans.Lattice`)
 - **Performance - Fewer registry hops on config and snapshot starts.** Setting a tree's event publishing or history retention calls the registry setter directly, registering only a missing tree, and a snapshot registers its destination in one call that also refuses an existing one. ([#6299](https://github.com/NSTA1/Orleans.Lattice/pull/6299)) (`Orleans.Lattice`)
 - **Performance - Stale-pending clears walk shards concurrently.** Reseed drain and peer decommission walk every shard's leaf chain at once, bounded at 32, instead of shard by shard; sagas still settle in the same order. ([#6299](https://github.com/NSTA1/Orleans.Lattice/pull/6299)) (`Orleans.Lattice.Replication`)
 

@@ -50,6 +50,16 @@ public sealed class ViewMaintainerHistoryAdmissionTests
                 rows[call.ArgAt<string>(0)] = call.ArgAt<byte[]>(1);
                 return Task.CompletedTask;
             });
+        tree.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                foreach (var (key, value) in call.ArgAt<List<KeyValuePair<string, byte[]>>>(0))
+                {
+                    rows[key] = value;
+                }
+
+                return Task.CompletedTask;
+            });
         tree.SetManyAtomicAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(),
                 Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(call =>

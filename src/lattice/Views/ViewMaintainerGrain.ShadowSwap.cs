@@ -367,6 +367,10 @@ internal sealed partial class ViewMaintainerGrain
         var sourceTree = grainFactory.GetGrain<ILattice>(walTreeId);
         var highest = HybridLogicalClock.Zero;
         var aggregationApplier = registration.IsAggregation ? CreateAggregationApplier(viewTree) : null;
+
+        // Point view writes are batched across source keys (see
+        // ViewRebuildWriteBuffer); the aggregation applier keeps its own ordered path.
+        var writeBuffer = aggregationApplier is null ? new ViewRebuildWriteBuffer(viewTree) : null;
         HistoryRetentionPolicy historyPolicy = default;
         var historyNowTicks = 0L;
         if (registration.Accumulative)
@@ -405,57 +409,72 @@ internal sealed partial class ViewMaintainerGrain
         var index = 0;
         await ReportMaintenanceProgressAsync(
             LatticeMaintenanceProgress.Projecting, 0, sourceKeys.Count, LatticeMaintenanceProgress.Keys);
-        await foreach (var versioned in BoundedFanOut.ReadAheadAsync(
-            sourceKeys,
-            RebuildFanOutWidth,
-            k => ReadStoredSourceValueAsync(sourceTreeId, walTreeId, k, cancellationToken),
-            cancellationToken))
+        try
         {
-            var key = sourceKeys[index++];
-            await ReportMaintenanceProgressAsync(
-                LatticeMaintenanceProgress.Projecting, index, sourceKeys.Count, LatticeMaintenanceProgress.Keys);
-            if (versioned.Value is null)
+            await foreach (var versioned in BoundedFanOut.ReadAheadAsync(
+                sourceKeys,
+                RebuildFanOutWidth,
+                k => ReadStoredSourceValueAsync(sourceTreeId, walTreeId, k, cancellationToken),
+                cancellationToken))
             {
-                continue;
-            }
-
-            var synthetic = new LatticeMutation
-            {
-                TreeId = sourceTreeId,
-                Kind = MutationKind.Set,
-                Key = key,
-                Value = versioned.Value,
-                Timestamp = versioned.Version,
-                ExpiresAtTicks = versioned.ExpiresAtTicks,
-                Category = MutationCategory.User,
-            };
-
-            if (aggregationApplier is not null)
-            {
-                foreach (var contribution in registration.AggregationProjection!.Project(ProjectionInput(registration, synthetic)))
+                var key = sourceKeys[index++];
+                await ReportMaintenanceProgressAsync(
+                    LatticeMaintenanceProgress.Projecting, index, sourceKeys.Count, LatticeMaintenanceProgress.Keys);
+                if (versioned.Value is null)
                 {
-                    await aggregationApplier.ApplyAsync(contribution, cancellationToken);
+                    continue;
+                }
+
+                var synthetic = new LatticeMutation
+                {
+                    TreeId = sourceTreeId,
+                    Kind = MutationKind.Set,
+                    Key = key,
+                    Value = versioned.Value,
+                    Timestamp = versioned.Version,
+                    ExpiresAtTicks = versioned.ExpiresAtTicks,
+                    Category = MutationCategory.User,
+                };
+
+                if (aggregationApplier is not null)
+                {
+                    foreach (var contribution in registration.AggregationProjection!.Project(ProjectionInput(registration, synthetic)))
+                    {
+                        await aggregationApplier.ApplyAsync(contribution, cancellationToken);
+                    }
+                }
+                else if (registration.Accumulative)
+                {
+                    foreach (var write in registration.Projection!.Project(ProjectionInput(registration, synthetic)))
+                    {
+                        await writeBuffer!.AddAsync(ShapeHistoryWrite(write, historyPolicy, historyNowTicks), cancellationToken);
+                    }
+                }
+                else
+                {
+                    foreach (var write in registration.Projection!.Project(ProjectionInput(registration, synthetic)))
+                    {
+                        await writeBuffer!.AddAsync(write, cancellationToken);
+                    }
+                }
+
+                if (versioned.Version > highest)
+                {
+                    highest = versioned.Version;
                 }
             }
-            else if (registration.Accumulative)
-            {
-                foreach (var write in registration.Projection!.Project(ProjectionInput(registration, synthetic)))
-                {
-                    await ApplyAsync(viewTree, ShapeHistoryWrite(write, historyPolicy, historyNowTicks), cancellationToken);
-                }
-            }
-            else
-            {
-                foreach (var write in registration.Projection!.Project(ProjectionInput(registration, synthetic)))
-                {
-                    await ApplyAsync(viewTree, write, cancellationToken);
-                }
-            }
 
-            if (versioned.Version > highest)
+            if (writeBuffer is not null)
             {
-                highest = versioned.Version;
+                await writeBuffer.FlushAsync(cancellationToken);
             }
+        }
+        catch when (writeBuffer is { Count: > 0 })
+        {
+            // Land what the serial form had already applied before the fault,
+            // without masking the fault itself.
+            await writeBuffer.TryFlushAsync(cancellationToken);
+            throw;
         }
 
         // Keep the active generation at 0 (stable tree id) and advance the resume
@@ -648,32 +667,66 @@ internal sealed partial class ViewMaintainerGrain
         // RebuildFanOutWidth of them changes only when each key is read, never
         // which value the projection sees or in what order it sees it.
         var index = start;
+        var writeBuffer = progress.AggregationApplier is null ? new ViewRebuildWriteBuffer(progress.ShadowTree) : null;
+        var projected = start;
         await ReportMaintenanceProgressAsync(
             LatticeMaintenanceProgress.Projecting, index, keys.Length, LatticeMaintenanceProgress.Keys);
-        await foreach (var versioned in BoundedFanOut.ReadAheadAsync(
-            new ArraySegment<string>(keys, start, count),
-            RebuildFanOutWidth,
-            k => ReadStoredSourceValueAsync(sourceTreeId, walTreeId, k, cancellationToken),
-            cancellationToken))
+        try
         {
-            var key = keys[index++];
-            await ReportMaintenanceProgressAsync(
-                LatticeMaintenanceProgress.Projecting, index, keys.Length, LatticeMaintenanceProgress.Keys);
-            if (versioned.Value is not null)
+            await foreach (var versioned in BoundedFanOut.ReadAheadAsync(
+                new ArraySegment<string>(keys, start, count),
+                RebuildFanOutWidth,
+                k => ReadStoredSourceValueAsync(sourceTreeId, walTreeId, k, cancellationToken),
+                cancellationToken))
             {
-                await ProjectShadowEntryAsync(progress, key, versioned, cancellationToken);
+                var key = keys[index++];
+                await ReportMaintenanceProgressAsync(
+                    LatticeMaintenanceProgress.Projecting, index, keys.Length, LatticeMaintenanceProgress.Keys);
+                if (versioned.Value is not null)
+                {
+                    await ProjectShadowEntryAsync(progress, writeBuffer, key, versioned, cancellationToken);
+                }
+
+                projected = index;
+
+                // Advance only past a fully-applied key: while writes are still
+                // buffered, the keys they came from are not applied yet.
+                if (writeBuffer is null || writeBuffer.Count == 0)
+                {
+                    progress.NextIndex = projected;
+                }
             }
 
-            // Advance only past a fully-applied key.
-            progress.NextIndex = index;
+            if (writeBuffer is not null)
+            {
+                await writeBuffer.FlushAsync(cancellationToken);
+                progress.NextIndex = projected;
+            }
+        }
+        catch when (writeBuffer is { Count: > 0 })
+        {
+            // A key failed to read or project. The serial form had already applied
+            // every earlier key (and the failing key's leading writes) by now, so
+            // land the buffer before surfacing the fault: the resume point - and
+            // the partial generation a decommission must clean up - stay as before.
+            if (await writeBuffer.TryFlushAsync(cancellationToken))
+            {
+                progress.NextIndex = projected;
+            }
+
+            throw;
         }
 
         return progress.NextIndex >= keys.Length;
     }
 
-    /// <summary>Re-projects one live source entry into the shadow tree.</summary>
+    /// <summary>
+    /// Re-projects one live source entry into the shadow tree. Point view writes
+    /// go through <paramref name="writeBuffer"/>; the caller flushes it.
+    /// </summary>
     private async Task ProjectShadowEntryAsync(
         ShadowBuildProgress progress,
+        ViewRebuildWriteBuffer? writeBuffer,
         string key,
         VersionedValue versioned,
         CancellationToken cancellationToken)
@@ -705,8 +758,7 @@ internal sealed partial class ViewMaintainerGrain
         {
             foreach (var write in registration.Projection!.Project(ProjectionInput(registration, synthetic)))
             {
-                await ApplyAsync(
-                    progress.ShadowTree,
+                await writeBuffer!.AddAsync(
                     ShapeHistoryWrite(write, progress.HistoryPolicy, progress.HistoryNowTicks),
                     cancellationToken);
             }
@@ -715,7 +767,7 @@ internal sealed partial class ViewMaintainerGrain
         {
             foreach (var write in registration.Projection!.Project(ProjectionInput(registration, synthetic)))
             {
-                await ApplyAsync(progress.ShadowTree, write, cancellationToken);
+                await writeBuffer!.AddAsync(write, cancellationToken);
             }
         }
 
@@ -796,13 +848,11 @@ internal sealed partial class ViewMaintainerGrain
 
     /// <summary>Deletes every key in <paramref name="tree"/> (including reserved aggregation rows).</summary>
     /// <remarks>
-    /// The deletes are issued in bounded overlapped waves rather than one at a
-    /// time. Every key was drained before the first delete is issued, so the
-    /// deletions are independent of one another and of the scan, and a per-key
-    /// delete is idempotent - which makes the wave's completion order immaterial
-    /// and leaves the deleted key set identical to the serial form. Clearing an
-    /// N-key generation previously cost N sequential round trips; it now costs
-    /// ceil(N / <see cref="RebuildFanOutWidth"/>) waves of them.
+    /// The keys are drained first and then removed with a single
+    /// <see cref="ILattice.DeleteRangeAsync"/> spanning them, so clearing an
+    /// N-key generation costs one range delete (one call per shard) instead of
+    /// N point deletes. The scan is still needed to find the span and to skip
+    /// the call on an empty tree.
     /// </remarks>
     private static async Task ClearTreeAsync(ILattice tree, CancellationToken cancellationToken)
     {
@@ -816,10 +866,36 @@ internal sealed partial class ViewMaintainerGrain
             keys.Add(key);
         }
 
-        await BoundedFanOut.ForEachAsync(
-            keys,
-            RebuildFanOutWidth,
-            key => tree.DeleteAsync(key, cancellationToken));
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        if (keys.Count == 1)
+        {
+            await tree.DeleteAsync(keys[0], cancellationToken);
+            return;
+        }
+
+        // One range delete fans out once per shard instead of one delete per key.
+        // [min, max + "\0") spans every scanned key ("\0" appended is the ordinal
+        // successor of max). This grain is the tree's only writer, so no other
+        // key can land inside the span while it is being cleared.
+        var min = keys[0];
+        var max = keys[0];
+        foreach (var key in keys)
+        {
+            if (string.CompareOrdinal(key, min) < 0)
+            {
+                min = key;
+            }
+            else if (string.CompareOrdinal(key, max) > 0)
+            {
+                max = key;
+            }
+        }
+
+        await tree.DeleteRangeAsync(min, max + "\0", cancellationToken);
     }
 
     /// <summary>

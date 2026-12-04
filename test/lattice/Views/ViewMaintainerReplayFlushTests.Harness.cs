@@ -86,6 +86,18 @@ public partial class ViewMaintainerReplayFlushTests
                     Snap();
                     return Task.CompletedTask;
                 });
+            tree.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    foreach (var (key, value) in call.ArgAt<List<KeyValuePair<string, byte[]>>>(0))
+                    {
+                        PointWrites.Add(key);
+                        Rows[key] = value;
+                    }
+
+                    Snap();
+                    return Task.CompletedTask;
+                });
             tree.DeleteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
                 .Returns(call =>
                 {

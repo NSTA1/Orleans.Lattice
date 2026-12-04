@@ -19,6 +19,10 @@ namespace Orleans.Lattice.Benchmark.Microbench;
 /// generation cost N sequential round trips. Every key was materialised before
 /// the first delete is issued and a per-key delete is idempotent, so the
 /// deletions are independent and their completion order is immaterial.
+/// (Historical: perf run 166 replaced those waves with one
+/// <c>DeleteRangeAsync</c> over the scanned key span, measured by
+/// <c>ViewWriteBatchingBenchmarks</c>; the clear lanes here now stand for the
+/// structurally identical purge sweep in (2).)
 /// </para>
 /// <para>
 /// (2) <c>ShardRootGrain.PurgeAsync</c> has the same shape over the internal
