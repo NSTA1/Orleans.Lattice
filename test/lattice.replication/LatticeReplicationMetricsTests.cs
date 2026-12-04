@@ -832,12 +832,14 @@ public class LatticeReplicationMetricsTests
             Assert.That(LatticeReplicationMetrics.LeafReReplaySkipDisabled, Is.EqualTo("disabled"));
             Assert.That(LatticeReplicationMetrics.LeafReReplaySkipRangeEmpty, Is.EqualTo("range_empty"));
             Assert.That(LatticeReplicationMetrics.LeafReReplaySkipWalTrimmed, Is.EqualTo("wal_trimmed"));
+            Assert.That(LatticeReplicationMetrics.LeafReReplaySkipAlreadyDelivered, Is.EqualTo("already_delivered"));
         });
     }
 
     [TestCase(LeafReReplaySkipReason.Disabled, "disabled")]
     [TestCase(LeafReReplaySkipReason.RangeEmpty, "range_empty")]
     [TestCase(LeafReReplaySkipReason.WalTrimmed, "wal_trimmed")]
+    [TestCase(LeafReReplaySkipReason.AlreadyDelivered, "already_delivered")]
     public void Leaf_rereplay_skip_reason_tag_maps_each_reason(LeafReReplaySkipReason reason, string expected)
     {
         Assert.That(LatticeReplicationMetrics.LeafReReplaySkipReasonTag(reason), Is.EqualTo(expected));
@@ -926,12 +928,14 @@ public class LatticeReplicationMetricsTests
             Assert.That(LatticeReplicationMetrics.BootstrapFallbackSkipDisabled, Is.EqualTo("disabled"));
             Assert.That(LatticeReplicationMetrics.BootstrapFallbackSkipRangeEmpty, Is.EqualTo("range_empty"));
             Assert.That(LatticeReplicationMetrics.BootstrapFallbackSkipEmpty, Is.EqualTo("empty"));
+            Assert.That(LatticeReplicationMetrics.BootstrapFallbackSkipAlreadyDelivered, Is.EqualTo("already_delivered"));
         });
     }
 
     [TestCase(BootstrapFallbackSkipReason.Disabled, "disabled")]
     [TestCase(BootstrapFallbackSkipReason.RangeEmpty, "range_empty")]
     [TestCase(BootstrapFallbackSkipReason.Empty, "empty")]
+    [TestCase(BootstrapFallbackSkipReason.AlreadyDelivered, "already_delivered")]
     public void Bootstrap_fallback_skip_reason_tag_maps_each_reason(
         BootstrapFallbackSkipReason reason, string expected)
     {

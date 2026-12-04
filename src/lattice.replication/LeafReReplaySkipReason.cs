@@ -36,4 +36,14 @@ public enum LeafReReplaySkipReason
     /// alert signal.
     /// </summary>
     WalTrimmed = 3,
+
+    /// <summary>
+    /// Every eligible entry in the localised ranges was already delivered to, and
+    /// accepted by, the peer while the peer's leaf digest for that range has not
+    /// changed since - the receiver diverted it (for example a strict-ingest dead
+    /// letter) rather than applying it, so re-shipping it again cannot converge the
+    /// range. The divergence is accounted for; the pass ships nothing and is not a
+    /// remediation failure (issue #5714).
+    /// </summary>
+    AlreadyDelivered = 4,
 }

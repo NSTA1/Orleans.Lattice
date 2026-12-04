@@ -29,6 +29,18 @@ public readonly record struct MerkleWalkOutcome
     public IReadOnlyList<LeafReReplayRange> LocalisedRanges { get; init; }
 
     /// <summary>
+    /// The peer's projection digest for each localised leaf, index-aligned with
+    /// <see cref="LocalisedRanges"/>. The repair stage uses it to recognise a
+    /// range whose peer state has not changed since entries were last delivered
+    /// to it, so rows the peer accepted but diverted (for example strict-ingest
+    /// dead letters) are not re-shipped on every probe round. Never
+    /// <see langword="null"/> on a value produced by
+    /// <see cref="Grains.MerkleWalkLocaliser"/>; a default-constructed outcome
+    /// leaves it <see langword="null"/>.
+    /// </summary>
+    public IReadOnlyList<LeafProjectionDigest> LocalisedRemoteDigests { get; init; }
+
+    /// <summary>
     /// The deepest level reached in the internal-node tree (<c>0</c> at the
     /// shard root).
     /// </summary>

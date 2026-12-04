@@ -9,7 +9,7 @@ namespace Orleans.Lattice.Replication.Tests.Grains;
 
 /// <summary>Tests for the targeted leaf re-replay repair engine.</summary>
 [TestFixture]
-public sealed class LeafReReplayerTests
+public sealed partial class LeafReReplayerTests
 {
     private const string Tree = "orders";
     private const string Peer = "cluster-b";
@@ -48,13 +48,14 @@ public sealed class LeafReReplayerTests
         HybridLogicalClock peerCursor,
         int maxEntries = 4096,
         long maxBytes = 1024 * 1024,
-        bool ackAccepted = true)
+        bool ackAccepted = true,
+        Func<WalRecord, bool>? alreadyDelivered = null)
     {
         var source = new StubSource(read);
         var sink = new RecordingSink(ackAccepted);
 
         var outcome = await LeafReReplayer.ReplayAsync(
-            Tree, Peer, Origin, ranges, peerCursor, source, sink, maxEntries, maxBytes, CancellationToken.None);
+            Tree, Peer, Origin, ranges, peerCursor, source, sink, maxEntries, maxBytes, CancellationToken.None, alreadyDelivered);
 
         return (outcome, sink);
     }

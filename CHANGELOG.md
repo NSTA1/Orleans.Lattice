@@ -41,6 +41,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Replication - Repair stops re-shipping dead-lettered rows.** Anti-entropy repair no longer re-ships, every probe round, rows a peer already accepted under its current leaf digest, such as writes its strict schema dead-lettered; a changed peer digest re-enables shipping. ([#5714](https://github.com/NSTA1/Orleans.Lattice/issues/5714)) (`Orleans.Lattice.Replication`)
 - **Shard - Split cooldown saturates instead of faulting.** A `HotShardSplitCooldown` of `TimeSpan.MaxValue` now parks a split shard at the latest representable instant instead of throwing on every sampling pass that selects a hot shard. ([#6308](https://github.com/NSTA1/Orleans.Lattice/pull/6308)) (`Orleans.Lattice`)
 - **Atomic - Saga decision deadline saturates instead of faulting.** A `ResponseTimeout` of `TimeSpan.MaxValue` now imposes no saga decision deadline instead of throwing on every saga decision. ([#6308](https://github.com/NSTA1/Orleans.Lattice/pull/6308)) (`Orleans.Lattice`)
 - **Core - Tree recovery deadline saturates instead of faulting.** A `SoftDeleteDuration` of `TimeSpan.MaxValue` now reports the latest representable recovery deadline instead of failing every deletion status read. ([#6308](https://github.com/NSTA1/Orleans.Lattice/pull/6308)) (`Orleans.Lattice`)

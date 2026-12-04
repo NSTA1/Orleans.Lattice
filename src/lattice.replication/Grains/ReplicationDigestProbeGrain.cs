@@ -86,6 +86,11 @@ internal sealed class ReplicationDigestProbeGrain(
     /// </summary>
     private readonly RemediationGuard _remediationGuard = new();
 
+    // The row identities a repair pass already delivered to each peer, keyed by
+    // the peer's leaf digest, so a row the peer accepted but did not store (a
+    // strict-ingest dead letter) is not re-shipped every round (#5714).
+    private readonly DeliveredIdentityMemory _delivered = new();
+
     /// <summary>
     /// Set once the local digest read reports projection-digest
     /// maintenance is permanently disabled (latched) for the tree. While
@@ -224,6 +229,10 @@ internal sealed class ReplicationDigestProbeGrain(
             return;
         }
 
+        // Delivered-identity memory (#5714) never outlives a departed peer or a
+        // retired shard.
+        _delivered.Retain(peers, shardIndices);
+
         var lattice = _grainFactory.GetGrain<ILattice>(TreeName);
         var latched = false;
 
@@ -309,6 +318,13 @@ internal sealed class ReplicationDigestProbeGrain(
                     }
 
                     RecordCompared(TreeName, shard, peer, outcome);
+                    if (outcome == DigestProbeOutcome.Match)
+                    {
+                        // Converged: nothing is left to repair, so nothing
+                        // delivered needs remembering.
+                        _delivered.Forget(peer, shard);
+                    }
+
                     if (outcome == DigestProbeOutcome.Mismatch)
                     {
                         RecordMismatch(TreeName, shard, peer);
@@ -485,7 +501,8 @@ internal sealed class ReplicationDigestProbeGrain(
             // gated. Strictly opt-in and best-effort.
             if (outcome.Localised && outcome.LocalisedRanges is { Count: > 0 } ranges)
             {
-                await TryRemediateAsync(options, peer, physicalTreeId, ranges).ConfigureAwait(true);
+                var delivered = _delivered.Begin(peer, shard, ranges, outcome.LocalisedRemoteDigests);
+                await TryRemediateAsync(options, peer, physicalTreeId, ranges, delivered).ConfigureAwait(true);
             }
         }
         catch (Exception ex)
@@ -523,11 +540,16 @@ internal sealed class ReplicationDigestProbeGrain(
     /// re-replay reads is keyed by it, not by the logical tree name.
     /// </param>
     /// <param name="ranges">The localised diverging leaf covering ranges.</param>
+    /// <param name="delivered">
+    /// The rows already delivered to the peer under its current digests; both
+    /// repair helpers skip them and record what they ship into it (#5714).
+    /// </param>
     private async Task TryRemediateAsync(
         LatticeReplicationOptions options,
         string peer,
         string physicalTreeId,
-        IReadOnlyList<LeafReReplayRange> ranges)
+        IReadOnlyList<LeafReReplayRange> ranges,
+        DeliveredIdentityMemory.Scope delivered)
     {
         // Master gate: all automatic remediation is opt-in. Detection has
         // already fired; this gate only suppresses the repair actions.
@@ -560,7 +582,7 @@ internal sealed class ReplicationDigestProbeGrain(
         var failed = false;
         try
         {
-            var (reReplay, reReplayFaulted) = await TryReReplayLeavesAsync(options, peer, physicalTreeId, ranges).ConfigureAwait(true);
+            var (reReplay, reReplayFaulted) = await TryReReplayLeavesAsync(options, peer, physicalTreeId, ranges, delivered).ConfigureAwait(true);
             entriesShipped += reReplay.EntriesReReplayed;
 
             // A pass that selected candidates but re-shipped nothing is a
@@ -583,16 +605,25 @@ internal sealed class ReplicationDigestProbeGrain(
             //     cursor blind spot - a later write already advanced the peer's
             //     high-water-mark past an older gap of never-shipped entries, so
             //     the `Timestamp > peerCursor` selection filtered them all out.
+            //   - AlreadyDelivered: every eligible WAL entry was already accepted
+            //     under the peer's current digest, so the WAL cannot converge the
+            //     range; the fallback gets the chance to ship live rows it has
+            //     not yet delivered (#5714).
             // The fallback re-derives the committed projection of just the
             // divergent ranges from the live tree, which is immune to both the
             // WAL trim and the cursor filter, so it ships those orphans; the
             // receiver applies them because it has no point-write HLC drop
             // threshold (neither the incremental per-origin diagonal, #1060,
-            // nor a snapshot-pinned floor, #4463).
+            // nor a snapshot-pinned floor, #4463). A fallback whose every row was
+            // already delivered under the peer's current digest ships nothing and
+            // is not attempted, so it counts neither as a failure nor as shipped:
+            // the remaining divergence is rows the peer accepted but did not
+            // store, such as strict-ingest dead letters, which no re-ship heals.
             if (reReplay.SkipReason is LeafReReplaySkipReason.WalTrimmed
-                or LeafReReplaySkipReason.RangeEmpty)
+                or LeafReReplaySkipReason.RangeEmpty
+                or LeafReReplaySkipReason.AlreadyDelivered)
             {
-                var (fallback, fallbackFaulted) = await TryBootstrapFallbackAsync(options, peer, ranges).ConfigureAwait(true);
+                var (fallback, fallbackFaulted) = await TryBootstrapFallbackAsync(options, peer, ranges, delivered).ConfigureAwait(true);
                 entriesShipped += fallback.EntriesShipped;
                 failed |= fallbackFaulted || (fallback.Attempted && fallback.EntriesShipped == 0);
             }
@@ -675,6 +706,7 @@ internal sealed class ReplicationDigestProbeGrain(
     /// re-ship rows the live tree no longer holds and miss the live divergence.
     /// </param>
     /// <param name="ranges">The localised diverging leaf covering ranges.</param>
+    /// <param name="delivered">The rows already delivered to the peer under its current digests.</param>
     /// <returns>
     /// The re-replay outcome. A <see cref="LeafReReplaySkipReason.WalTrimmed"/>
     /// or <see cref="LeafReReplaySkipReason.RangeEmpty"/> skip reason signals
@@ -688,7 +720,8 @@ internal sealed class ReplicationDigestProbeGrain(
         LatticeReplicationOptions options,
         string peer,
         string physicalTreeId,
-        IReadOnlyList<LeafReReplayRange> ranges)
+        IReadOnlyList<LeafReReplayRange> ranges,
+        DeliveredIdentityMemory.Scope delivered)
     {
         if (!options.LeafReReplayEnabled)
         {
@@ -714,7 +747,9 @@ internal sealed class ReplicationDigestProbeGrain(
             var partitionCount = Math.Max(1, options.ReplogPartitions);
             var pageSize = Math.Max(1, options.ShipPartitionPageSize);
             var walSource = new WalGrainReReplaySource(_grainFactory, physicalTreeId, partitionCount, pageSize);
-            var sink = new TransportLeafReReplaySink(_replicationTransport, _batchEncoder, _mergeModeResolver, originClusterId);
+            var sink = new DeliveredIdentityMemory.RecordingSink(
+                new TransportLeafReReplaySink(_replicationTransport, _batchEncoder, _mergeModeResolver, originClusterId),
+                delivered);
 
             var outcome = await LeafReReplayer.ReplayAsync(
                 TreeName,
@@ -726,7 +761,8 @@ internal sealed class ReplicationDigestProbeGrain(
                 sink,
                 options.LeafReReplayMaxEntries,
                 options.LeafReReplayMaxBytes,
-                CancellationToken.None).ConfigureAwait(true);
+                CancellationToken.None,
+                delivered.IsDelivered).ConfigureAwait(true);
             return (outcome, false);
         }
         catch (Exception ex)
@@ -756,6 +792,7 @@ internal sealed class ReplicationDigestProbeGrain(
     /// <param name="options">The resolved per-tree replication options.</param>
     /// <param name="peer">The diverged peer cluster id.</param>
     /// <param name="ranges">The localised divergent leaf covering ranges.</param>
+    /// <param name="delivered">The rows already delivered to the peer under its current digests.</param>
     /// <returns>
     /// The fallback outcome. A disabled fallback returns a
     /// <see cref="BootstrapFallbackSkipReason.Disabled"/> outcome; a
@@ -766,7 +803,8 @@ internal sealed class ReplicationDigestProbeGrain(
     private async Task<(BootstrapFallbackOutcome Outcome, bool Faulted)> TryBootstrapFallbackAsync(
         LatticeReplicationOptions options,
         string peer,
-        IReadOnlyList<LeafReReplayRange> ranges)
+        IReadOnlyList<LeafReReplayRange> ranges,
+        DeliveredIdentityMemory.Scope delivered)
     {
         if (!options.BootstrapFallbackEnabled)
         {
@@ -785,7 +823,9 @@ internal sealed class ReplicationDigestProbeGrain(
         try
         {
             var originClusterId = options.ClusterId;
-            var sink = new TransportLeafReReplaySink(_replicationTransport, _batchEncoder, _mergeModeResolver, originClusterId);
+            var sink = new DeliveredIdentityMemory.RecordingSink(
+                new TransportLeafReReplaySink(_replicationTransport, _batchEncoder, _mergeModeResolver, originClusterId),
+                delivered);
 
             var outcome = await BootstrapFallbackPlanner.PlanAsync(
                 TreeName,
@@ -796,7 +836,8 @@ internal sealed class ReplicationDigestProbeGrain(
                 sink,
                 options.BootstrapFallbackMaxEntries,
                 options.BootstrapFallbackMaxBytes,
-                CancellationToken.None).ConfigureAwait(true);
+                CancellationToken.None,
+                delivered.IsDelivered).ConfigureAwait(true);
             return (outcome, false);
         }
         catch (Exception ex)

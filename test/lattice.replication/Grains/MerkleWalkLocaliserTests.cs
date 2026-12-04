@@ -38,6 +38,7 @@ public sealed class MerkleWalkLocaliserTests
         Assert.That(transport.Calls, Is.Zero);
         Assert.That(outcome.LocalisedRanges, Is.Not.Null);
         Assert.That(outcome.LocalisedRanges, Is.Empty);
+        Assert.That(outcome.LocalisedRemoteDigests, Is.Empty);
     }
 
     [Test]
@@ -153,6 +154,11 @@ public sealed class MerkleWalkLocaliserTests
         Assert.That(outcome.LocalisedRanges, Has.Count.EqualTo(1));
         Assert.That(outcome.LocalisedRanges.Single().StartKey, Is.EqualTo("m"));
         Assert.That(outcome.LocalisedRanges.Single().EndKey, Is.Null);
+
+        // The peer's digest for that range is carried index-aligned so repair can
+        // tell when the peer's leaf has changed since a row was delivered (#5714).
+        Assert.That(outcome.LocalisedRemoteDigests, Has.Count.EqualTo(1));
+        Assert.That(outcome.LocalisedRemoteDigests.Single().Hash.ToArray(), Is.EqualTo(new byte[] { 8, 8 }));
     }
 
     [Test]

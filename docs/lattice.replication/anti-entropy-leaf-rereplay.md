@@ -68,7 +68,7 @@ Counters on the `orleans.lattice.replication` meter:
 | `orleans.lattice.replication.leaf_rereplay.entries` | `tree`, `peer`, `tenant` | By the number of WAL entries re-shipped to the peer in a pass. |
 | `orleans.lattice.replication.leaf_rereplay.skipped` | `tree`, `peer`, `reason`, `tenant` | Once per pass that skipped without re-shipping. |
 
-Skip reasons: `disabled` (the feature is off), `range_empty` (the localised range yielded no candidate entries), and `wal_trimmed` (the operator-only alert: the WAL was GC'd past the divergence point).
+Skip reasons: `disabled` (the feature is off), `range_empty` (the localised range yielded no candidate entries), `wal_trimmed` (the operator-only alert: the WAL was GC'd past the divergence point), and `already_delivered` (every candidate was already accepted by the peer under its current leaf digest, so re-shipping it cannot converge the range - for example a row the peer's strict schema dead-lettered; the pass hands off to the bootstrap fallback like `range_empty`, and a later change of the peer's digest makes those entries eligible again, [#5714](https://github.com/NSTA1/Orleans.Lattice/issues/5714)).
 
 The metric-name constants and the skip-reason mapping are exposed for dashboards built from the public surface:
 

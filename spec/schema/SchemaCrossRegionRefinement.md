@@ -199,10 +199,12 @@ shipped in the 10.3.0 release.
   per row. Instead a replicated diversion's record is keyed by the source write's
   origin cluster and clock (#5714), so a re-diversion rewrites the one record and
   the module checks that a divergence is accounted for exactly once (`Rediverted`).
-  Anti-entropy repair, whose digest diff does not exclude dead-lettered keys, still
-  re-ships such a row every probe round once auto-remediation is enabled (it is off
-  by default), bounded by the remediation rate cap and breaker; the model's repair
-  allows that re-ship but does not count it. And a row diverted only because its
+  Anti-entropy repair, whose digest diff does not exclude dead-lettered keys, ships
+  such a row once per change of the peer's leaf digest rather than every probe round:
+  the sender remembers the identities the peer accepted under its current digest for
+  the range and omits them until that digest changes (#5714). The model's repair
+  allows a re-ship at any time but does not count it, so this omission is a
+  refinement of it. And a row diverted only because its
   stamp was unservable is admitted once the receiver's catalog serves it, while its
   dead letter still stands; the model's repair and import take a diverted row only
   while the receiver would still refuse it. A refused body is never admitted by any

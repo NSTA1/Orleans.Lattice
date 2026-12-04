@@ -53,13 +53,14 @@ public sealed class BootstrapFallbackPlannerTests
         IReadOnlyList<LeafReReplayRange> ranges,
         int maxEntries = 4096,
         long maxBytes = 1024 * 1024,
-        bool ackAccepted = true)
+        bool ackAccepted = true,
+        Func<WalRecord, bool>? alreadyDelivered = null)
     {
         var provider = new StubProvider(entries);
         var sink = new RecordingSink(ackAccepted);
 
         var outcome = await BootstrapFallbackPlanner.PlanAsync(
-            Tree, Peer, Origin, ranges, provider, sink, maxEntries, maxBytes, CancellationToken.None);
+            Tree, Peer, Origin, ranges, provider, sink, maxEntries, maxBytes, CancellationToken.None, alreadyDelivered);
 
         return (outcome, sink);
     }
@@ -111,6 +112,42 @@ public sealed class BootstrapFallbackPlannerTests
             && (string?)t.Value == LatticeReplicationMetrics.BootstrapFallbackSkipEmpty));
     }
 
+    [Test]
+    public async Task PlanAsync_every_entry_already_delivered_skips_already_delivered()
+    {
+        // Issue #5714: rows the peer accepted but diverted under its current
+        // digest are not re-shipped every probe round.
+        using var skipped = new MeterCollector<long>(
+            LatticeReplicationMetrics.MeterName, LatticeReplicationMetrics.BootstrapFallbackSkippedName);
+
+        var (outcome, sink) = await RunAsync(
+            new[] { Committed("b", 150), Committed("c", 160) }, new[] { Range(null, null) },
+            alreadyDelivered: _ => true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Attempted, Is.False);
+            Assert.That(outcome.SkipReason, Is.EqualTo(BootstrapFallbackSkipReason.AlreadyDelivered));
+            Assert.That(sink.Calls, Is.Zero);
+        });
+        Assert.That(skipped.Measurements.Single().Tags, Has.Some.Matches<KeyValuePair<string, object?>>(t =>
+            t.Key == LatticeReplicationMetrics.TagReason
+            && (string?)t.Value == LatticeReplicationMetrics.BootstrapFallbackSkipAlreadyDelivered));
+    }
+
+    [Test]
+    public async Task PlanAsync_ships_only_the_entries_not_already_delivered()
+    {
+        var (outcome, sink) = await RunAsync(
+            new[] { Committed("b", 150), Committed("c", 160) }, new[] { Range(null, null) },
+            alreadyDelivered: e => e.Key == "b");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Attempted, Is.True);
+            Assert.That(sink.LastEntries.Select(e => e.Key), Is.EqualTo(new[] { "c" }));
+        });
+    }
     [Test]
     public async Task PlanAsync_reships_in_range_committed_entries()
     {
