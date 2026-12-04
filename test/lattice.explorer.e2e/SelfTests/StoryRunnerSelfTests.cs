@@ -123,7 +123,7 @@ public sealed class StoryRunnerSelfTests
             StubStory.Producer,
             _ =>
             {
-                Assert.Ignore("KNOWN DEFECT #5569: stub");
+                Assert.Ignore("KNOWN DEFECT #0000: stub");
                 return Task.CompletedTask;
             },
             _ => Task.CompletedTask);
@@ -139,7 +139,7 @@ public sealed class StoryRunnerSelfTests
         Assert.Multiple(() =>
         {
             Assert.That(results[StubStory.Producer].Status, Is.EqualTo(ChapterStatus.Ignored));
-            Assert.That(results[StubStory.Producer].Detail, Does.Contain("#5569"));
+            Assert.That(results[StubStory.Producer].Detail, Does.Contain("#0000"));
             Assert.That(results[StubStory.Producer].Holds, Is.False);
             Assert.That(results[StubStory.Consumer].Status, Is.EqualTo(ChapterStatus.Blocked));
         });

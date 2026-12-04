@@ -10,7 +10,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys;
 /// not load", ...), so a wait ends on either, never on a fixed guess shorter than the read: the
 /// bound is three 30-second server timeouts (the first attempt and the state client's two transient
 /// retries) and margin, the bound U4's waits use (#5737). On a healthy estate the result draws at
-/// once; the bound only matters under the replay-permit starvation of #5569.
+/// once; the bound only matters on a slow or contended estate.
 /// </summary>
 internal static class PanelSettled
 {
