@@ -56,7 +56,9 @@ internal static class LatticeSagaDecisionDeadlineContext
     /// The decide-by deadline for a saga call issued now by a grain whose own
     /// caller times out after <paramref name="responseTimeout"/>: the timeout
     /// less a tenth (at least one second, at most half) for the time the
-    /// caller's request spent queued and in transit before it arrived.
+    /// caller's request spent queued and in transit before it arrived. Returns
+    /// 0 (no deadline) for a non-positive or infinite timeout, and for one so
+    /// long the deadline would pass <see cref="DateTime.MaxValue"/>.
     /// </summary>
     public static long DeadlineFor(TimeSpan responseTimeout, DateTime utcNow)
     {
@@ -66,7 +68,15 @@ internal static class LatticeSagaDecisionDeadlineContext
         var marginTicks = Math.Min(
             Math.Max(responseTimeout.Ticks / 10, TimeSpan.TicksPerSecond),
             responseTimeout.Ticks / 2);
-        return (utcNow + responseTimeout - TimeSpan.FromTicks(marginTicks)).Ticks;
+        var window = responseTimeout - TimeSpan.FromTicks(marginTicks);
+
+        // A timeout too long to land on the calendar, such as TimeSpan.MaxValue,
+        // is as unbounded as an infinite one: the caller never gives up, so there
+        // is no deadline to stamp (and adding it to utcNow would throw).
+        if (window >= DateTime.MaxValue - utcNow)
+            return 0;
+
+        return (utcNow + window).Ticks;
     }
 
     /// <summary>

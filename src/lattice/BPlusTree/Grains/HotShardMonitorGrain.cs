@@ -775,11 +775,17 @@ internal sealed class HotShardMonitorGrain(
             // coordinator runs independently and persists its own state, so
             // multiple splits proceed in parallel without coordination on this
             // monitor grain.
+            // Saturate rather than overflow: a "never re-split" cooldown such as
+            // TimeSpan.MaxValue would otherwise throw on every pass and wedge
+            // auto-split for the whole tree.
+            var cooldownUntilUtc = options.HotShardSplitCooldown >= DateTime.MaxValue - nowUtc
+                ? DateTime.MaxValue
+                : nowUtc + options.HotShardSplitCooldown;
             var triggers = new List<Task>(triggerCount);
             for (int i = 0; i < triggerCount; i++)
                 triggers.Add(TriggerSplitAsync(
                     physicalShards[candidates[i].Position], candidates[i].Rate, threshold,
-                    nowUtc + options.HotShardSplitCooldown));
+                    cooldownUntilUtc));
 
             await Task.WhenAll(triggers);
         }

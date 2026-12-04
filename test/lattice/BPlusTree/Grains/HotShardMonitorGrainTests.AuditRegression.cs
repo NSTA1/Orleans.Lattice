@@ -37,4 +37,26 @@ public partial class HotShardMonitorGrainTests
         Assert.That(cooldowns.ContainsKey(99), Is.False,
             "Cooldown entry for a shard index no longer in the ShardMap must be pruned.");
     }
+
+    [Test]
+    public async Task RunSamplingPass_saturates_an_unbounded_split_cooldown()
+    {
+        var opts = new LatticeOptions
+        {
+            AutoSplitMinTreeAge = TimeSpan.Zero,
+            HotShardOpsPerSecondThreshold = 100,
+            MaxConcurrentAutoSplits = 2,
+            HotShardSplitCooldown = TimeSpan.MaxValue,
+        };
+        var (grain, _, _, splitGrain, _, shardOf, _) = CreateGrain(options: opts);
+        shardOf(1).StubHotness(new ShardHotness { Reads = 10_000, Writes = 0, Window = TimeSpan.FromSeconds(10) });
+
+        Assert.That(async () => await grain.RunSamplingPassAsync(), Throws.Nothing);
+
+        await splitGrain.Received(1).SplitAsync(1);
+        var cooldowns = (Dictionary<int, DateTime>)typeof(HotShardMonitorGrain)
+            .GetField("_shardCooldownUntilUtc", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(grain)!;
+        Assert.That(cooldowns[1], Is.EqualTo(DateTime.MaxValue));
+    }
 }
