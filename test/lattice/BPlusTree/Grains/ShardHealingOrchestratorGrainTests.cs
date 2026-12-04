@@ -592,6 +592,24 @@ public partial class ShardHealingOrchestratorGrainTests
     }
 
     [Test]
+    public async Task A_maximal_cooldown_saturates_instead_of_faulting_the_pass()
+    {
+        var h = CreateGrain(physicalShardCount: 8, baseShardCount: 2,
+            options: new LatticeOptions { ShardHealingCooldown = TimeSpan.MaxValue });
+        h.ShardOf(3).IsSplittingAsync().Returns(true);
+        await h.Grain.RunHealingPassAsync();
+        h.ShardOf(3).IsSplittingAsync().Returns(false);
+
+        await h.Grain.RunHealingPassAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.State.State.CooldownUntilUtc, Is.EqualTo(DateTime.MaxValue));
+            Assert.That(h.State.State.LastDecision, Is.EqualTo(ShardHealingDecision.Cooldown));
+        });
+    }
+
+    [Test]
     public async Task A_zero_cooldown_leaves_only_the_skew_dead_band()
     {
         var h = CreateGrain(physicalShardCount: 8, baseShardCount: 2,

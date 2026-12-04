@@ -149,7 +149,9 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
         // is cheap because it never reaches the directory.
         if (ttl > TimeSpan.Zero && !resolved.Subject.IsAnonymous)
         {
-            var expiresAt = now + ttl;
+            // Saturate: a "cache until the token expires" TTL such as
+            // TimeSpan.MaxValue passes validation and must not throw here.
+            var expiresAt = ttl >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now + ttl;
             if (resolved.TokenExpiry is { } tokenExpiry && tokenExpiry < expiresAt)
             {
                 expiresAt = tokenExpiry;

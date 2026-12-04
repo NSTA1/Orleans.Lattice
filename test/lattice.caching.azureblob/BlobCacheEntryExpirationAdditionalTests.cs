@@ -51,4 +51,46 @@ public sealed class BlobCacheEntryExpirationAdditionalTests
 
         Assert.That(values.Effective, Is.EqualTo(absolute));
     }
+
+    [Test]
+    public void Compute_maximal_relative_expiration_saturates_instead_of_throwing()
+    {
+        var options = new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.MaxValue };
+
+        var values = BlobCacheEntryExpiration.Compute(options, Now);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(values.Absolute, Is.EqualTo(DateTimeOffset.MaxValue));
+            Assert.That(values.Effective, Is.EqualTo(DateTimeOffset.MaxValue));
+            Assert.That(BlobCacheEntryExpiration.IsExpired(values, Now), Is.False);
+        });
+    }
+
+    [Test]
+    public void Compute_maximal_sliding_window_saturates_instead_of_throwing()
+    {
+        var options = new DistributedCacheEntryOptions { SlidingExpiration = TimeSpan.MaxValue };
+
+        var values = BlobCacheEntryExpiration.Compute(options, Now);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(values.Sliding, Is.EqualTo(TimeSpan.MaxValue));
+            Assert.That(values.Effective, Is.EqualTo(DateTimeOffset.MaxValue));
+        });
+    }
+
+    [Test]
+    public void Slide_maximal_sliding_window_saturates_instead_of_throwing()
+    {
+        var values = new BlobCacheEntryExpiration.Values(
+            Absolute: null,
+            Sliding: TimeSpan.MaxValue,
+            Effective: Now.AddDays(1));
+
+        var slid = BlobCacheEntryExpiration.Slide(values, Now);
+
+        Assert.That(slid, Is.EqualTo(DateTimeOffset.MaxValue));
+    }
 }

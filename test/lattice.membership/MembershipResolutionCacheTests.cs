@@ -84,6 +84,36 @@ public class MembershipResolutionCacheTests
     }
 
     [Test]
+    public async Task ResolveAsync_maximal_ttl_saturates_and_caches_instead_of_throwing()
+    {
+        var (cache, _) = CreateCache(ttl: TimeSpan.MaxValue);
+        var calls = 0;
+        var subject = new LatticeSubject("alice");
+
+        var first = await cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), Resolver(subject, null, () => calls++), default);
+        var second = await cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), Resolver(subject, null, () => calls++), default);
+
+        Assert.That(first, Is.EqualTo(subject));
+        Assert.That(second, Is.EqualTo(subject));
+        Assert.That(calls, Is.EqualTo(1), "a maximal TTL must cache the subject, not fault the resolution");
+    }
+
+    [Test]
+    public async Task ResolveAsync_maximal_ttl_is_still_bounded_by_the_token_expiry()
+    {
+        var (cache, time) = CreateCache(ttl: TimeSpan.MaxValue);
+        var calls = 0;
+        var subject = new LatticeSubject("alice");
+        var tokenExpiry = Start + TimeSpan.FromMinutes(2);
+
+        await cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), Resolver(subject, tokenExpiry, () => calls++), default);
+        time.Advance(TimeSpan.FromMinutes(3));
+        await cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), Resolver(subject, tokenExpiry, () => calls++), default);
+
+        Assert.That(calls, Is.EqualTo(2));
+    }
+
+    [Test]
     public async Task ResolveAsync_zero_ttl_disables_caching()
     {
         var (cache, _) = CreateCache(ttl: TimeSpan.Zero);
