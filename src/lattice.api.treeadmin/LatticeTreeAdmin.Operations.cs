@@ -169,8 +169,9 @@ internal sealed partial class LatticeTreeAdmin
         RequireViews();
         var runner = RequireRunner();
         var effectiveViewName = await EffectiveViewNameAsync(viewName, cancellationToken).ConfigureAwait(false);
-        var resolved = await ResolveViewAsync(effectiveViewName, cancellationToken).ConfigureAwait(false);
-        await _authorizer.AuthorizeTreeAdminAsync(resolved.SourceTreeId, cancellationToken).ConfigureAwait(false);
+        var resolved = await AuthorizeViewAsync(viewName, effectiveViewName, requireAdmin: true, cancellationToken)
+                .ConfigureAwait(false)
+            ?? throw ViewNotFound(viewName);
 
         var tenantId = await ResolveOperationTenantAsync(cancellationToken).ConfigureAwait(false);
         var ticket = LatticeOperationTicket.For(tenantId, operationId);
