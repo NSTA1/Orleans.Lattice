@@ -114,7 +114,7 @@ internal sealed partial class TreeDeletionGrain
             {
                 IsDeleted = true,
                 DeletedAtUtc = d.LogicalDeletedAtUtc,
-                RecoveryDeadlineUtc = d.LogicalDeletedAtUtc + Options.SoftDeleteDuration,
+                RecoveryDeadlineUtc = d.LogicalDeletedAtUtc is { } logicalAt ? RecoveryDeadline(logicalAt) : null,
                 PurgeInProgress = d.LogicalPurgeInProgress,
                 PurgeComplete = d.LogicalPurgeComplete,
                 PurgedShardCount = done,
@@ -138,7 +138,7 @@ internal sealed partial class TreeDeletionGrain
         {
             IsDeleted = !retired && d.IsDeleted,
             DeletedAtUtc = deletedAt,
-            RecoveryDeadlineUtc = deletedAt is { } at ? at + Options.SoftDeleteDuration : null,
+            RecoveryDeadlineUtc = deletedAt is { } at ? RecoveryDeadline(at) : null,
             PurgeInProgress = !retired && (d.PurgeInProgress || finalising),
             PurgeComplete = !retired && d.PurgeComplete && !finalising,
             PurgedShardCount = purged,
@@ -146,6 +146,14 @@ internal sealed partial class TreeDeletionGrain
             DeletionEpoch = d.DeletionEpoch,
         };
     }
+
+    // Saturates rather than overflowing: a "never purge automatically"
+    // SoftDeleteDuration such as TimeSpan.MaxValue would otherwise throw from
+    // every deletion-status read of a soft-deleted tree.
+    private DateTimeOffset RecoveryDeadline(DateTimeOffset deletedAtUtc) =>
+        Options.SoftDeleteDuration >= DateTimeOffset.MaxValue - deletedAtUtc
+            ? DateTimeOffset.MaxValue
+            : deletedAtUtc + Options.SoftDeleteDuration;
 
     /// <summary>
     /// The local physical walk's progress as shards done and shards in total: the

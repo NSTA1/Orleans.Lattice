@@ -56,6 +56,14 @@ public class LatticeSagaDecisionDeadlineContextTests
     }
 
     [Test]
+    public void DeadlineFor_imposes_none_for_a_timeout_past_the_calendar()
+    {
+        var now = DateTime.UtcNow;
+
+        Assert.That(LatticeSagaDecisionDeadlineContext.DeadlineFor(TimeSpan.MaxValue, now), Is.EqualTo(0));
+    }
+
+    [Test]
     public void With_stamps_the_deadline_and_restores_the_previous_one()
     {
         using (LatticeSagaDecisionDeadlineContext.With(100))
