@@ -328,13 +328,14 @@ internal sealed partial class LatticeBackupControl
         string operationId,
         CancellationToken cancellationToken)
     {
-        var manifest = await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false)
+        // The operation is recorded over the manifest's own scope, so its
+        // visibility and cancel are authorized against the backup's own tree.
+        var manifest = await AuthorizeBackupIdAsync(
+                backupId,
+                await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false),
+                cancellationToken).ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"No backup with id '{backupId}' exists in the catalog.");
 
-        // Manifest-derived scope: already effective, never re-composed. The
-        // operation is recorded over that same scope, so its visibility and cancel
-        // are authorized against the backup's own tree.
-        await _authorizer.AuthorizeBackupAsync(manifest.Scope, cancellationToken).ConfigureAwait(false);
         var tenantId = (await ResolveActiveTenantAsync(cancellationToken).ConfigureAwait(false)).Value;
         var launch = await _operations.StartHealthCheckAsync(tenantId, operationId, backupId, [manifest.Scope])
             .ConfigureAwait(false);
