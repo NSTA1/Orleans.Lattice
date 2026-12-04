@@ -60,23 +60,13 @@ internal sealed partial class LatticeBackupRestoreService(
         var phase = LatticeBackupMetrics.PhaseRead;
         try
         {
-            var target = await ReadManifestAsync(request.BackupId, cancellationToken).ConfigureAwait(false)
-                ?? throw new LatticeRestoreValidationException(
-                    $"No backup with id '{request.BackupId}' exists in the catalog or sink.");
-
-            var targetTreeId = request.TargetTreeId ?? target.Scope.TreeId;
-            BackupConstants.ThrowIfReservedTree(targetTreeId, nameof(request));
-
-            // The effective restore scope is the requested sub-scope (retargeted to the
-            // target tree) or the whole captured scope. A requested sub-scope must fall
-            // within the captured scope.
-            var effectiveScope = ResolveEffectiveScope(request.Scope, target.Scope, targetTreeId);
-            var (rangeStart, rangeEnd) = BackupScopeRange.Resolve(effectiveScope);
-
-            // Fail-closed authorization with the real caller identity, before any
-            // system-origin scope is entered. Two identifiers are in play whenever
+            // Read the manifest, resolve the effective restore scope (the requested
+            // sub-scope retargeted to the target tree, or the whole captured scope)
+            // and run fail-closed authorization with the real caller identity, before
+            // any system-origin scope is entered. Two identifiers are in play whenever
             // the restore retargets: the tree written to, and the tree the manifest
-            // was captured from.
+            // was captured from. An absent backup and an unauthorized one are refused
+            // identically (see ResolveAuthorizedRestoreAsync).
             //
             // This runs BEFORE the coordinated-restore dispatch below, and the
             // ordering is load-bearing rather than incidental. The dispatcher
@@ -85,10 +75,11 @@ internal sealed partial class LatticeBackupRestoreService(
             // across the fleet - probing admission, fencing peers and running the
             // cross-cluster coordinator on the caller's behalf, all before any
             // participant reaches its own check. Do not move the dispatch above
-            // these two lines.
-            await authorizer.AuthorizeRestoreAsync(effectiveScope, cancellationToken).ConfigureAwait(false);
-            await AuthorizeCapturedSourcesAsync([target], effectiveScope, targetTreeId, cancellationToken)
+            // this call.
+            var (target, targetTreeId, effectiveScope) = await ResolveAuthorizedRestoreAsync(
+                request, authorizeCapturedSource: true, rejectReservedTarget: true, cancellationToken)
                 .ConfigureAwait(false);
+            var (rangeStart, rangeEnd) = BackupScopeRange.Resolve(effectiveScope);
 
             // Coordinated-restore dispatch: when the target tree is replicated the
             // saga dispatcher promotes this restore to an all-or-nothing coordinated
@@ -112,8 +103,8 @@ internal sealed partial class LatticeBackupRestoreService(
             // an increment inherit its base's scope, but the sink is a trust
             // boundary, so every distinct source tree in the chain is gated rather
             // than inferred from the tip.
-            await AuthorizeCapturedSourcesAsync(chain, effectiveScope, targetTreeId, cancellationToken)
-                .ConfigureAwait(false);
+            await AuthorizeCapturedSourcesConcealedAsync(
+                request.BackupId, chain, effectiveScope, targetTreeId, cancellationToken).ConfigureAwait(false);
 
             phase = LatticeBackupMetrics.PhaseVerify;
             var progress = LatticeOperationProgress.Current;
@@ -209,12 +200,35 @@ internal sealed partial class LatticeBackupRestoreService(
         // gate reached only through the per-member local RestoreAsync calls is
         // unreachable on exactly the path that fans the set out across the fleet.
         // An unresolved set authorizes nothing and falls through to the diagnostic
-        // below, which the dispatcher also declines.
+        // below, which the dispatcher also declines. A refusal names the set rather
+        // than the member tree, which a caller without cluster-wide backup authority
+        // would otherwise learn from the gate's own denial.
         foreach (var member in members)
         {
-            await authorizer
-                .AuthorizeRestoreAsync(BackupScopeSelector.WholeTree(member.TreeId), cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                await authorizer
+                    .AuthorizeRestoreAsync(BackupScopeSelector.WholeTree(member.TreeId), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is LatticeAuthorizationDeniedException or LatticeBackupTenantIsolationException)
+            {
+                if (await HoldsClusterWideBackupGrantAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    throw;
+                }
+
+                throw SetDenied(setId);
+            }
+        }
+
+        // An empty resolution is refused before the dispatcher for a caller that
+        // could not enumerate the catalog, so the "no such set" and single-tree-set
+        // diagnostics never answer an existence question for it.
+        if (members.Count == 0
+            && !await HoldsClusterWideBackupGrantAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw SetDenied(setId);
         }
 
         // Coordinated set dispatch: when any member tree is replicated the saga
@@ -307,7 +321,12 @@ internal sealed partial class LatticeBackupRestoreService(
             candidate[0] = manifest.Id;
             if (string.Equals(BackupSetIdentity.Compute(candidate), setId, StringComparison.OrdinalIgnoreCase))
             {
-                return manifest.Id;
+                // The hint discloses a backup id, so it is offered only to a caller
+                // that may read that backup.
+                return await IsAuthorizedAsync(LatticeOperation.Backup, manifest.Scope, cancellationToken)
+                    .ConfigureAwait(false)
+                    ? manifest.Id
+                    : null;
             }
         }
 
@@ -751,12 +770,6 @@ internal sealed partial class LatticeBackupRestoreService(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var target = await ReadManifestAsync(request.BackupId, cancellationToken).ConfigureAwait(false)
-            ?? throw new LatticeRestoreValidationException(
-                $"No backup with id '{request.BackupId}' exists in the catalog or sink.");
-
-        var targetTreeId = request.TargetTreeId ?? target.Scope.TreeId;
-
         // Fail-closed authorization, at the same scope BuildShadowAsync,
         // CommitShadowAsync and DeleteShadowAsync gate at. This was the one
         // ILatticeCoordinatedRestoreEngine seam with no check, and it is the one
@@ -764,10 +777,10 @@ internal sealed partial class LatticeBackupRestoreService(
         // belongs to along with its materialisation cost and shard count, and the
         // dispatcher surfaces those in a caller-facing validation error. Ungated,
         // the restore entry point was a metadata-enumeration oracle over the whole
-        // catalog for a caller holding nothing on the tree.
-        await authorizer
-            .AuthorizeRestoreAsync(
-                ResolveEffectiveScope(request.Scope, target.Scope, targetTreeId), cancellationToken)
+        // catalog for a caller holding nothing on the tree. An absent backup is
+        // refused identically to an unauthorized one.
+        var (target, targetTreeId, _) = await ResolveAuthorizedRestoreAsync(
+            request, authorizeCapturedSource: false, rejectReservedTarget: false, cancellationToken)
             .ConfigureAwait(false);
 
         var chain = await BuildChainAsync(target, cancellationToken).ConfigureAwait(false);
@@ -813,23 +826,14 @@ internal sealed partial class LatticeBackupRestoreService(
                 "The coordinated shadow build requires a shadow-cutover restore request.", nameof(request));
         }
 
-        var target = await ReadManifestAsync(request.BackupId, cancellationToken).ConfigureAwait(false)
-            ?? throw new LatticeRestoreValidationException(
-                $"No backup with id '{request.BackupId}' exists in the catalog or sink.");
-
-        var targetTreeId = request.TargetTreeId ?? target.Scope.TreeId;
-        BackupConstants.ThrowIfReservedTree(targetTreeId, nameof(request));
-
-        var effectiveScope = ResolveEffectiveScope(request.Scope, target.Scope, targetTreeId);
+        var (target, targetTreeId, effectiveScope) = await ResolveAuthorizedRestoreAsync(
+            request, authorizeCapturedSource: true, rejectReservedTarget: true, cancellationToken)
+            .ConfigureAwait(false);
         var (rangeStart, rangeEnd) = BackupScopeRange.Resolve(effectiveScope);
 
-        await authorizer.AuthorizeRestoreAsync(effectiveScope, cancellationToken).ConfigureAwait(false);
-        await AuthorizeCapturedSourcesAsync([target], effectiveScope, targetTreeId, cancellationToken)
-            .ConfigureAwait(false);
-
         var chain = await BuildChainAsync(target, cancellationToken).ConfigureAwait(false);
-        await AuthorizeCapturedSourcesAsync(chain, effectiveScope, targetTreeId, cancellationToken)
-            .ConfigureAwait(false);
+        await AuthorizeCapturedSourcesConcealedAsync(
+            request.BackupId, chain, effectiveScope, targetTreeId, cancellationToken).ConfigureAwait(false);
 
         foreach (var manifest in chain)
         {

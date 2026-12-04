@@ -10,6 +10,11 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ## Unreleased
 
+### Security
+
+- **Backup - Restore hides which backups exist.** Restore, cold restore, the admission probe and shadow builds now authorize before answering, so a caller without the grant gets one denial naming no tree whether or not the backup id exists. ([#6315](https://github.com/NSTA1/Orleans.Lattice/pull/6315)) (`Orleans.Lattice.Backup`, `Orleans.Lattice.Api.Backup`)
+- **Backup - Set restore hides which sets exist.** A set restore the caller may not fully perform is refused with one denial naming no member tree whether or not the set exists, and the legacy single-member hint is shown only to a caller who may read that backup. ([#6315](https://github.com/NSTA1/Orleans.Lattice/pull/6315)) (`Orleans.Lattice.Backup`)
+
 ## Released
 
 ## [2026-12-04]

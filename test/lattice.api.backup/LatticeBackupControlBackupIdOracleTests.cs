@@ -92,6 +92,8 @@ public sealed class LatticeBackupControlBackupIdOracleTests
         ("health-config", () => control.GetBackupHealthConfigAsync(id)),
         ("configure-health", () => control.ConfigureBackupHealthAsync(id, new BackupHealthConfig(true, TimeSpan.FromHours(1)))),
         ("health-check", () => ((ILatticeBackupOperations)control).StartBackupHealthCheckAsync(id)),
+        ("restore", () => ((ILatticeBackupOperations)control).StartRestoreAsync(new LatticeRestoreRequest(id))),
+        ("cold-restore", () => ((ILatticeBackupOperations)control).StartColdRestoreAsync(new LatticeRestoreRequest(id))),
     ];
 
     private static async Task Drain(IAsyncEnumerable<ReadOnlyMemory<byte>> chunks)
