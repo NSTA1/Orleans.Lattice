@@ -184,12 +184,21 @@ internal sealed class LeafReplayCoordinatorGrain(
         return Task.CompletedTask;
     }
 
-    /// <summary>Releases the ring's pages if it has gone idle; the timer's body, exposed for tests.</summary>
-    internal long ReleaseIdlePages(long now) =>
-        _ring?.ReleaseIfIdle(
+    /// <summary>
+    /// Releases the ring's pages if it has gone idle, and trims the silo's speculative
+    /// pages to their bound (issue #6150); the timer's body, exposed for tests.
+    /// </summary>
+    internal long ReleaseIdlePages(long now)
+    {
+        if (_ring is null)
+            return 0;
+
+        var freed = _ring.ReleaseIfIdle(
             now,
             (long)(ReplayPageIdleRelease.TotalSeconds * Stopwatch.Frequency),
-            (long)(ReplayPageIdleAbandon.TotalSeconds * Stopwatch.Frequency)) ?? 0;
+            (long)(ReplayPageIdleAbandon.TotalSeconds * Stopwatch.Frequency));
+        return freed + _ring.Ledger.TrimSpeculative(now);
+    }
 
     /// <inheritdoc />
     public Task DeclareReplayDemandAsync(string reader, long nextExclusive)

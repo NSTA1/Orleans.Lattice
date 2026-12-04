@@ -2471,8 +2471,11 @@ public class LatticeOptions
     /// silo are charged to the same byte budget that bounds resident leaves (a
     /// quarter of the heap limit), and are always evicted before any leaf is
     /// shed; when no heap limit can be read, they are capped at
-    /// <see cref="UnboundedHeapWalReplayPageRingBytes"/> (64 MiB). A positive
-    /// value caps them further. Eviction chooses across every partition: first
+    /// <see cref="UnboundedHeapWalReplayPageRingBytes"/> (64 MiB). Of those, pages
+    /// no queued or reading leaf still needs are kept only up to 16 MiB silo-wide
+    /// (issue #6150), so replays outside a cold-restart wave do not leave the heap
+    /// holding their pages. A positive
+    /// value caps them further, and replaces the 16 MiB bound. Eviction chooses across every partition: first
     /// pages no queued or reading leaf still needs, then the pages needed
     /// latest, so a cold restart that replays in waves keeps the head of the log
     /// each new wave reads first. A replay in flight additionally holds the page
