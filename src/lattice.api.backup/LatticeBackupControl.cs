@@ -307,14 +307,14 @@ internal sealed partial class LatticeBackupControl : ILatticeBackupControl, ILat
     {
         ArgumentException.ThrowIfNullOrEmpty(backupId);
 
-        var manifest = await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false);
+        var manifest = await AuthorizeBackupIdAsync(
+            backupId,
+            await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false),
+            cancellationToken).ConfigureAwait(false);
         if (manifest is null)
         {
             return null;
         }
-
-        // Manifest-derived scope: already effective, never re-composed.
-        await _authorizer.AuthorizeBackupAsync(manifest.Scope, cancellationToken).ConfigureAwait(false);
 
         // Walk the base chain tip-first, guarding against a malformed cycle, then
         // reverse so the chain is reported base-first (the replay order).
@@ -346,15 +346,15 @@ internal sealed partial class LatticeBackupControl : ILatticeBackupControl, ILat
         // A delete interrupted after it removed the catalog row leaves the sink
         // manifest behind, removed last, so a retry finds it there and finishes the
         // delete (issue #5334).
-        var manifest = await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false)
-            ?? await _sink.ReadManifestAsync(backupId, cancellationToken).ConfigureAwait(false);
+        var manifest = await AuthorizeBackupIdAsync(
+            backupId,
+            await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false)
+                ?? await _sink.ReadManifestAsync(backupId, cancellationToken).ConfigureAwait(false),
+            cancellationToken).ConfigureAwait(false);
         if (manifest is null)
         {
             return false;
         }
-
-        // Manifest-derived scope: already effective, never re-composed.
-        await _authorizer.AuthorizeBackupAsync(manifest.Scope, cancellationToken).ConfigureAwait(false);
 
         // The row is removed and the id reserved in the scope's scheduler grain,
         // from the row as it stands then (a capture may have republished the id
@@ -447,11 +447,11 @@ internal sealed partial class LatticeBackupControl : ILatticeBackupControl, ILat
         ArgumentException.ThrowIfNullOrEmpty(backupId);
         ArgumentException.ThrowIfNullOrEmpty(artifactId);
 
-        var manifest = await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false)
+        var manifest = await AuthorizeBackupIdAsync(
+                backupId,
+                await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false),
+                cancellationToken).ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"No backup with id '{backupId}' exists.");
-
-        // Manifest-derived scope: already effective, never re-composed.
-        await _authorizer.AuthorizeBackupAsync(manifest.Scope, cancellationToken).ConfigureAwait(false);
 
         var owned = false;
         foreach (var descriptor in manifest.ContentDescriptors)
@@ -622,14 +622,15 @@ internal sealed partial class LatticeBackupControl : ILatticeBackupControl, ILat
     {
         ArgumentException.ThrowIfNullOrEmpty(backupId);
 
-        var manifest = await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false);
+        var manifest = await AuthorizeBackupIdAsync(
+            backupId,
+            await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false),
+            cancellationToken).ConfigureAwait(false);
         if (manifest is null)
         {
             return null;
         }
 
-        // Manifest-derived scope: already effective, never re-composed.
-        await _authorizer.AuthorizeBackupAsync(manifest.Scope, cancellationToken).ConfigureAwait(false);
         return await _healthStore.GetReportAsync(backupId, cancellationToken).ConfigureAwait(false);
     }
 
@@ -642,11 +643,12 @@ internal sealed partial class LatticeBackupControl : ILatticeBackupControl, ILat
         ArgumentException.ThrowIfNullOrEmpty(backupId);
         ArgumentNullException.ThrowIfNull(config);
 
-        var manifest = await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false)
+        _ = await AuthorizeBackupIdAsync(
+                backupId,
+                await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false),
+                cancellationToken).ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"No backup with id '{backupId}' exists in the catalog.");
 
-        // Manifest-derived scope: already effective, never re-composed.
-        await _authorizer.AuthorizeBackupAsync(manifest.Scope, cancellationToken).ConfigureAwait(false);
         await _healthStore.SetConfigAsync(backupId, config, cancellationToken).ConfigureAwait(false);
     }
 
@@ -657,15 +659,16 @@ internal sealed partial class LatticeBackupControl : ILatticeBackupControl, ILat
     {
         ArgumentException.ThrowIfNullOrEmpty(backupId);
 
-        var manifest = await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false);
+        // The same grant as the configuration write.
+        var manifest = await AuthorizeBackupIdAsync(
+            backupId,
+            await _catalog.GetAsync(backupId, cancellationToken).ConfigureAwait(false),
+            cancellationToken).ConfigureAwait(false);
         if (manifest is null)
         {
             return null;
         }
 
-        // Manifest-derived scope: already effective, never re-composed. The same
-        // grant as the configuration write.
-        await _authorizer.AuthorizeBackupAsync(manifest.Scope, cancellationToken).ConfigureAwait(false);
         return await _healthStore.GetConfigAsync(backupId, cancellationToken).ConfigureAwait(false)
             ?? DefaultHealthConfig();
     }

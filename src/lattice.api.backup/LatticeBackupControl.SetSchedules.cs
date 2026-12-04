@@ -219,6 +219,54 @@ internal sealed partial class LatticeBackupControl
     private static LatticeAuthorizationDeniedException ScheduleDenied(string name) =>
         new($"Access denied: the caller is not authorized over backup-set schedule '{name}', or no such schedule exists.");
 
+    /// <summary>
+    /// Authorizes the caller over the backup <paramref name="backupId"/> names,
+    /// given its looked-up <paramref name="manifest"/>, returning the manifest when
+    /// the caller may act on it and <see langword="null"/> when the backup must be
+    /// reported absent.
+    /// </summary>
+    /// <remarks>
+    /// Backup ids are content addresses, so they can be predicted, and the catalog
+    /// is shared by every tenant. Authorizing only a present manifest therefore made
+    /// every per-id verb an existence oracle: an absent id answered null, false or
+    /// <see cref="KeyNotFoundException"/>, and a present one outside the caller's
+    /// grant answered a denial that also named the backup's tree. The answer now
+    /// depends only on whether the caller is authorized over the backup. A caller
+    /// that is not receives <see cref="BackupDenied"/> whether or not the backup
+    /// exists, unless it holds the tenant-wide (or cluster-wide) grant, which covers
+    /// every backup its tenant can hold and lists them all; that caller is told the
+    /// backup is absent, whether it is truly absent or held outside its grant, such
+    /// as by another tenant.
+    /// </remarks>
+    private async ValueTask<BackupManifest?> AuthorizeBackupIdAsync(
+        string backupId,
+        BackupManifest? manifest,
+        CancellationToken cancellationToken)
+    {
+        // Manifest-derived scope: already effective, never re-composed.
+        if (manifest is not null
+            && await IsBackupAuthorizedAsync(manifest.Scope, cancellationToken).ConfigureAwait(false))
+        {
+            return manifest;
+        }
+
+        var prefix = await ResolveTenantTreePrefixAsync(cancellationToken).ConfigureAwait(false);
+        if (await IsBackupAuthorizedAsync(WideScope(prefix), cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        throw BackupDenied(backupId);
+    }
+
+    /// <summary>
+    /// The single denial a caller without the grant receives for a backup id,
+    /// whether or not a backup has it. It names only the caller-supplied id, so it
+    /// discloses neither the backup's existence nor the tree it captured.
+    /// </summary>
+    private static LatticeAuthorizationDeniedException BackupDenied(string backupId) =>
+        new($"Access denied: the caller is not authorized over backup '{backupId}', or no such backup exists.");
+
     private async ValueTask<bool> IsScheduleAuthorizedAsync(
         BackupSetScheduleStatus status, string? prefix, CancellationToken cancellationToken)
     {
