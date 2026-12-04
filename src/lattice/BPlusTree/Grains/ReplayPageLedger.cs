@@ -26,8 +26,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// the next offset of each leaf queued for, or reading, its partition.
 /// <list type="number">
 /// <item>Pages no declared reader still needs, oldest first.</item>
-/// <item>Pages of a ring with no declared demand, newest first, since the head
-/// of the log is what the next admission wave reads first.</item>
+/// <item>Pages of a ring with no declared demand, farthest from that ring's own
+/// head first, since the head of the log is what the next admission wave reads
+/// first; ranking by distance from each ring's head, not by absolute offset, keeps
+/// every partition's head whatever its log position.</item>
 /// <item>Pages a reader still needs, the one whose nearest reader below it is
 /// farthest away first (an approximation of evicting the page needed latest;
 /// offset distances are not comparable across partitions, so ties and
@@ -36,7 +38,11 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// An auto-sized cache also keeps no more than
 /// <see cref="SpeculativePageBytes"/> of the first two kinds (issue #6150): they
 /// serve only a reader that has not yet declared itself, so holding them up to the
-/// working set's budget only grows the heap.
+/// working set's budget only grows the heap. Within that bound, rings unused for
+/// <see cref="SpeculativeRingGraceTicks"/> give up their pages before a ring still
+/// in use, which keeps its head for the wave that follows, and a ring still in use
+/// may keep up to half the bound again beyond it, so a busy partition's next wave
+/// still reads from memory.
 /// Demand only orders eviction: a page is served or not by the projection and
 /// the incarnation check alone, so a stale or missing declaration costs storage
 /// reads, never correctness (condition DT2).
@@ -87,10 +93,26 @@ internal sealed class ReplayPageLedger
     /// <summary>
     /// The most bytes an auto-sized cache keeps of pages no live reader still needs
     /// (16 MiB, issue #6150): pages every declared reader has passed, and the pages of
-    /// rings with no declared reader. Pages a reader still needs stay governed by the
+    /// rings with no declared reader, those of rings unused for
+    /// <see cref="SpeculativeRingGraceTicks"/> first. Pages of rings used within that grace may take
+    /// up to half the bound again beyond it. Pages a reader still needs stay governed by the
     /// working set alone, so a wave still shares its reads.
     /// </summary>
     internal const long SpeculativePageBytes = 16L * 1024 * 1024;
+
+    /// <summary>
+    /// How long a ring with no declared reader goes unused before its pages are
+    /// trimmed ahead of those of rings still in use (5 s): until then the next
+    /// admission wave of a busy partition still reads its head, and trimming it
+    /// first would turn every wave into storage reads.
+    /// </summary>
+    internal static readonly long SpeculativeRingGraceTicks = 5 * System.Diagnostics.Stopwatch.Frequency;
+
+    /// <summary>
+    /// Added to the class-1 rank key of a ring past its grace, so its pages go before
+    /// any page of a ring still in use; far above any distance within one partition.
+    /// </summary>
+    private const long IdleRingBias = 1L << 62;
 
     /// <summary>The speculative bound in force, or <see cref="long.MaxValue"/> when none.</summary>
     private long _speculativeCap = long.MaxValue;
@@ -237,7 +259,14 @@ internal sealed class ReplayPageLedger
             var candidates = System.Buffers.ArrayPool<Candidate>.Shared.Rent(count);
             try
             {
-                EvictRankedLocked(candidates, now, 0, maxClass: 1, keepBytes: _speculativeCap);
+                EvictRankedLocked(
+                    candidates,
+                    now,
+                    0,
+                    maxClass: 1,
+                    keepBytes: _speculativeCap,
+                    classOneIdleBy: now - SpeculativeRingGraceTicks,
+                    inUseAllowance: _speculativeCap / 2);
             }
             finally
             {
@@ -420,18 +449,37 @@ internal sealed class ReplayPageLedger
         }
     }
 
-    private void EvictRankedLocked(Candidate[] candidates, long now, long excess, int maxClass = int.MaxValue, long keepBytes = 0)
+    private void EvictRankedLocked(
+        Candidate[] candidates,
+        long now,
+        long excess,
+        int maxClass = int.MaxValue,
+        long keepBytes = 0,
+        long classOneIdleBy = long.MinValue,
+        long inUseAllowance = 0)
     {
         var n = 0;
         var eligible = 0L;
+        var inUse = 0L;
         foreach (var ring in _rings)
         {
             var demand = ring.LiveDemand(now);
-            foreach (var slot in ring.SlotsLocked)
+            var slots = ring.SlotsLocked;
+            var head = slots.Length > 0 ? slots[0].Page.FromExclusive : 0;
+            var idle = ring.LastUsedAt <= classOneIdleBy ? IdleRingBias : 0;
+            foreach (var slot in slots)
             {
                 var rank = Rank(slot, demand);
                 if (rank.Class > maxClass)
                     continue;
+                if (rank.Class == 1)
+                {
+                    // Every ring keeps its own head, whatever its log position, and a
+                    // ring still replaying keeps its pages longer than an idle one.
+                    rank = (1, rank.Key - head + idle, rank.Bytes);
+                    if (idle == 0)
+                        inUse += slot.Bytes;
+                }
                 candidates[n] = new Candidate(ring, slot, rank, n++);
                 eligible += slot.Bytes;
             }
@@ -440,7 +488,7 @@ internal sealed class ReplayPageLedger
         // Evicting within a class bound (issue #6150) frees only what that class holds
         // beyond the bytes it may keep.
         if (maxClass != int.MaxValue)
-            excess = eligible - keepBytes;
+            excess = eligible - keepBytes - Math.Min(inUseAllowance, inUse);
         if (n == 0 || excess <= 0)
             return;
 

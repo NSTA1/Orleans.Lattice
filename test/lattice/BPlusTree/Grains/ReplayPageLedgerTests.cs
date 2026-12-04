@@ -150,12 +150,83 @@ public sealed class ReplayPageLedgerTests
         var ring = Ring(workingSet);
         for (var i = 0; i < pages; i++)
             Assert.That(ring.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch), Is.True);
+        var inUse = workingSet.Pages.Bytes;
+
+        workingSet.Pages.TrimSpeculative(ring.LastUsedAt + ReplayPageLedger.SpeculativeRingGraceTicks + 1);
 
         Assert.Multiple(() =>
         {
-            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 5 / 4 + size));
+            Assert.That(inUse, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 7 / 4 + size), "a ring in use keeps at most half the bound again");
+            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes));
             Assert.That(ring.Pages[0].FromExclusive, Is.EqualTo(-1), "the head of the log, which the next wave reads first, is kept");
         });
+    }
+
+    [Test]
+    public void The_speculative_bound_keeps_the_head_of_every_partition_whatever_its_log_position()
+    {
+        var size = ReplayPageRing.EstimateBytes(Page(-1, 10, valueBytes: 64 * 1024));
+        var perMiB = (int)((1L << 20) / size);
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        workingSet.Pages.Configure(LatticeOptions.AutoWalReplayPageRingBytes);
+        var low = Ring(workingSet);
+        var high = Ring(workingSet);
+        for (var i = 0; i < 12 * perMiB; i++)
+            Assert.That(low.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), low.Epoch), Is.True);
+        for (var i = 0; i < 6 * perMiB; i++)
+            Assert.That(high.TryInsert(Page(1_000_000 + i * 10 - 1, 10, valueBytes: 64 * 1024), high.Epoch), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(high.Pages, Has.Count.EqualTo(6 * perMiB), "a partition far along its log keeps its head too");
+            Assert.That(low.Pages[0].FromExclusive, Is.EqualTo(-1));
+            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 7 / 4 + size));
+        });
+    }
+
+    [Test]
+    public void The_speculative_bound_trims_idle_partitions_before_one_still_in_use()
+    {
+        var size = ReplayPageRing.EstimateBytes(Page(-1, 10, valueBytes: 64 * 1024));
+        var perMiB = (int)((1L << 20) / size);
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        workingSet.Pages.Configure(LatticeOptions.AutoWalReplayPageRingBytes);
+        var idle = Ring(workingSet);
+        var busy = Ring(workingSet);
+        for (var i = 0; i < 4 * perMiB; i++)
+            Assert.That(idle.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), idle.Epoch), Is.True);
+        for (var i = 0; i < 64 * perMiB && workingSet.Pages.Bytes <= ReplayPageLedger.SpeculativePageBytes * 3 / 2; i++)
+            Assert.That(busy.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), busy.Epoch), Is.True);
+        var busyPages = busy.Pages.Count;
+        var idlePages = idle.Pages.Count;
+        Assert.That(workingSet.Pages.Bytes, Is.GreaterThan(ReplayPageLedger.SpeculativePageBytes * 3 / 2));
+
+        var now = busy.LastUsedAt + ReplayPageLedger.SpeculativeRingGraceTicks + 1;
+        busy.Touch(now);
+        workingSet.Pages.TrimSpeculative(now);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(busy.Pages, Has.Count.EqualTo(busyPages), "a partition still replaying keeps its pages while an idle one has some to give");
+            Assert.That(idle.Pages, Has.Count.LessThan(idlePages));
+            Assert.That(idle.Pages[0].FromExclusive, Is.EqualTo(-1));
+            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 3 / 2), "a ring in use keeps at most half the bound again");
+        });
+    }
+
+    [Test]
+    public void Pages_every_reader_has_passed_are_bounded_while_the_ring_is_in_use()
+    {
+        var size = ReplayPageRing.EstimateBytes(Page(-1, 10, valueBytes: 64 * 1024));
+        var pages = (int)(3 * ReplayPageLedger.SpeculativePageBytes / size) + 1;
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        workingSet.Pages.Configure(LatticeOptions.AutoWalReplayPageRingBytes);
+        var ring = Ring(workingSet);
+        ring.NoteDemand("reader", long.MaxValue / 2, leaseTicks: long.MaxValue / 4, now: System.Diagnostics.Stopwatch.GetTimestamp());
+        for (var i = 0; i < pages; i++)
+            Assert.That(ring.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch), Is.True);
+
+        Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 5 / 4 + size));
     }
 
     [Test]
@@ -172,7 +243,7 @@ public sealed class ReplayPageLedgerTests
         var demanded = workingSet.Pages.Bytes;
 
         ring.ClearDemand("reader");
-        var freed = workingSet.Pages.TrimSpeculative(System.Diagnostics.Stopwatch.GetTimestamp());
+        var freed = workingSet.Pages.TrimSpeculative(ring.LastUsedAt + ReplayPageLedger.SpeculativeRingGraceTicks + 1);
 
         Assert.Multiple(() =>
         {

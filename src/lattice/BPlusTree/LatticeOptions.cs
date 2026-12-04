@@ -2473,7 +2473,9 @@ public class LatticeOptions
     /// shed; when no heap limit can be read, they are capped at
     /// <see cref="UnboundedHeapWalReplayPageRingBytes"/> (64 MiB). Of those, pages
     /// no queued or reading leaf still needs are kept only up to 16 MiB silo-wide
-    /// (issue #6150), so replays outside a cold-restart wave do not leave the heap
+    /// (issue #6150), the pages of partitions replayed in the last 5 seconds
+    /// trimmed last, allowed up to 8 MiB more, and each partition keeping the head of its log, so
+    /// replays outside a cold-restart wave do not leave the heap
     /// holding their pages. A positive
     /// value caps them further, and replaces the 16 MiB bound. Eviction chooses across every partition: first
     /// pages no queued or reading leaf still needs, then the pages needed
