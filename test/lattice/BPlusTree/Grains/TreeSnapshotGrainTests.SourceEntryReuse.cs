@@ -34,8 +34,11 @@ public partial class TreeSnapshotGrainTests
             Assert.That(state.State.SourceShardMap, Is.SameAs(map));
         });
         await registry.Received(1).GetEntryAsync(SourceTreeId);
-        await registry.Received(1).ExistsAsync(DestTreeId);
-        await registry.Received(1).RegisterAsync(DestTreeId,
+        // The front door's "destination must be new" check rides on the
+        // registration itself: one RegisterAndGetEntryAsync, no ExistsAsync probe.
+        await registry.DidNotReceive().ExistsAsync(Arg.Any<string>());
+        await registry.DidNotReceive().RegisterAsync(Arg.Any<string>(), Arg.Any<TreeRegistryEntry?>());
+        await registry.Received(1).RegisterAndGetEntryAsync(DestTreeId,
             Arg.Is<TreeRegistryEntry?>(entry => entry != null && entry.NextShardIndex == 17));
         await registry.DidNotReceive().ResolveAsync(Arg.Any<string>());
     }

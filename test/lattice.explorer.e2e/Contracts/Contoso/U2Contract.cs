@@ -1,5 +1,4 @@
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
 
@@ -39,9 +38,8 @@ public sealed class U2Contract() : ChapterContract("U2")
             await schema.AdvanceTargetVersionAsync(orders, 2);
         }
 
-        // The stored values are not migrated here: a whole-tree migration saturates the estate
-        // (#5569, its fix is in phase 2) and the one phase-1 consumer, U4, reads only the target
-        // version and the policy. U2's own journey still migrates through the UI.
+        // The stored values are not migrated here: the one phase-1 consumer, U4, reads only the
+        // target version and the policy. U2's own journey still migrates through the UI.
 
         await schema.ClearPolicyAsync(Names.Trees.FactoryOrdersArchive);
         await schema.ClearVersionConfigAsync(Names.Trees.FactoryOrdersArchive);
@@ -100,41 +98,10 @@ public sealed class U2Contract() : ChapterContract("U2")
         ContractWait.ExternalWait? aliasWait = null)
     {
         var last = new System.Runtime.CompilerServices.StrongBox<Orleans.Lattice.Api.Operations.LatticeOperationStatus?>();
-        try
-        {
-            await ContractWait.SucceededWhileAdvancingAsync(
-                what, () => schema.GetSchemaOperationStatusAsync(operationId), RemediationStall, RemediationCeiling,
-                last, RemediationConvergence, aliasWait);
-        }
-        catch (InvalidOperationException ex) when (IsStarvationFailure(last.Value))
-        {
-            await IgnoreStarvationFailureAsync(what, last.Value, ex);
-        }
+        await ContractWait.SucceededWhileAdvancingAsync(
+            what, () => schema.GetSchemaOperationStatusAsync(operationId), RemediationStall, RemediationCeiling,
+            last, RemediationConvergence, aliasWait);
     }
-
-    /// <summary>
-    /// Records a schema operation that #5569's saturation ended Failed as that known defect, and
-    /// ignores the test: the estate, not the operation, is what failed.
-    /// </summary>
-    /// <param name="what">The operation, for messages.</param>
-    /// <param name="status">Its last status, a starvation failure.</param>
-    /// <param name="failure">The wait's failure.</param>
-    private static async Task IgnoreStarvationFailureAsync(string what, Orleans.Lattice.Api.Operations.LatticeOperationStatus? status, InvalidOperationException failure)
-    {
-        await SchemaOperationStarved.ReproducesAsync(() =>
-        {
-            Assert.That(IsStarvationFailure(status), Is.True, "the operation failed because the saturated estate refused or timed out its calls");
-            return Task.CompletedTask;
-        });
-        Assert.Ignore($"KNOWN DEFECT #5569: {what} failed under the saturated estate: {failure.Message}");
-    }
-
-    /// <summary>
-    /// A schema remediation or migration that #5569's saturation ended Failed: the WAL admission
-    /// gate refused its writes, or its slices kept outrunning the grain call timeout. The wrapper
-    /// runs only on that outcome; any other failure stays red.
-    /// </summary>
-    private static readonly KnownDefect SchemaOperationStarved = new KnownDefect("#5569", "under the journey estate's saturation a schema remediation or migration ends Failed because the WAL admission gate refused its writes or its slices timed out");
 
     /// <summary>
     /// How long a remediation may wait in <c>WaitingForAliasOperation</c> on one named holder of
@@ -160,26 +127,6 @@ public sealed class U2Contract() : ChapterContract("U2")
                 ? $"the resize or re-seed bootstrap copy of {treeId} (undo requested: {resize.UndoRequested})"
                 : null);
 
-    /// <summary>
-    /// A whole-tree migration saturates the journey estate (#5569): its own calls then time out
-    /// behind replays from -1 and it stops advancing. The wrapper runs only when the migration's
-    /// wait gave up with the operation still running.
-    /// </summary>
-    private static readonly KnownDefect MigrationStarved = new KnownDefect("#5569", "a whole-tree schema migration saturates the journey estate, so the migration stops advancing while it is still running");
-
-    /// <summary>
-    /// Whether <paramref name="status"/> is a schema remediation or migration that #5569's saturation ended
-    /// <see cref="Orleans.Lattice.Api.Operations.LatticeOperationState.Failed"/> rather than
-    /// stalled: the WAL admission gate refused its writes, or its slices kept outrunning the
-    /// grain call timeout until the remediation driver gave up.
-    /// </summary>
-    /// <param name="status">The migration's last status.</param>
-    /// <returns><see langword="true"/> for a starvation failure.</returns>
-    internal static bool IsStarvationFailure(Orleans.Lattice.Api.Operations.LatticeOperationStatus? status) =>
-        status is { State: Orleans.Lattice.Api.Operations.LatticeOperationState.Failed, FailureReason: { } reason }
-        && (reason.StartsWith("LatticeSaturatedException:", StringComparison.Ordinal)
-            || reason.StartsWith("TimeoutException: The schema remediation slice timed out", StringComparison.Ordinal));
-
     /// <summary>How long a migration may go without moving to a new phase or completing more units.</summary>
     private static readonly TimeSpan MigrationStall = TimeSpan.FromMinutes(6);
 
@@ -193,37 +140,7 @@ public sealed class U2Contract() : ChapterContract("U2")
     public static async Task MigrateAsync(Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema, string treeId, string what)
     {
         var migration = await schema.StartMigrationAsync(treeId);
-        var last = new System.Runtime.CompilerServices.StrongBox<Orleans.Lattice.Api.Operations.LatticeOperationStatus?>();
-        TimeoutException? timedOut = null;
-        try
-        {
-            await ContractWait.SucceededWhileAdvancingAsync(what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), MigrationStall, MigrationCeiling, last);
-        }
-        catch (TimeoutException ex)
-        {
-            timedOut = ex;
-        }
-        catch (InvalidOperationException ex) when (IsStarvationFailure(last.Value))
-        {
-            await IgnoreStarvationFailureAsync(what, last.Value, ex);
-        }
-
-        if (timedOut is null)
-        {
-            return;
-        }
-
-        if (last.Value is not { IsTerminal: false })
-        {
-            throw timedOut;
-        }
-
-        await MigrationStarved.ReproducesAsync(() =>
-        {
-            Assert.That(last.Value!.IsTerminal, Is.False, "the migration is still running when its wait gives up");
-            return Task.CompletedTask;
-        });
-        Assert.Ignore($"KNOWN DEFECT #5569: {what} was still running: {timedOut.Message}");
+        await ContractWait.SucceededWhileAdvancingAsync(what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), MigrationStall, MigrationCeiling);
     }
 
     /// <inheritdoc />
@@ -247,29 +164,11 @@ public sealed class U2Contract() : ChapterContract("U2")
                 return scanned is { IsTerminal: true };
             }, OperationPatience);
 
-            if (scanned!.State == Orleans.Lattice.Api.Operations.LatticeOperationState.Failed
-                && scanned.FailureReason?.Contains("EnumerationAborted", StringComparison.Ordinal) == true)
-            {
-                await ScanStarved.ReproducesAsync(() =>
-                {
-                    Assert.That(scanned.FailureReason, Does.Contain("EnumerationAborted"), "the compliance scan ran out of resumes");
-                    return Task.CompletedTask;
-                });
-                Assert.Ignore($"KNOWN DEFECT #5569: the compliance scan ended Failed in phase '{scanned.Phase}': {scanned.FailureReason}");
-            }
-
-            Require(scanned.State == Orleans.Lattice.Api.Operations.LatticeOperationState.Succeeded, $"the compliance scan succeeded (it ended {scanned.State} in phase '{scanned.Phase}': {scanned.FailureReason})");
+            Require(scanned!.State == Orleans.Lattice.Api.Operations.LatticeOperationState.Succeeded, $"the compliance scan succeeded (it ended {scanned!.State} in phase '{scanned.Phase}': {scanned.FailureReason})");
             var nonCompliant = scanned.Result.GetValueOrDefault(NonCompliantCount);
             RequireEqual(nonCompliant, "0", "factory-orders is compliant at scan time" + (nonCompliant == "0" ? string.Empty : $" ({Breakdown(scanned.Result)})"));
         }
     }
-
-    /// <summary>
-    /// Under replay-permit starvation (#5569) the compliance scan's resilient source scan exhausts
-    /// its resumes and the scan ends Failed with an enumeration abort. The wrapper runs only on
-    /// that outcome; any other failure stays red.
-    /// </summary>
-    private static readonly KnownDefect ScanStarved = new KnownDefect("#5569", "under replay-permit starvation the compliance scan's resilient source scan exhausts its resumes, so the scan ends Failed with an enumeration abort");
 
     /// <summary>The non-compliant breakdown of a compliance scan's result, as reason: count pairs, for a failure message.</summary>
     /// <param name="result">The scan operation's result map.</param>

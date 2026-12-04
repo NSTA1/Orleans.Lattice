@@ -81,4 +81,58 @@ public partial class TreeResizeGrainTests
         Assert.That(state.State.BootstrapCopyCutover, Is.False);
         Assert.That(state.State.AliasReservationId, Is.Null);
     }
+
+    [Test]
+    public async Task A_superseded_held_bootstrap_copy_stops_draining_and_is_refused_as_ready()
+    {
+        // Issue #5569: a superseded copy kept slicing, timing out every tick and
+        // queueing the coordinator's abort behind each slice.
+        var (grain, state, _, factory, _) = CreateGrain();
+        SeedHeldBootstrapCopy(state, ResizePhase.Snapshot);
+        factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .ResolveAsync(TreeId).Returns(Task.FromResult(TreeId + "/remediated"));
+        var snapshot = factory.GetGrain<ITreeSnapshotGrain>(TreeId);
+
+        await grain.ProcessNextPhaseAsync();
+
+        await snapshot.DidNotReceive().RunSnapshotSliceAsync();
+        Assert.That(state.State.Phase, Is.EqualTo(ResizePhase.Snapshot));
+        Assert.ThrowsAsync<InvalidOperationException>(
+            () => grain.IsBootstrapCopyReadyAsync(BootstrapOperationId));
+    }
+
+    [Test]
+    public async Task A_current_held_bootstrap_copy_keeps_draining_and_reports_not_ready()
+    {
+        var (grain, state, _, factory, _) = CreateGrain();
+        SeedHeldBootstrapCopy(state, ResizePhase.Snapshot);
+        var snapshot = factory.GetGrain<ITreeSnapshotGrain>(TreeId);
+        snapshot.RunSnapshotSliceAsync().Returns(false);
+
+        await grain.ProcessNextPhaseAsync();
+
+        await snapshot.Received(1).RunSnapshotSliceAsync();
+        Assert.That(await grain.IsBootstrapCopyReadyAsync(BootstrapOperationId), Is.False);
+    }
+
+    [Test]
+    public async Task Aborting_a_held_bootstrap_copy_does_not_wait_out_a_slow_discard()
+    {
+        // Issue #5569: the abort awaited the copy's discard in full, a slow WAL
+        // trim outlasted the coordinator's response timeout, and every tick's
+        // abort failed so the superseded copy was never released.
+        var (grain, state, _, factory, _) = CreateGrain();
+        SeedHeldBootstrapCopy(state, ResizePhase.BootstrapHold);
+        grain.BeforeSwapDiscardWait = TimeSpan.FromMilliseconds(50);
+        var destination = factory.GetGrain<ITreeDeletionGrain>(TreeId + "/bootstrap-copy");
+        var discard = new TaskCompletionSource();
+        destination.DiscardDerivedPhysicalTreeAsync().Returns(discard.Task);
+
+        await grain.AbortBootstrapCopyAsync(BootstrapOperationId).WaitAsync(TimeSpan.FromSeconds(10));
+
+        await destination.Received(1).DiscardDerivedPhysicalTreeAsync();
+        Assert.That(state.State.InProgress, Is.False);
+        Assert.That(state.State.SnapshotTreeId, Is.Null);
+        discard.SetResult();
+    }
 }

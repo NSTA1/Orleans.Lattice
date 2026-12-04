@@ -1658,30 +1658,15 @@ internal sealed partial class ViewMaintainerGrain(
         long PartitionLag(long head, int partition) => PartitionLagFrom(head, partition, fromLogStart);
     }
 
-    private async Task<int> ApplySurvivorsAsync(ILattice viewTree, IReadOnlyList<ViewWrite> survivors, CancellationToken cancellationToken)
-    {
+    private static Task<int> ApplySurvivorsAsync(ILattice viewTree, IReadOnlyList<ViewWrite> survivors, CancellationToken cancellationToken) =>
         // Point writes only, already coalesced by view key (LWW on the source HLC)
-        // by the caller's fold. The caller classified the batch during the drain
-        // fold, so neither this method nor the fold re-scans the buffer for a
-        // range delete.
-        //
-        // The fold is what makes the fan-out safe: every survivor carries a
-        // DISTINCT view key (that is the definition of a coalesced batch), and
-        // this path is only taken when the batch contains no range delete, so no
-        // two writes here can touch the same view row. Applying them serially
-        // therefore collapsed N independent point writes into one round trip
-        // each; issuing them in bounded waves costs ceil(N / DefaultWidth)
-        // round-trip latencies instead of N. Completion order within a wave is
-        // undefined and does not matter - there is no key on which two survivors
-        // could race. Ordering IS load-bearing on the sibling range path, which
-        // is exactly why ApplyInSourceOrderAsync stays a serial HLC-ordered walk.
-        await BoundedFanOut.ForEachAsync(
-            survivors,
-            BoundedFanOut.DefaultWidth,
-            write => ApplyAsync(viewTree, write, cancellationToken));
-
-        return survivors.Count;
-    }
+        // by the caller's fold, and only taken when the batch holds no range
+        // delete - so every survivor has a distinct view key and apply order does
+        // not matter. Non-expiring upserts go as one SetMany call into the view
+        // tree; the rest fan out in bounded waves. Ordering IS load-bearing on the
+        // sibling range path, which is why ApplyInSourceOrderAsync stays a serial
+        // HLC-ordered walk.
+        ViewSurvivorApplier.ApplyAsync(viewTree, survivors, cancellationToken);
 
     private async Task<int> ApplyInSourceOrderAsync(
         ILattice viewTree,
@@ -1734,47 +1719,8 @@ internal sealed partial class ViewMaintainerGrain(
             ViewName, collisions.Count, collisions[0]);
     }
 
-    private static async Task ApplyAsync(ILattice viewTree, ViewWrite write, CancellationToken cancellationToken)
-    {
-        switch (write.Kind)
-        {
-            case ViewWriteKind.Upsert:
-                if (write.ExpiresAtTicks > 0)
-                {
-                    var remaining = write.ExpiresAtTicks - DateTime.UtcNow.Ticks;
-                    if (remaining <= 0)
-                    {
-                        // Already expired by the time it would be applied: removing
-                        // the key is the correct convergent outcome.
-                        await viewTree.DeleteAsync(write.Key, cancellationToken);
-                        return;
-                    }
-
-                    await viewTree.SetAsync(write.Key, write.Value!, TimeSpan.FromTicks(remaining), cancellationToken)
-                        ;
-                    return;
-                }
-
-                await viewTree.SetAsync(write.Key, write.Value!, cancellationToken);
-                return;
-
-            case ViewWriteKind.Delete:
-                await viewTree.DeleteAsync(write.Key, cancellationToken);
-                return;
-
-            case ViewWriteKind.RangeDelete:
-                // Key-preserving range retraction: the view key equals the source
-                // key, so removing the view's slice of [Key, EndKey) is exact.
-                await viewTree.DeleteRangeAsync(write.Key, write.EndKey!, cancellationToken);
-                return;
-
-            default:
-                // ViewWriteKind.CrdtDelta is reserved for a later phase, and
-                // ViewWriteKind.RangeReconcile is resolved to a rebuild before
-                // apply; neither is ever applied here.
-                return;
-        }
-    }
+    private static Task ApplyAsync(ILattice viewTree, ViewWrite write, CancellationToken cancellationToken) =>
+        ViewSurvivorApplier.ApplyOneAsync(viewTree, write, cancellationToken);
 
     private void StartTimer()
     {

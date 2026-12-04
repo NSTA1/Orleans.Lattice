@@ -2,7 +2,6 @@ using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Checkpoints;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Sessions;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Shell;
 using static Microsoft.Playwright.Assertions;
@@ -28,8 +27,6 @@ internal sealed class TaskBoardWindow
     private static readonly Regex CountPattern = new(@"^\(\d+\)$");
 
     private static readonly Regex ReadFailed = new(@"^The board could not be read \((?<code>[^)]+)\)\.$");
-
-    private static readonly KnownDefect StarvedFirstRead = new KnownDefect("#5569", "under replay-permit starvation the first read of the task board's idle tree outlasts the AppKit's 30 s bridge request, so the board says it could not be read (unavailable)");
 
     private readonly Func<JourneyRecorder, string, string, string, Task> _capture;
     private readonly Func<Task<TaskBoardServerView>>? _readServer;
@@ -151,35 +148,13 @@ internal sealed class TaskBoardWindow
     /// Waits for the board's first read of its tree. The board draws every column's count once
     /// the read answers, or says in its status line that the board could not be read: the
     /// AppKit gives a bridge request 30 s, so <see cref="ReadPatience"/> covers the board's own
-    /// failure path. Under replay-permit starvation (#5569) an idle tree's first read can outlast
-    /// that request; that read fails <c>unavailable</c>, and the board's Refresh reads it again,
-    /// which must then succeed. Any other failure fails at once, with what the cluster answered.
+    /// failure path. A failure fails at once, with what the cluster answered.
     /// </summary>
     private async Task WaitForFirstReadAsync()
     {
-        var failure = await WaitForReadAsync(allowFailure: true);
-        if (failure is null)
-        {
-            return;
-        }
-
-        var code = failure.Groups["code"].Value;
-        if (code != "unavailable")
+        if (await WaitForReadAsync(allowFailure: true) is { } failure)
         {
             await FailReadAsync(failure.Value);
-        }
-
-        await StarvedFirstRead.ReproducesAsync(() =>
-        {
-            Assert.That(code, Is.EqualTo("unavailable"), "the board's first read timed out");
-            return Task.CompletedTask;
-        });
-
-        // The status keeps the failure until the second read answers, so only success ends the wait.
-        await Board.Locator("#tb-refresh").ClickAsync();
-        if (await WaitForReadAsync(allowFailure: false) is not null)
-        {
-            await FailReadAsync(await Status.InnerTextAsync());
         }
     }
 

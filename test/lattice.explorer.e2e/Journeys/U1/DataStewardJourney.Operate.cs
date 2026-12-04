@@ -2,7 +2,6 @@ using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using static Microsoft.Playwright.Assertions;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
 
@@ -13,8 +12,6 @@ public sealed partial class DataStewardJourney
 {
     /// <summary>The status a tag index's keys are shown for.</summary>
     private const string ShippedTag = "shipped";
-
-    private static readonly KnownDefect ViewDrainLags = new KnownDefect("#5569", "under replay-permit starvation the orders-by-status view's drain lags its source by minutes, so the view does not yet reflect priya's edit of order/000050");
 
     /// <summary>
     /// Waits for priya's newest tree-administration operation of <paramref name="kind"/> (one
@@ -43,47 +40,31 @@ public sealed partial class DataStewardJourney
     /// <summary>
     /// Waits for the open view entry to contain <paramref name="text"/>. The view materialises its
     /// source asynchronously, so when the panel does not show it the server decides: once the
-    /// view's own tree holds it, the page is reloaded and the panel must show it; if the view still
-    /// lacks it after <see cref="PanelSettled.Bound"/>, that is #5569's drain lag, recorded as a
-    /// known defect, and this returns <see langword="false"/>.
+    /// view's own tree holds it, the page is reloaded and the panel must show it; a view that still
+    /// lacks it after <see cref="PanelSettled.Bound"/> fails the step.
     /// </summary>
-    private async Task<bool> ViewEntryReflectsAsync(string view, string key, string text)
+    private async Task ViewEntryReflectsAsync(string view, string key, string text)
     {
         try
         {
             await Expect(_tree.EntryValue).ToContainTextAsync(text, new() { Timeout = 60_000 });
-            return true;
+            return;
         }
         catch (PlaywrightException)
         {
         }
 
         var admin = ContractFacades.Of(_context);
-        string held = string.Empty;
-        try
+        await ContractWait.UntilAsync($"the {view} view to hold {text} at {key}", async () =>
         {
-            await ContractWait.UntilAsync($"the {view} view to hold {text} at {key}", async () =>
-            {
-                var status = await admin.TreeAdmin.GetViewStatusAsync(view);
-                var value = await ContractCalls.GetAsync(admin.Data, status.ActiveTreeId, key);
-                held = value is null ? string.Empty : System.Text.Encoding.UTF8.GetString(value);
-                return held.Contains(text, StringComparison.Ordinal);
-            }, PanelSettled.Bound);
-        }
-        catch (System.TimeoutException)
-        {
-            await ViewDrainLags.ReproducesAsync(() =>
-            {
-                Assert.That(held, Does.Not.Contain(text), $"the {view} view still lacks the change at {key}");
-                return Task.CompletedTask;
-            });
-            return false;
-        }
+            var status = await admin.TreeAdmin.GetViewStatusAsync(view);
+            var value = await ContractCalls.GetAsync(admin.Data, status.ActiveTreeId, key);
+            return value is not null && System.Text.Encoding.UTF8.GetString(value).Contains(text, StringComparison.Ordinal);
+        }, PanelSettled.Bound);
 
         await _priya.Page.ReloadAsync();
         await _tree.ExpectEntryAsync(key);
         await Expect(_tree.EntryValue).ToContainTextAsync(text);
-        return true;
     }
 
     private async Task CheckViewsTagIndexesAndMetricsAsync()
@@ -94,13 +75,11 @@ public sealed partial class DataStewardJourney
 
         // The view over the orders reflects her fixes: order 50 shipped, order 101 never lost.
         await OpenViewEntryAsync(view, Names.Orders.Order50);
-        var reflected = await ViewEntryReflectsAsync(view, Names.Orders.Order50, "shipped");
+        await ViewEntryReflectsAsync(view, Names.Orders.Order50, "shipped");
         await OpenViewEntryAsync(view, Names.Orders.Order101);
         await Expect(_tree.EntryValue).ToContainTextAsync(StoryData.SeededStatus(101));
         await Expect(_tree.EntryValue).Not.ToContainTextAsync(StoryData.InvalidStatus);
-        await CheckpointAsync("12", reflected ? "view-reflects-fixes" : "view-lagging", reflected
-            ? "orders-by-status reflects her edits, and not the refused one"
-            : "orders-by-status has not yet materialised her edit of order/000050 (#5569), and never holds the refused one");
+        await CheckpointAsync("12", "view-reflects-fixes", "orders-by-status reflects her edits, and not the refused one");
 
         await _priya.Shell.GotoAsync($"/data/{orders}?tab=views");
         await Expect(_tree.Tab("Views")).ToHaveAttributeAsync("aria-selected", "true");
@@ -109,8 +88,8 @@ public sealed partial class DataStewardJourney
         var confirm = await _tree.TypeConfirmationAsync("Reconcile this view?", view);
         await confirm.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
 
-        // The reconcile runs on the cluster; the panel toasts once it ends. Under #5569 it can run
-        // for minutes, so the wait follows the operation itself while it advances.
+        // The reconcile runs on the cluster; the panel toasts once it ends. It can run for minutes,
+        // so the wait follows the operation itself while it advances.
         await WaitForOperationAsync(Api.TreeAdmin.TreeAdminOperationKinds.ViewReconcile, $"the reconcile of {view}");
         await Expect(_priya.Shell.Toasts.Filter(new() { HasTextRegex = new Regex("^\\s*Reconciled " + Regex.Escape(view)) }))
             .Not.ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });

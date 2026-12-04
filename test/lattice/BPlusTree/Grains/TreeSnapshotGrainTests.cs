@@ -42,6 +42,8 @@ public partial class TreeSnapshotGrainTests
         var registry = Substitute.For<ILatticeRegistry>();
         grainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
         registry.ExistsAsync(Arg.Any<string>()).Returns(false);
+        registry.RegisterAndGetEntryAsync(Arg.Any<string>(), Arg.Any<TreeRegistryEntry?>())
+            .Returns(c => Task.FromResult<(bool, TreeRegistryEntry?)>((true, c.ArgAt<TreeRegistryEntry?>(1))));
         registry.GetEntryAsync(Arg.Any<string>()).Returns(Task.FromResult<TreeRegistryEntry?>(
             new TreeRegistryEntry
             {
@@ -180,14 +182,21 @@ public partial class TreeSnapshotGrainTests
     }
 
     [Test]
-    public void SnapshotAsync_throws_when_destination_exists()
+    public async Task SnapshotAsync_throws_when_destination_exists()
     {
-        var (grain, _, _, grainFactory, _) = CreateGrain();
+        var (grain, state, _, grainFactory, _) = CreateGrain();
         var registry = grainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
-        registry.ExistsAsync(DestTreeId).Returns(true);
+        registry.RegisterAndGetEntryAsync(DestTreeId, Arg.Any<TreeRegistryEntry?>())
+            .Returns(Task.FromResult<(bool, TreeRegistryEntry?)>((false, new TreeRegistryEntry())));
 
-        Assert.ThrowsAsync<InvalidOperationException>(
+        var thrown = Assert.ThrowsAsync<InvalidOperationException>(
             () => grain.SnapshotAsync(DestTreeId, SnapshotMode.Offline));
+
+        Assert.That(thrown!.Message, Does.Contain("already exists"));
+        Assert.That(state.State.InProgress, Is.False, "A refused destination must not mutate snapshot state.");
+        Assert.That(state.WriteCount, Is.Zero);
+        await registry.DidNotReceive().ExistsAsync(Arg.Any<string>());
+        await registry.DidNotReceive().RegisterAsync(Arg.Any<string>(), Arg.Any<TreeRegistryEntry?>());
     }
 
     [Test]
