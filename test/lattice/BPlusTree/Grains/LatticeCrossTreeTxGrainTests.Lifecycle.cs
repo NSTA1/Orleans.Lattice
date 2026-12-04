@@ -115,6 +115,34 @@ public partial class LatticeCrossTreeTxGrainTests
     }
 
     [Test]
+    public async Task Keepalive_reminder_aborts_a_prepare_that_faults_past_the_decide_by_deadline()
+    {
+        // Issue #2304: a participant that never answers its prepare must not
+        // hold the coordinator, and every prepared sibling's staged writes,
+        // in Preparing forever. Past the deadline it counts as a nack.
+        var (grain, state, _, participants) = CreateGrain(["orders", "inventory"]);
+        participants["inventory"].PrepareForCoordinatorAsync(
+                Arg.Any<string>(), Arg.Any<List<KeyValuePair<string, byte[]>>>(),
+                Arg.Any<LatticePredicateNode?>(), Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>())
+            .Returns(Task.FromException<CrossTreePrepareVote>(new TimeoutException("still down")));
+        Assert.ThrowsAsync<TimeoutException>(() => grain.CommitAsync(Batches(
+            ("orders", "order:1", "A"), ("inventory", "sku:1", "B"))));
+        state.State.StartedAtTicks = DateTime.UtcNow.Ticks
+            - LatticeCrossTreeTxGrain.PrepareDecideByDeadline.Ticks - TimeSpan.TicksPerMinute;
+
+        await grain.ReceiveReminder(KeepaliveReminder, default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.State.Phase, Is.EqualTo(CrossTreeTxPhase.Completed));
+            Assert.That(state.State.Outcome, Is.EqualTo(CrossTreeAtomicWriteOutcome.PreconditionFailed));
+            Assert.That(state.State.FailureMessage, Does.Contain("did not prepare within"));
+        });
+        await participants["orders"].Received(1).FinalizeAsync(false);
+        await participants["inventory"].DidNotReceive().FinalizeAsync(Arg.Any<bool>());
+    }
+
+    [Test]
     public async Task Keepalive_reminder_resumes_an_aborted_saga_through_finalize()
     {
         // The Aborted phase is resumable in exactly the same way as Committed:

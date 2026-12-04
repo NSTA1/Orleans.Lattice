@@ -3,6 +3,8 @@ using NSubstitute.ExceptionExtensions;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Tests.Fakes;
+using Orleans.Runtime;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -79,5 +81,51 @@ public partial class AtomicWriteGrainTests
 
         Assert.That(vote, Is.EqualTo(CrossTreePrepareVote.Prepared));
         Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Prepared));
+    }
+
+    // Issue #2304: a sub-saga parked in Prepared whose coordinator completed
+    // without finalizing it (it nacked, or its prepare timed out) self-aborts.
+    [TestCase((int)TxStatus.Aborted)]
+    [TestCase((int)TxStatus.InFlight)]
+    public async Task Keepalive_aborts_a_prepared_sub_saga_whose_coordinator_completed_without_commit(
+        int decision)
+    {
+        var (grain, state, coordinator) = await ParkPreparedAsync(isComplete: true, (TxStatus)decision);
+
+        await grain.ReceiveReminder("atomic-write-keepalive", new TickStatus());
+
+        Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Completed));
+        await coordinator.Received(1).IsCompleteAsync();
+    }
+
+    [TestCase(false, (int)TxStatus.InFlight)]
+    [TestCase(true, (int)TxStatus.Committed)]
+    public async Task Keepalive_leaves_a_prepared_sub_saga_parked_while_its_coordinator_can_still_drive_it(
+        bool isComplete, int decision)
+    {
+        var (grain, state, _) = await ParkPreparedAsync(isComplete, (TxStatus)decision);
+
+        await grain.ReceiveReminder("atomic-write-keepalive", new TickStatus());
+
+        Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Prepared));
+    }
+
+    private async Task<(AtomicWriteGrain grain, FakePersistentState<AtomicWriteState> state,
+        ILatticeCrossTreeTxGrain coordinator)> ParkPreparedAsync(bool isComplete, TxStatus decision)
+    {
+        var registry = Substitute.For<ITxRegistryGrain>();
+        var coordinator = Substitute.For<ILatticeCrossTreeTxGrain>();
+        coordinator.IsCompleteAsync().Returns(isComplete);
+        coordinator.GetDecisionAsync().Returns(decision);
+        var (grain, state, _, _, _) = CreateGrain(configureFactory: f =>
+        {
+            f.GetGrain<ITxRegistryGrain>(TreeId).Returns(registry);
+            f.GetGrain<ILatticeCrossTreeTxGrain>("xcoord-1").Returns(coordinator);
+        });
+        var vote = await grain.PrepareForCoordinatorAsync(
+            TreeId, MakeEntries(("k1", [1])), predicate: null, coordinatorKey: "xcoord-1",
+            participants: new[] { TreeId });
+        Assert.That(vote, Is.EqualTo(CrossTreePrepareVote.Prepared));
+        return (grain, state, coordinator);
     }
 }

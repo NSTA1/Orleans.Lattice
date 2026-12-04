@@ -268,10 +268,11 @@ internal sealed partial class AtomicWriteGrain(
                 break;
             case AtomicWritePhase.Prepared:
                 // Cross-tree prepare-and-pause: the saga is parked waiting for
-                // the coordinator's FinalizeAsync call. The coordinator's own
-                // durable reminder drives the resume, so the sub-saga's
-                // keepalive tick is a deliberate no-op here - re-running
-                // RunSagaAsync would simply re-park.
+                // the coordinator's FinalizeAsync call, which the coordinator's
+                // own durable reminder drives. Re-running RunSagaAsync would
+                // simply re-park, so the tick only checks whether that call can
+                // still come (issue #2304).
+                await FinalizeIfCoordinatorGoneAsync();
                 break;
             case AtomicWritePhase.Completed:
             case AtomicWritePhase.PreconditionFailed:
@@ -286,6 +287,49 @@ internal sealed partial class AtomicWriteGrain(
                 await UnregisterKeepaliveAsync();
                 this.DeactivateOnIdle();
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Finalizes a parked cross-tree sub-saga as aborted when its coordinator
+    /// has completed (or its state has been cleared) without finalizing it
+    /// (issue #2304). The coordinator completes only after every participant
+    /// that voted <see cref="CrossTreePrepareVote.Prepared"/> has been
+    /// finalized, so a sub-saga still parked by then did not vote Prepared in
+    /// the decided round - it parked after its failed vote, or after a deadline
+    /// abort - and a commit needs every Prepared vote, so the decision was an
+    /// abort. A coordinator that reports a commit is left alone, and so is one
+    /// still in flight: it will finalize this sub-saga itself. A failed check
+    /// is logged and retried on the next tick.
+    /// </summary>
+    private async Task FinalizeIfCoordinatorGoneAsync()
+    {
+        if (state.State.ExternalAuthorityKey is not { } coordinatorKey)
+        {
+            return;
+        }
+
+        try
+        {
+            var coordinator = grainFactory.GetGrain<ILatticeCrossTreeTxGrain>(coordinatorKey);
+            if (!await coordinator.IsCompleteAsync()
+                || await coordinator.GetDecisionAsync() == TxStatus.Committed)
+            {
+                return;
+            }
+
+            Logger.LogInformation(
+                "Cross-tree sub-saga {OperationKey}: its coordinator completed without finalizing it; aborting.",
+                OperationKey);
+            await RecordTerminalDecisionAsync(committed: false);
+            await BroadcastTerminalsAsync(committed: false);
+            await CompleteSagaAsync(success: false);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "Cross-tree sub-saga {OperationKey} could not check its coordinator; will retry.",
+                OperationKey);
         }
     }
 
