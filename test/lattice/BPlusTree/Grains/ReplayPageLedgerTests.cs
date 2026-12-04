@@ -77,6 +77,127 @@ public sealed class ReplayPageLedgerTests
     }
 
     [Test]
+    public void An_idle_ring_with_no_readers_releases_every_page()
+    {
+        // Issue #6150: a finished replay wave must not hold its pages for as long as
+        // the coordinator stays active.
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        var ring = Ring(workingSet);
+        for (var i = 0; i < 4; i++)
+            Assert.That(ring.TryInsert(Page(i * 10 - 1, 10), ring.Epoch), Is.True);
+        var used = ring.LastUsedAt;
+
+        var early = ring.ReleaseIfIdle(used + 99, idleTicks: 100, abandonTicks: 1000);
+        var released = ring.ReleaseIfIdle(used + 100, idleTicks: 100, abandonTicks: 1000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(early, Is.Zero, "nothing is released before the idle window elapses");
+            Assert.That(released, Is.GreaterThan(0));
+            Assert.That(ring.Pages, Is.Empty);
+            Assert.That(ring.Bytes, Is.Zero);
+            Assert.That(workingSet.Pages.Bytes, Is.Zero, "the ledger is credited with every released byte");
+        });
+    }
+
+    [Test]
+    public void An_idle_ring_keeps_the_pages_a_declared_reader_still_needs_until_it_is_abandoned()
+    {
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        var ring = Ring(workingSet);
+        for (var i = 0; i < 4; i++)
+            Assert.That(ring.TryInsert(Page(i * 10 - 1, 10), ring.Epoch), Is.True);
+        var used = ring.LastUsedAt;
+        ring.NoteDemand("reader", 19, leaseTicks: long.MaxValue / 4, now: used);
+
+        ring.ReleaseIfIdle(used + 100, idleTicks: 100, abandonTicks: 1000);
+        var kept = ring.Pages.Select(p => p.FromExclusive).ToArray();
+        ring.ReleaseIfIdle(used + 1000, idleTicks: 100, abandonTicks: 1000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(kept, Is.EqualTo(new long[] { 19, 29 }), "only the pages the reader has passed are released");
+            Assert.That(ring.Pages, Is.Empty, "past the abandon window a stale lease no longer pins the pages");
+            Assert.That(workingSet.Pages.Bytes, Is.Zero);
+        });
+    }
+
+    [Test]
+    public void A_ring_in_use_is_not_released()
+    {
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        var ring = Ring(workingSet);
+        Assert.That(ring.TryInsert(Page(-1, 10), ring.Epoch), Is.True);
+        var used = ring.LastUsedAt;
+
+        ring.Touch(used + 90);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ring.ReleaseIfIdle(used + 150, idleTicks: 100, abandonTicks: 1000), Is.Zero);
+            Assert.That(ring.Pages, Has.Count.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public void An_auto_sized_cache_keeps_only_a_bounded_amount_of_pages_no_reader_needs()
+    {
+        // Issue #6150: replays outside a wave must not grow the heap to the working set's budget.
+        var size = ReplayPageRing.EstimateBytes(Page(-1, 10, valueBytes: 64 * 1024));
+        var pages = (int)(3 * ReplayPageLedger.SpeculativePageBytes / size) + 1;
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        workingSet.Pages.Configure(LatticeOptions.AutoWalReplayPageRingBytes);
+        var ring = Ring(workingSet);
+        for (var i = 0; i < pages; i++)
+            Assert.That(ring.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes * 5 / 4 + size));
+            Assert.That(ring.Pages[0].FromExclusive, Is.EqualTo(-1), "the head of the log, which the next wave reads first, is kept");
+        });
+    }
+
+    [Test]
+    public void Pages_a_reader_still_needs_are_not_bounded_by_the_speculative_bound_and_are_trimmed_once_passed()
+    {
+        var size = ReplayPageRing.EstimateBytes(Page(-1, 10, valueBytes: 64 * 1024));
+        var pages = (int)(2 * ReplayPageLedger.SpeculativePageBytes / size) + 1;
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        workingSet.Pages.Configure(LatticeOptions.AutoWalReplayPageRingBytes);
+        var ring = Ring(workingSet);
+        ring.NoteDemand("reader", -1, leaseTicks: long.MaxValue / 4, now: System.Diagnostics.Stopwatch.GetTimestamp());
+        for (var i = 0; i < pages; i++)
+            Assert.That(ring.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch), Is.True);
+        var demanded = workingSet.Pages.Bytes;
+
+        ring.ClearDemand("reader");
+        var freed = workingSet.Pages.TrimSpeculative(System.Diagnostics.Stopwatch.GetTimestamp());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(demanded, Is.EqualTo(pages * size), "every page a reader still needs is kept");
+            Assert.That(freed, Is.GreaterThan(0));
+            Assert.That(workingSet.Pages.Bytes, Is.LessThanOrEqualTo(ReplayPageLedger.SpeculativePageBytes));
+        });
+    }
+
+    [Test]
+    public void A_configured_cache_size_replaces_the_speculative_bound()
+    {
+        var size = ReplayPageRing.EstimateBytes(Page(-1, 10, valueBytes: 64 * 1024));
+        var pages = (int)(2 * ReplayPageLedger.SpeculativePageBytes / size) + 1;
+        var workingSet = new LeafResidentWorkingSet(1L << 30);
+        workingSet.Pages.Configure(1L << 29);
+        var ring = Ring(workingSet);
+        for (var i = 0; i < pages; i++)
+            Assert.That(ring.TryInsert(Page(i * 10 - 1, 10, valueBytes: 64 * 1024), ring.Epoch), Is.True);
+
+        Assert.That(workingSet.Pages.TrimSpeculative(System.Diagnostics.Stopwatch.GetTimestamp()), Is.Zero);
+        Assert.That(workingSet.Pages.Bytes, Is.EqualTo(pages * size));
+    }
+
+    [Test]
     public void A_partition_filling_after_another_filled_the_budget_still_caches_its_pages()
     {
         var size = ReplayPageRing.EstimateBytes(Page(-1, 10));

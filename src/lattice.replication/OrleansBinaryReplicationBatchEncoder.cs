@@ -344,9 +344,10 @@ internal sealed class OrleansBinaryReplicationBatchEncoder : IReplicationBatchEn
         };
         var isDictionary = effectiveCompression == LatticeCompression.ZstdDictionary;
 
-        // Pool the uncompressed-tail buffer through ArrayPool<byte>.Shared
-        // so the compressed-encode hot path is allocation-free in
-        // steady state. Pre-computing the exact tail size (UTF-8 byte
+        // Rent the uncompressed-tail buffer through LargeBufferRental, which
+        // pools it while it is small and allocates it fresh once it is
+        // batch-sized, so a large ship batch is not parked in the shared
+        // pool after the batch completes (#6150). Pre-computing the exact tail size (UTF-8 byte
         // counts of the routing strings + per-entry length prefix +
         // entry body bytes) lets us rent a single right-sized buffer
         // in one call instead of growing an ArrayBufferWriter and
@@ -357,7 +358,7 @@ internal sealed class OrleansBinaryReplicationBatchEncoder : IReplicationBatchEn
         // written count - this avoids a second pool rent for the
         // compressed scratch buffer.
         var uncompressedLength = ComputeTailSize(treeName, originClusterId, entries.Span);
-        var uncompressedRented = ArrayPool<byte>.Shared.Rent(uncompressedLength);
+        var uncompressedRented = LargeBufferRental.Rent(uncompressedLength);
         try
         {
             var tailSpan = uncompressedRented.AsSpan(0, uncompressedLength);
@@ -426,7 +427,7 @@ internal sealed class OrleansBinaryReplicationBatchEncoder : IReplicationBatchEn
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(uncompressedRented);
+            LargeBufferRental.Return(uncompressedRented);
         }
     }
 
@@ -628,7 +629,7 @@ internal sealed class OrleansBinaryReplicationBatchEncoder : IReplicationBatchEn
         // the rented buffer; we hand a managed copy back to the
         // caller and return the rented array to the pool, so callers
         // can outlive the synchronous return.
-        var rented = ArrayPool<byte>.Shared.Rent(uncompressedLength);
+        var rented = LargeBufferRental.Rent(uncompressedLength);
         try
         {
             var inflateDest = new Span<byte>(rented, 0, uncompressedLength);
@@ -665,7 +666,7 @@ internal sealed class OrleansBinaryReplicationBatchEncoder : IReplicationBatchEn
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            LargeBufferRental.Return(rented);
         }
     }
 
@@ -951,7 +952,7 @@ internal sealed class OrleansBinaryReplicationBatchEncoder : IReplicationBatchEn
     /// Computes the exact byte size of the uncompressed framing tail
     /// for a given (treeName, originClusterId, entries) triple. Used
     /// by the compressed-encode path to rent a single right-sized
-    /// buffer from <see cref="ArrayPool{T}.Shared"/> instead of
+    /// buffer from <see cref="LargeBufferRental"/> instead of
     /// growing an <see cref="ArrayBufferWriter{T}"/>.
     /// </summary>
     private static int ComputeTailSize(

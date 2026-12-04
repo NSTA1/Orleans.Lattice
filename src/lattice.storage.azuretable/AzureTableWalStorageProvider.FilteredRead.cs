@@ -135,7 +135,7 @@ public sealed partial class AzureTableWalStorageProvider
         {
             if (rented is not null)
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                LargeBufferRental.Return(rented);
             }
         }
     }
@@ -161,7 +161,7 @@ public sealed partial class AzureTableWalStorageProvider
         {
             if (rented is not null)
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                LargeBufferRental.Return(rented);
             }
         }
     }

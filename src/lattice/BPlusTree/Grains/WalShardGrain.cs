@@ -3118,7 +3118,7 @@ internal sealed partial class WalShardGrain(
 
     /// <summary>
     /// Returns a rented byte buffer underlying an encoded segment to
-    /// the shared <see cref="ArrayPool{T}"/>. The grain hands the
+    /// <see cref="LargeBufferRental"/>, which pools it only while it is small. The grain hands the
     /// segment to the provider on flush; once the provider's call
     /// settles (success or failure), the buffer is no longer needed
     /// because the storage layer has either captured the bytes
@@ -3128,7 +3128,7 @@ internal sealed partial class WalShardGrain(
     {
         if (segment.Array is { Length: > 0 } array)
         {
-            ArrayPool<byte>.Shared.Return(array);
+            LargeBufferRental.Return(array);
         }
     }
 

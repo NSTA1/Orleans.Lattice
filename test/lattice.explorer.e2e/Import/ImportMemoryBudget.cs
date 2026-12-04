@@ -76,21 +76,4 @@ internal static class ImportMemoryBudget
 
         return violations;
     }
-
-    /// <summary>
-    /// Whether <paramref name="reading"/> shows a process keeping state the drain cannot release
-    /// (#6150): it still kept <see cref="KeptCeilingBytes"/> or more once the hold ran out, and the
-    /// hold freed less than half of what it kept (run 45052486937: west-silo-1 freed 6.5 MB of
-    /// 105.0 MB in three minutes). A heap the hold brought down by half of what it kept or more
-    /// was still draining: that is a slow drain (#6115).
-    /// </summary>
-    /// <param name="reading">One process's readings across the import.</param>
-    /// <returns><see langword="true"/> when the reading carries the retention signature.</returns>
-    public static bool IsRetained(WorkingSetGrowth reading)
-    {
-        ArgumentNullException.ThrowIfNull(reading);
-        return reading.LiveKept is { } kept && kept >= KeptCeilingBytes
-            && reading.LiveAfter is { } settled && reading.LiveDrained is { } drained
-            && settled - drained < kept / 2;
-    }
 }

@@ -34,22 +34,13 @@ internal static class LatticeDataApiGrpcMarshallers
 
     private static T Deserialize<T>(Serializer<T> serializer, GrpcDeserializationContext context)
     {
+        // A multi-segment payload is read in place rather than copied into a
+        // pooled buffer: a SetMany request is batch-sized, and a megabyte
+        // rental returned to the shared pool from every core stays parked
+        // there after the import drains (#6150).
         var sequence = context.PayloadAsReadOnlySequence();
-        if (sequence.IsSingleSegment)
-        {
-            return serializer.Deserialize(sequence.First.Span);
-        }
-
-        var length = checked((int)sequence.Length);
-        var rented = ArrayPool<byte>.Shared.Rent(length);
-        try
-        {
-            sequence.CopyTo(rented);
-            return serializer.Deserialize(new ReadOnlySpan<byte>(rented, 0, length));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        return sequence.IsSingleSegment
+            ? serializer.Deserialize(sequence.First.Span)
+            : serializer.Deserialize(sequence);
     }
 }

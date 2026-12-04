@@ -50,6 +50,7 @@ internal sealed class ReplayPageRing
     private bool _detached;
     private long[]? _liveDemand;
     private long _liveDemandValidUntil = long.MinValue;
+    private long _lastUsedAt = Stopwatch.GetTimestamp();
 
     /// <summary>One cached page, with its estimated size and the order it was admitted in.</summary>
     internal readonly record struct Slot(ReplayPage Page, long Bytes, long Sequence);
@@ -118,6 +119,7 @@ internal sealed class ReplayPageRing
     /// </summary>
     public RunView RunFrom(long fromExclusive)
     {
+        Touch(Stopwatch.GetTimestamp());
         var slots = Volatile.Read(ref _slots);
         for (var i = 0; i < slots.Length; i++)
         {
@@ -203,7 +205,66 @@ internal sealed class ReplayPageRing
         if (epoch != Epoch || page.Incarnation != Incarnation)
             return false;
 
-        return _ledger.TryAdmit(this, page, EstimateBytes(page), Stopwatch.GetTimestamp());
+        var now = Stopwatch.GetTimestamp();
+        Touch(now);
+        return _ledger.TryAdmit(this, page, EstimateBytes(page), now);
+    }
+
+    /// <summary>The <see cref="Stopwatch"/> timestamp of the ring's last serve, admission or declared demand.</summary>
+    internal long LastUsedAt => Volatile.Read(ref _lastUsedAt);
+
+    /// <summary>Records use of the ring at <paramref name="now"/>, a <see cref="Stopwatch"/> timestamp.</summary>
+    internal void Touch(long now)
+    {
+        if (now > Volatile.Read(ref _lastUsedAt))
+            Volatile.Write(ref _lastUsedAt, now);
+    }
+
+    /// <summary>
+    /// Releases what an idle ring no longer needs (issue #6150): once nothing has been
+    /// served from, admitted to, or declared on the ring for <paramref name="idleTicks"/>,
+    /// every page no live reader still needs is dropped - all of them when no reader is
+    /// declared - so a finished replay wave does not hold its pages for as long as the
+    /// coordinator stays active. Readers still declared keep the pages ahead of them
+    /// (issue #5877) until the ring has gone unused for <paramref name="abandonTicks"/>,
+    /// after which every page is dropped: pages are only a cache, so a reader whose
+    /// lease outlived its replay costs one re-read rather than pinning the heap.
+    /// </summary>
+    /// <param name="now">A <see cref="Stopwatch"/> timestamp; tests supply their own clock.</param>
+    /// <param name="idleTicks">How long the ring must have gone unused, in <see cref="Stopwatch"/> ticks.</param>
+    /// <param name="abandonTicks">How long unused before declared demand is disregarded too.</param>
+    /// <returns>The bytes released.</returns>
+    internal long ReleaseIfIdle(long now, long idleTicks, long abandonTicks)
+    {
+        var idle = now - LastUsedAt;
+        if (idle < idleTicks || Bytes == 0)
+            return 0;
+        return _ledger.ReleaseIdle(this, now, ignoreDemand: idle >= abandonTicks);
+    }
+
+    /// <summary>
+    /// Drops every page covered through at most <paramref name="throughInclusive"/>.
+    /// Runs under the ledger's lock.
+    /// </summary>
+    /// <returns>The bytes freed and pages dropped.</returns>
+    internal (long Freed, int Dropped) DropThroughLocked(long throughInclusive)
+    {
+        var slots = _slots;
+        var keep = new List<Slot>(slots.Length);
+        var freed = 0L;
+        foreach (var slot in slots)
+        {
+            if (slot.Page.CoveredThroughInclusive <= throughInclusive)
+                freed += slot.Bytes;
+            else
+                keep.Add(slot);
+        }
+
+        if (keep.Count == slots.Length)
+            return (0, 0);
+        Volatile.Write(ref _slots, keep.ToArray());
+        Volatile.Write(ref _bytes, _bytes - freed);
+        return (freed, slots.Length - keep.Count);
     }
 
     /// <summary>
@@ -216,6 +277,7 @@ internal sealed class ReplayPageRing
     {
         ArgumentNullException.ThrowIfNull(reader);
         var at = now ?? Stopwatch.GetTimestamp();
+        Touch(at);
         lock (_demandGate)
         {
             if (!_demand.ContainsKey(reader) && _demand.Count >= MaxDemandEntries)

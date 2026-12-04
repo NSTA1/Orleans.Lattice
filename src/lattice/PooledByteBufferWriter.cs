@@ -9,8 +9,8 @@ namespace Orleans.Lattice;
 /// rented buffer is then detached as an
 /// <see cref="ArraySegment{T}"/> and handed to the storage provider
 /// via <see cref="IWalStorageProvider.AppendEncodedBatchAsync"/>. The
-/// grain returns the underlying array to the pool once the flush
-/// settles, so the per-append allocation is bounded by the encoder's
+/// grain releases the underlying array through
+/// <see cref="LargeBufferRental"/> once the flush settles, so the per-append allocation is bounded by the encoder's
 /// resize amplification rather than by the raw payload size.
 /// <para>
 /// Internal: the contract is WAL-local but the type is not itself a
@@ -75,8 +75,8 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     /// caller. After this call the writer is detached: subsequent
     /// <see cref="GetSpan"/> / <see cref="GetMemory"/> calls will
     /// rent a fresh buffer. The caller is responsible for returning
-    /// the segment's <see cref="ArraySegment{T}.Array"/> to
-    /// <see cref="ArrayPool{T}.Shared"/> once the bytes are no longer
+    /// the segment's <see cref="ArraySegment{T}.Array"/> through
+    /// <see cref="LargeBufferRental.Return"/> once the bytes are no longer
     /// needed.
     /// </summary>
     public ArraySegment<byte> DetachWrittenSegment()
@@ -100,7 +100,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     {
         if (_buffer is not null)
         {
-            ArrayPool<byte>.Shared.Return(_buffer);
+            LargeBufferRental.Return(_buffer);
             _buffer = null;
             _written = 0;
         }
@@ -120,7 +120,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         if (_buffer is null)
         {
             var initial = Math.Max(sizeHint, 256);
-            _buffer = ArrayPool<byte>.Shared.Rent(initial);
+            _buffer = LargeBufferRental.Rent(initial);
             return;
         }
 
@@ -131,9 +131,9 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         }
 
         var newSize = Math.Max(_buffer.Length * 2, _written + sizeHint);
-        var newBuffer = ArrayPool<byte>.Shared.Rent(newSize);
+        var newBuffer = LargeBufferRental.Rent(newSize);
         Buffer.BlockCopy(_buffer, 0, newBuffer, 0, _written);
-        ArrayPool<byte>.Shared.Return(_buffer);
+        LargeBufferRental.Return(_buffer);
         _buffer = newBuffer;
     }
 }
