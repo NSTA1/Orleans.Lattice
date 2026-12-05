@@ -244,8 +244,10 @@ public sealed class U2SchemaOwnerJourney : JourneyChapter
 
             await schema.OpenTreeAsync(archive);
             await schema.OpenRuleBuilderAsync(existing: false);
-            await schema.ComposeRuleAsync("total", "Number range");
-            await schema.Composer.GetByLabel("Smallest", new() { Exact = true }).FillAsync("0");
+            // A presence rule, as in U2.7: the archive's totals are text, so a number rule would
+            // fail every sample and Save would stop at the would-not-comply dialog, never asking
+            // the cluster.
+            await schema.ComposeRuleAsync("total", "Required");
             await schema.CommitRuleAsync("Add rule", rules: 1);
 
             await ContractCalls.PutRuleAsync(olivia.Auth, narrowed);
