@@ -36,12 +36,14 @@ internal sealed class TelemetryBoardView(PersonaSession session)
 
     /// <summary>Waits until every chart has settled and none failed: each is drawn.</summary>
     /// <param name="timeout">How long to wait.</param>
-    public async Task ExpectDrawnAsync(TimeSpan timeout)
+    /// <returns>How many charts the board asks: every chart less those it cannot ask.</returns>
+    public async Task<int> ExpectDrawnAsync(TimeSpan timeout)
     {
         await Expect(Charts.First).ToBeVisibleAsync(new() { Timeout = 30_000 });
-        var expected = await Charts.CountAsync() - await Unaskable.CountAsync();
+        var asked = await Charts.CountAsync() - await Unaskable.CountAsync();
         await Expect(Failures).ToHaveCountAsync(0, new() { Timeout = (float)timeout.TotalMilliseconds });
-        await Expect(Drawn).ToHaveCountAsync(expected, new() { Timeout = (float)timeout.TotalMilliseconds });
+        await Expect(Drawn).ToHaveCountAsync(asked, new() { Timeout = (float)timeout.TotalMilliseconds });
+        return asked;
     }
 
     /// <summary>Charts the board does not ask at all under its window, each saying why.</summary>
@@ -52,11 +54,14 @@ internal sealed class TelemetryBoardView(PersonaSession session)
         Content.Locator("button[data-lt-command='telemetry.refresh']").First.ClickAsync();
 
     /// <summary>Waits until every chart the board asks reports that the metrics backend did not answer, each with <b>Try again</b>.</summary>
+    /// <param name="asked">How many charts the board asks, as <see cref="ExpectDrawnAsync"/> counted them
+    /// before the outage. It is not recounted here: <b>Refresh</b> re-reads the metric catalogue and
+    /// the board shows a skeleton with no charts until it returns, so a count taken then is zero.</param>
     /// <param name="timeout">How long to wait.</param>
-    public async Task ExpectBackendDownAsync(TimeSpan timeout)
+    public async Task ExpectBackendDownAsync(int asked, TimeSpan timeout)
     {
-        var expected = await Charts.CountAsync() - await Unaskable.CountAsync();
-        await Expect(Failures).ToHaveCountAsync(expected, new() { Timeout = (float)timeout.TotalMilliseconds });
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(asked);
+        await Expect(Failures).ToHaveCountAsync(asked, new() { Timeout = (float)timeout.TotalMilliseconds });
         await Expect(Drawn).ToHaveCountAsync(0);
         foreach (var failure in await Failures.AllAsync())
         {
