@@ -69,7 +69,7 @@ public sealed partial class C2Resilience
         var board = new TelemetryBoardView(olivia);
         await board.OpenAsync(Board);
         await estate.WaitForPrometheusScrapesAsync();
-        await board.ExpectDrawnAsync(TimeSpan.FromMinutes(2));
+        var asked = await board.ExpectDrawnAsync(TimeSpan.FromMinutes(2));
         await step.CaptureAsync(olivia, "drawn", $"The {Board} board draws from Prometheus");
 
         try
@@ -77,7 +77,7 @@ public sealed partial class C2Resilience
             await estate.StopPrometheusAsync();
             step.Log("stopped Prometheus");
             await board.RefreshAsync();
-            await board.ExpectBackendDownAsync(TimeSpan.FromMinutes(1));
+            await board.ExpectBackendDownAsync(asked, TimeSpan.FromMinutes(1));
             await step.CaptureAsync(olivia, "backend-down", "Prometheus is down: every chart says the metrics backend did not answer, with Try again");
         }
         finally
