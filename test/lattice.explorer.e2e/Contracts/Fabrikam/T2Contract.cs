@@ -1,5 +1,7 @@
 using Orleans.Lattice.Api.TenantAdmin;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Contoso;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Fabrikam;
 
@@ -74,7 +76,8 @@ public sealed class T2Contract() : ChapterContract("T2")
         Require(await ReadRefusedAsync(abe), "abe, an acme member with no rule, may not read acme-inventory");
         Require(await WriteRefusedAsync(abe), "abe, an acme member with no rule, may not write acme-inventory");
 
-        Require(await AtQuotaAsync(context), "acme is at its 5-tree quota");
+        var quotaFailure = await AtQuotaAsync(context);
+        Require(quotaFailure is null, $"acme is at its 5-tree quota: {quotaFailure}");
     }
 
     // Tree-count usage is a metered sample (TenantUsageAccountingOptions.MeterInterval, 30 s by
@@ -82,25 +85,62 @@ public sealed class T2Contract() : ChapterContract("T2")
     // Every tree under acme's prefix counts, app trees included: once T7 has installed the task
     // board, its one tree (under t/acme/a/) is acme's sixth, so expect exactly that on top of
     // the five ada created. The match is exact so a double-count cannot hide in a range.
-    private static async Task<bool> AtQuotaAsync(ChapterContext context)
+    // The meter also counts each physical /resized/ copy a tree has (#6343): a replicated tree
+    // bootstrapped into another region gets one, as the task board does once acme is
+    // multi-region. Those copies are counted exactly and the extra is a KnownDefect, so the
+    // wrapper fails loudly once #6343 is fixed. Returns null when at quota, else what was seen.
+    private static async Task<string?> AtQuotaAsync(ChapterContext context)
     {
-        var tenants = ContractFacades.Of(context, Personas.Hal.Id).TenantAdmin;
+        var hal = ContractFacades.Of(context, Personas.Hal.Id);
+        var adaInAcme = ContractFacades.Of(context, Personas.Ada.Id, tenant: Names.Tenants.Acme).TreeAdmin;
         var quota = FabrikamAccess.AcmeQuotas.MaxTreeCount;
-        var expected = quota + (context.IsProduced("T7") ? TaskBoardTrees : 0);
+        string[] trees = context.IsProduced("T7")
+            ? [.. FabrikamAccess.AcmeExistingTrees, Names.Trees.AcmeInventory, A5Contract.TaskBoardTree]
+            : [.. FabrikamAccess.AcmeExistingTrees, Names.Trees.AcmeInventory];
+        var logical = quota + (context.IsProduced("T7") ? TaskBoardTrees : 0);
+        long? observed = null;
+        var copies = 0;
         try
         {
             await ContractWait.UntilAsync("acme's metered tree count to reach its quota", async () =>
             {
-                var usage = await tenants.GetTenantQuotaUsageAsync(Names.Tenants.Acme);
-                return usage.HasUsage && usage.TreeCount.Usage == expected;
+                copies = await PhysicalCopiesAsync(adaInAcme, trees);
+                var usage = await hal.TenantAdmin.GetTenantQuotaUsageAsync(Names.Tenants.Acme);
+                observed = usage.HasUsage ? usage.TreeCount.Usage : null;
+                return observed == logical + copies;
             }, MeterPatience);
-            return true;
         }
         catch (TimeoutException)
         {
-            return false;
+            return $"metered TreeCount {observed?.ToString() ?? "unsampled"}, expected {logical + copies} ({logical} logical + {copies} /resized/ copies; if it reads {logical} with copies present, #6343 is fixed)";
         }
+
+        if (copies > 0)
+        {
+            await MeterCountsCopies.ReproducesAsync(() =>
+                observed == logical + copies ? Task.CompletedTask : throw new InvalidOperationException($"TreeCount {observed} excludes the {copies} /resized/ copies"));
+        }
+
+        return null;
     }
+
+    private static async Task<int> PhysicalCopiesAsync(Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin, IEnumerable<string> trees)
+    {
+        var copies = 0;
+        foreach (var tree in trees)
+        {
+            var physical = (await admin.ResolveTreeAliasAsync(tree)).PhysicalTreeId;
+            if (physical.Contains("/resized/", StringComparison.Ordinal))
+            {
+                copies++;
+            }
+        }
+
+        return copies;
+    }
+
+    private static readonly KnownDefect MeterCountsCopies =
+        new("#6343", "the tenant tree-count meter counts a tree's physical /resized/ copy as a second tree");
 
     private static readonly TimeSpan MeterPatience = TimeSpan.FromMinutes(2);
 
