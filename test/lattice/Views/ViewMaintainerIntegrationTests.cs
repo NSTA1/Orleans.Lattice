@@ -275,4 +275,23 @@ public partial class ViewMaintainerIntegrationTests
 
         Assert.That(await view.GetAggregateDoubleAsync("hlcg"), Is.EqualTo(1.0));
     }
+
+    /// <summary>
+    /// Regression: both barriers computed their deadline as
+    /// <c>DateTime.UtcNow + timeout</c>, so a caller asking to wait without a
+    /// practical bound (<see cref="TimeSpan.MaxValue"/>) got an
+    /// <see cref="ArgumentOutOfRangeException"/> instead of a wait.
+    /// </summary>
+    [Test]
+    public async Task Barriers_accept_a_maximal_timeout()
+    {
+        var src = _fixture.Source(ViewClusterFixture.SumSource);
+        await src.SetAsync("maxwait-1", ViewClusterFixture.AggValue("maxwaitg", 2));
+
+        var view = await ViewAsync(ViewClusterFixture.SumView);
+        await view.WaitForSourceHeadAsync(TimeSpan.MaxValue);
+        await view.WaitForSourceHlcAsync(new HybridLogicalClock { WallClockTicks = 1 }, TimeSpan.MaxValue);
+
+        Assert.That(await view.GetAggregateDoubleAsync("maxwaitg"), Is.EqualTo(2.0));
+    }
 }

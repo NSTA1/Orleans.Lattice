@@ -32,7 +32,7 @@ internal sealed partial class ViewMaintainerGrain
 
         await ThrowIfShipViewConsumerAsync(registration, cancellationToken);
 
-        var deadline = DateTime.UtcNow + timeout;
+        var deadline = TickArithmetic.SaturatingAdd(DateTime.UtcNow, timeout);
         var physical = await ResolveSourcePhysicalAsync(registration.SourceTreeId);
         var heads = await SampleSourceHeadsAsync(physical, cancellationToken);
         while (true)

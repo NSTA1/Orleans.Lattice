@@ -938,7 +938,7 @@ internal sealed partial class ViewMaintainerGrain(
             return;
         }
 
-        var deadline = DateTime.UtcNow + timeout;
+        var deadline = TickArithmetic.SaturatingAdd(DateTime.UtcNow, timeout);
         while (true)
         {
             if (state.State.HighestAppliedTimestamp >= target)
