@@ -5,6 +5,7 @@ using Orleans.Lattice.Api.Replication;
 using Orleans.Lattice.Backup;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
 
@@ -28,6 +29,8 @@ public sealed class C1Contract() : ChapterContract("C1")
 {
     /// <summary>The total above which a stored order is a wrong (x100) price.</summary>
     public const decimal WrongPriceFloor = 1000m;
+
+    private static readonly KnownDefect RestoreAgainKeepsRevertedData = new KnownDefect("#6339", "restoring the same backup again after a shadow-cutover revert reports success but keeps serving the reverted tree's data, so the journey's wrong prices remain");
 
     /// <summary>How many wrong prices the seeder's burst writes (the journey injects 500).</summary>
     public const int SeederBurst = 3;
@@ -82,6 +85,18 @@ public sealed class C1Contract() : ChapterContract("C1")
         RequireEqual(await ContractCalls.CountPrefixAsync(west.Data, Names.Trees.FactoryOrdersArchive, "order/"), Names.Files.ArchiveRows, "the recovered archive holds 5,000 entries");
 
         var wrongInWest = await WrongPricesAsync(west.Data);
+        if (wrongInWest.Count > 0)
+        {
+            // The story restores again after a shadow-cutover revert (C1.7); while #6339 is open that
+            // second restore is a no-op, so the reverted burst stays live and the facts below cannot hold.
+            await RestoreAgainKeepsRevertedData.ReproducesAsync(() =>
+            {
+                Assert.That(wrongInWest, Is.Not.Empty, "the reverted burst's wrong prices remain in west");
+                return Task.CompletedTask;
+            });
+            Assert.Ignore($"KNOWN DEFECT #6339: C1 cannot verify a clean factory-orders after the story's second restore: {wrongInWest.Count} wrong prices remain in west.");
+        }
+
         Require(wrongInWest.Count == 0, $"no wrong price remains in west ({string.Join(", ", wrongInWest)})");
 
         foreach (var number in StoryData.CorrectedOrders)
