@@ -364,6 +364,28 @@ public class EnvVarCredentialAuthorizerTests
             "the credential stays locked rather than reopening to unlimited guessing");
     }
 
+    [TestCase(-1L)]
+    [TestCase(long.MinValue)]
+    public void Authorize_negativeLockoutDuration_stillLocksTheCredential(long ticks)
+    {
+        var options = new EnvVarCredentialAuthorizerOptions
+        {
+            MaxFailedAttempts = 2,
+            LockoutDuration = TimeSpan.FromTicks(ticks),
+        };
+        var authorizer = CreateAuthorizer(WithCredential(Username, Password), out var time, options);
+
+        Assert.That(authorizer.Authorize(BasicHeader(Username, "WrongPassword1")), Is.False);
+        Assert.That(() => authorizer.Authorize(BasicHeader(Username, "WrongPassword1")), Throws.Nothing,
+            "a negative lockout must not throw before the lock is applied");
+
+        Assert.That(authorizer.Authorize(BasicHeader(Username, Password)), Is.False,
+            "a negative lockout must fail closed to the default window, not disable the lockout");
+
+        time.Advance(EnvVarCredentialAuthorizer.DefaultLockoutDuration);
+        Assert.That(authorizer.Authorize(BasicHeader(Username, Password)), Is.True);
+    }
+
     [Test]
     public void Authorize_successResetsFailureCount()
     {

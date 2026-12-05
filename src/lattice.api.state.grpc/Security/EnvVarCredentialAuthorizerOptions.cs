@@ -28,6 +28,7 @@ public sealed class EnvVarCredentialAuthorizerOptions
     /// attempt (even with the correct password) is denied. Defaults to 1 minute.
     /// A duration reaching past <see cref="DateTimeOffset.MaxValue"/>, such as
     /// <see cref="TimeSpan.MaxValue"/>, locks the username until the process restarts.
+    /// A negative duration is treated as the 1-minute default rather than disabling the lockout.
     /// </summary>
     public TimeSpan LockoutDuration { get; set; } = TimeSpan.FromMinutes(1);
 }

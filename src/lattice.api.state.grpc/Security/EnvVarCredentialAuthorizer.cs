@@ -204,19 +204,32 @@ public sealed class EnvVarCredentialAuthorizer : ILatticeStateApiAuthorizer
                 // Saturate rather than overflow: a "lock for good" duration such as
                 // TimeSpan.MaxValue would otherwise throw here and leave the lockout
                 // unapplied, re-opening the credential to unlimited guessing.
-                record.LockedUntil = options.LockoutDuration >= DateTimeOffset.MaxValue - now
+                var lockout = EffectiveLockoutDuration(options.LockoutDuration);
+                record.LockedUntil = lockout >= DateTimeOffset.MaxValue - now
                     ? DateTimeOffset.MaxValue
-                    : now + options.LockoutDuration;
+                    : now + lockout;
                 record.Failures = 0;
                 _logger.LogWarning(
                     "Api.State: user locked out for {LockoutSeconds}s after {MaxFailedAttempts} consecutive failures.",
-                    options.LockoutDuration.TotalSeconds,
+                    lockout.TotalSeconds,
                     options.MaxFailedAttempts);
             }
 
             return false;
         }
     }
+
+    /// <summary>
+    /// Resolves the lockout window actually applied. A negative duration would
+    /// date the lock in the past (or, at <see cref="TimeSpan.MinValue"/>, throw
+    /// before the lock is recorded), silently disabling brute-force protection,
+    /// so it fails closed to the default window instead.
+    /// </summary>
+    internal static TimeSpan EffectiveLockoutDuration(TimeSpan configured) =>
+        configured < TimeSpan.Zero ? DefaultLockoutDuration : configured;
+
+    /// <summary>The lockout window applied when the configured one is negative.</summary>
+    internal static readonly TimeSpan DefaultLockoutDuration = TimeSpan.FromMinutes(1);
 
     private static bool TryDecodeBasic(string? header, out string username, out string password)
     {

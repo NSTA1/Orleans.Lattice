@@ -36,8 +36,21 @@ internal sealed class AdminAuditReconciler(
     /// <summary>The minimum spacing between two retention passes.</summary>
     internal static readonly TimeSpan RetentionSpacing = TimeSpan.FromHours(1);
 
+    /// <summary>The longest delay a timer accepts (<c>uint.MaxValue - 1</c> milliseconds, about 49.7 days).</summary>
+    internal static readonly TimeSpan MaxTimerDuration = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private DateTimeOffset _lastRetention = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Clamps the configured reconcile interval to <see cref="MaxTimerDuration"/>. The interval
+    /// is validated only as positive, and a longer delay would throw from every wait and stop
+    /// the reconciler for good.
+    /// </summary>
+    /// <param name="configured">The configured interval.</param>
+    /// <returns>The interval to wait.</returns>
+    internal static TimeSpan EffectiveReconcileInterval(TimeSpan configured) =>
+        configured > MaxTimerDuration ? MaxTimerDuration : configured;
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -46,7 +59,7 @@ internal sealed class AdminAuditReconciler(
         {
             try
             {
-                await Task.Delay(options.CurrentValue.AdminAuditReconcileInterval, _time, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(EffectiveReconcileInterval(options.CurrentValue.AdminAuditReconcileInterval), _time, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
