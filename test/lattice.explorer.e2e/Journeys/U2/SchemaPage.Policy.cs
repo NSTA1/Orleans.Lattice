@@ -47,7 +47,9 @@ internal sealed partial class SchemaPage
     public async Task EditRuleAboutAsync(string member)
     {
         var sentences = await RuleSentences.AllInnerTextsAsync();
-        var index = sentences.ToList().FindIndex(sentence => sentence.Contains(member + " ", StringComparison.Ordinal));
+        // The sentence renders the member as its own element, so its inner text breaks lines around it.
+        var about = new Regex($@"(^|\s){Regex.Escape(member)}\s");
+        var index = sentences.ToList().FindIndex(about.IsMatch);
         Assert.That(index, Is.GreaterThanOrEqualTo(0), $"no rule about {member}: {string.Join(" | ", sentences)}");
         await RuleBuilder.GetByRole(AriaRole.Button, new() { Name = $"Edit rule {index + 1}", Exact = true }).ClickAsync();
         await Expect(Composer.GetByRole(AriaRole.Heading, new() { Name = $"Edit rule {index + 1}", Exact = true })).ToBeVisibleAsync();
