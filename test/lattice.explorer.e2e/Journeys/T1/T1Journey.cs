@@ -89,8 +89,11 @@ public sealed class T1Journey : JourneyChapter
             if (!await directory.ListsAsync(acme))
             {
                 await directory.OpenCreateAsync();
-                await directory.FillCreateAsync(acme, Personas.Ada.Id, [FabrikamAccess.West], [FabrikamAccess.West]);
-                await steps.ShotAsync("new-acme", "New tenant acme: ada its admin, allowed and resident in west");
+                // The directory lists only the tenants its caller administers, and a tenant
+                // created with no admin subject is administered by nobody: hal is each new
+                // tenant's first admin, and steps back once its own admins are in place (step 9).
+                await directory.FillCreateAsync(acme, Personas.Hal.Id, [FabrikamAccess.West], [FabrikamAccess.West]);
+                await steps.ShotAsync("new-acme", "New tenant acme: hal its first admin, allowed and resident in west");
                 await directory.SubmitCreateAsync(acme);
             }
 
@@ -109,7 +112,7 @@ public sealed class T1Journey : JourneyChapter
 
             if (!await directory.ListsAsync(globex))
             {
-                await directory.FillCreateAsync(globex, Personas.Gus.Id, [FabrikamAccess.West], [FabrikamAccess.West]);
+                await directory.FillCreateAsync(globex, Personas.Hal.Id, [FabrikamAccess.West], [FabrikamAccess.West]);
                 await directory.SubmitCreateAsync(globex);
             }
             else
@@ -120,7 +123,7 @@ public sealed class T1Journey : JourneyChapter
 
             await directory.OpenAsync();
             await Expect(directory.Table).ToContainTextAsync(globex);
-            await steps.ShotAsync("globex-created", "globex is created: gus its admin, in west");
+            await steps.ShotAsync("globex-created", "globex is created: hal its first admin, in west");
             Coverage.Hit("use-case:tenancy/create-tenant");
         });
 
@@ -146,7 +149,7 @@ public sealed class T1Journey : JourneyChapter
             Coverage.Hit("use-case:tenancy/quota-edit");
         });
 
-        await steps.RunAsync(5, "Admin subjects: the last admin is protected; a mistake removed; hal joins acme", async () =>
+        await steps.RunAsync(5, "Admin subjects: ada for acme, gus for globex; a mistake removed; hal joins acme", async () =>
         {
             await admins.OpenAsync(acme, alias: true);
             Coverage.Hit("route:/tenancy/{p1}/access");
@@ -166,7 +169,7 @@ public sealed class T1Journey : JourneyChapter
             await steps.ShotAsync("mistaken-admin", "A mistaken admin subject: gus on acme");
             await admins.RemoveAsync(acme, Personas.Gus.Id, () =>
                 steps.ShotAsync("remove-admin-confirm", "Remove an admin subject: the destructive confirmation, armed with gus"));
-            await steps.ShotAsync("mistake-removed", "acme is administered by ada alone again");
+            await steps.ShotAsync("mistake-removed", "The mistaken gus is removed from acme");
 
             await admins.OpenAsync(globex, alias: false);
             Coverage.Hit("route:/tenancy/{p1}/members");
@@ -176,10 +179,7 @@ public sealed class T1Journey : JourneyChapter
                 await admins.AddAsync(globex, Personas.Gus.Id);
             }
 
-            await admins.ExpectLastAdminProtectedAsync(Personas.Gus.Id);
-            await steps.ShotAsync("last-admin", "globex's only admin subject, gus, cannot be removed");
-            await admins.CloseDetailAsync(Personas.Gus.Id);
-            Coverage.Hit("use-case:tenancy/members-last-admin");
+            await steps.ShotAsync("globex-admins", "globex's admin subjects: gus");
 
             // hal supports acme as a delegated-access member, not an admin: ada adds him.
             await using var ada = await context.Estate.SignInAsAsync(Personas.Ada);
@@ -274,6 +274,25 @@ public sealed class T1Journey : JourneyChapter
 
             await steps.ShotAsync("switcher", "The tenant switcher offers default, acme and globex");
             await switcher.CloseAsync();
+        });
+
+        await steps.RunAsync(9, "hal steps back from the tenants' admin subjects; globex's last admin is protected", async () =>
+        {
+            foreach (var tenant in new[] { acme, globex })
+            {
+                await admins.OpenAsync(tenant, alias: false);
+                if (await admins.ListsAsync(Personas.Hal.Id))
+                {
+                    await admins.RemoveAsync(tenant, Personas.Hal.Id, () =>
+                        steps.ShotAsync($"{tenant}-hal-steps-back", $"hal removes himself from {tenant}'s admin subjects"));
+                }
+            }
+
+            // An operator still administers a tenant it is no admin of, through the tenant's pages.
+            await admins.ExpectLastAdminProtectedAsync(Personas.Gus.Id);
+            await steps.ShotAsync("last-admin", "globex's only admin subject, gus, cannot be removed");
+            await admins.CloseDetailAsync(Personas.Gus.Id);
+            Coverage.Hit("use-case:tenancy/members-last-admin");
         });
     }
 
