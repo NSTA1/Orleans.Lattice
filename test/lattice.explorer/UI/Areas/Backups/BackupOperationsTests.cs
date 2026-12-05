@@ -228,14 +228,14 @@ public sealed class BackupOperationsTests : BackupsTestContext
     [Test]
     public async Task A_revert_the_cluster_does_not_answer_is_retried_and_succeeds()
     {
-        Actions.RevertRetryDelay = TimeSpan.Zero;
+        var actions = ImmediateRetryActions();
         var failures = 2;
         Backups.Revert = _ => failures-- > 0
             ? Task.FromException(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "silo timed out")))
             : Task.CompletedTask;
         var shadow = FakeBackupControl.RestoreResult(new LatticeRestoreRequest("b1", "orders", mode: LatticeRestoreMode.ShadowCutover));
 
-        var revert = Actions.Revert("op-restore", shadow);
+        var revert = actions.Revert("op-restore", shadow);
         await revert.Completion;
 
         Assert.Multiple(() =>
@@ -248,16 +248,16 @@ public sealed class BackupOperationsTests : BackupsTestContext
     [Test]
     public async Task A_revert_is_retried_only_while_transient_and_only_a_bounded_number_of_times()
     {
-        Actions.RevertRetryDelay = TimeSpan.Zero;
+        var actions = ImmediateRetryActions();
         var shadow = FakeBackupControl.RestoreResult(new LatticeRestoreRequest("b1", "orders", mode: LatticeRestoreMode.ShadowCutover));
         Backups.Revert = _ => Task.FromException(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "down")));
 
-        var transient = Actions.Revert("op-restore", shadow);
+        var transient = actions.Revert("op-restore", shadow);
         await transient.Completion;
         var transientCalls = Backups.CountOf(nameof(ILatticeBackupControl.RevertRestoreAsync));
 
         Backups.Revert = _ => Task.FromException(new InvalidOperationException("the restore is final"));
-        var definite = Actions.Revert("op-restore", shadow);
+        var definite = actions.Revert("op-restore", shadow);
         await definite.Completion;
 
         Assert.Multiple(() =>
@@ -377,4 +377,13 @@ public sealed class BackupOperationsTests : BackupsTestContext
     }
 
     private BackupActions Actions => Services.GetRequiredService<BackupActions>();
+
+    private BackupActions ImmediateRetryActions() => new(
+        Services.GetRequiredKeyedService<ILatticeBackupControl>(Orleans.Lattice.Explorer.UI.Transport.ShellFacades.Key),
+        Services.GetRequiredKeyedService<ILatticeBackupOperations>(Orleans.Lattice.Explorer.UI.Transport.ShellFacades.Key),
+        Services.GetRequiredService<BackupsAccess>(),
+        Services.GetRequiredService<BackupOperations>())
+    {
+        RevertRetryDelay = TimeSpan.Zero,
+    };
 }

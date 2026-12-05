@@ -197,7 +197,7 @@ internal sealed class BackupActions
     internal const int RevertAttempts = 3;
 
     /// <summary>The pause before re-attempting a revert the cluster did not answer; tests shorten it.</summary>
-    internal TimeSpan RevertRetryDelay { get; set; } = TimeSpan.FromSeconds(2);
+    internal TimeSpan RevertRetryDelay { get; init; } = TimeSpan.FromSeconds(2);
 
     // A revert is idempotent server-side (it re-enters its own alias reservation and
     // skips steps already applied), so a transient fault - a silo timing out a
