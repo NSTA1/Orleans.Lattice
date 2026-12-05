@@ -132,6 +132,36 @@ internal static class AwaitDiagnostics
             Count(slowName);
     }
 
+    /// <summary>
+    /// Closes one phase of a sequence of consecutive timed phases: adds the microseconds since
+    /// <paramref name="start"/> (a stopwatch timestamp) to <paramref name="name"/>'s census total
+    /// and returns now, which starts the next phase. A no-op returning 0 when
+    /// <paramref name="start"/> is 0, so a sequence begun with <see cref="StartedAt"/> while the
+    /// diagnostic is disabled never touches the clock (#6166). Pass a constant: the name is the key.
+    /// </summary>
+    internal static long MarkPhaseMicroseconds(string name, long start)
+    {
+        if (start == 0L)
+            return 0L;
+
+        var now = Stopwatch.GetTimestamp();
+        Add(name, (long)Stopwatch.GetElapsedTime(start, now).TotalMicroseconds);
+        return now;
+    }
+
+    /// <summary>
+    /// <see cref="MarkPhaseMicroseconds"/> for a phase accumulated in whole milliseconds.
+    /// </summary>
+    internal static long MarkPhaseMilliseconds(string name, long start)
+    {
+        if (start == 0L)
+            return 0L;
+
+        var now = Stopwatch.GetTimestamp();
+        Add(name, (long)Stopwatch.GetElapsedTime(start, now).TotalMilliseconds);
+        return now;
+    }
+
     /// <summary>A stopwatch timestamp when the diagnostic is enabled, otherwise 0, for <see cref="Elapsed"/>.</summary>
     internal static long StartedAt() => Enabled ? Stopwatch.GetTimestamp() : 0;
 

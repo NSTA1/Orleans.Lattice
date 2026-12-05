@@ -1863,14 +1863,14 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
     {
         var phase = AwaitDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0L;
         await EnsureHoldersAsync(slots);
-        phase = PinPhaseMark("wal.pin.grain.slots.holders.us", phase);
+        phase = AwaitDiagnostics.MarkPhaseMicroseconds("wal.pin.grain.slots.holders.us", phase);
         var slices = BuildSlices(_bucketCount, slots, _persistedWidth);
-        phase = PinPhaseMark("wal.pin.grain.slots.build.us", phase);
+        phase = AwaitDiagnostics.MarkPhaseMicroseconds("wal.pin.grain.slots.build.us", phase);
         await WriteGroupsAsync(slots, slices);
         if (phase != 0L)
         {
             // #6166: BuildSlices walks the whole map; the storage writes are per slot.
-            PinPhaseMark("wal.pin.grain.slots.store.us", phase);
+            AwaitDiagnostics.MarkPhaseMicroseconds("wal.pin.grain.slots.store.us", phase);
             AwaitDiagnostics.Count("wal.pin.grain.slots.write");
             AwaitDiagnostics.Add("wal.pin.grain.slots.written", slots.Count);
         }
@@ -1898,19 +1898,6 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
 
             await Task.WhenAll(writes);
         }
-    }
-
-    /// <summary>Adds the microseconds since <paramref name="start"/> to <paramref name="name"/> and returns now; a no-op for 0 (#6166).</summary>
-    private static long PinPhaseMark(string name, long start)
-    {
-        if (start == 0L)
-        {
-            return 0L;
-        }
-
-        var now = Stopwatch.GetTimestamp();
-        AwaitDiagnostics.Add(name, (long)Stopwatch.GetElapsedTime(start, now).TotalMicroseconds);
-        return now;
     }
 
     /// <summary>
