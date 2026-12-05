@@ -45,7 +45,7 @@ public sealed record CrdtReadResponse
         other is not null
         && CounterValue == other.CounterValue
         && FlagValue == other.FlagValue
-        && BytesListEqual(Elements, other.Elements)
+        && ByteArrayContent.ListsEqual(Elements, other.Elements)
         && ListEqual(Vector, other.Vector)
         && ListEqual(Map, other.Map);
 
@@ -55,22 +55,7 @@ public sealed record CrdtReadResponse
         var hash = new HashCode();
         hash.Add(CounterValue);
         hash.Add(FlagValue);
-        if (Elements is { } elements)
-        {
-            hash.Add(elements.Count);
-            foreach (var element in elements)
-            {
-                if (element is { } bytes)
-                {
-                    hash.AddBytes(bytes);
-                }
-                else
-                {
-                    hash.Add(0);
-                }
-            }
-        }
-
+        ByteArrayContent.AddList(ref hash, Elements);
         AddListToHash(ref hash, Vector);
         AddListToHash(ref hash, Map);
         return hash.ToHashCode();
@@ -88,29 +73,6 @@ public sealed record CrdtReadResponse
         {
             hash.Add(item);
         }
-    }
-
-    private static bool BytesListEqual(List<byte[]>? left, List<byte[]>? right)
-    {
-        if (ReferenceEquals(left, right))
-        {
-            return true;
-        }
-
-        if (left is null || right is null || left.Count != right.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < left.Count; i++)
-        {
-            if (!BytesEqual(left[i], right[i]))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private static bool ListEqual<T>(List<T>? left, List<T>? right)
@@ -135,8 +97,4 @@ public sealed record CrdtReadResponse
 
         return true;
     }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }

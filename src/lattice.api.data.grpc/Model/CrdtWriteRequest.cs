@@ -58,7 +58,7 @@ public sealed record CrdtWriteRequest
         && Amount == other.Amount
         && string.Equals(Field, other.Field, StringComparison.Ordinal)
         && Index == other.Index
-        && BytesEqual(Element, other.Element);
+        && ByteArrayContent.Equal(Element, other.Element);
 
     /// <inheritdoc />
     public override int GetHashCode()
@@ -78,8 +78,4 @@ public sealed record CrdtWriteRequest
 
         return hash.ToHashCode();
     }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }

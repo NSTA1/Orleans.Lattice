@@ -28,6 +28,12 @@ public sealed class LatticeBackupScheduleOptions
     /// </summary>
     public static readonly TimeSpan MinimumInterval = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// Clamps <paramref name="interval"/> up to <see cref="MinimumInterval"/>.
+    /// </summary>
+    internal static TimeSpan ClampToMinimumInterval(TimeSpan interval) =>
+        interval < MinimumInterval ? MinimumInterval : interval;
+
     /// <summary>Default value for <see cref="FullBackupInterval"/> (one day).</summary>
     public static readonly TimeSpan DefaultFullBackupInterval = TimeSpan.FromDays(1);
 

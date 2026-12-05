@@ -61,7 +61,7 @@ internal static class ReplicationToolInvocations
         var result = await control.EnableReplicationAsync(
             treeId,
             mergeMode,
-            string.IsNullOrEmpty(bootstrapSourceClusterId) ? null : bootstrapSourceClusterId,
+            McpToolArguments.NullIfEmpty(bootstrapSourceClusterId),
             cancellationToken).ConfigureAwait(false);
         return ReplicationToolMappings.ToMcp(result);
     }

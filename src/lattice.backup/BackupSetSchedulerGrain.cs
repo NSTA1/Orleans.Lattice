@@ -67,14 +67,14 @@ internal sealed partial class BackupSetSchedulerGrain(
         // a persisted config that cannot rebuild its request would wedge the grain.
         var config = BackupSetScheduleConfig.From(request);
         _ = config.ToRequest();
-        var period = ClampInterval(request.Interval);
+        var period = LatticeBackupScheduleOptions.ClampToMinimumInterval(request.Interval);
         var s = state.State;
         var previous = (s.Config, s.Target, s.Scheduled, s.RegisteredAtUtc);
         var reminderExists = await HasReminderAsync();
         var keepClock = reminderExists
             && s.Scheduled
             && s.Config is { } existing
-            && ClampInterval(existing.Interval) == period;
+            && LatticeBackupScheduleOptions.ClampToMinimumInterval(existing.Interval) == period;
 
         s.Config = config;
         s.Target = target;
@@ -477,7 +477,7 @@ internal sealed partial class BackupSetSchedulerGrain(
             request,
             memberScopes,
             scheduled,
-            scheduled ? NextRun(s.RegisteredAtUtc, ClampInterval(request.Interval), DateTimeOffset.UtcNow) : null,
+            scheduled ? NextRun(s.RegisteredAtUtc, LatticeBackupScheduleOptions.ClampToMinimumInterval(request.Interval), DateTimeOffset.UtcNow) : null,
             _cycleInFlight,
             s.RegisteredAtUtc,
             s.LastRunUtc,
@@ -541,11 +541,6 @@ internal sealed partial class BackupSetSchedulerGrain(
         target.TenantTreePrefix is { } prefix && !request.Name.StartsWith(prefix, StringComparison.Ordinal)
             ? prefix + request.Name
             : request.Name;
-
-    private static TimeSpan ClampInterval(TimeSpan interval) =>
-        interval < LatticeBackupScheduleOptions.MinimumInterval
-            ? LatticeBackupScheduleOptions.MinimumInterval
-            : interval;
 
     private static string Describe(Exception ex)
     {

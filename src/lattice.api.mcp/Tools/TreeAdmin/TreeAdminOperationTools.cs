@@ -177,7 +177,7 @@ internal static class TreeAdminOperationTools
         CancellationToken cancellationToken)
     {
         var handle = await operations
-            .StartComplianceScanAsync(treeId, string.IsNullOrEmpty(operationId) ? null : operationId, cancellationToken)
+            .StartComplianceScanAsync(treeId, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return LatticeOperationToolInvocations.ToMcp(handle, ComplianceScanStatusToolName);
     }
@@ -188,7 +188,7 @@ internal static class TreeAdminOperationTools
         CancellationToken cancellationToken)
     {
         var handle = await operations
-            .StartStorageUsageRefreshAsync(string.IsNullOrEmpty(operationId) ? null : operationId, cancellationToken)
+            .StartStorageUsageRefreshAsync(McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return LatticeOperationToolInvocations.ToMcp(handle, StorageRefreshStatusToolName);
     }

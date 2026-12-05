@@ -33,7 +33,7 @@ internal static class BackupToolInvocations
         var request = new BackupCatalogRequest
         {
             PageSize = pageSize,
-            PageToken = string.IsNullOrEmpty(pageToken) ? null : pageToken,
+            PageToken = McpToolArguments.NullIfEmpty(pageToken),
             OrderByCreatedDescending = orderByCreatedDescending,
         };
 
@@ -149,7 +149,7 @@ internal static class BackupToolInvocations
         var scope = BackupToolMappings.ToScope(treeId, scopeKind, keyOrPrefix);
         var request = new LatticeBackupCaptureRequest(name, scope, NormalisePageSize(pageSize));
         var handle = await operations
-            .StartBackupAsync(request, NullIfEmpty(operationId), cancellationToken)
+            .StartBackupAsync(request, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return BackupToolMappings.ToMcp(handle);
     }
@@ -170,7 +170,7 @@ internal static class BackupToolInvocations
         var scope = BackupToolMappings.ToScope(treeId, scopeKind, keyOrPrefix);
         var request = new LatticeBackupIncrementalCaptureRequest(name, scope, baseBackupId, NormalisePageSize(pageSize));
         var handle = await operations
-            .StartIncrementalBackupAsync(request, NullIfEmpty(operationId), cancellationToken)
+            .StartIncrementalBackupAsync(request, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return BackupToolMappings.ToMcp(handle);
     }
@@ -195,7 +195,7 @@ internal static class BackupToolInvocations
 
         var request = new LatticeBackupSetCaptureRequest(name, scopes, crossTreeConsistent, NormalisePageSize(pageSize));
         var handle = await operations
-            .StartBackupSetAsync(request, NullIfEmpty(operationId), cancellationToken)
+            .StartBackupSetAsync(request, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return BackupToolMappings.ToMcp(handle);
     }
@@ -213,12 +213,12 @@ internal static class BackupToolInvocations
         ArgumentNullException.ThrowIfNull(operations);
         var request = new LatticeRestoreRequest(
             backupId,
-            NullIfEmpty(targetTreeId),
+            McpToolArguments.NullIfEmpty(targetTreeId),
             scope: null,
             mode: BackupToolMappings.ToRestoreMode(mode),
-            operationId: NullIfEmpty(restoreOperationId));
+            operationId: McpToolArguments.NullIfEmpty(restoreOperationId));
         var handle = await operations
-            .StartRestoreAsync(request, NullIfEmpty(operationId), cancellationToken)
+            .StartRestoreAsync(request, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return BackupToolMappings.ToMcp(handle);
     }
@@ -232,7 +232,7 @@ internal static class BackupToolInvocations
     {
         ArgumentNullException.ThrowIfNull(operations);
         var handle = await operations
-            .StartBackupHealthCheckAsync(backupId, NullIfEmpty(operationId), cancellationToken)
+            .StartBackupHealthCheckAsync(backupId, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return BackupToolMappings.ToMcp(handle);
     }
@@ -245,7 +245,7 @@ internal static class BackupToolInvocations
     {
         ArgumentNullException.ThrowIfNull(operations);
         var handle = await operations
-            .StartCatalogRebuildAsync(NullIfEmpty(operationId), cancellationToken)
+            .StartCatalogRebuildAsync(McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return BackupToolMappings.ToMcp(handle);
     }
@@ -259,7 +259,7 @@ internal static class BackupToolInvocations
     {
         ArgumentNullException.ThrowIfNull(operations);
         var handle = await operations
-            .StartCatalogScrubAsync(pruneOrphans, NullIfEmpty(operationId), cancellationToken)
+            .StartCatalogScrubAsync(pruneOrphans, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return BackupToolMappings.ToMcp(handle);
     }
@@ -285,7 +285,7 @@ internal static class BackupToolInvocations
         ArgumentNullException.ThrowIfNull(operations);
         var page = await operations
             .ListOperationsAsync(
-                new LatticeOperationListRequest { PageSize = pageSize, PageToken = NullIfEmpty(pageToken) },
+                new LatticeOperationListRequest { PageSize = pageSize, PageToken = McpToolArguments.NullIfEmpty(pageToken) },
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -487,7 +487,6 @@ internal static class BackupToolInvocations
     private static int NormalisePageSize(int pageSize) =>
         pageSize <= 0 ? LatticeBackupCaptureRequest.DefaultPageSize : pageSize;
 
-    private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
     private static void AppendChunk(List<byte> buffer, ReadOnlyMemory<byte> chunk)
     {
         if (chunk.IsEmpty)

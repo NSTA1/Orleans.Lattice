@@ -96,7 +96,7 @@ public sealed record DataEntry
         && IsTombstone == other.IsTombstone
         && ExpiresAtTicks == other.ExpiresAtTicks
         && string.Equals(CrdtShape, other.CrdtShape, StringComparison.Ordinal)
-        && BytesEqual(Value, other.Value)
+        && ByteArrayContent.Equal(Value, other.Value)
         && MembersEqual(CurrentMembers, other.CurrentMembers);
 
     /// <inheritdoc />
@@ -150,8 +150,4 @@ public sealed record DataEntry
 
         return true;
     }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }

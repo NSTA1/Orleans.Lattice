@@ -31,7 +31,7 @@ public sealed record DataSetRequest
         other is not null
         && string.Equals(TreeId, other.TreeId, StringComparison.Ordinal)
         && string.Equals(Key, other.Key, StringComparison.Ordinal)
-        && BytesEqual(Value, other.Value);
+        && ByteArrayContent.Equal(Value, other.Value);
 
     /// <inheritdoc />
     public override int GetHashCode()
@@ -46,8 +46,4 @@ public sealed record DataSetRequest
 
         return hash.ToHashCode();
     }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }

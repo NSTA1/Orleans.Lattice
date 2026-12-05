@@ -31,56 +31,14 @@ public sealed record CrdtMapField
     public bool Equals(CrdtMapField? other) =>
         other is not null
         && string.Equals(Field, other.Field, StringComparison.Ordinal)
-        && ValuesEqual(Values, other.Values);
+        && ByteArrayContent.ListsEqual(Values, other.Values);
 
     /// <inheritdoc />
     public override int GetHashCode()
     {
         var hash = new HashCode();
         hash.Add(Field, StringComparer.Ordinal);
-        if (Values is { } values)
-        {
-            hash.Add(values.Count);
-            foreach (var value in values)
-            {
-                if (value is { } bytes)
-                {
-                    hash.AddBytes(bytes);
-                }
-                else
-                {
-                    hash.Add(0);
-                }
-            }
-        }
-
+        ByteArrayContent.AddList(ref hash, Values);
         return hash.ToHashCode();
     }
-
-    private static bool ValuesEqual(List<byte[]>? left, List<byte[]>? right)
-    {
-        if (ReferenceEquals(left, right))
-        {
-            return true;
-        }
-
-        if (left is null || right is null || left.Count != right.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < left.Count; i++)
-        {
-            if (!BytesEqual(left[i], right[i]))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }

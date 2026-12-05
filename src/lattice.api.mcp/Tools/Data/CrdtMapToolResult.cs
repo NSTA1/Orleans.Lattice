@@ -47,22 +47,7 @@ public sealed record CrdtMapToolResult
             {
                 var entryHash = new HashCode();
                 entryHash.Add(field, StringComparer.Ordinal);
-                if (values is { } list)
-                {
-                    entryHash.Add(list.Count);
-                    foreach (var value in list)
-                    {
-                        if (value is { } bytes)
-                        {
-                            entryHash.AddBytes(bytes);
-                        }
-                        else
-                        {
-                            entryHash.Add(0);
-                        }
-                    }
-                }
-
+                ByteArrayContent.AddList(ref entryHash, values);
                 fieldsHash ^= entryHash.ToHashCode();
             }
 
@@ -88,7 +73,7 @@ public sealed record CrdtMapToolResult
 
         foreach (var (field, leftValues) in left)
         {
-            if (!right.TryGetValue(field, out var rightValues) || !ValuesEqual(leftValues, rightValues))
+            if (!right.TryGetValue(field, out var rightValues) || !ByteArrayContent.ListsEqual(leftValues, rightValues))
             {
                 return false;
             }
@@ -96,31 +81,4 @@ public sealed record CrdtMapToolResult
 
         return true;
     }
-
-    private static bool ValuesEqual(IReadOnlyList<byte[]>? left, IReadOnlyList<byte[]>? right)
-    {
-        if (ReferenceEquals(left, right))
-        {
-            return true;
-        }
-
-        if (left is null || right is null || left.Count != right.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < left.Count; i++)
-        {
-            if (!BytesEqual(left[i], right[i]))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }

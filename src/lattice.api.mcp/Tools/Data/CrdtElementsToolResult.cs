@@ -32,7 +32,7 @@ public sealed record CrdtElementsToolResult
         other is not null
         && string.Equals(TreeId, other.TreeId, StringComparison.Ordinal)
         && string.Equals(Key, other.Key, StringComparison.Ordinal)
-        && ElementsEqual(Elements, other.Elements);
+        && ByteArrayContent.ListsEqual(Elements, other.Elements);
 
     /// <inheritdoc />
     public override int GetHashCode()
@@ -40,49 +40,7 @@ public sealed record CrdtElementsToolResult
         var hash = new HashCode();
         hash.Add(TreeId, StringComparer.Ordinal);
         hash.Add(Key, StringComparer.Ordinal);
-        if (Elements is { } elements)
-        {
-            hash.Add(elements.Count);
-            foreach (var element in elements)
-            {
-                if (element is { } bytes)
-                {
-                    hash.AddBytes(bytes);
-                }
-                else
-                {
-                    hash.Add(0);
-                }
-            }
-        }
-
+        ByteArrayContent.AddList(ref hash, Elements);
         return hash.ToHashCode();
     }
-
-    private static bool ElementsEqual(IReadOnlyList<byte[]>? left, IReadOnlyList<byte[]>? right)
-    {
-        if (ReferenceEquals(left, right))
-        {
-            return true;
-        }
-
-        if (left is null || right is null || left.Count != right.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < left.Count; i++)
-        {
-            if (!BytesEqual(left[i], right[i]))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }

@@ -66,7 +66,7 @@ public sealed record DataGetToolResult
         && Found == other.Found
         && string.Equals(MergeMode, other.MergeMode, StringComparison.Ordinal)
         && Raw == other.Raw
-        && BytesEqual(Value, other.Value);
+        && ByteArrayContent.Equal(Value, other.Value);
 
     /// <inheritdoc />
     public override int GetHashCode()
@@ -84,8 +84,4 @@ public sealed record DataGetToolResult
 
         return hash.ToHashCode();
     }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }
