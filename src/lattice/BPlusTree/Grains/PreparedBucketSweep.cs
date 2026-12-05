@@ -90,6 +90,14 @@ internal static class PreparedBucketSweep
             var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId.Value);
             progress.LeavesVisited++;
             var pendingPage = await leaf.GetPendingMutationsForSlotsAndNextSiblingAsync(sortedSlots, virtualShardCount);
+
+            // One batched pre-check per page (one call per owning registry key)
+            // rather than one registry call per snapshot. The pre-check was
+            // never atomic with the replay below - a decision landing between
+            // the two is the window the post-sweep cleanup closes - so reading
+            // the page's decisions together only moves the read earlier within
+            // that same window.
+            var preStatuses = await PreCheckPageAsync(grainFactory, decisionTreeId, pendingPage.Mutations);
             foreach (var snapshot in pendingPage.Mutations)
             {
                 // A prepare the source's own newer row already supersedes can
@@ -126,7 +134,10 @@ internal static class PreparedBucketSweep
                 // answer, so it acts only on a decision durably recorded on
                 // the registry, never on an uncached coordinator verdict. A
                 // decision the registry masks is read as recorded (#4473).
-                var preStatus = await DecisionForSweepAsync(grainFactory, decisionTreeId, snapshot.TransactionId);
+                var preStatus = preStatuses is not null
+                    && preStatuses.TryGetValue(snapshot.TransactionId, out var checkedStatus)
+                    ? checkedStatus
+                    : await DecisionForSweepAsync(grainFactory, decisionTreeId, snapshot.TransactionId);
                 if (preStatus == TxStatus.Committed)
                 {
                     Dictionary<string, byte[]>? committedValues = null;
@@ -313,6 +324,33 @@ internal static class PreparedBucketSweep
     /// </summary>
     private static Task<TxStatus> DecisionForSweepAsync(IGrainFactory grainFactory, string decisionTreeId, Guid txid) =>
         TxRegistryRouting.GetRegistry(grainFactory, decisionTreeId, txid).GetStatusForSettlementAsync(txid);
+
+    /// <summary>
+    /// Reads the <see cref="DecisionForSweepAsync"/> verdict for every distinct
+    /// saga of a page's non-superseded snapshots in one batched call per owning
+    /// registry key, through the same settlement read (with its recorded
+    /// fallback). Returns <see langword="null"/>, without a call, when the page
+    /// holds no such snapshot.
+    /// </summary>
+    private static async Task<IReadOnlyDictionary<Guid, TxStatus>?> PreCheckPageAsync(
+        IGrainFactory grainFactory,
+        string decisionTreeId,
+        IReadOnlyList<PendingMutationSnapshot> mutations)
+    {
+        List<Guid>? txids = null;
+        HashSet<Guid>? seen = null;
+        foreach (var snapshot in mutations)
+        {
+            if (!snapshot.SupersededByRow && (seen ??= new HashSet<Guid>()).Add(snapshot.TransactionId))
+            {
+                (txids ??= new List<Guid>()).Add(snapshot.TransactionId);
+            }
+        }
+
+        return txids is null
+            ? null
+            : await TxRegistryFanOut.GetStatusManyForSettlementAsync(grainFactory, decisionTreeId, txids);
+    }
 
     /// <summary>
     /// Replays a single <see cref="Orleans.Lattice.BPlusTree.PendingMutationSnapshot"/> through

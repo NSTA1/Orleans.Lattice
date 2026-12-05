@@ -15,6 +15,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 - **Performance - Lifecycle reservations made once per activation.** Schema remediation and tree resize now reserve the tree lifecycle once per grain activation instead of once per slice or phase tick, removing a redundant grain call from every subsequent step. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)
 - **Performance - Audit retention deletes expired runs in one call.** Admin audit retention removes each run of consecutive expired records in a scope with a single range delete instead of one delete per record. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice.Auth`)
 - **Performance - Replication reads saga verdicts in batches.** Bootstrap stale-pending clearing and snapshot capture read each tree's transaction verdicts in one batched registry call instead of one call per saga, and a drain reuses settled verdicts across physical trees. ([#6320](https://github.com/NSTA1/Orleans.Lattice/pull/6320)) (`Orleans.Lattice`, `Orleans.Lattice.Replication`)
+- **Performance - Prepared-transaction verdicts read once per page.** Snapshot capture and prepared-bucket sweeps resolve a page of prepared transactions with one batched registry call instead of one per transaction, and batched settlement reads wait for durability once. ([#PRNUM](https://github.com/NSTA1/Orleans.Lattice/pull/PRNUM)) (`Orleans.Lattice`, `Orleans.Lattice.Replication`)
 
 ### Fixed
 

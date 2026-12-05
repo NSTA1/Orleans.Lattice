@@ -275,10 +275,17 @@ internal sealed partial class TxRegistryGrain
     public async Task<Dictionary<Guid, TxStatus>> GetStatusManyForSettlementAsync(IReadOnlyList<Guid> txids)
     {
         var statuses = await GetStatusManyForTerminalAsync(txids);
+        List<Guid>? masked = null;
         foreach (var txid in txids)
         {
             if (statuses[txid] == TxStatus.Indeterminate)
-                statuses[txid] = await GetRecordedStatusAsync(txid);
+                (masked ??= new List<Guid>()).Add(txid);
+        }
+
+        if (masked is not null)
+        {
+            foreach (var (txid, recorded) in await ReadRecordedStatusManyCoreAsync(masked))
+                statuses[txid] = recorded;
         }
 
         return statuses;
