@@ -51,6 +51,30 @@ public sealed class BackupSchedulesPageTests : BackupsTestContext
     }
 
     [Test]
+    public void Showing_the_shown_tree_again_reads_its_status_afresh()
+    {
+        Backups.ScopeStatuses["orders"] = new BackupScopeStatus(
+            BackupScopeSelector.WholeTree("orders"), true, false,
+            new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero), null, null,
+            BackupScopeRunOutcome.Success, 1, TimeSpan.FromHours(1));
+        var cut = RenderAt<BackupSchedulesPage>("backups/schedules?tree=orders");
+        cut.WaitUntil(() => Assert.That(cut.FindAll("tbody tr")[0].TextContent, Does.Contain("2026-09-01 00:00:00 UTC")));
+
+        Backups.ScopeStatuses["orders"] = new BackupScopeStatus(
+            BackupScopeSelector.WholeTree("orders"), true, false,
+            new DateTimeOffset(2026, 9, 2, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 9, 2, 0, 0, 0, TimeSpan.Zero), null, null,
+            BackupScopeRunOutcome.Success, 2, TimeSpan.FromHours(1));
+        cut.Find("form.lt-toolbar").Submit();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Backups.CountOf(nameof(ILatticeBackupControl.GetScopeStatusAsync)), Is.EqualTo(2));
+            Assert.That(cut.FindAll("tbody tr")[0].TextContent, Does.Contain("2026-09-02 00:00:00 UTC"));
+        });
+        Assert.That(CurrentPath, Is.EqualTo("/backups/schedules?tree=orders"));
+    }
+
+    [Test]
     public void Saving_a_schedule_registers_it_at_the_typed_interval()
     {
         var cut = RenderAt<BackupSchedulesPage>("backups/schedules?tree=orders");

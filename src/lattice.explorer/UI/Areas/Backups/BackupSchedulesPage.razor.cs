@@ -123,6 +123,17 @@ public partial class BackupSchedulesPage : IDisposable
             return;
         }
 
+        if (string.Equals(tree, Tree, StringComparison.Ordinal))
+        {
+            // Navigating to the address already shown changes no parameter, so the page would
+            // keep the status it read when it opened; showing the same tree again reads it afresh.
+            _scheduleMessage = null;
+            _scheduleError = null;
+            _confirmCancel = false;
+            await LoadAsync();
+            return;
+        }
+
         Navigator.NavigateTo(BackupsAddresses.SchedulesOf(tree));
     }
 
