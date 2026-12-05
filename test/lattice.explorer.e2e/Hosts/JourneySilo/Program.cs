@@ -333,6 +333,16 @@ builder.Host.UseOrleans(silo =>
         silo.AddLatticeTenancy(options =>
             options.DelegatedAccessAdministrationEnabled = config.GetValue("Tenancy:DelegatedAccess", false));
         silo.AddLatticeTenantAdminApi();
+
+        // Deliberate deviation from the reference silo: the story's quotas are tiny (acme's is 5
+        // trees), so the default publish hysteresis band (64K absolute) would hold a one-tree
+        // movement back for up to five minutes. Every movement republishes, so a quota binds and
+        // reads exactly within one meter interval.
+        silo.Services.Configure<Orleans.Lattice.Tenancy.TenantUsageAccountingOptions>(options =>
+        {
+            options.PublishMinAbsoluteDelta = 0;
+            options.PublishMinRelativeDelta = 0;
+        });
     }
 
     // Deliberate deviation from the reference silo, which keeps the default: the operator
