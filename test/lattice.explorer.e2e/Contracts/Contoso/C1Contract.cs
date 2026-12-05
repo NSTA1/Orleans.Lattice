@@ -35,6 +35,9 @@ public sealed class C1Contract() : ChapterContract("C1")
 
     private static readonly TimeSpan OperationPatience = TimeSpan.FromMinutes(6);
 
+    /// <summary>How long a correction write may retry while the restored tree settles.</summary>
+    private static readonly TimeSpan CorrectionPatience = TimeSpan.FromMinutes(7);
+
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -59,10 +62,17 @@ public sealed class C1Contract() : ChapterContract("C1")
             context.Recall(StoryKeys.OrdersBaselineBackup), Names.Trees.FactoryOrders, mode: LatticeRestoreMode.ShadowCutover));
         await ContractWait.SucceededAsync("the orders-baseline restore", () => backup.GetBackupOperationStatusAsync(restore.OperationId), OperationPatience);
 
+        // A ShadowCutover restore makes the peer re-seed factory-orders through a resize bootstrap
+        // copy; writes issued while it runs time out for minutes, so wait it out first.
+        await ContractWait.UntilAsync(
+            "the post-restore re-seed of factory-orders",
+            async () => (await admin.GetResizeStatusAsync(Names.Trees.FactoryOrders)) is not { InProgress: true },
+            U2Contract.AliasWaitCeiling);
+
         var priya = ContractFacades.Of(context, Personas.Priya.Id).Data;
         foreach (var correction in StoryData.Corrections)
         {
-            await U1Contract.TrySetAsync(priya, correction);
+            await U1Contract.TrySetAsync(priya, correction, CorrectionPatience);
         }
 
         var schema = ContractFacades.Of(context, Personas.Sam.Id).Schema;

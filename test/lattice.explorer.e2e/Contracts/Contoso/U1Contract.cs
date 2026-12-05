@@ -99,8 +99,9 @@ public sealed class U1Contract() : ChapterContract("U1")
     /// </summary>
     /// <param name="data">The Data API.</param>
     /// <param name="entry">The entry.</param>
+    /// <param name="timeout">How long to keep retrying a transient failure; null for the default.</param>
     /// <returns>Whether the write landed.</returns>
-    public static async Task<bool> TrySetAsync(LatticeDataApiGrpcClient data, StoryEntry entry)
+    public static async Task<bool> TrySetAsync(LatticeDataApiGrpcClient data, StoryEntry entry, TimeSpan? timeout = null)
     {
         try
         {
@@ -108,7 +109,7 @@ public sealed class U1Contract() : ChapterContract("U1")
             {
                 await data.SetAsync(new DataSetRequest { TreeId = Names.Trees.FactoryOrders, Key = entry.Key, Value = entry.Value });
                 return true;
-            });
+            }, timeout);
         }
         catch (Grpc.Core.RpcException ex) when (!ContractWait.IsTransient(ex.StatusCode))
         {
