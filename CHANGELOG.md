@@ -18,6 +18,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **TreeAdmin gRPC - Streamed bulk loads survive server timeouts.** A seed stream now resumes with bounded backoff when the server times out, and Explorer advises an upsert import after a partial seed. ([#6338](https://github.com/NSTA1/Orleans.Lattice/issues/6338)) (`Orleans.Lattice.Api.TreeAdmin.Grpc`, `Orleans.Lattice.Explorer`)
 - **Replication - Maximal stray backstop no longer wedges the shipper.** A stray-check backstop interval of `TimeSpan.MaxValue` now schedules the next check at `DateTime.MaxValue` instead of throwing from every pump. ([#6318](https://github.com/NSTA1/Orleans.Lattice/pull/6318)) (`Orleans.Lattice.Replication`)
 - **Core - View barriers accept a maximal timeout.** Waiting on a view's sequence or source-head barrier with `TimeSpan.MaxValue` now waits indefinitely instead of throwing `ArgumentOutOfRangeException`. ([#6318](https://github.com/NSTA1/Orleans.Lattice/pull/6318)) (`Orleans.Lattice`)
 - **Auth - Maximal audit retention keeps every record.** An admin audit time-to-live of `TimeSpan.MaxValue` now retains all records instead of failing every retention sweep. ([#6318](https://github.com/NSTA1/Orleans.Lattice/pull/6318)) (`Orleans.Lattice.Auth`)

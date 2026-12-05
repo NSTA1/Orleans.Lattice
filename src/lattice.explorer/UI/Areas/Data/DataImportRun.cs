@@ -65,6 +65,10 @@ internal sealed class DataImportRun : IDisposable
     private string? _note;
     private long? _treeKeys;
 
+    // One idempotency key for the whole seed, so every resume of its stream continues the
+    // same bulk-load session rather than beginning a new one on a tree it already wrote.
+    private readonly string _seedOperationId = Guid.NewGuid().ToString("N");
+
     /// <summary>Prepares an import.</summary>
     /// <param name="treeId">The tree to write, as the facades name it under the caller's tenant.</param>
     /// <param name="settings">What to read and how; must be valid.</param>
@@ -277,6 +281,9 @@ internal sealed class DataImportRun : IDisposable
         InvalidOperationException when _settings.Mode == DataImportMode.Seed =>
             "The cluster refused to seed the tree. A seed needs an empty tree; import with Upsert to add to one that holds keys.",
         LatticeQuotaExceededException or InvalidOperationException => "The cluster refused more writes: the tree, or its tenant, reached a limit.",
+        _ when _settings.Mode == DataImportMode.Seed && EntriesCommitted > 0 =>
+            DataErrors.Describe(exception, "finish seeding this tree").Replace(" Try again.", string.Empty, StringComparison.Ordinal)
+            + " Part of the file was written, so the tree is no longer empty and cannot be seeded again. Import the same file with Upsert to write the rest.",
         _ => DataErrors.Describe(exception, _settings.Mode == DataImportMode.Seed ? "seed this tree" : "write to this tree"),
     };
 
@@ -347,7 +354,7 @@ internal sealed class DataImportRun : IDisposable
             {
                 var result = await _admin!.BulkLoadStreamAsync(
                     _treeId,
-                    Guid.NewGuid().ToString("N"),
+                    _seedOperationId,
                     UntilStopped(channel.Reader, cancellationToken),
                     progress,
                     new TreeBulkLoadStreamOptions { ChunkSize = SeedChunkSize },
