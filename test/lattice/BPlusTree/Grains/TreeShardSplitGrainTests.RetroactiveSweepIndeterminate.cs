@@ -54,18 +54,28 @@ public partial class TreeShardSplitGrainTests
         var (grain, _, _, target, _, registry) = CreateGrainWithSweepWiring(
             leafSnapshots: [BuildSetSnapshot(committed, out _), BuildSetSnapshot(aborted, out _), BuildSetSnapshot(pending, out _)],
             preCheckStatus: TxStatus.InFlight);
-        registry.GetStatusManyForSettlementAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(new Dictionary<Guid, TxStatus>
+        var settled = new Dictionary<Guid, TxStatus>
         {
             [committed] = TxStatus.Committed,
             [aborted] = TxStatus.Aborted,
             [pending] = TxStatus.InFlight,
+        };
+        var batch = 0;
+        registry.GetStatusManyForSettlementAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(ci =>
+        {
+            // First batch is the page pre-check (all in flight, so all three
+            // replay); the second is the post-sweep cleanup.
+            var ids = (IReadOnlyList<Guid>)ci[0];
+            var cleanup = batch++ > 0;
+            return Task.FromResult(ids.ToDictionary(id => id, id => cleanup ? settled[id] : TxStatus.InFlight));
         });
         registry.ClearReceivedCalls();
 
         await grain.InitiateSplitStateAsync(0);
 
-        await registry.Received(1).GetStatusManyForSettlementAsync(
+        await registry.Received(2).GetStatusManyForSettlementAsync(
             Arg.Is<IReadOnlyList<Guid>>(ids => ids.Count == 3 && ids.Contains(committed) && ids.Contains(aborted) && ids.Contains(pending)));
+        await registry.DidNotReceive().GetStatusForSettlementAsync(Arg.Any<Guid>());
         await registry.DidNotReceive().GetStatusManyForTerminalAsync(Arg.Any<IReadOnlyList<Guid>>());
         await registry.DidNotReceive().GetRecordedStatusAsync(Arg.Any<Guid>());
         await target.Received(1).AppendTxTerminalAsync(committed, true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>());
@@ -82,7 +92,7 @@ public partial class TreeShardSplitGrainTests
             leafSnapshots: [snap],
             preCheckStatus: TxStatus.Indeterminate);
         registry.GetRecordedStatusAsync(txid).Returns(Task.FromResult(TxStatus.Committed));
-        registry.GetStatusForSettlementAsync(txid).Returns(TxStatus.Committed);
+        registry.ClearReceivedCalls();
 
         await grain.InitiateSplitStateAsync(0);
 
@@ -92,9 +102,35 @@ public partial class TreeShardSplitGrainTests
             txid,
             committed: true,
             Arg.Is<IReadOnlyDictionary<string, byte[]>>(d => d != null && d.Count == 1 && d[key].SequenceEqual(snap.Value!)));
-        await registry.Received(1).GetStatusForSettlementAsync(txid);
+        await registry.Received(1).GetStatusManyForSettlementAsync(
+            Arg.Is<IReadOnlyList<Guid>>(ids => ids.Count == 1 && ids[0] == txid));
+        await registry.DidNotReceive().GetStatusForSettlementAsync(txid);
         await registry.DidNotReceive().GetStatusForTerminalAsync(txid);
-        await registry.DidNotReceive().GetRecordedStatusAsync(txid);
+    }
+
+    [Test]
+    public async Task RetroactiveSweep_pre_checks_a_page_in_one_registry_dispatch()
+    {
+        // Every saga on the page is already decided, so the page pre-check
+        // settles them all with one batched read, no per-snapshot registry
+        // call, and no cleanup batch.
+        var txA = Guid.NewGuid();
+        var txB = Guid.NewGuid();
+        var (grain, _, _, target, _, registry) = CreateGrainWithSweepWiring(
+            leafSnapshots: [BuildSetSnapshot(txA, out _), BuildSetSnapshot(txA, out _), BuildSetSnapshot(txB, out _)],
+            preCheckStatus: TxStatus.Committed);
+        registry.ClearReceivedCalls();
+
+        await grain.InitiateSplitStateAsync(0);
+
+        await registry.Received(1).GetStatusManyForSettlementAsync(Arg.Any<IReadOnlyList<Guid>>());
+        await registry.Received(1).GetStatusManyForSettlementAsync(
+            Arg.Is<IReadOnlyList<Guid>>(ids => ids.Count == 2 && ids.Contains(txA) && ids.Contains(txB)));
+        await registry.DidNotReceive().GetStatusForSettlementAsync(Arg.Any<Guid>());
+        await registry.DidNotReceive().GetStatusForTerminalAsync(Arg.Any<Guid>());
+        await target.DidNotReceive().SetAsync(Arg.Any<string>(), Arg.Any<byte[]>());
+        await target.Received(2).AppendTxTerminalAsync(txA, true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>());
+        await target.Received(1).AppendTxTerminalAsync(txB, true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>());
     }
 
     [Test]
