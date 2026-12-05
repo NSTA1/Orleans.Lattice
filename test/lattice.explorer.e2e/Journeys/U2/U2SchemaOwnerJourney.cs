@@ -125,7 +125,7 @@ public sealed class U2SchemaOwnerJourney : JourneyChapter
         await U2Step.RunAsync(sam, 4, "Dead letters: none", async step =>
         {
             await schema.ChooseTabAsync("dead-letters");
-            await Expect(schema.Panel.Locator("[role=status]")).ToHaveTextAsync("0 dead letters.");
+            await Expect(schema.Panel.Locator(".lt-schema-status[role=status]")).ToHaveTextAsync("0 dead letters.");
             await Expect(schema.Panel.GetByRole(AriaRole.Heading, new() { Name = "No dead letters", Exact = true })).ToBeVisibleAsync();
             await Expect(schema.Button("Load dead letters")).ToBeDisabledAsync();
             await step.SubstepAsync("empty", "No dead letters: every invalid write so far was refused, so there is nothing to load");
