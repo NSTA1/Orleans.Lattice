@@ -10,6 +10,11 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ## Unreleased
 
+### Changed
+
+- **Performance - Lifecycle reservations made once per activation.** Schema remediation and tree resize now reserve the tree lifecycle once per grain activation instead of once per slice or phase tick, removing a redundant grain call from every subsequent step. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)
+- **Performance - Audit retention deletes expired runs in one call.** Admin audit retention removes each run of consecutive expired records in a scope with a single range delete instead of one delete per record. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice.Auth`)
+
 ### Security
 
 - **Backup - Restore hides which backups exist.** Restore, cold restore, the admission probe and shadow builds now authorize before answering, so a caller without the grant gets one denial naming no tree whether or not the backup id exists. ([#6315](https://github.com/NSTA1/Orleans.Lattice/pull/6315)) (`Orleans.Lattice.Backup`, `Orleans.Lattice.Api.Backup`)
