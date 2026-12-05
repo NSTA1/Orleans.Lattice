@@ -203,6 +203,34 @@ public sealed class TenancyMembersTests : TenancyTestContext
         });
     }
 
+    [Test]
+    public void Adding_or_removing_a_subject_re_proves_the_standing_the_palette_reads()
+    {
+        UseTenancyAs(isOperator: true);
+        var cut = RenderMembers();
+        cut.WaitUntil(() => Assert.That(cut.FindAll("tbody tr"), Has.Count.EqualTo(1)));
+        Catalog.GetStandingAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Assert.That(Catalog.LastStanding, Is.Not.Null);
+
+        TenancyForms.Type(cut, "Subject id", "alice");
+        cut.Find("form.lt-tenancy-add").Submit();
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Services.GetToasts().Last().Message, Is.EqualTo("alice can now administer tenant acme."));
+            Assert.That(Catalog.LastStanding, Is.Not.Null);
+        });
+
+        cut.Find("button[aria-label='Remove alice']").Click();
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-confirm__name").TextContent, Is.EqualTo("alice")));
+        TenancyForms.Type(cut, "Subject name", "alice");
+        cut.Find("form.lt-confirm").Submit();
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Services.GetToasts().Last().Message, Is.EqualTo("alice can no longer administer tenant acme."));
+            Assert.That(Catalog.LastStanding, Is.Not.Null);
+        });
+    }
+
     private IRenderedComponent<TenancyMembers> RenderMembers(LtBreakpoint? band = null) =>
         RenderSection<TenancyMembers>(parameters => parameters.Add(members => members.TenantId, "acme"), band);
 }
