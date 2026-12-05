@@ -36,6 +36,15 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// process still over this bound is settled further, for a bounded time, and what it kept is
 /// read from <see cref="WorkingSetGrowth.LiveDrained"/>. The in-flight bound keeps reading
 /// <see cref="WorkingSetGrowth.LiveAfter"/>, so the longer wait cannot widen it.
+/// <para>
+/// <b>In flight is read at a held peak.</b> The live heap is read about once a second, and on
+/// a contended run a single reading can catch batches crossing a silo at the same instant. Over
+/// 22 silo readings of the 200 MB upsert on <c>main</c> (11 scheduled runs, run 45158649651 to
+/// run 47256933665) the peak rose at most 27.5 MB, mean about 11 MB, and never failed; on epic
+/// branch runs it read 36.3, 37.0 and 38.1 MB (#6337). So the peak the bound reads is
+/// <see cref="WorkingSetGrowth.LiveHeldPeak"/>: the highest heap held across two consecutive
+/// readings. A process that buffers a sixth of the file holds it for longer than a second and
+/// still fails; the ceiling is unchanged. The single-reading peak is still reported.
 /// </para>
 /// </remarks>
 internal static class ImportMemoryBudget
