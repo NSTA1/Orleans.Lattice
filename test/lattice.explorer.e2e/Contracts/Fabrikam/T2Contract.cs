@@ -80,19 +80,19 @@ public sealed class T2Contract() : ChapterContract("T2")
     // Tree-count usage is a metered sample (TenantUsageAccountingOptions.MeterInterval, 30 s by
     // default), so it trails a create by up to one interval: wait for the meter, bounded.
     // Every tree under acme's prefix counts, app trees included: once T7 has installed the task
-    // board, its one tree (under t/acme/a/) may be acme's sixth, so allow it on top of the five
-    // ada created.
+    // board, its one tree (under t/acme/a/) is acme's sixth, so expect exactly that on top of
+    // the five ada created. The match is exact so a double-count cannot hide in a range.
     private static async Task<bool> AtQuotaAsync(ChapterContext context)
     {
         var tenants = ContractFacades.Of(context, Personas.Hal.Id).TenantAdmin;
         var quota = FabrikamAccess.AcmeQuotas.MaxTreeCount;
-        var ceiling = quota + (context.IsProduced("T7") ? TaskBoardTrees : 0);
+        var expected = quota + (context.IsProduced("T7") ? TaskBoardTrees : 0);
         try
         {
             await ContractWait.UntilAsync("acme's metered tree count to reach its quota", async () =>
             {
                 var usage = await tenants.GetTenantQuotaUsageAsync(Names.Tenants.Acme);
-                return usage.HasUsage && usage.TreeCount.Usage >= quota && usage.TreeCount.Usage <= ceiling;
+                return usage.HasUsage && usage.TreeCount.Usage == expected;
             }, MeterPatience);
             return true;
         }
