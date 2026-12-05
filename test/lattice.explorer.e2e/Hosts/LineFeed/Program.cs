@@ -11,6 +11,7 @@ using Orleans.Serialization;
 //
 //   POST /control/start               begin writing telemetry
 //   POST /control/attach-orders       also write orders
+//   POST /control/arm-invalid-orders  send every Nth order invalid
 //   POST /control/pause, /resume
 //   POST /control/wrong-price-burst?count=N
 //   GET  /control/status
@@ -35,6 +36,7 @@ var app = builder.Build();
 var control = app.MapGroup("/control");
 control.MapPost("/start", (LineFeedService feed) => { feed.Start(); return Results.Ok(feed.Status()); });
 control.MapPost("/attach-orders", (LineFeedService feed) => { feed.AttachOrders(); return Results.Ok(feed.Status()); });
+control.MapPost("/arm-invalid-orders", (LineFeedService feed) => { feed.ArmInvalidOrders(); return Results.Ok(feed.Status()); });
 control.MapPost("/pause", (LineFeedService feed) => { feed.Pause(); return Results.Ok(feed.Status()); });
 control.MapPost("/resume", (LineFeedService feed) => { feed.Resume(); return Results.Ok(feed.Status()); });
 control.MapPost("/wrong-price-burst", (int count, LineFeedService feed) =>

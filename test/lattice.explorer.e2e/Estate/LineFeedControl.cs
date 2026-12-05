@@ -7,6 +7,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 /// <param name="Started">Whether it was started.</param>
 /// <param name="Paused">Whether it is paused.</param>
 /// <param name="OrdersAttached">Whether it writes orders.</param>
+/// <param name="InvalidOrdersArmed">Whether it sends every few orders invalid.</param>
 /// <param name="TelemetryWritten">Telemetry readings written.</param>
 /// <param name="OrdersWritten">Order writes that succeeded, transitions included.</param>
 /// <param name="InvalidOrdersWritten">Invalid (negative-total) orders sent.</param>
@@ -17,6 +18,7 @@ public sealed record LineFeedStatus(
     [property: JsonPropertyName("started")] bool Started,
     [property: JsonPropertyName("paused")] bool Paused,
     [property: JsonPropertyName("ordersAttached")] bool OrdersAttached,
+    [property: JsonPropertyName("invalidOrdersArmed")] bool InvalidOrdersArmed,
     [property: JsonPropertyName("telemetryWritten")] long TelemetryWritten,
     [property: JsonPropertyName("ordersWritten")] long OrdersWritten,
     [property: JsonPropertyName("invalidOrdersWritten")] long InvalidOrdersWritten,
@@ -63,8 +65,14 @@ public sealed class LineFeedControl
     /// <summary>Starts writing telemetry.</summary>
     public Task<LineFeedStatus> StartAsync() => PostAsync("control/start");
 
-    /// <summary>Also writes orders, moving each from <c>open</c> to <c>shipped</c>, with an invalid order every few.</summary>
+    /// <summary>Also writes orders, moving each from <c>open</c> to <c>shipped</c>; all valid until <see cref="ArmInvalidOrdersAsync"/>.</summary>
     public Task<LineFeedStatus> AttachOrdersAsync() => PostAsync("control/attach-orders");
+
+    /// <summary>
+    /// Sends an invalid order every few orders from now on. Arm it only once the orders
+    /// policy is enforced on every silo, or an invalid order can be stored (#6351).
+    /// </summary>
+    public Task<LineFeedStatus> ArmInvalidOrdersAsync() => PostAsync("control/arm-invalid-orders");
 
     /// <summary>Stops writing.</summary>
     public Task<LineFeedStatus> PauseAsync() => PostAsync("control/pause");
