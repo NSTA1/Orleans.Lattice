@@ -183,9 +183,9 @@ public sealed class U2Contract() : ChapterContract("U2")
                 await ContractWait.SucceededWhileAdvancingAsync(what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), MigrationStall, MigrationCeiling);
                 return;
             }
-            catch (InvalidOperationException ex) when (attempt < MigrationSaturationAttempts && ex.Message.Contains(WalSaturationFailure, StringComparison.Ordinal))
+            catch (InvalidOperationException ex) when (attempt < MigrationSaturationAttempts && IsWalSaturationFailure(ex.Message))
             {
-                // #6329: a migration ends Failed in Build on a single WAL-saturation 503 instead of
+                // #6329: a migration ends Failed in Build on a single WAL-saturation refusal instead of
                 // backing off. The migration is idempotent, so restart it; remove when #6329 is fixed.
                 NUnit.Framework.TestContext.Progress.WriteLine($"{what}: attempt {attempt} ended on WAL saturation (#6329); restarting.");
             }
@@ -197,6 +197,15 @@ public sealed class U2Contract() : ChapterContract("U2")
 
     /// <summary>The failure text of a storage call the WAL saturation signal short-circuited (#6329).</summary>
     private const string WalSaturationFailure = "WAL saturation signal short-circuited";
+
+    /// <summary>The failure text of a WAL append that exhausted its admission budget at the saturation gate (#6329).</summary>
+    private const string WalAdmissionBudgetFailure = "WalAdmissionSaturationCallBudget";
+
+    /// <summary>Whether a migration failure is one of the WAL-saturation refusals #6329 does not back off from.</summary>
+    /// <param name="message">The failure message.</param>
+    private static bool IsWalSaturationFailure(string message) =>
+        message.Contains(WalSaturationFailure, StringComparison.Ordinal)
+        || message.Contains(WalAdmissionBudgetFailure, StringComparison.Ordinal);
 
     /// <inheritdoc />
     public override async Task VerifyAsync(ChapterContext context)
