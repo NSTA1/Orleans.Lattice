@@ -317,9 +317,19 @@ public partial class DataEntryEditor : IDisposable
                     return;
                 }
 
-                if (current != _baseline)
+                if (current != _baseline && !await IsHiddenFromCallerAsync(workspace, key, current, token))
                 {
+                    if (token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
                     _conflict = new DataEntryConflict(entry, current);
+                    return;
+                }
+
+                if (token.IsCancellationRequested)
+                {
                     return;
                 }
             }
@@ -363,6 +373,24 @@ public partial class DataEntryEditor : IDisposable
                 _saving = false;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether an entry that read as gone was in fact hidden from a caller who has lost
+    /// access since the editor opened. The state API answers a read the caller may no
+    /// longer make as not-found, which would otherwise be offered as a deletion
+    /// conflict; when the caller can no longer write the key either, the write goes
+    /// ahead so the facade's own refusal is reported instead.
+    /// </summary>
+    private async Task<bool> IsHiddenFromCallerAsync(DataWorkspace workspace, string key, DataEntryVersion current, CancellationToken token)
+    {
+        if (current.Exists || !_baseline.Exists)
+        {
+            return false;
+        }
+
+        var rights = await Gate.ForKeyAsync(workspace.Tree, key, token);
+        return !rights.CanWrite;
     }
 
     private async Task ReloadAsync()

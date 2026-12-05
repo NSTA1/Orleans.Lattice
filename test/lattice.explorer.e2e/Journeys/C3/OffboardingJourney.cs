@@ -113,8 +113,20 @@ public sealed partial class OffboardingJourney : JourneyChapter
                 await Expect(editor.GetByRole(AriaRole.Textbox, new() { Name = "Value" })).ToBeVisibleAsync();
             }
 
+            var saved = priya.Shell.Toasts.Filter(new() { HasText = "saved." });
             await save.ClickAsync();
-            await Expect(refused.Or(priya.Shell.Toasts.Filter(new() { HasText = "saved." }))).ToBeVisibleAsync(new() { Timeout = 30_000 });
+
+            // While the removal propagates, the pre-save re-read can already be hidden from
+            // priya while her write grant still answers: the editor then reports a conflict.
+            // Overwriting issues the write itself, which is refused or lands like any save.
+            var conflict = editor.Locator(".lt-data-editor__conflict");
+            await Expect(refused.Or(saved).Or(conflict)).ToBeVisibleAsync(new() { Timeout = 30_000 });
+            if (await conflict.IsVisibleAsync())
+            {
+                await conflict.GetByRole(AriaRole.Button, new() { Name = "Overwrite with my value", Exact = true }).ClickAsync();
+                await Expect(refused.Or(saved)).ToBeVisibleAsync(new() { Timeout = 30_000 });
+            }
+
             return await refused.IsVisibleAsync();
         });
         await step.ShotAsync(priya, "priya-save-refused", "priya's next save, from the editor she already had open, is refused");
