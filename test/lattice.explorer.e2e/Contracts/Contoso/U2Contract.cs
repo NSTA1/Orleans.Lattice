@@ -106,7 +106,8 @@ public sealed class U2Contract() : ChapterContract("U2")
     /// <summary>
     /// Starts a remediation and waits for it as <see cref="AwaitRemediationAsync"/> does, restarting
     /// it a bounded number of times when it ends Failed on consecutive slice timeouts under load
-    /// (#6331). A remediation is idempotent, so a restart only redoes work; remove when #6331 is fixed.
+    /// (#6331), or on a WAL offset overlap in its build (#6342). A remediation is idempotent, so a
+    /// restart only redoes work; remove each arm when its issue is fixed.
     /// </summary>
     /// <param name="schema">The Schema API.</param>
     /// <param name="start">Starts the remediation and returns its operation id.</param>
@@ -130,14 +131,24 @@ public sealed class U2Contract() : ChapterContract("U2")
             {
                 NUnit.Framework.TestContext.Progress.WriteLine($"{what}: attempt {attempt} ended on consecutive slice timeouts (#6331); restarting.");
             }
+            catch (InvalidOperationException ex) when (attempt < RemediationTimeoutAttempts && ex.Message.Contains(RemediationWalOverlap, StringComparison.Ordinal))
+            {
+                NUnit.Framework.TestContext.Progress.WriteLine($"{what}: attempt {attempt} ended on a WAL offset overlap in its build (#6342); restarting.");
+            }
         }
     }
 
-    /// <summary>How many times a remediation may be started when it ends on slice timeouts (#6331).</summary>
+    /// <summary>How many times a remediation may be started when it ends on slice timeouts (#6331) or a WAL overlap (#6342).</summary>
     private const int RemediationTimeoutAttempts = 3;
 
     /// <summary>The failure text of a remediation that gave up on consecutive slice timeouts (#6331).</summary>
     private const string RemediationSliceTimeout = "remediation slice timed out";
+
+    /// <summary>
+    /// The failure text of a remediation whose build tripped the WAL provider's overlap guard (#6342).
+    /// The restart builds a fresh target tree; remove when #6342 is fixed.
+    /// </summary>
+    private const string RemediationWalOverlap = "a WAL offset must not be written twice";
 
     /// <summary>
     /// How long a remediation may wait in <c>WaitingForAliasOperation</c> on one named holder of

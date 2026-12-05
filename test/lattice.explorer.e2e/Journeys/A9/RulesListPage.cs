@@ -139,6 +139,8 @@ internal sealed class RulesListPage(ShellPage shell)
         await Expect(row).ToHaveCountAsync(1);
         if (await shell.IsCompactAsync())
         {
+            // The rule's "saved" toast overlays the compact list and intercepts the row's button.
+            await shell.DismissToastsAsync();
             await row.GetByRole(AriaRole.Button).ClickAsync();
             await Page.GetByRole(AriaRole.Dialog, new() { Name = ruleId }).GetByRole(AriaRole.Link, new() { Name = "Open rule" }).ClickAsync();
         }
