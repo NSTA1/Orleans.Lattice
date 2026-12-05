@@ -33,6 +33,30 @@ public sealed class AdminAuditReconcilerTests
         harness.Audit.Records().Single(r => !r.Key.StartsWith(AdminAuditKeys.PendingPrefix, StringComparison.Ordinal)).Value;
 
     [Test]
+    public async Task Reconciler_with_an_interval_beyond_the_timer_ceiling_keeps_running_instead_of_faulting()
+    {
+        var harness = new AdminAuditHarness();
+        harness.Options.AdminAuditReconcileInterval = TimeSpan.MaxValue;
+        using var reconciler = harness.Reconciler();
+
+        await reconciler.StartAsync(CancellationToken.None);
+        await Task.Yield();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reconciler.ExecuteTask, Is.Not.Null);
+            Assert.That(reconciler.ExecuteTask!.IsFaulted, Is.False,
+                "a reconcile interval past the timer ceiling must be clamped, not throw from Task.Delay");
+            Assert.That(AdminAuditReconciler.EffectiveReconcileInterval(TimeSpan.MaxValue),
+                Is.EqualTo(AdminAuditReconciler.MaxTimerDuration));
+            Assert.That(AdminAuditReconciler.EffectiveReconcileInterval(TimeSpan.FromMinutes(1)),
+                Is.EqualTo(TimeSpan.FromMinutes(1)));
+        });
+
+        await reconciler.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task Sweep_resolves_an_intent_whose_anchor_never_moved_as_not_committed_only_after_the_max_pending_age()
     {
         var (harness, _) = await PendingAsync();

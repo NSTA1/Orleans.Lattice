@@ -142,11 +142,7 @@ internal sealed class LatticeStateObserver(
             .ConfigureAwait(false);
 
         var pageSize = Math.Max(1, _apiOptions.ChangeObservationPageSize);
-        var pollInterval = _apiOptions.ChangeObservationPollInterval;
-        if (pollInterval <= TimeSpan.Zero)
-        {
-            pollInterval = TimeSpan.FromMilliseconds(250);
-        }
+        var pollInterval = EffectivePollInterval(_apiOptions.ChangeObservationPollInterval);
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -443,6 +439,20 @@ internal sealed class LatticeStateObserver(
 
         return cursor;
     }
+
+    /// <summary>The longest delay a timer accepts (<c>uint.MaxValue - 1</c> milliseconds, about 49.7 days).</summary>
+    internal static readonly TimeSpan MaxPollInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+    /// <summary>
+    /// Resolves the idle poll interval: a non-positive value takes the 250 ms default, and one
+    /// beyond <see cref="MaxPollInterval"/> is clamped so an idle subscription waits instead of throwing.
+    /// </summary>
+    /// <param name="configured">The configured interval.</param>
+    /// <returns>The interval to wait between idle polls.</returns>
+    internal static TimeSpan EffectivePollInterval(TimeSpan configured) =>
+        configured <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(250)
+        : configured > MaxPollInterval ? MaxPollInterval
+        : configured;
 
     private static async Task DelayAsync(TimeSpan interval, CancellationToken cancellationToken)
     {
