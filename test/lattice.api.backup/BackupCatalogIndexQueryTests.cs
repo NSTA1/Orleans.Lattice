@@ -192,6 +192,50 @@ public sealed partial class BackupCatalogIndexQueryTests
     }
 
     [Test]
+    public async Task Tree_filter_does_not_match_a_set_through_an_unreadable_member()
+    {
+        // A set holds a readable "orders" member and an unreadable "secret" one.
+        // Filtering by the hidden tree must not return the readable member, or the
+        // caller learns that "secret" exists and was captured in that set.
+        var setCreated = DateTimeOffset.UnixEpoch.AddHours(2);
+        var m1 = Manifest("m1", setCreated, tree: "orders", setId: "set-1", setName: "nightly", setCreatedAtUtc: setCreated);
+        var m2 = Manifest("m2", setCreated, tree: "secret", setId: "set-1", setName: "nightly", setCreatedAtUtc: setCreated);
+        var catalog = new FakeCatalog(m1, m2);
+        Func<BackupScopeSelector, CancellationToken, ValueTask<bool>> hideSecret =
+            (scope, _) => new ValueTask<bool>(scope.TreeId != "secret");
+
+        var fullScan = await QueryAsync(catalog, Request(treeId: "secret"), auth: hideSecret);
+        var indexed = await QueryAsync(
+            catalog,
+            Request(treeId: "secret"),
+            auth: hideSecret,
+            viewFactory: new FakeViewFactory(new FakeIndexView(m1, m2)));
+
+        Assert.That(fullScan.Entries, Is.Empty);
+        Assert.That(indexed.Entries, Is.Empty);
+    }
+
+    [Test]
+    public async Task Created_and_kind_filters_ignore_unreadable_set_members()
+    {
+        var jan = new DateTimeOffset(2024, 1, 5, 6, 0, 0, TimeSpan.Zero);
+        var feb = new DateTimeOffset(2024, 2, 5, 6, 0, 0, TimeSpan.Zero);
+        var catalog = new FakeCatalog(
+            Manifest("m1", feb, tree: "orders", setId: "set-1", setName: "nightly", setCreatedAtUtc: feb),
+            Manifest("m2", jan, tree: "secret", kind: BackupKind.Incremental, baseBackupId: "m0", setId: "set-1", setName: "nightly", setCreatedAtUtc: feb));
+        Func<BackupScopeSelector, CancellationToken, ValueTask<bool>> hideSecret =
+            (scope, _) => new ValueTask<bool>(scope.TreeId != "secret");
+
+        var byHiddenTime = await QueryAsync(catalog, Request(createdPrefix: "2024-01"), auth: hideSecret);
+        var byHiddenKind = await QueryAsync(catalog, Request(kind: BackupKind.Incremental), auth: hideSecret);
+        var byVisibleTime = await QueryAsync(catalog, Request(createdPrefix: "2024-02"), auth: hideSecret);
+
+        Assert.That(byHiddenTime.Entries, Is.Empty);
+        Assert.That(byHiddenKind.Entries, Is.Empty);
+        Assert.That(byVisibleTime.Entries.Select(e => e.Id), Is.EqualTo(new[] { "m1" }));
+    }
+
+    [Test]
     public async Task A_stale_index_row_whose_backup_was_deleted_is_dropped()
     {
         // The index still carries "ghost" but the authoritative catalog no longer
