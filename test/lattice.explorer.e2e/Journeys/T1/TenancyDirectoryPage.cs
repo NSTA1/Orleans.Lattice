@@ -14,8 +14,11 @@ internal sealed class TenancyDirectoryPage(ShellPage shell)
     /// <summary>The directory's route.</summary>
     public const string Path = "/tenancy";
 
-    /// <summary>The tenants table.</summary>
-    public ILocator Table => shell.Content.GetByRole(AriaRole.Table, new() { Name = "Tenants" });
+    /// <summary>
+    /// The tenants table: the region that frames it wide and holds its row list compact, both
+    /// labelled by the table's caption.
+    /// </summary>
+    public ILocator Table => shell.Content.GetByRole(AriaRole.Region, new() { Name = "Tenants", Exact = true });
 
     /// <summary>The <b>New tenant</b> dialog.</summary>
     public ILocator CreateDialog => shell.Page.GetByRole(AriaRole.Dialog, new() { Name = "New tenant", Exact = true });

@@ -19,8 +19,9 @@ internal sealed class ConnectionDialogPage(ShellPage shell)
     public ILocator Result => Dialog.Locator("form div[role=status]");
 
     /// <summary>
-    /// Opens the dialog from the connection indicator: the endpoint button in the header, or
-    /// <b>Connection details</b> in the compact <b>Menu</b> sheet.
+    /// Opens the dialog from the connection indicator's <b>Connection settings</b> button, which a
+    /// head allowing interactive endpoint configuration renders in the header, or in the compact
+    /// <b>Menu</b> sheet's <b>Connection</b> region.
     /// </summary>
     public async Task OpenAsync()
     {
@@ -28,11 +29,11 @@ internal sealed class ConnectionDialogPage(ShellPage shell)
         {
             await shell.OpenMenuAsync();
             await shell.MenuSheet.GetByRole(AriaRole.Region, new() { Name = "Connection" })
-                .GetByRole(AriaRole.Button, new() { Name = "Connection details", Exact = true }).ClickAsync();
+                .GetByRole(AriaRole.Button, new() { Name = "Connection settings", Exact = true }).ClickAsync();
         }
         else
         {
-            await shell.Banner.Locator("button[data-lt-connection-details]").ClickAsync();
+            await shell.Banner.GetByRole(AriaRole.Button, new() { Name = "Connection settings", Exact = true }).ClickAsync();
         }
 
         await Expect(Dialog).ToBeVisibleAsync();

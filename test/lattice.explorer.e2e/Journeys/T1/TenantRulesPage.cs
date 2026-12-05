@@ -46,7 +46,7 @@ internal sealed class TenantRulesPage(PersonaSession session)
         await session.Shell.GotoAsync($"/t/{tenant}/access/rules");
         await Expect(Page).ToHaveURLAsync(new Regex($"/t/{Regex.Escape(tenant)}/access/rules"));
         await Expect(View(tenant)).ToBeVisibleAsync();
-        await Expect(View(tenant).GetByRole(AriaRole.Button, new() { Name = "New rule", Exact = true })).ToBeEnabledAsync();
+        await Expect(session.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "New rule", Exact = true })).ToBeEnabledAsync();
     }
 
     /// <summary>Whether the tenant's own rules already list <paramref name="ruleId"/>.</summary>
@@ -64,7 +64,7 @@ internal sealed class TenantRulesPage(PersonaSession session)
     public async Task AuthorAsync(string tenant, TenantRuleDraft rule)
     {
         ArgumentNullException.ThrowIfNull(rule);
-        await View(tenant).GetByRole(AriaRole.Button, new() { Name = "New rule", Exact = true }).ClickAsync();
+        await session.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "New rule", Exact = true }).ClickAsync();
         await Expect(NewRuleDialog).ToBeVisibleAsync();
         var editor = NewRuleDialog.Locator($"form[data-lt-tenant-rule-editor=\"{tenant}\"]");
         await Expect(editor).ToBeVisibleAsync();

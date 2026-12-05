@@ -106,6 +106,6 @@ internal sealed class TenantRegionsPage(ShellPage shell)
     {
         await Expect(T1Pickers.Definition(shell.Content, "Resident in")).ToContainTextAsync(region);
         var row = Table.Locator("tr, li").Filter(new() { HasText = region }).First;
-        await Expect(row).ToContainTextAsync("Online", new() { Timeout = OnlinePatience });
+        await Expect(row.Locator(".lt-pill__text")).ToHaveTextAsync("Online", new() { Timeout = OnlinePatience });
     }
 }

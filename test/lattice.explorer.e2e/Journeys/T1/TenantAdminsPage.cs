@@ -66,7 +66,7 @@ internal sealed class TenantAdminsPage(ShellPage shell)
     /// <param name="subject">The tenant's only admin subject.</param>
     public async Task ExpectLastAdminProtectedAsync(string subject)
     {
-        await Expect(Section.Locator("p.lt-tenancy-note")).ToContainTextAsync("A tenant keeps at least one admin subject");
+        await Expect(Section.Locator("p.lt-tenancy-note").Filter(new() { HasText = "A tenant keeps at least one admin subject" })).ToBeVisibleAsync();
         var remove = await T1Pickers.RemoveButtonAsync(Page, Table, subject, await shell.IsCompactAsync(), "Remove");
         await Expect(remove).ToBeDisabledAsync();
     }

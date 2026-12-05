@@ -94,6 +94,8 @@ public sealed class T1Journey : JourneyChapter
                 await directory.SubmitCreateAsync(acme);
             }
 
+            // A create with regions lands on the new tenant's regions page; come back to the directory.
+            await directory.OpenAsync();
             await Expect(directory.Table).ToContainTextAsync(acme);
             await steps.ShotAsync("acme-created", "acme is created and listed");
 
@@ -116,6 +118,7 @@ public sealed class T1Journey : JourneyChapter
                 await Expect(directory.CreateDialog).ToBeHiddenAsync();
             }
 
+            await directory.OpenAsync();
             await Expect(directory.Table).ToContainTextAsync(globex);
             await steps.ShotAsync("globex-created", "globex is created: gus its admin, in west");
             Coverage.Hit("use-case:tenancy/create-tenant");

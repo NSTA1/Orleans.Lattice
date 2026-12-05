@@ -11,10 +11,12 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T1;
 /// <param name="shell">The shell of the session driving the switcher.</param>
 internal sealed class TenantSwitcherPage(ShellPage shell)
 {
-    /// <summary>The switcher's offered tenant named <paramref name="tenant"/>.</summary>
+    /// <summary>
+    /// The switcher's offered tenant named <paramref name="tenant"/>, matched on its value: the
+    /// active tenant's option also carries the detail "Active tenant" in its accessible name.
+    /// </summary>
     /// <param name="tenant">The tenant id.</param>
-    public ILocator Option(string tenant) =>
-        shell.Page.GetByRole(AriaRole.Option, new() { Name = tenant, Exact = true });
+    public ILocator Option(string tenant) => T1Pickers.Option(shell.Page, tenant);
 
     /// <summary>Opens the switcher and focuses its type-ahead field, which lists every reachable tenant.</summary>
     /// <returns>The type-ahead field.</returns>
