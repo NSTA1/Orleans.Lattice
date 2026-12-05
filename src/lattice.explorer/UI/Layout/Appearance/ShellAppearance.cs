@@ -32,6 +32,7 @@ internal sealed class ShellAppearance : IDisposable
 
     private readonly IShellAppearanceApplier _applier;
     private readonly IExplorerShellPreferences? _preferences;
+    private int _scopeGeneration;
 
     /// <summary>Creates the appearance state.</summary>
     /// <param name="applier">Puts the appearance on the document.</param>
@@ -94,16 +95,31 @@ internal sealed class ShellAppearance : IDisposable
                 return;
             }
 
-            var theme = await _preferences.RestoreAsync(
-                ShellAppearancePreferenceKeys.Theme, ShellAppearanceNames.FollowSystem, (byte)0, ThemeIsKnown, cancellationToken).ConfigureAwait(false);
-            var contrast = await _preferences.RestoreAsync(
-                ShellAppearancePreferenceKeys.Contrast, ShellAppearanceNames.FollowSystem, (byte)0, ContrastIsKnown, cancellationToken).ConfigureAwait(false);
-            var density = await _preferences.RestoreAsync(
-                ShellAppearancePreferenceKeys.Density, ShellAppearanceNames.Comfortable, (byte)0, DensityIsKnown, cancellationToken).ConfigureAwait(false);
+            // The identity can change while the restore is awaited - a new circuit
+            // replays the stored sign-in and moves the scope from anonymous to the
+            // user. A restore read under the old scope must not land over the new
+            // one, so it is redone until it completes under a single scope.
+            ShellTheme parsedTheme;
+            ShellContrast parsedContrast;
+            LtDensity parsedDensity;
+            int generation;
+            do
+            {
+                generation = Volatile.Read(ref _scopeGeneration);
 
-            ShellAppearanceNames.TryParseTheme(theme.Value, out var parsedTheme);
-            ShellAppearanceNames.TryParseContrast(contrast.Value, out var parsedContrast);
-            ShellAppearanceNames.TryParseDensity(density.Value, out var parsedDensity);
+                var theme = await _preferences.RestoreAsync(
+                    ShellAppearancePreferenceKeys.Theme, ShellAppearanceNames.FollowSystem, (byte)0, ThemeIsKnown, cancellationToken).ConfigureAwait(false);
+                var contrast = await _preferences.RestoreAsync(
+                    ShellAppearancePreferenceKeys.Contrast, ShellAppearanceNames.FollowSystem, (byte)0, ContrastIsKnown, cancellationToken).ConfigureAwait(false);
+                var density = await _preferences.RestoreAsync(
+                    ShellAppearancePreferenceKeys.Density, ShellAppearanceNames.Comfortable, (byte)0, DensityIsKnown, cancellationToken).ConfigureAwait(false);
+
+                ShellAppearanceNames.TryParseTheme(theme.Value, out parsedTheme);
+                ShellAppearanceNames.TryParseContrast(contrast.Value, out parsedContrast);
+                ShellAppearanceNames.TryParseDensity(density.Value, out parsedDensity);
+            }
+            while (generation != Volatile.Read(ref _scopeGeneration));
+
             (Theme, Contrast, Density) = (parsedTheme, parsedContrast, parsedDensity);
         }
 
@@ -166,6 +182,18 @@ internal sealed class ShellAppearance : IDisposable
     // what this identity remembers and re-apply it.
     private void OnPreferencesChanged()
     {
+        Interlocked.Increment(ref _scopeGeneration);
+
+        if (!_preferences!.IsLoaded)
+        {
+            // The mirror is not hydrated yet, so every read would be a default and
+            // applying it would paint over the choice still to be restored. Leave
+            // the screen alone and let the next load restore under the new scope.
+            IsLoaded = false;
+            Changed?.Invoke();
+            return;
+        }
+
         ShellAppearanceNames.TryParseTheme(
             _preferences!.GetOrDefault(ShellAppearancePreferenceKeys.Theme, string.Empty), out var theme);
         ShellAppearanceNames.TryParseContrast(

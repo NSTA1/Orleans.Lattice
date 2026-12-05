@@ -179,6 +179,7 @@ public sealed class AppearanceTests : ShellChromeTestContext
     public void A_change_of_scope_re_reads_and_re_applies()
     {
         var preferences = Substitute.For<IExplorerShellPreferences>();
+        preferences.IsLoaded.Returns(true);
         preferences.GetOrDefault(ShellAppearancePreferenceKeys.Theme, Arg.Any<string>()).Returns("dark");
         preferences.GetOrDefault(ShellAppearancePreferenceKeys.Contrast, Arg.Any<string>()).Returns("standard");
         preferences.GetOrDefault(ShellAppearancePreferenceKeys.Density, Arg.Any<string>()).Returns("compact");
@@ -199,6 +200,82 @@ public sealed class AppearanceTests : ShellChromeTestContext
         appearance.Dispose();
         preferences.Changed += Raise.Event<Action>();
         Assert.That(raised, Is.EqualTo(1), "a disposed appearance stops listening");
+    }
+
+    [Test]
+    public async Task A_change_of_scope_before_the_store_is_read_applies_no_defaults_and_the_next_load_restores()
+    {
+        // A new circuit replays the stored sign-in before browser storage is read:
+        // the scope moves while every read would still be a default.
+        var preferences = Substitute.For<IExplorerShellPreferences>();
+        preferences.IsLoaded.Returns(true);
+        StubRestore(preferences, "dark", "standard", "compact");
+        var applier = new RecordingAppearanceApplier();
+        using var appearance = new ShellAppearance(applier, preferences, new ExplorerPreferenceCatalog());
+        await appearance.EnsureLoadedAsync();
+        var raised = 0;
+        appearance.Changed += () => raised++;
+
+        preferences.IsLoaded.Returns(false);
+        preferences.Changed += Raise.Event<Action>();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(appearance.IsLoaded, Is.False, "the next render loads again");
+            Assert.That(applier.Applied, Has.Count.EqualTo(1), "no defaults are painted over the screen");
+            Assert.That(raised, Is.EqualTo(1));
+        });
+
+        preferences.IsLoaded.Returns(true);
+        await appearance.EnsureLoadedAsync();
+
+        Assert.That(applier.Applied.Last(), Is.EqualTo((ShellTheme.Board, ShellContrast.Standard, LtDensity.Compact)));
+    }
+
+    [Test]
+    public async Task A_change_of_scope_during_the_restore_is_not_overwritten_by_the_old_scope()
+    {
+        var preferences = Substitute.For<IExplorerShellPreferences>();
+        preferences.IsLoaded.Returns(true);
+        var first = true;
+        preferences.RestoreAsync(ShellAppearancePreferenceKeys.Theme, Arg.Any<string>(), Arg.Any<byte>(), Arg.Any<Func<string, byte, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (first)
+                {
+                    // The old (anonymous) scope answers, then the user's scope arrives.
+                    first = false;
+                    preferences.Changed += Raise.Event<Action>();
+                    return Task.FromResult(ExplorerPreferenceResolution<string>.Restored("system"));
+                }
+
+                return Task.FromResult(ExplorerPreferenceResolution<string>.Restored("dark"));
+            });
+        preferences.RestoreAsync(ShellAppearancePreferenceKeys.Contrast, Arg.Any<string>(), Arg.Any<byte>(), Arg.Any<Func<string, byte, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(ExplorerPreferenceResolution<string>.Restored("system")));
+        preferences.RestoreAsync(ShellAppearancePreferenceKeys.Density, Arg.Any<string>(), Arg.Any<byte>(), Arg.Any<Func<string, byte, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(ExplorerPreferenceResolution<string>.Restored("comfortable")));
+        preferences.GetOrDefault(ShellAppearancePreferenceKeys.Theme, Arg.Any<string>()).Returns("dark");
+        var applier = new RecordingAppearanceApplier();
+        using var appearance = new ShellAppearance(applier, preferences, new ExplorerPreferenceCatalog());
+
+        await appearance.EnsureLoadedAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(appearance.Theme, Is.EqualTo(ShellTheme.Board));
+            Assert.That(applier.Applied.Last().Item1, Is.EqualTo(ShellTheme.Board));
+        });
+    }
+
+    private static void StubRestore(IExplorerShellPreferences preferences, string theme, string contrast, string density)
+    {
+        preferences.RestoreAsync(ShellAppearancePreferenceKeys.Theme, Arg.Any<string>(), Arg.Any<byte>(), Arg.Any<Func<string, byte, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(ExplorerPreferenceResolution<string>.Restored(theme)));
+        preferences.RestoreAsync(ShellAppearancePreferenceKeys.Contrast, Arg.Any<string>(), Arg.Any<byte>(), Arg.Any<Func<string, byte, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(ExplorerPreferenceResolution<string>.Restored(contrast)));
+        preferences.RestoreAsync(ShellAppearancePreferenceKeys.Density, Arg.Any<string>(), Arg.Any<byte>(), Arg.Any<Func<string, byte, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(ExplorerPreferenceResolution<string>.Restored(density)));
     }
 
     [Test]
