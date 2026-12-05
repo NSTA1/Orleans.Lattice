@@ -1,4 +1,5 @@
 using Bunit;
+using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.Api.Operations;
 using Orleans.Lattice.Api.Schema;
@@ -132,6 +133,18 @@ public sealed class SchemaCompliancePanelTests : SchemaTestContext
             Assert.That(Navigation.Uri, Does.EndWith("schema/orders?tab=compliance"), "the request is dropped from the address");
             Assert.That(HasButton(cut, "Stop scanning"), Is.True);
         });
+    }
+
+    [Test]
+    public void A_prerender_leaves_the_scan_command_in_the_address_for_the_circuit()
+    {
+        UseEstate();
+        RenderedAs = new RendererInfo("Static", isInteractive: false);
+
+        Open("tab=compliance&scan=start");
+
+        Assert.That(Scans.CountOf(nameof(ILatticeSchemaComplianceOperations.StartComplianceScanAsync)), Is.Zero);
+        Assert.That(Navigation.Uri, Does.EndWith("schema/orders?tab=compliance&scan=start"));
     }
 
     [Test]
