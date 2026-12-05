@@ -25,7 +25,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T2;
 /// member, rule and tree it makes is removed again, so acme's tree count ends at its hard
 /// quota of five.
 /// </remarks>
-[JourneyChapter("T2")]
+[JourneyChapter("T2", After = new[] { "T1" })]
 public sealed class T2Journey : JourneyChapter
 {
     /// <summary>The scratch group T2 creates and deletes.</summary>
