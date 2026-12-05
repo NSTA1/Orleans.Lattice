@@ -7,7 +7,7 @@ SUMMARY: the coordinator records a reservation id but never takes the reservatio
 
 --- FIND
         await grainFactory.GetGrain<ITreeDeletionGrain>(TreeId)
-            .BeginAliasChangeAsync(state.State.AliasReservationId);
+            .BeginAliasChangeAsync(reservationId);
 --- REPLACE
         await Task.CompletedTask;
 --- END
