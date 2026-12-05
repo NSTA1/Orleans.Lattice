@@ -23,4 +23,25 @@ internal static class TickArithmetic
         }
         return sum;
     }
+
+    /// <summary>
+    /// <c>instant + delta</c>, clamped to <see cref="DateTime.MaxValue"/> /
+    /// <see cref="DateTime.MinValue"/> instead of throwing, preserving the
+    /// instant's <see cref="DateTime.Kind"/>.
+    /// </summary>
+    /// <param name="instant">The starting instant.</param>
+    /// <param name="delta">The interval to add; may be negative.</param>
+    internal static DateTime SaturatingAdd(DateTime instant, TimeSpan delta)
+    {
+        if (delta >= TimeSpan.Zero)
+        {
+            return delta > DateTime.MaxValue - instant
+                ? DateTime.SpecifyKind(DateTime.MaxValue, instant.Kind)
+                : instant + delta;
+        }
+
+        return delta < DateTime.MinValue - instant
+            ? DateTime.SpecifyKind(DateTime.MinValue, instant.Kind)
+            : instant + delta;
+    }
 }

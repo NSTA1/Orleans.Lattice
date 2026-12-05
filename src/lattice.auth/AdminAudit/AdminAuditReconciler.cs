@@ -188,7 +188,10 @@ internal sealed class AdminAuditReconciler(
 
         if (current.AdminAuditTrailTimeToLive is { } ttl && now - _lastRetention >= RetentionSpacing)
         {
-            await ApplyRetentionAsync(tree, now - ttl, cancellationToken).ConfigureAwait(false);
+            // The time-to-live is validated only as positive; one reaching past
+            // the start of the calendar ages nothing out rather than throwing.
+            var cutoff = ttl > now - DateTimeOffset.MinValue ? DateTimeOffset.MinValue : now - ttl;
+            await ApplyRetentionAsync(tree, cutoff, cancellationToken).ConfigureAwait(false);
             _lastRetention = now;
         }
 

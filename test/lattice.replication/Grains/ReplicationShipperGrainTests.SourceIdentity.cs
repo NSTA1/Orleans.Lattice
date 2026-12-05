@@ -181,6 +181,38 @@ public partial class ReplicationShipperGrainTests
         await registry.DidNotReceive().ResolveAsync(Arg.Any<string>());
     }
 
+    /// <summary>
+    /// Regression: the stray-shipper check schedules its next run at
+    /// <c>now + ShipSourceIdentityBackstopInterval</c>. The validator accepts any
+    /// positive interval, so <see cref="TimeSpan.MaxValue"/> overflowed
+    /// <see cref="DateTime"/> and threw out of every tick of a shipper whose tree
+    /// resolves no merge mode, before the write-class gate could suspend it.
+    /// </summary>
+    [Test]
+    public async Task Stray_check_saturates_a_maximal_backstop_interval_instead_of_throwing()
+    {
+        var (factory, _, _) = WriteClassDetachFactory();
+        var context = Substitute.For<ILatticeReplicationContext>();
+        context.ResolveMergeMode(Tree).Returns((LatticeMergeMode?)null);
+        var (grain, _, _, _, _, _, _) = Create(
+            new LatticeReplicationOptions
+            {
+                ClusterId = LocalCluster,
+                ReplicatedTrees = new Dictionary<string, LatticeMergeMode> { [Tree] = LatticeMergeMode.LwwRegister },
+                ShipSourceIdentityBackstopInterval = TimeSpan.MaxValue,
+            },
+            grainFactory: factory, replicationContext: context);
+        var clock = new AdvanceableClock(DateTimeOffset.UnixEpoch);
+        grain.SetCursorFlushClockForTesting(clock);
+
+        await grain.PumpForTestingAsync();
+        clock.Advance(TimeSpan.FromDays(1));
+        await grain.PumpForTestingAsync();
+
+        Assert.That(grain.SuspendedForWriteClass, Is.True,
+            "the tick passes the stray check and reaches the write-class gate");
+    }
+
     [TestCase("")]
     [TestCase(null)]
     public void NotifySourceIdentityChanged_rejects_null_or_empty_physical_id(string? physical)

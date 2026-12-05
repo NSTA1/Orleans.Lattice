@@ -337,6 +337,24 @@ public sealed class AdminAuditReconcilerTests
         Assert.That(harness.Audit.Records().Keys, Is.EqualTo(new[] { AdminAuditKeys.Pending(intent.OperationId) }));
     }
 
+    /// <summary>
+    /// Regression: the retention cutoff was <c>now - ttl</c>, and the time-to-live
+    /// is validated only as positive, so <see cref="TimeSpan.MaxValue"/> threw out
+    /// of every sweep. A time-to-live that long must keep every record instead.
+    /// </summary>
+    [Test]
+    public async Task Sweep_keeps_every_record_when_the_time_to_live_is_maximal()
+    {
+        var harness = new AdminAuditHarness();
+        harness.Options.AdminAuditTrailTimeToLive = TimeSpan.MaxValue;
+        await harness.Trail().RecordDeniedAsync(AdminAuditHarness.Request(), LatticeAdminAuditReasonCodes.DeniedNotAuthorized, CancellationToken.None);
+        harness.Time.Advance(TimeSpan.FromDays(2));
+
+        await harness.Reconciler().SweepAsync(CancellationToken.None);
+
+        Assert.That(harness.Audit.Records(), Has.Count.EqualTo(1));
+    }
+
     [Test]
     public async Task Retention_removes_each_scope_with_one_range_delete_instead_of_one_delete_per_record()
     {

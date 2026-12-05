@@ -55,7 +55,10 @@ internal sealed partial class ReplicationShipperGrain
             return false;
         }
 
-        _nextStrayCheckUtc = now + _optionsMonitor.Get(_treeName).ShipSourceIdentityBackstopInterval;
+        // The interval is validated only as positive, so an extreme value
+        // saturates rather than throwing out of every tick.
+        var backstop = _optionsMonitor.Get(_treeName).ShipSourceIdentityBackstopInterval;
+        _nextStrayCheckUtc = backstop > DateTime.MaxValue - now ? DateTime.MaxValue : now + backstop;
         if (!await ReplicationTreeConfiguration.IsUnconfiguredAsync(
                 _replicationContext, _optionsMonitor, _runtimeReplicationConfig, _treeName))
         {
