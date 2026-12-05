@@ -29,6 +29,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 - **Security - Negative lockout duration still locks.** A negative gRPC credential `LockoutDuration` now takes the 1-minute default instead of disabling the brute-force lockout or throwing on a failed attempt. ([#6321](https://github.com/NSTA1/Orleans.Lattice/pull/6321)) (`Orleans.Lattice.Api.State.Grpc`)
 - **Backup - Restore hides which backups exist.** Restore, cold restore, the admission probe and shadow builds now authorize before answering, so a caller without the grant gets one denial naming no tree whether or not the backup id exists. ([#6315](https://github.com/NSTA1/Orleans.Lattice/pull/6315)) (`Orleans.Lattice.Backup`, `Orleans.Lattice.Api.Backup`)
 - **Backup - Set restore hides which sets exist.** A set restore the caller may not fully perform is refused with one denial naming no member tree whether or not the set exists, and the legacy single-member hint is shown only to a caller who may read that backup. ([#6315](https://github.com/NSTA1/Orleans.Lattice/pull/6315)) (`Orleans.Lattice.Backup`)
+- **Backup - Catalog filters ignore unreadable set members.** Catalog listing now matches the tree, kind and created filters only against set members the caller may read, so filtering no longer reveals a hidden member's tree, kind or capture time. ([#6322](https://github.com/NSTA1/Orleans.Lattice/pull/6322)) (`Orleans.Lattice.Api.Backup`)
 
 ## Released
 
