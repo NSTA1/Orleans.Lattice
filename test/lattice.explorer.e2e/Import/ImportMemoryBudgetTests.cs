@@ -148,6 +148,22 @@ public sealed class ImportMemoryBudgetTests
         Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
     }
 
+    /// <summary>
+    /// Explorer Journeys run 47539922123, west-silo-1: the warm-up rose 33.2 MB and settled
+    /// still holding it, so its in-flight rise read 0.0 MB. The import's 32.8 MB in flight is
+    /// the same bounded pipeline, judged against the warm-up's rise, not its zero in-flight.
+    /// </summary>
+    [Test]
+    public void A_silo_whose_warm_up_settled_still_holding_its_pipeline_is_within_budget()
+    {
+        var reading = Reading(warmUpBaseline: 1469 * Mb / 10, baseline: 1881 * Mb / 10, peak: 2209 * Mb / 10, settled: 1813 * Mb / 10, warmUpInFlight: 0) with
+        {
+            WarmUpLiveGrowth = 332 * Mb / 10,
+        };
+
+        Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Is.Empty);
+    }
+
     /// <summary>A process above the floor whose warm-up was never read fails rather than passing unjudged.</summary>
     [Test]
     public void A_process_above_the_floor_without_a_warm_up_reading_fails()

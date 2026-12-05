@@ -64,11 +64,13 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// reaches a quarter of the file - the configured bound on a silo's buffer, which no bounded
 /// process can exceed and every recorded one stayed well under. And it fails when its rise
 /// both reaches <see cref="InFlightFloorBytes"/> and exceeds <see cref="InFlightScaleFactor"/>
-/// times what it held during the warm-up, which streams the same path with a quarter of the
+/// times how far its heap rose during the warm-up, which streams the same path with a quarter of the
 /// file - 12,800 upsert lines, as many batches as the buffer holds. A bounded process holds
 /// about as much in flight for either file; one whose buffering grows with the file holds
-/// four times as much. The warm-up's rise is reported beside the import's so that comparison
-/// is visible on every run.
+/// four times as much. The warm-up's rise is the larger of its growth above its baseline and
+/// its in-flight rise, because a warm-up that settles still holding its buffered batches reads
+/// almost nothing in flight though its heap rose by the whole buffer. The warm-up's rise is
+/// reported beside the import's so that comparison is visible on every run.
 /// </para>
 /// </remarks>
 internal static class ImportMemoryBudget
@@ -80,7 +82,7 @@ internal static class ImportMemoryBudget
     public const long InFlightFloorBytes = 32L * 1024 * 1024;
 
     /// <summary>
-    /// How many times the warm-up's in-flight rise the import's may reach. A process whose
+    /// How many times the warm-up's rise the import's in-flight rise may reach. A process whose
     /// buffering grows with the file holds four times as much for a four-times-larger file;
     /// a bounded one holds about the same.
     /// </summary>
@@ -108,12 +110,12 @@ internal static class ImportMemoryBudget
         }
 
         var heldFile = inFlight >= fileBytes / 4;
+        var warmUpRise = WarmUpRise(reading);
         var grewWithFile = inFlight >= InFlightFloorBytes
-            && (reading.WarmUpLiveInFlight is not { } warmUpInFlight
-                || inFlight > warmUpInFlight * InFlightScaleFactor);
+            && (warmUpRise is not { } rise || inFlight > rise * InFlightScaleFactor);
         if (heldFile || grewWithFile)
         {
-            var warmUp = reading.WarmUpLiveInFlight is { } w ? WorkingSetGrowth.Mb(w) : "unread";
+            var warmUp = warmUpRise is { } w ? WorkingSetGrowth.Mb(w) : "unread";
             violations.Add($"{reading.Process}'s live heap peaked {WorkingSetGrowth.Mb(inFlight)} above both its {WorkingSetGrowth.Mb(reading.LiveBaseline ?? 0)} settled baseline and its {WorkingSetGrowth.Mb(reading.LiveAfter ?? 0)} settled heap afterwards while a {mode} of a {WorkingSetGrowth.Mb(fileBytes)} file streamed, against {warmUp} during the quarter-size warm-up (a quarter of the file is {WorkingSetGrowth.Mb(fileBytes / 4)}; at or above {WorkingSetGrowth.Mb(InFlightFloorBytes)} it may not exceed {InFlightScaleFactor}x the warm-up's)");
         }
 
@@ -124,4 +126,20 @@ internal static class ImportMemoryBudget
 
         return violations;
     }
+
+    /// <summary>
+    /// How far the process's live heap rose during the warm-up: the larger of its rise above
+    /// its baseline and its in-flight rise. The in-flight rise alone subtracts the heap the
+    /// warm-up settled to, so a warm-up whose buffered batches were still held when it settled
+    /// reads as holding nothing in flight: on run 47539922123 west-silo-1's warm-up rose
+    /// 33.2 MB and settled with all of it, reading 0.0 MB in flight.
+    /// </summary>
+    private static long? WarmUpRise(WorkingSetGrowth reading) =>
+        (reading.WarmUpLiveGrowth, reading.WarmUpLiveInFlight) switch
+        {
+            ({ } growth, { } inFlight) => Math.Max(growth, inFlight),
+            ({ } growth, null) => growth,
+            (null, { } inFlight) => inFlight,
+            _ => null,
+        };
 }
