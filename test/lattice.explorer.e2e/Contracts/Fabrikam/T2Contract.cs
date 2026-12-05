@@ -79,15 +79,20 @@ public sealed class T2Contract() : ChapterContract("T2")
 
     // Tree-count usage is a metered sample (TenantUsageAccountingOptions.MeterInterval, 30 s by
     // default), so it trails a create by up to one interval: wait for the meter, bounded.
+    // Every tree under acme's prefix counts, app trees included: once T7 has installed the task
+    // board, its one tree (under t/acme/a/) may be acme's sixth, so allow it on top of the five
+    // ada created.
     private static async Task<bool> AtQuotaAsync(ChapterContext context)
     {
         var tenants = ContractFacades.Of(context, Personas.Hal.Id).TenantAdmin;
+        var quota = FabrikamAccess.AcmeQuotas.MaxTreeCount;
+        var ceiling = quota + (context.IsProduced("T7") ? TaskBoardTrees : 0);
         try
         {
             await ContractWait.UntilAsync("acme's metered tree count to reach its quota", async () =>
             {
                 var usage = await tenants.GetTenantQuotaUsageAsync(Names.Tenants.Acme);
-                return usage.HasUsage && usage.TreeCount.Usage == FabrikamAccess.AcmeQuotas.MaxTreeCount;
+                return usage.HasUsage && usage.TreeCount.Usage >= quota && usage.TreeCount.Usage <= ceiling;
             }, MeterPatience);
             return true;
         }
@@ -98,6 +103,9 @@ public sealed class T2Contract() : ChapterContract("T2")
     }
 
     private static readonly TimeSpan MeterPatience = TimeSpan.FromMinutes(2);
+
+    // The task board's manifest declares one tree, "tasks" (samples/Explorer/Apps/TaskBoard).
+    private const int TaskBoardTrees = 1;
 
     private static async Task<bool> ReadRefusedAsync(Orleans.Lattice.Api.Data.Grpc.LatticeDataApiGrpcClient data)
     {
