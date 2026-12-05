@@ -21,8 +21,12 @@ public static class FabrikamAccess
     /// <summary>The east region.</summary>
     public const string East = "east";
 
-    /// <summary>acme's quotas (T1): 5 trees, a 1 GiB storage ceiling, a 20 percent burst.</summary>
-    public static TenantQuotasDescriptor AcmeQuotas { get; } = new() { MaxTreeCount = 5, MaxBytes = 1L << 30, BurstPercent = 20 };
+    /// <summary>
+    /// acme's quotas (T1): 5 trees and a 1 GiB storage ceiling, with no burst, so the tree quota
+    /// is a hard 5 and T2.7's sixth tree is refused. T7 raises the tree ceiling itself before it
+    /// installs its app.
+    /// </summary>
+    public static TenantQuotasDescriptor AcmeQuotas { get; } = new() { MaxTreeCount = 5, MaxBytes = 1L << 30, BurstPercent = 0 };
 
     /// <summary>globex's quotas (T1): 2 trees.</summary>
     public static TenantQuotasDescriptor GlobexQuotas { get; } = new() { MaxTreeCount = 2 };

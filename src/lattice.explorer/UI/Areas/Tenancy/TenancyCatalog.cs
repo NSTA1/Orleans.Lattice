@@ -260,6 +260,33 @@ internal sealed class TenancyCatalog
     public void InvalidateStanding() => _standing = null;
 
     /// <summary>
+    /// Forgets the proven standing and proves it again at once, so what reads
+    /// <see cref="LastStanding"/> synchronously - the area's palette commands,
+    /// home status and directory badge - keeps a standing after an admin-subject
+    /// change rather than losing it until something else re-proves it. Best
+    /// effort: a fault or a cancellation leaves the standing forgotten, for the
+    /// next reader that needs one to prove again, and never throws.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the reads.</param>
+    public async Task RefreshStandingAsync(CancellationToken cancellationToken)
+    {
+        InvalidateStanding();
+        if (SelfService is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await GetStandingAsync(cancellationToken).ConfigureAwait(true);
+        }
+        catch (Exception)
+        {
+            // Nothing is remembered from a failed proof, so the standing stays forgotten.
+        }
+    }
+
+    /// <summary>
     /// Whether the caller has platform-operator standing, through the
     /// operator-gated tenant switcher. Every fault, and a head without tenancy,
     /// reads as "not an operator".

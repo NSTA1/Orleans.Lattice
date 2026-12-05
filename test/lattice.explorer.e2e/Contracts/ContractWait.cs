@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Orleans.Lattice.Api.Operations;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Operations;
 
 namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
@@ -52,6 +54,59 @@ public static class ContractWait
             }
 
             await Task.Delay(Poll, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Waits until <paramref name="condition"/> holds on every running silo of
+    /// <paramref name="region"/>, each asked directly rather than through the gateway. State
+    /// that converges per silo - the authorization policy snapshot each silo rebuilds from the
+    /// cluster's policy epoch - is settled only once every silo agrees: one agreeing answer
+    /// through the gateway proves nothing about the silo the next call lands on.
+    /// </summary>
+    /// <param name="what">What is awaited, for the timeout's message.</param>
+    /// <param name="estate">The estate.</param>
+    /// <param name="user">The subject id each silo is asked as.</param>
+    /// <param name="condition">The condition, asked of one silo through its invoker.</param>
+    /// <param name="region">The region; <see cref="JourneyEstate.West"/> by default.</param>
+    /// <param name="timeout">The deadline; <see cref="DefaultTimeout"/> by default.</param>
+    /// <exception cref="TimeoutException">Some silo did not agree in time; the message names those that had not.</exception>
+    public static async Task UntilEverySiloAsync(
+        string what,
+        JourneyEstate estate,
+        string user,
+        Func<CallInvoker, Task<bool>> condition,
+        string region = JourneyEstate.West,
+        TimeSpan? timeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(estate);
+        ArgumentNullException.ThrowIfNull(condition);
+        var pending = new List<int>();
+        try
+        {
+            await UntilAsync(what + " on every silo", async () =>
+            {
+                var silos = estate.SiloInvokers(user, region);
+                if (silos.Count == 0)
+                {
+                    throw new InvalidOperationException($"No silo of region '{region}' is running to ask about {what}.");
+                }
+
+                pending.Clear();
+                foreach (var (silo, invoker) in silos)
+                {
+                    if (!await condition(invoker.Intercept(TransientReadRetryInterceptor.Instance)))
+                    {
+                        pending.Add(silo.Index);
+                    }
+                }
+
+                return pending.Count == 0;
+            }, timeout);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException($"{ex.Message} Silos not yet agreeing: {string.Join(", ", pending)}.", ex);
         }
     }
 
