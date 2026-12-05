@@ -81,13 +81,19 @@ public sealed class RunningTheConsoleJourney : JourneyChapter
         var spine = await shell.ReadSpineAsync();
         var areas = spine.Open.Where(area => area != "home").ToList();
         Assert.That(areas, Does.Contain("data"), $"the console offers olivia its areas ({spine})");
+        var previousHeading = "Estate";
         foreach (var area in areas)
         {
             await shell.GoToAreaAsync(area);
             await console.ExpectUnderBasePathAsync();
+
+            // The URL moves before the circuit renders the new area, so the previous area's h1 can
+            // still be on screen; wait for it to be replaced before reading this area's heading.
+            await Expect(shell.Heading).Not.ToHaveTextAsync(previousHeading);
             var url = console.Page.Url;
             var heading = (await shell.Heading.TextContentAsync())?.Trim() ?? string.Empty;
             Assert.That(heading, Is.Not.Empty, $"the {area} area draws its heading");
+            previousHeading = heading;
 
             // The deep link resolves on the server too, not only inside the live circuit.
             var response = await console.ReloadAsync();
