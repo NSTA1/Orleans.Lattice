@@ -318,6 +318,63 @@ public partial class TxRegistryFanOutTests
     }
 
     [Test]
+    public async Task GetRecordedStatusManyAsync_asks_each_owning_key_once_with_its_own_ids()
+    {
+        var a = IdOnShard(0);
+        var b = IdOnShard(0);
+        var c = IdOnShard(2);
+        var legacy = Guid.NewGuid();
+        Shard(0).GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(new Dictionary<Guid, TxStatus> { [a] = TxStatus.Committed, [b] = TxStatus.InFlight });
+        Shard(2).GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(new Dictionary<Guid, TxStatus> { [c] = TxStatus.Aborted });
+        Legacy.GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(new Dictionary<Guid, TxStatus> { [legacy] = TxStatus.Committed });
+
+        var merged = await TxRegistryFanOut.GetRecordedStatusManyAsync(_factory, TreeId, [a, c, legacy, b]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(merged, Has.Count.EqualTo(4));
+            Assert.That(merged[a], Is.EqualTo(TxStatus.Committed));
+            Assert.That(merged[b], Is.EqualTo(TxStatus.InFlight));
+            Assert.That(merged[c], Is.EqualTo(TxStatus.Aborted));
+            Assert.That(merged[legacy], Is.EqualTo(TxStatus.Committed));
+        });
+        await Shard(0).Received(1).GetRecordedStatusManyAsync(Arg.Is<IReadOnlyList<Guid>>(l => l.Count == 2 && l.Contains(a) && l.Contains(b)));
+        await Shard(2).Received(1).GetRecordedStatusManyAsync(Arg.Is<IReadOnlyList<Guid>>(l => l.Count == 1 && l[0] == c));
+        await Legacy.Received(1).GetRecordedStatusManyAsync(Arg.Is<IReadOnlyList<Guid>>(l => l.Count == 1 && l[0] == legacy));
+        await Shard(1).DidNotReceive().GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>());
+        foreach (var registry in _registries.Values)
+        {
+            await registry.DidNotReceive().GetRecordedStatusAsync(Arg.Any<Guid>());
+        }
+    }
+
+    [Test]
+    public async Task GetRecordedStatusManyAsync_windows_a_large_key_group_at_the_probe_batch_bound()
+    {
+        var ids = Enumerable.Range(0, ITxRegistryGrain.MaxMaintenanceProbeBatchSize + 5).Select(_ => IdOnShard(1)).ToList();
+        Shard(1).GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>())
+            .Returns(call => call.Arg<IReadOnlyList<Guid>>().ToDictionary(id => id, _ => TxStatus.Committed));
+
+        var merged = await TxRegistryFanOut.GetRecordedStatusManyAsync(_factory, TreeId, ids);
+
+        Assert.That(merged, Has.Count.EqualTo(ids.Count));
+        await Shard(1).Received(1).GetRecordedStatusManyAsync(Arg.Is<IReadOnlyList<Guid>>(l => l.Count == ITxRegistryGrain.MaxMaintenanceProbeBatchSize));
+        await Shard(1).Received(1).GetRecordedStatusManyAsync(Arg.Is<IReadOnlyList<Guid>>(l => l.Count == 5));
+    }
+
+    [Test]
+    public async Task GetRecordedStatusManyAsync_with_no_ids_makes_no_call()
+    {
+        var merged = await TxRegistryFanOut.GetRecordedStatusManyAsync(_factory, TreeId, Array.Empty<Guid>());
+
+        Assert.That(merged, Is.Empty);
+        foreach (var registry in _registries.Values)
+        {
+            await registry.DidNotReceive().GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>());
+        }
+    }
+
+    [Test]
     public async Task PinSnapshotAsync_pins_only_the_owning_keys()
     {
         var pin = Guid.NewGuid();

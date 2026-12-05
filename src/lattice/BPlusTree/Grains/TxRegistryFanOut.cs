@@ -248,6 +248,57 @@ internal static class TxRegistryFanOut
     }
 
     /// <summary>
+    /// Resolves the RECORDED status (<see cref="ITxRegistryGrain.GetRecordedStatusAsync"/>)
+    /// of every txid in <paramref name="txids"/>: the ids are grouped by owning
+    /// registry key and each key is asked through
+    /// <see cref="ITxRegistryGrain.GetRecordedStatusManyAsync"/> in windows of at
+    /// most <see cref="ITxRegistryGrain.MaxMaintenanceProbeBatchSize"/>, so N
+    /// sagas cost one call per key and window rather than one per saga. An
+    /// empty input makes no call.
+    /// </summary>
+    /// <param name="grainFactory">The grain factory.</param>
+    /// <param name="treeId">The tree id the registry is keyed by.</param>
+    /// <param name="txids">The transaction ids to resolve.</param>
+    /// <returns>The merged per-txid recorded status map.</returns>
+    public static async Task<Dictionary<Guid, TxStatus>> GetRecordedStatusManyAsync(
+        IGrainFactory grainFactory, string treeId, IReadOnlyCollection<Guid> txids)
+    {
+        ArgumentNullException.ThrowIfNull(grainFactory);
+        ArgumentNullException.ThrowIfNull(txids);
+
+        var merged = new Dictionary<Guid, TxStatus>(txids.Count);
+        if (txids.Count == 0)
+        {
+            return merged;
+        }
+
+        var tasks = new List<Task<Dictionary<Guid, TxStatus>>>();
+        foreach (var (key, group) in GroupByKey(treeId, txids))
+        {
+            var registry = grainFactory.GetGrain<ITxRegistryGrain>(key);
+            for (var start = 0; start < group.Count; start += ITxRegistryGrain.MaxMaintenanceProbeBatchSize)
+            {
+                var count = Math.Min(ITxRegistryGrain.MaxMaintenanceProbeBatchSize, group.Count - start);
+                IReadOnlyList<Guid> window = start == 0 && count == group.Count
+                    ? group
+                    : group.GetRange(start, count);
+                tasks.Add(registry.GetRecordedStatusManyAsync(window));
+            }
+        }
+
+        foreach (var part in await Task.WhenAll(tasks))
+        {
+            if (part is null) continue;
+            foreach (var (txid, status) in part)
+            {
+                merged[txid] = status;
+            }
+        }
+
+        return merged;
+    }
+
+    /// <summary>
     /// <see cref="GetStatusManyAsync"/> for a caller that APPLIES the answer
     /// (issue #4485): each owning key answers through
     /// <see cref="ITxRegistryGrain.GetStatusManyForTerminalAsync"/>, which

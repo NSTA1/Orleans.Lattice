@@ -54,6 +54,14 @@ internal static class StalePendingClearer
     /// <paramref name="treeName"/>'s alias resolves to - a bootstrap shadow copy
     /// the drain staged into (#5691). <see langword="null"/> uses the alias target.
     /// </param>
+    /// <param name="recordedVerdicts">
+    /// An optional memo of the terminal (committed or aborted) verdicts the
+    /// receiver's registry has recorded, shared across the calls that clear the
+    /// several physical trees of one drain. A recorded terminal verdict is
+    /// permanent, so a saga whose verdict is memoised is not read again; a saga
+    /// recorded as still in flight is always re-read. <see langword="null"/>
+    /// keeps no memo.
+    /// </param>
     public static async Task<int> ClearAsync(
         IGrainFactory grainFactory,
         string treeName,
@@ -62,7 +70,8 @@ internal static class StalePendingClearer
         IReadOnlyDictionary<Guid, bool> decidedSagas,
         CancellationToken cancellationToken,
         IReadOnlySet<Guid>? onlyTransactions = null,
-        string? physicalTreeId = null)
+        string? physicalTreeId = null,
+        Dictionary<Guid, TxStatus>? recordedVerdicts = null)
     {
         var registry = grainFactory.GetLatticeRegistry();
         // One entry read serves both the alias resolution and the routing map:
@@ -100,20 +109,48 @@ internal static class StalePendingClearer
         }
 
         using var origin = LatticeOriginContext.With(sourceClusterId);
+
+        // Every leftover saga the export carried no verdict for is resolved
+        // against the receiver's registry in one batched read per owning key,
+        // rather than one call per saga inside the settle loop. A read taken
+        // here observes no less than one taken just before the saga's settle:
+        // settling one saga appends terminals to shard roots and records
+        // nothing in the registry, so no earlier settle can change a later
+        // saga's recorded verdict. The settle order below is unchanged.
+        List<Guid>? unresolved = null;
+        foreach (var txid in leftover.Keys)
+        {
+            if (!decidedSagas.ContainsKey(txid)
+                && (recordedVerdicts is null || !recordedVerdicts.ContainsKey(txid)))
+            {
+                (unresolved ??= new List<Guid>()).Add(txid);
+            }
+        }
+
+        var recorded = unresolved is null
+            ? null
+            : await TxRegistryFanOut.GetRecordedStatusManyAsync(grainFactory, treeName, unresolved)
+                .ConfigureAwait(false);
+        if (recorded is not null && recordedVerdicts is not null)
+        {
+            foreach (var (txid, status) in recorded)
+            {
+                if (status is TxStatus.Committed or TxStatus.Aborted)
+                {
+                    recordedVerdicts[txid] = status;
+                }
+            }
+        }
+
         foreach (var (txid, shards) in leftover)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bool committed;
-            if (decidedSagas.TryGetValue(txid, out var exported))
-            {
-                committed = exported;
-            }
-            else
-            {
-                var local = await TxRegistryRouting.GetRegistry(grainFactory, treeName, txid)
-                    .GetRecordedStatusAsync(txid).ConfigureAwait(false);
-                committed = local == TxStatus.Committed;
-            }
+            var committed = decidedSagas.TryGetValue(txid, out var exported)
+                ? exported
+                : (recordedVerdicts is not null && recordedVerdicts.TryGetValue(txid, out var memoised)
+                    ? memoised
+                    : recorded is not null && recorded.TryGetValue(txid, out var local) ? local : TxStatus.InFlight)
+                    == TxStatus.Committed;
 
             await BoundedFanOut.ForEachAsync(
                 shards,

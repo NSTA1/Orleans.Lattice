@@ -54,6 +54,57 @@ public class StalePendingClearerConcurrentWalkTests
         }
     }
 
+    [Test]
+    public async Task Clear_resolves_every_unexported_verdict_in_one_batched_registry_read()
+    {
+        var h = new Harness();
+        h.Recorded[h.Shared] = TxStatus.Committed;
+        h.Recorded[h.PerShard[0]] = TxStatus.Aborted;
+
+        var cleared = await StalePendingClearer.ClearAsync(
+            h.Factory, Tree, Source, new HashSet<Guid>(), new Dictionary<Guid, bool>(), CancellationToken.None);
+
+        Assert.That(cleared, Is.EqualTo(h.AllTransactions.Count));
+        Assert.That(h.RecordedWindows.SelectMany(w => w), Is.EquivalentTo(h.AllTransactions),
+            "each leftover saga is read exactly once, in a batch");
+        await h.Registry.DidNotReceive().GetRecordedStatusAsync(Arg.Any<Guid>());
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.Committed[h.Shared], Is.True);
+            foreach (var own in h.PerShard)
+            {
+                Assert.That(h.Committed[own], Is.False, "aborted or in-flight sagas settle as aborted");
+            }
+        });
+    }
+
+    [Test]
+    public async Task Clear_reuses_a_shared_memo_of_terminal_verdicts_across_physical_trees()
+    {
+        var h = new Harness();
+        h.Recorded[h.Shared] = TxStatus.Committed;
+        h.Recorded[h.PerShard[0]] = TxStatus.Aborted;
+        var memo = new Dictionary<Guid, TxStatus>();
+
+        await StalePendingClearer.ClearAsync(
+            h.Factory, Tree, Source, new HashSet<Guid>(), new Dictionary<Guid, bool>(), CancellationToken.None,
+            recordedVerdicts: memo);
+        h.RecordedWindows.Clear();
+        h.Committed.Clear();
+        await StalePendingClearer.ClearAsync(
+            h.Factory, Tree, Source, new HashSet<Guid>(), new Dictionary<Guid, bool>(), CancellationToken.None,
+            recordedVerdicts: memo);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(memo.Keys, Is.EquivalentTo(new[] { h.Shared, h.PerShard[0] }), "only terminal verdicts are memoised");
+            Assert.That(h.RecordedWindows.SelectMany(w => w), Is.EquivalentTo(h.PerShard.Skip(1)),
+                "the second tree re-reads only the sagas still in flight");
+            Assert.That(h.Committed[h.Shared], Is.True, "a memoised verdict settles the same way");
+            Assert.That(h.Committed[h.PerShard[0]], Is.False);
+        });
+    }
+
     private sealed class Harness
     {
         private readonly object _sync = new();
@@ -69,6 +120,19 @@ public class StalePendingClearerConcurrentWalkTests
             registry.GetEntryAsync(Tree).Returns(Task.FromResult<TreeRegistryEntry?>(
                 new TreeRegistryEntry { PhysicalTreeId = Tree, ShardCount = ShardCount, ShardMap = map }));
             Factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
+            Registry.GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(call =>
+            {
+                var window = call.Arg<IReadOnlyList<Guid>>();
+                lock (_sync)
+                {
+                    RecordedWindows.Add([.. window]);
+                }
+
+                return Task.FromResult(window.ToDictionary(
+                    id => id,
+                    id => Recorded.TryGetValue(id, out var status) ? status : TxStatus.InFlight));
+            });
+            Factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(Registry);
 
             for (var i = 0; i < ShardIndices.Length; i++)
             {
@@ -85,6 +149,7 @@ public class StalePendingClearerConcurrentWalkTests
                         lock (_sync)
                         {
                             SettledOrder.Add((call.ArgAt<Guid>(0), shardIndex));
+                            Committed[call.ArgAt<Guid>(0)] = call.ArgAt<bool>(1);
                         }
 
                         return Task.FromResult<WalRecord?>(null);
@@ -124,6 +189,14 @@ public class StalePendingClearerConcurrentWalkTests
         public int PeakInFlight { get; private set; }
 
         public List<(Guid TxId, int Shard)> SettledOrder { get; } = [];
+
+        public ITxRegistryGrain Registry { get; } = Substitute.For<ITxRegistryGrain>();
+
+        public Dictionary<Guid, TxStatus> Recorded { get; } = [];
+
+        public List<List<Guid>> RecordedWindows { get; } = [];
+
+        public Dictionary<Guid, bool> Committed { get; } = [];
 
         private static PendingMutationSnapshot Pending(Guid txid, string origin = Source) =>
             new() { TransactionId = txid, Key = "k", OriginClusterId = origin };

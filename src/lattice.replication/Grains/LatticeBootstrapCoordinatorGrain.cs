@@ -1477,6 +1477,10 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         if (reseed || pendingBeforeExport.Count > 0)
         {
             var cleared = 0;
+            // Terminal recorded verdicts read while clearing one physical tree
+            // are reused for the next: a saga staged on both the shadow copy and
+            // the original is read once, not once per tree.
+            var recordedVerdicts = new Dictionary<Guid, TxStatus>();
             foreach (var physicalTreeId in await BootstrapPhysicalTreeIdsAsync(treeName).ConfigureAwait(true))
             {
                 cleared += await StalePendingClearer
@@ -1488,7 +1492,8 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
                         decidedSagas,
                         cancellationToken,
                         onlyTransactions: reseed ? null : pendingBeforeExport,
-                        physicalTreeId: physicalTreeId)
+                        physicalTreeId: physicalTreeId,
+                        recordedVerdicts: recordedVerdicts)
                     .ConfigureAwait(true);
             }
 

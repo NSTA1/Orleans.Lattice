@@ -259,6 +259,17 @@ internal interface ITxRegistryGrain : IGrainWithStringKey
     [AlwaysInterleave]
     Task<TxStatus> GetRecordedStatusAsync(Guid txid);
 
+    /// <summary>
+    /// Batched form of <see cref="GetRecordedStatusAsync"/>: one read-committed
+    /// observation answering every requested <paramref name="txids"/> with the
+    /// decision physically stored for it (<see cref="TxStatus.InFlight"/> when
+    /// none is). The same caveats apply: this is for callers transferring or
+    /// finishing state the node owns, never for answering a reader. At most
+    /// <see cref="MaxMaintenanceProbeBatchSize"/> ids per call.
+    /// </summary>
+    [AlwaysInterleave]
+    Task<Dictionary<Guid, TxStatus>> GetRecordedStatusManyAsync(IReadOnlyList<Guid> txids);
+
     /// <summary>The maximum number of transactions in one maintenance probe.</summary>
     const int MaxMaintenanceProbeBatchSize = 128;
 

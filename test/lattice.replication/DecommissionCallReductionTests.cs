@@ -89,17 +89,20 @@ public sealed class DecommissionCallReductionTests
         var registry = TxRegistryRouting.GetRegistry(h.Factory, Tree, ids[0]);
         registry.GetStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>())
             .Returns(Task.FromResult(ids.Zip(statuses).ToDictionary(p => p.First, p => p.Second)));
-        registry.GetRecordedStatusAsync(ids[2]).Returns(TxStatus.Committed);
-        registry.GetRecordedStatusAsync(ids[3]).Returns(TxStatus.InFlight);
+        registry.GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>())
+            .Returns(Task.FromResult(new Dictionary<Guid, TxStatus>
+            {
+                [ids[2]] = TxStatus.Committed,
+                [ids[3]] = TxStatus.InFlight,
+            }));
 
         await h.Subject.DecommissionPeerAsync(Peer);
 
         for (var i = 0; i < ids.Length; i++)
             await h.Shard.Received(1).AppendTxTerminalAsync(ids[i], i is 0 or 2, null, Arg.Any<CancellationToken>());
-        await registry.DidNotReceive().GetRecordedStatusAsync(ids[0]);
-        await registry.DidNotReceive().GetRecordedStatusAsync(ids[1]);
-        await registry.Received(1).GetRecordedStatusAsync(ids[2]);
-        await registry.Received(1).GetRecordedStatusAsync(ids[3]);
+        await registry.Received(1).GetRecordedStatusManyAsync(
+            Arg.Is<IReadOnlyList<Guid>>(w => w.SequenceEqual(new[] { ids[2], ids[3] })));
+        await registry.DidNotReceive().GetRecordedStatusAsync(Arg.Any<Guid>());
     }
 
     [TestCase(false)]
