@@ -1,4 +1,5 @@
 using Bunit;
+using Grpc.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
@@ -106,6 +107,60 @@ public sealed class DataKeysPanelConnectionTests : DataTestContext
             Assert.That(cut.FindAll(".lt-data-note"), Is.Empty);
             Assert.That(Rows(cut), Has.Count.EqualTo(3));
         });
+    }
+
+    [Test]
+    public void A_feed_that_fails_transiently_is_followed_again_without_the_user()
+    {
+        Client.WithTree("orders", keys: 2);
+        var cut = RenderAt("data/orders");
+        cut.WaitUntil(() => Assert.That(Client.OpenFeeds, Is.EqualTo(1)));
+        var feeds = Client.Feeds.Count;
+
+        // A silo is lost: the follow fails with a timeout while the connection stays up (#6354).
+        Client.Entries["orders"]["key/0009"] = FakeStateClient.Entry("key/0009", "\"written while away\"");
+        Client.Feeds[^1].Writer.TryComplete(new LatticeStateApiException(
+            "The cluster did not answer in time.",
+            new RpcException(new Status(StatusCode.DeadlineExceeded, "timeout"))) { IsTransient = true });
+
+        cut.WaitUntil(
+            () =>
+            {
+                Assert.That(Client.Feeds, Has.Count.EqualTo(feeds + 1), "the feed is followed again");
+                Assert.That(Client.OpenFeeds, Is.EqualTo(1));
+                Assert.That(cut.FindAll(".lt-data-note"), Is.Empty);
+                Assert.That(Rows(cut), Has.Count.EqualTo(3), "the page is read again, so the key written meanwhile shows");
+            });
+    }
+
+    [Test]
+    public void A_first_read_that_failed_is_read_again_by_a_later_change()
+    {
+        Client.WithTree("orders", keys: 2);
+        var fail = true;
+        Client.Fault = call => fail && call == nameof(ILatticeStateClient.ScanEntriesAsync)
+            ? new LatticeStateApiException("unavailable", new RpcException(new Status(StatusCode.Unavailable, "down"))) { IsTransient = true }
+            : null;
+
+        var cut = RenderAt("data/orders");
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Client.OpenFeeds, Is.EqualTo(1));
+            Assert.That(cut.Markup, Does.Contain("The cluster did not answer in time"));
+        });
+
+        // The cluster recovers; once the failure backoff has passed, a change re-reads the page
+        // rather than marking a page that was never read as stale (#6354).
+        fail = false;
+        Thread.Sleep(TimeSpan.FromSeconds(1.2));
+        Client.Feeds[^1].Writer.TryWrite(FakeStateClient.Change("orders", "key/0000"));
+
+        cut.WaitUntil(
+            () =>
+            {
+                Assert.That(Rows(cut), Has.Count.EqualTo(2));
+                Assert.That(cut.FindAll(".lt-data-note"), Is.Empty);
+            });
     }
 
     [Test]

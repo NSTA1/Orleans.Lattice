@@ -64,6 +64,7 @@ public partial class DataKeysPanel : IDisposable
     private string? _liveNote;
     private bool _liveRestartable;
     private bool _feedLost;
+    private int _followFailures;
     private ILatticeStateConnection? _connection;
     private readonly ComponentLifetime _follows = new();
     private readonly ComponentLifetime _rightsLifetime = new();
@@ -655,6 +656,17 @@ public partial class DataKeysPanel : IDisposable
                     _liveNote = "Live updates stopped because the change feed moved past this position.";
                     _liveRestartable = true;
                 }
+                else if (DataErrors.IsTransient(exception))
+                {
+                    // The cluster did not answer in time (a silo lost, say): the same
+                    // follow can succeed shortly, so treat it as a lost feed and resume
+                    // after a bounded backoff rather than waiting for the user (#6354).
+                    Volatile.Write(ref _feedLost, true);
+                    _liveNote = FeedLostNote;
+                    _liveRestartable = true;
+                    _followFailures = Math.Min(_followFailures + 1, 6);
+                    _ = ResumeAfterAsync(TimeSpan.FromSeconds(Math.Min(30, 1 << (_followFailures - 1))), cancellationToken);
+                }
                 else
                 {
                     _liveNote = DataErrors.Describe(exception, "follow changes to this tree");
@@ -666,8 +678,33 @@ public partial class DataKeysPanel : IDisposable
         }
     }
 
+    /// <summary>
+    /// Resumes a feed lost to a transient failure once <paramref name="delay"/> has passed,
+    /// when the connection is up; otherwise its Connected transition resumes it.
+    /// </summary>
+    private async Task ResumeAfterAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(delay, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        await InvokeAsync(async () =>
+        {
+            if (!cancellationToken.IsCancellationRequested && _connection?.Status.State == LatticeConnectionState.Connected)
+            {
+                await ResumeLostFeedAsync();
+            }
+        });
+    }
+
     private async Task OnChangeAsync(StateChangeNotification change)
     {
+        _followFailures = 0;
         if (Workspace?.Key is { } key && HistoryLiveTailCovers(change, key))
         {
             _entryVersion++;
@@ -683,7 +720,9 @@ public partial class DataKeysPanel : IDisposable
     /// </summary>
     private async Task CatchUpAsync()
     {
-        if (_pager is null || _pager.PageIndex > 0)
+        // A later page is only marked. With no page yet - the first read failed - the
+        // re-read below is the only way back, so it must not be marked stale instead (#6354).
+        if (_pager is { PageIndex: > 0 })
         {
             _stale = true;
             StateHasChanged();
