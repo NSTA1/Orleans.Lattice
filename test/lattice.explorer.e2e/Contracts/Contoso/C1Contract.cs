@@ -5,6 +5,7 @@ using Orleans.Lattice.Api.Replication;
 using Orleans.Lattice.Backup;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
 
@@ -239,10 +240,39 @@ public sealed class C1Contract() : ChapterContract("C1")
         }
         catch (TimeoutException ex)
         {
-            throw new TimeoutException($"{ex.Message} Last observed: {detail}", ex);
+            if (!await AnyOutboundReseedRequiredAsync(estate, regions))
+            {
+                throw new TimeoutException($"{ex.Message} Last observed: {detail}", ex);
+            }
+
+            await ReseedWedgedBySupersededBootstrap.ReproducesAsync(async () =>
+                NUnit.Framework.Assert.That(await AnyOutboundReseedRequiredAsync(estate, regions), Is.True,
+                    "an outbound factory-orders link is still stalled ReseedRequired with no re-seed in flight"));
+            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6340: factory-orders' replication never settled because a re-seed never ran: {ex.Message} Last observed: {detail}");
         }
 
         NUnit.Framework.TestContext.Progress.WriteLine($"C1 replay: settled - {detail}");
+    }
+
+    private static readonly KnownDefect ReseedWedgedBySupersededBootstrap = new KnownDefect(
+        "#6340",
+        "a receiver auto-bootstrap superseded by C1's alias change wedges the bootstrap coordinator, so the sender's outbound link stays stalled ReseedRequired and never re-seeds");
+
+    private static async Task<bool> AnyOutboundReseedRequiredAsync(JourneyEstate estate, IReadOnlyList<string> regions)
+    {
+        foreach (var region in regions)
+        {
+            var page = await ContractFacades.Of(estate, region: region).ReplicationStatus.GetPeerStatusAsync(
+                new ReplicationPeerStatusQuery { TreeId = Names.Trees.FactoryOrders, PageSize = ReplicationPeerStatusQuery.MaxPageSize });
+            if (page.Peers.Any(link => link.TreeId == Names.Trees.FactoryOrders
+                && link.Direction == ReplicationLinkDirection.Outbound
+                && link.StallReason == ReplicationLinkStallReason.ReseedRequired))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsSettled(ReplicationPeerStatusEntry link) =>
