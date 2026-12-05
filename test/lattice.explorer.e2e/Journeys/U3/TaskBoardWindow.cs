@@ -28,6 +28,10 @@ internal sealed class TaskBoardWindow
 
     private static readonly Regex ReadFailed = new(@"^The board could not be read \((?<code>[^)]+)\)\.$");
 
+    private const string TransientReadFailure = "unavailable";
+
+    private const int FirstReadAttempts = 3;
+
     private readonly Func<JourneyRecorder, string, string, string, Task> _capture;
     private readonly Func<Task<TaskBoardServerView>>? _readServer;
 
@@ -152,9 +156,24 @@ internal sealed class TaskBoardWindow
     /// </summary>
     private async Task WaitForFirstReadAsync()
     {
-        if (await WaitForReadAsync(allowFailure: true) is { } failure)
+        // A read the cluster answers "unavailable" is transient (a silo shedding load, such as
+        // late in the story's estate); the board does not retry it itself, so the window is
+        // reloaded a bounded number of times before the failure stands. Any other code fails at once.
+        for (var attempt = 1; ; attempt++)
         {
-            await FailReadAsync(failure.Value);
+            if (await WaitForReadAsync(allowFailure: true) is not { } failure)
+            {
+                return;
+            }
+
+            if (failure.Groups["code"].Value != TransientReadFailure || attempt >= FirstReadAttempts)
+            {
+                await FailReadAsync(failure.Value);
+                return;
+            }
+
+            TestContext.Progress.WriteLine($"RETRY the task board's first read answered '{failure.Value}' (attempt {attempt} of {FirstReadAttempts}); reloading the window");
+            await Page.ReloadAsync();
         }
     }
 

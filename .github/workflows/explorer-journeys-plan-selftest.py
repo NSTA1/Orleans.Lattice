@@ -260,6 +260,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(("story", "narrow", "contoso"), (narrow["mode"], narrow["viewport"], narrow["storyline"]))
         self.assertEqual(1, sum(1 for name in names(result) if name.endswith("-narrow")))
 
+    def test_a_dispatch_runs_the_narrow_contoso_story_only_when_asked(self):
+        plain = planner.plan(self.tree.root, "workflow_dispatch", "", "", None)
+        self.assertFalse(any(name.endswith("-narrow") for name in names(plain)))
+        asked = planner.plan(self.tree.root, "workflow_dispatch", "", "", None, narrow=True)
+        self.assertEqual(names(plain) + ["story-contoso-narrow"], names(asked))
+        self.assertEqual(plain["conformance"], asked["conformance"])
+
     def test_an_unlisted_or_empty_change_set_runs_every_isolated_leg(self):
         for changed in (None, []):
             with self.subTest(changed=changed):

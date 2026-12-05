@@ -29,7 +29,7 @@ internal sealed class AppsCataloguePage(ShellPage shell)
     public ILocator Count => Content.GetByRole(AriaRole.Status).Filter(new() { HasTextRegex = new Regex(@"\d+ sources?, \d+\+? apps?") });
 
     /// <summary>The catalogue's rows.</summary>
-    public ILocator Rows => Content.Locator("table tbody tr");
+    public ILocator Rows => Content.Locator("table tbody tr, .lt-table-list__row");
 
     /// <summary>Opens the Apps landing and asserts nothing is installed yet: "No apps yet".</summary>
     public async Task ExpectNoAppsYetAsync()
@@ -57,7 +57,7 @@ internal sealed class AppsCataloguePage(ShellPage shell)
     /// <summary>Asserts the pressed filter is Available and the first page is loaded.</summary>
     private async Task ExpectAvailableFilterAsync()
     {
-        await Expect(FilterButton("Available")).ToHaveAttributeAsync("aria-pressed", "true");
+        await ExpectFilterAsync("Available");
         await Expect(Count).ToHaveTextAsync($"{SourceCount} sources, 50+ apps");
         await Expect(Rows).ToHaveCountAsync(50);
         Coverage.Hit("query-value:apps.filter=available");
@@ -99,8 +99,16 @@ internal sealed class AppsCataloguePage(ShellPage shell)
     /// <param name="text">The button's text.</param>
     public async Task FilterAsync(string text)
     {
-        await FilterButton(text).ClickAsync();
-        await Expect(FilterButton(text)).ToHaveAttributeAsync("aria-pressed", "true");
+        if (await shell.IsCompactAsync())
+        {
+            await FilterSelect.SelectOptionAsync(new SelectOptionValue { Label = text });
+        }
+        else
+        {
+            await FilterButton(text).ClickAsync();
+        }
+
+        await ExpectFilterAsync(text);
         if (!string.Equals(text, "All", StringComparison.Ordinal))
         {
             Coverage.Hit($"query-value:apps.filter={text.ToLowerInvariant()}");
@@ -119,7 +127,7 @@ internal sealed class AppsCataloguePage(ShellPage shell)
     /// <param name="displayName">The app's display name.</param>
     /// <param name="source">The source key.</param>
     public ILocator Row(string displayName, string source) =>
-        Rows.Filter(new() { HasText = displayName }).Filter(new() { Has = Page.Locator(".lt-apps-source", new() { HasTextString = source }) });
+        Rows.Filter(new() { HasText = displayName }).Filter(new() { Has = Page.Locator(".lt-apps-source, .lt-compact-row__secondary .lt-shell-mono", new() { HasTextRegex = new Regex($"^{Regex.Escape(source)}$") }) });
 
     /// <summary>Opens the row's primary action, such as <b>Review</b>, which opens the app's review page.</summary>
     /// <param name="action">The action's text.</param>
@@ -127,7 +135,19 @@ internal sealed class AppsCataloguePage(ShellPage shell)
     /// <param name="source">The source key.</param>
     public async Task OpenRowActionAsync(string action, string displayName, string source)
     {
-        await Content.GetByRole(AriaRole.Link, new() { Name = $"{action} {displayName} from {source}", Exact = true }).ClickAsync();
+        var name = $"{action} {displayName} from {source}";
+        if (await shell.IsCompactAsync())
+        {
+            // The compact list renders no row links: the row button opens a dialog carrying the row actions.
+            await Row(displayName, source).GetByRole(AriaRole.Button).First.ClickAsync();
+            // The dialog repeats the action in its details list and its action bar.
+            await Page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Link, new() { Name = name, Exact = true }).First.ClickAsync();
+        }
+        else
+        {
+            await Content.GetByRole(AriaRole.Link, new() { Name = name, Exact = true }).ClickAsync();
+        }
+
         await shell.ExpectHeadingAsync(displayName);
     }
 
@@ -142,11 +162,31 @@ internal sealed class AppsCataloguePage(ShellPage shell)
         await shell.ExpectHeadingAsync("Apps");
         // Named for the tenant it lists at a tenant-rooted address: "Installed in tenant default".
         var installed = Content.GetByRole(AriaRole.Region, new() { NameRegex = new Regex(@"^Installed (apps|in tenant \S+)$") });
-        await Expect(installed.Locator($"[data-lt-installed-app='{slug}']")).ToHaveTextAsync(displayName);
-        var row = installed.Locator("tbody tr").Filter(new() { HasText = displayName });
+        if (!await shell.IsCompactAsync())
+        {
+            // The compact list renders the name as its primary line, without the data attribute.
+            await Expect(installed.Locator($"[data-lt-installed-app='{slug}']")).ToHaveTextAsync(displayName);
+        }
+
+        var row = installed.Locator("tbody tr, .lt-table-list__row").Filter(new() { HasText = displayName });
         await Expect(row).ToContainTextAsync(version);
         await Expect(row).ToContainTextAsync(state);
         Coverage.Hit("route:/apps");
+    }
+
+    private ILocator FilterSelect => Content.GetByLabel("Show", new() { Exact = true });
+
+    /// <summary>Asserts the selected filter is <paramref name="text"/>: the pressed button, or on a compact viewport the Show select's value.</summary>
+    private async Task ExpectFilterAsync(string text)
+    {
+        if (await shell.IsCompactAsync())
+        {
+            await Expect(FilterSelect).ToHaveValueAsync(text.ToLowerInvariant());
+        }
+        else
+        {
+            await Expect(FilterButton(text)).ToHaveAttributeAsync("aria-pressed", "true");
+        }
     }
 
     private ILocator FilterButton(string text) =>

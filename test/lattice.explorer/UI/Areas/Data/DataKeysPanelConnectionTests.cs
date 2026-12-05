@@ -85,6 +85,30 @@ public sealed class DataKeysPanelConnectionTests : DataTestContext
     }
 
     [Test]
+    public void A_feed_that_ends_after_the_connection_is_already_back_is_followed_again()
+    {
+        Client.WithTree("orders", keys: 2);
+        var cut = RenderAt("data/orders");
+        cut.WaitUntil(() => Assert.That(Client.OpenFeeds, Is.EqualTo(1)));
+        var feeds = Client.Feeds.Count;
+
+        // The connection degrades and recovers before the tab observes its feed ending,
+        // so the Connected transition finds no lost feed and no further transition comes.
+        Connection.Raise(FakeLiveStateConnection.Faulted);
+        Connection.Raise(FakeLiveStateConnection.Connected);
+        Client.Entries["orders"]["key/0009"] = FakeStateClient.Entry("key/0009", "\"written while away\"");
+        Client.Feeds[^1].Writer.TryComplete();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Client.Feeds, Has.Count.EqualTo(feeds + 1), "the feed is followed again");
+            Assert.That(Client.OpenFeeds, Is.EqualTo(1));
+            Assert.That(cut.FindAll(".lt-data-note"), Is.Empty);
+            Assert.That(Rows(cut), Has.Count.EqualTo(3));
+        });
+    }
+
+    [Test]
     public void A_connection_that_recovers_without_losing_the_feed_changes_nothing()
     {
         Client.WithTree("orders", keys: 2);

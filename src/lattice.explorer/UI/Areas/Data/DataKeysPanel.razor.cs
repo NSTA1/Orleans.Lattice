@@ -609,16 +609,25 @@ public partial class DataKeysPanel : IDisposable
             {
                 // The feed ended without being asked to: the connection gave up
                 // resubscribing once it degraded. Say so, and resume when it is back.
-                await InvokeAsync(() =>
+                await InvokeAsync(async () =>
                 {
                     if (cancellationToken.IsCancellationRequested)
                     {
                         return;
                     }
 
-                    _feedLost = true;
+                    Volatile.Write(ref _feedLost, true);
                     _liveNote = FeedLostNote;
                     _liveRestartable = true;
+
+                    // The connection may have come back before this ran, and its
+                    // Connected transition then found no lost feed to resume. No
+                    // further transition is coming, so resume from the status now.
+                    if (_connection?.Status.State == LatticeConnectionState.Connected)
+                    {
+                        await ResumeLostFeedAsync();
+                    }
+
                     StateHasChanged();
                 });
             }

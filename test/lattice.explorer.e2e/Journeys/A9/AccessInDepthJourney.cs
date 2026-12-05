@@ -1,8 +1,11 @@
 using System.Text.RegularExpressions;
+using Grpc.Core;
 using Microsoft.Playwright;
+using Orleans.Lattice.Api.Auth.Grpc;
 using Orleans.Lattice.Auth;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Sessions;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
@@ -384,7 +387,7 @@ public sealed class AccessInDepthJourney : JourneyChapter
 
             await using var delegated = await context.Estate.SignInAsAsync(Personas.Priya);
             var theirs = new GroupPages(delegated.Shell);
-            await OpenWhenGrantedAsync(delegated, theirs, staffGroup);
+            await OpenWhenGrantedAsync(context.Estate, delegated, theirs, staffGroup);
             await Expect(theirs.Details.GetByRole(AriaRole.Textbox, new() { Name = "Display name", Exact = true })).ToHaveValueAsync(ContosoAccess.FactoryStaff.DisplayName);
             Coverage.Hit("use-case:access/delegated-administration");
             await steps.SubstepAsync(delegated, "delegated-administrator", $"{priya}, now an access administrator, opens factory-staff's page");
@@ -394,7 +397,7 @@ public sealed class AccessInDepthJourney : JourneyChapter
             await rule.DeleteAsync(await rule.ConfirmDeleteAsync(DelegatedAdministration), DelegatedAdministration);
             await steps.SubstepAsync("revoked", $"Olivia deletes {DelegatedAdministration}; {priya}'s page is still open");
 
-            await ExpectStalePageRefusedAsync(delegated, theirs);
+            await ExpectStalePageRefusedAsync(context.Estate, delegated, theirs, staffGroup);
             await Expect(theirs.DisplayNameError).ToContainTextAsync("You are not permitted to administer access on this cluster.");
             Coverage.Hit("use-case:access/server-authority");
             await steps.SubstepAsync(delegated, "stale-page-refused", $"{priya} saves from the stale page: the cluster refuses, and nothing changes");
@@ -415,51 +418,50 @@ public sealed class AccessInDepthJourney : JourneyChapter
     private const string DelegatedAdministration = ContosoAccess.ScratchRulePrefix + "access-admin";
 
     /// <summary>
-    /// Opens <paramref name="group"/>'s page in the delegated administrator's session. The
-    /// grant reaches every silo's compiled policy shortly after it commits, so a page that
-    /// still says "not permitted" is read again, within a bound.
+    /// Waits until every silo agrees whether <see cref="Personas.Priya"/> administers access:
+    /// reading a group runs the same whole-tree admin gate as saving one, with no side effects.
+    /// The policy snapshot converges per silo and the Explorer's calls may land on any of them,
+    /// so agreement on one silo proves nothing about the next.
     /// </summary>
-    private static async Task OpenWhenGrantedAsync(PersonaSession delegated, GroupPages pages, string group)
+    private static Task PriyaAdministersAccessEverywhereAsync(JourneyEstate estate, string group, bool granted) =>
+        ContractWait.UntilEverySiloAsync(
+            $"{Personas.Priya.Id}'s access administration to be {granted}",
+            estate,
+            Personas.Priya.Id,
+            async invoker =>
+            {
+                try
+                {
+                    await LatticeAuthApiGrpcClient.Create(invoker, JourneyEstate.Serialization).GetGroupAsync(new AuthGroupRef { GroupId = group });
+                    return granted;
+                }
+                catch (RpcException denied) when (denied.StatusCode == StatusCode.PermissionDenied)
+                {
+                    return !granted;
+                }
+            });
+
+    /// <summary>
+    /// Opens <paramref name="group"/>'s page in the delegated administrator's session once the
+    /// grant has reached every silo's compiled policy.
+    /// </summary>
+    private static async Task OpenWhenGrantedAsync(JourneyEstate estate, PersonaSession delegated, GroupPages pages, string group)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (true)
-        {
-            await delegated.Shell.GotoAsync($"/access/groups/{group}");
-            try
-            {
-                await pages.ExpectGroupAsync(group);
-                await Expect(pages.SaveName).ToBeEnabledAsync(new() { Timeout = 5_000 });
-                return;
-            }
-            catch (PlaywrightException) when (DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(2));
-            }
-        }
+        await PriyaAdministersAccessEverywhereAsync(estate, group, granted: true);
+        await delegated.Shell.GotoAsync($"/access/groups/{group}");
+        await pages.ExpectGroupAsync(group);
+        await Expect(pages.SaveName).ToBeEnabledAsync();
     }
 
     /// <summary>
-    /// Saves the group's unchanged display name from the revoked administrator's stale page
-    /// until the cluster refuses it. The revoke reaches every silo's compiled policy shortly
-    /// after it commits, and the write is harmless if it lands before then: the same name.
+    /// Saves the group's unchanged display name from the revoked administrator's stale page,
+    /// once the revoke has reached every silo's compiled policy, and expects the refusal.
     /// </summary>
-    private static async Task ExpectStalePageRefusedAsync(PersonaSession delegated, GroupPages pages)
+    private static async Task ExpectStalePageRefusedAsync(JourneyEstate estate, PersonaSession delegated, GroupPages pages, string group)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (true)
-        {
-            await pages.SaveName.ClickAsync();
-            try
-            {
-                await Expect(pages.DisplayNameError).ToBeVisibleAsync(new() { Timeout = 5_000 });
-                return;
-            }
-            catch (PlaywrightException) when (DateTime.UtcNow < deadline)
-            {
-                // Saved before the revoke reached this silo: the same name, so nothing changed.
-                await Task.Delay(TimeSpan.FromSeconds(3));
-            }
-        }
+        await PriyaAdministersAccessEverywhereAsync(estate, group, granted: false);
+        await pages.SaveName.ClickAsync();
+        await Expect(pages.DisplayNameError).ToBeVisibleAsync();
     }
 
     private const string ConditionNotEvaluated =
