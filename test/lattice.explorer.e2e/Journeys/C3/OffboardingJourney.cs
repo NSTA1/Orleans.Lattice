@@ -133,11 +133,17 @@ public sealed partial class OffboardingJourney : JourneyChapter
 
         await priya.Page.Keyboard.PressAsync("Escape");
         var writeAffordances = priya.Shell.Content.Locator("[data-lt-command^=\"data.\"][data-lt-command$=\"-entry\"]");
+
+        // Removal also withdraws priya's read on the tree once it propagates, and the Explorer
+        // then answers the address with its not-found page rather than disclosing the tree.
+        // Either settled state - the entry without Edit, an empty state, or not-found - must
+        // offer no write affordance.
+        var notFound = priya.Shell.Content.GetByRole(AriaRole.Heading, new() { Name = "Nothing lives at this address", Exact = true });
         await MembershipPropagation.EnforcedAsync("priya's write affordances after a reload", async () =>
         {
             await priya.Shell.GotoAsync(EntryPath);
             await Expect(priya.Shell.Heading).ToBeVisibleAsync();
-            await Expect(edit.Or(priya.Shell.Content.Locator(".lt-empty").First)).ToBeVisibleAsync(new() { Timeout = 60_000 });
+            await Expect(edit.Or(priya.Shell.Content.Locator(".lt-empty").First).Or(notFound)).ToBeVisibleAsync(new() { Timeout = 60_000 });
             return await writeAffordances.CountAsync() == 0 && await edit.CountAsync() == 0;
         });
         await step.ShotAsync(priya, "priya-affordances-gone", "On refresh the tree offers priya no write affordance");
