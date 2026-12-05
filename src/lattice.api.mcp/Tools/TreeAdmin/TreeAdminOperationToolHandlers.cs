@@ -24,7 +24,7 @@ internal static class TreeAdminOperationToolHandlers
     {
         ArgumentNullException.ThrowIfNull(operations);
         return ToHandle(await operations
-            .StartViewRebuildAsync(viewName, NullIfEmpty(operationId), cancellationToken)
+            .StartViewRebuildAsync(viewName, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false));
     }
 
@@ -39,7 +39,7 @@ internal static class TreeAdminOperationToolHandlers
     {
         ArgumentNullException.ThrowIfNull(operations);
         return ToHandle(await operations
-            .StartViewReconcileAsync(viewName, NullIfEmpty(operationId), cancellationToken)
+            .StartViewReconcileAsync(viewName, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false));
     }
 
@@ -54,7 +54,7 @@ internal static class TreeAdminOperationToolHandlers
     {
         ArgumentNullException.ThrowIfNull(operations);
         return ToHandle(await operations
-            .StartTagIndexReconcileAsync(indexName, NullIfEmpty(operationId), cancellationToken)
+            .StartTagIndexReconcileAsync(indexName, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false));
     }
 
@@ -85,7 +85,7 @@ internal static class TreeAdminOperationToolHandlers
             DisableVerifyAfterCopy = disableVerifyAfterCopy,
         };
         return ToHandle(await operations
-            .StartWalMoveAsync(treeId, partition, targetProviderKey, options, NullIfEmpty(operationId), cancellationToken)
+            .StartWalMoveAsync(treeId, partition, targetProviderKey, options, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false));
     }
 
@@ -100,7 +100,7 @@ internal static class TreeAdminOperationToolHandlers
     {
         ArgumentNullException.ThrowIfNull(operations);
         return ToHandle(await operations
-            .StartOrphanedLeavesAuditAsync(treeId, NullIfEmpty(operationId), cancellationToken)
+            .StartOrphanedLeavesAuditAsync(treeId, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false));
     }
 
@@ -115,7 +115,7 @@ internal static class TreeAdminOperationToolHandlers
     {
         ArgumentNullException.ThrowIfNull(operations);
         return ToHandle(await operations
-            .StartOrphanedLeavesRepairAsync(treeId, NullIfEmpty(operationId), cancellationToken)
+            .StartOrphanedLeavesRepairAsync(treeId, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false));
     }
 
@@ -143,7 +143,7 @@ internal static class TreeAdminOperationToolHandlers
         ArgumentNullException.ThrowIfNull(operations);
         var page = await operations
             .ListOperationsAsync(
-                new LatticeOperationListRequest { PageToken = NullIfEmpty(pageToken), PageSize = pageSize },
+                new LatticeOperationListRequest { PageToken = McpToolArguments.NullIfEmpty(pageToken), PageSize = pageSize },
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -208,5 +208,4 @@ internal static class TreeAdminOperationToolHandlers
             Operation = status is null ? null : ToOperation(status),
         };
 
-    private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
 }

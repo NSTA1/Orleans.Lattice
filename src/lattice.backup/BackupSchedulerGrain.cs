@@ -104,7 +104,7 @@ internal sealed partial class BackupSchedulerGrain(
         await AuthorizeScheduleAsync(scope);
         await PersistScopeAsync(scope);
 
-        var period = ClampInterval(interval);
+        var period = LatticeBackupScheduleOptions.ClampToMinimumInterval(interval);
         if (incremental)
         {
             state.State.RuntimeIncrementalBackupInterval = period;
@@ -662,7 +662,7 @@ internal sealed partial class BackupSchedulerGrain(
     {
         if (enabled)
         {
-            var period = ClampInterval(interval);
+            var period = LatticeBackupScheduleOptions.ClampToMinimumInterval(interval);
             await BackupReminderResilience.RunWithRetryAsync(
                 () => reminderRegistry.RegisterOrUpdateReminder(
                     callingGrainId: context.GrainId,
@@ -750,9 +750,4 @@ internal sealed partial class BackupSchedulerGrain(
             && string.Equals(a.TreeId, b.TreeId, StringComparison.Ordinal)
             && string.Equals(a.KeyOrPrefix, b.KeyOrPrefix, StringComparison.Ordinal);
     }
-
-    private static TimeSpan ClampInterval(TimeSpan interval) =>
-        interval < LatticeBackupScheduleOptions.MinimumInterval
-            ? LatticeBackupScheduleOptions.MinimumInterval
-            : interval;
 }

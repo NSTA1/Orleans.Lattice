@@ -175,7 +175,7 @@ internal static class TreeAdminSchemaOperationTools
         CancellationToken cancellationToken)
     {
         var handle = await operations
-            .StartRemediationAsync(treeId, transform, targetPolicy, NullIfEmpty(operationId), cancellationToken)
+            .StartRemediationAsync(treeId, transform, targetPolicy, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return LatticeOperationToolInvocations.ToMcp(handle, StatusToolName);
     }
@@ -187,7 +187,7 @@ internal static class TreeAdminSchemaOperationTools
         CancellationToken cancellationToken)
     {
         var handle = await operations
-            .StartMigrationAsync(treeId, NullIfEmpty(operationId), cancellationToken)
+            .StartMigrationAsync(treeId, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return LatticeOperationToolInvocations.ToMcp(handle, StatusToolName);
     }
@@ -200,7 +200,7 @@ internal static class TreeAdminSchemaOperationTools
         CancellationToken cancellationToken)
     {
         var handle = await operations
-            .StartAdvanceAndMigrateAsync(treeId, newTargetVersion, NullIfEmpty(operationId), cancellationToken)
+            .StartAdvanceAndMigrateAsync(treeId, newTargetVersion, McpToolArguments.NullIfEmpty(operationId), cancellationToken)
             .ConfigureAwait(false);
         return LatticeOperationToolInvocations.ToMcp(handle, StatusToolName);
     }
@@ -210,7 +210,6 @@ internal static class TreeAdminSchemaOperationTools
         ?? throw new InvalidOperationException(
             "This server registers no ILatticeSchemaOperations, so the schema remediation and migration tools are unavailable.");
 
-    private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
 
     private static McpServerToolCreateOptions Options(string name, string title, string description, bool readOnly, bool destructive) =>
         new()

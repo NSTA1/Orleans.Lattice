@@ -72,7 +72,7 @@ public sealed record DeadLetterEntry
         && string.Equals(Reason, other.Reason, StringComparison.Ordinal)
         && Source == other.Source
         && TimestampUtc == other.TimestampUtc
-        && BytesEqual(Value, other.Value);
+        && ByteArrayContent.Equal(Value, other.Value);
 
     /// <inheritdoc />
     public override int GetHashCode()
@@ -91,8 +91,4 @@ public sealed record DeadLetterEntry
 
         return hash.ToHashCode();
     }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }

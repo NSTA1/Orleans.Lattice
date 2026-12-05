@@ -89,7 +89,7 @@ internal static class LatticeOperationToolInvocations
                 new LatticeOperationListRequest
                 {
                     PageSize = pageSize,
-                    PageToken = string.IsNullOrEmpty(pageToken) ? null : pageToken,
+                    PageToken = McpToolArguments.NullIfEmpty(pageToken),
                 },
                 cancellationToken)
             .ConfigureAwait(false);

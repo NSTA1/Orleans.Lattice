@@ -28,7 +28,7 @@ public sealed record DataEntryDto
     public bool Equals(DataEntryDto? other) =>
         other is not null
         && string.Equals(Key, other.Key, StringComparison.Ordinal)
-        && BytesEqual(Value, other.Value);
+        && ByteArrayContent.Equal(Value, other.Value);
 
     /// <inheritdoc />
     public override int GetHashCode()
@@ -42,8 +42,4 @@ public sealed record DataEntryDto
 
         return hash.ToHashCode();
     }
-
-    private static bool BytesEqual(byte[]? left, byte[]? right) =>
-        ReferenceEquals(left, right)
-        || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
 }
