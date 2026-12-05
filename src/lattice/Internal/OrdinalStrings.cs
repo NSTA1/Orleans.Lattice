@@ -57,6 +57,27 @@ internal static class OrdinalStrings
     }
 
     /// <summary>
+    /// Returns at most <paramref name="maxLength"/> UTF-16 code units of
+    /// <paramref name="text"/>, never splitting a surrogate pair: when the cut would
+    /// keep a pair's high surrogate without its low one, the high surrogate is dropped
+    /// too, so the result is always as well-formed as the input.
+    /// </summary>
+    /// <param name="text">The text to bound.</param>
+    /// <param name="maxLength">The most code units to keep; must not be negative.</param>
+    internal static string TruncateUtf16(string text, int maxLength)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxLength);
+        if (text.Length <= maxLength)
+        {
+            return text;
+        }
+
+        var length = maxLength > 0 && char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength;
+        return text[..length];
+    }
+
+    /// <summary>
     /// Returns <see langword="true"/> when <paramref name="values"/> holds an
     /// element ordinally equal to <paramref name="value"/>. An indexed walk, so a
     /// short list is probed without allocating an enumerator.

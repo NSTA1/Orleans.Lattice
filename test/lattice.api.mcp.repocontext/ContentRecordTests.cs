@@ -38,6 +38,20 @@ public sealed class ContentRecordTests
     }
 
     [Test]
+    public void Create_truncation_does_not_split_a_surrogate_pair()
+    {
+        var text = new string('x', ContentRecord.MaxContentChars - 1) + "\uD83D\uDE00" + "tail";
+
+        var bounded = RepoContextValues.ReadString(ContentRecord.Create("acme", "emoji.txt", text, Clock(1)).Text)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(bounded.Length, Is.EqualTo(ContentRecord.MaxContentChars - 1));
+            Assert.That(char.IsHighSurrogate(bounded[^1]), Is.False);
+        });
+    }
+
+    [Test]
     public void Merge_keeps_the_later_body_regardless_of_order()
     {
         var older = ContentRecord.Create("acme", "src/A.cs", "old body", Clock(100));

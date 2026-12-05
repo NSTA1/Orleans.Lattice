@@ -167,9 +167,5 @@ internal static class DataSetManyStreaming
         progress?.Report(outcome);
     }
 
-    private static string Clip(string text)
-    {
-        var line = text.ReplaceLineEndings(" ");
-        return line.Length <= MaxReasonLength ? line : line[..MaxReasonLength];
-    }
+    private static string Clip(string text) => OrdinalStrings.TruncateUtf16(text.ReplaceLineEndings(" "), MaxReasonLength);
 }

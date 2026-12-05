@@ -1841,7 +1841,7 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
         }
 
         var text = builder.ToString();
-        return text.Length > MaxEmbedChars ? text[..MaxEmbedChars] : text;
+        return OrdinalStrings.TruncateUtf16(text, MaxEmbedChars);
     }
 
     /// <summary>
