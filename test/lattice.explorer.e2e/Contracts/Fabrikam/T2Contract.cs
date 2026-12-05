@@ -104,7 +104,7 @@ public sealed class T2Contract() : ChapterContract("T2")
         {
             await ContractWait.UntilAsync("acme's metered tree count to reach its quota", async () =>
             {
-                copies = await PhysicalCopiesAsync(adaInAcme, trees);
+                copies = await PhysicalCopiesAsync(adaInAcme, ContractFacades.Of(context).TreeAdmin, trees);
                 var usage = await hal.TenantAdmin.GetTenantQuotaUsageAsync(Names.Tenants.Acme);
                 observed = usage.HasUsage ? usage.TreeCount.Usage : null;
                 return observed == logical + copies;
@@ -124,12 +124,26 @@ public sealed class T2Contract() : ChapterContract("T2")
         return null;
     }
 
-    private static async Task<int> PhysicalCopiesAsync(Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin, IEnumerable<string> trees)
+    // ada holds no rule on an app-owned tree (the task board's), so a tree she is refused is
+    // resolved by the platform operator under its tenant-qualified name.
+    private static async Task<int> PhysicalCopiesAsync(
+        Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient adaInAcme,
+        Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient operatorAdmin,
+        IEnumerable<string> trees)
     {
         var copies = 0;
         foreach (var tree in trees)
         {
-            var physical = (await admin.ResolveTreeAliasAsync(tree)).PhysicalTreeId;
+            string physical;
+            try
+            {
+                physical = (await adaInAcme.ResolveTreeAliasAsync(tree)).PhysicalTreeId;
+            }
+            catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.PermissionDenied)
+            {
+                physical = (await operatorAdmin.ResolveTreeAliasAsync(FabrikamAccess.Qualified(Names.Tenants.Acme, tree))).PhysicalTreeId;
+            }
+
             if (physical.Contains("/resized/", StringComparison.Ordinal))
             {
                 copies++;
