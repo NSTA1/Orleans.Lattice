@@ -495,9 +495,14 @@ internal sealed partial class BackupSetSchedulerGrain(
     /// period <paramref name="period"/> fires after <paramref name="now"/>: its
     /// first tick is one period after the anchor.
     /// </summary>
+    /// <remarks>
+    /// The schedule's interval has no upper bound, so a sum past the largest
+    /// representable instant saturates at <see cref="DateTimeOffset.MaxValue"/>
+    /// (a run that never comes) rather than throwing out of the status read.
+    /// </remarks>
     internal static DateTimeOffset NextRun(DateTimeOffset anchor, TimeSpan period, DateTimeOffset now)
     {
-        var first = anchor + period;
+        var first = SaturatingAdd(anchor, period.Ticks);
         if (now < first)
         {
             return first;
@@ -505,7 +510,17 @@ internal sealed partial class BackupSetSchedulerGrain(
 
         var elapsed = now - first;
         var periods = (elapsed.Ticks / period.Ticks) + 1;
-        return first + TimeSpan.FromTicks(periods * period.Ticks);
+        var advance = periods > long.MaxValue / period.Ticks ? long.MaxValue : periods * period.Ticks;
+        return SaturatingAdd(first, advance);
+    }
+
+    private static DateTimeOffset SaturatingAdd(DateTimeOffset instant, long ticks)
+    {
+        // Both the UTC instant and the offset-local clock time must stay in range.
+        var headroom = Math.Min(
+            DateTimeOffset.MaxValue.UtcTicks - instant.UtcTicks,
+            DateTimeOffset.MaxValue.Ticks - instant.Ticks);
+        return ticks >= headroom ? DateTimeOffset.MaxValue : instant.AddTicks(ticks);
     }
 
     /// <summary>

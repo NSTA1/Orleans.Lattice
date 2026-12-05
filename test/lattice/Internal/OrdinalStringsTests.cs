@@ -9,6 +9,22 @@ namespace Orleans.Lattice.Tests.Internal;
 public sealed class OrdinalStringsTests
 {
     [Test]
+    public void TruncateUtf16_bounds_text_without_splitting_a_surrogate_pair()
+    {
+        const string Emoji = "\uD83D\uDE00";
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(OrdinalStrings.TruncateUtf16("abc", 5), Is.EqualTo("abc"));
+            Assert.That(OrdinalStrings.TruncateUtf16("abcdef", 3), Is.EqualTo("abc"));
+            Assert.That(OrdinalStrings.TruncateUtf16("ab" + Emoji, 3), Is.EqualTo("ab"), "a cut inside the pair drops its high half");
+            Assert.That(OrdinalStrings.TruncateUtf16("ab" + Emoji + "c", 4), Is.EqualTo("ab" + Emoji), "a cut after the pair keeps it whole");
+            Assert.That(OrdinalStrings.TruncateUtf16(Emoji, 0), Is.Empty);
+            Assert.That(() => OrdinalStrings.TruncateUtf16("a", -1), Throws.InstanceOf<ArgumentOutOfRangeException>());
+        });
+    }
+
+    [Test]
     public void MaxBound_treats_null_as_unbounded_and_otherwise_takes_the_ordinal_maximum()
     {
         Assert.Multiple(() =>
