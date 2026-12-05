@@ -71,8 +71,38 @@ internal sealed class TaskBoardWindow(IPage page)
         await Board.Locator("#tb-detail-actions [data-move]:visible").First.ClickAsync();
         var refused = Status.Filter(new() { HasTextRegex = new Regex(@"\((denied|unavailable)\)") });
         var answered = Status.Filter(new() { HasNotTextRegex = new Regex("^" + Regex.Escape(before) + "$") });
-        await Expect(Closed.Or(answered)).ToBeVisibleAsync(new() { Timeout = 30_000 });
+        if (!await EitherVisibleAsync(answered, TimeSpan.FromSeconds(30)))
+        {
+            throw new TimeoutException("The board neither closed nor answered the move within 30 s.");
+        }
+
         return await Closed.IsVisibleAsync() || await refused.IsVisibleAsync();
+    }
+
+    /// <summary>
+    /// Waits until the frame host has closed the app or <paramref name="inFrame"/> (a locator
+    /// inside the app's frame) is visible, returning <see langword="false"/> when neither is
+    /// within <paramref name="bound"/>. Playwright refuses a frame locator inside a composite
+    /// locator, so <c>Closed.Or(inFrame)</c> throws rather than waiting; the two sides are
+    /// polled here instead.
+    /// </summary>
+    public async Task<bool> EitherVisibleAsync(ILocator inFrame, TimeSpan bound)
+    {
+        var deadline = DateTime.UtcNow + bound;
+        while (true)
+        {
+            if (await Closed.IsVisibleAsync() || await inFrame.IsVisibleAsync())
+            {
+                return true;
+            }
+
+            if (DateTime.UtcNow >= deadline)
+            {
+                return false;
+            }
+
+            await Task.Delay(100);
+        }
     }
 
     /// <summary>
@@ -89,15 +119,7 @@ internal sealed class TaskBoardWindow(IPage page)
 
         await Board.Locator("#tb-refresh").ClickAsync();
         var refused = Status.Filter(new() { HasTextRegex = new Regex(@"\((denied|unavailable)\)") });
-        try
-        {
-            await Expect(Closed.Or(refused)).ToBeVisibleAsync(new() { Timeout = 10_000 });
-            return true;
-        }
-        catch (PlaywrightException)
-        {
-            return false;
-        }
+        return await EitherVisibleAsync(refused, TimeSpan.FromSeconds(10));
     }
 
     /// <summary>Asserts the window offers no app any more: no frame, whatever the page says instead.</summary>

@@ -47,7 +47,10 @@ public sealed partial class OffboardingJourney
             await Task.Delay(TimeSpan.FromSeconds(5));
         }
 
-        await Expect(board.Closed.Or(board.Status.Filter(new() { HasTextRegex = new Regex(@"\(denied\)") }))).ToBeVisibleAsync();
+        Assert.That(
+            await board.EitherVisibleAsync(board.Status.Filter(new() { HasTextRegex = new Regex(@"\(denied\)") }), TimeSpan.FromSeconds(5)),
+            Is.True,
+            "The board neither closed nor reported the refresh denied.");
         if (await board.Closed.IsVisibleAsync())
         {
             await Expect(board.Closed).ToContainTextAsync(new Regex("This app (was disabled|is no longer open to you)"));
