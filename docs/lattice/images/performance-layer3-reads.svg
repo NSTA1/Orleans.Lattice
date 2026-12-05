@@ -26,18 +26,18 @@
 <line x1="74" y1="58" x2="74" y2="388" stroke="#57606a" stroke-width="1"/>
 <text x="435" y="428" font-size="13" fill="#1f2328" text-anchor="middle">Silos</text>
 <text x="18" y="223" font-size="13" fill="#1f2328" text-anchor="middle" transform="rotate(-90 18 223)">Thousand keys/s</text>
-<polyline points="74,360.1 177.1,352.7 383.4,337.3 589.7,364.7 796,311.9" fill="none" stroke="#0072B2" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>GetAsync (point read)</title></polyline>
-<circle cx="74" cy="360.1" r="4" fill="#0072B2"/>
-<circle cx="177.1" cy="352.7" r="4" fill="#0072B2"/>
-<circle cx="383.4" cy="337.3" r="4" fill="#0072B2"/>
-<circle cx="589.7" cy="364.7" r="4" fill="#0072B2"/>
-<circle cx="796" cy="311.9" r="4" fill="#0072B2"/>
-<polyline points="74,239.3 177.1,234 383.4,138.3 589.7,150.5 796,99" fill="none" stroke="#D55E00" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>GetManyAsync (4,096 keys/call)</title></polyline>
-<rect x="70" y="235.3" width="8" height="8" fill="#D55E00"/>
-<rect x="173.1" y="230" width="8" height="8" fill="#D55E00"/>
-<rect x="379.4" y="134.3" width="8" height="8" fill="#D55E00"/>
-<rect x="585.7" y="146.5" width="8" height="8" fill="#D55E00"/>
-<rect x="792" y="95" width="8" height="8" fill="#D55E00"/>
+<polyline points="74,359.1 177.1,358.4 383.4,342 589.7,323.7 796,319.7" fill="none" stroke="#0072B2" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>GetAsync (point read)</title></polyline>
+<circle cx="74" cy="359.1" r="4" fill="#0072B2"/>
+<circle cx="177.1" cy="358.4" r="4" fill="#0072B2"/>
+<circle cx="383.4" cy="342" r="4" fill="#0072B2"/>
+<circle cx="589.7" cy="323.7" r="4" fill="#0072B2"/>
+<circle cx="796" cy="319.7" r="4" fill="#0072B2"/>
+<polyline points="74,258.9 177.1,252.7 383.4,195 589.7,225.8 796,64.6" fill="none" stroke="#D55E00" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>GetManyAsync (4,096 keys/call)</title></polyline>
+<rect x="70" y="254.9" width="8" height="8" fill="#D55E00"/>
+<rect x="173.1" y="248.7" width="8" height="8" fill="#D55E00"/>
+<rect x="379.4" y="191" width="8" height="8" fill="#D55E00"/>
+<rect x="585.7" y="221.8" width="8" height="8" fill="#D55E00"/>
+<rect x="792" y="60.6" width="8" height="8" fill="#D55E00"/>
 <line x1="74" y1="450" x2="104" y2="450" stroke="#0072B2" stroke-width="2.2"/>
 <circle cx="89" cy="450" r="4" fill="#0072B2"/>
 <text class="legend" x="112" y="450" font-size="12" fill="#1f2328" dominant-baseline="middle">GetAsync (point read)</text>
