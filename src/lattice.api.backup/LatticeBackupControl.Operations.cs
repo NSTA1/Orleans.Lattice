@@ -275,7 +275,7 @@ internal sealed partial class LatticeBackupControl
         }
 
         var authorizedScope = ResolveRestoreAuthorizationScope(targetTreeId, request.Scope);
-        await _authorizer.AuthorizeRestoreAsync(authorizedScope, cancellationToken).ConfigureAwait(false);
+        await AuthorizeRestoreTargetAsync(request, manifest, authorizedScope, cancellationToken).ConfigureAwait(false);
 
         var tenantId = (await ResolveActiveTenantAsync(cancellationToken).ConfigureAwait(false)).Value;
         var launch = await _operations.StartRestoreAsync(tenantId, operationId, request, [authorizedScope])
@@ -315,12 +315,47 @@ internal sealed partial class LatticeBackupControl
         }
 
         var authorizedScope = ResolveRestoreAuthorizationScope(targetTreeId, request.Scope);
-        await _authorizer.AuthorizeRestoreAsync(authorizedScope, cancellationToken).ConfigureAwait(false);
+        await AuthorizeRestoreTargetAsync(request, manifest, authorizedScope, cancellationToken).ConfigureAwait(false);
 
         var tenantId = (await ResolveActiveTenantAsync(cancellationToken).ConfigureAwait(false)).Value;
         var launch = await _operations.StartColdRestoreAsync(tenantId, operationId, request, [authorizedScope])
             .ConfigureAwait(false);
         return (tenantId, launch);
+    }
+
+    /// <summary>
+    /// Authorizes a restore's target scope. An explicit target is a caller-supplied
+    /// name and is authorized as before, so its denial may name it. A target derived
+    /// from the backup's manifest is not the caller's to know: the denial for an
+    /// absent backup (authorized over the catalog tree) and the denial for a backup
+    /// outside the caller's grant (naming its captured tree) used to differ, which
+    /// made the backup id an existence oracle that also disclosed the tree. Unless
+    /// the caller holds the tenant-wide (or cluster-wide) grant, which already lists
+    /// every backup its tenant can hold, both now receive the single
+    /// <see cref="BackupDenied"/> that names only the supplied id.
+    /// </summary>
+    private async ValueTask AuthorizeRestoreTargetAsync(
+        LatticeRestoreRequest request,
+        BackupManifest? manifest,
+        BackupScopeSelector authorizedScope,
+        CancellationToken cancellationToken)
+    {
+        if (request.TargetTreeId is null)
+        {
+            if (manifest is not null
+                && await IsRestoreAuthorizedAsync(authorizedScope, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            var prefix = await ResolveTenantTreePrefixAsync(cancellationToken).ConfigureAwait(false);
+            if (!await IsBackupAuthorizedAsync(WideScope(prefix), cancellationToken).ConfigureAwait(false))
+            {
+                throw BackupDenied(request.BackupId);
+            }
+        }
+
+        await _authorizer.AuthorizeRestoreAsync(authorizedScope, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<(string TenantId, LatticeOperationLaunch<BackupHealthReport> Launch)> StartHealthCheckCoreAsync(
