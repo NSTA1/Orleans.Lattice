@@ -133,13 +133,40 @@ public sealed class T2Contract() : ChapterContract("T2")
     /// (<see cref="FabrikamAccess.AcmeExistingTrees"/>), created as ada - so the inventory takes
     /// acme to its quota and a sixth tree is refused. The T2 journey calls it before step 1.
     /// </summary>
+    /// <remarks>
+    /// ada's Admin comes from her tenant-tier <c>acme-admins</c> rule, written moments earlier in
+    /// T1. Each silo's compiled policy snapshot picks a rule write up asynchronously (a coalesced
+    /// rebuild, and an epoch poll on the other silos), so until it lands ada is refused with
+    /// "No matching rule". A refusal is therefore retried until the rule is in force, and a tree an
+    /// earlier attempt already created is accepted, so the seed is idempotent.
+    /// </remarks>
     /// <param name="estate">The Fabrikam estate.</param>
     public static async Task SeedAcmeExistingTreesAsync(Estate.JourneyEstate estate)
     {
         var admin = ContractFacades.Of(estate, Personas.Ada.Id, tenant: Names.Tenants.Acme).TreeAdmin;
         foreach (var tree in FabrikamAccess.AcmeExistingTrees)
         {
-            await admin.CreateTreeAsync(tree);
+            await ContractWait.UntilAsync($"ada creates acme's existing tree {tree}", async () =>
+            {
+                try
+                {
+                    if (await ContractCalls.TreeIsLiveAsync(admin, tree))
+                    {
+                        return true;
+                    }
+
+                    await admin.CreateTreeAsync(tree);
+                    return true;
+                }
+                catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.PermissionDenied)
+                {
+                    return false;
+                }
+                catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.AlreadyExists)
+                {
+                    return true;
+                }
+            });
         }
     }
 }
