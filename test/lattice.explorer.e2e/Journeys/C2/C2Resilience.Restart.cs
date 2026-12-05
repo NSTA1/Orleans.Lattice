@@ -29,6 +29,10 @@ public sealed partial class C2Resilience
         // The browser says, truthfully, that the server went away: the circuit's socket closes and
         // the reconnect attempts fail while the head is down. Nothing else is tolerated.
         priya.TolerateConsole(CircuitLost());
+
+        // The restarted head has a fresh key ring, so ASP.NET logs, at fail level, that the old
+        // antiforgery cookie no longer decrypts. That is the point of the step, not a fault.
+        estate.HostFaults.Tolerate(StaleAntiforgeryCookie());
         await page.EvaluateAsync("() => { window.__c2BeforeRestart = true; }");
 
         var explorer = estate.WestRegion.ExplorerProcesses[0];
@@ -100,6 +104,9 @@ public sealed partial class C2Resilience
 
     [GeneratedRegex("WebSocket|_blazor|Connection disconnected|ERR_CONNECTION_REFUSED|Failed to load resource|reconnect|Rejoin|circuit|Failed to complete negotiation with the server|Failed to start the connection", RegexOptions.IgnoreCase)]
     private static partial Regex CircuitLost();
+
+    [GeneratedRegex(@"Microsoft\.AspNetCore\.Antiforgery\.DefaultAntiforgery\[7\][\s\S]*The antiforgery token could not be decrypted")]
+    private static partial Regex StaleAntiforgeryCookie();
 
     [GeneratedRegex("rejoin|reconnect", RegexOptions.IgnoreCase)]
     private static partial Regex Rejoining();
