@@ -1,6 +1,8 @@
 using System.Globalization;
 using Microsoft.Playwright;
 using Orleans.Lattice.Api.Auth.Grpc;
+using Orleans.Lattice.Api.Backup.Grpc;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Auth;
 using Orleans.Lattice.Backup;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
@@ -250,10 +252,18 @@ public sealed class A6BackupPostureJourney : JourneyChapter
             // capture form is open, then restores it, and finally withdraws the delegation so
             // the estate leaves A6 exactly as A6's contract says.
             var auth = ContractFacades.Of(context).Auth;
-            var priyaBackup = ContractFacades.Of(context, user: Personas.Priya.Id).Backup;
             var orders = BackupScopeSelector.WholeTree(Names.Trees.FactoryOrders);
+
+            // The policy snapshot converges per silo and the gateway may route Priya's capture
+            // to any of them, so each change of her grant is awaited until every silo agrees.
+            Task PriyaMayCaptureEverywhereAsync(string what, bool expected) => ContractWait.UntilEverySiloAsync(
+                what,
+                estate,
+                Personas.Priya.Id,
+                async invoker => (await LatticeBackupApiGrpcClient.Create(invoker, JourneyEstate.Serialization).ProbeCapabilitiesAsync(orders)).CanCapture == expected);
+
             await auth.PutRuleAsync(new AuthPutRule { Rule = DelegatedBackup(withBackup: true) });
-            await ContractWait.UntilAsync("Priya's delegated backup grant", async () => (await priyaBackup.ProbeCapabilitiesAsync(orders)).CanCapture);
+            await PriyaMayCaptureEverywhereAsync("Priya's delegated backup grant", expected: true);
             try
             {
                 await using var priya = await estate.SignInAsAsync(Personas.Priya);
@@ -264,14 +274,14 @@ public sealed class A6BackupPostureJourney : JourneyChapter
                 await priya.SubstepAsync(Recorder, step, "priya-capture-form", "Priya, holding a delegated backup grant, fills in a full capture of factory-orders");
 
                 await auth.PutRuleAsync(new AuthPutRule { Rule = DelegatedBackup(withBackup: false) });
-                await ContractWait.UntilAsync("Priya's narrowed grant", async () => !(await priyaBackup.ProbeCapabilitiesAsync(orders)).CanCapture);
+                await PriyaMayCaptureEverywhereAsync("Priya's narrowed grant", expected: false);
                 var refusedAt = await priyaBackups.SubmitCaptureExpectingRefusalAsync(Names.Trees.FactoryOrders, "You are not permitted to do this.");
                 Assert.That(await ContractCalls.FindBackupAsync(backup, PriyaCapture), Is.Null, "the refused capture produced no backup");
                 Coverage.Hit("use-case:backups/server-authority");
                 await priya.SubstepAsync(Recorder, step, "priya-capture-refused", $"Her grant narrowed while the form was open: the server refuses the capture (at {refusedAt}), and the page says so");
 
                 await auth.PutRuleAsync(new AuthPutRule { Rule = DelegatedBackup(withBackup: true) });
-                await ContractWait.UntilAsync("Priya's restored grant", async () => (await priyaBackup.ProbeCapabilitiesAsync(orders)).CanCapture);
+                await PriyaMayCaptureEverywhereAsync("Priya's restored grant", expected: true);
                 await priyaBackups.BackToCatalogueAsync();
                 await priyaBackups.GoToAsync("Schedules", "Schedules");
                 await priyaBackups.ShowSchedulesOnceGrantedAsync(Names.Trees.FactoryOrders, TimeSpan.FromMinutes(2));
