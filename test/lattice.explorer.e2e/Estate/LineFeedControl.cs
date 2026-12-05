@@ -8,6 +8,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 /// <param name="Paused">Whether it is paused.</param>
 /// <param name="OrdersAttached">Whether it writes orders.</param>
 /// <param name="InvalidOrdersArmed">Whether it sends every few orders invalid.</param>
+/// <param name="OpenOrder">The order it opened and has not shipped yet, if any.</param>
 /// <param name="TelemetryWritten">Telemetry readings written.</param>
 /// <param name="OrdersWritten">Order writes that succeeded, transitions included.</param>
 /// <param name="InvalidOrdersWritten">Invalid (negative-total) orders sent.</param>
@@ -19,6 +20,7 @@ public sealed record LineFeedStatus(
     [property: JsonPropertyName("paused")] bool Paused,
     [property: JsonPropertyName("ordersAttached")] bool OrdersAttached,
     [property: JsonPropertyName("invalidOrdersArmed")] bool InvalidOrdersArmed,
+    [property: JsonPropertyName("openOrder")] int? OpenOrder,
     [property: JsonPropertyName("telemetryWritten")] long TelemetryWritten,
     [property: JsonPropertyName("ordersWritten")] long OrdersWritten,
     [property: JsonPropertyName("invalidOrdersWritten")] long InvalidOrdersWritten,
@@ -73,6 +75,9 @@ public sealed class LineFeedControl
     /// policy is enforced on every silo, or an invalid order can be stored (#6351).
     /// </summary>
     public Task<LineFeedStatus> ArmInvalidOrdersAsync() => PostAsync("control/arm-invalid-orders");
+
+    /// <summary>Pauses as soon as it next opens an order, which then stays <c>open</c> until <see cref="ResumeAsync"/>.</summary>
+    public Task<LineFeedStatus> PauseAfterNextOpenOrderAsync() => PostAsync("control/pause-after-next-open-order");
 
     /// <summary>Stops writing.</summary>
     public Task<LineFeedStatus> PauseAsync() => PostAsync("control/pause");

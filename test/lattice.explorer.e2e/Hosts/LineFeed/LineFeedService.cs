@@ -13,6 +13,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Hosts.LineFeed;
 /// <param name="Started">Whether <see cref="LineFeedService.Start"/> was called.</param>
 /// <param name="Paused">Whether it is paused.</param>
 /// <param name="OrdersAttached">Whether it also writes orders.</param>
+/// <param name="OpenOrder">The order it opened and has not shipped yet, if any.</param>
 /// <param name="InvalidOrdersArmed">Whether every <c>LineFeed:InvalidEvery</c>-th order is sent invalid.</param>
 /// <param name="TelemetryWritten">How many telemetry readings it wrote.</param>
 /// <param name="OrdersWritten">How many order writes succeeded, transitions included.</param>
@@ -25,6 +26,7 @@ internal sealed record LineFeedStatus(
     bool Paused,
     bool OrdersAttached,
     bool InvalidOrdersArmed,
+    int? OpenOrder,
     long TelemetryWritten,
     long OrdersWritten,
     long InvalidOrdersWritten,
@@ -83,6 +85,7 @@ internal sealed class LineFeedService : BackgroundService
     private bool _paused;
     private bool _ordersAttached;
     private bool _invalidArmed;
+    private bool _pauseAfterOpen;
     private long _telemetry;
     private long _orders;
     private long _invalid;
@@ -153,6 +156,18 @@ internal sealed class LineFeedService : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Pauses as soon as it next opens an order, so that order stays <c>open</c> (and is
+    /// reported as <see cref="LineFeedStatus.OpenOrder"/>) until <see cref="Resume"/>.
+    /// </summary>
+    public void PauseAfterNextOpenOrder()
+    {
+        lock (_gate)
+        {
+            _pauseAfterOpen = true;
+        }
+    }
+
     /// <summary>Stops writing until <see cref="Resume"/>.</summary>
     public void Pause()
     {
@@ -191,7 +206,7 @@ internal sealed class LineFeedService : BackgroundService
         lock (_gate)
         {
             return new LineFeedStatus(
-                _started, _paused, _ordersAttached, _invalidArmed, _telemetry, _orders, _invalid, _wrongPrices, _consecutiveFailures, _lastError);
+                _started, _paused, _ordersAttached, _invalidArmed, _openOrder, _telemetry, _orders, _invalid, _wrongPrices, _consecutiveFailures, _lastError);
         }
     }
 
@@ -275,7 +290,10 @@ internal sealed class LineFeedService : BackgroundService
         {
             if (await WriteAsync(OrdersTree, OrderKey(open), Order(open, Total(open), "shipped"), counter: 1, cancellationToken))
             {
-                _openOrder = null;
+                lock (_gate)
+                {
+                    _openOrder = null;
+                }
             }
 
             return;
@@ -301,7 +319,15 @@ internal sealed class LineFeedService : BackgroundService
         if (await WriteAsync(OrdersTree, OrderKey(number), Order(number, total, "open"), counter, cancellationToken) || counter == 2)
         {
             _nextOrder++;
-            _openOrder = counter == 2 ? null : number;
+            lock (_gate)
+            {
+                _openOrder = counter == 2 ? null : number;
+                if (_openOrder is not null && _pauseAfterOpen)
+                {
+                    _pauseAfterOpen = false;
+                    _paused = true;
+                }
+            }
         }
     }
 
