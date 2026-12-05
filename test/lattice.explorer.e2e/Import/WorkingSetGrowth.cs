@@ -63,6 +63,12 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
     /// <summary>The settled live heap the same process had before the warm-up import, in bytes.</summary>
     public long? WarmUpLiveBaseline { get; init; }
 
+    /// <summary>
+    /// How far the same process's live heap rose in flight during the quarter-size warm-up
+    /// import, in bytes: the measured import's in-flight rise is judged against it (#6337).
+    /// </summary>
+    public long? WarmUpLiveInFlight { get; init; }
+
     /// <summary>The process's garbage-collector configuration, as its probe reported it.</summary>
     public string? Collector { get; init; }
 
@@ -104,12 +110,12 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
         var text = new StringBuilder();
         text.AppendLine(CultureInfo.InvariantCulture, $"### {title} ({Mb(fileBytes)} file)");
         text.AppendLine();
-        text.AppendLine("| Process | Live heap baseline | Live heap peak | Live heap held peak | Live heap settled | Live heap drained | Live growth | Live in flight | Warm-up live baseline | Kept across both imports | Warm-up live growth | Working set baseline | Warm-up working set peak | Working set peak | Working set growth | Working set settled | Samples (live / working set) | Collector |");
-        text.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|");
+        text.AppendLine("| Process | Live heap baseline | Live heap peak | Live heap held peak | Live heap settled | Live heap drained | Live growth | Live in flight | Warm-up live in flight | Warm-up live baseline | Kept across both imports | Warm-up live growth | Working set baseline | Warm-up working set peak | Working set peak | Working set growth | Working set settled | Samples (live / working set) | Collector |");
+        text.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|");
         foreach (var reading in readings)
         {
             text.AppendLine(CultureInfo.InvariantCulture,
-                $"| {reading.Process} | {Mb(reading.LiveBaseline)} | {Mb(reading.LivePeak)} | {Mb(reading.LiveHeldPeak)} | {Mb(reading.LiveAfter)} | {Mb(reading.LiveDrained)} | {Mb(reading.LiveGrowth)} | {Mb(reading.LiveInFlight)} | {Mb(reading.WarmUpLiveBaseline)} | {Mb(reading.LiveKept)} | {Mb(reading.WarmUpLiveGrowth)} | {Mb(reading.Baseline)} | {Mb(reading.WarmUpPeak)} | {Mb(reading.Peak)} | {Mb(reading.Growth)} | {Mb(reading.SettledAfter)} | {reading.LiveSamples} / {reading.Samples} | {reading.Collector ?? "-"} |");
+                $"| {reading.Process} | {Mb(reading.LiveBaseline)} | {Mb(reading.LivePeak)} | {Mb(reading.LiveHeldPeak)} | {Mb(reading.LiveAfter)} | {Mb(reading.LiveDrained)} | {Mb(reading.LiveGrowth)} | {Mb(reading.LiveInFlight)} | {Mb(reading.WarmUpLiveInFlight)} | {Mb(reading.WarmUpLiveBaseline)} | {Mb(reading.LiveKept)} | {Mb(reading.WarmUpLiveGrowth)} | {Mb(reading.Baseline)} | {Mb(reading.WarmUpPeak)} | {Mb(reading.Peak)} | {Mb(reading.Growth)} | {Mb(reading.SettledAfter)} | {reading.LiveSamples} / {reading.Samples} | {reading.Collector ?? "-"} |");
         }
 
         return text.ToString();

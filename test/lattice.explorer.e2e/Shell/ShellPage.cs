@@ -117,9 +117,15 @@ public sealed partial class ShellPage
     /// <param name="path">A head-relative path, such as <c>/data</c>.</param>
     public Task GotoAsync(string path) => JourneyBrowser.GotoAsync(Page, path);
 
-    /// <summary>Waits for the page's heading to read <paramref name="heading"/>.</summary>
+    /// <summary>
+    /// Waits for the page's heading to read <paramref name="heading"/>, within
+    /// <see cref="Journeys.PanelSettled.Bound"/>: a page draws its heading once the server reads
+    /// behind its first render end, which a contended estate can hold past Playwright's 5 s
+    /// assertion default even after the circuit is interactive.
+    /// </summary>
     /// <param name="heading">The heading text.</param>
-    public Task ExpectHeadingAsync(string heading) => Expect(Heading).ToHaveTextAsync(heading);
+    public Task ExpectHeadingAsync(string heading)
+        => Expect(Heading).ToHaveTextAsync(heading, new() { Timeout = Journeys.PanelSettled.BoundMs });
 
     /// <summary>
     /// Activates <paramref name="control"/>, which leaves the current document (a form post and

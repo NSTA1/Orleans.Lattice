@@ -49,8 +49,17 @@ public sealed class C1Contract() : ChapterContract("C1")
             await ContractFacades.Of(context, Personas.Priya.Id).TreeAdmin.DeleteTreeAsync(Names.Trees.FactoryOrdersArchive);
         }
 
-        await admin.RecoverTreeAsync(Names.Trees.FactoryOrdersArchive);
-        await ContractWait.UntilAsync("the archive's recovery", () => ContractCalls.TreeIsLiveAsync(admin, Names.Trees.FactoryOrdersArchive));
+        // A recover issued just after the delete can outlast its deadline on a loaded estate and
+        // leave its outcome unknown, so each attempt first checks whether an earlier one landed.
+        await ContractWait.UntilAsync("the archive's recovery", async () =>
+        {
+            if ((await admin.GetTreeDeletionStatusAsync(Names.Trees.FactoryOrdersArchive)).IsDeleted)
+            {
+                await admin.RecoverTreeAsync(Names.Trees.FactoryOrdersArchive);
+            }
+
+            return await ContractCalls.TreeIsLiveAsync(admin, Names.Trees.FactoryOrdersArchive);
+        });
 
         var feed = context.Estate.LineFeed;
         var wrong = (await feed.StatusAsync()).WrongPricesWritten;
