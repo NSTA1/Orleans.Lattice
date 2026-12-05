@@ -20,7 +20,9 @@ public sealed class T7Contract() : ChapterContract("T7")
     public override async Task EstablishAsync(ChapterContext context)
     {
         var apps = ContractFacades.Of(context, Personas.Hal.Id, tenant: Names.Tenants.Acme).Apps;
-        if (await apps.DescribeAsync(Apps.TaskBoard) is null or { State: AppLifecycleState.NotInstalled or AppLifecycleState.Uninstalled })
+        // Describe of an uninstalled slug resolves across every source, and samples-next also offers the
+        // task board, so it is ambiguous (FailedPrecondition) until installed: probe the catalogue instead.
+        if (await A5Contract.InstalledAsync(apps) is null)
         {
             await apps.InstallAsync(new AppInstallRequest
             {
