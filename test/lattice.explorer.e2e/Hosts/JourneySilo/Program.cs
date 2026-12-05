@@ -333,6 +333,16 @@ builder.Host.UseOrleans(silo =>
         silo.AddLatticeTenancy(options =>
             options.DelegatedAccessAdministrationEnabled = config.GetValue("Tenancy:DelegatedAccess", false));
         silo.AddLatticeTenantAdminApi();
+
+        // Deliberate deviation from the reference silo: the story's quotas are tiny (acme's is 5
+        // trees), so the default publish hysteresis band (64K absolute) would hold a one-tree
+        // movement back for up to five minutes. Every movement republishes, so a quota binds and
+        // reads exactly within one meter interval.
+        silo.Services.Configure<Orleans.Lattice.Tenancy.TenantUsageAccountingOptions>(options =>
+        {
+            options.PublishMinAbsoluteDelta = 0;
+            options.PublishMinRelativeDelta = 0;
+        });
     }
 
     // Deliberate deviation from the reference silo, which keeps the default: the operator
@@ -341,6 +351,15 @@ builder.Host.UseOrleans(silo =>
     // trusted. Without it no write can ever reach the dead letters, and the Explorer's
     // dead-letter views have nothing to show (dead-letter feature coverage, #5389).
     silo.AddLatticeSchemaEnforcement(options => options.StrictIngest = true);
+
+    // Not in the reference silo, and only with the fault seams on: a test-only, bounded hold
+    // on a named tree's compliance scan (/e2e/compliance-delay), so a journey can act on a
+    // scan that is still running: U2 stops one, C2 loses the silo running one.
+    if (JourneyHostEnvironment.FaultsEnabled)
+    {
+        JourneyDelayedComplianceAdmin.Register(silo.Services);
+    }
+
     if (config.GetValue("Schema:EnableVersioning", false))
     {
         silo.AddLatticeSchemaVersioning();

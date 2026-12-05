@@ -221,6 +221,7 @@ public partial class ShellLayout : IAsyncDisposable
         TenantSwitch.OpenRequested -= OnTenantSwitchRequested;
         AuthSession.AuthenticationChanged -= OnSessionStateChanged;
         ExplorerSession.ConfigurationChanged -= OnSessionStateChanged;
+        Appearance.Changed -= OnAppearanceChanged;
         if (_watchedConnection is not null)
         {
             _watchedConnection.StatusChanged -= OnConnectionStatusChanged;
@@ -250,6 +251,10 @@ public partial class ShellLayout : IAsyncDisposable
         // before the session was ready is never left standing.
         AuthSession.AuthenticationChanged += OnSessionStateChanged;
         ExplorerSession.ConfigurationChanged += OnSessionStateChanged;
+
+        // A change of identity before the preferences are read unloads the
+        // appearance; render again so the load after render restores it.
+        Appearance.Changed += OnAppearanceChanged;
         WatchConnection();
 
         // One announcement per lost connection for the whole circuit, whichever
@@ -487,6 +492,14 @@ public partial class ShellLayout : IAsyncDisposable
     // A sign-in or configuration change can move the caller's tenant and so the
     // canonical address as well as which areas are shown, so the whole location
     // is synchronised again rather than only the directory.
+    private void OnAppearanceChanged()
+    {
+        if (!Appearance.IsLoaded && !_lifetime.IsLeft)
+        {
+            _ = InvokeAsync(StateHasChanged);
+        }
+    }
+
     private void OnSessionStateChanged()
     {
         WatchConnection();

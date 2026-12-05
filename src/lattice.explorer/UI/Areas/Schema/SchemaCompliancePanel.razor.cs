@@ -74,7 +74,10 @@ public partial class SchemaCompliancePanel : IDisposable
             }
         }
 
-        if (string.Equals(workspace.Address.GetQuery(SchemaAddresses.ScanQuery), SchemaAddresses.ScanStart, StringComparison.Ordinal))
+        // A server prerender leaves the request in the address for the circuit:
+        // dropping it there redirects, and the circuit would never scan.
+        if (string.Equals(workspace.Address.GetQuery(SchemaAddresses.ScanQuery), SchemaAddresses.ScanStart, StringComparison.Ordinal)
+            && RendererInfo.IsInteractive)
         {
             // The request travels in the address once: drop it, so a reload or
             // a return through history does not scan again.

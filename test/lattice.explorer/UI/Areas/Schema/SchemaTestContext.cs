@@ -41,6 +41,12 @@ public abstract class SchemaTestContext : ShellChromeTestContext
         UseTrees();
     }
 
+    /// <summary>
+    /// The renderer <see cref="RenderAt{TPage}"/> renders under: an interactive circuit
+    /// unless a test sets a prerender.
+    /// </summary>
+    internal RendererInfo RenderedAs { get; set; } = new("Server", isInteractive: true);
+
     internal FakeSchemaControl Schema { get; }
 
     internal FakeSchemaAppsControl Apps { get; }
@@ -84,6 +90,7 @@ public abstract class SchemaTestContext : ShellChromeTestContext
     internal IRenderedComponent<TPage> RenderAt<TPage>(string relative, LtBreakpoint? band = null, bool tenancy = false, params IExplorerArea[] alsoShown)
         where TPage : IComponent
     {
+        SetRendererInfo(RenderedAs);
         Navigation.NavigateTo(relative);
         var address = ExplorerAddress.Parse(relative);
         var entries = alsoShown.Select(area => new ExplorerAreaEntry(area, AreaAvailability.Visible)).ToArray();
