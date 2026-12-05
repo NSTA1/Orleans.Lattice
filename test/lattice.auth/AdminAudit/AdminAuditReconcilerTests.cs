@@ -1,3 +1,4 @@
+using System.Globalization;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.Primitives;
@@ -337,7 +338,55 @@ public sealed class AdminAuditReconcilerTests
     }
 
     [Test]
-    public async Task Evidence_for_a_tree_without_versions_proves_no_write_only_from_an_unchanged_value()
+    public async Task Retention_removes_each_scope_with_one_range_delete_instead_of_one_delete_per_record()
+    {
+        var harness = new AdminAuditHarness();
+        harness.Options.AdminAuditTrailTimeToLive = TimeSpan.FromDays(1);
+        var trail = harness.Trail();
+        var tenant = AdminAuditHarness.Request() with { TargetScope = LatticeAdminAuditRequest.TenantScope("acme") };
+        for (var i = 0; i < 4; i++)
+        {
+            await trail.RecordDeniedAsync(AdminAuditHarness.Request(), LatticeAdminAuditReasonCodes.DeniedNotAuthorized, CancellationToken.None);
+            await trail.RecordDeniedAsync(tenant, LatticeAdminAuditReasonCodes.DeniedNotAuthorized, CancellationToken.None);
+            harness.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        harness.Time.Advance(TimeSpan.FromDays(2));
+        var intent = await trail.BeginAsync(AdminAuditHarness.Request(), CancellationToken.None);
+
+        await harness.Reconciler().SweepAsync(CancellationToken.None);
+
+        Assert.That(harness.Audit.Records().Keys, Is.EqualTo(new[] { AdminAuditKeys.Pending(intent.OperationId) }));
+        await harness.Audit.Lattice.Received(2).DeleteRangeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await harness.Audit.Lattice.DidNotReceive().DeleteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Retention_never_range_deletes_across_a_retained_key()
+    {
+        var harness = new AdminAuditHarness();
+        harness.Options.AdminAuditTrailTimeToLive = TimeSpan.FromDays(1);
+        var trail = harness.Trail();
+        await trail.RecordDeniedAsync(AdminAuditHarness.Request(), LatticeAdminAuditReasonCodes.DeniedNotAuthorized, CancellationToken.None);
+        harness.Time.Advance(TimeSpan.FromMinutes(1));
+        var second = harness.Time.GetUtcNow();
+        await trail.RecordDeniedAsync(AdminAuditHarness.Request(), LatticeAdminAuditReasonCodes.DeniedNotAuthorized, CancellationToken.None);
+
+        // A key without the operation-id separator is not a final record, so retention keeps
+        // it; it sorts between the two expired records, so it must split them into two runs.
+        var first = harness.Audit.Records().Keys.Min(StringComparer.Ordinal)!;
+        var retained = string.Create(CultureInfo.InvariantCulture, $"{LatticeAdminAuditRequest.ClusterScope}/{second.UtcTicks:D19}");
+        harness.Audit.Put(retained, harness.Audit.Rows[first].Value);
+        harness.Time.Advance(TimeSpan.FromDays(2));
+
+        await harness.Reconciler().SweepAsync(CancellationToken.None);
+
+        Assert.That(harness.Audit.Records().Keys, Is.EqualTo(new[] { retained }));
+        await harness.Audit.Lattice.Received(2).DeleteRangeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+            }
+
+            [Test]
+            public async Task Evidence_for_a_tree_without_versions_proves_no_write_only_from_an_unchanged_value()
     {
         var harness = new AdminAuditHarness();
         harness.SystemAnchor.GetAsync("alias", Arg.Any<CancellationToken>()).Returns(Task.FromResult<byte[]?>([7]));

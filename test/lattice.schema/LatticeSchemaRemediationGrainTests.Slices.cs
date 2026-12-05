@@ -58,6 +58,25 @@ public partial class LatticeSchemaRemediationGrainTests
     }
 
     [Test]
+    public async Task RunSliceAsync_reserves_the_tree_lifecycle_once_per_activation_rather_than_once_per_slice()
+    {
+        var h = CreateGrain(FiveDocuments);
+        var deletion = Substitute.For<ITreeDeletionGrain>();
+        h.GrainFactory.GetGrain<ITreeDeletionGrain>(TreeId).Returns(deletion);
+        h.Grain.SliceSize = 1;
+        await h.Grain.AcceptAsync(LatticeValueTransform.Passthrough(), JsonPolicy(), "op-elide");
+
+        var slices = 0;
+        while (h.State.State.Phase != LatticeSchemaRemediationPhase.Cutover && slices++ < 50)
+        {
+            await h.Grain.RunSliceAsync("op-elide");
+        }
+
+        Assert.That(slices, Is.GreaterThan(3), "several slices ran under one reservation");
+        await deletion.Received(1).BeginAliasChangeAsync(Arg.Any<string>());
+    }
+
+    [Test]
     public async Task RunSliceAsync_processes_one_bounded_slice_at_a_time_through_every_phase()
     {
         var h = CreateGrain(FiveDocuments);

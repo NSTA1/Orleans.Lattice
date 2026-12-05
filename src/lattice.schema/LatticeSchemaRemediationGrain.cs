@@ -84,6 +84,12 @@ internal sealed class LatticeSchemaRemediationGrain(
         LatticeInternalOriginContext.EnsureInternalGrainOrigin(
             context.ActivationServices, TreeId, LatticeOperation.SchemaAdmin);
 
+    // The reservation id this activation has already had accepted by the tree's deletion grain.
+    // BeginAliasChangeAsync is idempotent for the holder, and a held reservation is cleared only by
+    // a matching EndAliasChangeAsync, so re-issuing it on every slice is a redundant grain call.
+    // Null on activation, so a reactivated grain always re-confirms its reservation once.
+    private string? _confirmedAliasReservationId;
+
     private async Task ReserveAliasAsync()
     {
         if (!state.State.InProgress) await ReleaseAliasAsync();
@@ -93,8 +99,11 @@ internal sealed class LatticeSchemaRemediationGrain(
             try { await WriteAndPublishStateAsync(); }
             catch { state.State.AliasReservationId = null; throw; }
         }
+        var reservationId = state.State.AliasReservationId;
+        if (string.Equals(_confirmedAliasReservationId, reservationId, StringComparison.Ordinal)) return;
         await grainFactory.GetGrain<ITreeDeletionGrain>(TreeId)
-            .BeginAliasChangeAsync(state.State.AliasReservationId);
+            .BeginAliasChangeAsync(reservationId);
+        _confirmedAliasReservationId = reservationId;
     }
 
     private async Task ReleaseAliasAsync()
@@ -102,6 +111,7 @@ internal sealed class LatticeSchemaRemediationGrain(
         if (state.State.AliasReservationId is not { } id) return;
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
         await grainFactory.GetGrain<ITreeDeletionGrain>(TreeId).EndAliasChangeAsync(id);
+        _confirmedAliasReservationId = null;
         state.State.AliasReservationId = null;
         try { await WriteAndPublishStateAsync(); }
         catch { state.State.AliasReservationId = id; throw; }
