@@ -15,6 +15,12 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 - **Performance - Lifecycle reservations made once per activation.** Schema remediation and tree resize now reserve the tree lifecycle once per grain activation instead of once per slice or phase tick, removing a redundant grain call from every subsequent step. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)
 - **Performance - Audit retention deletes expired runs in one call.** Admin audit retention removes each run of consecutive expired records in a scope with a single range delete instead of one delete per record. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice.Auth`)
 
+### Fixed
+
+- **Replication - Maximal stray backstop no longer wedges the shipper.** A stray-check backstop interval of `TimeSpan.MaxValue` now schedules the next check at `DateTime.MaxValue` instead of throwing from every pump. ([#6318](https://github.com/NSTA1/Orleans.Lattice/pull/6318)) (`Orleans.Lattice.Replication`)
+- **Core - View barriers accept a maximal timeout.** Waiting on a view's sequence or source-head barrier with `TimeSpan.MaxValue` now waits indefinitely instead of throwing `ArgumentOutOfRangeException`. ([#6318](https://github.com/NSTA1/Orleans.Lattice/pull/6318)) (`Orleans.Lattice`)
+- **Auth - Maximal audit retention keeps every record.** An admin audit time-to-live of `TimeSpan.MaxValue` now retains all records instead of failing every retention sweep. ([#6318](https://github.com/NSTA1/Orleans.Lattice/pull/6318)) (`Orleans.Lattice.Auth`)
+
 ### Security
 
 - **Backup - Restore hides which backups exist.** Restore, cold restore, the admission probe and shadow builds now authorize before answering, so a caller without the grant gets one denial naming no tree whether or not the backup id exists. ([#6315](https://github.com/NSTA1/Orleans.Lattice/pull/6315)) (`Orleans.Lattice.Backup`, `Orleans.Lattice.Api.Backup`)
