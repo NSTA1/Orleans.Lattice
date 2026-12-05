@@ -96,7 +96,12 @@ public sealed class SchemaDeadLettersPanelTests : SchemaTestContext
         UseDeadLetters(2);
         Schema.Faults["CountDeadLetters"] = new LatticeAuthorizationDeniedException("denied");
         var cut = Open();
-        cut.WaitUntil(() => Assert.That(cut.Find("[role=tabpanel] .lt-empty__body").TextContent, Is.EqualTo("You are not permitted to count the dead letters.")));
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("[role=tabpanel] .lt-empty__body").TextContent, Is.EqualTo("You are not permitted to count the dead letters."));
+            Assert.That(cut.Find("[role=tabpanel] .lt-schema-status").TextContent, Is.EqualTo("The dead letters were not counted."),
+                "a failed count says so rather than leaving the status blank");
+        });
 
         Schema.Faults.Remove("CountDeadLetters");
         cut.Find("[role=tabpanel] .lt-empty__actions button").Click();
