@@ -27,7 +27,11 @@ internal sealed partial class SchemaPage
     public async Task StopScanAsync()
     {
         await Button("Stop scanning").ClickAsync();
-        await Expect(Content.GetByRole(AriaRole.Alert).Filter(new() { HasText = ScanStoppedText })).ToBeVisibleAsync();
+
+        // A runner on another silo sees the request only at its next heartbeat (10 s by default),
+        // and the tab sees the Cancelled record at its next poll after that.
+        await Expect(Content.GetByRole(AriaRole.Alert).Filter(new() { HasText = ScanStoppedText }))
+            .ToBeVisibleAsync(new() { Timeout = (float)OperationPatience.TotalMilliseconds });
         await Expect(Button("Stop scanning")).ToHaveCountAsync(0);
         await Expect(Button("Scan compliance")).ToBeVisibleAsync();
     }
