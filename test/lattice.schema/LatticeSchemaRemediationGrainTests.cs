@@ -98,6 +98,7 @@ public partial class LatticeSchemaRemediationGrainTests
         public required ILatticeSchemaPolicyProvider PolicyProvider { get; init; }
         public required ILatticeSchemaRegistry SchemaRegistry { get; init; }
         public required FakePersistentState<SchemaRemediationState> State { get; init; }
+        public IGrainFactory GrainFactory { get; init; } = null!;
     }
 
     private static Harness CreateGrain(
@@ -243,6 +244,7 @@ public partial class LatticeSchemaRemediationGrainTests
             PolicyProvider = policyProvider,
             SchemaRegistry = schemaRegistry ?? Substitute.For<ILatticeSchemaRegistry>(),
             State = state,
+            GrainFactory = grainFactory,
         };
     }
 

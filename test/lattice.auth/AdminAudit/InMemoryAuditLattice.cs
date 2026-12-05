@@ -45,6 +45,21 @@ internal sealed class InMemoryAuditLattice
             });
         Lattice.DeleteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(_rows.Remove(call.ArgAt<string>(0))));
+        Lattice.DeleteRangeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var start = call.ArgAt<string>(0);
+                var end = call.ArgAt<string>(1);
+                var doomed = _rows.Keys
+                    .Where(k => string.CompareOrdinal(k, start) >= 0 && string.CompareOrdinal(k, end) < 0)
+                    .ToList();
+                foreach (var key in doomed)
+                {
+                    _rows.Remove(key);
+                }
+
+                return Task.FromResult(doomed.Count);
+            });
         Lattice.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(_rows.TryGetValue(call.ArgAt<string>(0), out var row) ? row.Value : null));
         Lattice.GetManyAsync(Arg.Any<List<string>>(), Arg.Any<CancellationToken>())

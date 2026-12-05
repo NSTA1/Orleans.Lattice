@@ -36,6 +36,36 @@ public partial class TreeResizeGrainTests
     }
 
     [Test]
+    public async Task Phase_ticks_reserve_the_lifecycle_once_per_activation_rather_than_once_per_tick()
+    {
+        var (grain, state, reminderRegistry, factory, _) = CreateGrain();
+        SetupKeepalive(reminderRegistry);
+        state.State.InProgress = true;
+        state.State.Phase = ResizePhase.Snapshot;
+        state.State.NewMaxLeafKeys = 256;
+        state.State.NewMaxInternalChildren = 64;
+        state.State.OperationId = "elide";
+        state.State.ShardCount = ShardCount;
+        state.State.SnapshotTreeId = $"{TreeId}/resized/elide";
+        state.State.OldPhysicalTreeId = TreeId;
+        var snapshot = factory.GetGrain<ITreeSnapshotGrain>(TreeId);
+        snapshot.RunSnapshotSliceAsync().Returns(false, false, true);
+
+        for (var tick = 0; tick < 3; tick++) await grain.ProcessNextPhaseAsync();
+
+        Assert.That(state.State.Phase, Is.EqualTo(ResizePhase.Swap));
+        var deletion = factory.GetGrain<ITreeDeletionGrain>(TreeId);
+        await deletion.Received(1).BeginAliasChangeAsync(state.State.AliasReservationId!);
+
+        // A fresh activation over the same persisted reservation must confirm it again once.
+        var (reactivated, _, reactivatedReminders, reactivatedFactory, _) = CreateGrain(existingState: state);
+        SetupKeepalive(reactivatedReminders);
+        await reactivated.ProcessNextPhaseAsync();
+        await reactivatedFactory.GetGrain<ITreeDeletionGrain>(TreeId).Received(1)
+            .BeginAliasChangeAsync(state.State.AliasReservationId!);
+    }
+
+    [Test]
     public void External_idle_pass_cannot_release_a_control_plane_reservation()
     {
         var services = Substitute.For<IServiceProvider>();

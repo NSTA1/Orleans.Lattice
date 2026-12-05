@@ -195,24 +195,61 @@ internal sealed class AdminAuditReconciler(
         return finalized;
     }
 
-    /// <summary>Removes every final record whose intent is older than <paramref name="cutoff"/>. Pending intents are never aged out.</summary>
+    /// <summary>
+    /// Removes every final record whose intent is older than <paramref name="cutoff"/>. Pending intents are never aged out.
+    /// </summary>
+    /// <remarks>
+    /// The scan is ordered, so expired records form contiguous runs (one per scope in the steady state,
+    /// because a scope sorts oldest first). Each run is removed with one <see cref="ILattice.DeleteRangeAsync"/>
+    /// over <c>[first, last + "\0")</c> rather than one <see cref="ILattice.DeleteAsync"/> per record. A run
+    /// never spans two scopes or any retained key, so every key the range can cover shares the run's scope
+    /// and has ticks between two expired records - it is itself expired, and no pending intent can fall inside it.
+    /// </remarks>
     private static async Task ApplyRetentionAsync(ILattice tree, DateTimeOffset cutoff, CancellationToken cancellationToken)
     {
-        var expired = new List<string>();
+        var runs = new List<(string First, string Last)>();
+        string? runFirst = null;
+        string? runLast = null;
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
             await foreach (var key in tree.ScanKeysAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
             {
                 if (AdminAuditKeys.TryReadTicks(key, out var ticks) && ticks < cutoff.UtcTicks)
                 {
-                    expired.Add(key);
+                    if (runLast is not null && !SameScope(runLast, key))
+                    {
+                        runs.Add((runFirst!, runLast));
+                        runFirst = null;
+                    }
+
+                    runFirst ??= key;
+                    runLast = key;
+                }
+                else if (runLast is not null)
+                {
+                    runs.Add((runFirst!, runLast));
+                    runFirst = null;
+                    runLast = null;
                 }
             }
 
-            foreach (var key in expired)
+            if (runLast is not null)
             {
-                await tree.DeleteAsync(key, cancellationToken).ConfigureAwait(false);
+                runs.Add((runFirst!, runLast));
+            }
+
+            foreach (var (first, last) in runs)
+            {
+                await tree.DeleteRangeAsync(first, string.Concat(last, "\0"), cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    // Two final keys share a scope when their text before the 19-digit ticks is identical.
+    private static bool SameScope(string a, string b)
+    {
+        var scopeA = a.LastIndexOf(AdminAuditKeys.Separator) - 19;
+        var scopeB = b.LastIndexOf(AdminAuditKeys.Separator) - 19;
+        return scopeA == scopeB && a.AsSpan(0, scopeA).SequenceEqual(b.AsSpan(0, scopeB));
     }
 }
