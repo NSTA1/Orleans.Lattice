@@ -128,6 +128,42 @@ public partial class TxRegistryGrainTests
         });
     }
 
+    [Test]
+    public async Task GetRecordedStatusManyAsync_returns_each_stored_verdict_behind_the_mask()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero));
+        var (grain, state) = CreateGrain(retention: TimeSpan.FromMinutes(1), timeProvider: clock);
+        var committed = Guid.NewGuid();
+        var aborted = Guid.NewGuid();
+        var unknown = Guid.NewGuid();
+        await grain.MarkCommittedAsync(committed);
+        await grain.MarkAbortedAsync(aborted);
+        await grain.ForgetAsync(committed);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        var writesBefore = state.WriteCount;
+
+        var recorded = await grain.GetRecordedStatusManyAsync([committed, aborted, unknown]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(recorded, Has.Count.EqualTo(3));
+            Assert.That(recorded[committed], Is.EqualTo(TxStatus.Committed));
+            Assert.That(recorded[aborted], Is.EqualTo(TxStatus.Aborted));
+            Assert.That(recorded[unknown], Is.EqualTo(TxStatus.InFlight));
+            Assert.That(state.WriteCount, Is.EqualTo(writesBefore), "a status read must stay side-effect free");
+        });
+    }
+
+    [Test]
+    public void GetRecordedStatusManyAsync_rejects_a_batch_above_the_probe_bound()
+    {
+        var (grain, _) = CreateGrain();
+        var oversized = Enumerable.Range(0, ITxRegistryGrain.MaxMaintenanceProbeBatchSize + 1).Select(_ => Guid.NewGuid()).ToArray();
+
+        Assert.That(async () => await grain.GetRecordedStatusManyAsync(oversized), Throws.TypeOf<ArgumentOutOfRangeException>());
+        Assert.That(async () => await grain.GetRecordedStatusManyAsync(null!), Throws.ArgumentNullException);
+    }
+
     // ========================================================================
     // Dial-failure route: authoring side and receiver side
     // ========================================================================

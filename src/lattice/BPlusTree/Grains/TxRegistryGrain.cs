@@ -1121,6 +1121,29 @@ internal sealed partial class TxRegistryGrain(
         }
     }
 
+    /// <inheritdoc />
+    public async Task<Dictionary<Guid, TxStatus>> GetRecordedStatusManyAsync(IReadOnlyList<Guid> txids)
+    {
+        ArgumentNullException.ThrowIfNull(txids);
+        if (txids.Count > ITxRegistryGrain.MaxMaintenanceProbeBatchSize)
+            throw new ArgumentOutOfRangeException(nameof(txids));
+        while (true)
+        {
+            var result = new Dictionary<Guid, TxStatus>(txids.Count);
+            foreach (var txid in txids)
+            {
+                result[txid] = state.State.Decisions.TryGetValue(txid, out var recorded)
+                    ? recorded
+                    : TxStatus.InFlight;
+            }
+
+            if (await WhenDurableAsync(txids))
+            {
+                return result;
+            }
+        }
+    }
+
     private async Task<bool> HasUndecidedParticipantsAsync(Guid txid)
     {
         while (true)

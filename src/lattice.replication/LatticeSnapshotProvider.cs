@@ -654,21 +654,37 @@ internal sealed class LatticeSnapshotProvider(
         // value-less row naming it, which keeps the receiver from treating it
         // as purged. A receiver that predates it skips a row with no value.
         await crossTreeNames.PrefetchAsync(snap0?.Keys ?? Enumerable.Empty<Guid>()).ConfigureAwait(false);
-        foreach (var (txid, decided) in snap0?.ToList() ?? [])
+        var decisionRows = snap0?.ToList() ?? [];
+
+        // The aged-out Indeterminate rows are resolved to their recorded
+        // verdicts in one batched read per owning registry key before the rows
+        // are yielded, in the order the rows are then shipped.
+        List<Guid>? indeterminate = null;
+        foreach (var (txid, decided) in decisionRows)
+        {
+            if (decided == TxStatus.Indeterminate && recordedResolved.Add(txid))
+            {
+                (indeterminate ??= new List<Guid>()).Add(txid);
+            }
+        }
+
+        var recordedRows = indeterminate is null
+            ? null
+            : await Orleans.Lattice.BPlusTree.Grains.TxRegistryFanOut
+                .GetRecordedStatusManyAsync(_grainFactory, treeName, indeterminate)
+                .ConfigureAwait(false);
+
+        foreach (var (txid, decided) in decisionRows)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var status = decided;
-            if (status == TxStatus.Indeterminate && recordedResolved.Add(txid))
+            if (status == TxStatus.Indeterminate
+                && recordedRows is not null
+                && recordedRows.TryGetValue(txid, out var recorded)
+                && recorded is TxStatus.Committed or TxStatus.Aborted)
             {
-                var recorded = await Orleans.Lattice.BPlusTree.Grains.TxRegistryRouting
-                    .GetRegistry(_grainFactory, treeName, txid)
-                    .GetRecordedStatusAsync(txid)
-                    .ConfigureAwait(false);
-                if (recorded is TxStatus.Committed or TxStatus.Aborted)
-                {
-                    snap0![txid] = recorded;
-                    status = recorded;
-                }
+                snap0![txid] = recorded;
+                status = recorded;
             }
 
             if (status is TxStatus.Committed or TxStatus.Aborted)
@@ -701,19 +717,30 @@ internal sealed class LatticeSnapshotProvider(
         // the prepared rows on the receiver, which would serve the saga split.
         // So every saga shipped as prepared rows is re-read once the passes are
         // done, and a decision recorded meanwhile ships as a decision row too.
+        // The re-reads are one batched read per owning registry key, taken
+        // after the passes; a saga deciding after it is caught by the
+        // completion step's snap1, which is taken later still.
+        List<Guid>? undecided = null;
         foreach (var txid in preparedSagas)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             if (snap0 is not null && snap0.TryGetValue(txid, out var known) && known is TxStatus.Committed or TxStatus.Aborted)
             {
                 continue;
             }
 
-            var recorded = await Orleans.Lattice.BPlusTree.Grains.TxRegistryRouting
-                .GetRegistry(_grainFactory, treeName, txid)
-                .GetRecordedStatusAsync(txid)
+            (undecided ??= new List<Guid>()).Add(txid);
+        }
+
+        var lateRecorded = undecided is null
+            ? null
+            : await Orleans.Lattice.BPlusTree.Grains.TxRegistryFanOut
+                .GetRecordedStatusManyAsync(_grainFactory, treeName, undecided)
                 .ConfigureAwait(false);
-            if (recorded is TxStatus.Committed or TxStatus.Aborted)
+
+        foreach (var txid in undecided ?? [])
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (lateRecorded!.TryGetValue(txid, out var recorded) && recorded is TxStatus.Committed or TxStatus.Aborted)
             {
                 lateDecided.Add(txid);
                 yield return await crossTreeNames.NameAsync(new SnapshotEntry
@@ -802,7 +829,24 @@ internal sealed class LatticeSnapshotProvider(
             .ConfigureAwait(false);
 
         var committedLate = new HashSet<Guid>();
-        foreach (var (txid, decided) in snap1?.ToList() ?? [])
+        var snap1Rows = snap1?.ToList() ?? [];
+        List<Guid>? snap1Indeterminate = null;
+        foreach (var (txid, decided) in snap1Rows)
+        {
+            if (decided == TxStatus.Indeterminate
+                && !(snap0 is not null && snap0.TryGetValue(txid, out var atOpen) && atOpen is TxStatus.Committed or TxStatus.Aborted))
+            {
+                (snap1Indeterminate ??= new List<Guid>()).Add(txid);
+            }
+        }
+
+        var snap1Recorded = snap1Indeterminate is null
+            ? null
+            : await Orleans.Lattice.BPlusTree.Grains.TxRegistryFanOut
+                .GetRecordedStatusManyAsync(_grainFactory, treeName, snap1Indeterminate)
+                .ConfigureAwait(false);
+
+        foreach (var (txid, decided) in snap1Rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (snap0 is not null && snap0.TryGetValue(txid, out var atOpen) && atOpen is TxStatus.Committed or TxStatus.Aborted)
@@ -813,10 +857,7 @@ internal sealed class LatticeSnapshotProvider(
             var status = decided;
             if (status == TxStatus.Indeterminate)
             {
-                status = await Orleans.Lattice.BPlusTree.Grains.TxRegistryRouting
-                    .GetRegistry(_grainFactory, treeName, txid)
-                    .GetRecordedStatusAsync(txid)
-                    .ConfigureAwait(false);
+                status = snap1Recorded!.TryGetValue(txid, out var recorded) ? recorded : TxStatus.InFlight;
             }
 
             if (status is not (TxStatus.Committed or TxStatus.Aborted))
