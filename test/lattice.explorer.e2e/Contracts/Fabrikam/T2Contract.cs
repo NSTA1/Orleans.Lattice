@@ -104,7 +104,7 @@ public sealed class T2Contract() : ChapterContract("T2")
         {
             await ContractWait.UntilAsync("acme's metered tree count to reach its quota", async () =>
             {
-                copies = await PhysicalCopiesAsync(adaInAcme, ContractFacades.Of(context).TreeAdmin, trees);
+                copies = await PhysicalCopiesAsync(adaInAcme, hal.TreeAdmin, trees);
                 var usage = await hal.TenantAdmin.GetTenantQuotaUsageAsync(Names.Tenants.Acme);
                 observed = usage.HasUsage ? usage.TreeCount.Usage : null;
                 return observed == logical + copies;
