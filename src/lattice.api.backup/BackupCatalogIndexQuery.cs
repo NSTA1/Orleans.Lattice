@@ -243,12 +243,16 @@ internal sealed class BackupCatalogIndexQuery
         // included: a base an increment builds on is still a restorable backup the
         // caller must be able to find, filter for, choose as a base and delete
         // (issue #5450). The chain is described per backup, not by hiding rows.
-        if (!MatchesFilters(members, request))
+        // Cheap pre-filter over every member, so a group that cannot match is
+        // dropped before any catalog read or authorization call. It is a necessary
+        // condition only: the authoritative match is re-evaluated below over the
+        // members the caller may read.
+        if (!MatchesFilters(members, request, includeCreated: false))
         {
             return;
         }
 
-        var manifests = new List<BackupManifest>();
+        var visible = new List<(BackupCatalogIndexRow Row, BackupManifest Manifest)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in members)
         {
@@ -273,6 +277,20 @@ internal sealed class BackupCatalogIndexQuery
                 continue;
             }
 
+            visible.Add((row, manifest));
+        }
+
+        // The filters are matched against readable members only. Matching them
+        // over the whole set would let a caller who can read one member probe a
+        // hidden member's tree, kind or capture time through which sets come back.
+        if (visible.Count == 0 || !MatchesFilters(visible.ConvertAll(static v => v.Row), request, includeCreated: true))
+        {
+            return;
+        }
+
+        var manifests = new List<BackupManifest>();
+        foreach (var (row, manifest) in visible)
+        {
             // Sink liveness: a catalogued backup whose sink manifest is gone (store
             // drift after a non-clean restart) is unresolvable and must not be
             // offered as a base or restore point, even though its catalog row - and
@@ -299,7 +317,7 @@ internal sealed class BackupCatalogIndexQuery
         }
     }
 
-    private static bool MatchesFilters(List<BackupCatalogIndexRow> members, BackupCatalogRequest request)
+    private static bool MatchesFilters(List<BackupCatalogIndexRow> members, BackupCatalogRequest request, bool includeCreated)
     {
         if (request.NamePrefix is { Length: > 0 } namePrefix
             && !members[0].DisplayName.StartsWith(namePrefix, StringComparison.OrdinalIgnoreCase))
@@ -318,7 +336,7 @@ internal sealed class BackupCatalogIndexQuery
             return false;
         }
 
-        if (request.CreatedPrefix is { Length: > 0 } createdPrefix)
+        if (includeCreated && request.CreatedPrefix is { Length: > 0 } createdPrefix)
         {
             var created = members[0].CreatedAtUtc;
             foreach (var row in members)
