@@ -3628,14 +3628,7 @@ internal sealed partial class BPlusLeafGrain(
     /// </summary>
     private static long BirthPhaseMark(string kind, string phase, long start)
     {
-        if (start == 0L)
-        {
-            return 0L;
-        }
-
-        var now = Stopwatch.GetTimestamp();
-        AwaitDiagnostics.Add(string.Concat(kind, phase, ".us"), (long)Stopwatch.GetElapsedTime(start, now).TotalMicroseconds);
-        return now;
+        return start == 0L ? 0L : AwaitDiagnostics.MarkPhaseMicroseconds(string.Concat(kind, phase, ".us"), start);
     }
 
     /// <summary>

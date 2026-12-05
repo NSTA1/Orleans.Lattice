@@ -72,6 +72,22 @@ public sealed class AwaitDiagnosticsTests
     }
 
     [Test]
+    public void MarkPhase_returns_zero_for_a_zero_start()
+    {
+        Assert.That(AwaitDiagnostics.MarkPhaseMicroseconds("phase.us", 0L), Is.EqualTo(0L));
+        Assert.That(AwaitDiagnostics.MarkPhaseMilliseconds("phase.ms", 0L), Is.EqualTo(0L));
+    }
+
+    [Test]
+    public void MarkPhase_returns_a_fresh_timestamp_for_a_nonzero_start()
+    {
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        Assert.That(AwaitDiagnostics.MarkPhaseMicroseconds("phase.us", start), Is.GreaterThanOrEqualTo(start));
+        Assert.That(AwaitDiagnostics.MarkPhaseMilliseconds("phase.ms", start), Is.GreaterThanOrEqualTo(start));
+    }
+
+    [Test]
     public void A_census_report_writes_only_the_names_whose_count_moved()
     {
         var moving = AwaitDiagnostics.NewCensusCell();
