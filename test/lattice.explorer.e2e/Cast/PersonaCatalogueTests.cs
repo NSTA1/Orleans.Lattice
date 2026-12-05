@@ -45,7 +45,7 @@ public sealed class PersonaCatalogueTests
             Assert.That(Personas.All.Select(persona => persona.Id), Is.Unique);
             Assert.That(Personas.All.Select(persona => persona.Password), Is.Unique);
             Assert.That(Personas.All.Select(persona => persona.DisplayName), Is.Unique);
-            Assert.That(Personas.All, Has.Count.EqualTo(12));
+            Assert.That(Personas.All, Has.Count.EqualTo(13));
         });
     }
 
