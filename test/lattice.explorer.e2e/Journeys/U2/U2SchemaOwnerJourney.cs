@@ -189,8 +189,9 @@ public sealed class U2SchemaOwnerJourney : JourneyChapter
         {
             await schema.OpenTreeAsync(archive);
             await schema.OpenRuleBuilderAsync(existing: false);
-            await schema.ComposeRuleAsync("total", "Number range");
-            await schema.Composer.GetByLabel("Smallest", new() { Exact = true }).FillAsync("0");
+            // The archive was imported from CSV, so its totals are JSON text: a Number range rule
+            // would refuse every value. A presence rule is one the archive already meets.
+            await schema.ComposeRuleAsync("total", "Required");
             await Expect(schema.ComposerReads).ToContainTextAsync("total");
             await schema.CommitRuleAsync("Add rule", rules: 1);
             await step.SubstepAsync("set-policy", "Set a policy on the archive: one rule");
