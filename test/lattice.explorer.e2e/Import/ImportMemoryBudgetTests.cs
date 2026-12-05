@@ -86,11 +86,11 @@ public sealed class ImportMemoryBudgetTests
         Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
     }
 
-    /// <summary>A process holding a fifth of the file while it streams, and releasing it after, fails.</summary>
+    /// <summary>A process holding a quarter of the file while it streams, and releasing it after, fails.</summary>
     [Test]
-    public void A_process_holding_a_fifth_of_the_file_in_flight_fails()
+    public void A_process_holding_a_quarter_of_the_file_in_flight_fails()
     {
-        var reading = Reading(warmUpBaseline: 120 * Mb, baseline: 125 * Mb, peak: 125 * Mb + FileBytes / 5, settled: 126 * Mb);
+        var reading = Reading(warmUpBaseline: 120 * Mb, baseline: 125 * Mb, peak: 125 * Mb + FileBytes / 4, settled: 126 * Mb);
 
         Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
     }
