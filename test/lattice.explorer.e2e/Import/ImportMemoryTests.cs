@@ -19,7 +19,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// No process's live managed heap may peak more than <see cref="ImportMemoryBudget.InFlightCeilingBytes"/>
 /// above the heap it settles to before and after the import, which no process could manage if
 /// any hop - the browser upload, the Explorer's reader and channel, the gateway, or a silo's
-/// streaming handler - held the file, or any fixed fraction of it above a sixth; and none may
+/// streaming handler - held the file, or any fixed fraction of it above a quarter; and none may
 /// keep more than <see cref="ImportMemoryBudget.KeptCeilingBytes"/> across the warm-up and the
 /// import together (see <see cref="ImportMemoryBudget"/>).
 /// </summary>
@@ -79,7 +79,7 @@ public sealed class ImportMemoryTests
     /// an import streams. The import's own budget is far smaller - the Explorer's channel of
     /// 1,024 entries, and a batch of 256 upsert records (1 MB) or a chunk of 1,000 seed entries
     /// in flight per hop - so the ceiling leaves room for a few batches queued on each hop,
-    /// while staying a sixth of the file.
+    /// while staying under a quarter of the file.
     /// </summary>
     public const long LiveHeapCeilingBytes = ImportMemoryBudget.InFlightCeilingBytes;
 
@@ -160,7 +160,7 @@ public sealed class ImportMemoryTests
         await olivia.SubstepAsync("file-chosen", "A 200 MB NDJSON file is chosen; the key comes from /id and the value from /n");
 
         var growth = await MeasureAsync(olivia, dialog, "Seed tree", lines, "seed-progress", "The seed streams the file: the pre-flight pass checks its order before anything is written", KeptFrom(warmUpReadings));
-        await olivia.SubstepAsync("succeeded", $"Seeded {ImportFiles.Count(lines)} entries; no process held 32 MB of the file in flight");
+        await olivia.SubstepAsync("succeeded", $"Seeded {ImportFiles.Count(lines)} entries; no process held 48 MB of the file in flight");
 
         growth = WithWarmUp(growth, warmUpReadings);
         var (found, missing) = await FindEveryKeyAsync(SeedTree, Enumerable.Range(0, lines).Select(line => $"bulk/{line:D8}"));
@@ -220,7 +220,7 @@ public sealed class ImportMemoryTests
         await olivia.SubstepAsync("file-chosen", "A 200 MB NDJSON file of whole order records is chosen for an upsert");
 
         var growth = await MeasureAsync(olivia, dialog, "Import", lines, "upsert-progress", "The upsert streams every record through the gateway to the silos, a batch at a time", KeptFrom(warmUpReadings));
-        await olivia.SubstepAsync("succeeded", $"Wrote {ImportFiles.Count(lines)} records; no process held 32 MB of the file in flight");
+        await olivia.SubstepAsync("succeeded", $"Wrote {ImportFiles.Count(lines)} records; no process held 48 MB of the file in flight");
 
         growth = WithWarmUp(growth, warmUpReadings);
         var (found, _) = await FindEveryKeyAsync(UpsertTree, Enumerable.Range(0, UpsertKeys).Select(key => $"order/{key:D6}"));
