@@ -68,6 +68,26 @@ public sealed partial class ShellPage
     /// <summary>The toast messages on screen.</summary>
     public ILocator Toasts => Page.Locator(".lt-toast .lt-toast__message");
 
+    /// <summary>
+    /// Dismisses every toast on screen. Below the compact breakpoint a toast overlays the
+    /// content and intercepts clicks on the controls beneath it.
+    /// </summary>
+    public async Task DismissToastsAsync()
+    {
+        var dismiss = Page.Locator(".lt-toasts .lt-toast").GetByRole(AriaRole.Button);
+        for (var count = await dismiss.CountAsync(); count > 0; count = await dismiss.CountAsync())
+        {
+            try
+            {
+                await dismiss.First.ClickAsync(new() { Timeout = 5_000 });
+            }
+            catch (PlaywrightException)
+            {
+                // The toast expired on its own between the count and the click.
+            }
+        }
+    }
+
     /// <summary>The live region's latest announcement: read by a screen reader, never drawn.</summary>
     public ILocator Announcement => Page.Locator(".lt-toasts > .lt-visually-hidden");
 

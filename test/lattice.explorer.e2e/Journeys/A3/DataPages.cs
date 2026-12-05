@@ -40,7 +40,19 @@ internal sealed class DataPages(ShellPage shell)
             var row = Content.Locator(".lt-table-list__row").Filter(new() { Has = Page.Locator(".lt-compact-row__primary", new() { HasText = name }) }).First;
             await Expect(row).ToBeVisibleAsync(new() { Timeout = 60_000 });
             await row.GetByRole(AriaRole.Button).First.ClickAsync();
-            await Page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Link, new() { Name = $"Open {name}", Exact = true }).ClickAsync();
+            var dialog = Page.GetByRole(AriaRole.Dialog);
+            await dialog.GetByRole(AriaRole.Link, new() { Name = $"Open {name}", Exact = true }).First.ClickAsync();
+            // A link that selects within the same page (a tag index) leaves the sheet open over it.
+            try
+            {
+                await Expect(dialog).ToBeHiddenAsync(new() { Timeout = 3_000 });
+            }
+            catch (PlaywrightException)
+            {
+                await Page.Keyboard.PressAsync("Escape");
+                await Expect(dialog).ToBeHiddenAsync();
+            }
+
             return;
         }
 

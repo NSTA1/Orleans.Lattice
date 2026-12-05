@@ -140,7 +140,8 @@ internal sealed class AppsCataloguePage(ShellPage shell)
         {
             // The compact list renders no row links: the row button opens a dialog carrying the row actions.
             await Row(displayName, source).GetByRole(AriaRole.Button).First.ClickAsync();
-            await Page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Link, new() { Name = name, Exact = true }).ClickAsync();
+            // The dialog repeats the action in its details list and its action bar.
+            await Page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Link, new() { Name = name, Exact = true }).First.ClickAsync();
         }
         else
         {

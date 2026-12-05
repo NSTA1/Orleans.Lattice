@@ -153,6 +153,7 @@ internal sealed class RulesListPage(ShellPage shell)
     /// <summary>Opens the <b>New rule</b> dialog.</summary>
     public async Task<RuleEditorDialog> NewRuleAsync()
     {
+        await shell.DismissToastsAsync();
         await Content.GetByRole(AriaRole.Button, new() { Name = "New rule", Exact = true }).ClickAsync();
         var dialog = new RuleEditorDialog(Page, Page.GetByRole(AriaRole.Dialog, new() { Name = "New rule" }));
         await Expect(dialog.Form).ToBeVisibleAsync();
