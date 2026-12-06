@@ -95,10 +95,27 @@ public sealed partial class ClusterAreaTests
     }
 
     [Test]
-    public async Task A_transient_failure_is_unavailable_and_not_remembered()
+    public async Task A_transient_failure_is_unchecked_and_not_remembered()
     {
         _admin.GetStorageUsageAsync(false, Arg.Any<CancellationToken>())
             .Returns(_ => throw new TimeoutException(), _ => Task.FromResult(new ClusterStorageUsageSummary { TreeCount = 3 }));
+        var area = CreateArea();
+
+        var first = await area.GetAvailabilityAsync(CancellationToken.None);
+        var second = await area.GetAvailabilityAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.EqualTo(AreaAvailability.Unchecked));
+            Assert.That(second, Is.EqualTo(AreaAvailability.Visible));
+        });
+    }
+
+    [Test]
+    public async Task A_definite_failure_is_unavailable_and_not_remembered()
+    {
+        _admin.GetStorageUsageAsync(false, Arg.Any<CancellationToken>())
+            .Returns(_ => throw new InvalidOperationException("broken"), _ => Task.FromResult(new ClusterStorageUsageSummary { TreeCount = 3 }));
         var area = CreateArea();
 
         var first = await area.GetAvailabilityAsync(CancellationToken.None);

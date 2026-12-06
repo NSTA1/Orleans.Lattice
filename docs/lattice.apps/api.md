@@ -98,6 +98,7 @@ The following inventory includes directly declared public members and overloads,
 - `BridgeConsentRequired = 19`
 - `AppRoleBindingTenantMismatch = 20`
 - `Saturated = 21`
+- `TimedOut = 22`
 
 ### `Orleans.Lattice.Apps.AppActivationOperation`
 

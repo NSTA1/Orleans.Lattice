@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.Api.Apps;
 using Orleans.Lattice.Api.Schema;
+using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.Core.Authentication;
 using Orleans.Lattice.Explorer.Core.Configuration;
 using Orleans.Lattice.Explorer.Core.Connection;
@@ -20,6 +21,7 @@ internal sealed class SchemaFacades(IServiceProvider services)
     private readonly Lazy<ILatticeSchemaOperations?> _schemaOperations = new(services.GetShellFacade<ILatticeSchemaOperations>);
     private readonly Lazy<ILatticeSchemaComplianceOperations?> _compliance = new(services.GetShellFacade<ILatticeSchemaComplianceOperations>);
     private readonly Lazy<ILatticeAppsControl?> _apps = new(services.GetShellFacade<ILatticeAppsControl>);
+    private readonly Lazy<ILatticeTreeAdmin?> _treeAdmin = new(services.GetShellFacade<ILatticeTreeAdmin>);
     private readonly Lazy<IExplorerSession?> _session = new(services.GetService<IExplorerSession>);
     private readonly Lazy<IExplorerAuthSession?> _auth = new(services.GetService<IExplorerAuthSession>);
     private readonly Lazy<ILatticeActiveTenantProvider?> _tenant = new(services.GetService<ILatticeActiveTenantProvider>);
@@ -56,6 +58,12 @@ internal sealed class SchemaFacades(IServiceProvider services)
 
     /// <summary>The apps control facade, read only for manifest schema declarations; <see langword="null"/> when absent.</summary>
     public ILatticeAppsControl? Apps => _apps.Value;
+
+    /// <summary>
+    /// The tree administration facade, asked whether a tree the catalogue does not list
+    /// exists; <see langword="null"/> when the head serves none.
+    /// </summary>
+    public ILatticeTreeAdmin? TreeAdmin => _treeAdmin.Value;
 
     /// <summary>Core's session, whose connection lists the trees.</summary>
     public IExplorerSession? Session => _session.Value;

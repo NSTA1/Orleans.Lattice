@@ -156,19 +156,24 @@ internal sealed class AppActivationEngine
 
     private static string Describe(Exception ex) => string.Concat(ex.GetType().Name, ": ", ex.Message);
 
-    // Storage back-pressure is transient, so it is reported as Saturated rather than as the step's own
-    // failure; the caller then surfaces it as retryable instead of as a failed precondition.
+    // Storage back-pressure and in-cluster timeouts are transient, so they are reported as Saturated or
+    // TimedOut rather than as the step's own failure; the caller then surfaces them as retryable or
+    // outcome-unknown instead of as a failed precondition. Saturation wins when both are in the chain,
+    // because it states that nothing was applied.
     internal static AppActivationFailure Classify(Exception ex, AppActivationFailure fallback)
     {
+        var timedOut = false;
         for (var current = ex; current is not null; current = current.InnerException)
         {
             if (current is LatticeSaturatedException)
             {
                 return AppActivationFailure.Saturated;
             }
+
+            timedOut |= current is TimeoutException;
         }
 
-        return fallback;
+        return timedOut ? AppActivationFailure.TimedOut : fallback;
     }
 
     private static AppActivationFailure MapRegistryError(AppRegistryTransitionError error) => error switch
@@ -652,7 +657,8 @@ internal sealed class AppActivationEngine
         {
             if (failed.Failure is AppActivationFailure.TreeProvisioningFailed or AppActivationFailure.RulePersistenceFailed
                 or AppActivationFailure.ReplicationModeChangeRejected or AppActivationFailure.ReplicationPreconditionFailed
-                or AppActivationFailure.ReplicationEnrolmentFailed or AppActivationFailure.Saturated)
+                or AppActivationFailure.ReplicationEnrolmentFailed or AppActivationFailure.Saturated
+                or AppActivationFailure.TimedOut)
             {
                 return failed;
             }

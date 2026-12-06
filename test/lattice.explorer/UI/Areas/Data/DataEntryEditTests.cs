@@ -310,6 +310,32 @@ public sealed class DataEntryEditTests : DataTestContext
     }
 
     [Test]
+    public void Delete_reports_itself_when_its_live_change_reloads_the_entry_first()
+    {
+        // #6400: the delete's own change reaches the live feed, bumps the entry's version
+        // and reloads it while the delete call is still returning; that reload must not
+        // swallow the delete's outcome.
+        Client.WithTree(Tree, keys: 2);
+        Writer.TreeRights[Tree] = (true, true);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Writer.DeleteLanded = _ => release.Task;
+        var cut = RenderAt("data/orders?key=key%2F0001");
+        cut.WaitUntil(() => Assert.That(Client.OpenFeeds, Is.EqualTo(1)));
+        cut.WaitUntil(() => Button(cut, "Delete..."));
+        Button(cut, "Delete...").Click();
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-confirm__name").TextContent, Is.EqualTo("key/0001")));
+        Confirm(cut, "key/0001");
+        cut.WaitUntil(() => Assert.That(Writer.Writes, Does.Contain("delete:key/0001")));
+        var reads = Client.Calls.Count(call => call == "GetEntryAsync:key/0001");
+
+        Client.Feeds[^1].Writer.TryWrite(FakeStateClient.Change(Tree, "key/0001"));
+        cut.WaitUntil(() => Assert.That(Client.Calls.Count(call => call == "GetEntryAsync:key/0001"), Is.GreaterThan(reads)));
+        release.SetResult();
+
+        cut.WaitUntil(() => Assert.That(ToastService.Toasts.Select(t => t.Message), Does.Contain("Entry key/0001 deleted.")));
+    }
+
+    [Test]
     public void A_crdt_value_is_not_edited_here()
     {
         Client.WithTree(Tree);

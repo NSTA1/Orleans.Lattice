@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using Orleans.Lattice.Schema;
 using Orleans.Lattice.Explorer.UI.Design.Components;
+using Orleans.Lattice.Explorer.UI.Navigation;
 
 namespace Orleans.Lattice.Explorer.UI.Areas.Schema;
 
@@ -17,6 +18,12 @@ public partial class SchemaDeadLettersPanel : IDisposable
     /// <summary>The most characters of a key the table shows before clipping it.</summary>
     public const int KeyCharacters = 96;
 
+    /// <summary>How many times the count is asked for before a transient fault is shown.</summary>
+    internal const int CountAttempts = 3;
+
+    /// <summary>The pause before the first retry; each later retry waits proportionally longer.</summary>
+    internal static readonly TimeSpan CountRetryDelay = TimeSpan.FromSeconds(1);
+
     private readonly ComponentLifetime _lifetime = new();
     private IReadOnlyList<LatticeSchemaDeadLetterEntry>? _entries;
     private string? _loadedTree;
@@ -31,6 +38,9 @@ public partial class SchemaDeadLettersPanel : IDisposable
 
     [Inject]
     internal SchemaFacades Facades { get; set; } = default!;
+
+    [Inject]
+    internal TimeProvider Time { get; set; } = default!;
 
     private string CountText => _count switch
     {
@@ -81,7 +91,20 @@ public partial class SchemaDeadLettersPanel : IDisposable
         _error = null;
         try
         {
-            _count = await Facades.RequireSchema().CountDeadLettersAsync(workspace.TreeId, _lifetime.Token);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    _count = await Facades.RequireSchema().CountDeadLettersAsync(workspace.TreeId, _lifetime.Token);
+                    break;
+                }
+                catch (Exception exception) when (attempt < CountAttempts && !_lifetime.IsLeft && AreaProbeFaults.IsTransient(exception))
+                {
+                    // A transient fault (a loaded silo, a dropped call) is not an answer; the
+                    // count is a read, so ask again before telling the operator it failed.
+                    await Task.Delay(CountRetryDelay * attempt, Time, _lifetime.Token);
+                }
+            }
         }
         catch (OperationCanceledException) when (_lifetime.IsLeft)
         {
