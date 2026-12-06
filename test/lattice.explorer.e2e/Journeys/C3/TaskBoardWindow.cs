@@ -68,7 +68,8 @@ internal sealed class TaskBoardWindow(IPage page)
     public async Task<bool> MoveIsWithdrawnAsync()
     {
         var before = await Status.TextContentAsync() ?? string.Empty;
-        await Board.Locator("#tb-detail-actions [data-move]:visible").First.ClickAsync();
+        // The board hides the button for the task's own column; moving there is a silent no-op.
+        await Board.Locator("#tb-detail-actions [data-move]:not([hidden])").First.ClickAsync();
         var refused = Status.Filter(new() { HasTextRegex = new Regex(@"\((denied|unavailable)\)") });
         var answered = Status.Filter(new() { HasNotTextRegex = new Regex("^" + Regex.Escape(before) + "$") });
         if (!await EitherVisibleAsync(answered, TimeSpan.FromSeconds(30)))
