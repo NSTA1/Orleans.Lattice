@@ -132,6 +132,17 @@ internal interface ICrossClusterSagaCoordinatorGrain : IGrainWithStringKey
     Task<bool> IsCompleteAsync();
 
     /// <summary>
+    /// Discards a <see cref="CrossClusterSagaPhase.Completed"/> verdict before
+    /// its retention window ends, so the next <see cref="BeginAsync"/> starts a
+    /// new run of this saga id instead of re-attaching to the finished one
+    /// (issue #6383). The dispatcher calls it when a completed restore's
+    /// effect no longer stands, for example after it was reverted. Has no
+    /// effect, and returns <c>false</c>, while the saga is in flight or was
+    /// never started; returns <c>true</c> when a completed verdict was retired.
+    /// </summary>
+    Task<bool> RetireCompletedAsync();
+
+    /// <summary>
     /// The saga's durable decision, answered to a prepared participant whose
     /// cutover-fence timer expired (issue #4637), so it commits or compensates
     /// on the coordinator's decision and never on its timer alone.

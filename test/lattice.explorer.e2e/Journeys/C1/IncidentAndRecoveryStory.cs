@@ -25,8 +25,6 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
     private const string Archive = Names.Trees.FactoryOrdersArchive;
     private const uint TargetVersion = 2;
 
-    private static readonly KnownDefect RestoreAgainKeepsRevertedData = new KnownDefect("#6339", "restoring the same backup again after a shadow-cutover revert reports success but keeps serving the reverted tree's data");
-
     private readonly C1Steps _steps = new();
     private PersonaSession? _olivia;
     private WrongPrice? _affected;
@@ -189,11 +187,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await RestoreBaselineFromUiAsync("again");
 
         var west = new DataTreePage(Olivia);
-        await RestoreAgainKeepsRevertedData.ReproducesAsync(async () =>
-        {
-            await west.OpenKeysAsync(Orders, Affected.Key);
-            await west.ExpectKeyWithTotalAsync(Affected.Key, Affected.Total);
-        });
+        await west.ExpectKeyGoneAsync(Orders, Affected.Key);
         await _steps.CaptureAsync(Olivia, "restored", $"factory-orders should be the baseline again, with {Affected.Key} gone");
 
         await using var priya = await Estate.SignInAsAsync(Personas.Priya);
