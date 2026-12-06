@@ -108,8 +108,16 @@ internal sealed class ExplorerTenantSwitch
             return TenantSwitchChoices.None;
         }
 
-        if (_last is { } last && last.Key == key && last.Choices.SameAs(read))
+        if (_last is { } last && last.Choices.SameAs(read))
         {
+            // The same offer read under a new key (the caller observed after
+            // sign-in, say) keeps its instance: a new one is a new source, which
+            // empties an open field's list under the pointer (#6426).
+            if (last.Key != key)
+            {
+                _last = last with { Key = key };
+            }
+
             return last.Choices;
         }
 
