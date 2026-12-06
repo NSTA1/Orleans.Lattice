@@ -32,6 +32,13 @@ internal sealed class FakeArea : IExplorerArea
     /// <inheritdoc />
     public bool IsTenantScoped { get; init; } = true;
 
+    /// <summary>Whether an address in the area follows the active tenant; <see cref="IsTenantScoped"/> unless the test says otherwise.</summary>
+    public Func<Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress, bool>? ScopedAt { get; init; }
+
+    /// <inheritdoc />
+    public bool IsTenantScopedAt(Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress address) =>
+        ScopedAt?.Invoke(address) ?? IsTenantScoped;
+
     /// <inheritdoc />
     public IAddressCompletionSource? Completions { get; init; }
 

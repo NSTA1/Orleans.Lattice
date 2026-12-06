@@ -134,13 +134,20 @@ internal sealed class ExplorerTenantSwitch
         }
 
         var current = _navigator.Current ?? ExplorerAddress.Home;
-        if (_navigator.IsTenantScoped(current))
+        var rerooted = _navigator.ReRoot(current, tenant);
+        if (_navigator.IsTenantScoped(current) && _navigator.IsTenantScoped(rerooted))
         {
             // The layout resolves the re-rooted address through the operator-gated
             // switch, and announces a refusal, exactly as for a typed t/{tenant}.
-            _navigator.NavigateTo(_navigator.ReRoot(current, tenant));
+            _navigator.NavigateTo(rerooted);
             return TenantSwitchOutcome.Navigated;
         }
+
+        // A re-rooted address that is no longer tenant-scoped (the reserved default
+        // tenant's workspace root, /t/default/tenancy) canonicalises without its
+        // tenant, so the layout would never switch; switch in place instead and
+        // move to it.
+        var destination = _navigator.IsTenantScoped(current) ? rerooted : current;
 
         if (!await _tenancy.TrySwitchAsync(tenant, cancellationToken).ConfigureAwait(true))
         {
@@ -153,7 +160,7 @@ internal sealed class ExplorerTenantSwitch
         // layout is asked to synchronise with the new tenant without moving.
         await _tenancy.RefreshAsync(cancellationToken).ConfigureAwait(true);
         _toasts.Announce(ExplorerNavigator.SwitchedNotice(tenant));
-        _navigator.NavigateTo(current, replace: true);
+        _navigator.NavigateTo(destination, replace: ReferenceEquals(destination, current));
         return TenantSwitchOutcome.Switched;
     }
 

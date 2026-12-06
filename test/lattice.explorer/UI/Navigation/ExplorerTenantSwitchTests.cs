@@ -197,6 +197,33 @@ public sealed class ExplorerTenantSwitchTests
     }
 
     [Test]
+    public async Task Switching_to_default_at_a_workspace_root_switches_in_place_and_moves_to_the_directory()
+    {
+        var tenancyArea = new FakeArea("tenancy", "Tenancy", 3)
+        {
+            ScopedAt = address => address.Tenant is { } tenant && (address.HasPath || tenant != "default"),
+        };
+        var tenancy = Tenancy();
+        var navigator = new ExplorerNavigator(
+            _navigation,
+            new ExplorerAreaDirectory([_data, _cluster, tenancyArea], new ExplorerChromeOptions(), new ManualTimeProvider()),
+            tenancy);
+        _navigation.NavigateTo("t/acme/tenancy");
+        _navigation.Navigations.Clear();
+
+        var outcome = await new ExplorerTenantSwitch(tenancy, navigator, _toasts, _auth, new ShellAssertedTenant(new AssertedFromView(_view)))
+            .SwitchAsync("default");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome, Is.EqualTo(TenantSwitchOutcome.Switched), "a re-root the address drops would never switch (#6421)");
+            Assert.That(_view.ActiveTenant, Is.EqualTo(new ExplorerTenantId("default")));
+            Assert.That(_navigation.Navigations.Single(), Is.EqualTo(("tenancy", false)));
+            Assert.That(_toasts.Announcement?.Message, Is.EqualTo(ExplorerNavigator.SwitchedNotice("default")));
+        });
+    }
+
+    [Test]
     public async Task Switching_at_a_cluster_wide_address_stays_there_and_switches_in_place()
     {
         _navigation.NavigateTo("cluster/shards");
