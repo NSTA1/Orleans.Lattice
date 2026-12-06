@@ -42,6 +42,7 @@ public sealed class LatticeOptionsValidatorTimerCeilingTests
         (nameof(LatticeOptions.DigestPublishTimeout), (o, v) => o.DigestPublishTimeout = v),
         (nameof(LatticeOptions.EmptyTreeProbeBudget), (o, v) => o.EmptyTreeProbeBudget = v),
         (nameof(LatticeOptions.StarvationDriveBudget), (o, v) => o.StarvationDriveBudget = v),
+        (nameof(LatticeOptions.LeafReplayBarrierWaitBudget), (o, v) => o.LeafReplayBarrierWaitBudget = v),
         (nameof(LatticeOptions.SetManyFanOutBudget), (o, v) => o.SetManyFanOutBudget = v),
         (nameof(LatticeOptions.WalSaturationSampleInterval), (o, v) => o.WalSaturationSampleInterval = v),
         (nameof(LatticeOptions.WalAdmissionSaturationWaitBudget), (o, v) => o.WalAdmissionSaturationWaitBudget = v),
