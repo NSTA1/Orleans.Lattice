@@ -152,6 +152,56 @@ public sealed class ContractWaitSelfTests
         Assert.That(ex!.Message, Does.Contain("not converging").And.Contain("Running/migrating"));
     }
 
+    /// <summary>
+    /// A migration that builds in back-pressured bursts, each gap longer than a fixed deadline
+    /// would allow but shorter than its stall window, still converges and succeeds (#6433).
+    /// </summary>
+    [Test]
+    public async Task A_bursty_migration_whose_gaps_stay_under_the_stall_window_succeeds()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var burst = TimeSpan.FromSeconds(1.5);
+
+        var done = await ContractWait.SucceededWhileAdvancingAsync(
+            "the self-test migration",
+            () =>
+            {
+                var bursts = (long)(clock.Elapsed / burst);
+                var state = bursts >= 3 ? LatticeOperationState.Succeeded : LatticeOperationState.Running;
+                return Task.FromResult<LatticeOperationStatus?>(Status(state, units: 32 * bursts, total: 96));
+            },
+            Stall,
+            TimeSpan.FromMinutes(1),
+            convergence: Stall);
+
+        Assert.That(done.State, Is.EqualTo(LatticeOperationState.Succeeded));
+    }
+
+    /// <summary>
+    /// The re-migration's bounds are a hang guard that fits the contract leg (#6433): its stall
+    /// and convergence windows sit under its ceiling, and C3's chain of waits - about 15 minutes
+    /// of prerequisites, the remediation ceiling, the re-migration ceiling and about 4 minutes of
+    /// C3 itself - fits inside <c>HANGS["contract"]</c>, read from the planner.
+    /// </summary>
+    [Test]
+    public void The_re_migration_bounds_fit_the_contract_legs_hang_budget()
+    {
+        var plan = File.ReadAllText(Path.Combine(Estate.JourneyPaths.RepositoryRoot, ".github", "workflows", "explorer-journeys-plan.py"));
+        var match = System.Text.RegularExpressions.Regex.Match(plan, @"""contract"":\s*(\d+)");
+        Assert.That(match.Success, Is.True, "HANGS[\"contract\"] was not found in explorer-journeys-plan.py.");
+        var hang = TimeSpan.FromMinutes(int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+        var bounds = Contracts.Contoso.U2Contract.MigrationBounds;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(bounds.Stall, Is.LessThan(bounds.Ceiling));
+            Assert.That(bounds.Convergence, Is.LessThan(bounds.Ceiling));
+            Assert.That(
+                TimeSpan.FromMinutes(15) + Contracts.Contoso.U2Contract.RemediationCeiling + bounds.Ceiling + TimeSpan.FromMinutes(4),
+                Is.LessThan(hang));
+        });
+    }
+
     private static LatticeOperationStatus Status(LatticeOperationState state, long units, long total) => Status(state, units) with { TotalUnits = total };
 
     private static ContractWait.ExternalWait Wait(TimeSpan ceiling, Func<string?> holder) =>
