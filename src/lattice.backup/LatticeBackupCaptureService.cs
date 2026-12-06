@@ -39,6 +39,10 @@ internal sealed class LatticeBackupCaptureService(
     IBackupPublicationGate? publicationGate = null)
     : ILatticeBackupCaptureService, ILatticeBackupIncrementalCaptureService
 {
+    // Shards whose baselines one spill call flushes (issue #6378): small
+    // enough that one call stays well inside the grain response timeout.
+    internal const int SpillSliceShards = 8;
+
     // Every publish passes through the scope's per-id hold (issue #5418); built
     // outside a silo, the service publishes directly.
     private readonly IBackupPublicationGate _publicationGate =
@@ -1516,10 +1520,23 @@ internal sealed class LatticeBackupCaptureService(
     /// <summary>
     /// Spills one pin: persists its frozen baselines to the durable store and
     /// evicts its snapshot leaves, so it holds no memory and survives idle
-    /// collection until it is drained.
+    /// collection until it is drained. The baselines are flushed in slices of
+    /// <see cref="SpillSliceShards"/> shards, one bounded call each, so a wide
+    /// tree never needs a single call that outlasts the grain response timeout
+    /// (issue #6378); the evict call then finds every leaf already durable and
+    /// records the cursor's persisted marker as before.
     /// </summary>
     private async Task SpillPinAsync(PinnedTree pin)
     {
+        var start = 0;
+        int total;
+        do
+        {
+            total = await pin.Cursor.PersistSnapshotBaselineSliceAsync(start, SpillSliceShards).ConfigureAwait(false);
+            start += SpillSliceShards;
+        }
+        while (start < total);
+
         await pin.Cursor.EvictSnapshotLeavesAsync(persist: true).ConfigureAwait(false);
         pin.Spilled = true;
         logger.LogDebug(

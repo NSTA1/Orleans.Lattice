@@ -46,7 +46,8 @@ internal sealed class AppsAreaPage(PersonaSession session)
             await session.Shell.GotoAsync("/apps");
         }
 
-        await session.Shell.ExpectHeadingAsync("Apps");
+        // The area draws its heading once its catalogue read ends, which a loaded estate holds past 5 s.
+        await Expect(session.Shell.Heading).ToHaveTextAsync("Apps", new() { Timeout = PanelSettled.BoundMs });
         if (!expectTaskBoard)
         {
             return;

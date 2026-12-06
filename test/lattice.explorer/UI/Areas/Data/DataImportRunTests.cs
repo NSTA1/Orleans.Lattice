@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text;
 using Orleans.Lattice.Api.Data;
 using Orleans.Lattice.Api.TreeAdmin;
+using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.UI.Areas.Data;
 using Orleans.Lattice.Explorer.UI.Downloads;
 
@@ -88,6 +89,26 @@ public sealed class DataImportRunTests
             Assert.That(run.TreeKeys, Is.EqualTo(2_500));
             Assert.That(FakeStreamingAdmin.Of(admin).Loaded!.Count, Is.EqualTo(2_500));
             Assert.That(FakeStreamingAdmin.Of(admin).ChunkSize, Is.EqualTo(DataImportRun.SeedChunkSize));
+        });
+    }
+
+    [Test]
+    public async Task A_seed_that_times_out_after_writing_a_chunk_points_at_upsert_rather_than_a_retry()
+    {
+        var admin = FakeStreamingAdmin.Create();
+        FakeStreamingAdmin.Of(admin).FaultAfterFirstChunk = new LatticeStateApiException("deadline") { IsTransient = true };
+        var lines = string.Concat(Enumerable.Range(0, 2_500).Select(i => $"{{\"id\":\"k{i:D5}\"}}\n"));
+        using var run = Seed(admin, lines);
+
+        await run.RunAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Failed));
+            Assert.That(run.EntriesCommitted, Is.EqualTo(DataImportRun.SeedChunkSize));
+            Assert.That(run.Failure, Does.Contain("could not finish seeding this tree"));
+            Assert.That(run.Failure, Does.Contain("Import the same file with Upsert"));
+            Assert.That(run.Failure, Does.Not.Contain("Try again"));
         });
     }
 
@@ -366,6 +387,8 @@ public sealed class DataImportRunTests
 
         internal int ChunkSize { get; private set; }
 
+        internal Exception? FaultAfterFirstChunk { get; set; }
+
         internal static ILatticeTreeAdmin Create() => Create<ILatticeTreeAdmin, FakeStreamingAdmin>();
 
         internal static FakeStreamingAdmin Of(ILatticeTreeAdmin admin) => (FakeStreamingAdmin)(object)admin;
@@ -388,6 +411,10 @@ public sealed class DataImportRunTests
                 {
                     progress?.Report(Ack(chunk++, inChunk));
                     inChunk = 0;
+                    if (FaultAfterFirstChunk is { } fault)
+                    {
+                        throw fault;
+                    }
                 }
             }
 

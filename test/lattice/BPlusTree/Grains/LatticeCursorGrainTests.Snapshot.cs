@@ -390,5 +390,71 @@ public partial class LatticeCursorGrainTests
             await baseline.Received(1).ClearAsync(Arg.Any<CancellationToken>());
         }
     }
+
+    // --- Bounded spill slices (issue #6378) ---
+
+    [Test]
+    public async Task PersistSnapshotBaselineSliceAsync_persists_only_the_slice_in_shard_order()
+    {
+        var token = Guid.NewGuid();
+        var (grain, state, grainFactory) = CreateGrainWithFactory();
+        var leaves = new Dictionary<int, ISnapshotLeafGrain>();
+        foreach (var shard in new[] { 5, 0, 3, 1 })
+        {
+            leaves[shard] = WireSnapshotShard(grainFactory, token, shard, ["a"]).leaf;
+        }
+
+        await grain.OpenSnapshotAsync(
+            TreeId,
+            new LatticeCursorSpec { Kind = LatticeCursorKind.Keys, ZeroObservableWrites = true },
+            MakeTokenCoordinate(token, (5, 0), (0, 0), (3, 0), (1, 0)));
+
+        var total = await grain.PersistSnapshotBaselineSliceAsync(1, 2);
+
+        Assert.That(total, Is.EqualTo(4));
+        await leaves[0].DidNotReceive().EnsurePersistedAsync(Arg.Any<CancellationToken>());
+        await leaves[1].Received(1).EnsurePersistedAsync(Arg.Any<CancellationToken>());
+        await leaves[3].Received(1).EnsurePersistedAsync(Arg.Any<CancellationToken>());
+        await leaves[5].DidNotReceive().EnsurePersistedAsync(Arg.Any<CancellationToken>());
+        Assert.That(state.State.SnapshotBaselinePersisted, Is.False,
+            "A slice must not record the persisted marker; only the evict call does, once every shard is durable.");
+    }
+
+    [Test]
+    public async Task PersistSnapshotBaselineSliceAsync_past_the_end_persists_nothing()
+    {
+        var token = Guid.NewGuid();
+        var (grain, _, grainFactory) = CreateGrainWithFactory();
+        var (leaf, _) = WireSnapshotShard(grainFactory, token, 0, ["a"]);
+
+        await grain.OpenSnapshotAsync(
+            TreeId,
+            new LatticeCursorSpec { Kind = LatticeCursorKind.Keys, ZeroObservableWrites = true },
+            MakeTokenCoordinate(token, (0, 0)));
+
+        Assert.That(await grain.PersistSnapshotBaselineSliceAsync(8, 8), Is.EqualTo(1));
+        await leaf.DidNotReceive().EnsurePersistedAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task PersistSnapshotBaselineSliceAsync_legacy_coordinate_is_a_no_op()
+    {
+        var (grain, _, _) = CreateGrainWithFactory();
+
+        await grain.OpenSnapshotAsync(
+            TreeId,
+            new LatticeCursorSpec { Kind = LatticeCursorKind.Keys, ZeroObservableWrites = true },
+            MakeCoordinate(shards: (0, 0)));
+
+        Assert.That(await grain.PersistSnapshotBaselineSliceAsync(0, 8), Is.Zero);
+    }
+
+    [Test]
+    public void PersistSnapshotBaselineSliceAsync_rejects_invalid_bounds()
+    {
+        var (grain, _, _) = CreateGrainWithFactory();
+        Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => grain.PersistSnapshotBaselineSliceAsync(-1, 8));
+        Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => grain.PersistSnapshotBaselineSliceAsync(0, 0));
+    }
 }
 
