@@ -644,7 +644,20 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             // the copy recorded and is retried on the redrive backoff.
             var shadowCopyAuthoritative = false;
             var discardPending = false;
-            if (state.State.UseShadowCopy && state.State.ShadowCopyTreeId is not null)
+            if (state.State.UseShadowCopy
+                && state.State.ShadowCopyTreeId is not null
+                && BootstrapCopySupersession.IsSupersededRefusal(ex))
+            {
+                // Issue #6340: a superseded copy can never be cut over, and its
+                // discard waits on the copy's tree deletion, which can outlast
+                // this turn's call timeout. Start the discard without awaiting it
+                // and hold the copy discard-pending, so a later tick confirms the
+                // discard and no shadow tree is orphaned.
+                StartSupersededShadowCopyDiscard();
+                discardPending = true;
+                state.State.ShadowCopyCutoverComplete = false;
+            }
+            else if (state.State.UseShadowCopy && state.State.ShadowCopyTreeId is not null)
             {
                 switch (await TryDiscardShadowCopyAsync().ConfigureAwait(true))
                 {
@@ -944,13 +957,91 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         Pending,
     }
 
+    /// <summary>
+    /// Starts discarding a superseded shadow copy without awaiting it (issue
+    /// #6340). The caller holds the copy discard-pending, so
+    /// <see cref="RetryShadowCopyDiscardIfDueAsync"/> later confirms the discard
+    /// and clears the bootstrap floor; a fault here is only logged.
+    /// </summary>
+    private void StartSupersededShadowCopyDiscard()
+    {
+        Task abort;
+        try
+        {
+            abort = _grainFactory.GetGrain<ITreeResizeGrain>(TreeName)
+                .AbortBootstrapCopyAsync(state.State.OperationId);
+        }
+        catch (Exception ex)
+        {
+            abort = Task.FromException(ex);
+        }
+
+        var logger = Logger;
+        var treeName = TreeName;
+        _ = abort.ContinueWith(
+            t => logger.LogWarning(t.Exception?.GetBaseException(),
+                "The background discard of the superseded shadow copy of tree '{TreeName}' faulted; it is retried",
+                treeName),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Longest a bootstrap waits for a shard split or consolidation to finish
+    /// before its shadow copy can begin (issue #6340). Past it the bootstrap
+    /// fails as before and is restarted by the next re-seed.
+    /// </summary>
+    internal static readonly TimeSpan DefaultSplitRefusalMaxWait = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The split-refusal ceiling this activation applies; settable for tests.
+    /// </summary>
+    internal TimeSpan SplitRefusalMaxWait { get; set; } = DefaultSplitRefusalMaxWait;
+
+    /// <summary>
+    /// UTC ticks of the first split refusal of the current wait, or
+    /// <see langword="null"/>. Activation-local: a fresh activation restarts the
+    /// bounded wait, which is still bounded per activation.
+    /// </summary>
+    private long? _splitRefusalSinceTicks;
+
+    private async Task<string?> TryBeginShadowCopyAsync(ITreeResizeGrain resize)
+    {
+        try
+        {
+            var destination = await resize.BeginBootstrapCopyAsync(state.State.OperationId).ConfigureAwait(true);
+            _splitRefusalSinceTicks = null;
+            return destination;
+        }
+        catch (Exception ex) when (ShardMigrationResizeInterlock.IsMigrationInProgressRefusal(ex))
+        {
+            var now = DateTime.UtcNow.Ticks;
+            _splitRefusalSinceTicks ??= now;
+            if (now - _splitRefusalSinceTicks.Value >= SplitRefusalMaxWait.Ticks)
+            {
+                _splitRefusalSinceTicks = null;
+                throw;
+            }
+
+            Logger.LogInformation(
+                "Bootstrap of tree '{TreeName}' from source '{SourceClusterId}' is waiting for a shard split or consolidation to finish before its shadow copy begins: {Reason}",
+                TreeName, state.State.SourceClusterId, ex.Message);
+            return null;
+        }
+    }
+
     private async Task<bool> EnsureShadowCopyReadyAsync()
     {
         var treeName = TreeName;
         await EnsureTreeRegisteredAsync(treeName).ConfigureAwait(true);
         var resize = _grainFactory.GetGrain<ITreeResizeGrain>(treeName);
         var destination = state.State.ShadowCopyTreeId
-            ?? await resize.BeginBootstrapCopyAsync(state.State.OperationId).ConfigureAwait(true);
+            ?? await TryBeginShadowCopyAsync(resize).ConfigureAwait(true);
+        if (destination is null)
+        {
+            return false;
+        }
 
         if (!string.Equals(state.State.ShadowCopyTreeId, destination, StringComparison.Ordinal))
         {

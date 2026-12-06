@@ -261,6 +261,11 @@ builder.Host.UseOrleans(silo =>
         // congested storage account would, so a capture is still running when a
         // journey cancels it (#5377). Off unless the seams are on.
         JourneyBackupWriteHold.Decorate(silo.Services);
+
+        // Fault seam: the harness can hold one tenant's receiver bootstrap on this silo,
+        // so a tenant's backfill into the region stays stalled until a journey overrides
+        // it (T6, #5399).
+        JourneyTenantBackfillHold.Decorate(silo.Services);
     }
 
     silo.AddLatticeBackupApi();

@@ -292,6 +292,24 @@ public sealed partial class LtComboBoxTests : ShellDesignTestContext
     }
 
     [Test]
+    public void A_parent_rerender_keeps_the_typed_text_and_open_list_when_Value_is_unbound()
+    {
+        var cut = RenderBox(new FakeSuggestionSource(Trees));
+        cut.Find("input").Input("crm/");
+        var option = cut.FindAll("[role=option]")[0].Id;
+
+        cut.Render(p => p.Add(x => x.Label, "Tree"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cut.Find("input").GetAttribute("value"), Is.EqualTo("crm/"));
+            Assert.That(cut.Find("input").GetAttribute("aria-expanded"), Is.EqualTo("true"));
+            Assert.That(cut.FindAll("[role=option]").Select(element => element.Id), Does.Contain(option),
+                "an unchanged (unbound) Value is not a reset, so the option the user is about to click survives");
+        });
+    }
+
+    [Test]
     public void The_proportional_variant_is_spell_checked_as_prose()
     {
         var input = RenderBox(new FakeSuggestionSource(Trees), p => p.Add(x => x.Mono, false)).Find("input");
