@@ -246,21 +246,34 @@ internal sealed partial class LatticeCursorGrain
         // flag while persisting) has durable rows to reclaim here.
         if (!state.State.SnapshotBaselinePersisted) return;
 
+        // The per-shard clears are independent, so they fan out concurrently: a
+        // serial loop costs one storage round trip per shard inside the caller's
+        // close call, which overran the response timeout on 64-shard trees
+        // (issue #6375).
         var treeId = SnapshotLeafTreeId(coord);
+        var clears = new Task[coord.PerShardWalOffsets.Count];
+        var i = 0;
         foreach (var shardIndex in coord.PerShardWalOffsets.Keys)
         {
-            try
-            {
-                var baselineGrain = grainFactory.GetGrain<ISnapshotBaselineStorageGrain>(
-                    SnapshotLeafGrain.BuildBaselineKey(treeId, shardIndex, coord.SnapshotBaselineToken));
-                await baselineGrain.ClearAsync(default);
-            }
-            catch (Exception ex)
-            {
-                Logger.LogWarning(ex,
-                    "Snapshot cursor {CursorKey}: failed to delete frozen baseline for shard {ShardIndex}; the row is keyed by a per-open token and will be reclaimed by storage GC.",
-                    CursorKey, shardIndex);
-            }
+            clears[i++] = TryDeleteSnapshotBaselineAsync(treeId, shardIndex, coord.SnapshotBaselineToken);
+        }
+
+        await Task.WhenAll(clears);
+    }
+
+    private async Task TryDeleteSnapshotBaselineAsync(string treeId, int shardIndex, Guid token)
+    {
+        try
+        {
+            var baselineGrain = grainFactory.GetGrain<ISnapshotBaselineStorageGrain>(
+                SnapshotLeafGrain.BuildBaselineKey(treeId, shardIndex, token));
+            await baselineGrain.ClearAsync(default);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "Snapshot cursor {CursorKey}: failed to delete frozen baseline for shard {ShardIndex}; the row is keyed by a per-open token and will be reclaimed by storage GC.",
+                CursorKey, shardIndex);
         }
     }
 
