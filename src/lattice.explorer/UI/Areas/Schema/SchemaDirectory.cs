@@ -1,4 +1,5 @@
 using Orleans.Lattice.Api.Schema;
+using Orleans.Lattice.Explorer.Core.Tenancy;
 using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Schema;
 
@@ -86,6 +87,7 @@ internal sealed class SchemaDirectory
         var listing = _facades.ListingTenant;
         IReadOnlyList<string> trees = (await _catalog.GetAsync(refresh, cancellationToken).ConfigureAwait(false))
             .Where(tree => ShellAssertedTenant.Lists(listing, tree))
+            .Select(tree => ShellAssertedTenant.LocalName(listing, tree))
             .ToArray();
         var declarations = await GetDeclarationsAsync(refresh, cancellationToken).ConfigureAwait(false);
         var inspected = trees.Count > MaximumInspected ? trees.Take(MaximumInspected).ToArray() : trees;
@@ -146,20 +148,22 @@ internal sealed class SchemaDirectory
         // The directory is tenant-scoped, so a tree it does not list does not exist
         // here: the default tenant is handed every tenant's trees, and another
         // tenant's tree must answer not found rather than be read.
-        if (!ShellAssertedTenant.Lists(_facades.ListingTenant, treeId))
+        // A tenant's own tree is named by its tenant-local name, which the cluster
+        // reads as that tenant's tree; its catalogue entry is the qualified id.
+        if (ShellAssertedTenant.ReportedId(_facades.ListingTenant, treeId) is not { } stateId)
         {
             return false;
         }
 
         var trees = await _catalog.GetAsync(refresh: false, cancellationToken).ConfigureAwait(false);
-        if (Contains(trees, treeId))
+        if (Contains(trees, stateId))
         {
             return true;
         }
 
         // A tree created since the last read: read the catalogue once more before saying no.
         trees = await _catalog.GetAsync(refresh: true, cancellationToken).ConfigureAwait(false);
-        return Contains(trees, treeId);
+        return Contains(trees, stateId);
     }
 
     /// <summary>Forgets the remembered listing and catalogue, so the next read goes to the cluster.</summary>

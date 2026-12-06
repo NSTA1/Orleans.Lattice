@@ -37,6 +37,9 @@ public sealed class T7Journey : JourneyChapter
     /// <summary>How long a tenant-rooted page may take to read its data.</summary>
     private const float LoadMs = 60_000;
 
+    /// <summary>The merge mode acme-inventory is enrolled with.</summary>
+    private const string ReplicationMergeMode = "LWW register";
+
     /// <inheritdoc />
     public override async Task RunAsync(ChapterContext context)
     {
@@ -51,7 +54,7 @@ public sealed class T7Journey : JourneyChapter
         var shell = ada.Shell;
         var content = shell.Content;
 
-        await steps.RunAsync(1, "hal installs the task board into acme; ada walks its app pages", async () =>
+        await steps.RunAsync(1, "hal installs the task board into acme and walks its tenant-rooted app pages", async () =>
         {
             var quota = new TenantQuotaPage(hal.Shell);
             var quotas = FabrikamAccess.AcmeQuotasAfterT7;
@@ -66,7 +69,7 @@ public sealed class T7Journey : JourneyChapter
             await review.ExpectReviewAsync();
             await steps.ShotAsync(hal, "review", "hal reviews the task board at /t/acme/apps/catalogue/samples/task-board");
 
-            if (!Regex.IsMatch(await review.Lede.InnerTextAsync(), "is installed"))
+            if (!Regex.IsMatch(await review.Lede.InnerTextAsync(), @"^v\S+ is installed"))
             {
                 await review.ClickAsync("Install...");
                 await review.ExpectBindingStepAsync("Bind roles to groups");
@@ -77,50 +80,55 @@ public sealed class T7Journey : JourneyChapter
                 await review.ExpectCeilingStepAsync();
                 await review.ClickAsync("Install v1.0.0");
                 await review.ExpectStatusAsync(AppReviewFlowPage.Tenanted("Task board v1.0.0 is installed", " and not enabled yet."));
+                await review.ClickAsync("Enable now");
+                await review.ExpectStatusAsync(AppReviewFlowPage.Tenanted("Task board v1.0.0 is enabled", "."), AppReviewFlowPage.EnableTimeout);
             }
-
-            await hal.Shell.GotoAsync($"{root}/apps/{Apps.TaskBoard}/overview");
-            var sections = new AppSectionsPage(hal.Shell);
-            await sections.ExpectSectionAsync(Apps.TaskBoard, TaskBoard, "overview");
-            var enable = hal.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "Enable", Exact = true });
-            if (await enable.CountAsync() > 0)
+            else
             {
-                await enable.ClickAsync();
+                var lifecycle = hal.Shell.Content.GetByRole(AriaRole.Region, new() { Name = "Lifecycle in this tenant", Exact = true });
+                await Expect(lifecycle).ToBeVisibleAsync(new() { Timeout = LoadMs });
+                var enable = lifecycle.GetByRole(AriaRole.Button, new() { Name = "Enable", Exact = true });
+                if (await enable.CountAsync() > 0)
+                {
+                    await enable.ClickAsync();
+                    await hal.Page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Button, new() { Name = "Enable", Exact = true }).ClickAsync();
+                }
+
+                await Expect(lifecycle).ToContainTextAsync("Enabled", new() { Timeout = AppReviewFlowPage.EnableTimeout });
             }
 
-            await Expect(hal.Shell.Content).ToContainTextAsync("Enabled", new() { Timeout = AppReviewFlowPage.EnableTimeout });
             await steps.ShotAsync(hal, "enabled", "The task board is installed and enabled in acme");
             Coverage.Hit("use-case:apps/tenant-install");
 
-            await shell.GotoAsync($"{root}/apps");
-            await shell.ExpectHeadingAsync("Apps");
-            var installed = content.GetByRole(AriaRole.Region, new() { Name = $"Installed in tenant {acme}", Exact = true });
+            await hal.Shell.GotoAsync($"{root}/apps");
+            await hal.Shell.ExpectHeadingAsync("Apps");
+            var installed = hal.Shell.Content.GetByRole(AriaRole.Region, new() { Name = $"Installed in tenant {acme}", Exact = true });
             await Expect(installed.Locator($"[data-lt-installed-app='{Apps.TaskBoard}']")).ToHaveTextAsync(TaskBoard, new() { Timeout = LoadMs });
-            await steps.ShotAsync("apps", "ada's /t/acme/apps lists what is installed in tenant acme: the task board");
+            await steps.ShotAsync(hal, "apps", "hal's /t/acme/apps lists what is installed in tenant acme: the task board");
             Coverage.Hit("route:/t/{tenant}/apps");
 
-            await shell.GotoAsync($"{root}/apps/catalogue");
-            await Expect(ada.Page).ToHaveURLAsync(new Regex($"/t/{acme}/apps/catalogue(\\?|$)"));
-            await Expect(content.GetByRole(AriaRole.Status).Filter(new() { HasTextRegex = new Regex(@"\d+ sources?, \d+\+? apps?") })).ToBeVisibleAsync(new() { Timeout = LoadMs });
-            await steps.ShotAsync("catalogue", "The catalogue, rooted in acme");
+            await hal.Shell.GotoAsync($"{root}/apps/catalogue");
+            await Expect(hal.Page).ToHaveURLAsync(new Regex($"/t/{acme}/apps/catalogue(\\?|$)"));
+            await Expect(hal.Shell.Content.GetByRole(AriaRole.Status).Filter(new() { HasTextRegex = new Regex(@"\d+ sources?, \d+\+? apps?") })).ToBeVisibleAsync(new() { Timeout = LoadMs });
+            await steps.ShotAsync(hal, "catalogue", "The catalogue, rooted in acme");
             Coverage.Hit("route:/t/{tenant}/apps/catalogue");
 
-            var adaReview = new AppReviewFlowPage(shell);
-            await shell.GotoAsync($"{root}/apps/catalogue/{Apps.SamplesSource}/{Apps.TaskBoard}");
-            await shell.ExpectHeadingAsync(TaskBoard);
-            await adaReview.ExpectReviewAsync();
-            await Expect(adaReview.Lede).ToContainTextAsync(AppReviewFlowPage.Tenanted("v1.0.0 is installed", ", from "));
-            await steps.ShotAsync("review", "The review page says v1.0.0 is installed in tenant acme");
+            var halReview = new AppReviewFlowPage(hal.Shell);
+            await hal.Shell.GotoAsync($"{root}/apps/catalogue/{Apps.SamplesSource}/{Apps.TaskBoard}");
+            await hal.Shell.ExpectHeadingAsync(TaskBoard);
+            await halReview.ExpectReviewAsync();
+            await Expect(halReview.Lede).ToContainTextAsync(AppReviewFlowPage.Tenanted("v1.0.0 is installed", ", from "));
+            await steps.ShotAsync(hal, "review", "The review page says v1.0.0 is installed in tenant acme");
             Coverage.Hit("route:/t/{tenant}/apps/catalogue/{p2}/{p3}");
 
-            var adaSections = new AppSectionsPage(shell);
-            await shell.GotoAsync($"{root}/apps/{Apps.TaskBoard}/overview");
-            await adaSections.ExpectSectionAsync(Apps.TaskBoard, TaskBoard, "overview");
-            await steps.ShotAsync("overview", "The task board's Overview under /t/acme");
+            var halSections = new AppSectionsPage(hal.Shell);
+            await hal.Shell.GotoAsync($"{root}/apps/{Apps.TaskBoard}/overview");
+            await halSections.ExpectSectionAsync(Apps.TaskBoard, TaskBoard, "overview");
+            await steps.ShotAsync(hal, "overview", "The task board's Overview under /t/acme");
             foreach (var tab in new[] { "Trees", "Consent", "Tools", "Subscriptions", "Replication" })
             {
-                await adaSections.ChooseTabAsync(Apps.TaskBoard, TaskBoard, tab);
-                await Expect(ada.Page).ToHaveURLAsync(new Regex($"/t/{acme}/apps/{Apps.TaskBoard}/{tab.ToLowerInvariant()}$"));
+                await halSections.ChooseTabAsync(Apps.TaskBoard, TaskBoard, tab);
+                await Expect(hal.Page).ToHaveURLAsync(new Regex($"/t/{acme}/apps/{Apps.TaskBoard}/{tab.ToLowerInvariant()}$"));
                 await steps.ShotAsync(tab.ToLowerInvariant(), $"The task board's {tab} tab, still rooted in acme");
             }
 
@@ -157,10 +165,32 @@ public sealed class T7Journey : JourneyChapter
             Coverage.Hit("route:/t/{tenant}/replication");
 
             await shell.GotoAsync($"{root}/replication/trees");
-            await new ReplicationTreesScreen(shell).ExpectLoadedAsync();
+            var trees = new ReplicationTreesScreen(shell);
+            await trees.ExpectLoadedAsync();
             await Expect(ada.Page).ToHaveURLAsync(new Regex($"/t/{acme}/replication/trees(\\?|$)"));
-            await steps.ShotAsync("trees", "The enrolled trees, confined to acme");
             Coverage.Hit("route:/t/{tenant}/replication/trees");
+
+            // Enrolling a tree nobody has enrolled needs Replication over every acme tree,
+            // which only the platform holds (ada's grant names trees), so hal enrols it.
+            // Enrolling is idempotent server-side: a repeat reports "already enabled", so the
+            // walk needs no racy pre-check of the table before it opens the dialog.
+            await hal.Shell.GotoAsync($"{root}/replication/trees");
+            var halTrees = new ReplicationTreesScreen(hal.Shell);
+            await halTrees.ExpectLoadedAsync();
+            await halTrees.OpenEnableAsync();
+            Assert.That(await halTrees.NameTreeAsync(inventory), Is.True, "acme's tree picker offers acme-inventory by acme's name");
+            await halTrees.ChooseMergeModeAsync(ReplicationMergeMode);
+            await steps.ShotAsync(hal, "enable", "hal enrols acme-inventory under /t/acme, named as acme names it");
+            await halTrees.EnableButton.ClickAsync();
+            await Expect(halTrees.EnableDialog).ToBeHiddenAsync(new() { Timeout = LoadMs });
+            await Expect(hal.Shell.Toasts.Filter(new() { HasTextRegex = new Regex($"^Replication (was already )?enabled for {Regex.Escape(inventory)} \\({Regex.Escape(ReplicationMergeMode)}\\)\\.") })).ToBeVisibleAsync();
+
+            await shell.GotoAsync($"{root}/replication/trees");
+            await trees.ExpectLoadedAsync();
+            var row = trees.Row(inventory, await shell.IsCompactAsync());
+            await Expect(row).ToContainTextAsync("Enabled", new() { Timeout = LoadMs });
+            await steps.ShotAsync("trees", "The enrolled trees, confined to acme and named by acme's names");
+            Coverage.Hit("use-case:replication/enrol");
 
             await shell.GotoAsync($"{root}/replication/trees/{inventory}");
             await new ReplicationTreeScreen(shell).ExpectLoadedAsync(inventory);

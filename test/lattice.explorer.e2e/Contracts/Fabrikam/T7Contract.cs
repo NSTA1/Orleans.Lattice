@@ -12,10 +12,13 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Fabrikam;
 /// The tenant-rooted walk (T7, #5395). Produces the task board (1.0.0 from <c>samples</c>)
 /// installed and enabled in acme by hal, editor and viewer both bound to the tenant group
 /// <c>acme-analysts</c>; acme's tree quota raised to six; and ada's backup <c>acme-inv-1</c> of <c>acme-inventory</c>, its id
-/// at <see cref="StoryKeys.Backup"/> of its name.
+/// at <see cref="StoryKeys.Backup"/> of its name; and <c>acme-inventory</c> enrolled for replication by hal.
 /// </summary>
 public sealed class T7Contract() : ChapterContract("T7")
 {
+    /// <summary>The merge mode hal enrols <c>acme-inventory</c> with.</summary>
+    public const LatticeMergeMode InventoryMergeMode = LatticeMergeMode.LwwRegister;
+
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -57,6 +60,8 @@ public sealed class T7Contract() : ChapterContract("T7")
             id = await ContractCalls.CapturedBackupIdAsync(backup, handle.OperationId, "the acme-inv-1 capture");
         }
 
+        await ContractFacades.Of(context, Personas.Hal.Id, tenant: Names.Tenants.Acme).Replication.EnableReplicationAsync(Names.Trees.AcmeInventory, InventoryMergeMode);
+
         context.Record(StoryKeys.Backup(Names.Backups.AcmeInv1), id);
     }
 
@@ -73,5 +78,10 @@ public sealed class T7Contract() : ChapterContract("T7")
         var id = context.Recall(StoryKeys.Backup(Names.Backups.AcmeInv1));
         var described = await ContractFacades.Of(context, Personas.Ada.Id, region, Names.Tenants.Acme).Backup.DescribeBackupAsync(id);
         Require(described is { Manifest.Name: Names.Backups.AcmeInv1 }, "acme-inv-1 is catalogued");
+
+        var config = await ContractFacades.Of(context, Personas.Ada.Id, region, Names.Tenants.Acme).Replication.GetReplicationConfigAsync();
+        Require(
+            config.Trees.Any(tree => (tree.TreeId == Names.Trees.AcmeInventory || tree.TreeId == $"t/{Names.Tenants.Acme}/{Names.Trees.AcmeInventory}") && tree.Enabled && tree.Mode == InventoryMergeMode),
+            "acme-inventory is enrolled for replication");
     }
 }
