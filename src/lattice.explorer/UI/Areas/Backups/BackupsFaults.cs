@@ -20,6 +20,9 @@ internal static class BackupsFaults
     /// <summary>What an unreachable cluster says.</summary>
     public const string Unreachable = "The cluster could not be reached. Check the connection and try again.";
 
+    /// <summary>What a read the backup service did not answer in time says; it is retryable (#6413).</summary>
+    public const string TimedOut = "The backup service did not answer in time. Retry after a short backoff.";
+
     /// <summary>What a missing backup says.</summary>
     public const string NotFound = "That backup no longer exists.";
 
