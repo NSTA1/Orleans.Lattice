@@ -25,7 +25,8 @@ public sealed partial class ShellPage
             await OpenDirectoryAsync();
         }
 
-        await Expect(Spine.Locator("[aria-busy=true]")).ToHaveCountAsync(0);
+        // The spine's reachability probes can take tens of seconds on a loaded estate.
+        await Expect(Spine.Locator("[aria-busy=true]")).ToHaveCountAsync(0, new() { Timeout = 30_000 });
         await Expect(Stop("home")).ToBeVisibleAsync();
         var stops = await Spine.Locator("a[data-lt-command^=\"go.\"]").EvaluateAllAsync<StopState[]>(
             """

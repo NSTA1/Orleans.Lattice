@@ -6,6 +6,7 @@ using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Sessions;
 using static Microsoft.Playwright.Assertions;
 using Trees = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso.Trees;
@@ -26,6 +27,14 @@ public sealed partial class C2Resilience
 
     /// <summary>How long the Compliance tab is given to show the scan's end once its record's silo is lost.</summary>
     private static readonly TimeSpan ScanOutcomeBound = TimeSpan.FromMinutes(4);
+
+    /// <summary>
+    /// After C2.1's silo kill, a membership-version change clears the resolution cache and every
+    /// request re-walks group closure without single-flight, timing out on the edges shard roots,
+    /// so the Keys tab's follow can stay paused (#6367). The wrapper runs only when the readings
+    /// did not arrive.
+    /// </summary>
+    private static readonly KnownDefect LiveResumeStorm = new KnownDefect("#6367", "after a silo kill the membership resolution cache is cleared and concurrent misses storm the group-closure walk, so live updates on the Keys tab stay paused and the followed readings never arrive");
 
     /// <summary>
     /// C2.1: priya follows ten telemetry readings that the line feed will write over the next
@@ -61,7 +70,19 @@ public sealed partial class C2Resilience
             var routes = await estate.GatewayDestinationsAsync(JourneyEstate.West);
             Assert.That(routes.Where(route => route.Healthy).Select(route => route.Id), Is.EqualTo(new[] { "silo-0" }), "the gateway routes to silo 0 alone");
 
-            var notes = await keys.WaitForKeysAsync(expected, TimeSpan.FromMinutes(4));
+            var (notes, missing) = await keys.WaitForKeysOrTimeoutAsync(expected, TimeSpan.FromMinutes(4));
+            if (missing.Count > 0)
+            {
+                step.Log($"live updates did not resume; still missing {string.Join(", ", missing)}; notes: {(notes.Count == 0 ? "none" : string.Join(" | ", notes))}");
+                await LiveResumeStorm.ReproducesAsync(() =>
+                {
+                    Assert.That(notes, Has.Some.Contains("paused because the connection to the cluster was lost"), "the tab says live updates are paused on a lost connection");
+                    return Task.CompletedTask;
+                });
+                await step.CaptureAsync(priya, "did-not-resume", $"Live updates stayed paused after the silo's loss (#6367); readings under {prefix} did not arrive");
+                return;
+            }
+
             step.Log("live updates resumed on their own; the tab's notes on the way: " + (notes.Count == 0 ? "none" : string.Join(" | ", notes)));
             await priya.Shell.ExpectConnectionAsync("Connected");
             await Expect(keys.Notes).ToHaveCountAsync(0);

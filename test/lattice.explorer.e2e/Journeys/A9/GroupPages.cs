@@ -110,7 +110,19 @@ internal sealed class GroupPages(ShellPage shell)
     /// <param name="text">The link's text.</param>
     public async Task FollowGroupLinkAsync(ILocator scope, string group, string text)
     {
-        await scope.GetByRole(AriaRole.Link, new() { Name = text, Exact = true }).First.ClickAsync();
+        // On a phone the members table is a list of two-line rows with no link:
+        // the row opens its detail dialog, whose actions carry Open group.
+        var row = Tables.Rows(Page, scope, group);
+        if (await shell.IsCompactAsync() && await row.CountAsync() > 0)
+        {
+            await row.First.GetByRole(AriaRole.Button).First.ClickAsync();
+            await Page.GetByRole(AriaRole.Dialog, new() { Name = group }).GetByRole(AriaRole.Link, new() { Name = "Open group" }).ClickAsync();
+        }
+        else
+        {
+            await scope.GetByRole(AriaRole.Link, new() { Name = text, Exact = true }).First.ClickAsync();
+        }
+
         await Expect(Page).ToHaveURLAsync(new Regex($"/access/groups/{Regex.Escape(group)}$"));
         await ExpectGroupAsync(group);
     }
