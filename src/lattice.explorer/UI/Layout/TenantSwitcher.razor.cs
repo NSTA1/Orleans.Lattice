@@ -43,6 +43,7 @@ public partial class TenantSwitcher : IDisposable
     private readonly string _panelId = LtIds.Next("lt-shell-tenant-panel");
     private readonly ComponentLifetime _lifetime = new();
     private TenantSwitchChoices _choices = TenantSwitchChoices.None;
+    private TenantSwitchChoices? _deferred;
     private ExplorerLocation? _readFor;
     private ElementReference _toggle;
     private LtComboBox? _field;
@@ -99,15 +100,30 @@ public partial class TenantSwitcher : IDisposable
         }
 
         _readFor = Location;
+        TenantSwitchChoices read;
         try
         {
-            _choices = await Switch.RefreshAsync(_lifetime.Token);
+            read = await Switch.RefreshAsync(_lifetime.Token);
         }
         catch (OperationCanceledException)
         {
-            _choices = TenantSwitchChoices.None;
+            // A cancelled read says nothing new about the offer; dropping the
+            // shown one would detach an open list (#6450).
+            return;
         }
 
+        // The choices are the open field's Source, and a new Source instance
+        // empties its list under the pointer (#6450), so an offer that changes
+        // while the panel is open waits until it closes. A withdrawn offer does
+        // not wait: it closes the panel.
+        if (_open && read.Offered && !ReferenceEquals(read, _choices))
+        {
+            _deferred = read;
+            return;
+        }
+
+        _deferred = null;
+        _choices = read;
         if (!_choices.Offered)
         {
             _open = false;
@@ -145,6 +161,7 @@ public partial class TenantSwitcher : IDisposable
     {
         _open = !_open;
         _focusField = _open;
+        ApplyDeferred();
         if (_open)
         {
             Panels.Opening(this);
@@ -156,6 +173,7 @@ public partial class TenantSwitcher : IDisposable
         if (_open && !ReferenceEquals(panel, this))
         {
             _open = false;
+            ApplyDeferred();
             _focusField = false;
             _ = InvokeAsync(StateHasChanged);
         }
@@ -167,6 +185,7 @@ public partial class TenantSwitcher : IDisposable
     private async Task DismissAsync()
     {
         _open = false;
+        ApplyDeferred();
         await Interop.FocusAsync(_toggle);
     }
 
@@ -178,8 +197,19 @@ public partial class TenantSwitcher : IDisposable
         }
 
         _open = false;
+        ApplyDeferred();
         _focusToggle = !Stacked;
         await Switch.SwitchAsync(tenant, _lifetime.Token);
+    }
+
+    // Shows the offer that changed while the panel was open, once it is closed.
+    private void ApplyDeferred()
+    {
+        if (!_open && _deferred is { } deferred)
+        {
+            _deferred = null;
+            _choices = deferred;
+        }
     }
 
     private void OnOpenRequested() => _ = InvokeAsync(() =>

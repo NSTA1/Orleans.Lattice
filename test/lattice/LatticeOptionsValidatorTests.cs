@@ -929,6 +929,35 @@ public class LatticeOptionsValidatorTests
     }
 
     [Test]
+    public void LeafReplayBarrierWaitBudget_default_is_fifteen_seconds_below_scan_stall_ceiling()
+    {
+        Assert.That(new LatticeOptions().LeafReplayBarrierWaitBudget, Is.EqualTo(TimeSpan.FromSeconds(15)));
+        // The stall ceiling derives from Orleans' default 30 s response timeout minus the headroom.
+        Assert.That(
+            LatticeOptions.DefaultLeafReplayBarrierWaitBudget,
+            Is.LessThan(TimeSpan.FromSeconds(30) - LatticeOptions.DefaultMaxScanPageStallHeadroom));
+        Assert.That(Validate(_ => { }).Succeeded, Is.True);
+    }
+
+    [Test]
+    public void LeafReplayBarrierWaitBudget_positive_passes()
+    {
+        var result = Validate(o => o.LeafReplayBarrierWaitBudget = TimeSpan.FromSeconds(5));
+        Assert.That(result.Succeeded, Is.True);
+    }
+
+    [TestCase(0L)]
+    [TestCase(-10_000_000L)]
+    [TestCase(-10_000L)]
+    public void LeafReplayBarrierWaitBudget_non_positive_or_infinite_fails(long ticks)
+    {
+        // -10_000 ticks is Timeout.InfiniteTimeSpan: an unbounded wait restores the #6447 wedge.
+        var result = Validate(o => o.LeafReplayBarrierWaitBudget = TimeSpan.FromTicks(ticks));
+        Assert.That(result.Failed, Is.True);
+        Assert.That(result.FailureMessage, Does.Contain(nameof(LatticeOptions.LeafReplayBarrierWaitBudget)));
+    }
+
+    [Test]
     public void WalSaturationThrottledRatio_default_is_zero_point_seventy_five()
     {
         Assert.That(new LatticeOptions().WalSaturationThrottledRatio, Is.EqualTo(0.75));
