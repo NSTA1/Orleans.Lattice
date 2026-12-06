@@ -60,6 +60,26 @@ internal sealed class DataKeysView(PersonaSession session)
     /// <returns>The distinct notes the tab showed while waiting, in order; empty when it showed none.</returns>
     public async Task<IReadOnlyList<string>> WaitForKeysAsync(IReadOnlyList<string> keys, TimeSpan timeout)
     {
+        var (notes, missing) = await WaitForKeysOrTimeoutAsync(keys, timeout);
+        if (missing.Count > 0)
+        {
+            throw new System.TimeoutException(
+                $"After {timeout.TotalSeconds:0} s the Keys tab still lists none of {string.Join(", ", missing)}: live updates did not resume. "
+                + $"Notes it showed: {(notes.Count == 0 ? "none" : string.Join(" | ", notes))}.");
+        }
+
+        return notes;
+    }
+
+    /// <summary>
+    /// Waits up to <paramref name="timeout"/> for every key in <paramref name="keys"/> to be listed,
+    /// and reports what was still missing instead of throwing when the wait runs out.
+    /// </summary>
+    /// <param name="keys">The keys that must appear.</param>
+    /// <param name="timeout">How long to wait.</param>
+    /// <returns>The distinct notes the tab showed, in order, and the keys still missing (empty when all arrived).</returns>
+    public async Task<(IReadOnlyList<string> Notes, IReadOnlyList<string> Missing)> WaitForKeysOrTimeoutAsync(IReadOnlyList<string> keys, TimeSpan timeout)
+    {
         var seen = new List<string>();
         var deadline = DateTime.UtcNow + timeout;
         while (true)
@@ -82,16 +102,9 @@ internal sealed class DataKeysView(PersonaSession session)
                 }
             }
 
-            if (missing.Count == 0)
+            if (missing.Count == 0 || DateTime.UtcNow > deadline)
             {
-                return seen;
-            }
-
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new System.TimeoutException(
-                    $"After {timeout.TotalSeconds:0} s the Keys tab still lists none of {string.Join(", ", missing)}: live updates did not resume. "
-                    + $"Notes it showed: {(seen.Count == 0 ? "none" : string.Join(" | ", seen))}.");
+                return (seen, missing);
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(500));
