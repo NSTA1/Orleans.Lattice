@@ -39,8 +39,31 @@ internal sealed partial class SchemaPage
     /// <summary>Runs the scan again from the tab's own button, and waits for its result.</summary>
     public async Task ScanAgainAsync()
     {
+        // The previous scan's result stays on screen while the new one runs, so a visible result
+        // proves nothing on its own. Wait for this scan to start and end: the status line appears
+        // while it runs (or the Finished time moves on, if it ends before a render shows it), and
+        // the Scan again button is back once it is over.
+        var finished = Definition(ScanResult, "Finished");
+        var before = await finished.CountAsync() > 0 ? (await finished.InnerTextAsync()).Trim() : null;
         await Button("Scan again").ClickAsync();
-        await Expect(ScanResult).ToBeVisibleAsync(new() { Timeout = (float)OperationPatience.TotalMilliseconds });
+
+        var patience = (float)OperationPatience.TotalMilliseconds;
+        var scanning = Content.Locator("p.lt-schema-status[role=status]");
+        var deadline = DateTime.UtcNow + OperationPatience;
+        while (await scanning.CountAsync() == 0
+            && (await finished.CountAsync() == 0 || (await finished.InnerTextAsync()).Trim() == before))
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                Assert.Fail("Scan again neither started a scan nor produced a new result");
+            }
+
+            await Task.Delay(100);
+        }
+
+        await Expect(scanning).ToHaveCountAsync(0, new() { Timeout = patience });
+        await Expect(Button("Scan again")).ToBeVisibleAsync(new() { Timeout = patience });
+        await Expect(ScanResult).ToBeVisibleAsync(new() { Timeout = patience });
     }
 
     /// <summary>
@@ -53,8 +76,10 @@ internal sealed partial class SchemaPage
     {
         await Expect(ScanResult).ToBeVisibleAsync(new() { Timeout = (float)OperationPatience.TotalMilliseconds });
         var pill = nonCompliant == 0 ? "Compliant" : "Non-compliant";
-        await Expect(ScanResult.Locator(".lt-schema-heading").GetByText(pill, new() { Exact = true })).ToBeVisibleAsync();
-        await Expect(Definition(ScanResult, "Non-compliant")).ToHaveTextAsync(Values(nonCompliant));
+        var patience = (float)OperationPatience.TotalMilliseconds;
+        await Expect(ScanResult.Locator(".lt-schema-heading").GetByText(pill, new() { Exact = true }))
+            .ToBeVisibleAsync(new() { Timeout = patience });
+        await Expect(Definition(ScanResult, "Non-compliant")).ToHaveTextAsync(Values(nonCompliant), new() { Timeout = patience });
 
         var reasons = new List<(string, int)>();
         var rows = ScanResult.Locator("table tbody tr");

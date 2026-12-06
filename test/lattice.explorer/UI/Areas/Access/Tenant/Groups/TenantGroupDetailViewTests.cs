@@ -277,9 +277,20 @@ public sealed class TenantGroupDetailViewTests : TenantAccessPagesTestContext
     [Test]
     public void A_caller_who_may_not_read_the_history_is_told_so()
     {
+        AssertHistoryDenied(new Orleans.Lattice.LatticeAuthorizationDeniedException("no"));
+    }
+
+    [Test]
+    public void A_state_api_permission_denial_on_the_history_is_told_as_denied()
+    {
+        AssertHistoryDenied(new Orleans.Lattice.Explorer.Core.Connection.LatticeStateApiException("denied") { RequiresAuthentication = true, IsPermissionDenied = true });
+    }
+
+    private void AssertHistoryDenied(Exception denial)
+    {
         TenantFacades.AsTenantAdmin().WithGroup("acme", "ops");
         History.LoadAsync(default!, default!, default, default, default).ReturnsForAnyArgs(
-            Task.FromException<HistoryPage>(new Orleans.Lattice.LatticeAuthorizationDeniedException("no")));
+            Task.FromException<HistoryPage>(denial));
 
         var cut = RenderAt<AccessGroupPage>("t/acme/access/groups/ops");
 

@@ -149,5 +149,22 @@ internal static class JourneyFaultEndpoints
 
         app.MapDelete(Prefix + "/compliance-delay", (string tree, JourneyComplianceScanDelay delay) =>
             Results.Ok(new { tree, disarmed = delay.Disarm(tree) }));
+
+        // T6: hold, or release, one tenant's receiver bootstrap on this silo, so its backfill
+        // into the region stalls until a journey overrides it. The harness calls every silo
+        // of the region, because the backfill step runs on whichever silo hosts it.
+        app.MapPost(Prefix + "/backfill-hold", (string tenant, double seconds, JourneyTenantBackfillHold hold) =>
+        {
+            if (string.IsNullOrEmpty(tenant) || !double.IsFinite(seconds) || seconds <= 0 || seconds > JourneyTenantBackfillHold.MaximumHold.TotalSeconds)
+            {
+                return Results.BadRequest(new { reason = $"Name a tenant and a hold of more than 0 and at most {JourneyTenantBackfillHold.MaximumHold.TotalSeconds:0} seconds." });
+            }
+
+            var until = hold.Hold(TenantId.Parse(tenant), TimeSpan.FromSeconds(seconds));
+            return Results.Ok(new { tenant, until });
+        });
+
+        app.MapDelete(Prefix + "/backfill-hold", (string tenant, JourneyTenantBackfillHold hold) =>
+            Results.Ok(new { tenant, released = hold.Release(TenantId.Parse(tenant)) }));
     }
 }
