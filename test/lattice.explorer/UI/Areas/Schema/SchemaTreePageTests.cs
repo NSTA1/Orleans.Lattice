@@ -1,6 +1,9 @@
 using Bunit;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.UI.Areas.Schema;
+using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
 
 namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Schema;
@@ -77,6 +80,60 @@ public sealed class SchemaTreePageTests : SchemaTestContext
             Assert.That(cut.Find(".lt-shell-page-lede").TextContent, Is.EqualTo("There is no tree with this id."));
             Assert.That(cut.FindAll("[role=tab]"), Is.Empty);
         });
+    }
+
+    [Test]
+    public void A_tree_the_catalogue_omits_but_the_registry_holds_is_shown()
+    {
+        UseEstate();
+        var admin = Substitute.For<ILatticeTreeAdmin>();
+        admin.CheckTreeExistsAsync("transient", Arg.Any<CancellationToken>())
+            .Returns(new TreeExistenceResult { TreeId = "transient", Exists = true });
+        Services.AddKeyedSingleton(ShellFacades.Key, admin);
+        var notFound = 0;
+        Navigation.OnNotFound += (_, _) => notFound++;
+
+        var cut = RenderAt<SchemaTreePage>("schema/transient");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("h1").TextContent, Is.EqualTo("transient"));
+            Assert.That(cut.FindAll("[role=tab]"), Has.Count.EqualTo(5));
+        });
+        Assert.That(notFound, Is.Zero);
+    }
+
+    [Test]
+    public void A_registry_fault_for_a_tree_the_catalogue_omits_is_an_error_not_not_found()
+    {
+        UseEstate();
+        var admin = Substitute.For<ILatticeTreeAdmin>();
+        admin.CheckTreeExistsAsync("transient", Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<TreeExistenceResult>(new TimeoutException("registry timed out")));
+        Services.AddKeyedSingleton(ShellFacades.Key, admin);
+        var notFound = 0;
+        Navigation.OnNotFound += (_, _) => notFound++;
+
+        var cut = RenderAt<SchemaTreePage>("schema/transient");
+
+        cut.WaitUntil(() => Assert.That(cut.Markup, Does.Contain("registry timed out")));
+        Assert.That(notFound, Is.Zero);
+    }
+
+    [Test]
+    public void A_tree_neither_the_catalogue_nor_the_registry_holds_is_not_found()
+    {
+        UseEstate();
+        var admin = Substitute.For<ILatticeTreeAdmin>();
+        admin.CheckTreeExistsAsync("missing", Arg.Any<CancellationToken>())
+            .Returns(new TreeExistenceResult { TreeId = "missing", Exists = false });
+        Services.AddKeyedSingleton(ShellFacades.Key, admin);
+        var notFound = 0;
+        Navigation.OnNotFound += (_, _) => notFound++;
+
+        var cut = RenderAt<SchemaTreePage>("schema/missing");
+
+        cut.WaitUntil(() => Assert.That(notFound, Is.EqualTo(1)));
     }
 
     [Test]
