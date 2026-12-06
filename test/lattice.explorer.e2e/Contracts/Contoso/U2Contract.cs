@@ -28,8 +28,9 @@ public sealed class U2Contract() : ChapterContract("U2")
 
         if (!ContosoSchema.SameAs(await schema.GetPolicyAsync(orders), ContosoSchema.OrdersRevised))
         {
-            var remediation = await schema.StartRemediationAsync(orders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersBaseline);
-            await AwaitRemediationAsync(schema, remediation.OperationId, "the negative-total remediation");
+            var remediation = await StartRemediationAsync(
+                schema, orders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersBaseline, "the negative-total remediation");
+            await AwaitRemediationAsync(schema, remediation, "the negative-total remediation");
             await schema.SetPolicyAsync(orders, ContosoSchema.OrdersRevised);
         }
 
@@ -133,13 +134,48 @@ public sealed class U2Contract() : ChapterContract("U2")
     /// <summary>The absolute deadline for a migration, however steadily it advances.</summary>
     private static readonly TimeSpan MigrationCeiling = TimeSpan.FromMinutes(8);
 
+    /// <summary>
+    /// How long a schema operation's start may keep failing transiently. Late in the story the
+    /// estate is loaded enough that a start can outlast the grain call timeout and report
+    /// <c>DeadlineExceeded</c> with its outcome unknown; every start here carries one
+    /// caller-chosen operation id across its retries, so a retry either starts the operation or
+    /// returns the one the timed-out attempt already started, never a second one.
+    /// </summary>
+    private static readonly TimeSpan StartPatience = TimeSpan.FromMinutes(5);
+
+    /// <summary>A fresh operation id for one schema start and all of its retries.</summary>
+    /// <param name="kind">The operation kind, for the id's prefix.</param>
+    private static string NewOperationId(string kind) => $"contract-{kind}-{Guid.NewGuid():N}";
+
+    /// <summary>Starts a remediation of <paramref name="treeId"/>, retrying a transient failure idempotently.</summary>
+    /// <param name="schema">The Schema API.</param>
+    /// <param name="treeId">The tree.</param>
+    /// <param name="transform">The remediation transform.</param>
+    /// <param name="targetPolicy">The policy the remediated values must satisfy.</param>
+    /// <param name="what">The remediation, for messages.</param>
+    /// <returns>The remediation's operation id.</returns>
+    public static async Task<string> StartRemediationAsync(
+        Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema,
+        string treeId,
+        Orleans.Lattice.Schema.LatticeValueTransform transform,
+        Orleans.Lattice.Schema.LatticeSchemaPolicy targetPolicy,
+        string what)
+    {
+        var operationId = NewOperationId("remediation");
+        var handle = await ContractWait.RetryingAsync(
+            $"the start of {what}", () => schema.StartRemediationAsync(treeId, transform, targetPolicy, operationId), StartPatience);
+        return handle.OperationId;
+    }
+
     /// <summary>Starts a migration of <paramref name="treeId"/> and waits for it to succeed while it advances.</summary>
     /// <param name="schema">The Schema API.</param>
     /// <param name="treeId">The tree.</param>
     /// <param name="what">The migration, for messages.</param>
     public static async Task MigrateAsync(Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema, string treeId, string what)
     {
-        var migration = await schema.StartMigrationAsync(treeId);
+        var operationId = NewOperationId("migration");
+        var migration = await ContractWait.RetryingAsync(
+            $"the start of {what}", () => schema.StartMigrationAsync(treeId, operationId), StartPatience);
         await ContractWait.SucceededWhileAdvancingAsync(what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), MigrationStall, MigrationCeiling);
     }
 
