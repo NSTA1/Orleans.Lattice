@@ -27,7 +27,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T4;
 /// The chapter is read-only in effect: the member cap and the member it adds are restored
 /// in a <c>finally</c>, so the estate ends as T2 left it.
 /// </remarks>
-[JourneyChapter("T4", After = new[] { "T2" })]
+[JourneyChapter("T4", After = new[] { "T1", "T2" })]
 public sealed class T4Journey : JourneyChapter
 {
     private const string MembersCapLabel = "Tenant members";
