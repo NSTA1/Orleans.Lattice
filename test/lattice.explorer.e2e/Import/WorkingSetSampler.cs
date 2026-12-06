@@ -49,6 +49,7 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
     private readonly long[] _peak;
     private readonly long[] _liveBaseline;
     private readonly long[] _livePeak;
+    private readonly List<long>[] _liveSeries;
     private readonly string[] _collector;
     private readonly CancellationTokenSource _stop = new();
     private Task? _sampling;
@@ -64,6 +65,7 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
         _peak = new long[processes.Count];
         _liveBaseline = new long[processes.Count];
         _livePeak = new long[processes.Count];
+        _liveSeries = [.. processes.Select(_ => new List<long>())];
         _collector = new string[processes.Count];
     }
 
@@ -133,6 +135,7 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
         {
             LiveBaseline = _liveBaseline[i],
             LivePeak = _livePeak[i],
+            LiveHeldPeak = HeldPeak(_liveBaseline[i], _liveSeries[i]),
             LiveSamples = _liveSamples,
             LiveAfter = settled[i],
             LiveDrained = drained[i],
@@ -249,6 +252,28 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The highest live heap a process held across two consecutive readings taken while the
+    /// import ran (#6337): the largest of the lower of each adjacent pair, and never below
+    /// <paramref name="baseline"/>. A batch the process buffers stays live from one reading to
+    /// the next, a second apart; a single reading that caught batches crossing the process at
+    /// the same instant does not.
+    /// </summary>
+    /// <param name="baseline">The settled live heap before the import, in bytes.</param>
+    /// <param name="series">The live-heap readings taken while the import ran, in order, in bytes.</param>
+    /// <returns>The held peak, in bytes.</returns>
+    internal static long HeldPeak(long baseline, IReadOnlyList<long> series)
+    {
+        ArgumentNullException.ThrowIfNull(series);
+        var held = baseline;
+        for (var i = 1; i < series.Count; i++)
+        {
+            held = Math.Max(held, Math.Min(series[i - 1], series[i]));
+        }
+
+        return held;
+    }
+
     private async Task SampleLiveHeapsAsync(CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
@@ -259,6 +284,7 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
             for (var i = 0; i < _processes.Count; i++)
             {
                 _livePeak[i] = Math.Max(_livePeak[i], readings[i].LiveHeapBytes);
+                _liveSeries[i].Add(readings[i].LiveHeapBytes);
             }
 
             _liveSamples++;

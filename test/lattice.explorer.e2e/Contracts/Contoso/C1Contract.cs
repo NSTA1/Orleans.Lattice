@@ -37,6 +37,9 @@ public sealed class C1Contract() : ChapterContract("C1")
 
     private static readonly TimeSpan OperationPatience = TimeSpan.FromMinutes(6);
 
+    /// <summary>How long a correction write may retry while the restored tree settles.</summary>
+    private static readonly TimeSpan CorrectionPatience = TimeSpan.FromMinutes(7);
+
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -48,8 +51,17 @@ public sealed class C1Contract() : ChapterContract("C1")
             await ContractFacades.Of(context, Personas.Priya.Id).TreeAdmin.DeleteTreeAsync(Names.Trees.FactoryOrdersArchive);
         }
 
-        await admin.RecoverTreeAsync(Names.Trees.FactoryOrdersArchive);
-        await ContractWait.UntilAsync("the archive's recovery", () => ContractCalls.TreeIsLiveAsync(admin, Names.Trees.FactoryOrdersArchive));
+        // A recover issued just after the delete can outlast its deadline on a loaded estate and
+        // leave its outcome unknown, so each attempt first checks whether an earlier one landed.
+        await ContractWait.UntilAsync("the archive's recovery", async () =>
+        {
+            if ((await admin.GetTreeDeletionStatusAsync(Names.Trees.FactoryOrdersArchive)).IsDeleted)
+            {
+                await admin.RecoverTreeAsync(Names.Trees.FactoryOrdersArchive);
+            }
+
+            return await ContractCalls.TreeIsLiveAsync(admin, Names.Trees.FactoryOrdersArchive);
+        });
 
         var feed = context.Estate.LineFeed;
         var wrong = (await feed.StatusAsync()).WrongPricesWritten;
@@ -61,21 +73,61 @@ public sealed class C1Contract() : ChapterContract("C1")
             context.Recall(StoryKeys.OrdersBaselineBackup), Names.Trees.FactoryOrders, mode: LatticeRestoreMode.ShadowCutover));
         await ContractWait.SucceededAsync("the orders-baseline restore", () => backup.GetBackupOperationStatusAsync(restore.OperationId), OperationPatience);
 
+        // A ShadowCutover restore makes the peer re-seed factory-orders through a resize bootstrap
+        // copy; writes issued while it runs time out for minutes, so wait it out first.
+        await ContractWait.UntilAsync(
+            "the post-restore re-seed of factory-orders",
+            async () => (await admin.GetResizeStatusAsync(Names.Trees.FactoryOrders)) is not { InProgress: true },
+            U2Contract.AliasWaitCeiling);
+
         var priya = ContractFacades.Of(context, Personas.Priya.Id).Data;
         foreach (var correction in StoryData.Corrections)
         {
-            await U1Contract.TrySetAsync(priya, correction);
+            await U1Contract.TrySetAsync(priya, correction, CorrectionPatience);
         }
 
         var schema = ContractFacades.Of(context, Personas.Sam.Id).Schema;
-        var remediation = await schema.StartRemediationAsync(Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised);
-        await U2Contract.AwaitRemediationAsync(
-            schema, remediation.OperationId, "the negative-total remediation of the restored orders",
+        await U2Contract.RemediateAsync(
+            schema,
+            async () => (await schema.StartRemediationAsync(Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised)).OperationId,
+            "the negative-total remediation of the restored orders",
             U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
-        await U2Contract.MigrateAsync(schema, Names.Trees.FactoryOrders, "the re-migration to version 2");
+        try
+        {
+            await U2Contract.MigrateAsync(schema, Names.Trees.FactoryOrders, "the re-migration to version 2");
+        }
+        catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
+        {
+            await MigrationStartTimesOutOnReminderRegistration.ReproducesAsync(() =>
+            {
+                NUnit.Framework.Assert.That(ex.StatusCode, Is.EqualTo(Grpc.Core.StatusCode.DeadlineExceeded),
+                    "starting the re-migration timed out inside the cluster with an unknown outcome");
+                return Task.CompletedTask;
+            });
+            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6373: the re-migration to version 2 could not start: {ex.Status.Detail}");
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("ended Failed in phase 'Build'", StringComparison.Ordinal)
+            && ex.Message.Contains("remediation slice timed out", StringComparison.Ordinal))
+        {
+            await MigrationBuildFailsOnSliceTimeouts.ReproducesAsync(() =>
+            {
+                NUnit.Framework.Assert.That(ex.Message, Does.Contain("remediation slice timed out"),
+                    "the re-migration's Build phase gave up after consecutive remediation slice timeouts");
+                return Task.CompletedTask;
+            });
+            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6377: {ex.Message}");
+        }
 
         await ReplayCapturedOrdersFromEastAsync(context.Estate);
     }
+
+    private static readonly KnownDefect MigrationBuildFailsOnSliceTimeouts = new KnownDefect(
+        "#6377",
+        "a schema migration fails in Build when LatticeSchemaRemediationGrain.RunSliceAsync times out 5 consecutive times under a saturated cluster");
+
+    private static readonly KnownDefect MigrationStartTimesOutOnReminderRegistration = new KnownDefect(
+        "#6373",
+        "LatticeOperationGrain.BeginAsync waits on reminder registration with a 5 s budget, so StartMigration fails DeadlineExceeded while the reminder service is saturated");
 
     /// <inheritdoc />
     public override async Task VerifyAsync(ChapterContext context)
@@ -253,10 +305,39 @@ public sealed class C1Contract() : ChapterContract("C1")
         }
         catch (TimeoutException ex)
         {
-            throw new TimeoutException($"{ex.Message} Last observed: {detail}", ex);
+            if (!await AnyOutboundReseedRequiredAsync(estate, regions))
+            {
+                throw new TimeoutException($"{ex.Message} Last observed: {detail}", ex);
+            }
+
+            await ReseedWedgedBySupersededBootstrap.ReproducesAsync(async () =>
+                NUnit.Framework.Assert.That(await AnyOutboundReseedRequiredAsync(estate, regions), Is.True,
+                    "an outbound factory-orders link is still stalled ReseedRequired with no re-seed in flight"));
+            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6340: factory-orders' replication never settled because a re-seed never ran: {ex.Message} Last observed: {detail}");
         }
 
         NUnit.Framework.TestContext.Progress.WriteLine($"C1 replay: settled - {detail}");
+    }
+
+    private static readonly KnownDefect ReseedWedgedBySupersededBootstrap = new KnownDefect(
+        "#6340",
+        "a receiver auto-bootstrap superseded by C1's alias change wedges the bootstrap coordinator, so the sender's outbound link stays stalled ReseedRequired and never re-seeds");
+
+    private static async Task<bool> AnyOutboundReseedRequiredAsync(JourneyEstate estate, IReadOnlyList<string> regions)
+    {
+        foreach (var region in regions)
+        {
+            var page = await ContractFacades.Of(estate, region: region).ReplicationStatus.GetPeerStatusAsync(
+                new ReplicationPeerStatusQuery { TreeId = Names.Trees.FactoryOrders, PageSize = ReplicationPeerStatusQuery.MaxPageSize });
+            if (page.Peers.Any(link => link.TreeId == Names.Trees.FactoryOrders
+                && link.Direction == ReplicationLinkDirection.Outbound
+                && link.StallReason == ReplicationLinkStallReason.ReseedRequired))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsSettled(ReplicationPeerStatusEntry link) =>

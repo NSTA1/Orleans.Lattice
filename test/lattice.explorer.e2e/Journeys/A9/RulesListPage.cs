@@ -139,6 +139,8 @@ internal sealed class RulesListPage(ShellPage shell)
         await Expect(row).ToHaveCountAsync(1);
         if (await shell.IsCompactAsync())
         {
+            // The rule's "saved" toast overlays the compact list and intercepts the row's button.
+            await shell.DismissToastsAsync();
             await row.GetByRole(AriaRole.Button).ClickAsync();
             await Page.GetByRole(AriaRole.Dialog, new() { Name = ruleId }).GetByRole(AriaRole.Link, new() { Name = "Open rule" }).ClickAsync();
         }
@@ -153,6 +155,7 @@ internal sealed class RulesListPage(ShellPage shell)
     /// <summary>Opens the <b>New rule</b> dialog.</summary>
     public async Task<RuleEditorDialog> NewRuleAsync()
     {
+        await shell.DismissToastsAsync();
         await Content.GetByRole(AriaRole.Button, new() { Name = "New rule", Exact = true }).ClickAsync();
         var dialog = new RuleEditorDialog(Page, Page.GetByRole(AriaRole.Dialog, new() { Name = "New rule" }));
         await Expect(dialog.Form).ToBeVisibleAsync();

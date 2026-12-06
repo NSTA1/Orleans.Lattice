@@ -2,6 +2,7 @@ using Bunit;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.Api.State;
 using Orleans.Lattice.Api.TenantAdmin;
+using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.Tests.UI.Areas.Tenancy;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
 using Orleans.Lattice.Explorer.UI.Areas.Data;
@@ -218,6 +219,60 @@ public sealed class DataSharedTreesPageTests : DataTestContext
             Assert.That(badge, Is.EqualTo("3"));
             Assert.That(completions.Select(completion => (completion.Label, completion.Detail)), Is.EqualTo(new[] { ("t/acme/orders", "Shared tree from tenant acme, read only") }), "a prefix names no tree to go to");
             Assert.That(suggestions.Items.Select(item => (item.Value, item.Detail)), Is.EqualTo(new[] { ("t/acme/orders", "Shared by acme, read only") }));
+        });
+    }
+
+    [Test]
+    public void A_caller_who_cannot_list_the_grants_still_opens_another_tenants_tree_by_its_address()
+    {
+        ShareAcmeOrdersWithGlobex(TenantGrantLifecycleState.Active);
+        Grants.Fail(nameof(FakeTenancyCluster.ListGrantsAsync), FakeTenancyCluster.Denied());
+
+        var cut = RenderAt("t/globex/data/t/acme/orders");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("h1").TextContent, Is.EqualTo("t/acme/orders"));
+            Assert.That(cut.FindAll(".lt-data-heading .lt-pill").Select(pill => pill.TextContent.Trim()), Is.EqualTo(new[] { "Shared tree", "Shared by acme", "Access not shown" }));
+            Assert.That(cut.Find(".lt-data-meta").TextContent, Does.Contain("You cannot list this tenant's grants").And.Contain("the cluster decides").And.Contain("administration is not offered"));
+            Assert.That(Rows(cut), Has.Count.EqualTo(2));
+        });
+        Assert.That(Client.Calls, Has.Some.StartsWith("ScanEntriesAsync"));
+    }
+
+    [Test]
+    public void A_tree_opened_by_address_that_the_cluster_refuses_shows_the_denial()
+    {
+        ShareAcmeOrdersWithGlobex(TenantGrantLifecycleState.Active);
+        Grants.Fail(nameof(FakeTenancyCluster.ListGrantsAsync), FakeTenancyCluster.Denied());
+        Client.Fault = call => call == nameof(ILatticeStateClient.ScanEntriesAsync)
+            ? new LatticeStateApiException("Access to the state API was denied.") { IsPermissionDenied = true }
+            : null;
+
+        var cut = RenderAt("t/globex/data/t/acme/orders");
+
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-empty").TextContent, Does.Contain("You do not have permission to read this tree's keys.")));
+        Assert.That(Rows(cut), Is.Empty);
+    }
+
+    [Test]
+    public async Task Only_an_unlisted_grant_set_lets_an_address_name_another_tenants_tree()
+    {
+        ShareAcmeOrdersWithGlobex(TenantGrantLifecycleState.Revoked);
+        var directory = Services.GetRequiredService<DataDirectory>();
+
+        var listed = await directory.ResolveAsync(ExplorerAddressFor("/t/globex/data/t/acme/orders"));
+
+        Grants.Fail(nameof(FakeTenancyCluster.ListGrantsAsync), FakeTenancyCluster.Denied());
+        directory.Invalidate();
+        var unlisted = await directory.ResolveAsync(ExplorerAddressFor("/t/globex/data/t/acme/orders"));
+        var own = await directory.ResolveAsync(ExplorerAddressFor("/t/globex/data/t/globex/missing"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(listed, Is.Null, "a listed grant set that does not cover the id opens nothing");
+            Assert.That((unlisted!.StateId, unlisted.SharedBy, unlisted.Tenant, unlisted.IsGrantUnconfirmed), Is.EqualTo(("t/acme/orders", "acme", "globex", true)));
+            Assert.That(own, Is.Null, "the tenant's own missing tree is not synthesised");
         });
     }
 
