@@ -122,8 +122,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
 
         // The wrong prices pass the policy, so nothing is dead-lettered: that is the incident.
         var data = new DataTreePage(Olivia);
-        await data.OpenKeysAsync(Orders, Affected.Key);
-        await data.ExpectKeyWithTotalAsync(Affected.Key, Affected.Total);
+        await data.ExpectKeyWithTotalAsync(Orders, Affected.Key, Affected.Total);
         await _steps.CaptureAsync(Olivia, "stored", $"The burst is stored: {Affected.Key} carries a total a hundred times too large");
         await data.ExpectNoDeadLettersAsync(Orders);
         await _steps.CaptureAsync(Olivia, "no-dead-letters", "The wrong prices pass the strict policy, so nothing was diverted to the dead letters");
@@ -162,8 +161,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await using (var priya = await Estate.SignInAsAsync(Personas.Priya))
         {
             var data = new DataTreePage(priya);
-            await data.OpenKeysAsync(Orders, key);
-            await data.ExpectKeyWithTotalAsync(key, Json(StoryData.SeededTotal(number)));
+            await data.ExpectKeyWithTotalAsync(Orders, key, Json(StoryData.SeededTotal(number)));
             await _steps.CaptureAsync(priya, "corrections-missing", $"priya finds {key} back at its total from before her correction");
         }
 
@@ -195,8 +193,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await _steps.CaptureAsync(Olivia, "reverted", "The revert swaps factory-orders back to the copy it held before the restore");
 
         var west = new DataTreePage(Olivia);
-        await west.OpenKeysAsync(Orders, Affected.Key);
-        await west.ExpectKeyWithTotalAsync(Affected.Key, Affected.Total);
+        await west.ExpectKeyWithTotalAsync(Orders, Affected.Key, Affected.Total);
         await _steps.CaptureAsync(Olivia, "pre-restore", $"Data shows the pre-restore state: {Affected.Key} and its wrong total are back");
         Coverage.Hit("use-case:backups/restore-destructive-and-revert");
     }
@@ -224,8 +221,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
 
         var number = StoryData.FirstCorrectedOrder;
         var key = Names.Orders.Key(number);
-        await data.OpenKeysAsync(Orders, key);
-        await data.ExpectKeyWithTotalAsync(key, Json(StoryData.CorrectedTotal(number)));
+        await data.ExpectKeyWithTotalAsync(Orders, key, Json(StoryData.CorrectedTotal(number)));
         await _steps.CaptureAsync(priya, "corrected", $"{key} carries its correction again");
     }
 
