@@ -269,6 +269,35 @@ public sealed class TenantSwitcherTests : ShellLayoutTestContext
     }
 
     [Test]
+    public void An_offer_that_changes_while_the_list_is_open_waits_for_it_to_close()
+    {
+        // #6450: the choices are the open field's Source, so a new instance read
+        // on a navigation used to empty the list under the pointer.
+        Operator(allowSwitch: true, Reachable);
+        var cut = RenderSignedIn("t/acme/data/orders");
+        cut.WaitUntil(() => Assert.That(Toggles(cut), Has.Count.EqualTo(1)));
+        Toggle(cut).Click();
+        Field(cut).Focus();
+        cut.WaitUntil(() => Assert.That(Options(cut), Is.EqualTo(Reachable)));
+
+        Services.GetRequiredService<IExplorerAccessibleTenantSource>()
+            .GetAccessibleTenantsAsync(Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IReadOnlyList<ExplorerTenantId>>(
+                [new("acme"), new("default"), new("globex"), new("initech")]));
+        cut.InvokeAsync(() => Navigation.NavigateTo("t/acme/data/customers"));
+        RenderAgain(cut);
+
+        cut.WaitUntil(() => Assert.That(Navigation.Uri, Is.EqualTo(Navigation.BaseUri + "t/acme/data/customers")));
+        Assert.That(Options(cut), Is.EqualTo(Reachable), "the open list keeps the offer it was opened with");
+
+        Field(cut).KeyDown(new KeyboardEventArgs { Key = "Escape" });
+        Toggle(cut).Click();
+        Field(cut).Focus();
+
+        cut.WaitUntil(() => Assert.That(Options(cut), Is.EqualTo(new[] { "acme", "default", "globex", "initech" })));
+    }
+
+    [Test]
     public void Pressing_the_toggle_again_closes_the_open_panel_and_its_list()
     {
         Operator(allowSwitch: true, Reachable);

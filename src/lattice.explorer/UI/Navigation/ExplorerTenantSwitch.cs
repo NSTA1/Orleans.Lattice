@@ -41,6 +41,9 @@ internal sealed class ExplorerTenantSwitch
     private readonly LtToastService _toasts;
     private readonly IExplorerAuthSession? _auth;
     private readonly ShellCaller _caller;
+
+    // Reads attempted when the caller or tenant keeps moving under the read.
+    private const int MaxReads = 2;
     private Snapshot? _last;
     private bool _openRequested;
 
@@ -87,27 +90,42 @@ internal sealed class ExplorerTenantSwitch
     /// handed back as the same instance, so a field bound to it keeps its state.
     /// </summary>
     /// <param name="cancellationToken">Cancels the reads.</param>
-    /// <returns>The offer; <see cref="TenantSwitchChoices.None"/> on any fault.</returns>
+    /// <returns>
+    /// The offer. A fault keeps the offer already read for this caller and tenant
+    /// (<see cref="TenantSwitchChoices.None"/> when there is none), so a transient
+    /// read never closes an open field (#6450); the switch itself stays fail-closed.
+    /// </returns>
     public async ValueTask<TenantSwitchChoices> RefreshAsync(CancellationToken cancellationToken = default)
     {
-        var key = Key();
-        TenantSwitchChoices read;
-        try
+        for (var attempt = 0; attempt < MaxReads; attempt++)
         {
-            read = await LoadAsync(cancellationToken).ConfigureAwait(true);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            read = TenantSwitchChoices.None;
+            var key = Key();
+            TenantSwitchChoices read;
+            try
+            {
+                read = await LoadAsync(cancellationToken).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return Current;
+            }
+
+            if (Key() != key)
+            {
+                // The caller or the tenant moved while the offer was read: it answers
+                // for a caller who is no longer here, so it is never kept or shown.
+                // Read again for the caller who is (#6450).
+                continue;
+            }
+
+            return Keep(key, read);
         }
 
-        if (Key() != key)
-        {
-            // The caller or the tenant moved while the offer was read: it answers
-            // for a caller who is no longer here, so it is neither kept nor shown.
-            return TenantSwitchChoices.None;
-        }
+        return Current;
+    }
 
+    private TenantSwitchChoices Keep(SnapshotKey key, TenantSwitchChoices read)
+    {
         if (_last is { } last && last.Choices.SameAs(read))
         {
             // The same offer read under a new key (the caller observed after

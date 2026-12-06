@@ -170,12 +170,16 @@ internal sealed class ShellAppearance : IDisposable
     private async Task ApplyAndRememberAsync(ExplorerPreferenceKey key, string name, CancellationToken cancellationToken)
     {
         await _applier.ApplyAsync(Theme, Contrast, Density, cancellationToken).ConfigureAwait(false);
-        Changed?.Invoke();
 
+        // Remember the choice before announcing it, so whoever reacts to Changed (the
+        // picker re-rendering as applied, a sign-out, a reload) cannot outrun the write
+        // and lose it - a reload in that window restored the previous theme (#6440).
         if (_preferences is not null)
         {
             await _preferences.SetAsync(key, name, cancellationToken).ConfigureAwait(false);
         }
+
+        Changed?.Invoke();
     }
 
     // The contract reports a change of scope (another user) or a reset: re-read
