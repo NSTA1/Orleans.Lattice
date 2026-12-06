@@ -41,6 +41,8 @@ internal sealed partial class TreeDeletionGrain(
     IGrainContext IGrainBase.GrainContext => context;
 
     private IGrainTimer? _purgeTimer;
+    private IGrainTimer? _recoverTimer;
+    private bool _recoverTickRunning;
 
     /// <summary>
     /// The bounded inter-attempt backoff used when an essential reminder
@@ -266,6 +268,117 @@ internal sealed partial class TreeDeletionGrain(
         LatticeInternalOriginContext.EnsureInternalGrainOrigin(
             context.ActivationServices, TreeId, LatticeOperation.TreeLifecycle);
 
+        EnsurePhysicalRecoverable();
+        await RecoverPhysicalCoreAsync();
+    }
+
+    /// <summary>
+    /// The pause between two ticks of an accepted recovery whose last attempt
+    /// faulted. A tick that succeeds disposes the timer.
+    /// </summary>
+    internal static readonly TimeSpan RecoverRetryPeriod = TimeSpan.FromSeconds(2);
+
+    /// <inheritdoc />
+    public async Task BeginRecoverAsync()
+    {
+        EnsureLifecycleOrigin();
+
+        if (await ClearRecordIfReusedAfterPurgeAsync())
+            return;
+        if (state.State.LogicalPhysicalTreeId is not null)
+        {
+            // A logical recovery rewrites one record and touches no shard, so it
+            // completes inside the call.
+            await RecoverLogicalAsync();
+            return;
+        }
+        if (state.State.RetainsRegistryEntry)
+            throw Refuse("Cannot recover a tree that has not been deleted; its retired physical copy is separate.");
+
+        // A retry of an accepted recovery whose tick is already armed.
+        if (state.State.RecoverInProgress && _recoverTimer is not null)
+            return;
+
+        if (!state.State.RecoverInProgress)
+        {
+            EnsurePhysicalRecoverable();
+            state.State.RecoverInProgress = true;
+            try { await PersistAsync(); }
+            catch { state.State.RecoverInProgress = false; throw; }
+        }
+
+        // The keepalive resumes the recovery after a deactivation or silo
+        // restart, as it resumes an accepted purge.
+        await ReminderServiceReadiness.RetryWhileInitializingAsync(
+            () => reminderRegistry.RegisterOrUpdateReminder(
+                callingGrainId: context.GrainId,
+                reminderName: KeepaliveReminderName,
+                dueTime: TimeSpan.FromMinutes(1),
+                period: TimeSpan.FromMinutes(1)),
+            ReminderRegistrationBackoff);
+
+        ArmRecoverTimer();
+    }
+
+    private void ArmRecoverTimer()
+    {
+        _recoverTimer?.Dispose();
+        _recoverTimer = this.RegisterGrainTimer(
+            OnRecoverTimerTick,
+            new GrainTimerCreationOptions(dueTime: TimeSpan.Zero, period: RecoverRetryPeriod));
+    }
+
+    private async Task OnRecoverTimerTick(CancellationToken ct)
+    {
+        if (_recoverTickRunning) return;
+        if (!state.State.RecoverInProgress)
+        {
+            DisposeRecoverTimer();
+            return;
+        }
+
+        _recoverTickRunning = true;
+        try
+        {
+            using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+            await RecoverPhysicalCoreAsync();
+            DisposeRecoverTimer();
+        }
+        catch (Exception fault)
+        {
+            // Every step before the record is cleared is idempotent, so the
+            // next tick re-runs the recovery from the start.
+            logger.LogWarning(fault,
+                "Tree {TreeId}: the accepted recovery faulted; it is retried on the next tick.", TreeId);
+        }
+        finally
+        {
+            _recoverTickRunning = false;
+        }
+    }
+
+    private void DisposeRecoverTimer()
+    {
+        _recoverTimer?.Dispose();
+        _recoverTimer = null;
+    }
+
+    /// <summary>
+    /// Throws while an accepted recovery is in progress: a purge must not clear
+    /// the shards the recovery is re-binding (issue #6441).
+    /// </summary>
+    private void EnsureNoRecoverInProgress()
+    {
+        if (state.State.RecoverInProgress)
+            throw new InvalidOperationException("Cannot purge a tree while a recovery is in progress.");
+    }
+
+    /// <summary>
+    /// Throws when the shards stored under this id cannot be recovered: the tree
+    /// is not deleted, was discarded, or its purge has started or completed.
+    /// </summary>
+    private void EnsurePhysicalRecoverable()
+    {
         if (!state.State.IsDeleted && !state.State.Delegated)
             throw new InvalidOperationException("Cannot recover a tree that has not been deleted.");
 
@@ -282,7 +395,16 @@ internal sealed partial class TreeDeletionGrain(
 
         if (state.State.PurgeInProgress)
             throw new InvalidOperationException("Cannot recover a tree while a purge is in progress.");
+    }
 
+    /// <summary>
+    /// Unmarks and re-seeds every shard, then clears the deletion record. Every
+    /// step before the record is cleared is idempotent, so a run that faults or
+    /// is cut short is re-run cleanly - by the caller's retry, or by the next
+    /// tick of an accepted recovery (issue #6441).
+    /// </summary>
+    private async Task RecoverPhysicalCoreAsync()
+    {
         // Unmark all shards, including split-allocated ones DeleteTreeAsync marked.
         var shardCount = await ResolveAllocatedShardCountAsync();
         var tasks = new Task[shardCount];
@@ -329,8 +451,10 @@ internal sealed partial class TreeDeletionGrain(
         var suppressedSnapshot = state.State.SuppressLifecycleEvents;
         var localPinSnapshot = state.State.LocalDeleteTargetPinned;
         var pendingSnapshot = state.State.DeletePending;
+        var recoverSnapshot = state.State.RecoverInProgress;
 
-        // Clear deletion state.
+        // Clear deletion state, and the accepted recovery with it.
+        state.State.RecoverInProgress = false;
         state.State.IsDeleted = false;
         state.State.DeletedAtUtc = null;
         state.State.RetainsRegistryEntry = false;
@@ -351,6 +475,7 @@ internal sealed partial class TreeDeletionGrain(
             state.State.SuppressLifecycleEvents = suppressedSnapshot;
             state.State.LocalDeleteTargetPinned = localPinSnapshot;
             state.State.DeletePending = pendingSnapshot;
+            state.State.RecoverInProgress = recoverSnapshot;
             throw;
         }
 
@@ -411,6 +536,7 @@ internal sealed partial class TreeDeletionGrain(
         if (state.State.PurgeComplete)
             throw new InvalidOperationException("This tree has already been fully purged.");
 
+        EnsureNoRecoverInProgress();
         await AnnouncePurgeAsync();
 
         // Run purge synchronously shard-by-shard, inside this one call. The public
@@ -501,6 +627,16 @@ internal sealed partial class TreeDeletionGrain(
         if (reminderName == LogicalPurgeKeepaliveReminderName)
         {
             await OnLogicalPurgeKeepaliveAsync();
+            return;
+        }
+
+        // An accepted recovery owns the tree until it finishes: the soft-delete
+        // reminder must not start a purge under it, and the keepalive resumes
+        // it after a deactivation (issue #6441).
+        if (state.State.RecoverInProgress)
+        {
+            if (reminderName == KeepaliveReminderName && _recoverTimer is null)
+                ArmRecoverTimer();
             return;
         }
 
@@ -610,6 +746,7 @@ internal sealed partial class TreeDeletionGrain(
 
     internal async Task BeginPurgeStateAsync(int startFromShard, bool requested = false)
     {
+        EnsureNoRecoverInProgress();
         await AnnouncePurgeAsync();
         var shardCount = await ResolveAllocatedShardCountAsync();
 

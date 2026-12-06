@@ -716,6 +716,9 @@ public interface ILattice : IGrainWithStringKey
     /// already completed (data is gone). Like <see cref="DeleteTreeAsync"/>, it acts
     /// on the logical tree: on an aliased tree it recovers the live copy the delete
     /// pinned. A live resized tree is not deleted, so recovering it throws.
+    /// Recovery is accept-then-poll: the walk runs in the background and this call
+    /// waits a bounded time for it, so it can return while the recovery is still in
+    /// progress; a repeat call joins the running recovery rather than restarting it.
     /// </summary>
     Task RecoverTreeAsync(CancellationToken cancellationToken = default);
 

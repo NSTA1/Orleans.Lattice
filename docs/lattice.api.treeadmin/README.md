@@ -227,7 +227,7 @@ such as a reshard started before `StartPhysicalShardCount` was recorded. A calle
 then shows the phase, or the in-flight flag, without a percentage. The new members
 are appended `[Id]` members, so an older client simply ignores them. Tree purge
 follows the same pattern: `TreeDeletionStatus` reports `PurgedShardCount` of
-`PurgeShardCount` while `PurgeInProgress`.
+`PurgeShardCount` while `PurgeInProgress`, and `RecoverInProgress` while an accepted recovery still walks its shards (recovery is accept-then-poll, so `RecoverTreeAsync` can return before the walk completes).
 
 ## Public model types
 

@@ -329,6 +329,7 @@ internal sealed class CatalogGrainSurface
         public Task<TreeDeletionSnapshot> GetDeletionStatusAsync() => throw new NotSupportedException();
 
         public Task RecoverAsync() => throw new NotSupportedException();
+        public Task BeginRecoverAsync() => throw new NotSupportedException();
 
         public Task PurgeNowAsync() => throw new NotSupportedException();
         public Task BeginPurgeAsync() => throw new NotSupportedException();

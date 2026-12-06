@@ -215,6 +215,20 @@ internal interface ITreeDeletionGrain : IGrainWithStringKey
     Task RecoverAsync();
 
     /// <summary>
+    /// Accepts the recovery of a soft-deleted tree and returns before it is done
+    /// (issue #6441). The recovery is recorded durably, then a grain timer unmarks
+    /// and re-seeds every shard and clears the deletion record, retrying until it
+    /// succeeds; the keepalive reminder resumes it after a deactivation. Poll
+    /// <see cref="GetDeletionStatusAsync"/>: <c>RecoverInProgress</c> is set while
+    /// it runs, and <c>IsDeleted</c> clears when it finishes. While it is in
+    /// progress a purge is refused. An aliased tree's recovery rewrites one record
+    /// and completes inside the call. Idempotent while the recovery is in
+    /// progress. Throws <see cref="InvalidOperationException"/> as
+    /// <see cref="RecoverAsync"/> does when the tree cannot be recovered.
+    /// </summary>
+    Task BeginRecoverAsync();
+
+    /// <summary>
     /// Immediately triggers a full purge of a soft-deleted tree, bypassing the
     /// <see cref="LatticeOptions.SoftDeleteDuration"/> wait. Walks every shard
     /// stored under this id, clears all leaf and internal node state, and
