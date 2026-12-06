@@ -1,4 +1,5 @@
 using Orleans.Lattice.Auth;
+using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Membership;
 
 namespace Orleans.Lattice.Explorer.UI.Areas.Access;
@@ -36,6 +37,7 @@ internal sealed record AccessFailure(AccessFailureKind Kind, string Message)
         {
             OperationCanceledException => null,
             LatticeAuthorizationDeniedException => new(AccessFailureKind.Denied, NotPermittedMessage),
+            LatticeStateApiException { IsPermissionDenied: true } => new(AccessFailureKind.Denied, NotPermittedMessage),
             LatticeDirectoryValidationException directory => new(AccessFailureKind.DirectoryValidation, directory.Message),
             LatticeAppOwnedRuleException owned => new(AccessFailureKind.AppOwned, owned.Message),
             ArgumentException argument when argument.Message.StartsWith(DirectoryValidationOpening, StringComparison.Ordinal) =>
