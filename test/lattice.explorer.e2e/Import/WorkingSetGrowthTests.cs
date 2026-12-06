@@ -69,4 +69,25 @@ public sealed class WorkingSetGrowthTests
             Assert.That(unread.LiveGrowth, Is.Null);
         });
     }
+
+    /// <summary>
+    /// The in-flight bound reads the held peak when there is one (#6337), so a single reading
+    /// above it is reported but not charged.
+    /// </summary>
+    [Test]
+    public void Live_in_flight_is_measured_from_the_held_peak()
+    {
+        var reading = new WorkingSetGrowth("west-silo-0", Baseline: 400 * Mb, Peak: 420 * Mb, Samples: 90)
+        {
+            LiveBaseline = 177 * Mb,
+            LivePeak = 216 * Mb,
+            LiveAfter = 180 * Mb,
+        };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reading.LiveInFlight, Is.EqualTo(36 * Mb));
+            Assert.That((reading with { LiveHeldPeak = 190 * Mb }).LiveInFlight, Is.EqualTo(10 * Mb));
+        });
+    }
 }
