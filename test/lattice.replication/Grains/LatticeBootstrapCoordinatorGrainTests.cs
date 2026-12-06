@@ -73,6 +73,7 @@ public partial class LatticeBootstrapCoordinatorGrainTests
         factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
         resize.BeginBootstrapCopyAsync(Arg.Any<string>()).Returns(call => $"{treeName}/shadow");
         resize.IsBootstrapCopyReadyAsync(Arg.Any<string>()).Returns(true);
+        resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).Returns(true);
         resize.CompleteBootstrapCopyAsync(Arg.Any<string>()).Returns(_ =>
         {
             authoritativeTreeId = $"{treeName}/shadow";
@@ -135,7 +136,12 @@ public partial class LatticeBootstrapCoordinatorGrainTests
             context, factory, provider, apply, reminders, resolver, optionsMonitor,
             walIntrospection,
             NullLogger<LatticeBootstrapCoordinatorGrain>.Instance, fakeState,
-            readFence ?? new FakeBootstrapReadFence());
+            readFence ?? new FakeBootstrapReadFence())
+        {
+            // One abort request per discard, as before the confirm window
+            // (issue #6444); the window's own test widens it.
+            ShadowCopyDiscardConfirmWindow = TimeSpan.Zero,
+        };
         return (grain, fakeState, factory, provider, reminders, apply, hwm, resolver);
     }
 

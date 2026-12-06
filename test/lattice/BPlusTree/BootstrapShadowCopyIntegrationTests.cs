@@ -91,7 +91,7 @@ public sealed class BootstrapShadowCopyIntegrationTests
             await tree.SetAsync("partial-import", [2]);
         }
 
-        await resize.AbortBootstrapCopyAsync(operationId);
+        await resize.AbortBootstrapCopyToCompletionAsync(operationId);
 
         Assert.That(await tree.GetAsync("existing"), Is.EqualTo(new byte[] { 1 }));
         Assert.That(await tree.GetAsync("partial-import"), Is.Null,
@@ -130,7 +130,7 @@ public sealed class BootstrapShadowCopyIntegrationTests
         ]);
         await apply.ApplyDeleteAsync("doomed", hlc, "source", sourceVectorClock: null);
 
-        await resize.AbortBootstrapCopyAsync(operationId);
+        await resize.AbortBootstrapCopyToCompletionAsync(operationId);
 
         Assert.That(await tree.GetAsync("partial-import"), Is.Null,
             "An aborted copy must not publish any partially imported rows.");

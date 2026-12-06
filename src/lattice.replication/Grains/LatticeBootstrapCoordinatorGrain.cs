@@ -440,6 +440,14 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             // read-fenced: its automatic re-drive is already scheduled.
             if (string.Equals(state.State.SourceClusterId, sourceClusterId, StringComparison.Ordinal))
             {
+                // A kickoff held behind an unconfirmed shadow-copy discard is
+                // remembered and started once the discard confirms (issue
+                // #6444), rather than dropped with the failed attempt.
+                if (IsShadowCopyDiscardPending)
+                {
+                    _restartSourceAfterDiscard = sourceClusterId;
+                }
+
                 return false;
             }
 
@@ -644,6 +652,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             // the copy recorded and is retried on the redrive backoff.
             var shadowCopyAuthoritative = false;
             var discardPending = false;
+            var abortUnconfirmed = false;
             if (state.State.UseShadowCopy
                 && state.State.ShadowCopyTreeId is not null
                 && BootstrapCopySupersession.IsSupersededRefusal(ex))
@@ -659,11 +668,16 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             }
             else if (state.State.UseShadowCopy && state.State.ShadowCopyTreeId is not null)
             {
-                switch (await TryDiscardShadowCopyAsync().ConfigureAwait(true))
+                switch (await TryDiscardShadowCopyAsync(ShadowCopyDiscardConfirmWindow).ConfigureAwait(true))
                 {
                     case ShadowCopyDiscardOutcome.Authoritative:
                         shadowCopyAuthoritative = true;
                         state.State.ShadowCopyCutoverComplete = true;
+                        break;
+                    case ShadowCopyDiscardOutcome.AbortUnconfirmed:
+                        abortUnconfirmed = true;
+                        discardPending = true;
+                        state.State.ShadowCopyCutoverComplete = false;
                         break;
                     case ShadowCopyDiscardOutcome.Pending:
                         discardPending = true;
@@ -687,8 +701,9 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             state.State.InProgress = keepFence || retryShadowCutover;
             if (keepFence || retryShadowCutover)
             {
-                state.State.NextRedriveAtUtcTicks =
-                    DateTime.UtcNow.Ticks + ComputeBackoff(state.State.RedriveAttempts + 1, RedriveInitialDelay, RedriveMaxDelay).Ticks;
+                state.State.NextRedriveAtUtcTicks = DateTime.UtcNow.Ticks + (abortUnconfirmed && !keepFence
+                    ? ShadowCopyDiscardConfirmRetryDelay
+                    : ComputeBackoff(state.State.RedriveAttempts + 1, RedriveInitialDelay, RedriveMaxDelay)).Ticks;
             }
             bool persisted;
             try
@@ -847,7 +862,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         var prevShadowCopyTreeId = state.State.ShadowCopyTreeId;
         var prevShadowCopyCutoverComplete = state.State.ShadowCopyCutoverComplete;
 
-        var outcome = await TryDiscardShadowCopyAsync().ConfigureAwait(true);
+        var outcome = await TryDiscardShadowCopyAsync(TimeSpan.Zero).ConfigureAwait(true);
         switch (outcome)
         {
             case ShadowCopyDiscardOutcome.Discarded:
@@ -856,6 +871,11 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
                 break;
             case ShadowCopyDiscardOutcome.Authoritative:
                 state.State.ShadowCopyCutoverComplete = true;
+                break;
+            case ShadowCopyDiscardOutcome.AbortUnconfirmed:
+                // The abort is accepted and unwinding on the resize grain; poll
+                // it again soon without counting a failed attempt.
+                state.State.NextRedriveAtUtcTicks = DateTime.UtcNow.Ticks + ShadowCopyDiscardConfirmRetryDelay.Ticks;
                 break;
             default:
                 state.State.RedriveAttempts = prevAttempts + 1;
@@ -883,6 +903,16 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             Logger.LogInformation(
                 "Discarded the shadow copy of failed bootstrap for tree '{TreeName}' from source '{SourceClusterId}'; a re-seed can start again",
                 TreeName, state.State.SourceClusterId);
+
+            var restartSource = _restartSourceAfterDiscard;
+            _restartSourceAfterDiscard = null;
+            if (restartSource is not null && await TryInitiateBootstrapAsync(restartSource).ConfigureAwait(true))
+            {
+                // The phase timer is still running and drives the restarted
+                // bootstrap from its next tick.
+                return;
+            }
+
             await CompleteCoordinatorAsync().ConfigureAwait(true);
         }
     }
@@ -894,7 +924,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
     /// the discard, or the floor clear faulted, so the caller keeps the copy
     /// recorded and retries.
     /// </summary>
-    private async Task<ShadowCopyDiscardOutcome> TryDiscardShadowCopyAsync()
+    private async Task<ShadowCopyDiscardOutcome> TryDiscardShadowCopyAsync(TimeSpan confirmWindow)
     {
         try
         {
@@ -913,9 +943,15 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
 
         try
         {
-            await _grainFactory.GetGrain<ITreeResizeGrain>(TreeName)
-                .AbortBootstrapCopyAsync(state.State.OperationId)
-                .ConfigureAwait(true);
+            // The resize grain records the abort and unwinds it on its own phase
+            // loop (issue #6444). A prompt unwind is confirmed within a bounded
+            // window, so a failed bootstrap releases its source as the
+            // synchronous abort did; past the window the copy stays recorded
+            // here and the discard is retried on the redrive backoff.
+            if (!await RequestShadowCopyAbortWithinWindowAsync(confirmWindow).ConfigureAwait(true))
+            {
+                return ShadowCopyDiscardOutcome.AbortUnconfirmed;
+            }
         }
         catch (InvalidOperationException ex)
         {
@@ -950,11 +986,67 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         return ShadowCopyDiscardOutcome.Discarded;
     }
 
+    /// <summary>
+    /// How long the failing turn waits for the resize grain to confirm a
+    /// shadow-copy abort before the copy is held discard-pending (issue #6444).
+    /// Zero by default: the failing turn makes one abort call and persists
+    /// Failed at once, so the turn never holds for a confirmation and queued
+    /// kickoffs never stack behind it; the discard-pending retry tick confirms
+    /// the abort. Exposed as <c>internal</c> so unit tests can change it.
+    /// </summary>
+    internal TimeSpan ShadowCopyDiscardConfirmWindow { get; set; } = TimeSpan.Zero;
+
+    /// <summary>
+    /// How soon an accepted but not yet confirmed shadow-copy abort is polled
+    /// again (issue #6444). Each poll is one short call; the resize grain's own
+    /// undo ceiling bounds how long it can stay unconfirmed, after which the
+    /// abort is refused and the copy abandoned.
+    /// </summary>
+    internal static readonly TimeSpan ShadowCopyDiscardConfirmRetryDelay = TimeSpan.FromSeconds(1);
+
+    private static readonly TimeSpan ShadowCopyDiscardPollInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// A same-source kickoff that arrived while a shadow copy was discard-pending
+    /// (issue #6444). The bootstrap restarts from it once the discard confirms.
+    /// Held in memory only: a kickoff lost to deactivation is retried by its
+    /// caller, as any kickoff is.
+    /// </summary>
+    private string? _restartSourceAfterDiscard;
+
+    /// <summary>
+    /// Requests the shadow copy's abort and polls the resize grain until it
+    /// reports the copy discarded or <paramref name="window"/> elapses. Each poll
+    /// is a short call; the unwind itself runs on the resize grain's phase loop,
+    /// so a slow snapshot abort never blocks that grain.
+    /// </summary>
+    private async Task<bool> RequestShadowCopyAbortWithinWindowAsync(TimeSpan window)
+    {
+        var resize = _grainFactory.GetGrain<ITreeResizeGrain>(TreeName);
+        var operationId = state.State.OperationId;
+        var deadline = Stopwatch.GetTimestamp() + (long)(window.TotalSeconds * Stopwatch.Frequency);
+        while (true)
+        {
+            if (await resize.RequestBootstrapCopyAbortAsync(operationId).ConfigureAwait(true))
+            {
+                return true;
+            }
+
+            if (Stopwatch.GetTimestamp() >= deadline)
+            {
+                return false;
+            }
+
+            await Task.Delay(ShadowCopyDiscardPollInterval).ConfigureAwait(true);
+        }
+    }
+
     private enum ShadowCopyDiscardOutcome
     {
         Discarded,
         Authoritative,
         Pending,
+        AbortUnconfirmed,
     }
 
     /// <summary>

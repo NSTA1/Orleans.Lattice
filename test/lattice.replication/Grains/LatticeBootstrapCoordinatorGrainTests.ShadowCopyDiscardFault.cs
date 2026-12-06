@@ -38,7 +38,7 @@ public partial class LatticeBootstrapCoordinatorGrainTests
     public async Task A_timed_out_shadow_copy_discard_still_fails_the_bootstrap_and_retries_the_discard()
     {
         var (grain, fake, resize, hwm, _) = CreateSupersededShadowBootstrap();
-        resize.AbortBootstrapCopyAsync(Arg.Any<string>()).ThrowsAsync(new TimeoutException("abort timed out"));
+        resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).ThrowsAsync(new TimeoutException("abort timed out"));
 
         Assert.ThrowsAsync<InvalidOperationException>(() => grain.ProcessNextPhaseAsync());
 
@@ -50,7 +50,7 @@ public partial class LatticeBootstrapCoordinatorGrainTests
             Assert.That(fake.State.ShadowCopyCutoverComplete, Is.False);
         });
 
-        resize.AbortBootstrapCopyAsync(Arg.Any<string>()).Returns(Task.CompletedTask);
+        resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).Returns(true);
         fake.State.NextRedriveAtUtcTicks = 0;
 
         await grain.ProcessNextPhaseAsync();
@@ -86,7 +86,55 @@ public partial class LatticeBootstrapCoordinatorGrainTests
         await grain.ProcessNextPhaseAsync();
 
         Assert.That(fake.State.InProgress, Is.False);
-        await resize.Received(2).AbortBootstrapCopyAsync("test-op");
+        await resize.Received(2).RequestBootstrapCopyAbortAsync("test-op");
+    }
+
+    [Test]
+    public async Task A_pending_shadow_copy_abort_keeps_the_copy_recorded_until_the_resize_grain_reports_it_discarded()
+    {
+        var (grain, fake, resize, hwm, _) = CreateSupersededShadowBootstrap();
+        resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).Returns(false);
+
+        Assert.ThrowsAsync<InvalidOperationException>(() => grain.ProcessNextPhaseAsync());
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.Failed));
+            Assert.That(fake.State.InProgress, Is.True, "held in progress until the unwind finishes");
+            Assert.That(fake.State.ShadowCopyTreeId, Is.EqualTo($"{Tree}/shadow"));
+            await hwm.DidNotReceive().ClearBootstrapFloorAsync(Arg.Any<CancellationToken>());
+        });
+
+        resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).Returns(true);
+        fake.State.NextRedriveAtUtcTicks = 0;
+
+        await grain.ProcessNextPhaseAsync();
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(fake.State.InProgress, Is.False);
+            Assert.That(fake.State.ShadowCopyTreeId, Is.Null);
+            await hwm.Received(1).ClearBootstrapFloorAsync(Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task A_shadow_copy_abort_confirmed_within_the_window_releases_the_failed_bootstrap_inline()
+    {
+        var (grain, fake, resize, hwm, _) = CreateSupersededShadowBootstrap();
+        grain.ShadowCopyDiscardConfirmWindow = TimeSpan.FromSeconds(30);
+        resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).Returns(false, true);
+
+        Assert.ThrowsAsync<InvalidOperationException>(() => grain.ProcessNextPhaseAsync());
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.Failed));
+            Assert.That(fake.State.InProgress, Is.False, "released once the resize grain confirmed the unwind");
+            Assert.That(fake.State.ShadowCopyTreeId, Is.Null);
+            await resize.Received(2).RequestBootstrapCopyAbortAsync("test-op");
+            await hwm.Received(1).ClearBootstrapFloorAsync(Arg.Any<CancellationToken>());
+        });
     }
 
     [Test]
@@ -102,7 +150,7 @@ public partial class LatticeBootstrapCoordinatorGrainTests
             Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.Failed));
             Assert.That(fake.State.InProgress, Is.True);
             Assert.That(fake.State.ShadowCopyTreeId, Is.Not.Null);
-            await resize.DidNotReceive().AbortBootstrapCopyAsync(Arg.Any<string>());
+            await resize.DidNotReceive().RequestBootstrapCopyAbortAsync(Arg.Any<string>());
         });
     }
 
@@ -110,14 +158,14 @@ public partial class LatticeBootstrapCoordinatorGrainTests
     public async Task A_pending_discard_is_not_due_before_its_backoff_and_refuses_another_source()
     {
         var (grain, fake, resize, _, _) = CreateSupersededShadowBootstrap();
-        resize.AbortBootstrapCopyAsync(Arg.Any<string>()).ThrowsAsync(new TimeoutException("abort timed out"));
+        resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).ThrowsAsync(new TimeoutException("abort timed out"));
         Assert.ThrowsAsync<InvalidOperationException>(() => grain.ProcessNextPhaseAsync());
         resize.ClearReceivedCalls();
 
         fake.State.NextRedriveAtUtcTicks = DateTime.UtcNow.AddHours(1).Ticks;
         await grain.ProcessNextPhaseAsync();
 
-        await resize.DidNotReceive().AbortBootstrapCopyAsync(Arg.Any<string>());
+        await resize.DidNotReceive().RequestBootstrapCopyAbortAsync(Arg.Any<string>());
         Assert.Multiple(async () =>
         {
             Assert.That(await grain.TryInitiateBootstrapAsync(SourceCluster), Is.False);
