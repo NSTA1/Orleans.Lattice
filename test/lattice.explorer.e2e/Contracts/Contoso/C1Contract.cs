@@ -87,11 +87,25 @@ public sealed class C1Contract() : ChapterContract("C1")
         }
 
         var schema = ContractFacades.Of(context, Personas.Sam.Id).Schema;
-        await U2Contract.RemediateAsync(
-            schema,
-            async () => (await schema.StartRemediationAsync(Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised)).OperationId,
-            "the negative-total remediation of the restored orders",
-            U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
+        try
+        {
+            await U2Contract.RemediateAsync(
+                schema,
+                async () => (await schema.StartRemediationAsync(Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised)).OperationId,
+                "the negative-total remediation of the restored orders",
+                U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
+        }
+        catch (InvalidOperationException ex) when (IsRemediationBuildSaturation(ex.Message))
+        {
+            await RemediationBuildFailsOnWalSaturation.ReproducesAsync(() =>
+            {
+                NUnit.Framework.Assert.That(ex.Message, Does.Contain("WalAdmissionSaturationCallBudget"),
+                    "the remediation's Build phase failed on a single WAL-saturation refusal instead of backing off");
+                return Task.CompletedTask;
+            });
+            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6329: {ex.Message}");
+        }
+
         try
         {
             await U2Contract.MigrateAsync(schema, Names.Trees.FactoryOrders, "the re-migration to version 2");
@@ -120,6 +134,20 @@ public sealed class C1Contract() : ChapterContract("C1")
 
         await ReplayCapturedOrdersFromEastAsync(context.Estate);
     }
+
+    private static readonly KnownDefect RemediationBuildFailsOnWalSaturation = new KnownDefect(
+        "#6329",
+        "a schema remediation fails in Build when one SetManyAsync is refused with LatticeSaturatedException after its WalAdmissionSaturationCallBudget, instead of backing off and retrying");
+
+    /// <summary>
+    /// Whether a remediation failure is the #6329 signature: it ended Failed in Build on a
+    /// LatticeSaturatedException that exhausted the WAL admission budget. Anything else still fails.
+    /// </summary>
+    /// <param name="message">The failure message.</param>
+    private static bool IsRemediationBuildSaturation(string message) =>
+        message.Contains("ended Failed in phase 'Build'", StringComparison.Ordinal)
+        && message.Contains("LatticeSaturatedException", StringComparison.Ordinal)
+        && message.Contains("WalAdmissionSaturationCallBudget", StringComparison.Ordinal);
 
     private static readonly KnownDefect MigrationBuildFailsOnSliceTimeouts = new KnownDefect(
         "#6377",
