@@ -366,10 +366,17 @@ public sealed class ProvisioningTheFactoryJourney : JourneyChapter
             await feed.AttachOrdersAsync();
             await feed.WaitUntilAsync(status => status.OrdersWritten >= 3, TimeSpan.FromMinutes(2));
 
+            // An order is open for only one feed tick, so hold the next one open while the
+            // keys panel is read; invalid orders (never shipped) are not sent this early (#6351).
+            await feed.PauseAfterNextOpenOrderAsync();
+            var held = await feed.WaitUntilAsync(status => status.Paused && status.OpenOrder is not null, TimeSpan.FromMinutes(2));
+            var heldKey = $"order/{held.OpenOrder!.Value:D6}";
+
             await data.OpenTreeAsync(Names.Trees.FactoryOrders, query: "prefix=order/1000");
             var firstFed = data.Rows.Filter(new() { HasText = "order/100001" });
             await Expect(firstFed).ToContainTextAsync(new Regex("\"status\":\\s*\"shipped\""), new() { Timeout = 60_000 });
-            await Expect(data.Rows.Filter(new() { HasTextRegex = new Regex("\"status\":\\s*\"open\"") }).First).ToBeVisibleAsync(new() { Timeout = 60_000 });
+            await Expect(data.Rows.Filter(new() { HasText = heldKey })).ToContainTextAsync(new Regex("\"status\":\\s*\"open\""), new() { Timeout = 60_000 });
+            await feed.ResumeAsync();
             await steps.SubstepAsync("status-transitions", "The line feed's orders arrive open and move to shipped");
 
             await data.OpenTreeAsync(Names.Trees.FactoryOrders, "tag-indexes");
