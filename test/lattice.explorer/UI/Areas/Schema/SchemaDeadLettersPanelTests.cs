@@ -110,6 +110,27 @@ public sealed class SchemaDeadLettersPanelTests : SchemaTestContext
     }
 
     [Test]
+    public void A_transient_count_fault_is_retried_before_it_is_shown()
+    {
+        UseDeadLetters(2);
+        Schema.Faults["CountDeadLetters"] = new TimeoutException("loaded silo");
+        var cut = RenderAt<SchemaTreePage>("schema/orders?tab=dead-letters", null);
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Time.PendingTimerCount, Is.GreaterThan(0), "the panel pauses before asking again");
+            Assert.That(Schema.CountOf("CountDeadLetters"), Is.EqualTo(1));
+            Assert.That(cut.FindAll("[role=tabpanel] .lt-empty__body"), Is.Empty,
+                "a transient fault is not shown while a retry remains");
+        });
+
+        Schema.Faults.Remove("CountDeadLetters");
+        Time.Advance(SchemaDeadLettersPanel.CountRetryDelay);
+
+        cut.WaitUntil(() => Assert.That(cut.Find("[role=tabpanel] .lt-schema-status").TextContent, Is.EqualTo("2 dead letters.")));
+        Assert.That(Schema.CountOf("CountDeadLetters"), Is.EqualTo(2));
+    }
+
+    [Test]
     public void A_listing_that_fails_is_explained()
     {
         UseDeadLetters(2);
