@@ -95,6 +95,13 @@
 
 /* --- Page --------------------------------------------------------------- */
 
+/* The hidden attribute wins over every kit display rule (.lt-app-row,
+ * .lt-app-button, ...), which would otherwise override the user agent's own
+ * [hidden] { display: none } and leave a hidden element on screen. */
+[hidden] {
+  display: none !important;
+}
+
 html {
   background: var(--lt-surface);
   color: var(--lt-ink);

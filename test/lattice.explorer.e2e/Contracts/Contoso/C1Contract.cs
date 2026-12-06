@@ -87,7 +87,9 @@ public sealed class C1Contract() : ChapterContract("C1")
         var schema = ContractFacades.Of(context, Personas.Sam.Id).Schema;
         await U2Contract.RemediateAsync(
             schema,
-            async () => (await schema.StartRemediationAsync(Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised)).OperationId,
+            () => U2Contract.StartRemediationAsync(
+                schema, Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised,
+                "the negative-total remediation of the restored orders"),
             "the negative-total remediation of the restored orders",
             U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
         try

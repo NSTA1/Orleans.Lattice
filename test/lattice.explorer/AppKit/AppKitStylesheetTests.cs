@@ -219,6 +219,18 @@ public sealed class AppKitStylesheetTests
     }
 
     [Test]
+    public void The_hidden_attribute_wins_over_the_kit_display_rules()
+    {
+        // .lt-app-row and .lt-app-button set display, which beats the user agent's [hidden] rule.
+        var hidden = ShellStylesheets.Rules(AppKitPaths.Stylesheet)
+            .Where(rule => rule.Selector == "[hidden]" && rule.AtRule.Length == 0)
+            .ToArray();
+
+        Assert.That(hidden, Has.Length.EqualTo(1), "the kit must declare one top-level [hidden] rule");
+        Assert.That(hidden[0].Body, Does.Match(@"display\s*:\s*none\s*!important"));
+    }
+
+    [Test]
     public void The_kit_stylesheet_is_plain_ascii_without_imports_from_elsewhere()
     {
         var bytes = File.ReadAllBytes(AppKitPaths.Absolute(AppKitPaths.Stylesheet));
