@@ -71,11 +71,12 @@ else
         {
             <p class="lt-tenancy-note">A suspended tenant keeps its data, but its trees refuse reads and writes until it is resumed. Deleting a tenant soft-deletes every one of its trees.</p>
             <div class="lt-tenancy-actions">
-                @if (view.Status == TenantLifecycleStatus.Suspended)
+                @* A tenant not listed for the operator has no known state, so both verbs are offered. *@
+                @if (view.Status is null or TenantLifecycleStatus.Suspended)
                 {
                     <LtButton OnClick="ResumeAsync" Disabled="_busy">Resume tenant</LtButton>
                 }
-                else
+                @if (view.Status != TenantLifecycleStatus.Suspended)
                 {
                     <LtButton OnClick="@(() => _confirmSuspend = true)" Disabled="_busy">Suspend tenant</LtButton>
                 }
