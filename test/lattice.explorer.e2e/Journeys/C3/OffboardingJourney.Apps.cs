@@ -75,9 +75,10 @@ public sealed partial class OffboardingJourney
         await uninstall.ConfirmAsync("Uninstall");
 
         // A replicated uninstall may outlast the facade's 20 s answer and come back pending (#5482);
-        // the run carries on, so follow it until the app leaves the list. An error is final.
+        // the run carries on, so follow it until the app leaves the list. An error is final. A pending
+        // uninstall keeps the row but hides its Uninstall button, so wait on the row itself.
         var appsError = olivia.Shell.Content.Locator(".lt-apps-error[role=alert]");
-        var installed = olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Uninstall {TaskBoardName}", Exact = true });
+        var installed = olivia.Shell.Content.Locator($"[data-lt-installed-app=\"{Names.Apps.TaskBoard}\"]");
         var deadline = DateTime.UtcNow + OperationPatience;
         do
         {
