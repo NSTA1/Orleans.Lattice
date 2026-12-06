@@ -3873,6 +3873,35 @@ public class LatticeOptions
     public static readonly TimeSpan DefaultStarvationDriveBudget = 4 * DefaultWalDrainBudget;
 
     /// <summary>
+    /// The longest one leaf data operation waits for its activation's WAL replay
+    /// barrier before it fails with a <see cref="TimeoutException"/>. Defaults to
+    /// <see cref="DefaultLeafReplayBarrierWaitBudget"/> (15 seconds).
+    /// <para>
+    /// Every leaf read and write awaits the replay barrier, and leaf calls do not
+    /// interleave, so a replay parked indefinitely - for example waiting for a
+    /// per-silo replay permit - used to park the request waiting on it and every
+    /// request queued behind it for the life of the activation (issue #6447). The
+    /// budget bounds each wait. A replay still pending after
+    /// <c>4</c> budgets is treated as parked: the request whose budget fires
+    /// cancels it, and the next request arms a fresh one. Replay application is
+    /// idempotent, so an abandoned attempt costs only repeated work.
+    /// </para>
+    /// <para>
+    /// Must be positive. There is no supported way to switch the bound off,
+    /// because an unbounded wait restores the wedge this option exists to close.
+    /// Keep it below <see cref="MaxScanPageStallDuration"/> so a scan page sees the
+    /// leaf fail rather than stall.
+    /// </para>
+    /// </summary>
+    public TimeSpan LeafReplayBarrierWaitBudget { get; set; } = DefaultLeafReplayBarrierWaitBudget;
+
+    /// <summary>
+    /// Default value for <see cref="LeafReplayBarrierWaitBudget"/> (15 seconds),
+    /// below the default <see cref="MaxScanPageStallDuration"/> of 25 seconds.
+    /// </summary>
+    public static readonly TimeSpan DefaultLeafReplayBarrierWaitBudget = TimeSpan.FromSeconds(15);
+
+    /// <summary>
     /// Cadence at which the silo-scoped sampler that backs
     /// <see cref="Orleans.Lattice.IWalSaturationSignal"/> and
     /// <see cref="Orleans.Lattice.IWalSaturationObserver"/> recomputes

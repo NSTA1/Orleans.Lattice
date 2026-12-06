@@ -2,6 +2,7 @@ using System.Text.Json;
 using Orleans.Lattice.Api.Data;
 using Orleans.Lattice.Api.Data.Grpc;
 using Orleans.Lattice.Api.Replication;
+using Orleans.Lattice.Api.TreeAdmin.Grpc;
 using Orleans.Lattice.Backup;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
@@ -38,6 +39,80 @@ public sealed class C1Contract() : ChapterContract("C1")
     /// <summary>How long a correction write may retry while the restored tree settles.</summary>
     private static readonly TimeSpan CorrectionPatience = TimeSpan.FromMinutes(7);
 
+    /// <summary>How long the archive's recovery may go without its status moving while nothing runs.</summary>
+    internal static readonly TimeSpan RecoverStall = TimeSpan.FromMinutes(3);
+
+    /// <summary>The hang guard for the archive's recovery, however long the cluster keeps running it.</summary>
+    internal static readonly TimeSpan RecoverCeiling = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Recovers the deleted archive (#6441). A recover is accept-then-poll: the deletion grain
+    /// records it as running and re-binds the shards on its own timer, so a recover call returns
+    /// within its deadline with the recovery possibly still running, and the status reports
+    /// <c>RecoverInProgress</c> until it lands. The wait reads the status before every attempt,
+    /// issues a recover only for a deleted tree with no recovery running, holds the stall check
+    /// while the cluster reports one running (its keepalive owns that liveness), and otherwise
+    /// counts a change in the status as progress. A deadline that still runs out leaves the
+    /// outcome unknown but is safe to retry, because the recovery resumes rather than restarts.
+    /// A definite refusal is not transient and propagates.
+    /// </summary>
+    /// <param name="admin">The TreeAdmin API.</param>
+    private static async Task RecoverArchiveAsync(LatticeTreeAdminApiGrpcClient admin)
+    {
+        var tree = Names.Trees.FactoryOrdersArchive;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var advances = 0L;
+        var recovering = false;
+        var lastStatus = string.Empty;
+        var trajectory = new List<string>();
+        await ContractWait.UntilAdvancingAsync(
+            "the archive's recovery",
+            async () =>
+            {
+                var exists = (await admin.CheckTreeExistsAsync(tree)).Exists;
+                var status = await admin.GetTreeDeletionStatusAsync(tree);
+                recovering = status.RecoverInProgress;
+                var read = $"exists={exists} deleted={status.IsDeleted} recovering={status.RecoverInProgress} purging={status.PurgeInProgress} purged={status.PurgeComplete}";
+                if (read != lastStatus)
+                {
+                    lastStatus = read;
+                    advances++;
+                    trajectory.Add($"{read} at {clock.Elapsed.TotalSeconds:0} s");
+                }
+
+                if (exists && !status.IsDeleted)
+                {
+                    return true;
+                }
+
+                if (!status.IsDeleted || status.RecoverInProgress)
+                {
+                    return false;
+                }
+
+                var attempt = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    await admin.RecoverTreeAsync(tree);
+                    trajectory.Add($"recover returned after {attempt.Elapsed.TotalSeconds:0} s");
+                }
+                catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
+                {
+                    // Outcome unknown, but the recovery is resumable: the next poll reads the
+                    // status before deciding whether another recover is needed.
+                    advances++;
+                    trajectory.Add($"recover outcome unknown after {attempt.Elapsed.TotalSeconds:0} s");
+                }
+
+                return false;
+            },
+            () => advances,
+            RecoverStall,
+            RecoverCeiling,
+            () => trajectory.Count == 0 ? "no status read" : string.Join(", ", trajectory.TakeLast(20)),
+            () => recovering);
+    }
+
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -49,17 +124,7 @@ public sealed class C1Contract() : ChapterContract("C1")
             await ContractFacades.Of(context, Personas.Priya.Id).TreeAdmin.DeleteTreeAsync(Names.Trees.FactoryOrdersArchive);
         }
 
-        // A recover issued just after the delete can outlast its deadline on a loaded estate and
-        // leave its outcome unknown, so each attempt first checks whether an earlier one landed.
-        await ContractWait.UntilAsync("the archive's recovery", async () =>
-        {
-            if ((await admin.GetTreeDeletionStatusAsync(Names.Trees.FactoryOrdersArchive)).IsDeleted)
-            {
-                await admin.RecoverTreeAsync(Names.Trees.FactoryOrdersArchive);
-            }
-
-            return await ContractCalls.TreeIsLiveAsync(admin, Names.Trees.FactoryOrdersArchive);
-        });
+        await RecoverArchiveAsync(admin);
 
         var feed = context.Estate.LineFeed;
         var wrong = (await feed.StatusAsync()).WrongPricesWritten;

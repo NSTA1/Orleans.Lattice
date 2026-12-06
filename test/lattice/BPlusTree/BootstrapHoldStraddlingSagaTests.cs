@@ -226,7 +226,7 @@ public sealed class BootstrapHoldStraddlingSagaTests
         Assert.That(await VisibleCountAsync(tree), Is.EqualTo(Keys.Length));
 
         // Abort discards the staging tree; the old tree must still hold the whole batch.
-        await resize.AbortBootstrapCopyAsync(operationId);
+        await resize.AbortBootstrapCopyToCompletionAsync(operationId);
         await TerminalAsync(apply, txid, committed: true);
 
         Assert.That(await VisibleCountAsync(tree), Is.EqualTo(Keys.Length),

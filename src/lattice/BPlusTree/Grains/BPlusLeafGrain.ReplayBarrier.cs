@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -73,6 +74,20 @@ internal sealed partial class BPlusLeafGrain
     /// (<see cref="ClearGrainStateAsync"/>, <see cref="RebuildProjectionFromWalAsync"/>).
     /// </summary>
     private CancellationTokenSource? _replayBarrierCts;
+
+    /// <summary>
+    /// <see cref="Stopwatch.GetTimestamp"/> when the current replay was armed, so a
+    /// request whose wait budget fires can tell a replay merely queued behind a busy
+    /// permit gate from one parked for many budgets (issue #6447).
+    /// </summary>
+    private long _replayBarrierArmedAt;
+
+    /// <summary>
+    /// How many <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> periods a
+    /// replay may stay pending before a request whose budget fires abandons it and
+    /// lets the next request re-arm it (issue #6447).
+    /// </summary>
+    internal const int ReplayBarrierAbandonMultiple = 4;
 
     /// <summary>
     /// Set when the replay has been deliberately retired for the remainder of this
@@ -266,6 +281,7 @@ internal sealed partial class BPlusLeafGrain
         var cts = new CancellationTokenSource();
         _replayBarrierCts = cts;
         _replayRetainedSignal = null;
+        _replayBarrierArmedAt = Stopwatch.GetTimestamp();
 
         // Until this replay's start decision anchors the cache - a snapshot
         // rehydrate, a pre-populated cache, or a converged cold rebuild - the
@@ -322,6 +338,10 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private async Task JoinReplayBarrierAsync()
     {
+        // Read before the barrier is captured, so no await separates the
+        // capture from the wait (issue #6447).
+        var budget = (await GetOptionsAsync()).LeafReplayBarrierWaitBudget;
+
         EnsureReplayStarted();
 
         var barrier = _replayBarrier;
@@ -358,6 +378,13 @@ internal sealed partial class BPlusLeafGrain
             cancellation = new CancellationToken(canceled: true);
         }
 
+        // Issue #6447. The activation-lifetime token alone leaves the wait
+        // unbounded: a replay parked in its permit wait parks this request, and,
+        // because leaf calls do not interleave, every request queued behind it,
+        // for as long as the activation lives. The budget bounds each request.
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        budgetCts.CancelAfter(budget);
+
         RetainedReplayRefusal? retainedWhileWaiting = null;
         try
         {
@@ -367,11 +394,36 @@ internal sealed partial class BPlusLeafGrain
             // waiting is refused at once rather than waiting out the retention.
             var retainedSignal = (_replayRetainedSignal ??= new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-            var first = await Task.WhenAny(barrier, retainedSignal).WaitAsync(cancellation);
+            var first = await Task.WhenAny(barrier, retainedSignal).WaitAsync(budgetCts.Token);
             if (!ReferenceEquals(first, barrier) && _replayRetention is { } retainedNow)
                 retainedWhileWaiting = retainedNow;
             else
-                await barrier.WaitAsync(cancellation);
+                await barrier.WaitAsync(budgetCts.Token);
+        }
+        catch (OperationCanceledException ex) when (!cancellation.IsCancellationRequested && budgetCts.IsCancellationRequested)
+        {
+            // The budget fired, not the activation-lifetime token. The request
+            // fails; the replay keeps running and keeps its gate position, because
+            // cancelling a replay that is merely queued behind a busy gate would
+            // send it to the back of the queue on every expiry and could starve it
+            // for ever. Only a replay pending for longer than
+            // ReplayBarrierAbandonMultiple budgets is treated as parked: it is
+            // cancelled and disarmed so the next request arms a fresh one. Replay
+            // application is idempotent, so the abandoned attempt costs only work.
+            var pending = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
+            var abandoned = ReferenceEquals(_replayBarrier, barrier)
+                && pending >= budget * ReplayBarrierAbandonMultiple;
+            if (abandoned)
+            {
+                _replayBarrier = null;
+                CancelReplayBarrier();
+            }
+
+            throw new TimeoutException(
+                $"Leaf '{context.GrainId}' of tree '{state.State.TreeId}' waited longer than {budget} " +
+                $"(LeafReplayBarrierWaitBudget) for its WAL replay, pending for {pending}" +
+                (abandoned ? "; the replay was abandoned and the next request re-arms it." : "; the replay is still running."),
+                ex);
         }
         catch
         {
