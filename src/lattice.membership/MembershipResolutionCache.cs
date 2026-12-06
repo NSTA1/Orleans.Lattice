@@ -41,7 +41,7 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
     internal const int MaxCachedSubjects = 4096;
 
     private readonly ConcurrentDictionary<MembershipCacheKey, Entry> _entries = new();
-    private readonly ConcurrentDictionary<MembershipCacheKey, InFlight> _inFlight = new();
+    private readonly ConcurrentDictionary<MembershipCacheKey, ResolutionFlight> _inFlight = new();
     private readonly TimeProvider _timeProvider;
     private readonly IOptionsMonitor<LatticeMembershipOptions> _options;
     private IDisposable? _optionsChange;
@@ -163,11 +163,11 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
     /// Joins the in-flight resolution for <paramref name="cacheKey"/> when it was
     /// started in the current generation, otherwise installs a new one.
     /// </summary>
-    private (InFlight Flight, bool IsLeader) JoinOrStartFlight(in MembershipCacheKey cacheKey)
+    private (ResolutionFlight Flight, bool IsLeader) JoinOrStartFlight(in MembershipCacheKey cacheKey)
     {
         // Cold path only: a miss already pays for a directory resolution, and the
         // flight record plus its completion source are the price of coalescing.
-        InFlight? created = null;
+        ResolutionFlight? created = null;
         while (true)
         {
             var generation = Interlocked.Read(ref _generation);
@@ -178,7 +178,7 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
                     return (existing, false);
                 }
 
-                created = created is { } c && c.Generation == generation ? c : new InFlight(generation);
+                created = created is { } c && c.Generation == generation ? c : new ResolutionFlight(generation);
                 if (_inFlight.TryUpdate(cacheKey, created, existing))
                 {
                     return (created, true);
@@ -187,7 +187,7 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
                 continue;
             }
 
-            created = created is { } c2 && c2.Generation == generation ? c2 : new InFlight(generation);
+            created = created is { } c2 && c2.Generation == generation ? c2 : new ResolutionFlight(generation);
             if (_inFlight.TryAdd(cacheKey, created))
             {
                 return (created, true);
@@ -203,7 +203,7 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
     /// </summary>
     private async Task RunFlightAsync(
         MembershipCacheKey cacheKey,
-        InFlight flight,
+        ResolutionFlight flight,
         Func<CancellationToken, ValueTask<ResolvedSubject>> resolver,
         DateTimeOffset now,
         TimeSpan ttl)
@@ -212,7 +212,7 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
         // after the outcome is decided starts afresh (or hits the cache) rather
         // than joining a finished - possibly faulted - flight. Removal is of
         // exactly this flight, so a newer one installed after a flush survives.
-        var flightEntry = new KeyValuePair<MembershipCacheKey, InFlight>(cacheKey, flight);
+        var flightEntry = new KeyValuePair<MembershipCacheKey, ResolutionFlight>(cacheKey, flight);
         try
         {
             // Detached from every caller's token: the resolution is shared, so
@@ -370,7 +370,7 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
     private readonly record struct Entry(LatticeSubject Subject, DateTimeOffset ExpiresAt);
 
     /// <summary>One shared resolution, tagged with the generation it began in.</summary>
-    private sealed class InFlight(long generation)
+    private sealed class ResolutionFlight(long generation)
     {
         public long Generation { get; } = generation;
 
