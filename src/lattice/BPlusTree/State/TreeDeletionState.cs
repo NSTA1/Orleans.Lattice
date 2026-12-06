@@ -161,5 +161,14 @@ internal sealed class TreeDeletionState
     /// tree that a write or a create registered under the id since.
     /// </summary>
     [Id(25)] public Guid? LogicalPurgedRegistryLineage { get; set; }
+
+    /// <summary>
+    /// Whether an accepted recovery is in progress (issue #6441): the recovery
+    /// was durably recorded and its shard walk is driven by a grain timer
+    /// anchored by the keepalive reminder, so it is not bounded by any caller's
+    /// response timeout and resumes after a deactivation. Cleared in the same
+    /// write that clears <see cref="IsDeleted"/>. A purge is refused while set.
+    /// </summary>
+    [Id(26)] public bool RecoverInProgress { get; set; }
 }
 

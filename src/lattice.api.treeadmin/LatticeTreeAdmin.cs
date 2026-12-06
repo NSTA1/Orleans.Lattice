@@ -2579,6 +2579,7 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
             CanRecover = snapshot.CanRecover,
             PurgedShardCount = snapshot.PurgedShardCount,
             PurgeShardCount = snapshot.PurgeShardCount,
+            RecoverInProgress = snapshot.RecoverInProgress,
         };
 
     /// <summary>

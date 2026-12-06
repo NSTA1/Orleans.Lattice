@@ -520,7 +520,8 @@ internal sealed class TreeAdminToolGroup : ILatticeApiMcpToolGroup
                 + "the deferred purge, returning the tree's deletion status. On an aliased tree it recovers the live "
                 + "copy the delete pinned. Rejected when the tree is not deleted (including a live resized tree), a "
                 + "purge is in progress, or the data was already purged, and for a reserved system tree id. "
-                + "Tree-lifecycle-gated and destructive."));
+                + "Accept-then-poll: a recovery still walking shards when this returns reports recoverInProgress=true "
+                + "in the deletion status; poll tree_deletion_status. Tree-lifecycle-gated and destructive."));
             tools.Add(DestructiveTool(services, TreeAdminLifecycleToolHandlers.PurgeTreeAsync, "lattice_treeadmin_tree_purge",
                 "Hard-purge a soft-deleted tree",
                 "Immediately and irreversibly hard-purges a soft-deleted tree, bypassing the soft-delete window: its "
