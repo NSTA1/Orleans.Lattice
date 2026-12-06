@@ -104,8 +104,19 @@ public sealed class T5Journey : JourneyChapter
             Coverage.Hit("use-case:tenancy/residency-drain");
 
             // After the drain acme-inventory should still be read in east. Backfill copies only
-            // trees enrolled for replication, and acme-inventory is not enrolled until T7, so the
-            // drain strands it and east answers Not found.
+            // trees enrolled for replication. When T7 has already enrolled it (story order), east
+            // holds the backfilled copy; otherwise the drain strands it and east answers Not found.
+            if (context.IsProduced("T7"))
+            {
+                await using var adaEast = await context.Estate.SignInAsAsync(Personas.Ada, east);
+                var eastEntry = new DataEntry(adaEast.Shell);
+                await adaEast.Shell.GotoAsync($"/t/{acme}/data/{tree}?key={Uri.EscapeDataString(item.Key)}");
+                await Expect(eastEntry.Panel).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+                await Expect(eastEntry.Value).ToContainTextAsync(item.Key.Split('/')[^1]);
+                await steps.ShotAsync(adaEast, "ada-reads-east", "after the drain, ada reads the enrolled acme-inventory in east");
+                return;
+            }
+
             await StrandedByDrain.ReproducesAsync(async () =>
             {
                 await using var adaEast = await context.Estate.SignInAsAsync(Personas.Ada, east);

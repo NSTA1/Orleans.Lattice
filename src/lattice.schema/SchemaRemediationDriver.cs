@@ -24,8 +24,11 @@ namespace Orleans.Lattice.Schema;
 /// <para>
 /// A slice call that outruns the grain call timeout is retried rather than failing
 /// the run (issue #5440): each slice persists its cursor, so the retry resumes where
-/// the slow slice left off. Only <see cref="MaxConsecutiveSliceTimeouts"/> timeouts in
-/// a row end the run, rethrowing the cause.
+/// the slow slice left off. After each timeout the driver reads the remediation's
+/// status, and a timeout after which the remediation moved on (a later phase or more
+/// values processed) resets the count (issue #6377). Only
+/// <see cref="MaxConsecutiveSliceTimeouts"/> timeouts in a row with no progress
+/// between them end the run, rethrowing the cause.
 /// </para>
 /// </remarks>
 internal static class SchemaRemediationDriver
@@ -172,8 +175,8 @@ internal static class SchemaRemediationDriver
     /// report the driver saw of it (<see cref="IsSuperseded"/>).
     /// </returns>
     /// <exception cref="TimeoutException">
-    /// <see cref="MaxConsecutiveSliceTimeouts"/> slices in a row timed out; the inner
-    /// exception is the last timeout.
+    /// <see cref="MaxConsecutiveSliceTimeouts"/> slices in a row timed out with no
+    /// progress observed between them; the inner exception is the last timeout.
     /// </exception>
     /// <exception cref="LatticeSaturatedException">
     /// <see cref="MaxConsecutiveSliceSaturations"/> slices in a row were refused by
@@ -264,6 +267,37 @@ internal static class SchemaRemediationDriver
                 // that cursor; a destination write is idempotent, so a repeated value
                 // is written again, never twice. The operation stays Running while the
                 // retries last.
+                //
+                // A timed-out call is not evidence of a stall: under saturated storage a
+                // slice can outlive the call timeout and still land its progress, and its
+                // retries queue behind it, so they time out too (issue #6377). The
+                // interleaving status read shows whether the remediation moved since the
+                // last observation; only timeouts with no progress in between count.
+                // The read is only a hint: a status that does not name the remediation
+                // being driven is ignored, and a takeover is left to the slice path.
+                if (await TryGetStatusAsync(grain).ConfigureAwait(false) is { } status
+                    && report.OperationId is not null
+                    && Follows(status, report.OperationId))
+                {
+                    if (!status.InProgress)
+                    {
+                        report = status;
+                        continue;
+                    }
+
+                    if (Advanced(report, status))
+                    {
+                        consecutiveTimeouts = 0;
+                        report = status;
+                        if (progress is not null)
+                        {
+                            await ReportAsync(progress, report, phaseTotal: null, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        continue;
+                    }
+                }
+
                 if (++consecutiveTimeouts >= MaxConsecutiveSliceTimeouts)
                 {
                     throw new TimeoutException(
@@ -335,6 +369,31 @@ internal static class SchemaRemediationDriver
 
     private static bool Follows(LatticeSchemaRemediationReport report, string followed) =>
         string.Equals(report.OperationId, followed, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether <paramref name="current"/> shows the remediation moved past
+    /// <paramref name="last"/>: a later phase, or more values processed in the same
+    /// phase.
+    /// </summary>
+    private static bool Advanced(LatticeSchemaRemediationReport last, LatticeSchemaRemediationReport current) =>
+        current.Phase != last.Phase || current.ScannedCount > last.ScannedCount;
+
+    /// <summary>
+    /// Reads the remediation status after a timed-out slice, or <see langword="null"/>
+    /// when the read itself fails: the read is a progress hint, so its failure leaves
+    /// the timeout counted as it was before issue #6377.
+    /// </summary>
+    private static async Task<LatticeSchemaRemediationReport?> TryGetStatusAsync(ILatticeSchemaRemediationGrain grain)
+    {
+        try
+        {
+            return await grain.GetStatusAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
 
     private static async Task ReportWaitingAsync(ILatticeOperationProgress progress, CancellationToken cancellationToken)
     {

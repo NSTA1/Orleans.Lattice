@@ -1,4 +1,5 @@
 using Orleans.Lattice.Auth;
+using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.UI.Areas.Access;
 using Orleans.Lattice.Membership;
 
@@ -51,6 +52,9 @@ public sealed class AccessAppRuleAndFailureTests
             Assert.That(Kind(new NotSupportedException()), Is.EqualTo(AccessFailureKind.Unavailable));
             Assert.That(Kind(new InvalidOperationException()), Is.EqualTo(AccessFailureKind.Unavailable));
             Assert.That(Kind(new TimeoutException()), Is.EqualTo(AccessFailureKind.Unavailable));
+            Assert.That(AccessFailure.From(new LatticeStateApiException("denied") { RequiresAuthentication = true, IsPermissionDenied = true }),
+                Is.EqualTo(new AccessFailure(AccessFailureKind.Denied, AccessFailure.NotPermittedMessage)));
+            Assert.That(Kind(new LatticeStateApiException("down") { IsTransient = true }), Is.EqualTo(AccessFailureKind.Unavailable));
             Assert.That(AccessFailure.From(new ArgumentException("bad"))!.Message, Is.EqualTo("bad"));
         });
     }
