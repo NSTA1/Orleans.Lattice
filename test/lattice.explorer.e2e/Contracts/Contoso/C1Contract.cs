@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Grpc.Core;
 using Orleans.Lattice.Api.Data;
 using Orleans.Lattice.Api.Data.Grpc;
 using Orleans.Lattice.Api.Replication;
@@ -51,11 +52,20 @@ public sealed class C1Contract() : ChapterContract("C1")
 
         // A recover issued just after the delete can outlast its deadline on a loaded estate and
         // leave its outcome unknown, so each attempt first checks whether an earlier one landed.
+        // That earlier attempt can still land between the check and this recover, which then
+        // reports FailedPrecondition ("has not been deleted"): the recovery is done, not failed.
         await ContractWait.UntilAsync("the archive's recovery", async () =>
         {
             if ((await admin.GetTreeDeletionStatusAsync(Names.Trees.FactoryOrdersArchive)).IsDeleted)
             {
-                await admin.RecoverTreeAsync(Names.Trees.FactoryOrdersArchive);
+                try
+                {
+                    await admin.RecoverTreeAsync(Names.Trees.FactoryOrdersArchive);
+                }
+                catch (RpcException ex) when (ex.StatusCode == StatusCode.FailedPrecondition)
+                {
+                    ContractRetries.Record("the archive's recovery", TimeSpan.Zero, $"{ex.StatusCode}: {ex.Status.Detail}");
+                }
             }
 
             return await ContractCalls.TreeIsLiveAsync(admin, Names.Trees.FactoryOrdersArchive);
