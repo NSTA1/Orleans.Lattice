@@ -245,6 +245,52 @@ public class UiPreferenceStoreTests
         }
     }
 
+    [Test]
+    public async Task ConcurrentReadsAndWrites_DoNotCorruptDeserializedCache()
+    {
+        // TryGet is synchronous and ungated, and on a cache miss it fills the
+        // deserialized cache. Sibling components restoring preferences on
+        // different continuations while another writes used to corrupt that
+        // dictionary and kill the circuit before the shell rendered (#6456).
+        const int Keys = 256;
+        var backing = new InMemoryUiPreferenceBackingStore();
+        var seeded = new Dictionary<string, object>();
+        for (var k = 0; k < Keys; k++)
+        {
+            seeded[$"k{k}"] = new { Json = k.ToString(System.Globalization.CultureInfo.InvariantCulture), TouchedUnixMs = DateTimeOffset.UnixEpoch.AddYears(54).ToUnixTimeMilliseconds() };
+        }
+
+        await backing.SetAsync(UiPreferenceStore.BackingKey, System.Text.Json.JsonSerializer.Serialize(seeded));
+        var store = CreateStore(backing);
+        await store.EnsureLoadedAsync();
+
+        var readers = Enumerable.Range(0, Environment.ProcessorCount * 2).Select(r => Task.Run(() =>
+        {
+            for (var pass = 0; pass < 20; pass++)
+            {
+                for (var k = 0; k < Keys; k++)
+                {
+                    var expected = (k + r) % Keys;
+                    if (!store.TryGet<int>($"k{expected}", out var value) || value != expected)
+                    {
+                        throw new InvalidOperationException($"k{expected} read {value}");
+                    }
+                }
+            }
+        }));
+        var writer = Task.Run(async () =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                await store.SetAsync($"w{i % 16}", i, owner: null);
+                await store.RemoveAsync($"w{(i + 8) % 16}");
+            }
+        });
+
+        Assert.That(async () => await Task.WhenAll(readers.Append(writer)), Throws.Nothing);
+        Assert.That(store.GetOrDefault("k7", -1), Is.EqualTo(7));
+    }
+
     private sealed class MutableTimeProvider : TimeProvider
     {
         private DateTimeOffset _now = DateTimeOffset.UnixEpoch.AddYears(54);

@@ -31,6 +31,15 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
     // which hydrates on startup; without this gate their concurrent writes would
     // corrupt the dictionaries.
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    // Guards every read and write of the two dictionaries. The gate above only
+    // orders mutations with each other; TryGet is synchronous and ungated, and it
+    // both reads _entries and fills the _deserialized cache. Callers may reach it
+    // off the circuit's synchronisation context (ShellAppearance restores after a
+    // ConfigureAwait(false)), so without this lock a read racing a sibling
+    // component's read or a gated mutation corrupted the dictionaries and Blazor
+    // tore the circuit down before the shell rendered (#6456).
+    private readonly Lock _sync = new();
     private bool _loaded;
 
     // Set by Dispose so work that arrives after the scope has ended stops instead of
@@ -108,12 +117,16 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
                     var map = JsonSerializer.Deserialize<Dictionary<string, PreferenceEntry>>(blob);
                     if (map is not null)
                     {
-                        _entries.Clear();
-                        foreach (var (key, entry) in map)
+                        lock (_sync)
                         {
-                            if (key is not null && entry is not null && entry.Json is not null)
+                            _entries.Clear();
+                            _deserialized.Clear();
+                            foreach (var (key, entry) in map)
                             {
-                                _entries[key] = entry;
+                                if (key is not null && entry is not null && entry.Json is not null)
+                                {
+                                    _entries[key] = entry;
+                                }
                             }
                         }
                     }
@@ -121,7 +134,11 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
                 catch (JsonException)
                 {
                     // A corrupt document is discarded rather than wedging the session.
-                    _entries.Clear();
+                    lock (_sync)
+                    {
+                        _entries.Clear();
+                        _deserialized.Clear();
+                    }
                 }
             }
 
@@ -143,6 +160,14 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
 
+        lock (_sync)
+        {
+            return TryGetLocked(key, out value);
+        }
+    }
+
+    private bool TryGetLocked<T>(string key, out T value)
+    {
         if (_entries.TryGetValue(key, out var entry))
         {
             if (_deserialized.TryGetValue(key, out var cached) && cached is T typedCache)
@@ -189,13 +214,17 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
                 return;
             }
 
-            _entries[key] = new PreferenceEntry
+            var entry = new PreferenceEntry
             {
                 Json = JsonSerializer.Serialize(value),
                 Owner = owner,
                 TouchedUnixMs = _clock.GetUtcNow().ToUnixTimeMilliseconds(),
             };
-            _deserialized[key] = value;
+            lock (_sync)
+            {
+                _entries[key] = entry;
+                _deserialized[key] = value;
+            }
 
             await PersistAsync(cancellationToken);
         }
@@ -219,9 +248,15 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
                 return;
             }
 
-            if (_entries.Remove(key))
+            bool removed;
+            lock (_sync)
             {
+                removed = _entries.Remove(key);
                 _deserialized.Remove(key);
+            }
+
+            if (removed)
+            {
                 await PersistAsync(cancellationToken);
             }
         }
@@ -248,14 +283,17 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
             var live = new HashSet<string>(liveOwners, StringComparer.Ordinal);
             var changed = false;
 
-            foreach (var key in _entries.Keys.ToArray())
+            lock (_sync)
             {
-                var owner = _entries[key].Owner;
-                if (owner is not null && !live.Contains(owner))
+                foreach (var key in _entries.Keys.ToArray())
                 {
-                    _entries.Remove(key);
-                    _deserialized.Remove(key);
-                    changed = true;
+                    var owner = _entries[key].Owner;
+                    if (owner is not null && !live.Contains(owner))
+                    {
+                        _entries.Remove(key);
+                        _deserialized.Remove(key);
+                        changed = true;
+                    }
                 }
             }
 
@@ -284,13 +322,16 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
         var cutoff = _clock.GetUtcNow().Subtract(_retention).ToUnixTimeMilliseconds();
         var removed = false;
 
-        foreach (var key in _entries.Keys.ToArray())
+        lock (_sync)
         {
-            if (_entries[key].TouchedUnixMs < cutoff)
+            foreach (var key in _entries.Keys.ToArray())
             {
-                _entries.Remove(key);
-                _deserialized.Remove(key);
-                removed = true;
+                if (_entries[key].TouchedUnixMs < cutoff)
+                {
+                    _entries.Remove(key);
+                    _deserialized.Remove(key);
+                    removed = true;
+                }
             }
         }
 
@@ -299,15 +340,21 @@ public sealed class UiPreferenceStore : IUiPreferenceStore, IDisposable
 
     private async Task PersistAsync(CancellationToken cancellationToken)
     {
+        string? document;
+        lock (_sync)
+        {
+            document = _entries.Count == 0 ? null : JsonSerializer.Serialize(_entries);
+        }
+
         try
         {
-            if (_entries.Count == 0)
+            if (document is null)
             {
                 await _backing.RemoveAsync(BackingKey, cancellationToken);
             }
             else
             {
-                await _backing.SetAsync(BackingKey, JsonSerializer.Serialize(_entries), cancellationToken);
+                await _backing.SetAsync(BackingKey, document, cancellationToken);
             }
         }
         catch
