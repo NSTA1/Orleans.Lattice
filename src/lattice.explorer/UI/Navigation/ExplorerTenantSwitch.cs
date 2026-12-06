@@ -108,8 +108,16 @@ internal sealed class ExplorerTenantSwitch
             return TenantSwitchChoices.None;
         }
 
-        if (_last is { } last && last.Key == key && last.Choices.SameAs(read))
+        if (_last is { } last && last.Choices.SameAs(read))
         {
+            // The same offer read under a new key (the caller observed after
+            // sign-in, say) keeps its instance: a new one is a new source, which
+            // empties an open field's list under the pointer (#6426).
+            if (last.Key != key)
+            {
+                _last = last with { Key = key };
+            }
+
             return last.Choices;
         }
 
@@ -134,13 +142,20 @@ internal sealed class ExplorerTenantSwitch
         }
 
         var current = _navigator.Current ?? ExplorerAddress.Home;
-        if (_navigator.IsTenantScoped(current))
+        var rerooted = _navigator.ReRoot(current, tenant);
+        if (_navigator.IsTenantScoped(current) && _navigator.IsTenantScoped(rerooted))
         {
             // The layout resolves the re-rooted address through the operator-gated
             // switch, and announces a refusal, exactly as for a typed t/{tenant}.
-            _navigator.NavigateTo(_navigator.ReRoot(current, tenant));
+            _navigator.NavigateTo(rerooted);
             return TenantSwitchOutcome.Navigated;
         }
+
+        // A re-rooted address that is no longer tenant-scoped (the reserved default
+        // tenant's workspace root, /t/default/tenancy) canonicalises without its
+        // tenant, so the layout would never switch; switch in place instead and
+        // move to it.
+        var destination = _navigator.IsTenantScoped(current) ? rerooted : current;
 
         if (!await _tenancy.TrySwitchAsync(tenant, cancellationToken).ConfigureAwait(true))
         {
@@ -153,7 +168,7 @@ internal sealed class ExplorerTenantSwitch
         // layout is asked to synchronise with the new tenant without moving.
         await _tenancy.RefreshAsync(cancellationToken).ConfigureAwait(true);
         _toasts.Announce(ExplorerNavigator.SwitchedNotice(tenant));
-        _navigator.NavigateTo(current, replace: true);
+        _navigator.NavigateTo(destination, replace: ReferenceEquals(destination, current));
         return TenantSwitchOutcome.Switched;
     }
 
