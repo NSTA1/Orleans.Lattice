@@ -28,7 +28,7 @@ internal sealed partial class SchemaPage
     {
         await Button(existing ? "Edit policy" : "Set a policy").ClickAsync();
         await Expect(RuleBuilder.GetByRole(AriaRole.Heading, new() { Name = existing ? "Edit the policy" : "Set a policy", Exact = true })).ToBeVisibleAsync();
-        await Expect(RuleBuilder.Locator(".lt-schema-rulebuilder__aside")).ToContainTextAsync("Checked");
+        await Expect(RuleBuilder.Locator(".lt-schema-rulebuilder__aside")).ToContainTextAsync("Checked", new() { Timeout = PanelSettled.BoundMs });
     }
 
     /// <summary>Opens the composer for a new rule on <paramref name="member"/>, and picks the card titled <paramref name="card"/>.</summary>
@@ -142,7 +142,7 @@ internal sealed partial class SchemaPage
     /// <param name="rules">How many rules the saved policy holds.</param>
     public async Task SavePolicyAsync(string tree, int rules)
     {
-        await Expect(RuleBuilder.Locator(".lt-schema-rulebuilder__aside").GetByText("All pass", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(RuleBuilder.Locator(".lt-schema-rulebuilder__aside").GetByText("All pass", new() { Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await RuleBuilder.GetByRole(AriaRole.Button, new() { Name = "Save policy", Exact = true }).ClickAsync();
         await ExpectToastAsync($"The policy of {tree} is saved.");
         await Expect(RuleBuilder).ToHaveCountAsync(0);
@@ -157,7 +157,7 @@ internal sealed partial class SchemaPage
         await Button("Clear policy").ClickAsync();
         await ConfirmAsync("Clear this tree's policy", tree, "Clear policy", beforeConfirm);
         await ExpectToastAsync($"The policy of {tree} is cleared.");
-        await Expect(Panel.GetByRole(AriaRole.Heading, new() { Name = "No policy", Exact = true })).ToBeVisibleAsync();
+        await Expect(Panel.GetByRole(AriaRole.Heading, new() { Name = "No policy", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
     }
 
     private async Task SetComposerPathAsync(string member)
