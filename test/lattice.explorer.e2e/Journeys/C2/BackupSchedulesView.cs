@@ -37,10 +37,31 @@ internal sealed class BackupSchedulesView(PersonaSession session)
             await option.First.ClickAsync();
         }
 
-        await Content.GetByRole(AriaRole.Button, new() { Name = "Show schedules", Exact = true }).ClickAsync();
-        await Expect(Content.GetByRole(AriaRole.Heading, new() { Name = "Schedules of" })).ToContainTextAsync(tree, new() { Timeout = 30_000 });
+        // Straight after a silo is lost the backup store can refuse the read with a retryable
+        // back-pressure alert; the page asks the reader to retry after a short backoff, so olivia
+        // presses Show schedules again until the rows come back or the budget runs out.
+        var show = Content.GetByRole(AriaRole.Button, new() { Name = "Show schedules", Exact = true });
+        var retryable = Content.Locator(".lt-backups-error[role=alert]").Filter(new() { HasTextString = "Retry after" });
+        var deadline = DateTimeOffset.UtcNow + RetryBudget;
+        while (true)
+        {
+            await show.ClickAsync();
+            await Expect(Content.GetByRole(AriaRole.Heading, new() { Name = "Schedules of" })).ToContainTextAsync(tree, new() { Timeout = 30_000 });
+            await Expect(FullRow.Or(retryable).First).ToBeVisibleAsync(new() { Timeout = 30_000 });
+            if (await FullRow.CountAsync() > 0 || DateTimeOffset.UtcNow >= deadline)
+            {
+                break;
+            }
+
+            await Task.Delay(RetryBackoff);
+        }
+
         await Expect(FullRow).ToBeVisibleAsync(new() { Timeout = 30_000 });
     }
+
+    private static readonly TimeSpan RetryBudget = TimeSpan.FromMinutes(3);
+
+    private static readonly TimeSpan RetryBackoff = TimeSpan.FromSeconds(5);
 
     /// <summary>The Full row's cells, by column: Kind, Schedule, Interval, Last run, Last success.</summary>
     public async Task<IReadOnlyList<string>> FullCellsAsync() =>

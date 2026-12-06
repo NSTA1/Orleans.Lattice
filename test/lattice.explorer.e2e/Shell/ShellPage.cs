@@ -68,6 +68,26 @@ public sealed partial class ShellPage
     /// <summary>The toast messages on screen.</summary>
     public ILocator Toasts => Page.Locator(".lt-toast .lt-toast__message");
 
+    /// <summary>
+    /// Dismisses every toast on screen. Below the compact breakpoint a toast overlays the
+    /// content and intercepts clicks on the controls beneath it.
+    /// </summary>
+    public async Task DismissToastsAsync()
+    {
+        var dismiss = Page.Locator(".lt-toasts .lt-toast").GetByRole(AriaRole.Button);
+        for (var count = await dismiss.CountAsync(); count > 0; count = await dismiss.CountAsync())
+        {
+            try
+            {
+                await dismiss.First.ClickAsync(new() { Timeout = 5_000 });
+            }
+            catch (PlaywrightException)
+            {
+                // The toast expired on its own between the count and the click.
+            }
+        }
+    }
+
     /// <summary>The live region's latest announcement: read by a screen reader, never drawn.</summary>
     public ILocator Announcement => Page.Locator(".lt-toasts > .lt-visually-hidden");
 
@@ -97,9 +117,15 @@ public sealed partial class ShellPage
     /// <param name="path">A head-relative path, such as <c>/data</c>.</param>
     public Task GotoAsync(string path) => JourneyBrowser.GotoAsync(Page, path);
 
-    /// <summary>Waits for the page's heading to read <paramref name="heading"/>.</summary>
+    /// <summary>
+    /// Waits for the page's heading to read <paramref name="heading"/>, within
+    /// <see cref="Journeys.PanelSettled.Bound"/>: a page draws its heading once the server reads
+    /// behind its first render end, which a contended estate can hold past Playwright's 5 s
+    /// assertion default even after the circuit is interactive.
+    /// </summary>
     /// <param name="heading">The heading text.</param>
-    public Task ExpectHeadingAsync(string heading) => Expect(Heading).ToHaveTextAsync(heading);
+    public Task ExpectHeadingAsync(string heading)
+        => Expect(Heading).ToHaveTextAsync(heading, new() { Timeout = Journeys.PanelSettled.BoundMs });
 
     /// <summary>
     /// Activates <paramref name="control"/>, which leaves the current document (a form post and

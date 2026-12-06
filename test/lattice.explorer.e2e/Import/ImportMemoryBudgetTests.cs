@@ -86,11 +86,11 @@ public sealed class ImportMemoryBudgetTests
         Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
     }
 
-    /// <summary>A process holding a fifth of the file while it streams, and releasing it after, fails.</summary>
+    /// <summary>A process holding a quarter of the file while it streams, and releasing it after, fails.</summary>
     [Test]
-    public void A_process_holding_a_fifth_of_the_file_in_flight_fails()
+    public void A_process_holding_a_quarter_of_the_file_in_flight_fails()
     {
-        var reading = Reading(warmUpBaseline: 120 * Mb, baseline: 125 * Mb, peak: 125 * Mb + FileBytes / 5, settled: 126 * Mb);
+        var reading = Reading(warmUpBaseline: 120 * Mb, baseline: 125 * Mb, peak: 125 * Mb + FileBytes / 4, settled: 126 * Mb);
 
         Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
     }
@@ -109,6 +109,66 @@ public sealed class ImportMemoryBudgetTests
             baseline: 120 * Mb + keptByWarmUp,
             peak: 120 * Mb + keptByWarmUp + keptByImport,
             settled: 120 * Mb + keptByWarmUp + keptByImport);
+
+        Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Explorer Journeys run 47507492607, west-silo-0 during the 200 MB upsert: 36.3 MB in
+    /// flight (#6337). Its write-ahead log buffer is bounded, and the quarter-size warm-up
+    /// fills it as fully as the import does, so a silo holding about as much during the
+    /// warm-up is bounded, not growing with the file.
+    /// </summary>
+    [Test]
+    public void A_silo_holding_its_bounded_pipeline_in_both_imports_is_within_budget()
+    {
+        var reading = Reading(warmUpBaseline: 140 * Mb, baseline: 150 * Mb, peak: 150 * Mb + 363 * Mb / 10, settled: 150 * Mb, warmUpInFlight: 30 * Mb);
+
+        Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Is.Empty);
+    }
+
+    /// <summary>Explorer Journeys run 47525442576, west-silo-0: 33.9 MB in flight against a comparable warm-up.</summary>
+    [Test]
+    public void A_silo_just_above_the_floor_with_a_comparable_warm_up_is_within_budget()
+    {
+        var reading = Reading(warmUpBaseline: 140 * Mb, baseline: 150 * Mb, peak: 150 * Mb + 339 * Mb / 10, settled: 150 * Mb, warmUpInFlight: 25 * Mb);
+
+        Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Is.Empty);
+    }
+
+    /// <summary>
+    /// A process whose in-flight heap grows with the file - 8 MB for the quarter-size warm-up,
+    /// 40 MB for the import - fails, though it stays under a quarter of the file.
+    /// </summary>
+    [Test]
+    public void A_process_whose_in_flight_heap_grows_with_the_file_fails()
+    {
+        var reading = Reading(warmUpBaseline: 120 * Mb, baseline: 125 * Mb, peak: 165 * Mb, settled: 125 * Mb, warmUpInFlight: 8 * Mb);
+
+        Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Explorer Journeys run 47539922123, west-silo-1: the warm-up rose 33.2 MB and settled
+    /// still holding it, so its in-flight rise read 0.0 MB. The import's 32.8 MB in flight is
+    /// the same bounded pipeline, judged against the warm-up's rise, not its zero in-flight.
+    /// </summary>
+    [Test]
+    public void A_silo_whose_warm_up_settled_still_holding_its_pipeline_is_within_budget()
+    {
+        var reading = Reading(warmUpBaseline: 1469 * Mb / 10, baseline: 1881 * Mb / 10, peak: 2209 * Mb / 10, settled: 1813 * Mb / 10, warmUpInFlight: 0) with
+        {
+            WarmUpLiveGrowth = 332 * Mb / 10,
+        };
+
+        Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Is.Empty);
+    }
+
+    /// <summary>A process above the floor whose warm-up was never read fails rather than passing unjudged.</summary>
+    [Test]
+    public void A_process_above_the_floor_without_a_warm_up_reading_fails()
+    {
+        var reading = Reading(warmUpBaseline: 120 * Mb, baseline: 125 * Mb, peak: 165 * Mb, settled: 125 * Mb);
 
         Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
     }
@@ -139,7 +199,7 @@ public sealed class ImportMemoryBudgetTests
             WarmUpLiveBaseline = (baseline - warmUpGrowth) * Mb / 10,
         };
 
-    private static WorkingSetGrowth Reading(long warmUpBaseline, long baseline, long peak, long settled) =>
+    private static WorkingSetGrowth Reading(long warmUpBaseline, long baseline, long peak, long settled, long? warmUpInFlight = null) =>
         new("west-silo-0", Baseline: 400 * Mb, Peak: 420 * Mb, Samples: 200)
         {
             LiveBaseline = baseline,
@@ -147,5 +207,6 @@ public sealed class ImportMemoryBudgetTests
             LiveAfter = settled,
             LiveSamples = 45,
             WarmUpLiveBaseline = warmUpBaseline,
+            WarmUpLiveInFlight = warmUpInFlight,
         };
 }
