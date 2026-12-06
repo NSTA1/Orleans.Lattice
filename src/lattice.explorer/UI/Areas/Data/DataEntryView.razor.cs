@@ -12,6 +12,11 @@ public partial class DataEntryView : IDisposable
 {
     private readonly ComponentLifetime _lifetime = new();
     private readonly ComponentLifetime _rightsLifetime = new();
+
+    // A delete ends only when the view is left. It must not share _lifetime, which every
+    // reload renews: the delete's own live change bumps Version, and the reload that
+    // follows would cancel the delete's token and swallow its outcome (#6400).
+    private readonly ComponentLifetime _writeLifetime = new();
     private readonly string _headingId = LtIds.Next("lt-data-entry");
     private DataEntry? _entry;
     private DataRenderedValue? _rendered;
@@ -109,6 +114,7 @@ public partial class DataEntryView : IDisposable
         EntryCommands.Requested -= OnCommand;
         EntryCommands.HideEntry(Key);
         _rightsLifetime.Leave();
+        _writeLifetime.Leave();
         _lifetime.Leave();
         GC.SuppressFinalize(this);
     }
@@ -273,7 +279,7 @@ public partial class DataEntryView : IDisposable
         }
 
         var key = Key;
-        var token = _lifetime.Token;
+        var token = _writeLifetime.Token;
         try
         {
             await data.DeleteAsync(workspace.Tree.StateId, key, token);
