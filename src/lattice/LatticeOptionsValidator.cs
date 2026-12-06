@@ -388,6 +388,16 @@ if (options.StarvationDriveBudget <= TimeSpan.Zero)
         + "(the ceiling on how long one WAL GC starvation drive may hold a replay permit; an infinite or non-positive value either "
         + "restores the unbounded drive that wedges the per-silo replay gate or abandons every drive instantly).");
 }
+// Issue #6447: an unbounded wait restores the per-leaf replay-barrier wedge,
+// so infinite is rejected along with zero and every negative.
+if (options.LeafReplayBarrierWaitBudget <= TimeSpan.Zero)
+{
+    return ValidateOptionsResult.Fail(
+        $"{nameof(LatticeOptions.LeafReplayBarrierWaitBudget)} must be positive and does not accept "
+        + $"{nameof(Timeout.InfiniteTimeSpan)} "
+        + "(the ceiling on how long one leaf data operation waits for its WAL replay; an unbounded wait lets a parked replay "
+        + "wedge every request to the leaf for the life of its activation).");
+}
 if (options.WalSaturationThrottledRatio < 0.0 || options.WalSaturationThrottledRatio > 1.0
     || double.IsNaN(options.WalSaturationThrottledRatio))
 {
@@ -653,6 +663,7 @@ return ValidateOptionsResult.Success;
         (nameof(LatticeOptions.DigestPublishTimeout), options.DigestPublishTimeout),
         (nameof(LatticeOptions.EmptyTreeProbeBudget), options.EmptyTreeProbeBudget),
         (nameof(LatticeOptions.StarvationDriveBudget), options.StarvationDriveBudget),
+        (nameof(LatticeOptions.LeafReplayBarrierWaitBudget), options.LeafReplayBarrierWaitBudget),
         (nameof(LatticeOptions.SetManyFanOutBudget), options.SetManyFanOutBudget),
         (nameof(LatticeOptions.SetManyEnvelopeBudget), options.SetManyEnvelopeBudget),
         (nameof(LatticeOptions.WalSaturationSampleInterval), options.WalSaturationSampleInterval),
