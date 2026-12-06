@@ -219,6 +219,58 @@ public sealed class SchemaRemediationDriverTests
         await grain.Received(2 * limit).RunSliceAsync(OperationId);
     }
 
+    [Test]
+    public async Task DriveAsync_keeps_retrying_timed_out_slices_while_the_status_shows_progress()
+    {
+        // Issue #6377: under saturated storage every call can outrun its timeout while
+        // the slices behind them still land progress.
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        var timeouts = 3 * SchemaRemediationDriver.MaxConsecutiveSliceTimeouts;
+        var calls = 0;
+        grain.RunSliceAsync(OperationId).Returns(_ => ++calls <= timeouts
+            ? throw new TimeoutException("slow")
+            : new SchemaRemediationSlice(Done, null));
+        var scanned = 0;
+        grain.GetStatusAsync().Returns(_ => InFlight(LatticeSchemaRemediationPhase.Build, ++scanned));
+        var progress = new RecordingProgress();
+
+        var report = await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report, Is.EqualTo(Done), "timeouts with progress between them are not a stall");
+            Assert.That(progress.Reports.Select(r => r.Completed), Is.EqualTo(Enumerable.Range(0, timeouts + 1).Select(i => (long)i).ToArray()));
+        });
+        await grain.Received(timeouts + 1).RunSliceAsync(OperationId);
+    }
+
+    [Test]
+    public async Task DriveAsync_still_fails_when_the_status_shows_no_progress_between_timeouts()
+    {
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        grain.RunSliceAsync(OperationId).Returns<SchemaRemediationSlice>(_ => throw new TimeoutException("slow"));
+        grain.GetStatusAsync().Returns(InFlight(LatticeSchemaRemediationPhase.Build, 3));
+
+        Assert.ThrowsAsync<TimeoutException>(async () => await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 3), progress: null, CancellationToken.None));
+        await grain.Received(SchemaRemediationDriver.MaxConsecutiveSliceTimeouts).RunSliceAsync(OperationId);
+    }
+
+    [Test]
+    public async Task DriveAsync_returns_the_terminal_status_read_after_a_timed_out_slice()
+    {
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        grain.RunSliceAsync(OperationId).Returns<SchemaRemediationSlice>(_ => throw new TimeoutException("slow"));
+        grain.GetStatusAsync().Returns(Done);
+
+        var report = await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None);
+
+        Assert.That(report, Is.EqualTo(Done));
+        await grain.Received(1).RunSliceAsync(OperationId);
+    }
+
     private static readonly IReadOnlyList<TimeSpan> NoBackoff = [TimeSpan.Zero];
 
     [Test]
