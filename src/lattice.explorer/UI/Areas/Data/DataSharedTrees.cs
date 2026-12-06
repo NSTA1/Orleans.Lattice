@@ -201,6 +201,53 @@ internal static class DataSharedTrees
         return covering with { LogicalId = logicalId, StateId = logicalId, Kind = DataTreeKind.Tree };
     }
 
+    /// <summary>
+    /// The entry for an address naming another tenant's tree when the caller could
+    /// not list its tenant's grants: the tree is opened by its full id and the
+    /// cluster's tenant gate alone decides what the caller may do. Nothing is
+    /// claimed about the grant, so <see cref="DataTreeEntry.SharedAccess"/> is
+    /// <see cref="TenantGrantAccess.None"/> and the entry is never listed.
+    /// </summary>
+    /// <param name="tenant">The caller's tenant, which the address is rooted at.</param>
+    /// <param name="logicalId">The id the address names.</param>
+    /// <returns>The entry to open, or <see langword="null"/> when the id is not a well-formed tree id of another tenant.</returns>
+    public static DataTreeEntry? ForAddress(string tenant, string logicalId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenant);
+        ArgumentException.ThrowIfNullOrEmpty(logicalId);
+        if (!logicalId.StartsWith(TenantPrefix, StringComparison.Ordinal) || logicalId[^1] == '/')
+        {
+            return null;
+        }
+
+        var slash = logicalId.IndexOf('/', TenantPrefix.Length);
+        if (slash <= TenantPrefix.Length)
+        {
+            return null;
+        }
+
+        var owner = logicalId[TenantPrefix.Length..slash];
+        if (string.Equals(owner, tenant, StringComparison.Ordinal)
+            || !TryDescribeScope(owner, logicalId, out _, out var isPrefix)
+            || isPrefix)
+        {
+            return null;
+        }
+
+        return new DataTreeEntry
+        {
+            LogicalId = logicalId,
+            StateId = logicalId,
+            Kind = DataTreeKind.Tree,
+            Tenant = tenant,
+            SharedBy = owner,
+            SharedAccess = TenantGrantAccess.None,
+        };
+    }
+
+    /// <summary>The access text for a tree opened by address whose grant could not be listed.</summary>
+    public const string UnconfirmedAccessText = "Access not shown";
+
     /// <summary>What a grant allows, as a row reads it.</summary>
     /// <param name="access">The granted operations.</param>
     public static string AccessText(TenantGrantAccess access) => (access & TenantGrantAccess.ReadWrite) switch
