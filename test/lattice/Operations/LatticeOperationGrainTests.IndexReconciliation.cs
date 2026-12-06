@@ -8,24 +8,66 @@ namespace Orleans.Lattice.Tests.Operations;
 public sealed partial class LatticeOperationGrainTests
 {
     [Test]
-    public async Task Begin_allows_a_reminder_registration_slower_than_the_index_budget()
+    public async Task Begin_accepts_work_without_waiting_for_a_saturated_reminder_service()
     {
         var blocked = new TaskCompletionSource<IGrainReminder>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reminders = Substitute.For<IReminderRegistry>();
         reminders.RegisterOrUpdateReminder(Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
             .Returns(blocked.Task);
-        var begin = CreateGrain(reminders: reminders).BeginAsync(Begin());
+        Func<CancellationToken, Task>? tick = null;
+        var grain = CreateGrain(reminders: reminders);
+        grain.TimerFactory = callback =>
+        {
+            tick = callback;
+            return Substitute.For<IGrainTimer>();
+        };
         try
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(350));
-            Assert.That(begin.IsCompleted, Is.False, "The index's 250 ms deadline must not fail reminder registration.");
+            var result = await grain.BeginAsync(Begin()).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.That(result.Created, Is.True);
+            Assert.That(_state.State.Record, Is.Not.Null, "Acceptance must be durable even though recovery is not yet installed.");
+            Assert.That(tick, Is.Not.Null, "The timer must retry recovery installation.");
+
+            await tick!(CancellationToken.None);
+            await reminders.Received(1).RegisterOrUpdateReminder(
+                Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>());
+
             blocked.TrySetResult(Substitute.For<IGrainReminder>());
-            Assert.That((await begin.WaitAsync(TimeSpan.FromSeconds(2))).Created, Is.True);
+            await tick!(CancellationToken.None);
+            await tick!(CancellationToken.None);
+            await reminders.Received(1).RegisterOrUpdateReminder(
+                Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>());
         }
         finally
         {
             blocked.TrySetResult(Substitute.For<IGrainReminder>());
         }
+    }
+
+    [Test]
+    public async Task Begin_accepts_work_when_reminder_registration_faults_and_the_timer_registers_it_later()
+    {
+        var reminders = Substitute.For<IReminderRegistry>();
+        reminders.RegisterOrUpdateReminder(Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(Task.FromException<IGrainReminder>(new IOException("reminder unavailable")));
+        Func<CancellationToken, Task>? tick = null;
+        var grain = CreateGrain(reminders: reminders);
+        grain.TimerFactory = callback =>
+        {
+            tick = callback;
+            return Substitute.For<IGrainTimer>();
+        };
+
+        var result = await grain.BeginAsync(Begin());
+        Assert.That(result.Created, Is.True);
+        Assert.That(_state.State.Record, Is.Not.Null);
+
+        reminders.RegisterOrUpdateReminder(Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(Substitute.For<IGrainReminder>());
+        await tick!(CancellationToken.None);
+        await tick!(CancellationToken.None);
+        await reminders.Received(2).RegisterOrUpdateReminder(
+            Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>());
     }
 
     [TestCase(true)]
@@ -58,7 +100,8 @@ public sealed partial class LatticeOperationGrainTests
                 .Returns(Substitute.For<IGrainReminder>());
             await tick!(CancellationToken.None);
             Assert.That(_state.State.PendingIndexRecord, Is.Null);
-            await reminders.Received(2).RegisterOrUpdateReminder(
+            // A blocked registration is reused once it completes; a faulted one is reissued.
+            await reminders.Received(blockedRegistration ? 1 : 2).RegisterOrUpdateReminder(
                 Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>());
         }
         finally
@@ -230,14 +273,15 @@ public sealed partial class LatticeOperationGrainTests
     }
 
     [Test]
-    public async Task Begin_registers_recovery_before_persisting_acceptance()
+    public async Task Begin_persists_acceptance_before_installing_recovery()
     {
         var reminders = Substitute.For<IReminderRegistry>();
         var registered = false;
         reminders.RegisterOrUpdateReminder(Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
             .Returns(_ =>
             {
-                Assert.That(_state.State.Record, Is.Null);
+                Assert.That(_state.State.Record, Is.Not.Null);
+                Assert.That(_state.State.PendingIndexRecord, Is.Not.Null);
                 registered = true;
                 return Task.FromResult(Substitute.For<IGrainReminder>());
             });

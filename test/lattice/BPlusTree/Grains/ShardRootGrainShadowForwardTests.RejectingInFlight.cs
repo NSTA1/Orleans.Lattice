@@ -189,6 +189,26 @@ public partial class ShardRootGrainShadowForwardTests
     }
 
     [Test]
+    public async Task GetShadowForwardOperationIdAsync_reports_the_marker_and_a_cleared_shard_accepts_a_new_operation()
+    {
+        var h = CreateHarness();
+        Assert.That(await h.Grain.GetShadowForwardOperationIdAsync(), Is.Null);
+
+        SetShadowPhase(h.State, ShadowForwardPhase.Rejecting);
+        h.State.State.IsDeleted = true;
+        Assert.That(await h.Grain.GetShadowForwardOperationIdAsync(), Is.EqualTo(OperationId));
+
+        // A stale marker refuses a later operation until it is cleared under its own id (#6390).
+        Assert.ThrowsAsync<InvalidOperationException>(() => h.Grain.BeginShadowForwardAsync("dest-2", "op-next", "logical-tree"));
+        await h.Grain.ClearShadowForwardAsync(OperationId);
+        Assert.That(await h.Grain.GetShadowForwardOperationIdAsync(), Is.Null);
+
+        h.State.State.IsDeleted = false;
+        await h.Grain.BeginShadowForwardAsync("dest-2", "op-next", "logical-tree");
+        Assert.That(await h.Grain.GetShadowForwardOperationIdAsync(), Is.EqualTo("op-next"));
+    }
+
+    [Test]
     public async Task ExitRejectingAsync_returns_a_rejecting_shard_to_drained_and_it_serves_and_forwards_again()
     {
         var h = CreateHarness();

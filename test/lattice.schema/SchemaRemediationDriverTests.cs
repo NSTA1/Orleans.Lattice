@@ -219,6 +219,81 @@ public sealed class SchemaRemediationDriverTests
         await grain.Received(2 * limit).RunSliceAsync(OperationId);
     }
 
+    private static readonly IReadOnlyList<TimeSpan> NoBackoff = [TimeSpan.Zero];
+
+    [Test]
+    public async Task DriveAsync_backs_off_and_reruns_a_slice_refused_by_saturation_until_completion()
+    {
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        var calls = 0;
+        grain.RunSliceAsync(OperationId).Returns(_ => ++calls switch
+        {
+            1 => Slice(LatticeSchemaRemediationPhase.Build, 2, 5),
+            2 => throw new LatticeSaturatedException("WAL admission call budget exhausted", "t"),
+            3 => throw new InvalidOperationException(
+                "slice failed", new Exception("Status: 503 (The WAL saturation signal short-circuited the call)")),
+            4 => Slice(LatticeSchemaRemediationPhase.Build, 4, 5),
+            _ => new SchemaRemediationSlice(Done, null),
+        });
+        var progress = new RecordingProgress();
+
+        var report = await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress, CancellationToken.None, NoBackoff);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report, Is.EqualTo(Done), "a saturated slice must not end the operation");
+            Assert.That(progress.Reports.Select(r => r.Completed), Is.EqualTo(new long[] { 0, 2, 4 }));
+        });
+        await grain.Received(5).RunSliceAsync(OperationId);
+    }
+
+    [Test]
+    public async Task DriveAsync_rethrows_the_saturation_once_the_bounded_consecutive_refusals_are_exhausted()
+    {
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        var refusal = new LatticeSaturatedException("WAL admission call budget exhausted", "t");
+        grain.RunSliceAsync(OperationId).Returns<SchemaRemediationSlice>(_ => throw refusal);
+
+        var thrown = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None, NoBackoff));
+
+        Assert.That(thrown, Is.SameAs(refusal));
+        await grain.Received(SchemaRemediationDriver.MaxConsecutiveSliceSaturations).RunSliceAsync(OperationId);
+    }
+
+    [Test]
+    public async Task DriveAsync_does_not_retry_a_slice_fault_that_is_not_saturation()
+    {
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        grain.RunSliceAsync(OperationId).Returns<SchemaRemediationSlice>(
+            _ => throw new InvalidOperationException("schema mismatch"));
+
+        Assert.ThrowsAsync<InvalidOperationException>(async () => await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None, NoBackoff));
+        await grain.Received(1).RunSliceAsync(OperationId);
+    }
+
+    [Test]
+    public async Task DriveAsync_cancels_the_remediation_when_cancelled_during_a_saturation_backoff()
+    {
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        using var cts = new CancellationTokenSource();
+        grain.RunSliceAsync(OperationId).Returns<SchemaRemediationSlice>(_ =>
+        {
+            cts.Cancel();
+            throw new LatticeSaturatedException("saturated", "t");
+        });
+        var cancelled = LatticeSchemaRemediationReport.Cancelled(0, OperationId);
+        grain.CancelAsync(OperationId).Returns(cancelled);
+
+        var report = await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, cts.Token, [TimeSpan.FromMinutes(5)]);
+
+        Assert.That(report, Is.EqualTo(cancelled));
+        await grain.Received(1).CancelAsync(OperationId);
+    }
+
     [Test]
     public void DriveAsync_rejects_a_null_grain() =>
         Assert.That(

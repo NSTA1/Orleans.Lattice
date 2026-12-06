@@ -2768,7 +2768,7 @@
       "type": "TimeoutException",
       "grpc_status": "DeadlineExceeded",
       "retryable": false,
-      "meaning": "A grain call timed out inside the cluster, so the outcome is unknown and a write may already have applied. Retry an idempotent read; confirm state before retrying a write (#5742). The app bridge's closed failure vocabulary has no outcome-unknown code, so its RPCs send this as Unavailable.",
+      "meaning": "A grain call timed out inside the cluster, so the outcome is unknown and a write may already have applied. Retry an idempotent read; confirm state before retrying a write (#5742). This includes an install, enable, disable, upgrade or uninstall run whose activation failed with AppActivationFailure.TimedOut (#6403); every activation step is idempotent, so running the operation again converges. The app bridge's closed failure vocabulary has no outcome-unknown code, so its RPCs send this as Unavailable.",
       "source": "src/lattice.api.apps.grpc/LatticeAppsGrpcService.cs#InvokeAsync"
     },
     {
