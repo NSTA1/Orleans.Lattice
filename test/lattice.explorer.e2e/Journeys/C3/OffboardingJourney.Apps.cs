@@ -40,7 +40,11 @@ public sealed partial class OffboardingJourney
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"{TaskBoardName} is disabled." })).ToHaveCountAsync(1, new() { Timeout = (float)OperationPatience.TotalMilliseconds });
         await step.ShotAsync(olivia, "disabled", "The task board is disabled");
 
-        await Expect(board.Board.Locator("#tb-refresh")).ToBeVisibleAsync();
+        // The disable can close dana's frame (or withdraw the window's route) before her next read.
+        Assert.That(
+            await board.EitherVisibleAsync(board.Board.Locator("#tb-refresh"), TimeSpan.FromSeconds(30)),
+            Is.True,
+            "The board neither closed nor kept its Refresh.");
         var refreshDeadline = DateTime.UtcNow + TimeSpan.FromMinutes(2);
         while (!await board.RefreshIsWithdrawnAsync() && DateTime.UtcNow < refreshDeadline)
         {

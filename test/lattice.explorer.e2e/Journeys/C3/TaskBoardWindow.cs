@@ -24,6 +24,13 @@ internal sealed class TaskBoardWindow(IPage page)
     /// <summary>What the frame host shows in place of the app once it has closed it.</summary>
     public ILocator Closed => Host.GetByRole(AriaRole.Alert);
 
+    /// <summary>
+    /// Whether the app has been closed: the frame host shows its closed notice, or the frame host
+    /// has left the page because the window's route was withdrawn with the app (the window then
+    /// renders the shell's not-found page). Only meaningful once the board has loaded.
+    /// </summary>
+    public async Task<bool> IsClosedAsync() => await Host.CountAsync() == 0 || await Closed.IsVisibleAsync();
+
     /// <summary>The board's status line.</summary>
     public ILocator Status => Board.Locator("#tb-status");
 
@@ -79,7 +86,7 @@ internal sealed class TaskBoardWindow(IPage page)
             throw new TimeoutException("The board neither closed nor answered the move within 30 s.");
         }
 
-        return await Closed.IsVisibleAsync() || await refused.IsVisibleAsync();
+        return await IsClosedAsync() || await refused.IsVisibleAsync();
     }
 
     /// <summary>
@@ -94,7 +101,7 @@ internal sealed class TaskBoardWindow(IPage page)
         var deadline = DateTime.UtcNow + bound;
         while (true)
         {
-            if (await Closed.IsVisibleAsync() || await inFrame.IsVisibleAsync())
+            if (await IsClosedAsync() || await inFrame.IsVisibleAsync())
             {
                 return true;
             }
@@ -115,7 +122,7 @@ internal sealed class TaskBoardWindow(IPage page)
     /// </summary>
     public async Task<bool> RefreshIsWithdrawnAsync()
     {
-        if (await Closed.IsVisibleAsync())
+        if (await IsClosedAsync())
         {
             return true;
         }
