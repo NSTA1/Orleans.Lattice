@@ -461,6 +461,17 @@ public partial class LtComboBox : IAsyncDisposable
         return _optionIds[index] ??= _listboxId + "-" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    // A parent that binds ValueChanged owns the value: the text it was just sent is the
+    // value it holds, so a later Value that differs (a cleared multi-value input, say) is a
+    // real change. An unbound box has no owner, so its text is never compared to Value.
+    private void TrackEcho()
+    {
+        if (ValueChanged.HasDelegate)
+        {
+            _lastValueParameter = _text;
+        }
+    }
+
     private async Task OnTextChangedAsync(string? text)
     {
         var edit = _edits.Renew();
@@ -469,6 +480,7 @@ public partial class LtComboBox : IAsyncDisposable
         _flag = null;
         _open = true;
         _active = -1;
+        TrackEcho();
         await ValueChanged.InvokeAsync(_text).ConfigureAwait(true);
         if (!edit.IsCancellationRequested)
         {
@@ -601,6 +613,7 @@ public partial class LtComboBox : IAsyncDisposable
 
         Close();
         _status = item.Value + " chosen.";
+        TrackEcho();
         await ValueChanged.InvokeAsync(item.Value).ConfigureAwait(true);
         if (edit.IsCancellationRequested)
         {
