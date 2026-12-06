@@ -501,6 +501,44 @@ internal sealed partial class LatticeCursorGrain(
     }
 
     /// <inheritdoc />
+    public async Task<int> PersistSnapshotBaselineSliceAsync(int start, int maxShards)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxShards);
+
+        var coord = await GetSnapshotCoordinateAsync();
+        if (coord.SnapshotBaselineToken == Guid.Empty)
+        {
+            return 0;
+        }
+
+        var shards = ResolvePerShardPerPartitionOffsets(coord);
+        var ordered = new int[shards.Count];
+        var n = 0;
+        foreach (var shard in shards.Keys)
+        {
+            ordered[n++] = shard;
+        }
+
+        Array.Sort(ordered);
+
+        var end = (int)Math.Min((long)start + maxShards, ordered.Length);
+        if (start < end)
+        {
+            var tasks = new Task[end - start];
+            for (var i = start; i < end; i++)
+            {
+                var leaf = grainFactory.GetGrain<ISnapshotLeafGrain>(BuildSnapshotLeafKey(coord, ordered[i]));
+                tasks[i - start] = leaf.EnsurePersistedAsync(default);
+            }
+
+            await Task.WhenAll(tasks);
+        }
+
+        return ordered.Length;
+    }
+
+    /// <inheritdoc />
     public async Task TouchSnapshotAsync()
     {
         var coord = await GetSnapshotCoordinateAsync();
