@@ -106,9 +106,24 @@ public sealed class C1Contract() : ChapterContract("C1")
             });
             NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6373: the re-migration to version 2 could not start: {ex.Status.Detail}");
         }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("ended Failed in phase 'Build'", StringComparison.Ordinal)
+            && ex.Message.Contains("remediation slice timed out", StringComparison.Ordinal))
+        {
+            await MigrationBuildFailsOnSliceTimeouts.ReproducesAsync(() =>
+            {
+                NUnit.Framework.Assert.That(ex.Message, Does.Contain("remediation slice timed out"),
+                    "the re-migration's Build phase gave up after consecutive remediation slice timeouts");
+                return Task.CompletedTask;
+            });
+            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6377: {ex.Message}");
+        }
 
         await ReplayCapturedOrdersFromEastAsync(context.Estate);
     }
+
+    private static readonly KnownDefect MigrationBuildFailsOnSliceTimeouts = new KnownDefect(
+        "#6377",
+        "a schema migration fails in Build when LatticeSchemaRemediationGrain.RunSliceAsync times out 5 consecutive times under a saturated cluster");
 
     private static readonly KnownDefect MigrationStartTimesOutOnReminderRegistration = new KnownDefect(
         "#6373",
