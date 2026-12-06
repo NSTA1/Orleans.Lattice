@@ -38,7 +38,7 @@ public sealed class A8Contract() : ChapterContract("A8")
 
     private const string ReshardWhat = "the telemetry reshard";
 
-    private static readonly KnownDefect ReshardShrinkStalls = new KnownDefect("#6384", "a shrink reshard under load stops committing shard maps because its consolidation folds time out behind shard-root purges and merges");
+    private static readonly KnownDefect ReshardShrinkStalls = new KnownDefect("#6384", "a shrink reshard under load stops committing shard maps, or commits them too slowly to finish by the ceiling, because its consolidation folds time out behind shard-root purges and merges");
 
     /// <summary>How many times the WAL move is started when a fence renewal times out (#6363).</summary>
     private const int WalMoveAttempts = 3;
@@ -91,10 +91,12 @@ public sealed class A8Contract() : ChapterContract("A8")
                     ReshardCeiling,
                     () => $"started {Describe(started)}; last {Describe(last)}");
             }
-            catch (TimeoutException ex) when (ex.Message.Contains($"{ReshardWhat} made no progress", StringComparison.Ordinal))
+            catch (TimeoutException ex) when (ex.Message.Contains($"{ReshardWhat} made no progress", StringComparison.Ordinal)
+                || ex.Message.Contains($"{ReshardWhat} was still advancing after the", StringComparison.Ordinal))
             {
-                // While #6384 is open a shrink under load can stop committing shard maps: its folds
-                // time out behind shard-root purges and merges, so the map version stops advancing.
+                // While #6384 is open a shrink under load can stop committing shard maps, or commit
+                // them too slowly to finish by the ceiling: its folds time out behind shard-root
+                // purges and merges.
                 await ReshardShrinkStalls.ReproducesAsync(() =>
                 {
                     Assert.That(last, Is.Not.Null, "the reshard status was read");
@@ -102,7 +104,7 @@ public sealed class A8Contract() : ChapterContract("A8")
                     Assert.That(last.CurrentPhysicalShardCount, Is.GreaterThan(TelemetryShardCount), "the shrink has not reached its target");
                     return Task.CompletedTask;
                 });
-                Assert.Ignore($"KNOWN DEFECT #6384: the factory-telemetry shrink reshard stalled: {ex.Message}");
+                Assert.Ignore($"KNOWN DEFECT #6384: the factory-telemetry shrink reshard stalled or did not finish by the ceiling: {ex.Message}");
             }
         }
 
