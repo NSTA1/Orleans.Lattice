@@ -3,6 +3,7 @@ using System.Text;
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 using Orleans.Serialization;
@@ -1492,11 +1493,30 @@ internal sealed partial class LatticeBackupRestoreService(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shardIndex}");
-        using (LatticeAccessGateContext.EnterSystemOrigin())
-        {
-            await shard.MergeManyAsync(batch).ConfigureAwait(false);
-        }
+        await MergeShardBatchWithRetryAsync(shard, batch, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Merges one shard's restore batch inside the <see cref="ShardActivationRetry"/>
+    /// envelope, so a cold or re-placed shard root that surfaces
+    /// <see cref="ShardActivationTimeoutException"/> (or transient silo churn) is
+    /// retried rather than failing the whole restore in its Applying phase
+    /// (issue #6405). <see cref="IShardRootGrain.MergeManyAsync"/> is a
+    /// last-writer-wins CRDT merge, so re-sending the batch is idempotent.
+    /// </summary>
+    internal static Task MergeShardBatchWithRetryAsync(
+        IShardRootGrain shard,
+        Dictionary<string, LwwValue<byte[]>> batch,
+        CancellationToken cancellationToken) =>
+        ShardActivationRetry.RunAsync(
+            async () =>
+            {
+                using (LatticeAccessGateContext.EnterSystemOrigin())
+                {
+                    await shard.MergeManyAsync(batch).ConfigureAwait(false);
+                }
+            },
+            cancellationToken);
 
     /// <summary>
     /// Streams the decoded raw entries of every manifest in the chain (base-first),
