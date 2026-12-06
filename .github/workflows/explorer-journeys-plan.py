@@ -41,7 +41,7 @@ Legs:
                     the tree (F6 lands Contoso's contracts before Fabrikam's).
                     LATTICE_E2E_MODE=story. On a pull request they run on its
                     merge commit, so a broken hand-off is caught before it lands.
-  story-contoso-narrow  nightly only: the Contoso story at 390x844.
+  story-contoso-narrow  nightly, or a dispatch with `narrow`: the Contoso story at 390x844.
 
 Contract conformance shards (the `conformance` output, one storyline each):
 one per Contracts/<Storyline>ContractConformanceTests.cs, discovered from the
@@ -89,6 +89,7 @@ advisory and run at landing, nightly and on demand):
   workflow_dispatch or `journeys-full` run the stories, so one open story
   defect cannot redden every pull request that touches the Explorer.
   schedule: every leg and conformance shard, plus story-contoso-narrow.
+  workflow_dispatch with `narrow`: the same as schedule.
   A member pull request whose changed files could not be listed runs every
   isolated and every contract leg (still no story and no conformance shard).
 """
@@ -509,7 +510,7 @@ def harness_leg():
     }
 
 
-def plan(root, event, action="", base_ref="", changed=None, labels=(), label="", head_ref=""):
+def plan(root, event, action="", base_ref="", changed=None, labels=(), label="", head_ref="", narrow=False):
     """The legs, conformance shards and provenance journeys for one run, plus the reasons, as a dict."""
     journeys = discover_journeys(root)
     stories = story_fixtures(root)
@@ -567,11 +568,12 @@ def plan(root, event, action="", base_ref="", changed=None, labels=(), label="",
             legs = []
             conformance = []
             notes.append(f"Label '{label or 'n/a'}' added: nothing runs (only `{FULL_LABEL}` runs the full set).")
-    elif event == "schedule":
+    elif event == "schedule" or (event == "workflow_dispatch" and narrow):
         legs = every_leg()
         legs += [story_leg(storyline, fixture, narrow=True) for storyline, fixture in stories
                  if storyline == "contoso"]
-        notes.append("Nightly: every leg and conformance shard, and the Contoso story at 390x844.")
+        when = "Nightly" if event == "schedule" else "Dispatched with `narrow`"
+        notes.append(f"{when}: every leg and conformance shard, and the Contoso story at 390x844.")
     elif not member:
         legs = every_leg()
         if is_landing(event, base_ref, head_ref):
@@ -831,6 +833,7 @@ def main(argv=None):
     p.add_argument("--label", default="", help="the label a `labeled` event added")
     p.add_argument("--head-ref", default="", help="the pull request's head branch (empty off a pull request)")
     p.add_argument("--legs-file", help="also write the legs (a JSON array) here, for runner-overflow.py")
+    p.add_argument("--narrow", action="store_true", help="workflow_dispatch: also run story-contoso-narrow")
     s = sub.add_parser("leg-summary")
     s.add_argument("--leg", required=True)
     s.add_argument("--trx", required=True)
@@ -849,7 +852,7 @@ def main(argv=None):
         try:
             labels = parse_labels(args.labels)
             result = plan(args.root, args.event, args.action, args.base_ref, changed, labels, args.label,
-                          args.head_ref)
+                          args.head_ref, args.narrow)
         except PlanError as error:
             print(f"::error::{error}")
             return 1

@@ -70,6 +70,33 @@ public sealed class WorkingSetSamplerTests
     }
 
     [Test]
+    public void The_held_peak_ignores_a_single_transient_reading()
+    {
+        long[] series = [180 * Mb, 216 * Mb, 185 * Mb, 190 * Mb, 182 * Mb];
+
+        Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, series), Is.EqualTo(185 * Mb));
+    }
+
+    [Test]
+    public void The_held_peak_counts_a_heap_held_across_two_readings()
+    {
+        long[] series = [180 * Mb, 230 * Mb, 228 * Mb, 181 * Mb];
+
+        Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, series), Is.EqualTo(228 * Mb));
+    }
+
+    [Test]
+    public void The_held_peak_is_never_below_the_baseline()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, []), Is.EqualTo(177 * Mb));
+            Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, [300 * Mb]), Is.EqualTo(177 * Mb));
+            Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, [150 * Mb, 160 * Mb]), Is.EqualTo(177 * Mb));
+        });
+    }
+
+    [Test]
     public async Task A_heap_over_what_it_may_keep_is_settled_further_until_it_is_under()
     {
         var readings = new Queue<long[]>([[245 * Mb, 180 * Mb], [244 * Mb, 180 * Mb], [150 * Mb, 181 * Mb], [100 * Mb, 100 * Mb]]);

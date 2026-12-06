@@ -27,6 +27,12 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
 
     private static readonly KnownDefect RestoreAgainKeepsRevertedData = new KnownDefect("#6339", "restoring the same backup again after a shadow-cutover revert reports success but keeps serving the reverted tree's data");
 
+    private static readonly KnownDefect RevertNotOfferedAfterRevert = new KnownDefect("#6383", "the second restore after a revert finishes Succeeded but its status page never offers its revert");
+
+    private static readonly KnownDefect RevertTimesOutUnderLoad = new KnownDefect("#6381", "reverting a restore under load times out in MarkRetainedTreeRedirectAsync's per-shard state-write fan-out, so the cluster answers Unavailable");
+
+    private const string RevertUnreachable = "The cluster could not be reached. Check the connection and try again.";
+
     private readonly C1Steps _steps = new();
     private PersonaSession? _olivia;
     private WrongPrice? _affected;
@@ -174,7 +180,22 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await BackupsRestorePage.TypeTreeAsync(confirmation, Orders, "Revert");
         await _steps.CaptureAsync(Olivia, "confirm", "Revert this restore?, confirmed by typing the tree's name");
 
-        await restore.ConfirmRevertAsync(confirmation, Orders);
+        try
+        {
+            await restore.ConfirmRevertAsync(confirmation, Orders);
+        }
+        catch (Microsoft.Playwright.PlaywrightException)
+        {
+            if (!await Olivia.Page.GetByText(RevertUnreachable).IsVisibleAsync())
+            {
+                throw;
+            }
+
+            await RevertTimesOutUnderLoad.ReproducesAsync(() =>
+                Expect(Olivia.Page.GetByText(RevertUnreachable)).ToBeVisibleAsync());
+            Assert.Ignore("KNOWN DEFECT #6381: the revert's per-shard retained-redirect writes timed out under load and the cluster answered Unavailable");
+        }
+
         await _steps.CaptureAsync(Olivia, "reverted", "The revert swaps factory-orders back to the copy it held before the restore");
 
         var west = new DataTreePage(Olivia);
@@ -277,7 +298,27 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await _steps.CaptureAsync(Olivia, "confirm", "Restore this backup?, confirmed by typing the tree's name");
 
         await restore.ConfirmRestoreAsync(confirmation);
-        await restore.ExpectSucceededAsync();
+        if (pass == "again")
+        {
+            // C1.7: the restore after a revert finishes Succeeded but may not offer its revert (#6383).
+            // C1.7 does not revert, so the story continues either way.
+            await restore.ExpectFinishedSucceededAsync();
+            try
+            {
+                await Expect(restore.RevertOffer).ToBeVisibleAsync();
+            }
+            catch (Microsoft.Playwright.PlaywrightException)
+            {
+                await RevertNotOfferedAfterRevert.ReproducesAsync(() =>
+                    Expect(restore.RevertOffer).ToHaveCountAsync(0));
+                TestContext.Progress.WriteLine("C1: KNOWN DEFECT #6383: the second restore succeeded without offering its revert.");
+            }
+        }
+        else
+        {
+            await restore.ExpectSucceededAsync();
+        }
+
         TestContext.Progress.WriteLine($"C1: the {pass} orders-baseline restore succeeded at {Olivia.Page.Url}.");
         _restorePath ??= new Uri(Olivia.Page.Url).PathAndQuery.TrimStart('/');
         await _steps.CaptureAsync(Olivia, "succeeded", "The restore's status page: the coordinated restore succeeded");

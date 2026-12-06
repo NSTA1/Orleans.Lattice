@@ -22,6 +22,11 @@ public partial class DataImportDialog : IDisposable
 
     private IBrowserFile? _file;
     private string? _fileName;
+
+    // Keys the file input: the browser keeps a chosen file in the input across a run, so
+    // choosing the same file again after Reset would raise no change event. A new key renders
+    // a fresh, empty input.
+    private int _fileInputGeneration;
     private DataImportFormat _format = DataImportFormat.Ndjson;
     private DataImportMode _mode = DataImportMode.Upsert;
     private string? _keyTemplate = "/id";
@@ -352,6 +357,7 @@ public partial class DataImportDialog : IDisposable
         _file = null;
         _fileName = null;
         _error = null;
+        _fileInputGeneration++;
     }
 
     private void PrepareRejections()

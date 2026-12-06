@@ -1,3 +1,4 @@
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
@@ -105,6 +106,53 @@ public sealed class U2Contract() : ChapterContract("U2")
     }
 
     /// <summary>
+    /// Starts a remediation and waits for it as <see cref="AwaitRemediationAsync"/> does, restarting
+    /// it a bounded number of times when it ends Failed on consecutive slice timeouts under load
+    /// (#6331), or on a WAL offset overlap in its build (#6342). A remediation is idempotent, so a
+    /// restart only redoes work; remove each arm when its issue is fixed.
+    /// </summary>
+    /// <param name="schema">The Schema API.</param>
+    /// <param name="start">Starts the remediation and returns its operation id.</param>
+    /// <param name="what">The remediation, for messages.</param>
+    /// <param name="aliasWait">See <see cref="AwaitRemediationAsync"/>.</param>
+    public static async Task RemediateAsync(
+        Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema,
+        Func<Task<string>> start,
+        string what,
+        ContractWait.ExternalWait? aliasWait = null)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var operationId = await start();
+            try
+            {
+                await AwaitRemediationAsync(schema, operationId, what, aliasWait);
+                return;
+            }
+            catch (InvalidOperationException ex) when (attempt < RemediationTimeoutAttempts && ex.Message.Contains(RemediationSliceTimeout, StringComparison.Ordinal))
+            {
+                NUnit.Framework.TestContext.Progress.WriteLine($"{what}: attempt {attempt} ended on consecutive slice timeouts (#6331); restarting.");
+            }
+            catch (InvalidOperationException ex) when (attempt < RemediationTimeoutAttempts && ex.Message.Contains(RemediationWalOverlap, StringComparison.Ordinal))
+            {
+                NUnit.Framework.TestContext.Progress.WriteLine($"{what}: attempt {attempt} ended on a WAL offset overlap in its build (#6342); restarting.");
+            }
+        }
+    }
+
+    /// <summary>How many times a remediation may be started when it ends on slice timeouts (#6331) or a WAL overlap (#6342).</summary>
+    private const int RemediationTimeoutAttempts = 3;
+
+    /// <summary>The failure text of a remediation that gave up on consecutive slice timeouts (#6331).</summary>
+    private const string RemediationSliceTimeout = "remediation slice timed out";
+
+    /// <summary>
+    /// The failure text of a remediation whose build tripped the WAL provider's overlap guard (#6342).
+    /// The restart builds a fresh target tree; remove when #6342 is fixed.
+    /// </summary>
+    private const string RemediationWalOverlap = "a WAL offset must not be written twice";
+
+    /// <summary>
     /// How long a remediation may wait in <c>WaitingForAliasOperation</c> on one named holder of
     /// its tree's alias. After a coordinated restore the peer re-seeds the tree, and the
     /// re-seed's bootstrap copy reserves the alias for the whole copy: minutes on the contract
@@ -173,11 +221,39 @@ public sealed class U2Contract() : ChapterContract("U2")
     /// <param name="what">The migration, for messages.</param>
     public static async Task MigrateAsync(Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema, string treeId, string what)
     {
-        var operationId = NewOperationId("migration");
-        var migration = await ContractWait.RetryingAsync(
-            $"the start of {what}", () => schema.StartMigrationAsync(treeId, operationId), StartPatience);
-        await ContractWait.SucceededWhileAdvancingAsync(what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), MigrationStall, MigrationCeiling);
+        for (var attempt = 1; ; attempt++)
+        {
+            var operationId = NewOperationId("migration");
+            var migration = await ContractWait.RetryingAsync(
+                $"the start of {what}", () => schema.StartMigrationAsync(treeId, operationId), StartPatience);
+            try
+            {
+                await ContractWait.SucceededWhileAdvancingAsync(what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), MigrationStall, MigrationCeiling);
+                return;
+            }
+            catch (InvalidOperationException ex) when (attempt < MigrationSaturationAttempts && IsWalSaturationFailure(ex.Message))
+            {
+                // #6329: a migration ends Failed in Build on a single WAL-saturation refusal instead of
+                // backing off. The migration is idempotent, so restart it; remove when #6329 is fixed.
+                NUnit.Framework.TestContext.Progress.WriteLine($"{what}: attempt {attempt} ended on WAL saturation (#6329); restarting.");
+            }
+        }
     }
+
+    /// <summary>How many times a migration may be started when it ends on WAL saturation (#6329).</summary>
+    private const int MigrationSaturationAttempts = 3;
+
+    /// <summary>The failure text of a storage call the WAL saturation signal short-circuited (#6329).</summary>
+    private const string WalSaturationFailure = "WAL saturation signal short-circuited";
+
+    /// <summary>The failure text of a WAL append that exhausted its admission budget at the saturation gate (#6329).</summary>
+    private const string WalAdmissionBudgetFailure = "WalAdmissionSaturationCallBudget";
+
+    /// <summary>Whether a migration failure is one of the WAL-saturation refusals #6329 does not back off from.</summary>
+    /// <param name="message">The failure message.</param>
+    private static bool IsWalSaturationFailure(string message) =>
+        message.Contains(WalSaturationFailure, StringComparison.Ordinal)
+        || message.Contains(WalAdmissionBudgetFailure, StringComparison.Ordinal);
 
     /// <inheritdoc />
     public override async Task VerifyAsync(ChapterContext context)
