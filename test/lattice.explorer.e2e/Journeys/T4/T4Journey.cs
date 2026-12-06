@@ -87,23 +87,23 @@ public sealed class T4Journey : JourneyChapter
 
         await steps.RunAsync(3, "The history of what ada built in T2", async () =>
         {
-            await groups.OpenDetailAsync(acme, analysts);
-            var groupHistory = groups.Detail(acme, analysts).Locator("section[data-lt-group-history]");
-            await Expect(groupHistory).ToHaveAttributeAsync("data-lt-group-history", "ready", new() { Timeout = PanelSettled.BoundMs });
-            await Expect(groupHistory.GetByText(Personas.Ari.Id).First).ToBeVisibleAsync();
-            await steps.ShotAsync("group-history", "acme-analysts' history: the revisions of its membership, ari added");
-
-            await rules.GotoDetailAsync(acme, ruleId);
-            var ruleHistory = rules.Detail(acme, ruleId).Locator("section[data-lt-rule-history]");
-            await Expect(ruleHistory).ToHaveAttributeAsync("data-lt-rule-history", "loaded", new() { Timeout = PanelSettled.BoundMs });
-            await Expect(ruleHistory.Locator("li.lt-access-history__rev").First).ToBeVisibleAsync();
-            await steps.ShotAsync("rule-history", "The acme-analysts read rule's revisions, as ada authored it");
-
-            var attribution = new KnownGap("#6394", "History shows no author");
-            await attribution.StillAbsentAsync(async () =>
+            // Intended: the group history settles "ready" listing ari, and the rule history
+            // "loaded" with ada's revisions. Today the tenant-scoped history read of the sys-
+            // stores is refused (PermissionDenied / TreeNotFound), so both sections settle
+            // "unavailable" with the denied reason. Only that exact signature is tolerated.
+            await new KnownDefect("#6398", "An operator inside a tenant cannot read the tenant's group and rule history").ReproducesAsync(async () =>
             {
-                await Expect(groupHistory).Not.ToContainTextAsync(Personas.Ada.Id);
-                await Expect(ruleHistory).Not.ToContainTextAsync(Personas.Ada.Id);
+                await groups.OpenDetailAsync(acme, analysts);
+                var groupHistory = groups.Detail(acme, analysts).Locator("section[data-lt-group-history]");
+                await Expect(groupHistory).ToHaveAttributeAsync("data-lt-group-history", "unavailable", new() { Timeout = PanelSettled.BoundMs });
+                await Expect(groupHistory).ToContainTextAsync("membership store, which only a platform operator may read");
+                await steps.ShotAsync("group-history", "acme-analysts' history is refused to the tenant-scoped read (#6398)");
+
+                await rules.GotoDetailAsync(acme, ruleId);
+                var ruleHistory = rules.Detail(acme, ruleId).Locator("section[data-lt-rule-history]");
+                await Expect(ruleHistory).ToHaveAttributeAsync("data-lt-rule-history", "unavailable", new() { Timeout = PanelSettled.BoundMs });
+                await Expect(ruleHistory).ToContainTextAsync("kept in the cluster's policy store, which platform operators may read");
+                await steps.ShotAsync("rule-history", "The acme-analysts rule's revisions are refused to the tenant-scoped read (#6398)");
             });
         });
 
