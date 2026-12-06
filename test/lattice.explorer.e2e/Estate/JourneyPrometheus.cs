@@ -351,7 +351,26 @@ internal sealed class JourneyPrometheus : IAsyncDisposable
         var path = Path.Combine(_directory, "targets.json");
         var staging = path + ".tmp";
         File.WriteAllText(staging, JsonSerializer.Serialize(_targets));
-        File.Move(staging, path, overwrite: true);
+
+        // On Windows a rename over a file another process has open without delete
+        // sharing is refused, and Prometheus (Go) opens its file_sd targets that way
+        // while it re-reads them on our previous write. Its read lasts milliseconds.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(staging, path, overwrite: true);
+                return;
+            }
+            catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && attempt < 50)
+            {
+                Thread.Sleep(20);
+            }
+            catch (IOException) when (OperatingSystem.IsWindows() && attempt < 50)
+            {
+                Thread.Sleep(20);
+            }
+        }
     }
 
     private async Task WaitUntilReadyAsync(CancellationToken cancellationToken)

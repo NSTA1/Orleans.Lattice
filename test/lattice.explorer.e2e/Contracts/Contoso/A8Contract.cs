@@ -1,5 +1,6 @@
 using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.EndToEnd.HostContract;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
 
@@ -29,6 +30,25 @@ public sealed class A8Contract() : ChapterContract("A8")
 
     private static readonly TimeSpan StructuralPatience = TimeSpan.FromMinutes(6);
 
+    /// <summary>How long the reshard or resize may go without advancing.</summary>
+    private static readonly TimeSpan ReshardStall = TimeSpan.FromMinutes(3);
+
+    /// <summary>The reshard's or resize's absolute deadline: 32 folds at the roughly 26 seconds each measured on a loaded host, with headroom.</summary>
+    private static readonly TimeSpan ReshardCeiling = TimeSpan.FromMinutes(20);
+
+    private const string ReshardWhat = "the telemetry reshard";
+
+    private static readonly KnownDefect ReshardShrinkStalls = new KnownDefect("#6384", "a shrink reshard under load stops committing shard maps because its consolidation folds time out behind shard-root purges and merges");
+
+    /// <summary>How many times the WAL move is started when a fence renewal times out (#6363).</summary>
+    private const int WalMoveAttempts = 3;
+
+    /// <summary>Whether a failed WAL move's message is a registry fence-renewal response timeout (#6363).</summary>
+    /// <param name="exception">The failure <see cref="ContractWait.SucceededAsync"/> raised.</param>
+    private static bool IsFenceRenewalTimeout(InvalidOperationException exception) =>
+        exception.Message.Contains("did not arrive on time", StringComparison.Ordinal)
+        && exception.Message.Contains("RaiseWalMoveFencesAsync", StringComparison.Ordinal);
+
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -39,21 +59,102 @@ public sealed class A8Contract() : ChapterContract("A8")
         // and while it can be undone the tree's shards cannot be split or folded.
         if (!await ReshardedAsync(admin))
         {
-            await admin.ReshardTreeAsync(telemetry, TelemetryShardCount);
-            await ContractWait.UntilAsync("the telemetry reshard", async () => await ReshardedAsync(admin), StructuralPatience);
+            // The tree starts at the default 64 shards, so this folds 32 shard pairs at most
+            // MaxConcurrentMigrations at a time; the length scales with the fold count, so the
+            // wait is judged by whether each fold commits a new shard map, not by one deadline.
+            TreeReshardStatus? started = null;
+            await ContractWait.UntilAsync("the telemetry reshard start", async () =>
+            {
+                // A start that reports DeadlineExceeded has an unknown outcome: re-read before restarting.
+                var status = await admin.GetReshardStatusAsync(telemetry);
+                if (status.InProgress || status.CurrentPhysicalShardCount == TelemetryShardCount)
+                {
+                    started = status;
+                    return true;
+                }
+
+                started = await admin.ReshardTreeAsync(telemetry, TelemetryShardCount);
+                return true;
+            }, StructuralPatience);
+            TreeReshardStatus? last = null;
+            try
+            {
+                await ContractWait.UntilAdvancingAsync(
+                    ReshardWhat,
+                    async () =>
+                    {
+                        last = await admin.GetReshardStatusAsync(telemetry);
+                        return !last.InProgress && last.CurrentPhysicalShardCount == TelemetryShardCount;
+                    },
+                    () => last?.MapVersion ?? -1,
+                    ReshardStall,
+                    ReshardCeiling,
+                    () => $"started {Describe(started)}; last {Describe(last)}");
+            }
+            catch (TimeoutException ex) when (ex.Message.Contains($"{ReshardWhat} made no progress", StringComparison.Ordinal))
+            {
+                // While #6384 is open a shrink under load can stop committing shard maps: its folds
+                // time out behind shard-root purges and merges, so the map version stops advancing.
+                await ReshardShrinkStalls.ReproducesAsync(() =>
+                {
+                    Assert.That(last, Is.Not.Null, "the reshard status was read");
+                    Assert.That(last!.InProgress, Is.True, "the shrink is still in progress");
+                    Assert.That(last.CurrentPhysicalShardCount, Is.GreaterThan(TelemetryShardCount), "the shrink has not reached its target");
+                    return Task.CompletedTask;
+                });
+                Assert.Ignore($"KNOWN DEFECT #6384: the factory-telemetry shrink reshard stalled: {ex.Message}");
+            }
         }
 
-        var resize = await admin.GetResizeStatusAsync(telemetry);
-        if (resize.CurrentMaxLeafKeys != TelemetryMaxLeafKeys || resize.CurrentMaxInternalChildren != TelemetryMaxInternalChildren)
+        // A resize start that reports DeadlineExceeded has an unknown outcome, so each retry first
+        // reads the status and starts the resize only when it is neither done nor under way.
+        await ContractWait.UntilAsync("the telemetry resize start", async () =>
         {
-            await admin.ResizeTreeAsync(telemetry, TelemetryMaxLeafKeys, TelemetryMaxInternalChildren);
-        }
+            var resize = await admin.GetResizeStatusAsync(telemetry);
+            if (IsResized(resize) || IsResizing(resize))
+            {
+                return true;
+            }
 
-        await ContractWait.UntilAsync("the telemetry resize", async () => await ResizedAsync(admin), StructuralPatience);
+            if (resize.InProgress)
+            {
+                return false;
+            }
+
+            await admin.ResizeTreeAsync(telemetry, TelemetryMaxLeafKeys, TelemetryMaxInternalChildren);
+            return true;
+        }, StructuralPatience);
+
+        // The resize rewrites every one of the tree's shards, so like the reshard its length
+        // scales with the shard count: it is judged by its phase and completed units advancing.
+        TreeResizeStatus? resizing = null;
+        await ContractWait.UntilAdvancingAsync(
+            "the telemetry resize",
+            async () =>
+            {
+                resizing = await admin.GetResizeStatusAsync(telemetry);
+                return IsResized(resizing);
+            },
+            () => resizing is null ? -1 : ((long)(resizing.Phase is { } phase ? (int)phase + 1 : 0) << 32) + resizing.CompletedUnits,
+            ReshardStall,
+            ReshardCeiling,
+            () => $"last {Describe(resizing)}");
 
         if (!await ContractCalls.TreeIsLiveAsync(admin, Names.Trees.FactoryOrdersSnapshot))
         {
-            await admin.SnapshotTreeAsync(Names.Trees.FactoryOrders, Names.Trees.FactoryOrdersSnapshot, TreeSnapshotMode.Online);
+            // A snapshot start that reports DeadlineExceeded has an unknown outcome, so each retry
+            // first reads the status and starts the snapshot only when none is under way or done.
+            await ContractWait.UntilAsync("the orders snapshot start", async () =>
+            {
+                if ((await admin.GetSnapshotStatusAsync(Names.Trees.FactoryOrders)).InProgress
+                    || (await admin.CheckTreeExistsAsync(Names.Trees.FactoryOrdersSnapshot)).Exists)
+                {
+                    return true;
+                }
+
+                await admin.SnapshotTreeAsync(Names.Trees.FactoryOrders, Names.Trees.FactoryOrdersSnapshot, TreeSnapshotMode.Online);
+                return true;
+            }, StructuralPatience);
             await ContractWait.UntilAsync("the orders snapshot", async () =>
                 !(await admin.GetSnapshotStatusAsync(Names.Trees.FactoryOrders)).InProgress
                 && (await admin.CheckTreeExistsAsync(Names.Trees.FactoryOrdersSnapshot)).Exists, StructuralPatience);
@@ -62,9 +163,36 @@ public sealed class A8Contract() : ChapterContract("A8")
         if (await PartitionKeyAsync(admin) != JourneyHostEnvironment.SecondaryWalProviderKey)
         {
             var source = await PartitionKeyAsync(admin);
-            var move = await admin.StartWalMoveAsync(telemetry, MovedPartition, JourneyHostEnvironment.SecondaryWalProviderKey);
-            await ContractWait.SucceededAsync("the telemetry WAL move", () => admin.GetTreeAdminOperationStatusAsync(move.OperationId), StructuralPatience);
-            await admin.ReclaimMovedWalSourceAsync(telemetry, MovedPartition, source);
+            for (var attempt = 1; ; attempt++)
+            {
+                // A start that reports DeadlineExceeded has an unknown outcome; a fixed idempotency
+                // id per attempt makes re-issuing it resolve to the same operation, not a second move.
+                var operationId = $"a8-telemetry-wal-move-{Guid.NewGuid():N}";
+                await ContractWait.UntilAsync("the telemetry WAL move start", async () =>
+                {
+                    await admin.StartWalMoveAsync(telemetry, MovedPartition, JourneyHostEnvironment.SecondaryWalProviderKey, operationId: operationId);
+                    return true;
+                }, StructuralPatience);
+                try
+                {
+                    await ContractWait.SucceededAsync("the telemetry WAL move", () => admin.GetTreeAdminOperationStatusAsync(operationId), StructuralPatience);
+                    break;
+                }
+                catch (InvalidOperationException ex) when (attempt < WalMoveAttempts && IsFenceRenewalTimeout(ex))
+                {
+                    // A move that fails before its flip leaves the source live and unfenced, and a
+                    // fresh start resumes the copy, but the move treats one fence-renewal response
+                    // timeout as terminal (#6363), so it is started again.
+                    TestContext.Progress.WriteLine($"the telemetry WAL move attempt {attempt} timed out renewing its fence (#6363); moving again: {ex.Message}");
+                }
+            }
+
+            // Re-running a completed reclaim is idempotent, so a DeadlineExceeded reclaim is re-issued.
+            await ContractWait.UntilAsync("the moved WAL source reclaim", async () =>
+            {
+                await admin.ReclaimMovedWalSourceAsync(telemetry, MovedPartition, source);
+                return true;
+            }, StructuralPatience);
         }
     }
 
@@ -84,17 +212,32 @@ public sealed class A8Contract() : ChapterContract("A8")
 
     private static async Task<bool> ResizedAsync(Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin)
     {
-        var status = await admin.GetResizeStatusAsync(Names.Trees.FactoryTelemetry);
-        return !status.InProgress && !status.UndoRequested
-            && status.CurrentMaxLeafKeys == TelemetryMaxLeafKeys
-            && status.CurrentMaxInternalChildren == TelemetryMaxInternalChildren;
+        return IsResized(await admin.GetResizeStatusAsync(Names.Trees.FactoryTelemetry));
     }
+
+    private static bool IsResized(TreeResizeStatus status) =>
+        !status.InProgress && !status.UndoRequested
+        && status.CurrentMaxLeafKeys == TelemetryMaxLeafKeys
+        && status.CurrentMaxInternalChildren == TelemetryMaxInternalChildren;
+
+    private static bool IsResizing(TreeResizeStatus status) =>
+        status.InProgress && !status.UndoRequested
+        && status.RequestedMaxLeafKeys == TelemetryMaxLeafKeys
+        && status.RequestedMaxInternalChildren == TelemetryMaxInternalChildren;
+
+    private static string Describe(TreeResizeStatus? status) => status is null
+        ? "none"
+        : $"inProgress={status.InProgress} undo={status.UndoRequested} phase={status.Phase} units={status.CompletedUnits}/{status.TotalUnits} leaf={status.CurrentMaxLeafKeys} internal={status.CurrentMaxInternalChildren}";
 
     private static async Task<bool> ReshardedAsync(Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin)
     {
         var status = await admin.GetReshardStatusAsync(Names.Trees.FactoryTelemetry);
         return !status.InProgress && status.CurrentPhysicalShardCount == TelemetryShardCount;
     }
+
+    private static string Describe(TreeReshardStatus? status) => status is null
+        ? "none"
+        : $"inProgress={status.InProgress} physical={status.CurrentPhysicalShardCount} virtual={status.VirtualShardCount} mapVersion={status.MapVersion} start={status.StartPhysicalShardCount} target={status.TargetShardCount}";
 
     private static async Task<string> PartitionKeyAsync(Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin)
     {

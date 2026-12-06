@@ -123,8 +123,8 @@ public static class ContosoHarness
                 continue;
             }
 
-            var handle = await backup.StartBackupAsync(new LatticeBackupCaptureRequest(name, BackupScopeSelector.WholeTree(Names.Trees.FactoryTelemetry)));
-            await ContractCalls.CapturedBackupIdAsync(backup, handle.OperationId, $"the historical capture {name}");
+            await ContractCalls.CaptureBackupAsync(
+                backup, new LatticeBackupCaptureRequest(name, BackupScopeSelector.WholeTree(Names.Trees.FactoryTelemetry)), $"the historical capture {name}");
             existing.Add(name);
             if (existing.Count == Names.Backups.HistoricalCount)
             {
