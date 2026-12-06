@@ -68,7 +68,7 @@ internal sealed partial class SchemaPage(ShellPage shell)
     /// <summary>Waits for a toast saying exactly <paramref name="message"/>.</summary>
     /// <param name="message">The toast's text.</param>
     public Task ExpectToastAsync(string message) =>
-        Expect(Shell.Toasts.Filter(new() { HasText = message })).Not.ToHaveCountAsync(0);
+        Expect(Shell.Toasts.Filter(new() { HasText = message })).Not.ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
 
     /// <summary>Completes an open destructive confirmation: types the tree's name, and confirms.</summary>
     /// <param name="title">The confirmation's title.</param>
