@@ -2784,7 +2784,7 @@
       "type": "LatticeSaturatedException",
       "grpc_status": "ResourceExhausted",
       "retryable": true,
-      "meaning": "Storage back-pressure: the store refused the call on purpose and nothing was applied. Retry after a short backoff (#5722, #5723).",
+      "meaning": "Storage back-pressure: the store refused the call on purpose and nothing was applied, including an install, enable, disable, upgrade or uninstall run whose activation failed with AppActivationFailure.Saturated (#6365). Retry after a short backoff (#5722, #5723).",
       "source": "src/lattice.api.apps.grpc/LatticeAppsGrpcService.cs#InvokeAsync"
     },
     {

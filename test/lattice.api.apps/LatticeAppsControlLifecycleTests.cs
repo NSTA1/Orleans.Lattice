@@ -89,6 +89,16 @@ public sealed class LatticeAppsControlLifecycleTests
     }
 
     [Test]
+    public void EnableAsync_saturated_activation_throws_saturated_so_it_reaches_clients_as_retryable()
+    {
+        _h.Pipeline.EnableAsync(Arg.Any<TenantId>(), Arg.Any<AppSlug>(), Arg.Any<CancellationToken>())
+            .Returns(AppsControlHarness.Outcome(AppActivationOperation.Enable, AppRegistryLifecycleState.Installed, AppActivationFailure.Saturated, diagnostic: "shed."));
+
+        var ex = Assert.ThrowsAsync<LatticeSaturatedException>(() => _h.Control.EnableAsync(AppsControlHarness.Slug));
+        Assert.That(ex!.Message, Does.Contain("Saturated").And.Contain("shed"));
+    }
+
+    [Test]
     public void EnableAsync_success_without_state_throws_invalid_operation()
     {
         _h.Pipeline.EnableAsync(Arg.Any<TenantId>(), Arg.Any<AppSlug>(), Arg.Any<CancellationToken>())

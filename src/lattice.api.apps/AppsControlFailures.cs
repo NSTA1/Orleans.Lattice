@@ -107,10 +107,15 @@ internal static class AppsControlFailures
         }
 
         var operation = outcome.Operation.ToString().ToLowerInvariant();
-        return new InvalidOperationException(
-            preface
+        var message = preface
             + $"The {operation} of app '{slug}' failed ({outcome.Failure})"
-            + Detail(outcome.Diagnostics, slug) + ".");
+            + Detail(outcome.Diagnostics, slug) + ".";
+
+        // Back-pressure is transient: surface it as the saturation signal so callers back off and
+        // retry, rather than as a failed precondition that tells them the request itself is wrong.
+        return outcome.Failure == AppActivationFailure.Saturated
+            ? new LatticeSaturatedException(message)
+            : new InvalidOperationException(message);
     }
 
     private static string Detail(IReadOnlyList<AppManifestError> errors, AppSlug slug)
