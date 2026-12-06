@@ -312,6 +312,85 @@ public partial class LatticeCursorGrainTests
         await baseline.Received(1).ClearAsync(Arg.Any<CancellationToken>());
     }
 
+    [Test]
+    public async Task CloseAsync_multi_shard_clears_baselines_concurrently()
+    {
+        // Issue #6375: a serial per-shard clear costs one storage round trip per
+        // shard inside the close call, overrunning the response timeout on wide
+        // trees. Every shard's clear must be issued before any of them completes.
+        const int shardCount = 4;
+        var token = Guid.NewGuid();
+        var (grain, _, grainFactory) = CreateGrainWithFactory();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var baselines = new ISnapshotBaselineStorageGrain[shardCount];
+        var shards = new (int shard, long offset)[shardCount];
+        for (var s = 0; s < shardCount; s++)
+        {
+            var (_, baseline) = WireSnapshotShard(grainFactory, token, s, [$"s{s}a", $"s{s}b", $"s{s}c"]);
+            baseline.ClearAsync(Arg.Any<CancellationToken>()).Returns(_ => gate.Task);
+            baselines[s] = baseline;
+            shards[s] = (s, 0);
+        }
+
+        await grain.OpenSnapshotAsync(
+            TreeId,
+            new LatticeCursorSpec { Kind = LatticeCursorKind.Keys, ZeroObservableWrites = true },
+            MakeTokenCoordinate(token, shards));
+        var page = await grain.NextKeysAsync(3);
+        Assert.That(page.HasMore, Is.True);
+
+        var close = grain.CloseAsync();
+        try
+        {
+            foreach (var baseline in baselines)
+            {
+                await baseline.Received(1).ClearAsync(Arg.Any<CancellationToken>());
+            }
+            Assert.That(close.IsCompleted, Is.False,
+                "The close must still be awaiting the pending clears.");
+        }
+        finally
+        {
+            gate.SetResult();
+        }
+
+        await close;
+    }
+
+    [Test]
+    public async Task CloseAsync_one_failed_baseline_clear_does_not_stop_the_others()
+    {
+        // The clear is best-effort per shard: one shard's failure is logged and
+        // the remaining shards are still cleared, and the close itself succeeds.
+        const int shardCount = 3;
+        var token = Guid.NewGuid();
+        var (grain, _, grainFactory) = CreateGrainWithFactory();
+        var baselines = new ISnapshotBaselineStorageGrain[shardCount];
+        var shards = new (int shard, long offset)[shardCount];
+        for (var s = 0; s < shardCount; s++)
+        {
+            var (_, baseline) = WireSnapshotShard(grainFactory, token, s, [$"s{s}a", $"s{s}b", $"s{s}c"]);
+            baselines[s] = baseline;
+            shards[s] = (s, 0);
+        }
+        baselines[0].ClearAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("storage down")));
+
+        await grain.OpenSnapshotAsync(
+            TreeId,
+            new LatticeCursorSpec { Kind = LatticeCursorKind.Keys, ZeroObservableWrites = true },
+            MakeTokenCoordinate(token, shards));
+        var page = await grain.NextKeysAsync(3);
+        Assert.That(page.HasMore, Is.True);
+
+        Assert.DoesNotThrowAsync(() => grain.CloseAsync());
+
+        foreach (var baseline in baselines)
+        {
+            await baseline.Received(1).ClearAsync(Arg.Any<CancellationToken>());
+        }
+    }
+
     // --- Bounded spill slices (issue #6378) ---
 
     [Test]

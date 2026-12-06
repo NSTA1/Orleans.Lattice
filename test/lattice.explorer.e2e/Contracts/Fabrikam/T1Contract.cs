@@ -48,7 +48,8 @@ public sealed class T1Contract() : ChapterContract("T1")
         var tenants = facades.TenantAdmin;
         var moved = context.IsProduced("T5");
 
-        await VerifyTenantAsync(tenants, Names.Tenants.Acme, Cast.Personas.Ada.Id, FabrikamAccess.AcmeQuotas);
+        await VerifyTenantAsync(
+            tenants, Names.Tenants.Acme, Cast.Personas.Ada.Id, context.IsProduced("T7") ? FabrikamAccess.AcmeQuotasAfterT7 : FabrikamAccess.AcmeQuotas);
         Require(
             (await tenants.ListMembersAsync(Names.Tenants.Acme, new())).Entries.Any(member => member.SubjectId == Cast.Personas.Hal.Id),
             "hal is an acme member entry");
