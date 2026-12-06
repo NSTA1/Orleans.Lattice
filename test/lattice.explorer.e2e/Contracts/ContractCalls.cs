@@ -436,7 +436,7 @@ public static class ContractCalls
                     return result;
                 }
 
-                TestContext.Progress.WriteLine($"{what} attempt {attempt} timed out on a capture call before publishing (#6356, #6357, #6359, #6374); capturing again: {ex.Message}");
+                TestContext.Progress.WriteLine($"{what} attempt {attempt} timed out on a capture call before publishing (#6356, #6357, #6359, #6374, #6446); capturing again: {ex.Message}");
             }
             catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && ex.Message.Contains(RunnerLeaseExpired, StringComparison.Ordinal))
             {
@@ -456,7 +456,7 @@ public static class ContractCalls
     /// <summary>
     /// Whether a failed capture's message is a capture-call response timeout: the pin-release close
     /// (#6356), a page read while capturing (#6357), a topology range-digest read (#6359), or the
-    /// pre-pin size-gate count (#6374).
+    /// pre-pin size-gate count (#6374), or the snapshot cursor open (#6446).
     /// </summary>
     /// <param name="exception">The failure <see cref="ContractWait.SucceededAsync"/> raised.</param>
     private static bool IsCursorCallTimeout(InvalidOperationException exception) =>
@@ -464,7 +464,8 @@ public static class ContractCalls
         && (exception.Message.Contains(nameof(ILattice.CloseCursorAsync), StringComparison.Ordinal)
             || exception.Message.Contains($".{nameof(ILattice.CountAsync)}(", StringComparison.Ordinal)
             || exception.Message.Contains("NextRawEntriesAsync", StringComparison.Ordinal)
-            || exception.Message.Contains(nameof(ILattice.GetLeafProjectionDigestForRangeAsync), StringComparison.Ordinal));
+            || exception.Message.Contains(nameof(ILattice.GetLeafProjectionDigestForRangeAsync), StringComparison.Ordinal)
+            || exception.Message.Contains(nameof(ILattice.OpenSnapshotEntryCursorAsync), StringComparison.Ordinal));
 
     /// <summary>The failure reason of an operation whose tracking lease expired (#6369).</summary>
     private const string RunnerLeaseExpired = "runner stopped reporting for longer than";
