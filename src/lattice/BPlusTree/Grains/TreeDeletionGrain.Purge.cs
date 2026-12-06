@@ -53,7 +53,8 @@ internal sealed partial class TreeDeletionGrain
         bool LogicalPurgeInProgress,
         bool LogicalPurgeComplete,
         bool RegistryUnregisterPending,
-        long DeletionEpoch);
+        long DeletionEpoch,
+        bool RecoverInProgress);
 
     private DurableDeletion Durable => _durable ??= CaptureDurable();
 
@@ -63,7 +64,8 @@ internal sealed partial class TreeDeletionGrain
         return new DurableDeletion(
             s.IsDeleted, s.DeletedAtUtc, s.RetainsRegistryEntry, s.PurgeInProgress, s.PurgeComplete,
             s.NextShardIndex, s.PurgeShardCount, s.LogicalPhysicalTreeId, s.LogicalDeletedAtUtc,
-            s.LogicalPurgeInProgress, s.LogicalPurgeComplete, s.RegistryUnregisterPending, s.DeletionEpoch);
+            s.LogicalPurgeInProgress, s.LogicalPurgeComplete, s.RegistryUnregisterPending, s.DeletionEpoch,
+            s.RecoverInProgress);
     }
 
     /// <inheritdoc />
@@ -144,6 +146,7 @@ internal sealed partial class TreeDeletionGrain
             PurgedShardCount = purged,
             PurgeShardCount = shards,
             DeletionEpoch = d.DeletionEpoch,
+            RecoverInProgress = !retired && d.IsDeleted && d.RecoverInProgress,
         };
     }
 
@@ -211,6 +214,8 @@ internal sealed partial class TreeDeletionGrain
             }
             return;
         }
+
+        EnsureNoRecoverInProgress();
 
         if (state.State.PurgeInProgress && state.State.PurgeRequested && _purgeTimer is not null)
             return;

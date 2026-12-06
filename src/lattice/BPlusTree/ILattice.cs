@@ -716,6 +716,9 @@ public interface ILattice : IGrainWithStringKey
     /// already completed (data is gone). Like <see cref="DeleteTreeAsync"/>, it acts
     /// on the logical tree: on an aliased tree it recovers the live copy the delete
     /// pinned. A live resized tree is not deleted, so recovering it throws.
+    /// Recovery is accept-then-poll: the walk runs in the background and this call
+    /// waits a bounded time for it, so it can return while the recovery is still in
+    /// progress; a repeat call joins the running recovery rather than restarting it.
     /// </summary>
     Task RecoverTreeAsync(CancellationToken cancellationToken = default);
 
@@ -1567,6 +1570,17 @@ public interface ILattice : IGrainWithStringKey
     /// after <see cref="LatticeOptions.SnapshotBaselineTtl"/> of
     /// inactivity) throws <see cref="LatticeSnapshotExpiredException"/>
     /// on the next step.
+    /// <para>
+    /// The capture is bounded by the cursor, not by this call: the open admits
+    /// the cursor and returns once the capture completes or a bounded wait
+    /// elapses, so it cannot overrun the response timeout on a wide or loaded
+    /// tree. While the capture is still pending, a step returns an empty page
+    /// with <c>HasMore</c> set; keep paging until <c>HasMore</c> is
+    /// <c>false</c>. A capture failure (including the replay-budget refusal)
+    /// is thrown once, from the open or from the next step. If the silo
+    /// hosting the cursor is lost before the capture completes, later steps
+    /// fail closed because the cursor was never opened; reopen it.
+    /// </para>
     /// </summary>
     /// <param name="startInclusive">Inclusive lower bound, or <c>null</c> for the first key.</param>
     /// <param name="endExclusive">Exclusive upper bound, or <c>null</c> for the end of the tree.</param>

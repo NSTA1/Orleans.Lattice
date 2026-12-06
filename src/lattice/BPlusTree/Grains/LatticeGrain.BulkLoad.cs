@@ -209,9 +209,31 @@ internal sealed partial class LatticeGrain
         cancellationToken.ThrowIfCancellationRequested();
         await EnforceWholeTreeAsync(LatticeOperation.TreeLifecycle, cancellationToken);
         var deletion = grainFactory.GetGrain<ITreeDeletionGrain>(TreeId);
-        await ShardActivationRetry.RunAsync(
-            () => deletion.RecoverAsync(),
-            cancellationToken);
+
+        // Accept, then poll (issue #6441), as PurgeTreeAsync does. Recovery walks
+        // every shard twice, which a large tree cannot finish inside one grain
+        // call; a synchronous walk that ran past the response timeout left the
+        // caller's retry queued behind it with an unknown outcome. A recovery
+        // already accepted is not re-accepted; anything else goes to
+        // BeginRecoverAsync, which throws as before when the tree cannot be
+        // recovered. A recovery that outlasts the budget is still running -
+        // tree_deletion_status reports RecoverInProgress - so returning is not
+        // a failure.
+        var status = await deletion.GetDeletionStatusAsync();
+        if (!status.RecoverInProgress)
+        {
+            await ShardActivationRetry.RunAsync(
+                () => deletion.BeginRecoverAsync(),
+                cancellationToken);
+            status = await deletion.GetDeletionStatusAsync();
+        }
+
+        var deadline = Environment.TickCount64 + (long)PurgeWaitBudget.TotalMilliseconds;
+        while (status.RecoverInProgress && Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(PurgePollInterval, cancellationToken);
+            status = await deletion.GetDeletionStatusAsync();
+        }
     }
 
     public async Task PurgeTreeAsync(CancellationToken cancellationToken = default)
