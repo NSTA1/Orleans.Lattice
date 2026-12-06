@@ -3,7 +3,9 @@
 
 No packages or browsers are installed. A bounded readiness handshake separates
 real PowerShell startup from the shortened cleanup clock; sudo, process groups,
-signals and file locks are real.
+signals and file locks are real. The shared startup pool is virtual time: it is
+charged only the injected scheduling delays, never real startup overhead, so the
+outcome does not depend on runner load.
 Run as a non-root user with passwordless sudo (the GitHub-hosted runner contract).
 """
 
@@ -24,26 +26,33 @@ WORKFLOWS = Path(__file__).resolve().parent
 
 READINESS = r'''
 PER_ATTEMPT_STARTUP_CAP = None
+# Liveness only: bounds a worker that never signals readiness. Never debited.
+STARTUP_LIVENESS_SECONDS = 20
 
 def startup_remaining():
     return max(0, float((root / "startup-budget").read_text()))
 
-def wait_for_ready(process, ready):
+def wait_for_ready(process, ready, scheduled_delay=0):
+    # The pool is virtual time: it is charged the injected scheduling delay,
+    # never real elapsed time, so runner load cannot change the attempt count.
     remaining = startup_remaining()
     allowance = remaining if PER_ATTEMPT_STARTUP_CAP is None else min(
         remaining, PER_ATTEMPT_STARTUP_CAP)
-    started = time.monotonic()
+    charge = min(scheduled_delay, allowance)
     try:
+        if scheduled_delay > allowance:
+            print("::error::Fixture exhausted its shared startup budget.", flush=True)
+            raise subprocess.TimeoutExpired(process.args, allowance)
+        started = time.monotonic()
         while not ready.exists() and process.poll() is None:
-            if time.monotonic() - started >= allowance:
-                print("::error::Fixture exhausted its shared startup budget.", flush=True)
-                raise subprocess.TimeoutExpired(process.args, allowance)
+            if time.monotonic() - started >= STARTUP_LIVENESS_SECONDS:
+                print("::error::Fixture worker missed its readiness liveness bound.", flush=True)
+                raise subprocess.TimeoutExpired(process.args, STARTUP_LIVENESS_SECONDS)
             time.sleep(0.01)
         if not ready.exists():
             raise RuntimeError("Fixture worker exited before its readiness handshake")
     finally:
-        (root / "startup-budget").write_text(str(max(
-            0, remaining - (time.monotonic() - started))))
+        (root / "startup-budget").write_text(str(max(0, remaining - charge)))
 '''
 
 CLOCK = r'''
@@ -71,7 +80,8 @@ class ReadyProcess(original_popen):
         if self.fixture_attempt:
             self.ready = root / f"ready-{uuid.uuid4().hex}"
             delay = root / "delay-startup"
-            not_before = time.monotonic() + float(delay.read_text()) if delay.exists() else 0
+            self.scheduled_delay = float(delay.read_text()) if delay.exists() else 0
+            not_before = time.monotonic() + self.scheduled_delay if delay.exists() else 0
             kwargs["env"] = dict(kwargs.get("env") or os.environ,
                                  PLAYWRIGHT_FIXTURE_READY=str(self.ready),
                                  PLAYWRIGHT_FIXTURE_NOT_BEFORE=str(not_before))
@@ -81,7 +91,7 @@ class ReadyProcess(original_popen):
         if self.fixture_attempt and timeout is not None:
             trace("startup")
             if WAIT_FOR_READY:
-                wait_for_ready(self, self.ready)
+                wait_for_ready(self, self.ready, self.scheduled_delay)
                 trace("armed")
             else:
                 trace("unarmed")
@@ -108,7 +118,7 @@ assert sys.argv[1:3] == ["--kill-after=10s", "120s"]
 root = Path(__file__).resolve().parent
 ready = root / f"original-ready-{uuid.uuid4().hex}"
 process = subprocess.Popen(
-    ["/usr/bin/timeout", "--kill-after=0.3s", f"{startup_remaining() + 2}s", *sys.argv[3:]],
+    ["/usr/bin/timeout", "--kill-after=0.3s", f"{STARTUP_LIVENESS_SECONDS + 2}s", *sys.argv[3:]],
     env=dict(os.environ, PLAYWRIGHT_FIXTURE_READY=str(ready)), start_new_session=True,
 )
 try:
@@ -214,16 +224,44 @@ class ReadinessBudgetTests(unittest.TestCase):
             process = SimpleNamespace(args=["fixture"], poll=lambda: None)
             for delay in (6, 6):
                 started = clock.now
-                ready = SimpleNamespace(exists=lambda: clock.now >= started + delay)
-                namespace["wait_for_ready"](process, ready)
-            self.assertAlmostEqual(3, namespace["startup_remaining"](), delta=0.03)
+                # Real startup overhead on top of the scheduled delay is not charged.
+                ready = SimpleNamespace(exists=lambda: clock.now >= started + delay + 4)
+                namespace["wait_for_ready"](process, ready, delay)
+            self.assertEqual(3, namespace["startup_remaining"]())
             with self.assertRaises(subprocess.TimeoutExpired):
-                namespace["wait_for_ready"](process, SimpleNamespace(exists=lambda: False))
+                namespace["wait_for_ready"](process, SimpleNamespace(exists=lambda: False), 6)
             self.assertEqual(0, namespace["startup_remaining"]())
             stopped = clock.now
             with self.assertRaises(subprocess.TimeoutExpired):
-                namespace["wait_for_ready"](process, SimpleNamespace(exists=lambda: False))
+                namespace["wait_for_ready"](process, SimpleNamespace(exists=lambda: False), 6)
             self.assertEqual(stopped, clock.now, "A retry must not refill the consumed startup pool")
+
+    def test_real_startup_overhead_never_drains_the_pool(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "startup-budget").write_text("15")
+            clock = SimpleNamespace(now=0.0)
+
+            def advance(seconds):
+                clock.now += seconds
+
+            namespace = {
+                "root": root, "subprocess": subprocess,
+                "time": SimpleNamespace(monotonic=lambda: clock.now, sleep=advance),
+            }
+            exec(READINESS, namespace)
+            process = SimpleNamespace(args=["fixture"], poll=lambda: None)
+            for _ in range(3):
+                started = clock.now
+                ready = SimpleNamespace(exists=lambda: clock.now >= started + 16)
+                namespace["wait_for_ready"](process, ready)
+            self.assertEqual(15, namespace["startup_remaining"]())
+            started = clock.now
+            with self.assertRaises(subprocess.TimeoutExpired):
+                namespace["wait_for_ready"](process, SimpleNamespace(exists=lambda: False))
+            self.assertAlmostEqual(namespace["STARTUP_LIVENESS_SECONDS"], clock.now - started, delta=0.03)
+            self.assertEqual(15, namespace["startup_remaining"](),
+                             "A liveness miss is not a scheduling delay and is never charged")
 
 
 class PrivilegedInstallerTests(unittest.TestCase):
@@ -322,7 +360,9 @@ class PrivilegedInstallerTests(unittest.TestCase):
     def install(self, mode, cache="true", *browsers):
         (self.root / "mode").write_text(mode)
         # Pool the existing three five-second startup allowances, never refill
-        # on retry. The unchanged outer watchdog still bounds the whole helper.
+        # on retry. Only injected scheduling delays are charged (virtual time),
+        # so the attempt count is independent of runner load. The unchanged
+        # outer watchdog still bounds the whole helper.
         budget = self.root / "startup-budget"
         budget.write_text(str(getattr(self, "startup_budget", 3 * 5)))
         budget.chmod(0o666)
