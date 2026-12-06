@@ -41,6 +41,13 @@ public sealed class A12Contract() : ChapterContract("A12")
 
     private static readonly TimeSpan StructuralPatience = TimeSpan.FromMinutes(6);
 
+    // A reshard commits one split or fold at a time, each moving the shard map, so its length
+    // scales with the shard count and the estate's load (#6437). It is judged by whether the
+    // map keeps moving; the ceiling only guards a reshard that advances forever.
+    private static readonly TimeSpan ReshardStall = TimeSpan.FromMinutes(3);
+
+    private static readonly TimeSpan ReshardCeiling = TimeSpan.FromMinutes(10);
+
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -113,11 +120,20 @@ public sealed class A12Contract() : ChapterContract("A12")
             await admin.ReshardTreeAsync(Names.Trees.FactoryLinesRestored, target);
             return true;
         }, StructuralPatience);
-        await ContractWait.UntilAsync($"factory-lines-restored to reach {target} shards", async () =>
-        {
-            var status = await admin.GetReshardStatusAsync(Names.Trees.FactoryLinesRestored);
-            return !status.InProgress && status.CurrentPhysicalShardCount == target;
-        }, StructuralPatience);
+        TreeReshardStatus? status = null;
+        await ContractWait.UntilAdvancingAsync(
+            $"factory-lines-restored to reach {target} shards",
+            async () =>
+            {
+                status = await admin.GetReshardStatusAsync(Names.Trees.FactoryLinesRestored);
+                return !status.InProgress && status.CurrentPhysicalShardCount == target;
+            },
+            () => status is null ? -1 : HashCode.Combine(status.MapVersion, status.CurrentPhysicalShardCount, status.InProgress),
+            ReshardStall,
+            ReshardCeiling,
+            () => status is null
+                ? "no status read"
+                : $"in progress {status.InProgress}, {status.CurrentPhysicalShardCount} physical shards (started at {status.StartPhysicalShardCount}, target {status.TargetShardCount}, requested {status.RequestedShardCount}), map version {status.MapVersion}, {status.VirtualShardCount} virtual shards");
     }
 
     private static async Task SnapshotAsync(LatticeTreeAdminApiGrpcClient admin, string source, string destination, TreeSnapshotMode mode, int? maxLeafKeys, int? maxInternalChildren)

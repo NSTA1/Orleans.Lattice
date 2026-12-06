@@ -74,10 +74,11 @@ public sealed class U2Contract() : ChapterContract("U2")
     /// 600 s to reach cutover while chasing live line-feed writes; twenty minutes is twice
     /// that. A contract test may run for 50 minutes (the leg's hang budget,
     /// <c>HANGS["contract"]</c> in <c>explorer-journeys-plan.py</c>): C3's prerequisites
-    /// up to C1's remediation took about 15 minutes there, so 15 + 20 + 8 (C1's
-    /// re-migration ceiling) + about 4 (C3 itself) is 47, inside it.
+    /// up to C1's remediation took about 15 minutes there, so 15 + 20 + 10 (C1's
+    /// re-migration ceiling, <see cref="MigrationBounds"/>) + about 4 (C3 itself) is 49,
+    /// inside it.
     /// </summary>
-    private static readonly TimeSpan RemediationCeiling = TimeSpan.FromMinutes(20);
+    internal static readonly TimeSpan RemediationCeiling = TimeSpan.FromMinutes(20);
 
     /// <summary>
     /// Waits for a remediation to succeed while it advances and converges: it fails when
@@ -176,11 +177,30 @@ public sealed class U2Contract() : ChapterContract("U2")
                 ? $"the resize or re-seed bootstrap copy of {treeId} (undo requested: {resize.UndoRequested})"
                 : null);
 
-    /// <summary>How long a migration may go without moving to a new phase or completing more units.</summary>
-    private static readonly TimeSpan MigrationStall = TimeSpan.FromMinutes(6);
-
-    /// <summary>The absolute deadline for a migration, however steadily it advances.</summary>
-    private static readonly TimeSpan MigrationCeiling = TimeSpan.FromMinutes(8);
+    /// <summary>
+    /// The bounds on a migration wait. Like a remediation's, they judge health by progress, not
+    /// by length (#6433): a migration builds in slices that storage back-pressure can refuse and
+    /// the driver retries with backoff, so under a contended estate its Build phase advances in
+    /// bursts with gaps of a minute or more (C1's re-migration to version 2 in run 47668358626:
+    /// 32/337 at 122 s, 96 at 197 s, 320 at 292 s, Cutover at 410 s) while it is healthy.
+    /// <list type="bullet">
+    /// <item><description>
+    /// <c>Stall</c>, three minutes: no phase change and no completed unit for that long is a
+    /// migration that has stopped; the longest healthy gap observed was under two minutes.
+    /// </description></item>
+    /// <item><description>
+    /// <c>Convergence</c>, five minutes: the Build backlog must set a new low that often, so a
+    /// build that advances without gaining on its total is not waited out to the ceiling.
+    /// </description></item>
+    /// <item><description>
+    /// <c>Ceiling</c>, ten minutes: the hang guard, not a length estimate. The 8-minute ceiling it
+    /// replaces cut the healthy run above in Cutover. Ten minutes is what the contract leg's
+    /// budget leaves; see <see cref="RemediationCeiling"/>.
+    /// </description></item>
+    /// </list>
+    /// </summary>
+    internal static readonly (TimeSpan Stall, TimeSpan Convergence, TimeSpan Ceiling) MigrationBounds =
+        (TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(10));
 
     /// <summary>
     /// How long a schema operation's start may keep failing transiently. Late in the story the
@@ -215,7 +235,7 @@ public sealed class U2Contract() : ChapterContract("U2")
         return handle.OperationId;
     }
 
-    /// <summary>Starts a migration of <paramref name="treeId"/> and waits for it to succeed while it advances.</summary>
+    /// <summary>Starts a migration of <paramref name="treeId"/> and waits for it to succeed while it advances and converges.</summary>
     /// <param name="schema">The Schema API.</param>
     /// <param name="treeId">The tree.</param>
     /// <param name="what">The migration, for messages.</param>
@@ -224,7 +244,12 @@ public sealed class U2Contract() : ChapterContract("U2")
         var operationId = NewOperationId("migration");
         var migration = await ContractWait.RetryingAsync(
             $"the start of {what}", () => schema.StartMigrationAsync(treeId, operationId), StartPatience);
-        await ContractWait.SucceededWhileAdvancingAsync(what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), MigrationStall, MigrationCeiling);
+        await ContractWait.SucceededWhileAdvancingAsync(
+            what,
+            () => schema.GetSchemaOperationStatusAsync(migration.OperationId),
+            MigrationBounds.Stall,
+            MigrationBounds.Ceiling,
+            convergence: MigrationBounds.Convergence);
     }
 
     /// <inheritdoc />
