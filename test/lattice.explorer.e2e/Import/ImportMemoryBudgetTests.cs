@@ -137,6 +137,35 @@ public sealed class ImportMemoryBudgetTests
     }
 
     /// <summary>
+    /// Explorer Journeys run 47616643736 (job 145978364185), west-silo-1 during the 200 MB
+    /// upsert: 40.7 MB in flight against a 19.6 MB warm-up rise, 2.08x - a bounded pipeline
+    /// filled further under runner load, not one growing with the file.
+    /// </summary>
+    [Test]
+    public void A_silo_filling_its_bounded_pipeline_further_than_its_warm_up_is_within_budget()
+    {
+        var reading = Reading(warmUpBaseline: 140 * Mb, baseline: 150 * Mb, peak: 150 * Mb + 407 * Mb / 10, settled: 150 * Mb, warmUpInFlight: 21 * Mb / 10) with
+        {
+            WarmUpLiveGrowth = 196 * Mb / 10,
+        };
+
+        Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Is.Empty);
+    }
+
+    /// <summary>
+    /// A process whose in-flight heap is four times its warm-up's - 12 MB for the quarter-size
+    /// warm-up, 48 MB for the import, as a file-proportional buffer holds - fails, though it
+    /// stays under a quarter of the file.
+    /// </summary>
+    [Test]
+    public void A_process_whose_in_flight_heap_is_proportional_to_the_file_fails()
+    {
+        var reading = Reading(warmUpBaseline: 120 * Mb, baseline: 125 * Mb, peak: 173 * Mb, settled: 125 * Mb, warmUpInFlight: 12 * Mb);
+
+        Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Has.Count.EqualTo(1));
+    }
+
+    /// <summary>
     /// A process whose in-flight heap grows with the file - 8 MB for the quarter-size warm-up,
     /// 40 MB for the import - fails, though it stays under a quarter of the file.
     /// </summary>

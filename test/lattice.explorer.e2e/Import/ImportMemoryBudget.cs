@@ -84,9 +84,12 @@ internal static class ImportMemoryBudget
     /// <summary>
     /// How many times the warm-up's rise the import's in-flight rise may reach. A process whose
     /// buffering grows with the file holds four times as much for a four-times-larger file;
-    /// a bounded one holds about the same.
+    /// a bounded one holds about the same, but how much of the buffer a run fills varies with
+    /// runner load: on run 47616643736 west-silo-1 held 40.7 MB against a 19.6 MB warm-up rise,
+    /// 2.08x. Three times sits between that recorded bounded ratio and the four times a
+    /// file-proportional process holds.
     /// </summary>
-    public const int InFlightScaleFactor = 2;
+    public const int InFlightScaleFactor = 3;
 
     /// <summary>
     /// How much a process may keep across the warm-up and the measured import together: the
