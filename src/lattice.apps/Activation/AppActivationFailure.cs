@@ -94,4 +94,13 @@ public enum AppActivationFailure
     /// short backoff converges, because every activation step is idempotent.
     /// </summary>
     Saturated = 21,
+
+    /// <summary>
+    /// A step of the run timed out inside the cluster (a <see cref="TimeoutException"/>, typically an
+    /// Orleans response timeout to a grain the step called), so its outcome is unknown rather than a
+    /// fault of the app or its manifest. The run fails closed without withdrawing rules left from an
+    /// earlier activation, and running the operation again converges, because every activation step is
+    /// idempotent.
+    /// </summary>
+    TimedOut = 22,
 }
