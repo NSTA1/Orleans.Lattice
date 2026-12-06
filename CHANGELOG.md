@@ -18,6 +18,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Apps - Activation timeouts reported as timeouts.** An app operation whose activation timed out now fails with a timeout (`DeadlineExceeded`) instead of a failed precondition and keeps its previous rules. ([#6403](https://github.com/NSTA1/Orleans.Lattice/issues/6403)) (`Orleans.Lattice.Apps`, `Orleans.Lattice.Api.Apps`)
 - **Tenant admin - Quota usage reflects a just-changed quota.** Reading quota usage right after changing a tenant's quotas now reports the new ceilings, rather than the previous ones until the background usage view caught up. ([#6388](https://github.com/NSTA1/Orleans.Lattice/issues/6388)) (`Orleans.Lattice.Api.TenantAdmin`)
 - **Core - Snapshot cursors close promptly on wide trees.** Closing a snapshot cursor now clears its per-shard baselines concurrently, so a close on a many-shard tree no longer times out. ([#6375](https://github.com/NSTA1/Orleans.Lattice/issues/6375)) (`Orleans.Lattice`)
 - **Replication - Maximal stray backstop no longer wedges the shipper.** A stray-check backstop interval of `TimeSpan.MaxValue` now schedules the next check at `DateTime.MaxValue` instead of throwing from every pump. ([#6318](https://github.com/NSTA1/Orleans.Lattice/pull/6318)) (`Orleans.Lattice.Replication`)

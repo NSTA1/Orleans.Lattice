@@ -111,11 +111,15 @@ internal static class AppsControlFailures
             + $"The {operation} of app '{slug}' failed ({outcome.Failure})"
             + Detail(outcome.Diagnostics, slug) + ".";
 
-        // Back-pressure is transient: surface it as the saturation signal so callers back off and
-        // retry, rather than as a failed precondition that tells them the request itself is wrong.
-        return outcome.Failure == AppActivationFailure.Saturated
-            ? new LatticeSaturatedException(message)
-            : new InvalidOperationException(message);
+        // Back-pressure and in-cluster timeouts are transient: surface them as the saturation or
+        // outcome-unknown signal so callers back off and retry, rather than as a failed precondition
+        // that tells them the request itself is wrong.
+        return outcome.Failure switch
+        {
+            AppActivationFailure.Saturated => new LatticeSaturatedException(message),
+            AppActivationFailure.TimedOut => new TimeoutException(message),
+            _ => new InvalidOperationException(message),
+        };
     }
 
     private static string Detail(IReadOnlyList<AppManifestError> errors, AppSlug slug)
