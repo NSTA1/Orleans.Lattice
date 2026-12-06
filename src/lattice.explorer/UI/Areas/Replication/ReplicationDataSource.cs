@@ -143,6 +143,18 @@ internal sealed class ReplicationDataSource : IDisposable
         return read;
     }
 
+    /// <summary>
+    /// The id the replication reports carry for the tree this circuit addresses as
+    /// <paramref name="name"/>, or <see langword="null"/> when the asserted tenant may
+    /// not name it.
+    /// </summary>
+    /// <param name="name">The tree name from the page address.</param>
+    public string? ReportedIdOf(string name) => ShellAssertedTenant.ReportedId(_tenant.ListingTenant, name);
+
+    /// <summary>The name this circuit shows and addresses a reported tree id by.</summary>
+    /// <param name="treeId">A tree id a replication report carries.</param>
+    public string DisplayNameOf(string treeId) => ShellAssertedTenant.LocalName(_tenant.ListingTenant, treeId);
+
     /// <summary>One tree's links, always read afresh.</summary>
     /// <param name="treeId">The logical tree id.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
