@@ -134,7 +134,8 @@ public sealed partial class DataStewardJourney
         await CheckpointAsync("12", "view-reflects-fixes", "orders-by-status reflects her edits, and not the refused one");
 
         await _priya.Shell.GotoAsync($"/data/{orders}?tab=views");
-        await Expect(_tree.Tab("Views")).ToHaveAttributeAsync("aria-selected", "true");
+        // A full navigation draws the tabs only once the tree's read ends, which a loaded estate holds past 5 s.
+        await Expect(_tree.Tab("Views")).ToHaveAttributeAsync("aria-selected", "true", new() { Timeout = PanelSettled.BoundMs });
         var row = content.Locator("tbody tr.lt-table__row").Filter(new() { HasText = view });
 
         // The reconcile runs on the cluster; the panel toasts once it ends. It can run for minutes,

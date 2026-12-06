@@ -18,6 +18,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **TreeAdmin gRPC - Streamed bulk loads survive server timeouts.** A seed stream now resumes with bounded backoff when the server times out, and Explorer advises an upsert import after a partial seed. ([#6338](https://github.com/NSTA1/Orleans.Lattice/issues/6338)) (`Orleans.Lattice.Api.TreeAdmin.Grpc`, `Orleans.Lattice.Explorer`)
 - **Apps - Activation timeouts reported as timeouts.** An app operation whose activation timed out now fails with a timeout (`DeadlineExceeded`) instead of a failed precondition and keeps its previous rules. ([#6403](https://github.com/NSTA1/Orleans.Lattice/issues/6403)) (`Orleans.Lattice.Apps`, `Orleans.Lattice.Api.Apps`)
 - **Core - Tracked operations start under reminder load.** Starting an operation no longer fails with a deadline when the reminder service is saturated; recovery is installed after the work is accepted and retried in the background. ([#6373](https://github.com/NSTA1/Orleans.Lattice/issues/6373)) (`Orleans.Lattice`)
 - **Tenant admin - Quota usage reflects a just-changed quota.** Reading quota usage right after changing a tenant's quotas now reports the new ceilings, rather than the previous ones until the background usage view caught up. ([#6388](https://github.com/NSTA1/Orleans.Lattice/issues/6388)) (`Orleans.Lattice.Api.TenantAdmin`)
