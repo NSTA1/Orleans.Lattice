@@ -28,6 +28,12 @@ public static class FabrikamAccess
     /// </summary>
     public static TenantQuotasDescriptor AcmeQuotas { get; } = new() { MaxTreeCount = 5, MaxBytes = 1L << 30, BurstPercent = 0 };
 
+    /// <summary>
+    /// acme's quotas once T7 has raised the tree ceiling to 6 so the task board's tree fits
+    /// beside T2's five; the storage ceiling and the zero burst are unchanged.
+    /// </summary>
+    public static TenantQuotasDescriptor AcmeQuotasAfterT7 { get; } = new() { MaxTreeCount = 6, MaxBytes = 1L << 30, BurstPercent = 0 };
+
     /// <summary>globex's quotas (T1): 2 trees.</summary>
     public static TenantQuotasDescriptor GlobexQuotas { get; } = new() { MaxTreeCount = 2 };
 
