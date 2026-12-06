@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Checkpoints;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Contoso;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
@@ -123,7 +124,9 @@ public sealed partial class SchemaBaselineJourney : JourneyChapter
         await steps.StepAsync(5, async () =>
         {
             // Off-UI: the harness watches the line feed, the external writer, send its next
-            // invalid order, and finds it refused by the policy rather than stored.
+            // invalid order, and finds it refused by the policy rather than stored. Its invalid
+            // orders are armed only once every silo enforces the policy, so none is stored.
+            await OrdersPolicyEnforcement.ArmLineFeedWhenEnforcedAsync(context.Estate);
             var refused = await NextRefusedOrderAsync(context.Estate);
             var stored = await ContractCalls.GetAsync(ContractFacades.Of(context).Data, Tree, refused);
             Assert.That(stored, Is.Null, $"The line feed's invalid order {refused} was refused, so nothing is stored under it.");
@@ -140,9 +143,8 @@ public sealed partial class SchemaBaselineJourney : JourneyChapter
     /// <summary>
     /// Waits, for at most two minutes (the line feed sends an invalid order about every ten
     /// seconds), until the line feed sends an invalid order the tree's policy refuses, and
-    /// returns that order's key. A policy change reaches the cluster's other silo shortly after
-    /// the one that saved it, so an invalid order in that window may still be stored; the wait
-    /// is for the first refusal.
+    /// returns that order's key. The invalid orders are armed only once every silo enforces the
+    /// policy, so the first one sent is refused.
     /// </summary>
     /// <param name="estate">The estate.</param>
     private static async Task<string> NextRefusedOrderAsync(JourneyEstate estate)

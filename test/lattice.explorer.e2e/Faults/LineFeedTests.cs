@@ -63,6 +63,7 @@ public sealed class LineFeedTests
         });
 
         await feed.AttachOrdersAsync();
+        await feed.ArmInvalidOrdersAsync();
         await feed.InjectWrongPriceBurstAsync(1);
         var orders = await feed.WaitUntilAsync(status => status.InvalidOrdersWritten >= 1 && status.WrongPricesWritten >= 1, TimeSpan.FromMinutes(2));
         Assert.That(orders.OrdersWritten, Is.GreaterThanOrEqualTo(4));

@@ -13,6 +13,8 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Hosts.LineFeed;
 /// <param name="Started">Whether <see cref="LineFeedService.Start"/> was called.</param>
 /// <param name="Paused">Whether it is paused.</param>
 /// <param name="OrdersAttached">Whether it also writes orders.</param>
+/// <param name="OpenOrder">The order it opened and has not shipped yet, if any.</param>
+/// <param name="InvalidOrdersArmed">Whether every <c>LineFeed:InvalidEvery</c>-th order is sent invalid.</param>
 /// <param name="TelemetryWritten">How many telemetry readings it wrote.</param>
 /// <param name="OrdersWritten">How many order writes succeeded, transitions included.</param>
 /// <param name="InvalidOrdersWritten">How many invalid (negative-total) orders it sent.</param>
@@ -23,6 +25,8 @@ internal sealed record LineFeedStatus(
     bool Started,
     bool Paused,
     bool OrdersAttached,
+    bool InvalidOrdersArmed,
+    int? OpenOrder,
     long TelemetryWritten,
     long OrdersWritten,
     long InvalidOrdersWritten,
@@ -34,8 +38,11 @@ internal sealed record LineFeedStatus(
 /// The factory's upstream ingestion service. It does nothing until it is started, as a
 /// real service is onboarded; then every tick it writes a telemetry reading (and overwrites
 /// <see cref="LatestReadingKey"/> with it) and, once
-/// orders are attached, moves an order along (<c>open</c> to <c>shipped</c>), sending an
-/// invalid order every <c>LineFeed:InvalidEvery</c> orders. Every write goes through the
+/// orders are attached, moves an order along (<c>open</c> to <c>shipped</c>). Once its
+/// invalid orders are armed (<see cref="ArmInvalidOrders"/>) it sends an invalid order every
+/// <c>LineFeed:InvalidEvery</c> orders; until then every order is valid, so whether an
+/// invalid order is stored never depends on when a schema policy reached each silo (#6351).
+/// Every write goes through the
 /// Data API as <c>line-feed</c>, so until that identity is granted rights its writes are
 /// refused and reported, never retried around. A wrong-price burst (C1's faulty deploy)
 /// writes its orders already shipped, <see cref="BurstPerTick"/> a tick, so the burst shows
@@ -77,6 +84,8 @@ internal sealed class LineFeedService : BackgroundService
     private bool _started;
     private bool _paused;
     private bool _ordersAttached;
+    private bool _invalidArmed;
+    private bool _pauseAfterOpen;
     private long _telemetry;
     private long _orders;
     private long _invalid;
@@ -135,6 +144,30 @@ internal sealed class LineFeedService : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Sends every <c>LineFeed:InvalidEvery</c>-th order invalid from now on. The harness
+    /// arms it only once the orders policy is enforced on every silo.
+    /// </summary>
+    public void ArmInvalidOrders()
+    {
+        lock (_gate)
+        {
+            _invalidArmed = true;
+        }
+    }
+
+    /// <summary>
+    /// Pauses as soon as it next opens an order, so that order stays <c>open</c> (and is
+    /// reported as <see cref="LineFeedStatus.OpenOrder"/>) until <see cref="Resume"/>.
+    /// </summary>
+    public void PauseAfterNextOpenOrder()
+    {
+        lock (_gate)
+        {
+            _pauseAfterOpen = true;
+        }
+    }
+
     /// <summary>Stops writing until <see cref="Resume"/>.</summary>
     public void Pause()
     {
@@ -173,7 +206,7 @@ internal sealed class LineFeedService : BackgroundService
         lock (_gate)
         {
             return new LineFeedStatus(
-                _started, _paused, _ordersAttached, _telemetry, _orders, _invalid, _wrongPrices, _consecutiveFailures, _lastError);
+                _started, _paused, _ordersAttached, _invalidArmed, _openOrder, _telemetry, _orders, _invalid, _wrongPrices, _consecutiveFailures, _lastError);
         }
     }
 
@@ -257,7 +290,10 @@ internal sealed class LineFeedService : BackgroundService
         {
             if (await WriteAsync(OrdersTree, OrderKey(open), Order(open, Total(open), "shipped"), counter: 1, cancellationToken))
             {
-                _openOrder = null;
+                lock (_gate)
+                {
+                    _openOrder = null;
+                }
             }
 
             return;
@@ -266,7 +302,13 @@ internal sealed class LineFeedService : BackgroundService
         var number = _nextOrder;
         var total = Total(number);
         var counter = 1;
-        if ((number - FirstOrder + 1) % _invalidEvery == 0)
+        bool armed;
+        lock (_gate)
+        {
+            armed = _invalidArmed;
+        }
+
+        if (armed && (number - FirstOrder + 1) % _invalidEvery == 0)
         {
             total = -total;
             counter = 2;
@@ -277,7 +319,15 @@ internal sealed class LineFeedService : BackgroundService
         if (await WriteAsync(OrdersTree, OrderKey(number), Order(number, total, "open"), counter, cancellationToken) || counter == 2)
         {
             _nextOrder++;
-            _openOrder = counter == 2 ? null : number;
+            lock (_gate)
+            {
+                _openOrder = counter == 2 ? null : number;
+                if (_openOrder is not null && _pauseAfterOpen)
+                {
+                    _pauseAfterOpen = false;
+                    _paused = true;
+                }
+            }
         }
     }
 

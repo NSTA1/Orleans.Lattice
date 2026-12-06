@@ -351,7 +351,22 @@ internal sealed class JourneyPrometheus : IAsyncDisposable
         var path = Path.Combine(_directory, "targets.json");
         var staging = path + ".tmp";
         File.WriteAllText(staging, JsonSerializer.Serialize(_targets));
-        File.Move(staging, path, overwrite: true);
+
+        // On Windows the rename is refused while Prometheus's file watcher holds the target
+        // open for a read; that sharing violation is transient, so retry it within a bound.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (true)
+        {
+            try
+            {
+                File.Move(staging, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private async Task WaitUntilReadyAsync(CancellationToken cancellationToken)

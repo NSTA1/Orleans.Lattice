@@ -90,10 +90,13 @@ public static class FabrikamAccess
     public static PinnedRule GiaReadAcmeInventory { get; } = User(
         Names.Rules.GiaReadAcmeInventory, Personas.Gia.Id, Names.Trees.AcmeInventoryQualified, ContosoAccess.ReadOps | LatticeOperation.Write);
 
-    /// <summary>acme's tenant rule (T2): <c>acme-analysts</c> reads every acme tree.</summary>
+    /// <summary>
+    /// acme's tenant rule (T2): <c>acme-analysts</c> reads every acme tree. Its id is the one the
+    /// Explorer's rule editor suggests for that subject and scope, which T2 accepts.
+    /// </summary>
     public static TenantRuleDraft AcmeAnalystsRead { get; } = new()
     {
-        RuleId = "acme-analysts-read",
+        RuleId = "allow-acme-analysts-all-trees",
         SubjectId = Names.Groups.AcmeAnalysts,
         SubjectKind = TenantSubjectKind.TenantGroup,
         ScopeKind = TenantRuleScopeKind.TenantWide,

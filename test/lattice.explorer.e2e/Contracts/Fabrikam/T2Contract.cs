@@ -14,6 +14,11 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Fabrikam;
 /// <see cref="FabrikamAccess.AcmeAnalystsRead"/>, <c>acme-inventory</c> seeded with
 /// <see cref="FabrikamAccess.Inventory"/>, and acme at its 5-tree quota.
 /// </summary>
+/// <remarks>
+/// acme's quota has no burst (<see cref="FabrikamAccess.AcmeQuotas"/>), so it is a hard 5 and
+/// T2.7's sixth tree is refused. T7 precondition: the T7 journey must raise acme's MaxTreeCount
+/// to 6, as a visible step, before it installs the task board, or the app's tree is refused.
+/// </remarks>
 public sealed class T2Contract() : ChapterContract("T2")
 {
     /// <inheritdoc />
