@@ -138,7 +138,10 @@ internal sealed class SchemaDirectory
         return row;
     }
 
-    /// <summary>Whether <paramref name="treeId"/> is a tree in the catalogue.</summary>
+    /// <summary>
+    /// Whether <paramref name="treeId"/> is a tree: listed in the catalogue, or, when the
+    /// catalogue misses it, registered according to the tree administration facade.
+    /// </summary>
     /// <param name="treeId">The logical tree id.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns><see langword="true"/> when the tree exists.</returns>
@@ -163,7 +166,29 @@ internal sealed class SchemaDirectory
 
         // A tree created since the last read: read the catalogue once more before saying no.
         trees = await _catalog.GetAsync(refresh: true, cancellationToken).ConfigureAwait(false);
-        return Contains(trees, stateId);
+        if (Contains(trees, stateId))
+        {
+            return true;
+        }
+
+        // #6412: a catalogue page can transiently omit a live tree (after a silo loss), so the
+        // registry has the final word. A fault there is not an answer: it surfaces as a
+        // retryable error rather than a permanent not found.
+        if (_facades.TreeAdmin is not { } admin)
+        {
+            return false;
+        }
+
+        try
+        {
+            var answer = await admin.CheckTreeExistsAsync(treeId, cancellationToken).ConfigureAwait(false);
+            return answer.Exists;
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or NotSupportedException or LatticeAuthorizationDeniedException)
+        {
+            // No registry answer for this caller: the catalogue's verdict stands.
+            return false;
+        }
     }
 
     /// <summary>Forgets the remembered listing and catalogue, so the next read goes to the cluster.</summary>

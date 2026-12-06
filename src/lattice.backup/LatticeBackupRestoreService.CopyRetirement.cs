@@ -237,6 +237,110 @@ internal sealed partial class LatticeBackupRestoreService
     }
 
     /// <summary>
+    /// Clears a shadow-forward marker a finished resize left on a reused restore
+    /// shadow's shards (issue #6390). A resize that moved the alias off the shadow
+    /// leaves its old shards forwarding in <see cref="ShadowForwardPhase.Rejecting"/>
+    /// and never clears them; once a restore of the same request points the alias
+    /// back at the shadow, that marker refuses every later resize or online
+    /// snapshot of the tree. Fails closed: a marker is cleared only while neither
+    /// the tree's resize coordinator (when it still names the shadow) nor the
+    /// shadow's snapshot coordinator is running; while one is, the build releases
+    /// the reservation and is refused with
+    /// <see cref="LatticeAliasOperationInProgressException"/> (issue #6420). The
+    /// caller holds the tree's alias reservation and a system-origin scope.
+    /// </summary>
+    internal async Task ClearStaleShadowForwardAsync(string targetTreeId, string shadowTreeId, RoutingInfo shadowRouting)
+    {
+        var shadowPhysical = shadowRouting.PhysicalTreeId;
+        var shards = shadowRouting.Map.GetPhysicalShardIndices()
+            .Select(i => grainFactory.GetGrain<IShardRootGrain>($"{shadowPhysical}/{i}"))
+            .ToArray();
+        var markers = await Task.WhenAll(shards.Select(s => s.GetShadowForwardOperationIdAsync())).ConfigureAwait(false);
+        if (markers.All(m => m is null))
+        {
+            return;
+        }
+
+        var resize = grainFactory.GetGrain<ITreeResizeGrain>(targetTreeId);
+        var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(shadowPhysical);
+        if ((!await resize.IsIdleAsync().ConfigureAwait(false)
+                && await resize.ReferencesPhysicalTreeAsync(shadowPhysical).ConfigureAwait(false))
+            || !await snapshot.IsIdleAsync().ConfigureAwait(false))
+        {
+            // A replication re-seed's bootstrap resize forwards off this shadow and
+            // takes the tree's reservation only at its cutover, so holding the
+            // reservation while it runs would deadlock it. Nothing has been built or
+            // swapped yet, so release and refuse with the typed transient refusal the
+            // coordinated-restore participant waits out (issue #6420).
+            await RefuseWhileShadowInUseAsync(
+                targetTreeId, shadowTreeId, markers.First(m => m is not null)!).ConfigureAwait(false);
+        }
+
+        var clears = new List<Task>();
+        for (var i = 0; i < shards.Length; i++)
+        {
+            if (markers[i] is { } opId)
+            {
+                clears.Add(shards[i].ClearShadowForwardAsync(opId));
+            }
+        }
+
+        await Task.WhenAll(clears).ConfigureAwait(false);
+        logger.LogInformation(
+            "Cleared stale shadow-forward markers ({Operations}) on reused restore shadow {ShadowTreeId}.",
+            string.Join(",", markers.Where(m => m is not null).Distinct()), shadowPhysical);
+    }
+
+    /// <summary>
+    /// Releases the alias reservation a shadow build took on
+    /// <paramref name="targetTreeId"/> and refuses the build with
+    /// <see cref="LatticeAliasOperationInProgressException"/>, because
+    /// <paramref name="holderOperationId"/> still uses the shadow. Called before
+    /// anything is built or swapped, so releasing is safe and a retry re-takes the
+    /// reservation idempotently; the release is a no-op if another operation holds
+    /// it. The caller holds a system-origin scope.
+    /// </summary>
+    private async Task RefuseWhileShadowInUseAsync(
+        string targetTreeId, string shadowTreeId, string holderOperationId)
+    {
+        await grainFactory.GetGrain<ITreeDeletionGrain>(targetTreeId)
+            .EndAliasChangeAsync(shadowTreeId).ConfigureAwait(false);
+        throw new LatticeAliasOperationInProgressException(targetTreeId, holderOperationId);
+    }
+
+    /// <summary>
+    /// Refuses to garbage-collect a restore shadow something still uses (issue
+    /// #6420): the owning tree's alias names it, the owner's resize coordinator is
+    /// running and references it (a replication re-seed's bootstrap resize forwards
+    /// off a reused shadow), or the shadow's own snapshot coordinator is running.
+    /// Purging its shards then would destroy live data or strand that operation.
+    /// Fails closed. The caller holds a system-origin scope.
+    /// </summary>
+    internal async Task EnsureShadowNotInUseAsync(string ownerTreeId, string shadowTreeId)
+    {
+        var owner = await grainFactory.GetLatticeRegistry().GetEntryAsync(ownerTreeId).ConfigureAwait(false);
+        if (string.Equals(owner?.PhysicalTreeId, shadowTreeId, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Cannot delete restore shadow '{shadowTreeId}': it is the live physical tree of '{ownerTreeId}'.");
+        }
+
+        var resize = grainFactory.GetGrain<ITreeResizeGrain>(ownerTreeId);
+        if (await resize.ReferencesPhysicalTreeAsync(shadowTreeId).ConfigureAwait(false)
+            && !await resize.IsIdleAsync().ConfigureAwait(false))
+        {
+            throw new InvalidOperationException(
+                $"Cannot delete restore shadow '{shadowTreeId}': a resize of '{ownerTreeId}' still uses it.");
+        }
+
+        if (!await grainFactory.GetGrain<ITreeSnapshotGrain>(shadowTreeId).IsIdleAsync().ConfigureAwait(false))
+        {
+            throw new InvalidOperationException(
+                $"Cannot delete restore shadow '{shadowTreeId}': a snapshot of it is still running.");
+        }
+    }
+
+    /// <summary>
     /// Records on the shadow the copy its restore reverts to and when it committed,
     /// and returns that copy - or <see langword="null"/> when there is none. A
     /// commit resumed after its swap keeps what the first attempt recorded. The

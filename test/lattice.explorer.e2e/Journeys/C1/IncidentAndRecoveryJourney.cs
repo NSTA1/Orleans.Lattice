@@ -9,7 +9,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.C1;
 /// archive by mistake and olivia recovers it; a faulty upstream deploy writes 500 wrong prices
 /// the policy cannot catch; olivia restores <c>orders-baseline</c> over <c>factory-orders</c>,
 /// reverts it when priya's corrections turn out to be gone, and restores again; priya
-/// re-imports her corrections, sam re-runs the migration to version 2, and the east ledger's
+/// re-imports her corrections, sam re-runs the remediation and then the migration to version 2, and the east ledger's
 /// replay of three captured orders lands in the dead letters.
 /// </summary>
 [Journey(C1Steps.JourneyId)]

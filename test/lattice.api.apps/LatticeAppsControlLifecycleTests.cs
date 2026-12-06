@@ -99,6 +99,16 @@ public sealed class LatticeAppsControlLifecycleTests
     }
 
     [Test]
+    public void EnableAsync_timed_out_activation_throws_timeout_so_it_reaches_clients_as_outcome_unknown()
+    {
+        _h.Pipeline.EnableAsync(Arg.Any<TenantId>(), Arg.Any<AppSlug>(), Arg.Any<CancellationToken>())
+            .Returns(AppsControlHarness.Outcome(AppActivationOperation.Enable, AppRegistryLifecycleState.Installed, AppActivationFailure.TimedOut, diagnostic: "late."));
+
+        var ex = Assert.ThrowsAsync<TimeoutException>(() => _h.Control.EnableAsync(AppsControlHarness.Slug));
+        Assert.That(ex!.Message, Does.Contain("TimedOut").And.Contain("late"));
+    }
+
+    [Test]
     public void EnableAsync_success_without_state_throws_invalid_operation()
     {
         _h.Pipeline.EnableAsync(Arg.Any<TenantId>(), Arg.Any<AppSlug>(), Arg.Any<CancellationToken>())

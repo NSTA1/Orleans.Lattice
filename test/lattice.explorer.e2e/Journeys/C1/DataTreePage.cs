@@ -60,15 +60,32 @@ internal sealed class DataTreePage(PersonaSession session)
     public ILocator KeyRow(string key) =>
         Page.GetByRole(AriaRole.Row).Filter(new() { Has = Page.GetByRole(AriaRole.Link, new() { Name = key, Exact = true }) });
 
-    /// <summary>Asserts the Keys tab, filtered to the key's prefix, lists it with a value carrying <paramref name="total"/>.</summary>
+    /// <summary>
+    /// Waits until the Keys tab, filtered to <paramref name="key"/>, lists it with a value carrying
+    /// <paramref name="total"/>, reloading while the listing has not loaded or has not caught up.
+    /// The listing is read once per load, so a load that stalls on a saturated estate (after a
+    /// restore, say) would otherwise never recover.
+    /// </summary>
+    /// <param name="tree">The tree id.</param>
     /// <param name="key">The key.</param>
     /// <param name="total">The total the value carries, as JSON writes it.</param>
-    public async Task ExpectKeyWithTotalAsync(string key, string total)
-    {
-        var row = KeyRow(key);
-        await Expect(row).ToHaveCountAsync(1);
-        await Expect(row).ToContainTextAsync(TotalPattern(total));
-    }
+    /// <param name="timeout">How long to wait, or <see langword="null"/> for three minutes.</param>
+    public Task ExpectKeyWithTotalAsync(string tree, string key, string total, TimeSpan? timeout = null) =>
+        UntilAsync($"{key} in {tree} to carry total {total}", async () =>
+        {
+            await OpenKeysAsync(tree, key);
+            var row = KeyRow(key);
+            try
+            {
+                await Expect(row).ToHaveCountAsync(1, new() { Timeout = 20_000 });
+                await Expect(row).ToContainTextAsync(TotalPattern(total), new() { Timeout = 5_000 });
+                return true;
+            }
+            catch (PlaywrightException)
+            {
+                return false;
+            }
+        }, timeout ?? TimeSpan.FromMinutes(3));
 
     /// <summary>
     /// Waits until the Keys tab, filtered to <paramref name="key"/>, says no key starts with it,

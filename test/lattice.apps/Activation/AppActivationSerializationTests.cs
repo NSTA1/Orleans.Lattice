@@ -124,7 +124,8 @@ public sealed class AppActivationSerializationTests
         Assert.That((int)AppActivationFailure.BridgeConsentRequired, Is.EqualTo(19));
         Assert.That((int)AppActivationFailure.AppRoleBindingTenantMismatch, Is.EqualTo(20));
         Assert.That((int)AppActivationFailure.Saturated, Is.EqualTo(21));
-        Assert.That(Enum.GetValues<AppActivationFailure>(), Has.Length.EqualTo(22));
+        Assert.That((int)AppActivationFailure.TimedOut, Is.EqualTo(22));
+        Assert.That(Enum.GetValues<AppActivationFailure>(), Has.Length.EqualTo(23));
     }
 
     [Test]

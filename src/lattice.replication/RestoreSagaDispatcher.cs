@@ -172,7 +172,9 @@ internal sealed class RestoreSagaDispatcher(
 
         var coordinator = grainFactory.GetGrain<ICrossClusterSagaCoordinatorGrain>(sagaId);
         var outcome = await RunSagaAsync(
-            coordinator, sagaId, participants, targetTree, request.BackupId, self, setId: null, cancellationToken);
+            coordinator, sagaId, participants, targetTree, request.BackupId, self, setId: null,
+            ct => IsCutoverLiveAsync(request.BackupId, targetTree, ct),
+            cancellationToken);
 
         if (outcome != CrossClusterSagaOutcome.Committed)
         {
@@ -217,23 +219,10 @@ internal sealed class RestoreSagaDispatcher(
         string? previousId = null;
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var candidate = engine!.ResolveShadowTreeId(new LatticeRestoreRequest(
-                backupId: backupId,
-                targetTreeId: targetTree,
-                scope: null,
-                mode: LatticeRestoreMode.ShadowCutover));
-            TreeRegistryEntry? entry;
-            using (LatticeAccessGateContext.EnterSystemOrigin())
+            if (await TryResolveLiveCutoverAsync(backupId, targetTree, cancellationToken) is { } live)
             {
-                entry = await grainFactory.GetLatticeRegistry().GetEntryAsync(candidate);
-            }
-
-            if (entry is { RestoreFinal: false, RestoreRevertPhysicalTreeId: { Length: > 0 } revertTarget }
-                && string.Equals(entry.RestoreShadowOfTreeId, targetTree, StringComparison.Ordinal))
-            {
-                shadowId = candidate;
-                previousId = revertTarget;
+                shadowId = live.ShadowId;
+                previousId = live.PreviousId;
             }
             else
             {
@@ -260,6 +249,99 @@ internal sealed class RestoreSagaDispatcher(
             entriesApplied: 0,
             shadowPhysicalTreeId: shadowId,
             previousPhysicalTreeId: previousId);
+    }
+
+    /// <summary>
+    /// Reads the registry entry of the shadow a coordinated restore of
+    /// <paramref name="backupId"/> into <paramref name="targetTree"/> builds (the id
+    /// is derived exactly as the participant derives it) and returns that shadow and
+    /// the copy its commit replaced while the cutover still stands: the shadow is
+    /// registered as a restore copy of the target, is not final, and still carries
+    /// its revert target. Returns <c>null</c> when the cutover does not stand - it
+    /// was reverted (which clears the revert target), finalized, or never happened.
+    /// </summary>
+    private async Task<(string ShadowId, string PreviousId)?> TryResolveLiveCutoverAsync(
+        string backupId, string targetTree, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var candidate = engine!.ResolveShadowTreeId(new LatticeRestoreRequest(
+            backupId: backupId,
+            targetTreeId: targetTree,
+            scope: null,
+            mode: LatticeRestoreMode.ShadowCutover));
+        TreeRegistryEntry? entry;
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            entry = await grainFactory.GetLatticeRegistry().GetEntryAsync(candidate);
+        }
+
+        if (entry is { RestoreFinal: false, RestoreRevertPhysicalTreeId: { Length: > 0 } revertTarget }
+            && string.Equals(entry.RestoreShadowOfTreeId, targetTree, StringComparison.Ordinal))
+        {
+            return (candidate, revertTarget);
+        }
+
+        return null;
+    }
+
+    private async Task<bool> IsCutoverLiveAsync(string backupId, string targetTree, CancellationToken cancellationToken) =>
+        await TryResolveLiveCutoverAsync(backupId, targetTree, cancellationToken) is not null;
+
+    /// <summary>
+    /// Retires a finished verdict that no longer describes the tree, so the saga
+    /// runs again instead of re-attaching to it (#6383). Saga ids are derived from
+    /// the backup and target, so restoring the same backup into the same tree after
+    /// a revert lands on the coordinator that recorded the first, now undone,
+    /// restore; re-attaching would report that stale commit (and a result with no
+    /// revert target) without restoring anything. A committed verdict is retired
+    /// only when <paramref name="isCutoverLive"/> confirms its cutover no longer
+    /// stands; an aborted verdict was compensated, so a new attempt is always
+    /// correct. A saga in flight, a committed one whose cutover still stands, or a
+    /// check that fails is left alone, which keeps a retried dispatch idempotent.
+    /// </summary>
+    private async Task<bool> RetireStaleVerdictAsync(
+        ICrossClusterSagaCoordinatorGrain coordinator,
+        string sagaId,
+        CrossClusterSagaStatus status,
+        Func<CancellationToken, Task<bool>> isCutoverLive,
+        CancellationToken cancellationToken)
+    {
+        if (status.Phase != CrossClusterSagaPhase.Completed)
+        {
+            return false;
+        }
+
+        if (status.Outcome == CrossClusterSagaOutcome.Committed)
+        {
+            bool live;
+            try
+            {
+                live = await isCutoverLive(cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex,
+                    "Could not establish whether committed restore saga '{SagaId}' still stands; re-attaching.",
+                    sagaId);
+                return false;
+            }
+
+            if (live)
+            {
+                return false;
+            }
+        }
+
+        if (!await coordinator.RetireCompletedAsync())
+        {
+            return false;
+        }
+
+        logger.LogInformation(
+            "Restore saga '{SagaId}' had completed ({Outcome}) but its effect no longer stands; " +
+            "starting a new run.",
+            sagaId, status.Outcome);
+        return true;
     }
 
     /// <inheritdoc />
@@ -335,7 +417,20 @@ internal sealed class RestoreSagaDispatcher(
         // set's hosted member trees as one group.
         var coordinator = grainFactory.GetGrain<ICrossClusterSagaCoordinatorGrain>(sagaId);
         var outcome = await RunSagaAsync(
-            coordinator, sagaId, participants, setId, setId, self, setId, cancellationToken);
+            coordinator, sagaId, participants, setId, setId, self, setId,
+            async ct =>
+            {
+                foreach (var member in members)
+                {
+                    if (!await IsCutoverLiveAsync(member.BackupId, member.TreeId, ct))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            },
+            cancellationToken);
 
         if (outcome != CrossClusterSagaOutcome.Committed)
         {
@@ -429,9 +524,15 @@ internal sealed class RestoreSagaDispatcher(
         string manifestId,
         string self,
         string? setId,
+        Func<CancellationToken, Task<bool>> isCutoverLive,
         CancellationToken cancellationToken)
     {
         var status = await coordinator.BeginAsync(participants, targetTree, manifestId, self, setId);
+        if (await RetireStaleVerdictAsync(coordinator, sagaId, status, isCutoverLive, cancellationToken))
+        {
+            status = await coordinator.BeginAsync(participants, targetTree, manifestId, self, setId);
+        }
+
         var driven = false;
         var lastDrive = 0L;
         while (!status.IsComplete)

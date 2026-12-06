@@ -23,7 +23,7 @@
 {
     <LtEmptyState Title="Choose a tree" HeadingLevel="2">Schedules belong to a tree. Name one to see and change its schedules.</LtEmptyState>
 }
-else if (_capabilities is null || (_capabilities.CanList && !_statusLoaded && _statusError is null))
+else if (_statusError is null && (_capabilities is null || (_capabilities.CanList && !_statusLoaded)))
 {
     <LtSkeleton Lines="3" Label="Loading the tree's schedules" />
 }
@@ -34,7 +34,7 @@ else
     {
         <p class="lt-backups-error" role="alert">@statusError</p>
     }
-    else if (!_capabilities.CanList)
+    else if (_capabilities is { CanList: false })
     {
         <p class="lt-backups-note">You may not read this tree's backup status.</p>
     }
@@ -82,7 +82,7 @@ else
 
     <section class="lt-backups-section" aria-labelledby="lt-backups-schedule-title">
         <h2 id="lt-backups-schedule-title" class="lt-backups-section__title">Register or change a schedule</h2>
-        @if (!_capabilities.CanCapture && !_capabilities.CanCaptureIncremental)
+        @if (_capabilities is not { } capabilities || (!capabilities.CanCapture && !capabilities.CanCaptureIncremental))
         {
             <p class="lt-backups-note">You may not schedule backups of this tree.</p>
         }

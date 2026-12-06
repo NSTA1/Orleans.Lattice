@@ -34,6 +34,15 @@ internal sealed class TenancyDirectoryPage(ShellPage shell)
         await Expect(shell.Content.GetByRole(AriaRole.Button, new() { Name = "New tenant", Exact = true })).ToBeVisibleAsync();
     }
 
+    /// <summary>
+    /// Waits until the directory lists <paramref name="tenant"/>. Call it with a tenant that is
+    /// known to exist before <see cref="ListsAsync"/>, which reads the table as it stands and so
+    /// would report a tenant absent while the rows are still loading.
+    /// </summary>
+    /// <param name="tenant">The tenant id.</param>
+    public Task ExpectListsAsync(string tenant) =>
+        Expect(shell.Content.GetByText(TenantLink(tenant))).Not.ToHaveCountAsync(0);
+
     /// <summary>Whether the directory lists <paramref name="tenant"/>.</summary>
     /// <param name="tenant">The tenant id.</param>
     public async Task<bool> ListsAsync(string tenant) =>
