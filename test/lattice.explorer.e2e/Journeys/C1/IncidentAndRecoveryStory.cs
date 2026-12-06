@@ -25,10 +25,6 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
     private const string Archive = Names.Trees.FactoryOrdersArchive;
     private const uint TargetVersion = 2;
 
-    private static readonly KnownDefect RestoreAgainKeepsRevertedData = new KnownDefect("#6339", "restoring the same backup again after a shadow-cutover revert reports success but keeps serving the reverted tree's data");
-
-    private static readonly KnownDefect RevertNotOfferedAfterRevert = new KnownDefect("#6383", "the second restore after a revert finishes Succeeded but its status page never offers its revert");
-
     private static readonly KnownDefect RevertTimesOutUnderLoad = new KnownDefect("#6381", "reverting a restore under load times out in MarkRetainedTreeRedirectAsync's per-shard state-write fan-out, so the cluster answers Unavailable");
 
     private const string RevertUnreachable = "The cluster could not be reached. Check the connection and try again.";
@@ -57,7 +53,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
             await _steps.StepAsync(5, "olivia restores orders-baseline over factory-orders", RestoreBaselineAsync);
             await _steps.StepAsync(6, "priya misses her corrections; olivia reverts the restore", RevertAsync);
             await _steps.StepAsync(7, "olivia restores again; priya re-imports her corrections", RestoreAgainAndReimportAsync);
-            await _steps.StepAsync(8, "sam re-runs the migration to version 2", MigrateAsync);
+            await _steps.StepAsync(8, "sam re-runs the remediation, then the migration to version 2", MigrateAsync);
             await _steps.StepAsync(9, "the east ledger replays three captured orders into the dead letters", DeadLettersAsync);
         }
         finally
@@ -210,11 +206,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await RestoreBaselineFromUiAsync("again");
 
         var west = new DataTreePage(Olivia);
-        await RestoreAgainKeepsRevertedData.ReproducesAsync(async () =>
-        {
-            await west.OpenKeysAsync(Orders, Affected.Key);
-            await west.ExpectKeyWithTotalAsync(Affected.Key, Affected.Total);
-        });
+        await west.ExpectKeyGoneAsync(Orders, Affected.Key);
         await _steps.CaptureAsync(Olivia, "restored", $"factory-orders should be the baseline again, with {Affected.Key} gone");
 
         await using var priya = await Estate.SignInAsAsync(Personas.Priya);
@@ -240,6 +232,21 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
     private async Task MigrateAsync()
     {
         await using var sam = await Estate.SignInAsAsync(Personas.Sam);
+
+        // The restore served orders-baseline, whose negative totals the revised policy
+        // refuses, so the migration's validity predicate would stop at the first one.
+        // sam re-runs U2's remediation first, exactly as on her first day (#5389 step 8).
+        var remediation = new U2.SchemaPage(sam.Shell);
+        await remediation.OpenTreeAsync(Orders, "remediation");
+        await remediation.WriteConditionalSetAsync("total", "0", lessThan: "0");
+        await remediation.AddStepAsync("Set total to 0 where total is less than 0");
+        await remediation.ReviewRemediationAsync(steps: 1);
+        await remediation.ConfirmAsync("Remediate this tree", Orders, "Start remediation",
+            () => _steps.CaptureAsync(sam, "remediate", "sam re-runs the remediation: total becomes 0 only where it is less than 0"));
+        await remediation.ExpectOperationFinishedAsync();
+        await _steps.CaptureAsync(sam, "remediated", "The remediation finished: the restored negative totals are 0 again");
+        await remediation.ClearResultAsync();
+
         var schema = new SchemaTreePage(sam);
         await schema.OpenAsync(Orders, "versions", "Versions");
         await _steps.CaptureAsync(sam, "versions", "sam opens factory-orders' Versions: the target is still version 2");
@@ -298,27 +305,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await _steps.CaptureAsync(Olivia, "confirm", "Restore this backup?, confirmed by typing the tree's name");
 
         await restore.ConfirmRestoreAsync(confirmation);
-        if (pass == "again")
-        {
-            // C1.7: the restore after a revert finishes Succeeded but may not offer its revert (#6383).
-            // C1.7 does not revert, so the story continues either way.
-            await restore.ExpectFinishedSucceededAsync();
-            try
-            {
-                await Expect(restore.RevertOffer).ToBeVisibleAsync();
-            }
-            catch (Microsoft.Playwright.PlaywrightException)
-            {
-                await RevertNotOfferedAfterRevert.ReproducesAsync(() =>
-                    Expect(restore.RevertOffer).ToHaveCountAsync(0));
-                TestContext.Progress.WriteLine("C1: KNOWN DEFECT #6383: the second restore succeeded without offering its revert.");
-            }
-        }
-        else
-        {
-            await restore.ExpectSucceededAsync();
-        }
-
+        await restore.ExpectSucceededAsync();
         TestContext.Progress.WriteLine($"C1: the {pass} orders-baseline restore succeeded at {Olivia.Page.Url}.");
         _restorePath ??= new Uri(Olivia.Page.Url).PathAndQuery.TrimStart('/');
         await _steps.CaptureAsync(Olivia, "succeeded", "The restore's status page: the coordinated restore succeeded");

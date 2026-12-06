@@ -302,6 +302,31 @@ internal sealed class CrossClusterSagaParticipantGrain : TtlGrain<CrossClusterSa
                 LatticeReplicationMetrics.TagCause, LatticeReplicationMetrics.SagaCauseCoordinatorLoss),
             LatticeTenantLabel.Platform);
 
+        // A saga id is deterministic over what it restores, so restoring the same
+        // backup again after a revert reuses it. The coordinator retires its
+        // completed verdict and starts a new run with a strictly later epoch;
+        // this participant still holds the previous run's terminal state until
+        // retention clears it. Re-attaching would hand the new run the old vote
+        // without preparing anything, and its commit would then be a no-op
+        // duplicate (issue #6383). A terminal run is finished, so a strictly
+        // newer run may start over. A Prepared run is never reset: its fence is
+        // live and only that run's decision may resolve it.
+        if (IsTerminal(_state.State.Phase)
+            && request.RunEpoch > 0
+            && request.RunEpoch > _state.State.RunEpoch)
+        {
+            Logger.LogInformation(
+                "Cross-cluster saga participant {SagaId}: run epoch {NewEpoch} supersedes finished run {OldEpoch} ({Phase}); preparing afresh.",
+                SagaId, request.RunEpoch, _state.State.RunEpoch, _state.State.Phase);
+            _state.State.Phase = SagaPhase.None;
+            _state.State.Vote = SagaVote.None;
+            _state.State.Detail = null;
+            _state.State.FenceDeadlineTicks = 0;
+            // Push the previous run's retention out so it cannot clear the new
+            // run's state mid-prepare; the new run slides it again on finishing.
+            await SlideTtlAsync();
+        }
+
         // Idempotent re-attach: a duplicate prepare returns the recorded
         // vote/phase without re-running the participants' prepare work.
         if (_state.State.Phase != SagaPhase.None)
@@ -309,6 +334,7 @@ internal sealed class CrossClusterSagaParticipantGrain : TtlGrain<CrossClusterSa
             return BuildResponse(_state.State.Vote);
         }
 
+        _state.State.RunEpoch = request.RunEpoch;
         _state.State.SagaId = SagaId;
         _state.State.TargetTree = request.TargetTree;
         _state.State.ManifestId = request.ManifestId;
@@ -377,6 +403,14 @@ internal sealed class CrossClusterSagaParticipantGrain : TtlGrain<CrossClusterSa
     public async Task<SagaControlResponse> CommitAsync(SagaControlRequest request)
     {
         EnsureRequestIdentity(request);
+        if (IsOtherRun(request))
+        {
+            Logger.LogWarning(
+                "Cross-cluster saga participant {SagaId}: commit for run {RequestEpoch} received while holding run {StateEpoch}; not applied.",
+                SagaId, request.RunEpoch, _state.State.RunEpoch);
+            return BuildStatusResponse();
+        }
+
         switch (_state.State.Phase)
         {
             case SagaPhase.Prepared:
@@ -405,6 +439,14 @@ internal sealed class CrossClusterSagaParticipantGrain : TtlGrain<CrossClusterSa
     public async Task<SagaControlResponse> AbortAsync(SagaControlRequest request)
     {
         EnsureRequestIdentity(request);
+        if (IsOtherRun(request))
+        {
+            Logger.LogWarning(
+                "Cross-cluster saga participant {SagaId}: abort for run {RequestEpoch} received while holding run {StateEpoch}; not applied.",
+                SagaId, request.RunEpoch, _state.State.RunEpoch);
+            return BuildStatusResponse();
+        }
+
         switch (_state.State.Phase)
         {
             case SagaPhase.Prepared:
@@ -413,6 +455,7 @@ internal sealed class CrossClusterSagaParticipantGrain : TtlGrain<CrossClusterSa
             case SagaPhase.None:
                 // Abort for a saga that was never prepared: record aborted so a
                 // later prepare cannot resurrect it, and so status is stable.
+                _state.State.RunEpoch = request.RunEpoch;
                 _state.State.SagaId = SagaId;
                 _state.State.TargetTree = request.TargetTree;
                 _state.State.ManifestId = request.ManifestId;
@@ -551,7 +594,23 @@ internal sealed class CrossClusterSagaParticipantGrain : TtlGrain<CrossClusterSa
         ManifestId = _state.State.ManifestId,
         CoordinatorClusterId = _state.State.CoordinatorClusterId,
         SetId = _state.State.SetId,
+        RunEpoch = _state.State.RunEpoch,
     };
+
+    private static bool IsTerminal(SagaPhase phase) =>
+        phase is SagaPhase.Committed or SagaPhase.Aborted;
+
+    /// <summary>
+    /// True when a decision carries a known run epoch that differs from the run
+    /// this participant holds, so it belongs to another run of the same saga id
+    /// and must not be applied to this one. Unknown epochs (zero on either side)
+    /// keep the original behaviour.
+    /// </summary>
+    private bool IsOtherRun(SagaControlRequest request) =>
+        _state.State.Phase != SagaPhase.None
+        && request.RunEpoch > 0
+        && _state.State.RunEpoch > 0
+        && request.RunEpoch != _state.State.RunEpoch;
 
     /// <summary>Builds a prepare-style response carrying the supplied vote.</summary>
     private SagaControlResponse BuildResponse(SagaVote vote) => new()

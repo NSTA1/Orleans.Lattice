@@ -1898,6 +1898,17 @@ internal interface IShardRootGrain : IGrainWithStringKey
     Task<string?> GetMirrorDestinationAsync();
 
     /// <summary>
+    /// Returns the operation id of the shadow-forward this shard currently
+    /// participates in, in any phase, or <see langword="null"/> when it carries
+    /// none. Read-only. A restore that reuses a retired copy as its shadow asks
+    /// every shard of that copy, so a marker an earlier resize of the copy left
+    /// behind is found and cleared (under its own id, through
+    /// <see cref="ClearShadowForwardAsync"/>) before the copy goes live again
+    /// (issue #6390).
+    /// </summary>
+    Task<string?> GetShadowForwardOperationIdAsync();
+
+    /// <summary>
     /// Clears this shard's shadow-forward state entirely. Used by the
     /// coordinator during undo, or at the end of the operation once the
     /// destination tree has fully taken over and the source is about to be

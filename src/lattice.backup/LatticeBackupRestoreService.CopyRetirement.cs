@@ -237,6 +237,55 @@ internal sealed partial class LatticeBackupRestoreService
     }
 
     /// <summary>
+    /// Clears a shadow-forward marker a finished resize left on a reused restore
+    /// shadow's shards (issue #6390). A resize that moved the alias off the shadow
+    /// leaves its old shards forwarding in <see cref="ShadowForwardPhase.Rejecting"/>
+    /// and never clears them; once a restore of the same request points the alias
+    /// back at the shadow, that marker refuses every later resize or online
+    /// snapshot of the tree. Fails closed: a marker is cleared only while neither
+    /// the tree's resize coordinator (when it still names the shadow) nor the
+    /// shadow's snapshot coordinator is running. The caller holds the tree's alias
+    /// reservation and a system-origin scope.
+    /// </summary>
+    private async Task ClearStaleShadowForwardAsync(string targetTreeId, RoutingInfo shadowRouting)
+    {
+        var shadowPhysical = shadowRouting.PhysicalTreeId;
+        var shards = shadowRouting.Map.GetPhysicalShardIndices()
+            .Select(i => grainFactory.GetGrain<IShardRootGrain>($"{shadowPhysical}/{i}"))
+            .ToArray();
+        var markers = await Task.WhenAll(shards.Select(s => s.GetShadowForwardOperationIdAsync())).ConfigureAwait(false);
+        if (markers.All(m => m is null))
+        {
+            return;
+        }
+
+        var resize = grainFactory.GetGrain<ITreeResizeGrain>(targetTreeId);
+        var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(shadowPhysical);
+        if ((!await resize.IsIdleAsync().ConfigureAwait(false)
+                && await resize.ReferencesPhysicalTreeAsync(shadowPhysical).ConfigureAwait(false))
+            || !await snapshot.IsIdleAsync().ConfigureAwait(false))
+        {
+            throw new InvalidOperationException(
+                $"Cannot restore into shadow tree '{shadowPhysical}': a resize or snapshot that forwards its shards "
+                + "is still running. Retry once it completes.");
+        }
+
+        var clears = new List<Task>();
+        for (var i = 0; i < shards.Length; i++)
+        {
+            if (markers[i] is { } opId)
+            {
+                clears.Add(shards[i].ClearShadowForwardAsync(opId));
+            }
+        }
+
+        await Task.WhenAll(clears).ConfigureAwait(false);
+        logger.LogInformation(
+            "Cleared stale shadow-forward markers ({Operations}) on reused restore shadow {ShadowTreeId}.",
+            string.Join(",", markers.Where(m => m is not null).Distinct()), shadowPhysical);
+    }
+
+    /// <summary>
     /// Records on the shadow the copy its restore reverts to and when it committed,
     /// and returns that copy - or <see langword="null"/> when there is none. A
     /// commit resumed after its swap keeps what the first attempt recorded. The

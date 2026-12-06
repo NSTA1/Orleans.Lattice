@@ -596,6 +596,7 @@ internal sealed partial class LatticeBackupRestoreService(
             previousPhysical = targetEntry?.PhysicalTreeId ?? targetTreeId;
             shadowRouting = await grainFactory.GetGrain<ILattice>(shadowTreeId)
                 .GetRoutingAsync(cancellationToken).ConfigureAwait(false);
+            await ClearStaleShadowForwardAsync(targetTreeId, shadowRouting).ConfigureAwait(false);
         }
 
         // The shadow tree is always fresh, but freshness alone does not license the
