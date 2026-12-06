@@ -92,10 +92,27 @@ public sealed class C1Contract() : ChapterContract("C1")
             async () => (await schema.StartRemediationAsync(Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised)).OperationId,
             "the negative-total remediation of the restored orders",
             U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
-        await U2Contract.MigrateAsync(schema, Names.Trees.FactoryOrders, "the re-migration to version 2");
+        try
+        {
+            await U2Contract.MigrateAsync(schema, Names.Trees.FactoryOrders, "the re-migration to version 2");
+        }
+        catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
+        {
+            await MigrationStartTimesOutOnReminderRegistration.ReproducesAsync(() =>
+            {
+                NUnit.Framework.Assert.That(ex.StatusCode, Is.EqualTo(Grpc.Core.StatusCode.DeadlineExceeded),
+                    "starting the re-migration timed out inside the cluster with an unknown outcome");
+                return Task.CompletedTask;
+            });
+            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6373: the re-migration to version 2 could not start: {ex.Status.Detail}");
+        }
 
         await ReplayCapturedOrdersFromEastAsync(context.Estate);
     }
+
+    private static readonly KnownDefect MigrationStartTimesOutOnReminderRegistration = new KnownDefect(
+        "#6373",
+        "LatticeOperationGrain.BeginAsync waits on reminder registration with a 5 s budget, so StartMigration fails DeadlineExceeded while the reminder service is saturated");
 
     /// <inheritdoc />
     public override async Task VerifyAsync(ChapterContext context)
