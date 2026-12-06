@@ -8311,7 +8311,10 @@ internal sealed partial class BPlusLeafGrain
             (await GetOptionsAsync()).WalReplaySliceBudget,
             replayOwnership.Filter,
             ReplayReaderId,
-            DriveSliceReadDeadline.Value ?? Timeout.InfiniteTimeSpan,
+            // Issue #6447: a request-driven replay is bounded per read too. An
+            // unbounded read parked the replay turn on one stalled slice, and
+            // every data call queued behind its barrier for the activation's life.
+            DriveSliceReadDeadline.Value ?? ResolveDriveSliceReadDeadline(),
             replayOwnership.StampedShard);
 
         // Reuse the head the sweep-order pre-pass already probed when it has
