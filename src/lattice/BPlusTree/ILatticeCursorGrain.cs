@@ -57,6 +57,28 @@ internal interface ILatticeCursorGrain : IGrainWithStringKey
     Task OpenSnapshotAsync(string treeId, LatticeCursorSpec spec, LatticeSnapshotCoordinate coordinate);
 
     /// <summary>
+    /// Opens the cursor in zero-observable-writes snapshot mode and captures the
+    /// tree-wide coordinate itself (issue #6446). The capture - the frozen
+    /// per-shard baselines behind <see cref="OpenSnapshotAsync"/> - is unbounded
+    /// in the number of shards and can outlast one call's response timeout under
+    /// load, so this call starts it in the background, waits a bounded time, and
+    /// returns while it is still running. A page read issued before the capture
+    /// completes waits a bounded time and then returns an empty page with
+    /// <c>HasMore</c> set, so the caller's drain loop asks again; a capture fault
+    /// is rethrown by this call when it lands within the wait, and otherwise by
+    /// the next read.
+    /// <para>
+    /// Idempotent on the same <paramref name="treeId"/> / <paramref name="spec"/>
+    /// pair: a second call joins the capture in flight, or is a no-op on an open
+    /// cursor. A mismatch throws <see cref="InvalidOperationException"/>.
+    /// </para>
+    /// </summary>
+    /// <param name="treeId">The logical tree ID the cursor scans.</param>
+    /// <param name="spec">The scan specification. Must have <see cref="LatticeCursorSpec.ZeroObservableWrites"/> set.</param>
+    /// <param name="gateToken">The caller's snapshot decision-gate token, re-established around the capture; <see langword="null"/> for none.</param>
+    Task BeginSnapshotOpenAsync(string treeId, LatticeCursorSpec spec, Guid? gateToken);
+
+    /// <summary>
     /// Returns the next page of up to <paramref name="pageSize"/> keys.
     /// Valid only when the cursor was opened with
     /// <see cref="LatticeCursorKind.Keys"/>; throws
@@ -93,6 +115,15 @@ internal interface ILatticeCursorGrain : IGrainWithStringKey
     /// manifest's consistency cut.
     /// </summary>
     Task<LatticeSnapshotCoordinate> GetSnapshotCoordinateAsync();
+
+    /// <summary>
+    /// As <see cref="GetSnapshotCoordinateAsync"/>, but while a coordinate
+    /// capture started by <see cref="BeginSnapshotOpenAsync"/> is still running
+    /// after a bounded wait it returns <see langword="null"/> so the caller
+    /// polls (issue #6446); <see cref="GetSnapshotCoordinateAsync"/> throws
+    /// <see cref="InvalidOperationException"/> in that state.
+    /// </summary>
+    Task<LatticeSnapshotCoordinate?> TryGetSnapshotCoordinateAsync();
 
     /// <summary>
     /// Releases the in-memory snapshot leaves of a zero-observable-writes

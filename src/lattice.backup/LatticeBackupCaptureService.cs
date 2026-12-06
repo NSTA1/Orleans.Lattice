@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Orleans.Lattice.BPlusTree;
@@ -1095,7 +1096,8 @@ internal sealed class LatticeBackupCaptureService(
             var cursor = grainFactory.GetGrain<ILatticeCursorGrain>($"{treeId}/{cursorId}");
             try
             {
-                var coordinate = await cursor.GetSnapshotCoordinateAsync().ConfigureAwait(false);
+                var coordinate = await AwaitSnapshotCoordinateAsync(cursor, cursorId, cancellationToken)
+                    .ConfigureAwait(false);
                 return new PinnedTree(
                     scope, lattice, cursorId, cursor, coordinate, prepared.WalPartitionOffsets,
                     prepared.InScopeCount, prepared.PrepareElapsed + stopwatch.Elapsed);
@@ -1114,6 +1116,62 @@ internal sealed class LatticeBackupCaptureService(
             throw;
         }
     }
+
+    /// <summary>
+    /// Polls the cursor until its deferred snapshot open (#6446) captures the
+    /// coordinate. Each poll is bounded server-side; the loop as a whole is bounded
+    /// by the server's own prepare lifetime plus one read wait, and a poll that
+    /// answers "pending" without consuming its server-side wait is backed off
+    /// rather than re-issued immediately. Exceeding the bound fails closed with a
+    /// <see cref="TimeoutException"/>, which the caller turns into a closed cursor.
+    /// </summary>
+    internal static async Task<LatticeSnapshotCoordinate> AwaitSnapshotCoordinateAsync(
+        ILatticeCursorGrain cursor,
+        string cursorId,
+        CancellationToken cancellationToken,
+        TimeSpan? ceiling = null,
+        TimeSpan? minimumPollInterval = null)
+    {
+        var limit = ceiling ?? SnapshotCoordinateCeiling;
+        var minimum = minimumPollInterval ?? SnapshotCoordinateMinimumPollInterval;
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            var pollStarted = stopwatch.Elapsed;
+            var captured = await cursor.TryGetSnapshotCoordinateAsync().ConfigureAwait(false);
+            if (captured is { } coordinate)
+            {
+                return coordinate;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stopwatch.Elapsed >= limit)
+            {
+                throw new TimeoutException(
+                    $"The snapshot coordinate for cursor '{cursorId}' was not captured within {limit}.");
+            }
+
+            var pollElapsed = stopwatch.Elapsed - pollStarted;
+            if (pollElapsed < minimum)
+            {
+                await Task.Delay(minimum - pollElapsed, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The longest a capture waits for a deferred snapshot open: the server-side
+    /// prepare lifetime plus one pending-read wait.
+    /// </summary>
+    internal static readonly TimeSpan SnapshotCoordinateCeiling =
+        TimeSpan.Parse(ISystemLattice.SnapshotPrepareResponseTimeout, CultureInfo.InvariantCulture)
+        + LatticeCursorGrain.DefaultPendingOpenReadWait;
+
+    /// <summary>
+    /// The minimum spacing between coordinate polls, so a "pending" answer that
+    /// returns immediately does not become a hot spin.
+    /// </summary>
+    internal static readonly TimeSpan SnapshotCoordinateMinimumPollInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
     /// The second half of a full capture: streams the pinned snapshot to the sink,
