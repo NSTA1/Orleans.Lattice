@@ -92,7 +92,7 @@ public sealed partial class ClusterAreaTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(first.Kind, Is.EqualTo(AreaAvailabilityKind.Unavailable));
+            Assert.That(first, Is.EqualTo(AreaAvailability.Unchecked));
             Assert.That(second, Is.EqualTo(AreaAvailability.Visible));
         });
     }
