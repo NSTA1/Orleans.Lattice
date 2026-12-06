@@ -26,7 +26,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T5;
 /// east Online, west drained, and globex deleted. Each step checks the state first, so a run over
 /// an estate that already holds it re-screenshots the end state without repeating the change.
 /// </remarks>
-[JourneyChapter("T5", After = new[] { "T3" })]
+[JourneyChapter("T5", After = new[] { "T2", "T3" })]
 public sealed class T5Journey : JourneyChapter
 {
     /// <summary>The note a suspended tenant's own admins should see on its overview, once #6414 is fixed.</summary>
