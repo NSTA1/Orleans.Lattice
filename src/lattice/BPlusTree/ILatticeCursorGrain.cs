@@ -109,6 +109,24 @@ internal interface ILatticeCursorGrain : IGrainWithStringKey
     Task EvictSnapshotLeavesAsync(bool persist);
 
     /// <summary>
+    /// Makes durable the frozen baselines of one bounded slice of a
+    /// zero-observable-writes snapshot cursor's shards: those at positions
+    /// <paramref name="start"/> to <paramref name="start"/> +
+    /// <paramref name="maxShards"/> - 1 in ascending shard-index order. Lets a
+    /// caller flush a wide tree in several calls, each bounded in duration,
+    /// ahead of <see cref="EvictSnapshotLeavesAsync"/> with persist set, which
+    /// then finds every leaf already durable (issue #6378). Leaves the cursor's
+    /// own persisted marker untouched: only the evict call records it, once
+    /// every shard is durable. A no-op for a legacy coordinate with no baseline
+    /// token; throws <see cref="InvalidOperationException"/> on a cursor that is
+    /// not a snapshot cursor.
+    /// </summary>
+    /// <param name="start">Zero-based position of the first shard in the slice.</param>
+    /// <param name="maxShards">Maximum number of shards to flush; must be positive.</param>
+    /// <returns>The total number of shards in the snapshot (zero for a legacy coordinate).</returns>
+    Task<int> PersistSnapshotBaselineSliceAsync(int start, int maxShards);
+
+    /// <summary>
     /// Keeps a parked snapshot cursor alive while it waits to be read: slides the
     /// leak-guard TTL of every durable per-shard baseline
     /// (<see cref="LatticeOptions.SnapshotBaselineTtl"/>) and the cursor's own
