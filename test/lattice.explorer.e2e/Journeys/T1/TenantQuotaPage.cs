@@ -24,7 +24,7 @@ internal sealed class TenantQuotaPage(ShellPage shell)
     {
         await shell.GotoAsync($"/tenancy/{tenant}/quota");
         await Expect(shell.Page).ToHaveURLAsync(new Regex($"/tenancy/{Regex.Escape(tenant)}/quota$"));
-        await Expect(shell.Content.GetByRole(AriaRole.Button, new() { Name = "Edit quotas", Exact = true })).ToBeVisibleAsync();
+        await Expect(shell.Content.GetByRole(AriaRole.Button, new() { Name = "Edit quotas", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
     }
 
     /// <summary>Opens <b>Edit quotas</b> and fills its ceilings; a <see langword="null"/> ceiling is left blank.</summary>
