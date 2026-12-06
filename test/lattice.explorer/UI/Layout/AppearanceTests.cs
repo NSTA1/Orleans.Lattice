@@ -159,6 +159,32 @@ public sealed class AppearanceTests : ShellChromeTestContext
     }
 
     [Test]
+    public async Task A_change_is_announced_only_after_its_preference_is_remembered()
+    {
+        var preferences = Substitute.For<IExplorerShellPreferences>();
+        preferences.IsLoaded.Returns(true);
+        preferences.RestoreAsync(Arg.Any<ExplorerPreferenceKey>(), Arg.Any<string>(), Arg.Any<byte>(), Arg.Any<Func<string, byte, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(ExplorerPreferenceResolution<string>.Restored("dark")));
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        preferences.SetAsync(Arg.Any<ExplorerPreferenceKey>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        using var appearance = new ShellAppearance(new RecordingAppearanceApplier(), preferences, new ExplorerPreferenceCatalog());
+        await appearance.EnsureLoadedAsync();
+        var changes = 0;
+        appearance.Changed += () => changes++;
+
+        var setting = appearance.SetThemeAsync(ShellTheme.Paper);
+        var announcedBeforeWrite = changes;
+        write.SetResult();
+        await setting;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(announcedBeforeWrite, Is.Zero, "Changed must not be raised while the write is pending (#6440)");
+            Assert.That(changes, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
     public async Task Before_the_store_can_be_read_nothing_is_applied_and_a_later_load_retries()
     {
         var preferences = Substitute.For<IExplorerShellPreferences>();
