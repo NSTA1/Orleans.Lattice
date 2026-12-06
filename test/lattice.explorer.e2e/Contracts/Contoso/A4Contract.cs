@@ -9,7 +9,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Contoso;
 /// strict policy on <c>factory-orders</c>; versioning on in family
 /// <see cref="ContosoSchema.OrdersFamily"/> at target 1 (not strict), with
 /// <see cref="ContosoSchema.OrdersRegistrationJson"/> registered; and the line feed's invalid
-/// orders refused by the policy (a user-origin write that breaks a policy is refused, never
+/// orders armed once every silo enforces the policy, and refused by it (a user-origin write that breaks a policy is refused, never
 /// dead-lettered). U2 later revises the policy and advances the target to 2.
 /// </summary>
 public sealed class A4Contract() : ChapterContract("A4")
@@ -31,7 +31,9 @@ public sealed class A4Contract() : ChapterContract("A4")
         }
 
         // The line feed's next invalid order is refused by the policy, as every user-origin
-        // write that breaks it is; it counts the refusal.
+        // write that breaks it is; it counts the refusal. Its invalid orders are armed only once
+        // every silo enforces the policy, so none is stored (#6351).
+        await OrdersPolicyEnforcement.ArmLineFeedWhenEnforcedAsync(context.Estate);
         var feed = context.Estate.LineFeed;
         var invalid = (await feed.StatusAsync()).InvalidOrdersWritten;
         await feed.WaitUntilAsync(status => status.InvalidOrdersWritten > invalid, TimeSpan.FromMinutes(2));

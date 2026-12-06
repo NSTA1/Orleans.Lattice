@@ -8,6 +8,7 @@ public sealed partial class AppsGrpcRoundTripTests
     [TestCase("argument", StatusCode.InvalidArgument)]
     [TestCase("missing", StatusCode.NotFound)]
     [TestCase("precondition", StatusCode.FailedPrecondition)]
+    [TestCase("saturated", StatusCode.ResourceExhausted)]
     [TestCase("authorization", StatusCode.PermissionDenied)]
     [TestCase("tenant", StatusCode.PermissionDenied)]
     [TestCase("cancelled", StatusCode.Cancelled)]
@@ -21,6 +22,7 @@ public sealed partial class AppsGrpcRoundTripTests
             "argument" => new ArgumentException(secret),
             "missing" => new KeyNotFoundException(secret),
             "precondition" => new InvalidOperationException(secret),
+            "saturated" => new LatticeSaturatedException(secret),
             "authorization" => new LatticeAuthorizationDeniedException(secret),
             "tenant" => new LatticeTenantAccessDeniedException(secret),
             "cancelled" => new OperationCanceledException(secret),

@@ -352,23 +352,19 @@ internal sealed class JourneyPrometheus : IAsyncDisposable
         var staging = path + ".tmp";
         File.WriteAllText(staging, JsonSerializer.Serialize(_targets));
 
-        // On Windows a rename over a file another process has open without delete
-        // sharing is refused, and Prometheus (Go) opens its file_sd targets that way
-        // while it re-reads them on our previous write. Its read lasts milliseconds.
-        for (var attempt = 1; ; attempt++)
+        // On Windows the rename is refused while Prometheus's file watcher holds the target
+        // open for a read; that sharing violation is transient, so retry it within a bound.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (true)
         {
             try
             {
                 File.Move(staging, path, overwrite: true);
                 return;
             }
-            catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && attempt < 50)
+            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && DateTime.UtcNow < deadline)
             {
-                Thread.Sleep(20);
-            }
-            catch (IOException) when (OperatingSystem.IsWindows() && attempt < 50)
-            {
-                Thread.Sleep(20);
+                Thread.Sleep(50);
             }
         }
     }

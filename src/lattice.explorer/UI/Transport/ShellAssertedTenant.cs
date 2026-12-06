@@ -82,6 +82,54 @@ internal sealed class ShellAssertedTenant(ILatticeActiveTenantProvider? inner = 
     }
 
     /// <summary>
+    /// The name a listing for <paramref name="listingTenant"/> shows and addresses
+    /// <paramref name="treeId"/> by: under a tenant other than the reserved default,
+    /// its own tree's tenant-local name, so the composed id never reaches the page,
+    /// as in the Data area; otherwise the id unchanged.
+    /// </summary>
+    /// <param name="listingTenant">The tenant the listing is for, or <see langword="null"/>.</param>
+    /// <param name="treeId">A tree id the listing shows.</param>
+    /// <returns>The name to show and address.</returns>
+    public static string LocalName(string? listingTenant, string treeId)
+    {
+        ArgumentNullException.ThrowIfNull(treeId);
+        if (string.IsNullOrEmpty(listingTenant)
+            || string.Equals(listingTenant, ExplorerTenantTrees.DefaultTenantId, StringComparison.Ordinal))
+        {
+            return treeId;
+        }
+
+        var prefix = Qualify(listingTenant, string.Empty);
+        return treeId.Length > prefix.Length && treeId.StartsWith(prefix, StringComparison.Ordinal)
+            ? treeId[prefix.Length..]
+            : treeId;
+    }
+
+    /// <summary>
+    /// The id the cluster's reports name a tree a page scoped to
+    /// <paramref name="listingTenant"/> addresses as <paramref name="name"/>: the
+    /// name unchanged when the listing shows it, the tenant's qualified id for a
+    /// tenant-local name, and <see langword="null"/> when the page may not name the
+    /// tree at all (another tenant's tree, or a system tree), so it fails closed.
+    /// </summary>
+    /// <param name="listingTenant">The tenant the page is scoped to, or <see langword="null"/>.</param>
+    /// <param name="name">The tree name the page addresses.</param>
+    /// <returns>The reported id, or <see langword="null"/>.</returns>
+    public static string? ReportedId(string? listingTenant, string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if (!Names(listingTenant, name))
+        {
+            return null;
+        }
+
+        return Lists(listingTenant, name) ? name : Qualify(listingTenant!, name);
+    }
+
+    private static string Qualify(string tenant, string localName) =>
+        $"{ExplorerTenantTrees.SegmentPrefix}{tenant}/{localName}";
+
+    /// <summary>
     /// The tenant a tenant-scoped listing read through <paramref name="provider"/>
     /// is for: <see langword="null"/> with tenancy off (no provider is registered),
     /// otherwise the asserted tenant, or the reserved default tenant when none is

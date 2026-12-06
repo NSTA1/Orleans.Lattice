@@ -56,16 +56,16 @@ else
              CaptionHidden="true"
              RowKey="@(row => row.TreeId)"
              Virtualize="@(_filtered.Count > ReplicationLinkTable.VirtualizeThreshold)"
-             DetailTitle="@(row => row.TreeId)">
+             DetailTitle="@(row => Data.DisplayNameOf(row.TreeId))">
         <ChildContent>
             <LtColumn TItem="ReplicationTreeRow" Title="Tree" RowHeader="true" Mono="true" SortBy="@(row => row.TreeId)">
                 @if (TreeHref(context.TreeId) is { } href)
                 {
-                    <a href="@href">@context.TreeId</a>
+                    <a href="@href">@Data.DisplayNameOf(context.TreeId)</a>
                 }
                 else
                 {
-                    @context.TreeId
+                    @Data.DisplayNameOf(context.TreeId)
                 }
             </LtColumn>
             <LtColumn TItem="ReplicationTreeRow" Title="State" SortBy="@(row => row.Entry.Enabled ? 0 : 1)">
@@ -85,14 +85,14 @@ else
         </ChildContent>
         <CompactRow>
             <LtCompactRow Mono="true">
-                <Primary>@context.TreeId</Primary>
+                <Primary>@Data.DisplayNameOf(context.TreeId)</Primary>
                 <State>@RenderState(context)</State>
                 <Secondary>@CompactSummary(context)</Secondary>
             </LtCompactRow>
         </CompactRow>
         <Detail>
             <LtDefinitionList>
-                <LtDefinition Term="Tree" Mono="true">@context.TreeId</LtDefinition>
+                <LtDefinition Term="Tree" Mono="true">@Data.DisplayNameOf(context.TreeId)</LtDefinition>
                 <LtDefinition Term="State">@RenderState(context)</LtDefinition>
                 <LtDefinition Term="Merge mode">@ReplicationFormat.MergeMode(context.Entry.Mode)</LtDefinition>
                 <LtDefinition Term="Enrolment">@ReplicationFormat.Source(context.Entry.Source)</LtDefinition>
@@ -159,11 +159,11 @@ else
                       OpenChanged="OnDisableOpenChanged"
                       Title="Disable replication"
                       ObjectKind="tree"
-                      ObjectName="@(_disableRow?.TreeId ?? string.Empty)"
+                      ObjectName="@(_disableRow is { } named ? Data.DisplayNameOf(named.TreeId) : string.Empty)"
                       ConfirmText="Disable replication"
                       OnConfirm="DisableAsync">
     <p>
-        New changes to <code class="lt-shell-mono">@_disableRow?.TreeId</code> stop replicating. Data already on peer
+        New changes to <code class="lt-shell-mono">@(_disableRow is { } shown ? Data.DisplayNameOf(shown.TreeId) : null)</code> stop replicating. Data already on peer
         regions is not removed, and the tree keeps its merge mode, so a later enable resumes under the same mode.
     </p>
     @if (_disableRow?.Entry.Source == ReplicationEnrollmentSource.RuntimeAndStatic)
@@ -231,11 +231,11 @@ else
         {
             if (row.Entry.Enabled)
             {
-                <LtButton Variant="LtButtonVariant.Destructive" Disabled="_busy" OnClick="() => OpenDisable(row)" aria-label="@($"Disable replication for {row.TreeId}")">Disable</LtButton>
+                <LtButton Variant="LtButtonVariant.Destructive" Disabled="_busy" OnClick="() => OpenDisable(row)" aria-label="@($"Disable replication for {Data.DisplayNameOf(row.TreeId)}")">Disable</LtButton>
             }
             else
             {
-                <LtButton Disabled="_busy" OnClick="() => OpenEnableFor(row)" aria-label="@($"Enable replication for {row.TreeId}")">Enable</LtButton>
+                <LtButton Disabled="_busy" OnClick="() => OpenEnableFor(row)" aria-label="@($"Enable replication for {Data.DisplayNameOf(row.TreeId)}")">Enable</LtButton>
             }
         }
     };

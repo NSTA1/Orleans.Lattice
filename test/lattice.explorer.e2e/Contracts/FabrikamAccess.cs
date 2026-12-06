@@ -28,6 +28,12 @@ public static class FabrikamAccess
     /// </summary>
     public static TenantQuotasDescriptor AcmeQuotas { get; } = new() { MaxTreeCount = 5, MaxBytes = 1L << 30, BurstPercent = 0 };
 
+    /// <summary>
+    /// acme's quotas once T7 has raised the tree ceiling to 6 so the task board's tree fits
+    /// beside T2's five; the storage ceiling and the zero burst are unchanged.
+    /// </summary>
+    public static TenantQuotasDescriptor AcmeQuotasAfterT7 { get; } = new() { MaxTreeCount = 6, MaxBytes = 1L << 30, BurstPercent = 0 };
+
     /// <summary>globex's quotas (T1): 2 trees.</summary>
     public static TenantQuotasDescriptor GlobexQuotas { get; } = new() { MaxTreeCount = 2 };
 
@@ -90,10 +96,13 @@ public static class FabrikamAccess
     public static PinnedRule GiaReadAcmeInventory { get; } = User(
         Names.Rules.GiaReadAcmeInventory, Personas.Gia.Id, Names.Trees.AcmeInventoryQualified, ContosoAccess.ReadOps | LatticeOperation.Write);
 
-    /// <summary>acme's tenant rule (T2): <c>acme-analysts</c> reads every acme tree.</summary>
+    /// <summary>
+    /// acme's tenant rule (T2): <c>acme-analysts</c> reads every acme tree. Its id is the one the
+    /// Explorer's rule editor suggests for that subject and scope, which T2 accepts.
+    /// </summary>
     public static TenantRuleDraft AcmeAnalystsRead { get; } = new()
     {
-        RuleId = "acme-analysts-read",
+        RuleId = "allow-acme-analysts-all-trees",
         SubjectId = Names.Groups.AcmeAnalysts,
         SubjectKind = TenantSubjectKind.TenantGroup,
         ScopeKind = TenantRuleScopeKind.TenantWide,

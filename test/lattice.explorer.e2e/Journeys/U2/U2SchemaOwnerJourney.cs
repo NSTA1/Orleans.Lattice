@@ -1,5 +1,7 @@
 using Microsoft.Playwright;
+using Orleans.Lattice.Api.Schema.Grpc;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Checkpoints;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
@@ -125,7 +127,7 @@ public sealed class U2SchemaOwnerJourney : JourneyChapter
         await U2Step.RunAsync(sam, 4, "Dead letters: none", async step =>
         {
             await schema.ChooseTabAsync("dead-letters");
-            await Expect(schema.Panel.Locator(".lt-schema-status[role=status]")).ToHaveTextAsync("0 dead letters.");
+            await Expect(schema.Panel.Locator(".lt-schema-status[role=status]")).ToHaveTextAsync("0 dead letters.", new() { Timeout = PanelSettled.BoundMs });
             await Expect(schema.Panel.GetByRole(AriaRole.Heading, new() { Name = "No dead letters", Exact = true })).ToBeVisibleAsync();
             await Expect(schema.Button("Load dead letters")).ToBeDisabledAsync();
             await step.SubstepAsync("empty", "No dead letters: every invalid write so far was refused, so there is nothing to load");
@@ -136,7 +138,7 @@ public sealed class U2SchemaOwnerJourney : JourneyChapter
             await schema.ChooseTabAsync("policy");
             await schema.OpenRuleBuilderAsync(existing: true);
             await Expect(schema.RuleSentences).ToHaveCountAsync(2);
-            await Expect(schema.RuleBuilder.Locator(".lt-schema-rulebuilder__aside")).ToContainTextAsync($"The first 100 values of {orders} in key order, of more.");
+            await Expect(schema.RuleBuilder.Locator(".lt-schema-rulebuilder__aside")).ToContainTextAsync($"The first 100 values of {orders} in key order, of more.", new() { Timeout = PanelSettled.BoundMs });
             Coverage.Hit("use-case:schema/limits");
             await step.SubstepAsync("builder", "Edit policy: A4's two rules as sentences, checked against the documented sample, the first 100 orders in key order");
 
@@ -218,7 +220,7 @@ public sealed class U2SchemaOwnerJourney : JourneyChapter
         {
             await sam.Shell.GotoAsync($"/data/{orders}?key={Uri.EscapeDataString(Names.Orders.Order233)}");
             var entry = sam.Shell.Content.Locator("section.lt-data-entry");
-            await Expect(entry.Locator("pre.lt-data-value")).ToContainTextAsync("total");
+            await Expect(entry.Locator("pre.lt-data-value")).ToContainTextAsync("total", new() { Timeout = PanelSettled.BoundMs });
             await step.SubstepAsync("data-read-only", "sam reads order/000233 in Data, but is offered no way to change it");
 
             // A write affordance is drawn once the cluster grants it; give the probe time to answer first.
@@ -251,46 +253,38 @@ public sealed class U2SchemaOwnerJourney : JourneyChapter
             await schema.CommitRuleAsync("Add rule", rules: 1);
 
             await ContractCalls.PutRuleAsync(olivia.Auth, narrowed);
-            await WaitForPolicyRightAsync(samSchema, archive, granted: false);
+            await WaitForPolicyRightAsync(context.Estate, archive, granted: false);
             await schema.RuleBuilder.GetByRole(AriaRole.Button, new() { Name = "Save policy", Exact = true }).ClickAsync();
-            await Expect(schema.RuleBuilder.GetByRole(AriaRole.Alert)).ToHaveTextAsync("You are not permitted to set the policy.");
+            await Expect(schema.RuleBuilder.GetByRole(AriaRole.Alert)).ToHaveTextAsync("You are not permitted to set the policy.", new() { Timeout = PanelSettled.BoundMs });
             await step.SubstepAsync("refused", "olivia narrows sam's grant while his editor is open: the cluster refuses the save, and the editor says so");
 
             await schema.RuleBuilder.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
             Assert.That(await samSchema.GetPolicyAsync(archive), Is.Null, "the refused save stored nothing");
             await schema.OpenTreeAsync(archive);
-            await Expect(schema.Panel.GetByRole(AriaRole.Heading, new() { Name = "No policy", Exact = true })).ToBeVisibleAsync();
+            await Expect(schema.Panel.GetByRole(AriaRole.Heading, new() { Name = "No policy", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             await Expect(schema.Button("Set a policy")).ToHaveCountAsync(0);
             await step.SubstepAsync("read-only", "Read afresh, the archive's policy is read-only for sam");
 
             await ContractCalls.PutRuleAsync(olivia.Auth, granted);
             Assert.That(await ContractCalls.RuleHoldsAsync(olivia.Auth, granted), Is.True, "sam's grant on the archive is restored as A2 wrote it");
-            await WaitForPolicyRightAsync(samSchema, archive, granted: true);
+            await WaitForPolicyRightAsync(context.Estate, archive, granted: true);
             await schema.OpenTreeAsync(archive);
-            await Expect(schema.Button("Set a policy")).ToBeVisibleAsync();
+            await Expect(schema.Button("Set a policy")).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             await step.SubstepAsync("restored", "With the grant restored, sam may set the archive's policy again");
             Coverage.Hit("use-case:schema/server-authority");
         });
     }
 
     /// <summary>
-    /// Waits until the cluster answers sam's capability probe on <paramref name="tree"/> with
-    /// the policy right <paramref name="granted"/> or not, several times running, so every silo
-    /// has the rule change.
+    /// Waits until every silo answers sam's capability probe on <paramref name="tree"/> with
+    /// the policy right <paramref name="granted"/> or not. The policy snapshot converges per
+    /// silo and the gateway may route sam's save to any of them, so agreement through the
+    /// gateway alone proves nothing about the silo the save lands on.
     /// </summary>
-    private static async Task WaitForPolicyRightAsync(Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema, string tree, bool granted)
-    {
-        var agreed = 0;
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (agreed < 4)
-        {
-            agreed = (await schema.ProbeCapabilitiesAsync(tree)).CanManagePolicy == granted ? agreed + 1 : 0;
-            if (clock.Elapsed > TimeSpan.FromMinutes(1))
-            {
-                Assert.Fail($"sam's policy right on {tree} did not become {granted} within a minute.");
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
-        }
-    }
+    private static Task WaitForPolicyRightAsync(JourneyEstate estate, string tree, bool granted) =>
+        ContractWait.UntilEverySiloAsync(
+            $"sam's policy right on {tree} to be {granted}",
+            estate,
+            Personas.Sam.Id,
+            async invoker => (await LatticeSchemaApiGrpcClient.Create(invoker, JourneyEstate.Serialization).ProbeCapabilitiesAsync(tree)).CanManagePolicy == granted);
 }

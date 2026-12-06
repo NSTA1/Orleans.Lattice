@@ -35,6 +35,7 @@ public partial class SchemaDeadLettersPanel : IDisposable
     private string CountText => _count switch
     {
         null when _loading => "Counting the dead letters...",
+        null when _error is not null => "The dead letters were not counted.",
         null => string.Empty,
         { } count when _entries is { } entries && entries.Count < count => $"{SchemaFormat.Count(count, "dead letter")}; showing the first {entries.Count.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}.",
         { } count => SchemaFormat.Count(count, "dead letter") + ".",
@@ -87,6 +88,7 @@ public partial class SchemaDeadLettersPanel : IDisposable
         }
         catch (Exception exception)
         {
+            _count = null;
             _error = SchemaFailure.Describe(exception, "count the dead letters");
         }
         finally

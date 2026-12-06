@@ -11,7 +11,7 @@ internal sealed partial class SchemaPage
     /// <param name="target">The target version.</param>
     public async Task ExpectVersionedAsync(uint family, uint target)
     {
-        await Expect(Definition(Panel, "Schema family")).ToHaveTextAsync(family.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await Expect(Definition(Panel, "Schema family")).ToHaveTextAsync(family.ToString(System.Globalization.CultureInfo.InvariantCulture), new() { Timeout = PanelSettled.BoundMs });
         await Expect(Definition(Panel, "Target version")).ToHaveTextAsync(target.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
