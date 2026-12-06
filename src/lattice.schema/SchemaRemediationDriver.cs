@@ -122,6 +122,40 @@ internal static class SchemaRemediationDriver
     internal const int MaxConsecutiveSliceTimeouts = 5;
 
     /// <summary>
+    /// How many slices in a row may be refused by storage saturation before the
+    /// driver gives up and rethrows the refusal (issue #6329). A slice that
+    /// completes resets the count. Each refusal is followed by a backoff delay.
+    /// </summary>
+    internal const int MaxConsecutiveSliceSaturations = 8;
+
+    /// <summary>
+    /// The failure text of a storage call the WAL saturation signal short-circuited
+    /// (the Azure Table provider's synthetic 503), matched on the message because
+    /// the schema package takes no dependency on the storage provider.
+    /// </summary>
+    internal const string WalSaturationShortCircuitText = "WAL saturation signal short-circuited";
+
+    /// <summary>
+    /// Whether <paramref name="exception"/>, or any exception in its inner chain, is
+    /// a transient storage-saturation refusal: a <see cref="LatticeSaturatedException"/>,
+    /// or a storage call the WAL saturation signal short-circuited (issue #6329).
+    /// </summary>
+    /// <param name="exception">The fault a slice raised.</param>
+    internal static bool IsSliceSaturation(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is LatticeSaturatedException
+                || current.Message.Contains(WalSaturationShortCircuitText, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Drives <paramref name="accepted"/> to a terminal report.
     /// </summary>
     /// <param name="grain">The tree's remediation coordinator.</param>
@@ -141,16 +175,28 @@ internal static class SchemaRemediationDriver
     /// <see cref="MaxConsecutiveSliceTimeouts"/> slices in a row timed out; the inner
     /// exception is the last timeout.
     /// </exception>
+    /// <exception cref="LatticeSaturatedException">
+    /// <see cref="MaxConsecutiveSliceSaturations"/> slices in a row were refused by
+    /// storage saturation (<see cref="IsSliceSaturation"/>); the last refusal is
+    /// rethrown unchanged, whatever its type.
+    /// </exception>
+    /// <param name="saturationBackoff">
+    /// The delays between slices refused by saturation, the last repeated;
+    /// <see cref="AliasWaitBackoff"/> by default.
+    /// </param>
     internal static async Task<LatticeSchemaRemediationReport> DriveAsync(
         ILatticeSchemaRemediationGrain grain,
         LatticeSchemaRemediationReport accepted,
         ILatticeOperationProgress? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<TimeSpan>? saturationBackoff = null)
     {
         ArgumentNullException.ThrowIfNull(grain);
+        saturationBackoff ??= AliasWaitBackoff;
         var report = accepted;
         var followed = report.OperationId;
         var consecutiveTimeouts = 0;
+        var consecutiveSaturations = 0;
         if (progress is not null && report.InProgress)
         {
             await ReportAsync(progress, report, phaseTotal: null, cancellationToken).ConfigureAwait(false);
@@ -180,6 +226,34 @@ internal static class SchemaRemediationDriver
                     ? await grain.RunSliceAsync().ConfigureAwait(false)
                     : await grain.RunSliceAsync(followed).ConfigureAwait(false);
                 consecutiveTimeouts = 0;
+                consecutiveSaturations = 0;
+            }
+            catch (Exception ex) when (ex is not TimeoutException && IsSliceSaturation(ex))
+            {
+                // Storage refused the slice under saturation (issue #6329). Like a
+                // timeout, the slice banked its cursor before it faulted and its writes
+                // are idempotent, so back off to let the WAL drain and re-run it.
+                if (++consecutiveSaturations >= MaxConsecutiveSliceSaturations)
+                {
+                    throw;
+                }
+
+                var delay = saturationBackoff.Count == 0
+                    ? TimeSpan.Zero
+                    : saturationBackoff[Math.Min(consecutiveSaturations - 1, saturationBackoff.Count - 1)];
+                if (delay > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // Fall through: the loop head cancels the followed remediation.
+                    }
+                }
+
+                continue;
             }
             catch (TimeoutException ex)
             {
