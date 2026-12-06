@@ -447,7 +447,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             // #4526) may be taken over by a different source: the new
             // bootstrap re-drains the whole tree, which is what lifts the
             // fence. Anything still running refuses.
-            if (state.State.Phase != LatticeBootstrapState.Failed)
+            if (state.State.Phase != LatticeBootstrapState.Failed || IsShadowCopyDiscardPending)
             {
                 throw new InvalidOperationException(
                     $"A bootstrap is already in progress for tree '{treeName}' from source cluster " +
@@ -563,6 +563,11 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             await RedriveShadowCutoverIfDueAsync().ConfigureAwait(true);
             return;
         }
+        if (IsShadowCopyDiscardPending)
+        {
+            await RetryShadowCopyDiscardIfDueAsync().ConfigureAwait(true);
+            return;
+        }
 
         try
         {
@@ -632,22 +637,30 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             // A fence armed before any entry was applied hides nothing and is
             // lifted; if that lift fails the fence is kept and re-driven too,
             // so no fence is ever left up without a coordinator to lift it.
-            var shadowCopyAuthoritative = state.State.UseShadowCopy
-                && await IsShadowCopyAuthoritativeAsync().ConfigureAwait(true);
-            if (state.State.UseShadowCopy && !shadowCopyAuthoritative && state.State.ShadowCopyTreeId is not null)
+            // Issue #6340: the shadow-copy cleanup below is best-effort. A
+            // fault in it must never escape before the Failed pivot persists,
+            // or the bootstrap is stranded mid-phase with InProgress=true and
+            // every re-seed is suppressed. A cleanup that cannot finish keeps
+            // the copy recorded and is retried on the redrive backoff.
+            var shadowCopyAuthoritative = false;
+            var discardPending = false;
+            if (state.State.UseShadowCopy && state.State.ShadowCopyTreeId is not null)
             {
-                await _grainFactory.GetGrain<ITreeResizeGrain>(TreeName)
-                    .AbortBootstrapCopyAsync(state.State.OperationId)
-                    .ConfigureAwait(true);
-                await _grainFactory.GetGrain<IReplicationHighWaterMarkGrain>(TreeName)
-                    .ClearBootstrapFloorAsync(CancellationToken.None)
-                    .ConfigureAwait(true);
-                state.State.ShadowCopyTreeId = null;
-                state.State.ShadowCopyCutoverComplete = false;
-            }
-            else if (shadowCopyAuthoritative)
-            {
-                state.State.ShadowCopyCutoverComplete = true;
+                switch (await TryDiscardShadowCopyAsync().ConfigureAwait(true))
+                {
+                    case ShadowCopyDiscardOutcome.Authoritative:
+                        shadowCopyAuthoritative = true;
+                        state.State.ShadowCopyCutoverComplete = true;
+                        break;
+                    case ShadowCopyDiscardOutcome.Pending:
+                        discardPending = true;
+                        state.State.ShadowCopyCutoverComplete = false;
+                        break;
+                    default:
+                        state.State.ShadowCopyTreeId = null;
+                        state.State.ShadowCopyCutoverComplete = false;
+                        break;
+                }
             }
 
             var keepFence = state.State.ReadFenceArmed && state.State.ImportApplied;
@@ -655,7 +668,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             {
                 keepFence = !await TryLiftReadFenceAsync().ConfigureAwait(true);
             }
-            var retryShadowCutover = shadowCopyAuthoritative;
+            var retryShadowCutover = shadowCopyAuthoritative || discardPending;
 
             state.State.Phase = LatticeBootstrapState.Failed;
             state.State.InProgress = keepFence || retryShadowCutover;
@@ -709,6 +722,12 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
                     {
                         Logger.LogWarning(
                             "Bootstrap of tree '{TreeName}' from source '{SourceClusterId}' failed after applying part of the snapshot; the tree stays read-fenced (reads throw LatticeTreeBootstrappingException) and the bootstrap is re-driven automatically at {NextRedriveAtUtc:o}",
+                            TreeName, state.State.SourceClusterId, new DateTime(state.State.NextRedriveAtUtcTicks, DateTimeKind.Utc));
+                    }
+                    else if (discardPending)
+                    {
+                        Logger.LogWarning(
+                            "Bootstrap of tree '{TreeName}' from source '{SourceClusterId}' failed and its shadow copy could not be discarded yet; the discard is retried automatically at {NextRedriveAtUtc:o}",
                             TreeName, state.State.SourceClusterId, new DateTime(state.State.NextRedriveAtUtcTicks, DateTimeKind.Utc));
                     }
                     else
@@ -784,6 +803,145 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         Logger.LogWarning(
             "Re-driving published shadow bootstrap handoff for tree '{TreeName}' from source '{SourceClusterId}' (attempt {Attempt})",
             TreeName, state.State.SourceClusterId, state.State.RedriveAttempts);
+    }
+
+    /// <summary>
+    /// Whether a failed bootstrap is held in progress only to discard a shadow
+    /// copy whose earlier discard faulted (issue #6340).
+    /// </summary>
+    private bool IsShadowCopyDiscardPending =>
+        state.State.Phase == LatticeBootstrapState.Failed
+        && state.State.InProgress
+        && state.State.UseShadowCopy
+        && !state.State.ShadowCopyCutoverComplete
+        && state.State.ShadowCopyTreeId is not null;
+
+    /// <summary>
+    /// Retries a pending shadow-copy discard once its backoff has elapsed. A
+    /// completed discard releases the bootstrap so a re-seed can start again; a
+    /// copy found authoritative is handed to the cutover re-drive instead.
+    /// </summary>
+    private async Task RetryShadowCopyDiscardIfDueAsync()
+    {
+        if (DateTime.UtcNow.Ticks < state.State.NextRedriveAtUtcTicks)
+        {
+            return;
+        }
+
+        var prevAttempts = state.State.RedriveAttempts;
+        var prevInProgress = state.State.InProgress;
+        var prevNextRedriveAt = state.State.NextRedriveAtUtcTicks;
+        var prevShadowCopyTreeId = state.State.ShadowCopyTreeId;
+        var prevShadowCopyCutoverComplete = state.State.ShadowCopyCutoverComplete;
+
+        var outcome = await TryDiscardShadowCopyAsync().ConfigureAwait(true);
+        switch (outcome)
+        {
+            case ShadowCopyDiscardOutcome.Discarded:
+                state.State.ShadowCopyTreeId = null;
+                state.State.InProgress = false;
+                break;
+            case ShadowCopyDiscardOutcome.Authoritative:
+                state.State.ShadowCopyCutoverComplete = true;
+                break;
+            default:
+                state.State.RedriveAttempts = prevAttempts + 1;
+                state.State.NextRedriveAtUtcTicks =
+                    DateTime.UtcNow.Ticks + ComputeBackoff(state.State.RedriveAttempts + 1, RedriveInitialDelay, RedriveMaxDelay).Ticks;
+                break;
+        }
+
+        try
+        {
+            await state.WriteStateAsync().ConfigureAwait(true);
+        }
+        catch
+        {
+            state.State.RedriveAttempts = prevAttempts;
+            state.State.InProgress = prevInProgress;
+            state.State.NextRedriveAtUtcTicks = prevNextRedriveAt;
+            state.State.ShadowCopyTreeId = prevShadowCopyTreeId;
+            state.State.ShadowCopyCutoverComplete = prevShadowCopyCutoverComplete;
+            throw;
+        }
+
+        if (outcome == ShadowCopyDiscardOutcome.Discarded)
+        {
+            Logger.LogInformation(
+                "Discarded the shadow copy of failed bootstrap for tree '{TreeName}' from source '{SourceClusterId}'; a re-seed can start again",
+                TreeName, state.State.SourceClusterId);
+            await CompleteCoordinatorAsync().ConfigureAwait(true);
+        }
+    }
+
+    /// <summary>
+    /// Discards the recorded shadow copy and clears the bootstrap floor without
+    /// letting a fault escape (issue #6340). Returns
+    /// <see cref="ShadowCopyDiscardOutcome.Pending"/> when the authority check,
+    /// the discard, or the floor clear faulted, so the caller keeps the copy
+    /// recorded and retries.
+    /// </summary>
+    private async Task<ShadowCopyDiscardOutcome> TryDiscardShadowCopyAsync()
+    {
+        try
+        {
+            if (await IsShadowCopyAuthoritativeAsync().ConfigureAwait(true))
+            {
+                return ShadowCopyDiscardOutcome.Authoritative;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "Could not resolve whether the shadow copy of tree '{TreeName}' is authoritative; its discard is retried",
+                TreeName);
+            return ShadowCopyDiscardOutcome.Pending;
+        }
+
+        try
+        {
+            await _grainFactory.GetGrain<ITreeResizeGrain>(TreeName)
+                .AbortBootstrapCopyAsync(state.State.OperationId)
+                .ConfigureAwait(true);
+        }
+        catch (InvalidOperationException ex)
+        {
+            // A deterministic refusal (the copy belongs to another operation,
+            // or was already cut over) will not succeed on retry.
+            Logger.LogWarning(ex,
+                "The shadow copy of tree '{TreeName}' refused its discard; it is abandoned",
+                TreeName);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "Could not discard the shadow copy of tree '{TreeName}'; the discard is retried",
+                TreeName);
+            return ShadowCopyDiscardOutcome.Pending;
+        }
+
+        try
+        {
+            await _grainFactory.GetGrain<IReplicationHighWaterMarkGrain>(TreeName)
+                .ClearBootstrapFloorAsync(CancellationToken.None)
+                .ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "Could not clear the bootstrap floor of tree '{TreeName}' after discarding its shadow copy; the clear is retried",
+                TreeName);
+            return ShadowCopyDiscardOutcome.Pending;
+        }
+
+        return ShadowCopyDiscardOutcome.Discarded;
+    }
+
+    private enum ShadowCopyDiscardOutcome
+    {
+        Discarded,
+        Authoritative,
+        Pending,
     }
 
     private async Task<bool> EnsureShadowCopyReadyAsync()
