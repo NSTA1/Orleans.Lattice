@@ -322,7 +322,7 @@ internal sealed class TreeResizeGrain(
         {
             return Task.FromException<bool>(new InvalidOperationException(
                 $"Bootstrap copy operation '{operationId}' for tree '{TreeId}' was superseded by another "
-                + "alias change while it drained; it cannot be cut over and must be discarded."));
+                + "alias change while it drained. " + BootstrapCopySupersession.RefusalMarker));
         }
 
         var durable = DurableResizeState;
@@ -671,7 +671,7 @@ internal sealed class TreeResizeGrain(
         {
             refusal = await ShardMigrationResizeInterlock.FindMigratingShardAsync(grainFactory, currentPhysical, shardIndices)
                 is { } migrating
-                ? $"A shard split or consolidation is in progress on shard {migrating} of tree '{TreeId}'; resize refused until it completes."
+                ? $"{ShardMigrationResizeInterlock.MigrationInProgressRefusalPrefix} on shard {migrating} of tree '{TreeId}'; resize refused until it completes."
                 : await TreeBootstrapReadFence.FindFencedShardAsync(grainFactory, currentPhysical, shardIndices) is { } fenced
                     ? $"A snapshot bootstrap is draining into tree '{TreeId}' (shard {fenced} is read-fenced); resize refused until the bootstrap completes."
                     : null;
@@ -1902,7 +1902,8 @@ internal sealed class TreeResizeGrain(
             await ReleaseAliasAsync();
             throw new InvalidOperationException(
                 $"Bootstrap copy operation '{operationId}' for tree '{TreeId}' was taken from physical tree "
-                + $"'{state.State.OldPhysicalTreeId}', but the tree now resolves to '{current}'; another alias change superseded the copy.");
+                + $"'{state.State.OldPhysicalTreeId}', but the tree now resolves to '{current}'; another alias change superseded the copy. "
+                + BootstrapCopySupersession.RefusalMarker);
         }
     }
 
