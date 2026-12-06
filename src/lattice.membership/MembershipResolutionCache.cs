@@ -41,6 +41,7 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
     internal const int MaxCachedSubjects = 4096;
 
     private readonly ConcurrentDictionary<MembershipCacheKey, Entry> _entries = new();
+    private readonly ConcurrentDictionary<MembershipCacheKey, InFlight> _inFlight = new();
     private readonly TimeProvider _timeProvider;
     private readonly IOptionsMonitor<LatticeMembershipOptions> _options;
     private IDisposable? _optionsChange;
@@ -134,12 +135,111 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
         }
 
         // No live entry: this is the authoritative cache miss - the resolver is
-        // about to run - so it is counted here rather than in TryGetCached.
+        // about to run or be joined - so it is counted here rather than in
+        // TryGetCached.
         LatticeMembershipMetrics.RecordResolutionCacheMiss();
 
-        var generation = Interlocked.Read(ref _generation);
-        var resolved = await resolver(cancellationToken).ConfigureAwait(false);
+        // Single-flight (#6367): concurrent misses for one key share a single
+        // resolution instead of each fanning out to the directory. Without it, a
+        // flush (a membership write, or an epoch move on a silo loss) turns every
+        // in-flight request into its own closure walk, the directory shards
+        // saturate, the walks time out, nothing is cached, and the storm
+        // sustains itself. A miss joins a flight only when the flight began in
+        // the current generation, so a resolution started before a flush is
+        // never served to a caller that arrived after it.
+        var flight = JoinOrStartFlight(cacheKey);
+        if (flight.IsLeader)
+        {
+            _ = RunFlightAsync(cacheKey, flight.Flight, resolver, now, ttl);
+        }
 
+        // Each caller observes the shared resolution under its own token, so
+        // one caller cancelling never fails the others.
+        var shared = await flight.Flight.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return shared.Subject;
+    }
+
+    /// <summary>
+    /// Joins the in-flight resolution for <paramref name="cacheKey"/> when it was
+    /// started in the current generation, otherwise installs a new one.
+    /// </summary>
+    private (InFlight Flight, bool IsLeader) JoinOrStartFlight(in MembershipCacheKey cacheKey)
+    {
+        // Cold path only: a miss already pays for a directory resolution, and the
+        // flight record plus its completion source are the price of coalescing.
+        InFlight? created = null;
+        while (true)
+        {
+            var generation = Interlocked.Read(ref _generation);
+            if (_inFlight.TryGetValue(cacheKey, out var existing))
+            {
+                if (existing.Generation == generation)
+                {
+                    return (existing, false);
+                }
+
+                created = created is { } c && c.Generation == generation ? c : new InFlight(generation);
+                if (_inFlight.TryUpdate(cacheKey, created, existing))
+                {
+                    return (created, true);
+                }
+
+                continue;
+            }
+
+            created = created is { } c2 && c2.Generation == generation ? c2 : new InFlight(generation);
+            if (_inFlight.TryAdd(cacheKey, created))
+            {
+                return (created, true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs the shared resolution for <paramref name="flight"/>, caches the result
+    /// when no flush has happened since the flight began, and completes every
+    /// caller waiting on it. Never throws: a resolver fault is delivered to every
+    /// waiter and caches nothing.
+    /// </summary>
+    private async Task RunFlightAsync(
+        MembershipCacheKey cacheKey,
+        InFlight flight,
+        Func<CancellationToken, ValueTask<ResolvedSubject>> resolver,
+        DateTimeOffset now,
+        TimeSpan ttl)
+    {
+        // The flight is withdrawn before it completes, so a caller that arrives
+        // after the outcome is decided starts afresh (or hits the cache) rather
+        // than joining a finished - possibly faulted - flight. Removal is of
+        // exactly this flight, so a newer one installed after a flush survives.
+        var flightEntry = new KeyValuePair<MembershipCacheKey, InFlight>(cacheKey, flight);
+        try
+        {
+            // Detached from every caller's token: the resolution is shared, so
+            // the first caller cancelling must not fail the callers that joined.
+            var resolved = await resolver(CancellationToken.None).ConfigureAwait(false);
+            TryStore(cacheKey, resolved, flight.Generation, now, ttl);
+            _inFlight.TryRemove(flightEntry);
+            flight.Completion.TrySetResult(resolved);
+        }
+        catch (Exception ex)
+        {
+            _inFlight.TryRemove(flightEntry);
+            flight.Completion.TrySetException(ex);
+        }
+    }
+
+    /// <summary>
+    /// Caches <paramref name="resolved"/> when it is an identity, caching is on,
+    /// and no flush has happened since <paramref name="generation"/>.
+    /// </summary>
+    private void TryStore(
+        in MembershipCacheKey cacheKey,
+        ResolvedSubject resolved,
+        long generation,
+        DateTimeOffset now,
+        TimeSpan ttl)
+    {
         // Only a resolved identity is cached. An unrecognised, invalid, or
         // expired credential resolves to the anonymous subject, and caching that
         // verdict would key an entry on a token no authenticator accepted -
@@ -173,8 +273,6 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
                 }
             }
         }
-
-        return resolved.Subject;
     }
 
     /// <summary>
@@ -270,6 +368,15 @@ internal sealed class MembershipResolutionCache : IMutationObserver, IDisposable
     }
 
     private readonly record struct Entry(LatticeSubject Subject, DateTimeOffset ExpiresAt);
+
+    /// <summary>One shared resolution, tagged with the generation it began in.</summary>
+    private sealed class InFlight(long generation)
+    {
+        public long Generation { get; } = generation;
+
+        public TaskCompletionSource<ResolvedSubject> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 }
 
 /// <summary>
