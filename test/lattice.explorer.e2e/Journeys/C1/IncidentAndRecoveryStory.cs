@@ -49,7 +49,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
             await _steps.StepAsync(5, "olivia restores orders-baseline over factory-orders", RestoreBaselineAsync);
             await _steps.StepAsync(6, "priya misses her corrections; olivia reverts the restore", RevertAsync);
             await _steps.StepAsync(7, "olivia restores again; priya re-imports her corrections", RestoreAgainAndReimportAsync);
-            await _steps.StepAsync(8, "sam re-runs the migration to version 2", MigrateAsync);
+            await _steps.StepAsync(8, "sam re-runs the remediation, then the migration to version 2", MigrateAsync);
             await _steps.StepAsync(9, "the east ledger replays three captured orders into the dead letters", DeadLettersAsync);
         }
         finally
@@ -213,6 +213,21 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
     private async Task MigrateAsync()
     {
         await using var sam = await Estate.SignInAsAsync(Personas.Sam);
+
+        // The restore served orders-baseline, whose negative totals the revised policy
+        // refuses, so the migration's validity predicate would stop at the first one.
+        // sam re-runs U2's remediation first, exactly as on her first day (#5389 step 8).
+        var remediation = new U2.SchemaPage(sam.Shell);
+        await remediation.OpenTreeAsync(Orders, "remediation");
+        await remediation.WriteConditionalSetAsync("total", "0", lessThan: "0");
+        await remediation.AddStepAsync("Set total to 0 where total is less than 0");
+        await remediation.ReviewRemediationAsync(steps: 1);
+        await remediation.ConfirmAsync("Remediate this tree", Orders, "Start remediation",
+            () => _steps.CaptureAsync(sam, "remediate", "sam re-runs the remediation: total becomes 0 only where it is less than 0"));
+        await remediation.ExpectOperationFinishedAsync();
+        await _steps.CaptureAsync(sam, "remediated", "The remediation finished: the restored negative totals are 0 again");
+        await remediation.ClearResultAsync();
+
         var schema = new SchemaTreePage(sam);
         await schema.OpenAsync(Orders, "versions", "Versions");
         await _steps.CaptureAsync(sam, "versions", "sam opens factory-orders' Versions: the target is still version 2");
