@@ -21,7 +21,7 @@ internal sealed partial class SchemaPage
     {
         await Shell.GotoAsync("/schema");
         await Shell.ExpectHeadingAsync("Schema");
-        await Expect(Content.Locator("p.lt-schema-status[role=status]")).ToContainTextAsync("under schema");
+        await Expect(Content.Locator("p.lt-schema-status[role=status]")).ToContainTextAsync("under schema", new() { Timeout = PanelSettled.BoundMs });
         await Expect(Content.GetByRole(AriaRole.Link, new() { Name = "Under schema", Exact = true })).ToHaveAttributeAsync("aria-current", "page");
         Coverage.Hit("route:/schema");
     }

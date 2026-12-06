@@ -19,7 +19,7 @@ internal sealed partial class SchemaPage
     /// <param name="tree">The tree.</param>
     public async Task ExpectScanningAsync(string tree)
     {
-        await Expect(Content.Locator("p.lt-schema-status[role=status]")).ToHaveTextAsync($"Scanning every value of {tree}...");
+        await Expect(Content.Locator("p.lt-schema-status[role=status]")).ToHaveTextAsync($"Scanning every value of {tree}...", new() { Timeout = PanelSettled.BoundMs });
         await Expect(Button("Stop scanning")).ToBeEnabledAsync();
     }
 
