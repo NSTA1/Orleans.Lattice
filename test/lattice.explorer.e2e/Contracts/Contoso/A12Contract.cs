@@ -95,7 +95,24 @@ public sealed class A12Contract() : ChapterContract("A12")
 
     private static async Task ReshardAsync(LatticeTreeAdminApiGrpcClient admin, int target)
     {
-        await admin.ReshardTreeAsync(Names.Trees.FactoryLinesRestored, target);
+        // A start that reports DeadlineExceeded has an unknown outcome, so each retry first reads the
+        // status and starts the reshard only when it is neither done nor under way toward the target.
+        await ContractWait.UntilAsync($"the factory-lines-restored reshard to {target} start", async () =>
+        {
+            var status = await admin.GetReshardStatusAsync(Names.Trees.FactoryLinesRestored);
+            if (status.InProgress)
+            {
+                return status.TargetShardCount == target;
+            }
+
+            if (status.CurrentPhysicalShardCount == target)
+            {
+                return true;
+            }
+
+            await admin.ReshardTreeAsync(Names.Trees.FactoryLinesRestored, target);
+            return true;
+        }, StructuralPatience);
         await ContractWait.UntilAsync($"factory-lines-restored to reach {target} shards", async () =>
         {
             var status = await admin.GetReshardStatusAsync(Names.Trees.FactoryLinesRestored);
@@ -110,7 +127,19 @@ public sealed class A12Contract() : ChapterContract("A12")
             return;
         }
 
-        await admin.SnapshotTreeAsync(source, destination, mode, maxLeafKeys, maxInternalChildren);
+        // A snapshot start that reports DeadlineExceeded has an unknown outcome, so each retry first
+        // reads the status and starts the snapshot only when none is under way or done.
+        await ContractWait.UntilAsync($"the snapshot {destination} start", async () =>
+        {
+            if ((await admin.GetSnapshotStatusAsync(source)).InProgress
+                || (await admin.CheckTreeExistsAsync(destination)).Exists)
+            {
+                return true;
+            }
+
+            await admin.SnapshotTreeAsync(source, destination, mode, maxLeafKeys, maxInternalChildren);
+            return true;
+        }, StructuralPatience);
         TreeSnapshotStatus? status = null;
         var exists = false;
         try
