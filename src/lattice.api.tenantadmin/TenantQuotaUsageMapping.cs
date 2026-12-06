@@ -12,13 +12,17 @@ namespace Orleans.Lattice.Api.TenantAdmin;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>One coherent reading.</b> When a usage view exists, every figure in the
-/// report - usage, ceilings, burst ceilings, live overage, accrued overage - is
-/// taken from that single <see cref="TenantObservabilitySnapshot"/>, so the
-/// numbers always agree with each other. The report's live overage is exactly
-/// <see cref="TenantObservabilitySnapshot.InstantaneousOverage"/>, and its burst
-/// ceiling is exactly the effective ceiling the tenancy engine's quota evaluator
-/// admits against, so the control API can never disagree with enforcement.
+/// <b>Authoritative ceilings, sampled consumption.</b> The ceilings, burst
+/// ceilings and quota descriptor are always taken from the tenant's
+/// authoritative registry record - the record the authorization step just read -
+/// so a quota change is visible to the very next read (read-your-writes). Usage,
+/// live overage and accrued overage come from the tenancy engine's
+/// <see cref="TenantObservabilitySnapshot"/>, which a background maintainer
+/// rebuilds per silo and is therefore eventually consistent; taking the ceilings
+/// from it too would report a superseded quota until the next rebuild. The burst
+/// ceiling is computed exactly as the tenancy engine's quota evaluator computes
+/// it, and the live overage is exactly
+/// <see cref="TenantObservabilitySnapshot.InstantaneousOverage"/>.
 /// </para>
 /// <para>
 /// <b>Unbounded and unmeasured are propagated, never flattened.</b> A
@@ -34,16 +38,18 @@ namespace Orleans.Lattice.Api.TenantAdmin;
 internal static class TenantQuotaUsageMapping
 {
     /// <summary>
-    /// Projects a tenant's usage reading onto its control-API report. Every figure
-    /// comes from the single supplied reading, so the numbers always agree.
+    /// Projects a tenant's usage reading onto its control-API report. Ceilings come
+    /// from the authoritative declared quotas; usage and overage from the reading.
     /// </summary>
     /// <param name="tenant">The tenant the report describes.</param>
     /// <param name="reading">The tenancy engine's reading for that tenant.</param>
+    /// <param name="declared">The tenant record's authoritative declared quotas.</param>
     /// <returns>The equivalent control-API report.</returns>
-    public static TenantQuotaUsageReport ToReport(TenantId tenant, TenantUsageReading reading)
+    public static TenantQuotaUsageReport ToReport(
+        TenantId tenant, TenantUsageReading reading, TenantQuotas declared)
     {
         var snapshot = reading.Snapshot;
-        var quotas = snapshot.Quotas;
+        var quotas = declared;
         var usage = snapshot.Usage;
         var live = snapshot.InstantaneousOverage;
         var metered = snapshot.MeteredOverage;

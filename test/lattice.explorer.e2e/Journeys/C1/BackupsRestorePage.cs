@@ -66,8 +66,18 @@ internal sealed class BackupsRestorePage(PersonaSession session)
         await Expect(OperationState).ToBeVisibleAsync(new() { Timeout = 60_000 });
     }
 
-    /// <summary>Waits for the cluster operation to finish, and asserts it succeeded.</summary>
+    /// <summary>The status page's revert offer, drawn once a restore has succeeded.</summary>
+    public ILocator RevertOffer => Page.GetByRole(AriaRole.Heading, new() { Name = "Revert this restore", Exact = true });
+
+    /// <summary>Waits for the cluster operation to finish, and asserts it succeeded and offers its revert.</summary>
     public async Task ExpectSucceededAsync()
+    {
+        await ExpectFinishedSucceededAsync();
+        await Expect(RevertOffer).ToBeVisibleAsync();
+    }
+
+    /// <summary>Waits for the cluster operation to finish, and asserts it succeeded, without waiting for the revert offer.</summary>
+    public async Task ExpectFinishedSucceededAsync()
     {
         await Expect(OperationState).ToHaveAttributeAsync("data-lt-operation-state", new Regex("^(Succeeded|Failed|Cancelled)$"), new() { Timeout = (float)OperationPatience.TotalMilliseconds });
         var state = await OperationState.GetAttributeAsync("data-lt-operation-state");
@@ -75,8 +85,6 @@ internal sealed class BackupsRestorePage(PersonaSession session)
         {
             throw new AssertionException($"The restore finished {state}: {await Page.Locator("main#lt-shell-content").InnerTextAsync()}");
         }
-
-        await Expect(Page.GetByRole(AriaRole.Heading, new() { Name = "Revert this restore", Exact = true })).ToBeVisibleAsync();
     }
 
     /// <summary>Asks to revert the restore and returns <b>Revert this restore?</b>, not yet confirmed.</summary>

@@ -438,6 +438,29 @@ public sealed class LatticeTenantQuotaUsageTests
         });
     }
 
+    [Test]
+    public async Task GetQuotaUsageAsync_stale_snapshot_reports_the_registry_ceilings_and_the_snapshot_usage()
+    {
+        var stale = new TenantQuotas { MaxBytes = 100, MaxTreeCount = 5, BurstPercent = 20 };
+        var current = new TenantQuotas { MaxBytes = 1_000, MaxTreeCount = 6, BurstPercent = 0 };
+        var registry = new FakeTenantRegistry();
+        registry.Seed(Record(Acme, current));
+        var reader = new FakeTenantUsageReader().With(Acme, Usage(bytes: 42, treeCount: 5), stale);
+
+        var report = await Facade(registry, reader, OperatorSubject).GetQuotaUsageAsync("acme");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.TreeCount.Limit, Is.EqualTo(6), "a quota write is visible to the next read");
+            Assert.That(report.Bytes.Limit, Is.EqualTo(1_000));
+            Assert.That(report.Bytes.BurstLimit, Is.EqualTo(1_000));
+            Assert.That(report.BurstPercent, Is.EqualTo(0));
+            Assert.That(report.Quotas, Is.EqualTo(TenantQuotasMapping.ToDescriptor(current)));
+            Assert.That(report.Bytes.Usage, Is.EqualTo(42));
+            Assert.That(report.TreeCount.Usage, Is.EqualTo(5));
+        });
+    }
+
     // ---- enforcement scope ----------------------------------------------
 
     [Test]

@@ -148,7 +148,7 @@ its docstring is the contract, and its self-test pins it.
 | `contract-<chapter>` | One leg per story-only chapter: a chapter with a contract but no `Journeys/<id>` folder yet (U2 and C1-C4 while their journeys are parked for phase 2). It runs that chapter's case of its storyline's conformance fixture alone on a fresh estate: the chapters it consumes are established through their contracts in story order, as isolated mode does, then the chapter's own contract is established and verified. The set is discovered from the tree, so a chapter's leg disappears when its journey lands. |
 | `story-contoso`, `story-fabrikam` | Each storyline in story mode on one estate, once the tree holds a contract for one of its chapters. |
 | `contract-conformance` | One shard per storyline's conformance fixture. |
-| `story-contoso-narrow` | Nightly only: the Contoso story at a 390x844 viewport. |
+| `story-contoso-narrow` | Nightly, or a `workflow_dispatch` with the `narrow` input set: the Contoso story at a 390x844 viewport. |
 | `coverage-gate` | Runs after the legs and unions every leg's coverage hits. |
 
 Which legs run depends on the event:
@@ -170,7 +170,8 @@ Which legs run depends on the event:
 - **A landing pull request** (its head is an integration branch, `*/epic/*`,
   and its base is not), a push, and `workflow_dispatch` run every leg (every
   contract leg included) and every conformance shard. A nightly schedule adds
-  `story-contoso-narrow`.
+  `story-contoso-narrow`, as does a dispatch with the `narrow` input
+  (`gh workflow run explorer-journeys.yml --ref <branch> -f narrow=true`).
 - **A pull request labelled `journeys-full`** runs the full set, as a landing
   pull request does. Adding any other label runs no leg: the planner is skipped,
   and the run takes a concurrency group of its own, so it cannot cancel a run
