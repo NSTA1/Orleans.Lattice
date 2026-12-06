@@ -136,7 +136,12 @@ public partial class LatticeBootstrapCoordinatorGrainTests
             context, factory, provider, apply, reminders, resolver, optionsMonitor,
             walIntrospection,
             NullLogger<LatticeBootstrapCoordinatorGrain>.Instance, fakeState,
-            readFence ?? new FakeBootstrapReadFence());
+            readFence ?? new FakeBootstrapReadFence())
+        {
+            // One abort request per discard, as before the confirm window
+            // (issue #6444); the window's own test widens it.
+            ShadowCopyDiscardConfirmWindow = TimeSpan.Zero,
+        };
         return (grain, fakeState, factory, provider, reminders, apply, hwm, resolver);
     }
 

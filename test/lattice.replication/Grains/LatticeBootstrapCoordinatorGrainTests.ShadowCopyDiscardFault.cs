@@ -119,6 +119,25 @@ public partial class LatticeBootstrapCoordinatorGrainTests
     }
 
     [Test]
+    public async Task A_shadow_copy_abort_confirmed_within_the_window_releases_the_failed_bootstrap_inline()
+    {
+        var (grain, fake, resize, hwm, _) = CreateSupersededShadowBootstrap();
+        grain.ShadowCopyDiscardConfirmWindow = TimeSpan.FromSeconds(30);
+        resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).Returns(false, true);
+
+        Assert.ThrowsAsync<InvalidOperationException>(() => grain.ProcessNextPhaseAsync());
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.Failed));
+            Assert.That(fake.State.InProgress, Is.False, "released once the resize grain confirmed the unwind");
+            Assert.That(fake.State.ShadowCopyTreeId, Is.Null);
+            await resize.Received(2).RequestBootstrapCopyAbortAsync("test-op");
+            await hwm.Received(1).ClearBootstrapFloorAsync(Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
     public async Task A_faulted_authority_check_does_not_strand_the_bootstrap_and_defers_the_discard()
     {
         var (grain, fake, resize, _, registry) = CreateSupersededShadowBootstrap();
