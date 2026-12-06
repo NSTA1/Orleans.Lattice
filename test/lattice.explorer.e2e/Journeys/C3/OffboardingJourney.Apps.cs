@@ -85,7 +85,7 @@ public sealed partial class OffboardingJourney
             await olivia.Shell.GotoAsync("/apps");
             await olivia.Shell.ExpectHeadingAsync("Apps");
             await Expect(appsError).ToHaveCountAsync(0);
-            await Expect(olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "Install app...", Exact = true })).ToBeVisibleAsync();
+            await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = "Install app...", Exact = true })).ToBeVisibleAsync();
             if (await installed.CountAsync() == 0)
             {
                 break;
