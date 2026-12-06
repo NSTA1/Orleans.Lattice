@@ -29,6 +29,8 @@ public sealed class JourneySiloParityTests
         "POST /e2e/orphan",     // the state a crash mid-split leaves (#5359)
         "POST /e2e/compliance-delay",   // a bounded hold on a named tree's compliance scan (U2, C2)
         "DELETE /e2e/compliance-delay", // release that hold early
+        "POST /e2e/backfill-hold",   // a bounded hold on a tenant's receiver bootstrap, so its backfill stalls (T6, #5399)
+        "DELETE /e2e/backfill-hold", // release that hold
         "POST /e2e/memory",     // the live heap after a forced collection, on silos and the Explorer head (#5475)
         "POST /e2e/backup-writes", // hold backup artifact writes so A6 can cancel a running capture (#5377)
         "POST /e2e/wal-target", // hold a WAL move's writes to its target, so a stop lands before the flip (#5382)
@@ -67,13 +69,14 @@ public sealed class JourneySiloParityTests
         ("JourneyHostEnvironment.FaultsEnabled ? new JourneyGatedWalStorageProvider(provider) : provider", "with the fault seams on, the move target's writes can be held per tree so a stop lands before the flip (A12)"),
         ("options.AccessAdministrationDelegationEnabled = true", "delegated access administration for the server-authority journey A9 (#5373)"),
         ("JourneyDelayedComplianceAdmin.Register(silo.Services)", "a test-only, fault-gated, bounded hold on a named tree's compliance scan (/e2e/compliance-delay), so a journey can stop a running scan (U2) or lose the silo running one (C2)"),
+                ("JourneyTenantBackfillHold.Decorate(silo.Services)", "fault seam, only with LATTICE_E2E_FAULTS=1: a bounded hold on a tenant's receiver bootstrap (/e2e/backfill-hold), so a tenant's backfill into a region stalls until T6 overrides it (#5399)"),
     ];
 
     /// <summary>
     /// The journey silo's test-only seams, which no reference-architecture host may carry:
     /// each name appears in no file under <c>reference-architecture/</c>.
     /// </summary>
-    private static readonly string[] TestOnlySeams = ["JourneyComplianceScanDelay", "JourneyDelayedComplianceAdmin", "compliance-delay"];
+    private static readonly string[] TestOnlySeams = ["JourneyComplianceScanDelay", "JourneyDelayedComplianceAdmin", "compliance-delay", "JourneyTenantBackfillHold", "backfill-hold"];
 
     /// <summary>No test-only seam of the journey silo reaches a reference-architecture host.</summary>
     [Test]

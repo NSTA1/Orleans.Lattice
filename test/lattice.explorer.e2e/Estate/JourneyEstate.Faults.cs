@@ -330,6 +330,46 @@ public sealed partial class JourneyEstate
     private static readonly TimeSpan ComplianceDelayClearBound = TimeSpan.FromSeconds(60);
 
     /// <summary>
+    /// Holds <paramref name="tenant"/>'s receiver bootstrap on every running silo of
+    /// <paramref name="region"/>, as a slow source would: the tenant's backfill into the region
+    /// stays Running with its stall shown until it is overridden, the hold is released by
+    /// <see cref="ReleaseTenantBackfillAsync"/>, or <paramref name="lapse"/> passes.
+    /// </summary>
+    /// <param name="tenant">The tenant id.</param>
+    /// <param name="lapse">How long the hold lasts unless released: more than 0 and at most 15 minutes.</param>
+    /// <param name="region">The region being backfilled.</param>
+    public async Task HoldTenantBackfillAsync(string tenant, TimeSpan lapse, string region = West)
+    {
+        RequireFaults();
+        ArgumentException.ThrowIfNullOrEmpty(tenant);
+        foreach (var silo in RegionOf(region).Silos.Where(candidate => candidate.IsRunning))
+        {
+            using var response = await _probe.PostAsync(new Uri(
+                $"http://127.0.0.1:{silo.HttpPort}/e2e/backfill-hold?tenant={Uri.EscapeDataString(tenant)}&seconds={lapse.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}"), null);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(
+                    $"Holding tenant '{tenant}''s backfill on {region} silo {silo.Index} failed: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+            }
+        }
+    }
+
+    /// <summary>Releases any hold <see cref="HoldTenantBackfillAsync"/> armed for <paramref name="tenant"/> on every running silo of <paramref name="region"/>.</summary>
+    /// <param name="tenant">The tenant id, as it was held.</param>
+    /// <param name="region">The region.</param>
+    public async Task ReleaseTenantBackfillAsync(string tenant, string region = West)
+    {
+        RequireFaults();
+        ArgumentException.ThrowIfNullOrEmpty(tenant);
+        foreach (var silo in RegionOf(region).Silos.Where(candidate => candidate.IsRunning))
+        {
+            using var response = await _probe.DeleteAsync(new Uri(
+                $"http://127.0.0.1:{silo.HttpPort}/e2e/backfill-hold?tenant={Uri.EscapeDataString(tenant)}"));
+            response.EnsureSuccessStatusCode();
+        }
+    }
+
+    /// <summary>
     /// Deletes one blob of a backup behind the backup catalogue's back, as a storage-side
     /// deletion would, so the catalogue holds a genuine orphan row.
     /// </summary>
