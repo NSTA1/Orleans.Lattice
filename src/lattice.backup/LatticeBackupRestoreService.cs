@@ -597,7 +597,7 @@ internal sealed partial class LatticeBackupRestoreService(
             previousPhysical = targetEntry?.PhysicalTreeId ?? targetTreeId;
             shadowRouting = await grainFactory.GetGrain<ILattice>(shadowTreeId)
                 .GetRoutingAsync(cancellationToken).ConfigureAwait(false);
-            await ClearStaleShadowForwardAsync(targetTreeId, shadowRouting).ConfigureAwait(false);
+            await ClearStaleShadowForwardAsync(targetTreeId, shadowTreeId, shadowRouting).ConfigureAwait(false);
         }
 
         // The shadow tree is always fresh, but freshness alone does not license the
@@ -944,6 +944,8 @@ internal sealed partial class LatticeBackupRestoreService(
         RoutingInfo routing;
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
+            await EnsureShadowNotInUseAsync(shadowOfTreeId, shadowPhysicalTreeId).ConfigureAwait(false);
+
             // Rotate the shadow's registration lineage before any shard is purged
             // (issue #5813). The purge fan-out below leaves every purged shard still
             // registered under the lineage the build stamped onto its bulk loads
