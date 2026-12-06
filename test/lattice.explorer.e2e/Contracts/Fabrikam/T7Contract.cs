@@ -23,10 +23,8 @@ public sealed class T7Contract() : ChapterContract("T7")
     public override async Task EstablishAsync(ChapterContext context)
     {
         var tenants = ContractFacades.Of(context, Personas.Hal.Id).TenantAdmin;
-        if ((await tenants.GetTenantQuotaUsageAsync(Names.Tenants.Acme)).Quotas.MaxTreeCount != FabrikamAccess.AcmeQuotasAfterT7.MaxTreeCount)
-        {
-            await tenants.SetTenantQuotasAsync(Names.Tenants.Acme, FabrikamAccess.AcmeQuotasAfterT7);
-        }
+        // Idempotent, so set unconditionally: the quota read is a report, not the record.
+        await tenants.SetTenantQuotasAsync(Names.Tenants.Acme, FabrikamAccess.AcmeQuotasAfterT7);
 
         var apps = ContractFacades.Of(context, Personas.Hal.Id, tenant: Names.Tenants.Acme).Apps;
         // Describe of an uninstalled slug resolves across every source, and samples-next also offers the
