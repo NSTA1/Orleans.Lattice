@@ -64,4 +64,11 @@ internal sealed class CrossClusterSagaParticipantState
     /// exactly as the coordinator's delivery would (issue #4637).
     /// </summary>
     [Id(8)] public string? SetId { get; set; }
+
+    /// <summary>
+    /// The <see cref="SagaControlRequest.RunEpoch"/> of the saga run this state
+    /// belongs to, recorded when the participant first records the run. Zero when
+    /// the run's coordinator did not carry one.
+    /// </summary>
+    [Id(9)] public long RunEpoch { get; set; }
 }

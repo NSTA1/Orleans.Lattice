@@ -156,6 +156,23 @@ public sealed class RestoreSagaDispatcherSetRestoreTests
     }
 
     [Test]
+    public async Task TryDispatchSetAsync_retires_a_committed_verdict_whose_member_cutovers_no_longer_stand()
+    {
+        // Restoring the same set again after a revert lands on the coordinator that
+        // recorded the first commit (#6383); with no member cutover standing, that
+        // verdict is retired so the set is restored again rather than re-attached.
+        var h = new Harness();
+        SagaCoordinatorStub.PreviouslyCompleted(
+            h.Coordinator, CrossClusterSagaOutcome.Committed, CrossClusterSagaOutcome.Committed);
+
+        var results = await h.Dispatcher.TryDispatchSetAsync(SetId, LatticeRestoreMode.ShadowCutover);
+
+        Assert.That(results, Has.Count.EqualTo(2));
+        await h.Coordinator.Received(1).RetireCompletedAsync();
+        await h.Coordinator.Received(1).DriveAsync();
+    }
+
+    [Test]
     public void TryDispatchSetAsync_aborted_saga_throws_all_or_nothing()
     {
         var h = new Harness(outcome: CrossClusterSagaOutcome.Aborted);

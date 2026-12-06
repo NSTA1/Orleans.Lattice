@@ -148,6 +148,25 @@ public sealed class DataSharedTreesTests
     }
 
     [Test]
+    public void ForAddress_names_only_a_well_formed_tree_of_another_tenant()
+    {
+        var entry = DataSharedTrees.ForAddress("globex", "t/acme/orders");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((entry!.LogicalId, entry.StateId, entry.Tenant, entry.SharedBy, entry.Kind), Is.EqualTo(("t/acme/orders", "t/acme/orders", "globex", "acme", DataTreeKind.Tree)));
+            Assert.That((entry.IsGrantUnconfirmed, entry.AccessText), Is.EqualTo((true, "Access not shown")));
+            Assert.That(DataSharedTrees.ForAddress("globex", "t/globex/orders"), Is.Null, "the caller's own tenant");
+            Assert.That(DataSharedTrees.ForAddress("globex", "t/acme/archive/"), Is.Null, "a prefix");
+            Assert.That(DataSharedTrees.ForAddress("globex", "t//orders"), Is.Null);
+            Assert.That(DataSharedTrees.ForAddress("globex", "t/acme"), Is.Null);
+            Assert.That(DataSharedTrees.ForAddress("globex", "t/acme/_lattice_x"), Is.Null);
+            Assert.That(DataSharedTrees.ForAddress("globex", "orders"), Is.Null);
+            Assert.That(() => DataSharedTrees.ForAddress("", "t/acme/orders"), Throws.ArgumentException);
+        });
+    }
+
+    [Test]
     public void The_access_text_and_the_notes_are_fixed_sentences()
     {
         Assert.Multiple(() =>

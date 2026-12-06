@@ -95,6 +95,9 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.GetDescentVerdictAsync),
         nameof(IShardRootGrain.GetMigrationTargetShardIndexAsync),
         nameof(IShardRootGrain.GetMirrorDestinationAsync),
+        // Shadow-forward bookkeeping read by a restore reusing a retired copy
+        // (#6390): exposes no stored value.
+        nameof(IShardRootGrain.GetShadowForwardOperationIdAsync),
         // A saga coordinator's read-back of its prepare stamps (#4522): part of
         // the write, which the fence does not refuse, and exposes no stored value.
         nameof(IShardRootGrain.GetOriginalPrepareStampsAsync),
