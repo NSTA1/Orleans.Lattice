@@ -579,6 +579,9 @@ internal sealed class CrossClusterSagaCoordinatorGrain(
         ManifestId = state.State.ManifestId,
         CoordinatorClusterId = state.State.CoordinatorClusterId,
         SetId = state.State.SetId,
+        // Stamped afresh by every submit that starts a run (state is cleared on
+        // retirement), so a re-run under the same saga id carries a later epoch.
+        RunEpoch = state.State.StartedAtTicks,
     };
 
     /// <summary>
