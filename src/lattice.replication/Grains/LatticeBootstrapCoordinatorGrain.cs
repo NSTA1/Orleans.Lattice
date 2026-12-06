@@ -913,9 +913,15 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
 
         try
         {
-            await _grainFactory.GetGrain<ITreeResizeGrain>(TreeName)
-                .AbortBootstrapCopyAsync(state.State.OperationId)
-                .ConfigureAwait(true);
+            // The resize grain records the abort and unwinds it on its own phase
+            // loop (issue #6444); until it reports the copy discarded the copy
+            // stays recorded here and the discard is retried.
+            if (!await _grainFactory.GetGrain<ITreeResizeGrain>(TreeName)
+                .RequestBootstrapCopyAbortAsync(state.State.OperationId)
+                .ConfigureAwait(true))
+            {
+                return ShadowCopyDiscardOutcome.Pending;
+            }
         }
         catch (InvalidOperationException ex)
         {

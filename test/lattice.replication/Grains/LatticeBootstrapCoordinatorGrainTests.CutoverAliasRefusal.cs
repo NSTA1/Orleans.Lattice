@@ -33,12 +33,12 @@ public partial class LatticeBootstrapCoordinatorGrainTests
             Assert.That(fake.State.InProgress, Is.True, "the bootstrap must not be failed");
             Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.IncrementalHandoff));
             Assert.That(fake.State.ShadowCopyCutoverComplete, Is.False);
-            await resize.DidNotReceive().AbortBootstrapCopyAsync(Arg.Any<string>());
+            await resize.DidNotReceive().RequestBootstrapCopyAbortAsync(Arg.Any<string>());
         });
 
         await grain.ProcessNextPhaseAsync();
 
         await resize.Received(2).CompleteBootstrapCopyAsync(Arg.Any<string>());
-        await resize.DidNotReceive().AbortBootstrapCopyAsync(Arg.Any<string>());
+        await resize.DidNotReceive().RequestBootstrapCopyAbortAsync(Arg.Any<string>());
     }
 }

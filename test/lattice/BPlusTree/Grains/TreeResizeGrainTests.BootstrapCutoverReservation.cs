@@ -121,14 +121,15 @@ public partial class TreeResizeGrainTests
         // Issue #5569: the abort awaited the copy's discard in full, a slow WAL
         // trim outlasted the coordinator's response timeout, and every tick's
         // abort failed so the superseded copy was never released.
-        var (grain, state, _, factory, _) = CreateGrain();
+        var (grain, state, _, factory, _) = CreateGrain(activationServices: TimerServices());
         SeedHeldBootstrapCopy(state, ResizePhase.BootstrapHold);
         grain.BeforeSwapDiscardWait = TimeSpan.FromMilliseconds(50);
         var destination = factory.GetGrain<ITreeDeletionGrain>(TreeId + "/bootstrap-copy");
         var discard = new TaskCompletionSource();
         destination.DiscardDerivedPhysicalTreeAsync().Returns(discard.Task);
 
-        await grain.AbortBootstrapCopyAsync(BootstrapOperationId).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(await grain.RequestBootstrapCopyAbortAsync(BootstrapOperationId), Is.False);
+        await grain.ProcessNextPhaseAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
         await destination.Received(1).DiscardDerivedPhysicalTreeAsync();
         Assert.That(state.State.InProgress, Is.False);

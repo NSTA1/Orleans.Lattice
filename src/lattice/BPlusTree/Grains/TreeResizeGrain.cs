@@ -110,6 +110,54 @@ internal sealed class TreeResizeGrain(
     }
 
     /// <summary>
+    /// How long one before-swap unwind waits for the in-flight snapshot's abort.
+    /// The unwind runs on a phase turn, so an abort that never returns would hold
+    /// the turn indefinitely (issue #6444); past this wait the attempt fails and
+    /// the still-pending undo is retried on the next tick.
+    /// </summary>
+    internal TimeSpan SnapshotAbortWait { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How many consecutive <see cref="SnapshotAbortWait"/> timeouts an unwind
+    /// tolerates before it gives up and withdraws the undo as failed.
+    /// </summary>
+    internal int SnapshotAbortMaxAttempts { get; set; } = 5;
+
+    private int _snapshotAbortTimeouts;
+
+    private async Task AwaitSnapshotAbortAsync(Task abort, string operationId)
+    {
+        if (await Task.WhenAny(abort, Task.Delay(SnapshotAbortWait)).ConfigureAwait(true) == abort)
+        {
+            await abort.ConfigureAwait(true);
+            _snapshotAbortTimeouts = 0;
+            return;
+        }
+
+        _ = abort.ContinueWith(
+            static (t, s) =>
+            {
+                var (log, op) = ((ILogger, string))s!;
+                log.LogWarning(t.Exception, "Background snapshot abort for resize {OperationId} failed", op);
+            },
+            ((ILogger)Logger, operationId),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        if (++_snapshotAbortTimeouts >= SnapshotAbortMaxAttempts)
+        {
+            _snapshotAbortTimeouts = 0;
+            throw new InvalidOperationException(
+                $"The snapshot for resize '{operationId}' of tree '{TreeId}' did not abort within "
+                + $"{SnapshotAbortMaxAttempts} attempts of {SnapshotAbortWait}; the undo was abandoned.");
+        }
+
+        throw new TimeoutException(
+            $"The snapshot for resize '{operationId}' of tree '{TreeId}' did not abort within {SnapshotAbortWait}; the undo is retried.");
+    }
+
+    /// <summary>
     /// The resize fields the interleaved reads report, as last persisted.
     /// </summary>
     private readonly record struct DurableResize(
@@ -245,6 +293,12 @@ internal sealed class TreeResizeGrain(
         LatticeInternalOriginContext.EnsureInternalGrainOrigin(
             Context.ActivationServices, TreeId, LatticeOperation.Admin);
 
+        // An accepted abort has not finished unwinding (issue #6444): handing the
+        // held copy back, or starting a new one over it, would race the unwind.
+        if (UndoPending)
+            throw new InvalidOperationException(
+                $"An undo of the resize of tree '{TreeId}' (operation '{state.State.OperationId}') is still unwinding.");
+
         if (state.State.InProgress)
         {
             if (state.State.HoldForBootstrap
@@ -263,10 +317,6 @@ internal sealed class TreeResizeGrain(
         {
             return completedTreeId;
         }
-
-        if (UndoPending)
-            throw new InvalidOperationException(
-                $"An undo of the resize of tree '{TreeId}' (operation '{state.State.OperationId}') is still unwinding.");
 
         // No alias reservation is taken here (#5832): the copy reserves the alias
         // only at cutover, in CompleteBootstrapCopyAsync.
@@ -356,6 +406,10 @@ internal sealed class TreeResizeGrain(
             throw new InvalidOperationException(
                 $"Bootstrap copy operation '{operationId}' does not match the current resize operation for tree '{TreeId}'.");
 
+        if (UndoPending)
+            throw new InvalidOperationException(
+                $"Bootstrap copy operation '{operationId}' for tree '{TreeId}' is being aborted and cannot be cut over.");
+
         if (!state.State.InProgress)
         {
             if (state.State.Complete)
@@ -403,7 +457,11 @@ internal sealed class TreeResizeGrain(
     }
 
     /// <inheritdoc />
-    public async Task AbortBootstrapCopyAsync(string operationId)
+    public Task AbortBootstrapCopyAsync(string operationId) =>
+        RequestBootstrapCopyAbortAsync(operationId);
+
+    /// <inheritdoc />
+    public async Task<bool> RequestBootstrapCopyAbortAsync(string operationId)
     {
         ArgumentException.ThrowIfNullOrEmpty(operationId);
         LatticeInternalOriginContext.EnsureInternalGrainOrigin(
@@ -415,10 +473,15 @@ internal sealed class TreeResizeGrain(
 
         if (!state.State.InProgress)
         {
-            if (!state.State.Complete && state.State.SnapshotTreeId is null) return;
+            if (!state.State.Complete && state.State.SnapshotTreeId is null) return true;
             throw new InvalidOperationException(
                 $"Bootstrap copy operation '{operationId}' has already been cut over or completed for tree '{TreeId}'.");
         }
+
+        if (!UndoPending
+            && string.Equals(undoIntent.State.FailedOperationId, operationId, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Abort of bootstrap copy operation '{operationId}' for tree '{TreeId}' failed: {undoIntent.State.FailureMessage}");
 
         var registry = grainFactory.GetLatticeRegistry();
         var snapshotTreeId = state.State.SnapshotTreeId
@@ -427,7 +490,53 @@ internal sealed class TreeResizeGrain(
             throw new InvalidOperationException(
                 $"Bootstrap copy operation '{operationId}' has already become authoritative and cannot be discarded.");
 
-        await UndoResizeCoreAsync();
+        // The unwind waits on the snapshot grain's abort, which can outlast the
+        // caller's response timeout and, run on this turn, starved every Begin and
+        // Complete queued behind it (issue #6444). Record the intent instead and
+        // let the phase loop carry the unwind out; the caller polls until the
+        // copy reports discarded.
+        bool accepted;
+        await _undoIntentGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            accepted = !string.Equals(
+                undoIntent.State.RequestedOperationId, operationId, StringComparison.Ordinal);
+            if (accepted)
+            {
+                var prevRequested = undoIntent.State.RequestedOperationId;
+                var prevRequestedAt = undoIntent.State.RequestedAtUtc;
+                var prevFailed = undoIntent.State.FailedOperationId;
+                var prevFailure = undoIntent.State.FailureMessage;
+                undoIntent.State.RequestedOperationId = operationId;
+                undoIntent.State.RequestedAtUtc = DateTime.UtcNow;
+                undoIntent.State.FailedOperationId = null;
+                undoIntent.State.FailureMessage = null;
+                try
+                {
+                    await WriteUndoIntentAsync();
+                }
+                catch
+                {
+                    undoIntent.State.RequestedOperationId = prevRequested;
+                    undoIntent.State.RequestedAtUtc = prevRequestedAt;
+                    undoIntent.State.FailedOperationId = prevFailed;
+                    undoIntent.State.FailureMessage = prevFailure;
+                    throw;
+                }
+            }
+        }
+        finally
+        {
+            _undoIntentGate.Release();
+        }
+
+        if (accepted) await StartCoordinatorAsync();
+        else StartPhaseTimer();
+
+        Logger.LogInformation(
+            "Abort of bootstrap copy {OperationId} for tree {TreeId} {Outcome}; the phase loop unwinds it at its next boundary.",
+            operationId, TreeId, accepted ? "accepted" : "already pending");
+        return false;
     }
 
     public async Task ResizeAsync(int newMaxLeafKeys, int newMaxInternalChildren)
@@ -981,6 +1090,28 @@ internal sealed class TreeResizeGrain(
         _undoRunning++;
         try
         {
+            // A bootstrap copy that has not taken the alias is aborted only by its
+            // bootstrap coordinator, which may itself hold the receiver read
+            // fence, and before cutover holds no alias reservation (#5832).
+            // Discard it directly, as the synchronous abort did, releasing any
+            // reservation a cutover took (issue #6444).
+            if (state.State.HoldForBootstrap
+                || (state.State.BootstrapCopyCutover
+                    && state.State.SnapshotTreeId is { } copy
+                    && !string.Equals(
+                        await grainFactory.GetLatticeRegistry().ResolveAsync(TreeId), copy, StringComparison.Ordinal)))
+            {
+                try
+                {
+                    await UndoResizeCoreAsync();
+                }
+                finally
+                {
+                    if (!state.State.InProgress) await ReleaseAliasAsync();
+                }
+                return;
+            }
+
             // A receiver snapshot bootstrap draining into the copy the tree routes
             // to has fenced its reads (issue #4526). An undo would route readers
             // back to the previous copy, which the fence does not cover, while the
@@ -1154,7 +1285,7 @@ internal sealed class TreeResizeGrain(
             // source-tree state is corrupted even if that write is later
             // retried against a recovered destination.
             var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(oldPhysical);
-            await snapshot.AbortAsync(opId);
+            await AwaitSnapshotAbortAsync(snapshot.AbortAsync(opId), opId);
 
             // No alias was ever set so no recovery or alias removal needed.
             var clearTasks = new Task[shardIndices.Length];
