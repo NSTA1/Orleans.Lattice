@@ -27,7 +27,10 @@ const state = {
   selected: null,
   wanted: null,
   canEdit: false,
-  busy: false
+  busy: false,
+  // Set once the Explorer revokes the app: the kit then replaces the body with
+  // its own notice, so nothing below may touch the board's elements again.
+  revoked: false
 };
 
 function byId(id) {
@@ -57,6 +60,9 @@ function errorCode(error) {
 }
 
 function setStatus(text) {
+  if (state.revoked) {
+    return;
+  }
   byId("tb-status").textContent = text;
 }
 
@@ -173,12 +179,18 @@ function renderAccess() {
 }
 
 function render() {
+  if (state.revoked) {
+    return;
+  }
   renderAccess();
   renderColumns();
   renderDetail();
 }
 
 function showContext(context) {
+  if (state.revoked) {
+    return;
+  }
   byId("tb-context").textContent =
     context.slug + " " + context.version + (context.tenant ? " in " + context.tenant : "") + ".";
 }
@@ -200,6 +212,9 @@ function showIcon() {
 // ---------------------------------------------------------------- selection
 
 function select(id, sync) {
+  if (state.revoked) {
+    return;
+  }
   // A deep link can arrive before the board has loaded; remember it until it can resolve.
   state.wanted = id;
   state.selected = id !== null && state.tasks.has(id) ? id : null;
@@ -303,6 +318,9 @@ async function moveSelected(column) {
     state.tasks.set(moved.id, moved);
     setStatus("Moved \"" + moved.title + "\" to " + COLUMN_NAMES[column] + ".");
   }, "The task could not be moved");
+  if (state.revoked) {
+    return;
+  }
   // The pressed button is hidden once the task is in that column, so keep focus in the detail.
   byId("tb-detail-title").focus();
 }
@@ -320,6 +338,9 @@ async function deleteSelected() {
     lattice.request("nav.sync", { path: taskPath(null) }).catch(function () { });
     setStatus("Deleted \"" + task.title + "\".");
   }, "The task could not be deleted");
+  if (state.revoked) {
+    return;
+  }
   byId(state.canEdit ? "tb-add-title" : "tb-refresh").focus();
 }
 
@@ -360,6 +381,7 @@ lattice.on("nav.changed", function (data) {
 lattice.on("lattice.revoked", function () {
   state.canEdit = false;
   state.busy = true;
+  state.revoked = true;
 });
 
 async function start() {
@@ -374,6 +396,9 @@ async function start() {
     state.canEdit = canWrite(context);
     await refresh();
   } catch (error) {
+    if (state.revoked) {
+      return;
+    }
     byId("tb-context").textContent = "The board could not start (" + errorCode(error) + ").";
     render();
   }
