@@ -270,4 +270,32 @@ public sealed partial class AppActivationEngineTests
         Assert.That(outcome.Failure, Is.EqualTo(AppActivationFailure.TreeProvisioningFailed));
         Assert.That(harness.OwnedRuleIds(), Has.Length.EqualTo(1));
     }
+
+    [Test]
+    public async Task Saturation_during_a_step_is_reported_as_saturated_and_keeps_the_previous_rules()
+    {
+        var harness = new ActivationHarness();
+        await harness.InstallAsync(ActivationHarness.Manifest());
+        await harness.RunAsync(AppActivationOperation.Enable);
+        harness.Trees.FailEnsure = _ => new LatticeSaturatedException("tree registry shed the call");
+
+        var outcome = await harness.RunAsync(AppActivationOperation.Reconcile);
+
+        Assert.That(outcome.Failure, Is.EqualTo(AppActivationFailure.Saturated));
+        Assert.That(outcome.Diagnostics.Single().Message, Does.Contain("shed the call"));
+        Assert.That(harness.OwnedRuleIds(), Has.Length.EqualTo(1), "back-pressure is transient, so a retry must not be an outage");
+    }
+
+    [Test]
+    public async Task Saturation_outside_a_step_is_reported_as_saturated_not_faulted()
+    {
+        var harness = new ActivationHarness();
+        await harness.InstallAsync(ActivationHarness.Manifest());
+        harness.RegistryStore.BeforeSet = _ => throw new LatticeSaturatedException("registry shed the call");
+
+        var outcome = await harness.RunAsync(AppActivationOperation.Enable);
+
+        Assert.That(outcome.Failure, Is.EqualTo(AppActivationFailure.Saturated));
+        Assert.That(outcome.Diagnostics.Single().Message, Does.Contain("registry shed the call"));
+    }
 }

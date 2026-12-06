@@ -89,7 +89,10 @@ internal sealed partial class SchemaPage(ShellPage shell)
         }
 
         await button.ClickAsync();
-        await Expect(dialog).ToHaveCountAsync(0);
+
+        // The dialog closes only once the destructive call returns, which is a
+        // cluster round trip like any panel read (#6362).
+        await Expect(dialog).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
     }
 
     private static string TitleOf(string tab) => tab switch

@@ -122,6 +122,23 @@ public sealed class LatticeSchemaDeadLetterStoreTests
     }
 
     [Test]
+    public async Task CountAsync_of_a_tree_with_no_entries_does_not_scan_the_queue()
+    {
+        var backing = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var lattice = InMemoryLatticeFake.Create(backing);
+        var grainFactory = Substitute.For<IGrainFactory>();
+        grainFactory.GetGrain<ILattice>(SchemaConstants.DeadLetterTree).Returns(lattice);
+        var store = new LatticeSchemaDeadLetterStore(grainFactory);
+        await store.AppendAsync("users", Entry("u1", DateTimeOffset.UnixEpoch));
+
+        Assert.That(await store.CountAsync("orders"), Is.EqualTo(0));
+        lattice.DidNotReceiveWithAnyArgs().EntriesAsync(default, default, default, default, default);
+
+        Assert.That(await store.CountAsync("users"), Is.EqualTo(1));
+        lattice.ReceivedWithAnyArgs().EntriesAsync(default, default, default, default, default);
+    }
+
+    [Test]
     public void AppendAsync_empty_tree_throws()
     {
         var store = CreateStore();
