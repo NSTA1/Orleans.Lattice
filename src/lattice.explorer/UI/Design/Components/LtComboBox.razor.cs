@@ -55,7 +55,7 @@ public partial class LtComboBox : IAsyncDisposable
     private LtSuggestionSet? _answer;
     private string? _answerText;
     private string _text = string.Empty;
-    private string? _lastValue;
+    private string? _lastValueParameter;
     private string? _note;
     private string? _flag;
     private string? _matchError;
@@ -364,10 +364,15 @@ public partial class LtComboBox : IAsyncDisposable
     /// <inheritdoc />
     protected override void OnParametersSet()
     {
-        if (!string.Equals(Value, _lastValue, StringComparison.Ordinal))
+        // Only a change of the Value parameter itself resets the input. Typed text is not a
+        // parameter: comparing against it would wipe an unbound combobox's text (and close
+        // its open list) on every parent re-render, and a bound parent echoing the typed
+        // text back is not a change either.
+        var valueChanged = !string.Equals(Value, _lastValueParameter, StringComparison.Ordinal);
+        _lastValueParameter = Value;
+        if (valueChanged && !string.Equals(Value ?? string.Empty, _text, StringComparison.Ordinal))
         {
             _edits.Renew();
-            _lastValue = Value;
             _text = Value ?? string.Empty;
             _matchError = null;
             _flag = null;
@@ -456,15 +461,26 @@ public partial class LtComboBox : IAsyncDisposable
         return _optionIds[index] ??= _listboxId + "-" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    // A parent that binds ValueChanged owns the value: the text it was just sent is the
+    // value it holds, so a later Value that differs (a cleared multi-value input, say) is a
+    // real change. An unbound box has no owner, so its text is never compared to Value.
+    private void TrackEcho()
+    {
+        if (ValueChanged.HasDelegate)
+        {
+            _lastValueParameter = _text;
+        }
+    }
+
     private async Task OnTextChangedAsync(string? text)
     {
         var edit = _edits.Renew();
         _text = text ?? string.Empty;
-        _lastValue = _text;
         _matchError = null;
         _flag = null;
         _open = true;
         _active = -1;
+        TrackEcho();
         await ValueChanged.InvokeAsync(_text).ConfigureAwait(true);
         if (!edit.IsCancellationRequested)
         {
@@ -587,7 +603,6 @@ public partial class LtComboBox : IAsyncDisposable
 
         var edit = _edits.Renew();
         _text = item.Value;
-        _lastValue = item.Value;
         _matchError = null;
         _flag = Mode == LtComboBoxMode.Suggest ? ExistsMessage(item.Value) : null;
         if (Mode == LtComboBoxMode.Suggest && RejectExisting)
@@ -598,6 +613,7 @@ public partial class LtComboBox : IAsyncDisposable
 
         Close();
         _status = item.Value + " chosen.";
+        TrackEcho();
         await ValueChanged.InvokeAsync(item.Value).ConfigureAwait(true);
         if (edit.IsCancellationRequested)
         {
