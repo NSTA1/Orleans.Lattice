@@ -173,6 +173,7 @@ public sealed class SchemaRemediationSupersededCutoverIntegrationTests
         // The bootstrap's cutover takes the reservation the deferral released, and is
         // not superseded by the remediation.
         await resize.CompleteBootstrapCopyAsync(copyOperation);
+        await resize.RunResizePassAsync();
         Assert.Multiple(async () =>
         {
             Assert.That(await resize.GetHeldBootstrapCopyOperationIdAsync(), Is.Null, "the copy is no longer held");
