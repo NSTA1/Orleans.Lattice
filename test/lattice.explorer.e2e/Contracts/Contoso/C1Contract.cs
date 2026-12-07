@@ -313,16 +313,20 @@ public sealed class C1Contract() : ChapterContract("C1")
     /// them is still re-seeding is re-appended into the new copy as plain last-writer-wins rows,
     /// which strict ingest does not judge (#5684), so the east ledger waits for the estate to settle.
     /// Each completed re-seed or cutover changes a region's physical copy and restarts the
-    /// <see cref="SettleStall"/> window, within <see cref="SettleCeiling"/> (#5725).
+    /// <see cref="SettleStall"/> window, within <see cref="SettleCeiling"/> (#5725); so does any
+    /// advance of a region's resize (its phase or completed units), because a re-seed's bootstrap
+    /// copy is a resize that can run for minutes under load before it cuts over (#6340).
     /// </summary>
     /// <param name="estate">The Contoso estate.</param>
     private static async Task WaitForSettledReplicationAsync(JourneyEstate estate)
     {
         var regions = new[] { JourneyEstate.West, JourneyEstate.East };
         string?[] lastPhysical = [null, null];
+        string?[] lastResize = [null, null];
         var detail = "no poll yet";
         var stablePolls = 0;
         var cutovers = 0L;
+        var resizeAdvances = 0L;
         try
         {
             await ContractWait.UntilAdvancingAsync("factory-orders' replication to settle in both directions", async () =>
@@ -345,14 +349,22 @@ public sealed class C1Contract() : ChapterContract("C1")
                     }
 
                     lastPhysical[i] = physical;
-                    parts.Add($"{regions[i]}: {physical}, " + string.Join("; ", links.Select(link =>
+                    var resize = await ResizeProgressAsync(facades.TreeAdmin);
+                    if (lastResize[i] is not null && resize != lastResize[i])
+                    {
+                        resizeAdvances++;
+                    }
+
+                    lastResize[i] = resize;
+                    parts.Add($"{regions[i]}: {physical}, resize {resize}, " + string.Join("; ", links.Select(link =>
                         $"{link.Direction} {link.PeerRegionId} {link.Health} behind={link.EntriesBehind} inflight={link.InFlight} stall={link.StallReason}")));
                 }
 
                 detail = string.Join(" | ", parts);
                 stablePolls = settled ? stablePolls + 1 : 0;
                 return stablePolls >= SettledPolls;
-            }, () => cutovers, SettleStall, SettleCeiling, () => $"{cutovers} re-seed(s) or cutover(s) observed; last: {detail}");
+            }, () => cutovers + resizeAdvances, SettleStall, SettleCeiling,
+                () => $"{cutovers} re-seed(s) or cutover(s) and {resizeAdvances} bootstrap-copy advance(s) observed; last: {detail}");
         }
         catch (TimeoutException ex)
         {
@@ -364,15 +376,37 @@ public sealed class C1Contract() : ChapterContract("C1")
             await ReseedWedgedBySupersededBootstrap.ReproducesAsync(async () =>
                 NUnit.Framework.Assert.That(await AnyOutboundReseedRequiredAsync(estate, regions), Is.True,
                     "an outbound factory-orders link is still stalled ReseedRequired with no re-seed in flight"));
-            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6340: factory-orders' replication never settled because a re-seed never ran: {ex.Message} Last observed: {detail}");
+            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6340: factory-orders' replication never settled because the re-seed's bootstrap copy made no progress: {ex.Message} Last observed: {detail}");
         }
 
         NUnit.Framework.TestContext.Progress.WriteLine($"C1 replay: settled - {detail}");
     }
 
+    /// <summary>
+    /// The region's resize of <c>factory-orders</c> as a comparable signature (in flight,
+    /// phase, completed units). A re-seed copies the tree through a resize, so a change in the
+    /// signature is the bootstrap copy advancing, and counts as progress for the settle wait.
+    /// A failed read is reported, not thrown: progress is then simply not observed this poll.
+    /// </summary>
+    /// <param name="treeAdmin">The region's tree-admin client.</param>
+    private static async Task<string> ResizeProgressAsync(LatticeTreeAdminApiGrpcClient treeAdmin)
+    {
+        try
+        {
+            var status = await treeAdmin.GetResizeStatusAsync(Names.Trees.FactoryOrders);
+            return status.InProgress
+                ? $"{status.Phase}:{status.CompletedUnits}/{status.TotalUnits?.ToString() ?? "?"}"
+                : "idle";
+        }
+        catch (Exception ex) when (ex is Grpc.Core.RpcException or TimeoutException)
+        {
+            return $"unreadable ({ex.GetType().Name})";
+        }
+    }
+
     private static readonly KnownDefect ReseedWedgedBySupersededBootstrap = new KnownDefect(
         "#6340",
-        "a receiver auto-bootstrap superseded by C1's alias change wedges the bootstrap coordinator, so the sender's outbound link stays stalled ReseedRequired and never re-seeds");
+        "after C1's alias change supersedes a receiver auto-bootstrap, the restarted bootstrap copy is starved by WAL saturation in the journeys estate and makes no progress within the settle window, so the sender's outbound link stays stalled ReseedRequired");
 
     private static async Task<bool> AnyOutboundReseedRequiredAsync(JourneyEstate estate, IReadOnlyList<string> regions)
     {
