@@ -18,6 +18,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer - Stale refusals no longer shown after a timed-out recheck.** An area refused before sign-in is shown as not checked, not as still refused, when its recheck times out. ([#6492](https://github.com/NSTA1/Orleans.Lattice/issues/6492)) (`Orleans.Lattice.Explorer`)
 - **Core - Bootstrap copy aborts no longer stall resizes.** Abandoning a bootstrap shadow copy is recorded as an undo and finished in the background with a bounded snapshot abort. ([#6444](https://github.com/NSTA1/Orleans.Lattice/issues/6444)) (`Orleans.Lattice`, `Orleans.Lattice.Replication`)
 - **TreeAdmin gRPC - Streamed bulk loads survive server timeouts.** A seed stream now resumes with bounded backoff when the server times out, and Explorer advises an upsert import after a partial seed. ([#6338](https://github.com/NSTA1/Orleans.Lattice/issues/6338)) (`Orleans.Lattice.Api.TreeAdmin.Grpc`, `Orleans.Lattice.Explorer`)
 - **Apps - Activation timeouts reported as timeouts.** An app operation whose activation timed out now fails with a timeout (`DeadlineExceeded`) instead of a failed precondition and keeps its previous rules. ([#6403](https://github.com/NSTA1/Orleans.Lattice/issues/6403)) (`Orleans.Lattice.Apps`, `Orleans.Lattice.Api.Apps`)
