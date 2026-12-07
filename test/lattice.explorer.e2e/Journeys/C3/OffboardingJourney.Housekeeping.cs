@@ -87,7 +87,7 @@ public sealed partial class OffboardingJourney
         await olivia.Shell.GotoAsync($"/backups/schedules?tree={tree}");
         var table = olivia.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "The tree's schedules" });
         await Expect(table).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
-        var cancel = table.GetByRole(AriaRole.Button, new() { Name = "Cancel schedule", Exact = true });
+        var cancel = table.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^Cancel schedule, (full|incremental)$") });
         await Expect(cancel.First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, $"{label}-schedules", $"Schedules of {tree}: a schedule is registered");
 
