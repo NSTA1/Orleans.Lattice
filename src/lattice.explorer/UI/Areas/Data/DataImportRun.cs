@@ -25,7 +25,11 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Data;
 /// </para>
 /// <para>
 /// <b>Upsert.</b> A line that does not parse, and an entry the cluster refuses, is counted
-/// and recorded in <see cref="Rejections"/> with its line, and the import reads on.
+/// and recorded in <see cref="Rejections"/> with its line, and the import reads on. When the
+/// stream faults because the cluster did not answer in time (issue #6472), the import
+/// re-opens the file and resumes after the last batch the cluster acknowledged, up to
+/// <see cref="UpsertAttempts"/> streams in all. An upsert is last-writer-wins, so re-sending
+/// the batch that was in flight is harmless; a refusal or unreadable line is listed once.
 /// </para>
 /// <para>
 /// <b>Stop.</b> <see cref="Stop"/> ends the import gracefully: no entry is read after it, the
@@ -44,6 +48,9 @@ internal sealed class DataImportRun : IDisposable
 
     /// <summary>The entries per batch an upsert streams.</summary>
     internal const int UpsertBatchSize = 256;
+
+    /// <summary>How many streams an upsert opens, in all, when the cluster does not answer in time.</summary>
+    internal const int UpsertAttempts = 3;
 
     private readonly string _treeId;
     private readonly DataImportSettings _settings;
@@ -64,6 +71,14 @@ internal sealed class DataImportRun : IDisposable
     private string? _failure;
     private string? _note;
     private long? _treeKeys;
+
+    // Readable entries of an upsert whose batch the cluster answered, across every stream:
+    // a resumed stream skips exactly these.
+    private long _upsertAcknowledged;
+
+    // The last line whose format refusal is listed, so a resumed read does not list it twice.
+    // Only the producer touches it, and one producer runs at a time.
+    private long _formatRefusedThroughLine;
 
     // One idempotency key for the whole seed, so every resume of its stream continues the
     // same bulk-load session rather than beginning a new one on a tree it already wrote.
@@ -371,7 +386,36 @@ internal sealed class DataImportRun : IDisposable
         }
     }
 
+    /// <summary>
+    /// The pause before the second stream of an upsert; each later stream waits twice as long.
+    /// </summary>
+    internal TimeSpan UpsertRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+
     private async Task UpsertAsync(CancellationToken cancellationToken)
+    {
+        var delay = UpsertRetryDelay;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await UpsertStreamAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception exception) when (
+                attempt < UpsertAttempts
+                && DataErrors.IsTransient(exception)
+                && !_stopRequested
+                && !cancellationToken.IsCancellationRequested)
+            {
+                // The cluster did not answer in time (a restore or resize can hold a shard
+                // briefly): open a fresh stream after the last acknowledged batch.
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                delay += delay;
+            }
+        }
+    }
+
+    private async Task UpsertStreamAsync(CancellationToken cancellationToken)
     {
         var (file, reader) = Open();
         await using (file.ConfigureAwait(false))
@@ -379,7 +423,7 @@ internal sealed class DataImportRun : IDisposable
             var channel = NewChannel();
             using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var lines = new ConcurrentQueue<(long Ordinal, long Line)>();
-            var producer = ProduceAsync(file, reader, channel.Writer, lines, seed: false, Track(reading));
+            var producer = ProduceAsync(file, reader, channel.Writer, lines, seed: false, Track(reading), skip: Interlocked.Read(ref _upsertAcknowledged));
             var progress = new Sink<DataSetManyStreamBatch>(batch =>
             {
                 var end = batch.FirstOrdinal + batch.EntryCount;
@@ -396,6 +440,7 @@ internal sealed class DataImportRun : IDisposable
                     Rejections.Add(new DataImportRejection(line, refused.Key, refused.Code, refused.Reason));
                 }
 
+                Interlocked.Add(ref _upsertAcknowledged, batch.EntryCount);
                 Interlocked.Add(ref _committed, batch.CommittedCount);
                 Changed?.Invoke();
             });
@@ -422,11 +467,13 @@ internal sealed class DataImportRun : IDisposable
         ChannelWriter<DataEntry> writer,
         ConcurrentQueue<(long Ordinal, long Line)>? lines,
         bool seed,
-        CancellationToken cancellationToken) => Task.Run(async () =>
+        CancellationToken cancellationToken,
+        long skip = 0) => Task.Run(async () =>
     {
         try
         {
             long ordinal = 0;
+            long skipped = 0;
             await foreach (var record in reader.ReadAsync(file, cancellationToken).ConfigureAwait(false))
             {
                 if (_stopRequested)
@@ -442,8 +489,20 @@ internal sealed class DataImportRun : IDisposable
                             $"Line {record.Line:N0}: {error} The file changed after it was checked, so the seed stopped there."));
                     }
 
-                    Rejections.Add(new DataImportRejection(record.Line, null, DataImportRejection.FormatCode, error));
-                    Changed?.Invoke();
+                    if (record.Line > _formatRefusedThroughLine)
+                    {
+                        _formatRefusedThroughLine = record.Line;
+                        Rejections.Add(new DataImportRejection(record.Line, null, DataImportRejection.FormatCode, error));
+                        Changed?.Invoke();
+                    }
+
+                    continue;
+                }
+
+                if (skipped < skip)
+                {
+                    // A resumed upsert: the cluster already answered for this entry.
+                    skipped++;
                     continue;
                 }
 

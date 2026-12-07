@@ -274,10 +274,76 @@ public sealed class DataImportRunTests
         Assert.That(File.Exists(path), Is.False, "the list of refused lines is deleted with the import");
     }
 
+    [Test]
+    public async Task An_upsert_whose_stream_times_out_resumes_after_the_last_answered_batch()
+    {
+        var data = FakeStreamingData.Create();
+        var fake = FakeStreamingData.Of(data);
+        fake.StreamFault = new LatticeStateApiException("deadline") { IsTransient = true };
+        fake.FaultAfterBatches = 2;
+        fake.FaultedCalls = 1;
+        var text = "not json\n{\"id\":\"deny-1\"}\n"
+            + string.Concat(Enumerable.Range(0, 1_000).Select(i => $"{{\"id\":\"k{i:D5}\"}}\n"));
+        using var run = Upsert(data, text);
+
+        await run.RunAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Succeeded), run.Failure);
+            Assert.That(fake.Calls, Is.EqualTo(2));
+            Assert.That(fake.Written, Is.EqualTo(Enumerable.Range(0, 1_000).Select(i => $"k{i:D5}")), "each entry is written once, in order");
+            Assert.That(run.EntriesCommitted, Is.EqualTo(1_000));
+            Assert.That(run.Rejections.Shown.Select(r => (r.Line, r.Code)), Is.EquivalentTo(new[]
+            {
+                ((long?)1, DataImportRejection.FormatCode),
+                (2, DataEntryRejection.DeniedCode),
+            }), "a resumed stream lists no refusal twice");
+        });
+    }
+
+    [Test]
+    public async Task An_upsert_that_keeps_timing_out_fails_after_its_last_stream()
+    {
+        var data = FakeStreamingData.Create();
+        var fake = FakeStreamingData.Of(data);
+        fake.StreamFault = new LatticeStateApiException("deadline") { IsTransient = true };
+        using var run = Upsert(data, "{\"id\":\"a\"}\n");
+
+        await run.RunAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Failed));
+            Assert.That(fake.Calls, Is.EqualTo(DataImportRun.UpsertAttempts));
+            Assert.That(run.Failure, Does.Contain("did not answer in time"));
+        });
+    }
+
+    [Test]
+    public async Task An_upsert_refused_for_a_lasting_reason_is_not_retried()
+    {
+        var data = FakeStreamingData.Create();
+        var fake = FakeStreamingData.Of(data);
+        fake.StreamFault = new LatticeStateApiException("refused") { IsTransient = false };
+        using var run = Upsert(data, "{\"id\":\"a\"}\n");
+
+        await run.RunAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Failed));
+            Assert.That(fake.Calls, Is.EqualTo(1));
+        });
+    }
+
     private static DataImportRun Upsert(ILatticeDataApi data, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
-        return new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id" }, () => new MemoryStream(bytes), bytes.Length, data, admin: null, channelCapacity: 16);
+        return new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id" }, () => new MemoryStream(bytes), bytes.Length, data, admin: null, channelCapacity: 16)
+        {
+            UpsertRetryDelay = TimeSpan.FromMilliseconds(1),
+        };
     }
 
     private static DataImportRun Seed(ILatticeTreeAdmin admin, string text)
@@ -312,6 +378,15 @@ public sealed class DataImportRunTests
 
         internal Exception? Fault { get; set; }
 
+        /// <summary>Thrown in place of the batch after <see cref="FaultAfterBatches"/> batches, on the first <see cref="FaultedCalls"/> calls.</summary>
+        internal Exception? StreamFault { get; set; }
+
+        internal int FaultAfterBatches { get; set; }
+
+        internal int FaultedCalls { get; set; } = int.MaxValue;
+
+        internal int Calls { get; private set; }
+
         internal static ILatticeDataApi Create() => Create<ILatticeDataApi, FakeStreamingData>();
 
         internal static FakeStreamingData Of(ILatticeDataApi api) => (FakeStreamingData)(object)api;
@@ -323,6 +398,7 @@ public sealed class DataImportRunTests
 
         private async Task<DataSetManyStreamResult> RunAsync(string treeId, IAsyncEnumerable<DataEntry> entries, IProgress<DataSetManyStreamBatch>? progress, DataSetManyStreamOptions? options, CancellationToken cancellationToken)
         {
+            var call = ++Calls;
             var size = options?.BatchSize ?? DataSetManyStreamOptions.DefaultBatchSize;
             var batch = new List<DataEntry>(size);
             long ordinal = 0;
@@ -348,6 +424,11 @@ public sealed class DataImportRunTests
                 if (Fault is { } fault)
                 {
                     throw fault;
+                }
+
+                if (StreamFault is { } streamFault && call <= FaultedCalls && batchIndex >= FaultAfterBatches)
+                {
+                    throw streamFault;
                 }
 
                 var rejections = new List<DataEntryRejection>();
