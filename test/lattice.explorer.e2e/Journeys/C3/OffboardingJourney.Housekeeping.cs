@@ -27,8 +27,24 @@ public sealed partial class OffboardingJourney
 
         await using var oliviaEast = await context.Estate.SignInAsAsync(Personas.Olivia, region: JourneyEstate.East);
         var tree = Names.Trees.FactoryOrders;
-        await oliviaEast.Shell.GotoAsync("/replication/trees");
-        await Expect(oliviaEast.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Enable replication for {tree}", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        // The trees page reads the replication config once when it loads and never re-queries, so
+        // a page that loaded before west's disable shipped stays on "Disable" however long it is
+        // watched. Reload until east shows the converged state, within the panel bound overall.
+        var enable = oliviaEast.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Enable replication for {tree}", Exact = true });
+        var convergedBy = DateTime.UtcNow + PanelSettled.Bound;
+        while (true)
+        {
+            await oliviaEast.Shell.GotoAsync("/replication/trees");
+            try
+            {
+                await enable.WaitForAsync(new() { Timeout = 15_000 });
+                break;
+            }
+            catch (TimeoutException)
+            {
+                Assert.That(DateTime.UtcNow, Is.LessThan(convergedBy), $"east's replication trees page shows {tree} disabled once west's disable converges");
+            }
+        }
         await step.ShotAsync(oliviaEast, $"{JourneyEstate.East}-disabled", "factory-orders' replication is disabled in east too: the change converged from west");
         step.Complete();
     }
