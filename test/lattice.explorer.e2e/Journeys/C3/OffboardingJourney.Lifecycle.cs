@@ -64,6 +64,11 @@ public sealed partial class OffboardingJourney
             await Expect(bar).ToHaveAttributeAsync("aria-valuenow", "100", new() { Timeout = (float)OperationPatience.TotalMilliseconds });
             await Expect(content.Locator(".lt-progress__detail")).ToHaveTextAsync(new Regex(@"^(\d+) of \1 shards? purged\.$"), new() { Timeout = PanelSettled.BoundMs });
             await Expect(purge).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+
+            // The bar reaches 100 when the shard walk ends, but the purge is not final until its
+            // registry entry is removed; until then State reads "Purging" and Data still lists it.
+            var state = content.Locator(".lt-dl__row").Filter(new() { Has = olivia.Page.Locator("dt.lt-dl__term", new() { HasTextRegex = new Regex("^State$") }) }).Locator("dd");
+            await Expect(state).ToHaveTextAsync("Purged", new() { Timeout = (float)OperationPatience.TotalMilliseconds });
             await step.ShotAsync(olivia, $"purged-{tree}", $"{tree} is purged: every shard accounted for, and it cannot be recovered");
             first = false;
         }
