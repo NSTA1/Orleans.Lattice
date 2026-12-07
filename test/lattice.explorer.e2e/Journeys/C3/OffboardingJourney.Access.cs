@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
@@ -51,9 +52,11 @@ public sealed partial class OffboardingJourney
             await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Rule {rule} deleted." }).First).ToBeVisibleAsync();
         }
 
-        await olivia.Shell.GotoAsync($"/access/rules/{rule}");
-        await Expect(content.GetByRole(AriaRole.Button, new() { Name = "Delete rule", Exact = true })).ToHaveCountAsync(0);
-        await Expect(candidates).ToHaveCountAsync(0);
+        // A deleted rule's own address is correctly a 404 (which the browser logs as a
+        // console error), so absence is proven where olivia lands: the rules list.
+        await olivia.Shell.GotoAsync("/access/rules");
+        await content.GetByRole(AriaRole.Searchbox, new() { Name = "Search rules" }).FillAsync(rule);
+        await Expect(content.Locator(".lt-access-count[role=status]")).ToHaveTextAsync(new Regex(@"^0( of \d+)? rules"));
         await step.ShotAsync(olivia, "rule-gone", "Every record of stewards-factory is gone");
 
         var group = Names.Groups.DataStewards;
