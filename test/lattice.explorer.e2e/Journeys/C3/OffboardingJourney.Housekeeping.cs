@@ -15,17 +15,21 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.C3;
 public sealed partial class OffboardingJourney
 {
     /// <summary>
-    /// C3.5: olivia disables <c>factory-orders</c>' replication from the Replication area of each
-    /// region's console, west and then east, since each region holds its own enrolment.
+    /// C3.5: olivia disables <c>factory-orders</c>' replication from the west console, then checks
+    /// the east console. A runtime enrolment change is authored into the replicated
+    /// replication-config tree, so the west disable converges to east without a second disable.
     /// </summary>
     private static async Task DisableReplicationAsync(ChapterContext context, PersonaSession olivia)
     {
-        using var step = C3Step.Begin(5, "olivia disables factory-orders' replication in both regions");
+        using var step = C3Step.Begin(5, "olivia disables factory-orders' replication and sees it converge to east");
         await DisableReplicationOnAsync(step, olivia, JourneyEstate.West);
+        Coverage.Hit("use-case:replication/disable");
 
         await using var oliviaEast = await context.Estate.SignInAsAsync(Personas.Olivia, region: JourneyEstate.East);
-        await DisableReplicationOnAsync(step, oliviaEast, JourneyEstate.East);
-        Coverage.Hit("use-case:replication/disable");
+        var tree = Names.Trees.FactoryOrders;
+        await oliviaEast.Shell.GotoAsync("/replication/trees");
+        await Expect(oliviaEast.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Enable replication for {tree}", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        await step.ShotAsync(oliviaEast, $"{JourneyEstate.East}-disabled", "factory-orders' replication is disabled in east too: the change converged from west");
         step.Complete();
     }
 
