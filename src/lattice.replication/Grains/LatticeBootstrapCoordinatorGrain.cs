@@ -654,6 +654,24 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             var discardPending = false;
             var abortUnconfirmed = false;
             if (state.State.UseShadowCopy
+                && state.State.ShadowCopyTreeId is null
+                && !string.IsNullOrEmpty(state.State.OperationId)
+                && state.State.Phase is LatticeBootstrapState.RequestingSnapshot
+                    or LatticeBootstrapState.ApplyingSnapshot
+                    or LatticeBootstrapState.IncrementalHandoff)
+            {
+                // A begin call that timed out may still have started the copy:
+                // the resize grain records it under this operation id, and
+                // every later kickoff, under a fresh id, is refused as "already
+                // in progress" for as long as it is held. The copy's id is
+                // deterministic per operation, so record it and discard it as
+                // any recorded copy; the abort is fenced on the operation id, so
+                // a copy that never started is refused or reported discarded
+                // and nothing else is touched.
+                state.State.ShadowCopyTreeId = TreeResizeGrain.ResizedTreeId(TreeName, state.State.OperationId);
+            }
+
+            if (state.State.UseShadowCopy
                 && state.State.ShadowCopyTreeId is not null
                 && BootstrapCopySupersession.IsSupersededRefusal(ex))
             {

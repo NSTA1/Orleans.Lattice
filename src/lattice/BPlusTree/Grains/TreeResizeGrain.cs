@@ -334,6 +334,15 @@ internal sealed class TreeResizeGrain(
     private int[] OldShardIndices =>
         RoutedShardIndices.OrContiguous(state.State.ShardIndices, state.State.ShardCount);
 
+    /// <summary>
+    /// The destination tree id a resize or bootstrap copy of
+    /// <paramref name="treeId"/> under <paramref name="operationId"/> writes to.
+    /// Deterministic per operation, so a caller whose begin call timed out after
+    /// the copy was recorded can still name the copy it must discard.
+    /// </summary>
+    internal static string ResizedTreeId(string treeId, string operationId) =>
+        $"{treeId}/resized/{operationId}";
+
     /// <inheritdoc />
     public async Task<string> BeginBootstrapCopyAsync(string operationId)
     {
@@ -753,7 +762,7 @@ internal sealed class TreeResizeGrain(
         var registry = grainFactory.GetLatticeRegistry();
         var (oldEntry, resolved) = await RegistryEntryOptions.ReadAsync(registry, optionsResolver, TreeId);
         var currentPhysical = oldEntry?.PhysicalTreeId ?? TreeId;
-        var snapshotTreeId = $"{TreeId}/resized/{operationId}";
+        var snapshotTreeId = ResizedTreeId(TreeId, operationId);
 
         // The old physical shards the snapshot will shadow-forward, and so the
         // set this resize rejects and, on undo, releases. Computed exactly as
