@@ -35,6 +35,37 @@ public sealed class LatticeBackupCatalogScrubServiceTests
     }
 
     [Test]
+    public async Task ScrubAsync_transient_replay_timeout_mid_walk_resumes_without_double_counting()
+    {
+        var catalog = new FakeCatalog { TimeoutsRemaining = 2, FailAfter = 1 };
+        await catalog.RegisterAsync(Manifest("a"));
+        await catalog.RegisterAsync(Manifest("b"));
+        await catalog.RegisterAsync(Manifest("c"));
+        var sink = new FakeSink().WithResolvable("a", "c");
+        var service = new LatticeBackupCatalogScrubService(catalog, sink, walkRetryBackoff: TimeSpan.Zero);
+
+        var report = await service.ScrubAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(catalog.Walks, Is.EqualTo(3));
+            Assert.That(report.ScannedCount, Is.EqualTo(3));
+            Assert.That(report.OrphanBackupIds, Is.EqualTo(new[] { "b" }));
+        });
+    }
+
+    [Test]
+    public void ScrubAsync_replay_timeout_on_every_walk_fails_after_bounded_attempts()
+    {
+        var catalog = new FakeCatalog { TimeoutsRemaining = int.MaxValue, FailAfter = 0 };
+        catalog.RegisterAsync(Manifest("a")).GetAwaiter().GetResult();
+        var service = new LatticeBackupCatalogScrubService(catalog, new FakeSink(), walkRetryBackoff: TimeSpan.Zero);
+
+        Assert.That(async () => await service.ScrubAsync(), Throws.TypeOf<TimeoutException>());
+        Assert.That(catalog.Walks, Is.EqualTo(LatticeBackupCatalogScrubService.MaxCatalogWalkAttempts));
+    }
+
+    [Test]
     public async Task ScrubAsync_empty_catalog_reports_nothing()
     {
         var service = CreateService(new FakeCatalog(), new FakeSink());
@@ -205,6 +236,13 @@ public sealed class LatticeBackupCatalogScrubServiceTests
 
         public IEnumerable<string> Ids => _rows.Keys;
 
+        /// <summary>Number of walks that throw a replay-barrier timeout after yielding <see cref="FailAfter"/> rows.</summary>
+        public int TimeoutsRemaining { get; set; }
+
+        public int FailAfter { get; set; }
+
+        public int Walks { get; private set; }
+
         public Task RegisterAsync(BackupManifest manifest, CancellationToken cancellationToken = default)
         {
             _rows[manifest.Id] = manifest;
@@ -220,8 +258,17 @@ public sealed class LatticeBackupCatalogScrubServiceTests
         public async IAsyncEnumerable<BackupManifest> ListAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            Walks++;
+            var yielded = 0;
             foreach (var manifest in _rows.Values.OrderBy(m => m.Id, StringComparer.Ordinal))
             {
+                if (TimeoutsRemaining > 0 && yielded == FailAfter)
+                {
+                    TimeoutsRemaining--;
+                    throw new TimeoutException("leaf replay barrier wait budget exceeded");
+                }
+
+                yielded++;
                 yield return manifest;
                 await Task.Yield();
             }
