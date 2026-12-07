@@ -294,6 +294,33 @@ public sealed class AppearanceTests : ShellChromeTestContext
         });
     }
 
+    [Test]
+    public async Task A_change_of_scope_while_the_load_is_applying_lands_last()
+    {
+        // #6509: the load's apply of the old scope is still in flight on the
+        // document when the sign-in moves the scope; the new scope's apply must
+        // not be overtaken by it.
+        var preferences = Substitute.For<IExplorerShellPreferences>();
+        preferences.IsLoaded.Returns(true);
+        StubRestore(preferences, "system", "system", "comfortable");
+        preferences.GetOrDefault(ShellAppearancePreferenceKeys.Theme, Arg.Any<string>()).Returns("dark");
+        var applier = new FirstApplyHeldApplier();
+        using var appearance = new ShellAppearance(applier, preferences, new ExplorerPreferenceCatalog());
+
+        var loading = appearance.EnsureLoadedAsync();
+        await applier.FirstStarted.Task;
+        preferences.Changed += Raise.Event<Action>();
+        applier.ReleaseFirst.SetResult();
+        await loading;
+        await applier.SecondLanded.Task;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(appearance.Theme, Is.EqualTo(ShellTheme.Board));
+            Assert.That(applier.Landed.Last().Item1, Is.EqualTo(ShellTheme.Board));
+        });
+    }
+
     private static void StubRestore(IExplorerShellPreferences preferences, string theme, string contrast, string density)
     {
         preferences.RestoreAsync(ShellAppearancePreferenceKeys.Theme, Arg.Any<string>(), Arg.Any<byte>(), Arg.Any<Func<string, byte, bool>>(), Arg.Any<CancellationToken>())
