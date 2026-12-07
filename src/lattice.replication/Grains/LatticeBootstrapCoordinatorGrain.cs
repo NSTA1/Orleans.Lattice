@@ -2573,6 +2573,19 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
                 return;
             }
 
+            // The alias is published at the swap, but the resize operation still
+            // rejects and cleans up the old copy on later phase ticks (#6467).
+            // Going live before it finishes would let the next bootstrap of this
+            // tree be refused because a copy is still in progress, so the import
+            // stays read-fenced until the operation has run to completion.
+            if (!await _grainFactory.GetGrain<ITreeResizeGrain>(treeName).IsIdleAsync().ConfigureAwait(true))
+            {
+                Logger.LogInformation(
+                    "Bootstrap of tree {TreeName} from {SourceClusterId} is waiting for its shadow copy cutover to finish.",
+                    treeName, sourceClusterId);
+                return;
+            }
+
             // Alias publication invalidates the receiver frontier. Rebind the
             // drained source lineage and pin to the new epoch before serving the
             // imported copy, otherwise every stamped incremental batch is refused.
