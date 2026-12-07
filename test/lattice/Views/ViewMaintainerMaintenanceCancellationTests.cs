@@ -40,7 +40,8 @@ public sealed partial class ViewMaintainerMaintenanceCancellationTests
         ICommitLogReader Reader,
         IViewCatalog Catalog,
         ViewRegistration Registration,
-        ManualClock Clock);
+        ManualClock Clock,
+        ILattice Source);
 
     [Test]
     public async Task CancelMaintenanceForDecommission_cancels_an_in_flight_rebuild()
@@ -182,7 +183,7 @@ public sealed partial class ViewMaintainerMaintenanceCancellationTests
             null, null!, state);
         var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         grain.SetSourceIdentityClockForTesting(clock);
-        return new Harness(grain, state, reader, catalog, registration, clock);
+        return new Harness(grain, state, reader, catalog, registration, clock, source);
     }
 
     private static async IAsyncEnumerable<string> KeysFrom(string[] keys, string? startInclusive)
