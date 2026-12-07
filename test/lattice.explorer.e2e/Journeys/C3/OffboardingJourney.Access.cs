@@ -49,7 +49,7 @@ public sealed partial class OffboardingJourney
             }
 
             await confirm.ConfirmAsync("Delete rule");
-            await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Rule {rule} deleted." }).First).ToBeVisibleAsync();
+            await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Rule {rule} deleted." }).First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         }
 
         // A deleted rule's own address is correctly a 404 (which the browser logs as a
@@ -70,7 +70,7 @@ public sealed partial class OffboardingJourney
         await deleteGroup.TypeAsync(group);
         await step.ShotAsync(olivia, "confirm-delete-group", "Delete this group: olivia types data-stewards");
         await deleteGroup.ConfirmAsync("Delete group");
-        await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Group {group} deleted." })).ToHaveCountAsync(1);
+        await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Group {group} deleted." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
         await olivia.Shell.ExpectHeadingAsync("Access");
         await Expect(content.GetByRole(AriaRole.Link, new() { Name = group, Exact = true })).ToHaveCountAsync(0);
         await step.ShotAsync(olivia, "group-deleted", "data-stewards is deleted and leaves the groups list");

@@ -99,7 +99,9 @@ public sealed partial class OffboardingJourney : JourneyChapter
         await confirm.TypeAsync(Personas.Priya.Id);
         await step.ShotAsync(olivia, "confirm-remove", "Remove this member: olivia types priya to confirm");
         await confirm.ConfirmAsync("Remove member");
-        await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"{Personas.Priya.Id} removed from {Names.Groups.DataStewards}." })).ToHaveCountAsync(1);
+        // The confirmation closes as soon as it is pressed, before the write behind it returns,
+        // so the toast is bounded by the server write, not by Playwright's 5-second default.
+        await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"{Personas.Priya.Id} removed from {Names.Groups.DataStewards}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
         await Expect(members.GetByText(Personas.Priya.Id, new() { Exact = true })).ToHaveCountAsync(0);
         await step.ShotAsync(olivia, "priya-removed", "priya is removed from data-stewards");
 
