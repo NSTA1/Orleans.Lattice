@@ -65,6 +65,7 @@ public partial class TreeResizeGrainTests
     public async Task A_slow_snapshot_slice_does_not_hold_the_phase_turn_nor_stack_behind_itself()
     {
         var (grain, state, _, grainFactory, _) = CreateGrain();
+        grain.SliceObservationWindow = TimeSpan.Zero;
         state.State.InProgress = true;
         state.State.Phase = ResizePhase.Snapshot;
         state.State.OldPhysicalTreeId = TreeId;
@@ -88,6 +89,50 @@ public partial class TreeResizeGrainTests
         Assert.That(state.State.Phase, Is.EqualTo(ResizePhase.Swap),
             "the tick that observes the finished slice advances the phase");
         await snapshot.Received(1).RunSnapshotSliceAsync();
+    }
+
+    [Test]
+    public async Task A_slice_finishing_within_the_observation_window_advances_on_the_same_tick()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        grain.SliceObservationWindow = TimeSpan.FromSeconds(30);
+        state.State.InProgress = true;
+        state.State.Phase = ResizePhase.Snapshot;
+        state.State.OldPhysicalTreeId = TreeId;
+        state.State.OperationId = "op1";
+        var slice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(TreeId);
+        snapshot.RunSnapshotSliceAsync().Returns(slice.Task);
+
+        var tick = grain.WaitForSnapshotAsync();
+        Assert.That(tick.IsCompleted, Is.False, "the tick waits, bounded, for a running slice");
+        slice.SetResult(true);
+        await tick;
+
+        Assert.That(state.State.Phase, Is.EqualTo(ResizePhase.Swap),
+            "a fast slice must not cost an extra phase tick before the swap");
+        await snapshot.Received(1).RunSnapshotSliceAsync();
+    }
+
+    [Test]
+    public async Task A_completed_carried_over_slice_with_work_remaining_starts_the_next_slice_on_the_same_tick()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        grain.SliceObservationWindow = TimeSpan.Zero;
+        state.State.InProgress = true;
+        state.State.Phase = ResizePhase.Snapshot;
+        state.State.OldPhysicalTreeId = TreeId;
+        state.State.OperationId = "op1";
+        var first = new TaskCompletionSource<bool>();
+        var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(TreeId);
+        snapshot.RunSnapshotSliceAsync().Returns(first.Task, Task.FromResult(true));
+
+        await grain.WaitForSnapshotAsync();
+        first.SetResult(false);
+        await grain.WaitForSnapshotAsync();
+
+        Assert.That(state.State.Phase, Is.EqualTo(ResizePhase.Swap));
+        await snapshot.Received(2).RunSnapshotSliceAsync();
     }
 
     [Test]
@@ -134,6 +179,7 @@ public partial class TreeResizeGrainTests
     public async Task A_slice_left_running_by_an_earlier_operation_is_not_observed_by_the_next()
     {
         var (grain, state, _, grainFactory, _) = CreateGrain();
+        grain.SliceObservationWindow = TimeSpan.Zero;
         state.State.InProgress = true;
         state.State.Phase = ResizePhase.Snapshot;
         state.State.OldPhysicalTreeId = TreeId;
@@ -156,6 +202,7 @@ public partial class TreeResizeGrainTests
     public async Task A_fresh_activation_reissues_a_slice_left_in_flight_by_its_predecessor()
     {
         var (grain, state, _, grainFactory, _) = CreateGrain();
+        grain.SliceObservationWindow = TimeSpan.Zero;
         state.State.InProgress = true;
         state.State.Phase = ResizePhase.Snapshot;
         state.State.OldPhysicalTreeId = TreeId;

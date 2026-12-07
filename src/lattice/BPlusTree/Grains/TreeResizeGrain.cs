@@ -1619,7 +1619,8 @@ internal sealed class TreeResizeGrain(
     /// <c>Begin</c>/<c>Complete</c>/<c>Abort</c> calls, and every later tick queued
     /// another slice behind the still-running one on the non-reentrant snapshot
     /// grain. Now at most one slice is ever outstanding, a tick that finds it still
-    /// running returns at once, and a faulted slice backs off before the next.
+    /// running waits at most <see cref="SliceObservationWindow"/> before returning,
+    /// and a faulted slice backs off before the next.
     /// </remarks>
     internal async Task WaitForSnapshotAsync()
     {
@@ -1627,6 +1628,15 @@ internal sealed class TreeResizeGrain(
         if (_inFlightSlice is { } pending && pending.Key != sliceKey)
         {
             _inFlightSlice = null;
+        }
+
+        // A slice carried over from an earlier tick that has since completed is
+        // observed first; when it left work remaining, this same tick starts the
+        // next slice, so a fast copy keeps the one-slice-per-tick cadence the
+        // inline await had rather than paying a second tick per slice.
+        if (_inFlightSlice is { Slice.IsCompleted: true })
+        {
+            if (await ObserveCompletedSliceAsync()) return;
         }
 
         if (_inFlightSlice is null)
@@ -1644,7 +1654,29 @@ internal sealed class TreeResizeGrain(
         }
 
         var slice = _inFlightSlice.Value.Slice;
+        if (!slice.IsCompleted && SliceObservationWindow > TimeSpan.Zero)
+        {
+            // Bounded: the turn is held for at most the window, never for the
+            // slice's own (possibly 30-second) budget, so the coordinator's
+            // non-interleaved calls queue behind at most this much.
+            using var cts = new CancellationTokenSource();
+            var winner = await Task.WhenAny(slice, Task.Delay(SliceObservationWindow, cts.Token));
+            if (winner == slice) cts.Cancel();
+        }
+
         if (!slice.IsCompleted) return;
+        await ObserveCompletedSliceAsync();
+    }
+
+    /// <summary>
+    /// Consumes the completed in-flight slice. Returns <see langword="true"/> when
+    /// the tick must stop (the copy finished, or an undo is pending); returns
+    /// <see langword="false"/> when work remains and the caller may start the next
+    /// slice. A faulted slice arms the backoff and rethrows.
+    /// </summary>
+    private async Task<bool> ObserveCompletedSliceAsync()
+    {
+        var slice = _inFlightSlice!.Value.Slice;
         _inFlightSlice = null;
 
         bool finished;
@@ -1660,14 +1692,15 @@ internal sealed class TreeResizeGrain(
             throw;
         }
 
-        if (!finished) return;
+        if (!finished) return false;
 
         // Do not swap the alias onto a copy the operator asked to discard while
         // this slice ran; the caller unwinds from the Snapshot phase instead,
         // which is the cheapest undo there is.
-        if (UndoPending) return;
+        if (UndoPending) return true;
 
         await AdvanceToSwapAsync();
+        return true;
     }
 
     private async Task AdvanceToSwapAsync()
@@ -2100,6 +2133,17 @@ internal sealed class TreeResizeGrain(
 
     private int _consecutiveSliceFailures;
     private int _sliceBackoffTicksRemaining;
+
+    /// <summary>
+    /// How long one phase tick waits inline for a running slice before returning
+    /// (issue #6466). A slice that finishes inside the window is observed on the
+    /// same tick, so a fast copy advances without paying a second phase tick; a
+    /// slow one is left running and re-checked on the next tick. Phase ticks never
+    /// overlap and at most one slice is outstanding, so the turn is held for at
+    /// most this window plus the phase write - far below the 30-second response
+    /// timeout the coordinator's calls queue against. Settable for tests.
+    /// </summary>
+    internal TimeSpan SliceObservationWindow { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Upper bound on the phase ticks skipped after consecutive slice faults.</summary>
     internal const int MaxSliceBackoffTicks = 16;
