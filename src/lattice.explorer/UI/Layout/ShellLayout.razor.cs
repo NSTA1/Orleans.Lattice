@@ -435,6 +435,8 @@ public partial class ShellLayout : IAsyncDisposable
             Address = resolution.Address,
             TenancyActive = Tenancy.IsActive,
             EntriesLoaded = _location.EntriesLoaded && !areaChanged && !tenantChanged,
+            RoutedEntry = null,
+            RoutedLoaded = false,
         };
 
         await RefreshEntriesAsync(version, token);
@@ -616,17 +618,50 @@ public partial class ShellLayout : IAsyncDisposable
     // The tenant is not known: the address stays as the browser gave it, and no
     // stop is asked for its availability under the guess.
     private void HoldForTenant(ExplorerAddress arrived) =>
-        _location = _location with { Address = arrived, TenancyActive = Tenancy.IsActive, Entries = [], EntriesLoaded = false };
+        _location = _location with { Address = arrived, TenancyActive = Tenancy.IsActive, Entries = [], EntriesLoaded = false, RoutedEntry = null, RoutedLoaded = false };
 
+    // Every area is asked at once, but the routed page waits only for its own
+    // area's answer: one slow probe elsewhere (a schema check timing out, say)
+    // delays the spine and Home, never the page the user opened (#6469).
     private async Task RefreshEntriesAsync(int version, CancellationToken token)
     {
         var tenant = AssertedTenant.AssertedTenant;
-        var entries = await Directory.GetEntriesAsync(token);
+        var probes = Directory.ProbeEntries(token);
+        if (!_location.EntriesLoaded && RoutedIndex(_location.Address.Area) is var index and >= 0)
+        {
+            var routed = await probes[index];
+            if (version == _version && !_location.EntriesLoaded && ShellAssertedTenant.Same(tenant, AssertedTenant.AssertedTenant))
+            {
+                _location = _location with { RoutedEntry = routed, RoutedLoaded = true };
+                StateHasChanged();
+            }
+        }
+
+        var answers = await Task.WhenAll(probes);
         if (version == _version && ShellAssertedTenant.Same(tenant, AssertedTenant.AssertedTenant))
         {
-            _location = _location with { Entries = entries, EntriesLoaded = true };
+            _location = _location with { Entries = ExplorerAreaDirectory.Collect(answers), EntriesLoaded = true, RoutedEntry = null, RoutedLoaded = false };
             _entriesTenant = tenant;
         }
+    }
+
+    private int RoutedIndex(string? areaKey)
+    {
+        if (areaKey is null)
+        {
+            return -1;
+        }
+
+        var areas = Directory.Areas;
+        for (var i = 0; i < areas.Count; i++)
+        {
+            if (string.Equals(areas[i].Key, areaKey, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private void OnDirectoryChanged() => _ = InvokeAsync(async () =>

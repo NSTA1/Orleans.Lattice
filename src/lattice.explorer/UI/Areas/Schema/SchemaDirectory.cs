@@ -1,5 +1,6 @@
 using Orleans.Lattice.Api.Schema;
 using Orleans.Lattice.Explorer.Core.Tenancy;
+using Orleans.Lattice.Explorer.UI.Navigation;
 using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Schema;
 
@@ -30,6 +31,12 @@ internal sealed class SchemaDirectory
 
     /// <summary>How many trees are asked about at once.</summary>
     public const int Concurrency = 8;
+
+    /// <summary>
+    /// The longest one call for one tree's row (its grants probe, policy read or version
+    /// read) is waited for; a call that does not answer in time fails that row closed.
+    /// </summary>
+    public static readonly TimeSpan RowReadTimeout = TimeSpan.FromSeconds(15);
 
     private readonly SchemaFacades _facades;
     private readonly SchemaTreeCatalog _catalog;
@@ -104,7 +111,10 @@ internal sealed class SchemaDirectory
             trees.Count,
             inspected.Count < trees.Count || _catalog.Truncated,
             _time.GetUtcNow());
-        if (_facades.Caller == caller)
+        // A listing holding a row that failed is not remembered: the next look reads it
+        // again rather than offering nothing for that tree until the listing goes stale.
+        var failed = rows.Any(row => row.PolicyState == SchemaReadState.Failed || row.VersionState == SchemaReadState.Failed);
+        if (_facades.Caller == caller && !failed)
         {
             _read = read;
             _readCaller = caller;
@@ -218,46 +228,57 @@ internal sealed class SchemaDirectory
         IReadOnlyDictionary<string, SchemaAppDeclaration> declarations,
         CancellationToken cancellationToken)
     {
-        var grants = await _access.GetGrantsAsync(treeId, refresh: false, cancellationToken).ConfigureAwait(false);
+        declarations.TryGetValue(treeId, out var declaration);
+
+        // #6480: every call a row makes is bounded, so a tree whose grains do not answer
+        // (a silo still replaying after a restart) yields a failed row that offers nothing,
+        // rather than holding the whole listing - and the scan picker - open indefinitely.
+        var probe = await TimeBoxed.RunAsync(
+            token => new ValueTask<SchemaGrants>(_access.GetGrantsAsync(treeId, refresh: false, token)),
+            RowReadTimeout,
+            _time,
+            cancellationToken).ConfigureAwait(false);
+        if (probe.Outcome != TimeBoxed.Outcome.Completed || probe.Value is not { } grants)
+        {
+            return new SchemaTreeRow(treeId, null, SchemaReadState.Failed, null, SchemaReadState.Failed, declaration);
+        }
+
         LatticeSchemaPolicy? policy = null;
         var policyState = !grants.SupportsEnforcement ? SchemaReadState.Unavailable
             : !grants.ViewPolicy ? SchemaReadState.Denied : SchemaReadState.Read;
-        try
+        if (policyState == SchemaReadState.Read)
         {
-            if (policyState == SchemaReadState.Read)
+            var read = await TimeBoxed.RunAsync(
+                token => new ValueTask<LatticeSchemaPolicy?>(schema.GetPolicyAsync(treeId, token)),
+                RowReadTimeout,
+                _time,
+                cancellationToken).ConfigureAwait(false);
+            (policy, policyState) = read.Outcome switch
             {
-                policy = await schema.GetPolicyAsync(treeId, cancellationToken).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            policyState = Classify(exception);
+                TimeBoxed.Outcome.Completed => (read.Value, SchemaReadState.Read),
+                TimeBoxed.Outcome.Faulted => (null, Classify(read.Error!)),
+                _ => (null, SchemaReadState.Failed),
+            };
         }
 
         LatticeSchemaVersionConfig? version = null;
         var versionState = !grants.SupportsVersioning ? SchemaReadState.Unavailable
             : !grants.ViewVersion ? SchemaReadState.Denied : SchemaReadState.Read;
-        try
+        if (versionState == SchemaReadState.Read)
         {
-            if (versionState == SchemaReadState.Read)
+            var read = await TimeBoxed.RunAsync(
+                token => new ValueTask<LatticeSchemaVersionConfig?>(schema.GetVersionConfigAsync(treeId, token)),
+                RowReadTimeout,
+                _time,
+                cancellationToken).ConfigureAwait(false);
+            (version, versionState) = read.Outcome switch
             {
-                version = SchemaVersioning.Effective(await schema.GetVersionConfigAsync(treeId, cancellationToken).ConfigureAwait(false));
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            versionState = Classify(exception);
+                TimeBoxed.Outcome.Completed => (SchemaVersioning.Effective(read.Value), SchemaReadState.Read),
+                TimeBoxed.Outcome.Faulted => (null, Classify(read.Error!)),
+                _ => (null, SchemaReadState.Failed),
+            };
         }
 
-        declarations.TryGetValue(treeId, out var declaration);
         return new SchemaTreeRow(treeId, policy, policyState, version, versionState, declaration)
         {
             CanScanCompliance = grants.ScanCompliance,

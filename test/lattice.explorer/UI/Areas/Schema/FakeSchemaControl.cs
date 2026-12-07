@@ -109,7 +109,21 @@ internal sealed partial class FakeSchemaControl : ILatticeSchemaControl
     public Task<LatticeSchemaPolicy?> GetPolicyAsync(string treeId, CancellationToken cancellationToken = default)
     {
         Record("GetPolicy", treeId);
+        if (Hangs.Contains("GetPolicy"))
+        {
+            return HangAsync<LatticeSchemaPolicy?>(cancellationToken);
+        }
+
         return Task.FromResult(Policies.GetValueOrDefault(treeId));
+    }
+
+    /// <summary>Verbs that never answer until their caller gives up, as grains that cannot activate.</summary>
+    public HashSet<string> Hangs { get; } = new(StringComparer.Ordinal);
+
+    private static async Task<T> HangAsync<T>(CancellationToken cancellationToken)
+    {
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+        throw new InvalidOperationException("Unreachable.");
     }
 
     /// <inheritdoc />
@@ -207,6 +221,11 @@ internal sealed partial class FakeSchemaControl : ILatticeSchemaControl
         {
             CapabilityGate = null;
             await gate.Task.WaitAsync(cancellationToken);
+        }
+
+        if (Hangs.Contains("ProbeCapabilities"))
+        {
+            return await HangAsync<LatticeSchemaCapabilities>(cancellationToken);
         }
 
         return result;

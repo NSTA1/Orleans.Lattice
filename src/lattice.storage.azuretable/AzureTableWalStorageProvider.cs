@@ -1783,7 +1783,20 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     }
 
     /// <inheritdoc />
-    public async IAsyncEnumerable<WalEntry> ReadAsync(
+    public IAsyncEnumerable<WalEntry> ReadAsync(
+        string treeId,
+        int shardIndex,
+        long fromOffsetExclusive,
+        int maxEntries,
+        CancellationToken cancellationToken)
+    {
+        return TranslateSaturatedReads(
+            ReadCoreAsync(treeId, shardIndex, fromOffsetExclusive, maxEntries, cancellationToken),
+            treeId ?? string.Empty,
+            cancellationToken);
+    }
+
+    private async IAsyncEnumerable<WalEntry> ReadCoreAsync(
         string treeId,
         int shardIndex,
         long fromOffsetExclusive,
@@ -1850,6 +1863,25 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// <param name="encoder">Ignored on this override; the provider holds the encoded bytes verbatim. The argument is preserved on the signature to keep parity with the default fallback. Must not be <see langword="null"/>.</param>
     /// <param name="cancellationToken">Cancellation token observed before the scan and between every yielded row.</param>
     public async Task<WalShardEncodedPage> ReadEncodedAsync(
+        string treeId,
+        int shardIndex,
+        long fromOffsetExclusive,
+        int maxEntries,
+        IWalRecordEncoder encoder,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReadEncodedCoreAsync(treeId, shardIndex, fromOffsetExclusive, maxEntries, encoder, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (RequestFailedException ex) when (SaturationAwareRetryPolicy.IsShortCircuit(ex))
+        {
+            throw SaturatedRead(treeId);
+        }
+    }
+
+    private async Task<WalShardEncodedPage> ReadEncodedCoreAsync(
         string treeId,
         int shardIndex,
         long fromOffsetExclusive,
@@ -1996,9 +2028,16 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         ArgumentNullException.ThrowIfNull(treeId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
-        var (_, highest) = await ReadHighestOffsetsAsync(table, treeId, shardIndex, cancellationToken).ConfigureAwait(false);
-        return highest;
+        try
+        {
+            var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
+            var (_, highest) = await ReadHighestOffsetsAsync(table, treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+            return highest;
+        }
+        catch (RequestFailedException ex) when (SaturationAwareRetryPolicy.IsShortCircuit(ex))
+        {
+            throw SaturatedRead(treeId);
+        }
     }
 
     /// <summary>
@@ -2064,6 +2103,21 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         ArgumentNullException.ThrowIfNull(treeId);
         cancellationToken.ThrowIfCancellationRequested();
 
+        try
+        {
+            return await GetLowestOffsetCoreAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+        }
+        catch (RequestFailedException ex) when (SaturationAwareRetryPolicy.IsShortCircuit(ex))
+        {
+            throw SaturatedRead(treeId);
+        }
+    }
+
+    private async Task<long> GetLowestOffsetCoreAsync(
+        string treeId,
+        int shardIndex,
+        CancellationToken cancellationToken)
+    {
         var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
 
@@ -2153,7 +2207,14 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var manifestFilter =
             $"PartitionKey eq '{Escape(manifestPartitionKey)}' and RowKey ge '{ManifestRowKeyPrefix}' and RowKey lt '{TailRowKey}'";
 
-        return await SumManifestPayloadBytesAsync(table, manifestFilter, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await SumManifestPayloadBytesAsync(table, manifestFilter, cancellationToken).ConfigureAwait(false);
+        }
+        catch (RequestFailedException ex) when (SaturationAwareRetryPolicy.IsShortCircuit(ex))
+        {
+            throw SaturatedRead(treeId);
+        }
     }
 
     /// <summary>

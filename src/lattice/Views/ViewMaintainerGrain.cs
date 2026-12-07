@@ -1526,7 +1526,7 @@ internal sealed partial class ViewMaintainerGrain(
             {
                 // Sliced (#5546): each drain advances one bounded step, and the
                 // gate stays open until the swap completes.
-                if (await AdvanceSourceHealAsync(registration, physical, cancellationToken))
+                if (await AdvanceSourceHealWithBackoffAsync(registration, physical, cancellationToken))
                 {
                     MarkConverged();
                 }
@@ -1568,7 +1568,7 @@ internal sealed partial class ViewMaintainerGrain(
         // a failed rebuild's old binding intact so the next drain retries the heal.
         // The heal is sliced across drains (#5546) so the grain stays responsive;
         // the swap at its final step owns tuple publication and old-log retirement.
-        if (await AdvanceSourceHealAsync(registration, physical, cancellationToken))
+        if (await AdvanceSourceHealWithBackoffAsync(registration, physical, cancellationToken))
         {
             MarkConverged();
         }

@@ -591,7 +591,8 @@
   font-size: var(--lt-text-sm);
 }
 
-.lt-shell-directory__link--unavailable {
+.lt-shell-directory__link--unavailable,
+.lt-shell-directory__link--unchecked {
   color: var(--lt-ink-3);
 }
 
