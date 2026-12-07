@@ -309,6 +309,7 @@ public sealed class StrictIngestCommittedDeadLetterIntegrationTests
             LwwPrepare(tree, ValidKey, Stamped(1, Open), txid, index: 1),
             decisionFirst: false);
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
 
         Assert.That(await Lattice(tree).GetAsync(RefusedKey), Is.Null, "the refused entry is not applied");
         Assert.That(await Lattice(tree).GetAsync(ValidKey), Is.EqualTo(Open), "the rest of the batch commits");
@@ -328,6 +329,7 @@ public sealed class StrictIngestCommittedDeadLetterIntegrationTests
             LwwPrepare(tree, ValidKey, Stamped(1, Open), txid, index: 1),
             decisionFirst: true);
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
 
         Assert.That(await Lattice(tree).GetAsync(RefusedKey), Is.Null, "the refused entry is not applied");
         Assert.That(await Lattice(tree).GetAsync(ValidKey), Is.EqualTo(Open), "the rest of the batch commits");

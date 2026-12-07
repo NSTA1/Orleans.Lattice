@@ -65,6 +65,7 @@ public sealed class BootstrapShadowCopyIntegrationTests
             "A committed incremental apply lands on the original tree, which mirrors it to the shadow copy (#5694).");
 
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
 
         Assert.That(await tree.GetAsync("existing"), Is.EqualTo(new byte[] { 1 }));
         Assert.That(await tree.GetAsync("imported"), Is.EqualTo(new byte[] { 2 }),

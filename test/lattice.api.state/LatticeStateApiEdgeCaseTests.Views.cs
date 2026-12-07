@@ -145,7 +145,14 @@ public sealed partial class LatticeStateApiEdgeCaseTests
         services.AddSingleton<IViewCatalog>(new FixedViewCatalog(Registration("sampled", "source")));
         services.AddSingleton<IReadOnlyList<StartupViewRegistration>>([]);
         services.AddSingleton(factory);
-        var query = CreateQuery(services: services.BuildServiceProvider());
+        var registry = Substitute.For<IViewRegistryGrain>();
+        registry.ListAsync().Returns(Task.FromResult<IReadOnlyList<RuntimeViewRegistration>>(
+        [
+            RuntimeView("sampled", "source"),
+        ]));
+        var registryFactory = Substitute.For<IGrainFactory>();
+        registryFactory.GetGrain<IViewRegistryGrain>(IViewRegistryGrain.SingletonKey).Returns(registry);
+        var query = CreateQuery(services: services.BuildServiceProvider(), grainFactory: registryFactory);
 
         var page = await query.ListViewsAsync(new CatalogRequest { IncludeViewStats = true });
 
@@ -244,6 +251,26 @@ public sealed partial class LatticeStateApiEdgeCaseTests
         var page = await query.ListViewsAsync(new CatalogRequest());
 
         Assert.That(page.Entries.Select(entry => entry.ViewName), Is.EqualTo(new[] { "startup-view" }));
+    }
+
+    [Test]
+    public async Task ListViewsAsync_omits_settled_catalog_only_runtime_view_once_registry_answers()
+    {
+        var registry = Substitute.For<IViewRegistryGrain>();
+        registry.ListAsync().Returns(Task.FromResult<IReadOnlyList<RuntimeViewRegistration>>(
+        [
+            RuntimeView("live-view", "source"),
+        ]));
+        var grainFactory = Substitute.For<IGrainFactory>();
+        grainFactory.GetGrain<IViewRegistryGrain>(IViewRegistryGrain.SingletonKey).Returns(registry);
+        var services = ServicesWithCatalog(new FixedViewCatalog(
+            Registration("live-view", "source"),
+            Registration("dropped-on-another-silo", "source")));
+        var query = CreateQuery(services: services, grainFactory: grainFactory);
+
+        var page = await query.ListViewsAsync(new CatalogRequest());
+
+        Assert.That(page.Entries.Select(entry => entry.ViewName), Is.EqualTo(new[] { "live-view" }));
     }
 
 

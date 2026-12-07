@@ -161,7 +161,7 @@ public sealed class SchemaRemediationDriverTests
         var progress = new RecordingProgress();
 
         var report = await SchemaRemediationDriver.DriveAsync(
-            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress, CancellationToken.None);
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress, CancellationToken.None, NoBackoff);
 
         Assert.Multiple(() =>
         {
@@ -179,7 +179,7 @@ public sealed class SchemaRemediationDriverTests
             _ => throw new TimeoutException("Response did not arrive on time"));
 
         var thrown = Assert.ThrowsAsync<TimeoutException>(async () => await SchemaRemediationDriver.DriveAsync(
-            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None));
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None, NoBackoff));
 
         Assert.Multiple(() =>
         {
@@ -213,7 +213,7 @@ public sealed class SchemaRemediationDriverTests
         });
 
         var report = await SchemaRemediationDriver.DriveAsync(
-            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None);
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None, NoBackoff);
 
         Assert.That(report, Is.EqualTo(Done), "timeouts separated by a completed slice are not consecutive");
         await grain.Received(2 * limit).RunSliceAsync(OperationId);
@@ -253,7 +253,7 @@ public sealed class SchemaRemediationDriverTests
         grain.GetStatusAsync().Returns(InFlight(LatticeSchemaRemediationPhase.Build, 3));
 
         Assert.ThrowsAsync<TimeoutException>(async () => await SchemaRemediationDriver.DriveAsync(
-            grain, InFlight(LatticeSchemaRemediationPhase.Build, 3), progress: null, CancellationToken.None));
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 3), progress: null, CancellationToken.None, NoBackoff));
         await grain.Received(SchemaRemediationDriver.MaxConsecutiveSliceTimeouts).RunSliceAsync(OperationId);
     }
 
@@ -343,6 +343,31 @@ public sealed class SchemaRemediationDriverTests
             grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, cts.Token, [TimeSpan.FromMinutes(5)]);
 
         Assert.That(report, Is.EqualTo(cancelled));
+        await grain.Received(1).CancelAsync(OperationId);
+    }
+
+    [Test]
+    public async Task DriveAsync_backs_off_after_a_timed_out_slice_that_made_no_progress()
+    {
+        // Issue #6331: a slice timing out on a saturated destination WAL was retried at
+        // once, so every retry hit the same contention and the run failed. The driver
+        // now waits out the backoff first; a cancel landing in that wait proves it.
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        using var cts = new CancellationTokenSource();
+        grain.RunSliceAsync(OperationId).Returns<SchemaRemediationSlice>(_ =>
+        {
+            cts.CancelAfter(TimeSpan.FromMilliseconds(50));
+            throw new TimeoutException("Response did not arrive on time");
+        });
+        grain.GetStatusAsync().Returns(InFlight(LatticeSchemaRemediationPhase.Build, 0));
+        var cancelled = LatticeSchemaRemediationReport.Cancelled(0, OperationId);
+        grain.CancelAsync(OperationId).Returns(cancelled);
+
+        var report = await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, cts.Token, [TimeSpan.FromMinutes(5)]);
+
+        Assert.That(report, Is.EqualTo(cancelled));
+        await grain.Received(1).RunSliceAsync(OperationId);
         await grain.Received(1).CancelAsync(OperationId);
     }
 

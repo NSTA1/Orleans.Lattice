@@ -184,7 +184,8 @@ internal static class SchemaRemediationDriver
     /// rethrown unchanged, whatever its type.
     /// </exception>
     /// <param name="saturationBackoff">
-    /// The delays between slices refused by saturation, the last repeated;
+    /// The delays between slices refused by saturation, and between slices that timed
+    /// out with no progress (issue #6331), the last repeated;
     /// <see cref="AliasWaitBackoff"/> by default.
     /// </param>
     internal static async Task<LatticeSchemaRemediationReport> DriveAsync(
@@ -304,6 +305,25 @@ internal static class SchemaRemediationDriver
                         $"The schema remediation slice timed out {consecutiveTimeouts} consecutive times; the last "
                         + $"attempt failed with: {ex.Message}",
                         ex);
+                }
+
+                // A slice that timed out with no progress is most often a destination
+                // write outrunning its budget on a saturated WAL (issue #6331). Retrying
+                // at once only queues behind the same contention, so back off first and
+                // let the WAL drain; the grain meanwhile shrinks its write batches.
+                var timeoutDelay = saturationBackoff.Count == 0
+                    ? TimeSpan.Zero
+                    : saturationBackoff[Math.Min(consecutiveTimeouts - 1, saturationBackoff.Count - 1)];
+                if (timeoutDelay > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        await Task.Delay(timeoutDelay, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // Fall through: the loop head cancels the followed remediation.
+                    }
                 }
 
                 continue;

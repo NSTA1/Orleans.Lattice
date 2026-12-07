@@ -64,6 +64,28 @@ public partial class TreeResizeGrainTests
     }
 
     [Test]
+    public async Task Bootstrap_cutover_is_persisted_and_handed_to_the_phase_loop_without_swapping_in_turn()
+    {
+        // Issue #6467: the swap, reject and cleanup ran in the caller's turn and
+        // outlasted the bootstrap coordinator's response timeout.
+        var (grain, state, _, factory, _) = CreateGrain(activationServices: TimerServices());
+        SeedHeldBootstrapCopy(state, ResizePhase.BootstrapHold);
+        var registry = factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        registry.ResolveAsync(TreeId).Returns(Task.FromResult(TreeId));
+
+        await grain.CompleteBootstrapCopyAsync(BootstrapOperationId);
+
+        Assert.That(state.State.Phase, Is.EqualTo(ResizePhase.Swap));
+        Assert.That(state.State.HoldForBootstrap, Is.False);
+        Assert.That(state.State.BootstrapCopyCutover, Is.True);
+        Assert.That(state.State.InProgress, Is.True);
+        Assert.That(
+            registry.ReceivedCalls().Select(c => c.GetMethodInfo().Name),
+            Has.None.EqualTo(nameof(ILatticeRegistry.SwapAliasAsync)),
+            "the alias swap runs on the phase loop, not in the caller's turn");
+    }
+
+    [Test]
     public async Task Bootstrap_cutover_is_refused_when_an_alias_change_superseded_the_copy()
     {
         var (grain, state, _, factory, _) = CreateGrain();
@@ -134,6 +156,28 @@ public partial class TreeResizeGrainTests
         await destination.Received(1).DiscardDerivedPhysicalTreeAsync();
         Assert.That(state.State.InProgress, Is.False);
         Assert.That(state.State.SnapshotTreeId, Is.Null);
+        discard.SetResult();
+    }
+
+    [Test]
+    public async Task Undoing_a_snapshot_phase_resize_twice_adopts_the_running_discard()
+    {
+        // Issue #6467: a retried before-swap undo relaunched the destination
+        // discard while the earlier one was still in flight.
+        var (grain, state, _, factory, _) = CreateGrain();
+        SeedInFlightResize(state, ResizePhase.Snapshot);
+        SetupOldTreeDeletion(factory, isDeleted: false);
+        grain.BeforeSwapDiscardWait = TimeSpan.FromMilliseconds(50);
+        var snapshotTreeId = state.State.SnapshotTreeId!;
+        var destination = factory.GetGrain<ITreeDeletionGrain>(snapshotTreeId);
+        var discard = new TaskCompletionSource();
+        destination.DiscardDerivedPhysicalTreeAsync().Returns(discard.Task);
+
+        await grain.UndoResizeAsync();
+        SeedInFlightResize(state, ResizePhase.Snapshot);
+        await grain.UndoResizeAsync();
+
+        await destination.Received(1).DiscardDerivedPhysicalTreeAsync();
         discard.SetResult();
     }
 }

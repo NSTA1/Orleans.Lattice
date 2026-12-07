@@ -74,6 +74,7 @@ public partial class LatticeBootstrapCoordinatorGrainTests
         resize.BeginBootstrapCopyAsync(Arg.Any<string>()).Returns(call => $"{treeName}/shadow");
         resize.IsBootstrapCopyReadyAsync(Arg.Any<string>()).Returns(true);
         resize.RequestBootstrapCopyAbortAsync(Arg.Any<string>()).Returns(true);
+        resize.IsIdleAsync().Returns(true);
         resize.CompleteBootstrapCopyAsync(Arg.Any<string>()).Returns(_ =>
         {
             authoritativeTreeId = $"{treeName}/shadow";

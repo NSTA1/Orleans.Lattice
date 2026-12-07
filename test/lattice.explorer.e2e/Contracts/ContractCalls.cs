@@ -336,6 +336,169 @@ public static class ContractCalls
     public static async Task<BackupManifest?> FindBackupAsync(LatticeBackupApiGrpcClient backup, string name, string? treeId = null) =>
         (await BackupsAsync(backup, treeId)).FirstOrDefault(manifest => manifest.Name == name);
 
+    /// <summary>
+    /// Captures a backup and returns the id it recorded, honouring the two retry contracts the
+    /// product documents for a capture. A start refused with the control API's transient
+    /// <c>Unavailable</c> "retry" is retried under one caller-chosen operation id, so a retry
+    /// either starts the capture or returns the one an earlier attempt already started, never a
+    /// second. A capture that ends <c>Failed</c> on a <see cref="ScanPageStalledException"/> is
+    /// started again, at most <see cref="StalledCaptureAttempts"/> times in all: that exception
+    /// documents that the page fill was abandoned so the operation can be retried, while the
+    /// capture service treats it as terminal (#6352). A capture that ends <c>Failed</c> because a
+    /// capture call timed out - the close releasing its pin (#6356), a page read (#6357), or a
+    /// topology range-digest read (#6359) - may
+    /// already have published its manifest, so that manifest is returned when the catalogue holds
+    /// it, and the capture is started again when it does not. Any other failure surfaces on the
+    /// first attempt.
+    /// </summary>
+    /// <param name="backup">The Backup API.</param>
+    /// <param name="request">The capture.</param>
+    /// <param name="what">The capture, for messages.</param>
+    /// <returns>The captured backup's id.</returns>
+    public static Task<string> CaptureBackupAsync(LatticeBackupApiGrpcClient backup, LatticeBackupCaptureRequest request, string what) =>
+        CaptureWithRetriesAsync(
+            operationId => backup.StartBackupAsync(request, operationId),
+            handle => CapturedBackupIdAsync(backup, handle, what),
+            async startedAt => (await BackupsAsync(backup, request.Scope.TreeId))
+                .FirstOrDefault(manifest => manifest.Name == request.Name && manifest.CreatedAtUtc >= startedAt)?.Id,
+            what);
+
+    /// <summary>
+    /// Captures an incremental backup and returns the id it recorded, under the same retry
+    /// contracts as <see cref="CaptureBackupAsync"/>.
+    /// </summary>
+    /// <param name="backup">The Backup API.</param>
+    /// <param name="request">The incremental capture.</param>
+    /// <param name="what">The capture, for messages.</param>
+    /// <returns>The captured backup's id.</returns>
+    public static Task<string> CaptureIncrementalBackupAsync(LatticeBackupApiGrpcClient backup, LatticeBackupIncrementalCaptureRequest request, string what) =>
+        CaptureWithRetriesAsync(
+            operationId => backup.StartIncrementalBackupAsync(request, operationId),
+            handle => CapturedBackupIdAsync(backup, handle, what),
+            async startedAt => (await BackupsAsync(backup, request.Scope.TreeId))
+                .FirstOrDefault(manifest => manifest.Name == request.Name && manifest.CreatedAtUtc >= startedAt)?.Id,
+            what);
+
+    /// <summary>
+    /// Captures a backup set under the same retry contracts as <see cref="CaptureBackupAsync"/>.
+    /// A set counts as published once the catalogue lists a member for every scope it captured.
+    /// </summary>
+    /// <param name="backup">The Backup API.</param>
+    /// <param name="request">The set capture.</param>
+    /// <param name="what">The capture, for messages.</param>
+    /// <returns>The capture's operation id.</returns>
+    public static Task<string> CaptureBackupSetAsync(LatticeBackupApiGrpcClient backup, LatticeBackupSetCaptureRequest request, string what) =>
+        CaptureWithRetriesAsync(
+            operationId => backup.StartBackupSetAsync(request, operationId),
+            async handle =>
+            {
+                await ContractWait.SucceededAsync(what, () => backup.GetBackupOperationStatusAsync(handle), TimeSpan.FromMinutes(5));
+                return handle;
+            },
+            async startedAt => (await BackupsAsync(backup))
+                .Count(manifest => manifest.SetName == request.Name && manifest.CreatedAtUtc >= startedAt) >= request.Scopes.Count
+                    ? request.Name
+                    : null,
+            what);
+
+    /// <summary>
+    /// Starts a capture under one caller-chosen operation id per attempt and retries the
+    /// failures <see cref="CaptureBackupAsync"/> documents.
+    /// </summary>
+    /// <param name="start">Starts the capture under the given operation id.</param>
+    /// <param name="finish">Waits for the started operation and returns its result.</param>
+    /// <param name="published">The result of a capture published since the given instant, or <see langword="null"/>.</param>
+    /// <param name="what">The capture, for messages.</param>
+    private static async Task<string> CaptureWithRetriesAsync(
+        Func<string, Task<Orleans.Lattice.Api.Operations.LatticeOperationHandle>> start,
+        Func<string, Task<string>> finish,
+        Func<DateTimeOffset, Task<string?>> published,
+        string what)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var operationId = $"contract-capture-{Guid.NewGuid():N}";
+            var startedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            var handle = await ContractWait.RetryingAsync($"the start of {what}", () => start(operationId), TimeSpan.FromMinutes(5));
+            try
+            {
+                return await finish(handle.OperationId);
+            }
+            catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && ex.Message.Contains(nameof(ScanPageStalledException), StringComparison.Ordinal))
+            {
+                TestContext.Progress.WriteLine($"{what} attempt {attempt} abandoned a stalled page fill; capturing again: {ex.Message}");
+            }
+            catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && IsCursorCallTimeout(ex))
+            {
+                if (await published(startedAt) is { } result)
+                {
+                    TestContext.Progress.WriteLine($"{what} attempt {attempt} published {result} before a capture call timed out (#6356).");
+                    return result;
+                }
+
+                TestContext.Progress.WriteLine($"{what} attempt {attempt} timed out on a capture call before publishing (#6356, #6357, #6359, #6374, #6446); capturing again: {ex.Message}");
+            }
+            catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && ex.Message.Contains(RunnerLeaseExpired, StringComparison.Ordinal))
+            {
+                // The lease fails the record while the runner may still be capturing, so
+                // wait out the abandoned attempt's publish before starting another.
+                if (await PublishedAfterLeaseLossAsync(published, startedAt) is { } result)
+                {
+                    TestContext.Progress.WriteLine($"{what} attempt {attempt} published {result} after its operation lease expired (#6369).");
+                    return result;
+                }
+
+                TestContext.Progress.WriteLine($"{what} attempt {attempt} lost its operation lease before publishing (#6369); capturing again: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a failed capture's message is a capture-call response timeout: the pin-release close
+    /// (#6356), a page read while capturing (#6357), a topology range-digest read (#6359), or the
+    /// pre-pin size-gate count (#6374), or the snapshot cursor open (#6446).
+    /// </summary>
+    /// <param name="exception">The failure <see cref="ContractWait.SucceededAsync"/> raised.</param>
+    private static bool IsCursorCallTimeout(InvalidOperationException exception) =>
+        exception.Message.Contains("did not arrive on time", StringComparison.Ordinal)
+        && (exception.Message.Contains(nameof(ILattice.CloseCursorAsync), StringComparison.Ordinal)
+            || exception.Message.Contains($".{nameof(ILattice.CountAsync)}(", StringComparison.Ordinal)
+            || exception.Message.Contains("NextRawEntriesAsync", StringComparison.Ordinal)
+            || exception.Message.Contains(nameof(ILattice.GetLeafProjectionDigestForRangeAsync), StringComparison.Ordinal)
+            || exception.Message.Contains(nameof(ILattice.OpenSnapshotEntryCursorAsync), StringComparison.Ordinal));
+
+    /// <summary>The failure reason of an operation whose tracking lease expired (#6369).</summary>
+    private const string RunnerLeaseExpired = "runner stopped reporting for longer than";
+
+    /// <summary>
+    /// Polls for a publish by a capture whose lease expired while its runner kept
+    /// working, for as long as one capture can run, and returns <see langword="null"/>
+    /// when none appears.
+    /// </summary>
+    /// <param name="published">The result of a capture published since the given instant, or <see langword="null"/>.</param>
+    /// <param name="startedAt">When the attempt started.</param>
+    private static async Task<string?> PublishedAfterLeaseLossAsync(Func<DateTimeOffset, Task<string?>> published, DateTimeOffset startedAt)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(2);
+        while (true)
+        {
+            if (await published(startedAt) is { } result)
+            {
+                return result;
+            }
+
+            if (DateTimeOffset.UtcNow >= deadline)
+            {
+                return null;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    /// <summary>How many times <see cref="CaptureBackupAsync"/> starts a capture whose page fill stalls.</summary>
+    private const int StalledCaptureAttempts = 3;
+
     /// <summary>The backup a finished capture recorded.</summary>
     /// <param name="backup">The Backup API.</param>
     /// <param name="handle">The capture's operation id.</param>

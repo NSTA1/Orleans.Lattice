@@ -200,6 +200,9 @@ internal static class LatticeDigestSettleHelpers
 
         throw new TimeoutException(
             $"projection digest hash for shard {shardIndex} did not converge within " +
-            $"{(timeout ?? SettleTimeout).TotalMilliseconds} ms");
+            $"{(timeout ?? SettleTimeout).TotalMilliseconds} ms (last observation: " +
+            $"{latest.EntryCount} entries, checkpoint {latest.CheckpointOffset}, " +
+            $"hash {(latest.Hash is null ? "null" : Convert.ToHexString(latest.Hash))}; " +
+            $"expected hash {Convert.ToHexString(expectedHash)})");
     }
 }

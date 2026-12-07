@@ -86,6 +86,54 @@ internal sealed class TreeResizeGrain(
     /// </summary>
     internal TimeSpan BeforeSwapDiscardWait { get; set; } = TimeSpan.FromSeconds(10);
 
+    private Task? _inFlightDiscard;
+    private string? _inFlightDiscardTreeId;
+
+    /// <summary>
+    /// Starts the discard of <paramref name="destinationTreeId"/>, or adopts the
+    /// one an earlier attempt left running. A retried unwind relaunching the
+    /// discard on every tick stacked unbounded deletion work on the destination
+    /// while each earlier call was still in flight (issue #6467); the discard is
+    /// idempotent, so the running call is the one to wait on.
+    /// </summary>
+    private Task StartOrAdoptDiscard(string destinationTreeId)
+    {
+        // A discard that finished successfully since the last attempt is adopted too,
+        // so the retry that observes it does not launch a second one; only a faulted
+        // or cancelled discard is relaunched.
+        if (_inFlightDiscard is { } running
+            && (!running.IsCompleted || running.IsCompletedSuccessfully)
+            && string.Equals(_inFlightDiscardTreeId, destinationTreeId, StringComparison.Ordinal))
+        {
+            return running;
+        }
+
+        var discard = grainFactory.GetGrain<ITreeDeletionGrain>(destinationTreeId).DiscardDerivedPhysicalTreeAsync();
+        _inFlightDiscard = discard;
+        _inFlightDiscardTreeId = destinationTreeId;
+        return discard;
+    }
+
+    /// <summary>
+    /// Waits up to <see cref="BeforeSwapDiscardWait"/> for an after-swap undo's
+    /// discard of the resized copy. Past the wait the attempt fails and the undo
+    /// is retried on the next tick, adopting the same discard rather than
+    /// launching another (issue #6467); the steps before it are idempotent on a
+    /// resumed undo.
+    /// </summary>
+    private async Task AwaitAfterSwapDiscardAsync(string destinationTreeId)
+    {
+        var discard = StartOrAdoptDiscard(destinationTreeId);
+        if (await Task.WhenAny(discard, Task.Delay(BeforeSwapDiscardWait)).ConfigureAwait(true) == discard)
+        {
+            await discard.ConfigureAwait(true);
+            return;
+        }
+
+        throw new TimeoutException(
+            $"Discard of resize destination '{destinationTreeId}' for tree '{TreeId}' did not finish within {BeforeSwapDiscardWait}; the undo is retried.");
+    }
+
     private async Task AwaitBeforeSwapDiscardAsync(Task discard, string destinationTreeId)
     {
         if (await Task.WhenAny(discard, Task.Delay(BeforeSwapDiscardWait)).ConfigureAwait(true) == discard)
@@ -119,7 +167,12 @@ internal sealed class TreeResizeGrain(
 
     /// <summary>
     /// How many consecutive <see cref="SnapshotAbortWait"/> timeouts an unwind
-    /// tolerates before it gives up and withdraws the undo as failed.
+    /// tolerates before it stops waiting for the abort and completes the
+    /// compensation without it. Withdrawing the undo instead left the resize
+    /// in progress with its alias reservation held, refusing every later
+    /// bootstrap copy of the tree (issue #6485). Completing is safe: clearing
+    /// shadow-forward makes every further snapshot step fail, and the queued
+    /// abort is idempotent and operation-guarded when it finally runs.
     /// </summary>
     internal int SnapshotAbortMaxAttempts { get; set; } = 5;
 
@@ -148,9 +201,11 @@ internal sealed class TreeResizeGrain(
         if (++_snapshotAbortTimeouts >= SnapshotAbortMaxAttempts)
         {
             _snapshotAbortTimeouts = 0;
-            throw new InvalidOperationException(
-                $"The snapshot for resize '{operationId}' of tree '{TreeId}' did not abort within "
-                + $"{SnapshotAbortMaxAttempts} attempts of {SnapshotAbortWait}; the undo was abandoned.");
+            Logger.LogWarning(
+                "The snapshot for resize {OperationId} of tree {TreeId} did not abort within {Attempts} attempts of {Wait}; "
+                + "completing the undo without it",
+                operationId, TreeId, SnapshotAbortMaxAttempts, SnapshotAbortWait);
+            return;
         }
 
         throw new TimeoutException(
@@ -285,6 +340,15 @@ internal sealed class TreeResizeGrain(
     /// </summary>
     private int[] OldShardIndices =>
         RoutedShardIndices.OrContiguous(state.State.ShardIndices, state.State.ShardCount);
+
+    /// <summary>
+    /// The destination tree id a resize or bootstrap copy of
+    /// <paramref name="treeId"/> under <paramref name="operationId"/> writes to.
+    /// Deterministic per operation, so a caller whose begin call timed out after
+    /// the copy was recorded can still name the copy it must discard.
+    /// </summary>
+    internal static string ResizedTreeId(string treeId, string operationId) =>
+        $"{treeId}/resized/{operationId}";
 
     /// <inheritdoc />
     public async Task<string> BeginBootstrapCopyAsync(string operationId)
@@ -453,7 +517,12 @@ internal sealed class TreeResizeGrain(
             }
         }
 
-        await RunResizePassAsync();
+        // The swap, reject and cleanup run on the phase loop, one bounded phase per
+        // tick, rather than in this caller's turn (issue #6467): run in-turn they
+        // outlasted the bootstrap coordinator's response timeout while it held its
+        // own turn, starving every reseed and keepalive queued behind it. The
+        // cutover is persisted above, so the caller polls the alias for completion.
+        await StartCoordinatorAsync();
     }
 
     /// <inheritdoc />
@@ -700,7 +769,7 @@ internal sealed class TreeResizeGrain(
         var registry = grainFactory.GetLatticeRegistry();
         var (oldEntry, resolved) = await RegistryEntryOptions.ReadAsync(registry, optionsResolver, TreeId);
         var currentPhysical = oldEntry?.PhysicalTreeId ?? TreeId;
-        var snapshotTreeId = $"{TreeId}/resized/{operationId}";
+        var snapshotTreeId = ResizedTreeId(TreeId, operationId);
 
         // The old physical shards the snapshot will shadow-forward, and so the
         // set this resize rejects and, on undo, releases. Computed exactly as
@@ -730,6 +799,8 @@ internal sealed class TreeResizeGrain(
         var prevBootstrapCopyCutover = state.State.BootstrapCopyCutover;
 
         // Persist intent BEFORE any external side effects.
+        _inFlightDiscard = null;
+        _inFlightDiscardTreeId = null;
         state.State.InProgress = true;
         state.State.Phase = ResizePhase.Snapshot;
         state.State.NewMaxLeafKeys = newMaxLeafKeys;
@@ -1299,8 +1370,7 @@ internal sealed class TreeResizeGrain(
             // Discarded, not merely deleted: the destination is never
             // recovered, so its WAL retention is released now rather than
             // held for the soft-delete window (issue #3930).
-            var destDeletion = grainFactory.GetGrain<ITreeDeletionGrain>(snapshotTreeId);
-            await AwaitBeforeSwapDiscardAsync(destDeletion.DiscardDerivedPhysicalTreeAsync(), snapshotTreeId);
+            await AwaitBeforeSwapDiscardAsync(StartOrAdoptDiscard(snapshotTreeId), snapshotTreeId);
 
             // Snapshot every field ResetResizeState clears so a transient
             // WriteStateAsync failure does not leave in-memory state below
@@ -1461,8 +1531,7 @@ internal sealed class TreeResizeGrain(
 
         // 5. Discard the snapshot tree, releasing its WAL retention now
         //    (issue #3930); see the drain-window branch above.
-        var newDeletion = grainFactory.GetGrain<ITreeDeletionGrain>(snapshotTreeId);
-        await newDeletion.DiscardDerivedPhysicalTreeAsync();
+        await AwaitAfterSwapDiscardAsync(snapshotTreeId);
 
         // 6. Restore the original registry entry (or clear overrides if none
         //    existed). The routing fields keep what step 3 wrote: the same alias
