@@ -144,6 +144,17 @@ internal sealed class LatticeSchemaRemediationGrain(
     internal int ChunkSize { get; set; } = DefaultChunkSize;
 
     /// <summary>
+    /// The chunk size the build phase currently writes with, never above
+    /// <see cref="ChunkSize"/> (issue #6331). A destination batch write that times out
+    /// under a saturated WAL halves it, down to one value, so the next slice writes a
+    /// batch small enough to land inside the write's fan-out budget and the remediation
+    /// keeps advancing; each batch that lands doubles it back towards
+    /// <see cref="ChunkSize"/>. Zero until the first build slice of an activation, which
+    /// starts at <see cref="ChunkSize"/>; held per activation only.
+    /// </summary>
+    internal int EffectiveChunkSize { get; private set; }
+
+    /// <summary>
     /// The default wall-clock budget of one slice: a third of Orleans' default 30 second
     /// response timeout, so a slice slowed by a loaded cluster still returns well inside
     /// the caller's grain-call timeout (issue #5440).
@@ -699,7 +710,8 @@ internal sealed class LatticeSchemaRemediationGrain(
         var destination = grainFactory.GetGrain<ILattice>(state.State.DestinationTreeId!);
         var remediate = await CreateValueRemediationAsync();
         var sliceSize = Math.Max(1, SliceSize);
-        var chunkSize = Math.Max(1, ChunkSize);
+        var maxChunkSize = Math.Max(1, ChunkSize);
+        EffectiveChunkSize = EffectiveChunkSize <= 0 ? maxChunkSize : Math.Min(EffectiveChunkSize, maxChunkSize);
         var storedForm = ReadsStoredForm;
         var done = 0;
         var read = 0;
@@ -714,7 +726,8 @@ internal sealed class LatticeSchemaRemediationGrain(
             {
                 while (stop == SliceStop.Continue)
                 {
-                    var chunk = await ReadChunkAsync(source, keys, Math.Min(chunkSize, sliceSize - read), storedForm);
+                    var chunk = await ReadChunkAsync(
+                        source, keys, Math.Min(EffectiveChunkSize, sliceSize - read), storedForm);
                     read += chunk.KeysRead;
                     var batch = new List<KeyValuePair<string, byte[]>>(chunk.Entries.Count);
                     foreach (var entry in chunk.Entries)
@@ -745,9 +758,23 @@ internal sealed class LatticeSchemaRemediationGrain(
 
                     if (batch.Count > 0)
                     {
-                        await destination.SetManyAsync(batch);
+                        try
+                        {
+                            await destination.SetManyAsync(batch);
+                        }
+                        catch (Exception ex) when (IsBatchWriteTimeout(ex))
+                        {
+                            // The batch outran its fan-out budget on a saturated WAL
+                            // (issue #6331). Retrying the same size only times out again,
+                            // so the next slice writes a smaller batch; the catch below
+                            // banks the chunks already written and rethrows.
+                            EffectiveChunkSize = Math.Max(1, batch.Count / 2);
+                            throw;
+                        }
+
                         done += batch.Count;
                         lastKey = batch[^1].Key;
+                        EffectiveChunkSize = (int)Math.Min(maxChunkSize, (long)EffectiveChunkSize * 2);
                     }
 
                     stop = NextStop(chunk, read, sliceSize, started, ref lastKey, ref fault);
@@ -1062,6 +1089,24 @@ internal sealed class LatticeSchemaRemediationGrain(
             state.State.ScanCursor = prevScanCursor;
             throw;
         }
+    }
+
+    /// <summary>
+    /// Whether a destination batch write failed by outrunning its time budget (a
+    /// <see cref="TimeoutException"/> anywhere in the chain), which a smaller batch can
+    /// avoid, as opposed to a fault no batch size would change (issue #6331).
+    /// </summary>
+    private static bool IsBatchWriteTimeout(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is TimeoutException)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
