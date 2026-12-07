@@ -18,6 +18,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Azure Table storage - WAL reconcile waits for appends still claiming offsets.** An append now counts as in flight from before it claims its offset range, so a reconcile can no longer run past a flush that timed out mid-claim and later fail its phase-one write with a 409 conflict. ([#6501](https://github.com/NSTA1/Orleans.Lattice/issues/6501)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Core - WAL reclamation verdicts settle under load.** The reclamation read no longer queues behind busy materialiser pins; a slow read is reported as not established within a bounded time. ([#6491](https://github.com/NSTA1/Orleans.Lattice/issues/6491)) (`Orleans.Lattice`)
 - **Explorer - Slow suggestion lists no longer block a submit.** If a field's suggestions cannot be checked within two seconds, the value is used as typed, with a note. ([#6491](https://github.com/NSTA1/Orleans.Lattice/issues/6491)) (`Orleans.Lattice.Explorer`)
 - **Explorer - Stale refusals no longer shown after a timed-out recheck.** An area refused before sign-in is shown as not checked, not as still refused, when its recheck times out. ([#6492](https://github.com/NSTA1/Orleans.Lattice/issues/6492)) (`Orleans.Lattice.Explorer`)

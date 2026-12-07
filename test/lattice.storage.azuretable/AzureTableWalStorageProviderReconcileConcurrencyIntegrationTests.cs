@@ -1,5 +1,7 @@
 using System.Globalization;
 using Azure;
+using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Data.Tables;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -73,7 +75,7 @@ public class AzureTableWalStorageProviderReconcileConcurrencyIntegrationTests
         }
     }
 
-    private async Task<AzureTableWalStorageProvider> CreateProviderAsync(bool eliminateCandidateRow)
+    private async Task<AzureTableWalStorageProvider> CreateProviderAsync(bool eliminateCandidateRow, HttpPipelinePolicy? policy = null, bool readHighestOffset = true)
     {
         var provider = new AzureTableWalStorageProvider(
             Options.Create(new AzureTableWalStorageOptions
@@ -83,9 +85,14 @@ public class AzureTableWalStorageProviderReconcileConcurrencyIntegrationTests
                 Compression = LatticeCompression.None,
                 PipelinePhaseTwoCommits = false,
                 EliminateCandidateRowOnHotPath = eliminateCandidateRow,
+                ConfigureClientOptions = policy is null ? null : options => options.AddPolicy(policy, HttpPipelinePosition.PerCall),
             }),
             _serializer);
-        await provider.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None);
+        if (readHighestOffset)
+        {
+            await provider.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None);
+        }
+
         return provider;
     }
 
@@ -480,5 +487,86 @@ public class AzureTableWalStorageProviderReconcileConcurrencyIntegrationTests
             Assert.That(provider.GetShardActivity(ManifestPartitionKey).Writes.Active, Is.Zero);
             Assert.That(provider._phaseTwoWorkers[ManifestPartitionKey].OutstandingCommits.Active, Is.Zero);
         });
+    }
+
+    [Test]
+    public async Task ReconcileAsync_waits_for_an_append_still_in_its_claim_stage()
+    {
+        // #6501: an append whose caller gave up while its claim stage was still
+        // reading TAIL can go on to land phase-1 rows. Reconciliation must see it
+        // as in motion from before the claim, or it plans around rows that land
+        // after its scan and a later batch 409s on them.
+        var gate = new QueryGate();
+        await using var provider = await CreateProviderAsync(eliminateCandidateRow: false, gate, readHighestOffset: false);
+        var activity = provider.GetShardActivity(ManifestPartitionKey);
+
+        gate.HoldNextQuery();
+        var append = provider.AppendBatchAsync(TreeId, 0, Entries(0, 1), CancellationToken.None);
+        await gate.Held.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Task reconcile;
+        try
+        {
+            Assert.That(activity.Writes.Active, Is.EqualTo(1), "an append in its claim stage must be tracked as in motion");
+            reconcile = provider.ReconcileAsync(TreeId, 0, CancellationToken.None);
+            await Task.Delay(200);
+            Assert.That(reconcile.IsCompleted, Is.False, "reconcile must not scan under an append still in its claim stage");
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        await append.WaitAsync(TimeSpan.FromSeconds(30));
+        await reconcile.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Multiple(async () =>
+        {
+            Assert.That(activity.Writes.Active, Is.Zero);
+            Assert.That(await ReadOffsetsAsync(provider), Is.EqualTo(new[] { 0L }));
+        });
+    }
+
+    /// <summary>
+    /// Holds, until released, the next entity query after it is armed: with the
+    /// shard's fence unfilled, that is the next append's claim-stage read of
+    /// <c>TAIL</c>. Every other request passes.
+    /// </summary>
+    private sealed class QueryGate : HttpPipelinePolicy
+    {
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _armed;
+
+        public Task Held => _held.Task;
+
+        public void HoldNextQuery() => Volatile.Write(ref _armed, 1);
+
+        public void Release() => _released.TrySetResult();
+
+        public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
+        {
+            if (IsHeld(message))
+            {
+                _held.TrySetResult();
+                await _released.Task.ConfigureAwait(false);
+            }
+
+            await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
+        }
+
+        public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
+        {
+            if (IsHeld(message))
+            {
+                _held.TrySetResult();
+                _released.Task.GetAwaiter().GetResult();
+            }
+
+            ProcessNext(message, pipeline);
+        }
+
+        private bool IsHeld(HttpMessage message) =>
+            message.Request.Method == RequestMethod.Get
+            && Interlocked.Exchange(ref _armed, 0) == 1;
     }
 }
