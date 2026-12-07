@@ -74,10 +74,18 @@ public sealed partial class OffboardingJourney
         await step.ShotAsync(olivia, "confirm-uninstall", "Uninstall Task board?: its rules are removed and its tasks tree soft-deleted; olivia types task-board");
         await uninstall.ConfirmAsync("Uninstall");
 
+        // Leaving the page disposes the circuit and its control channel, which cancels an uninstall
+        // still in flight before the cluster accepts it. So stay until it is answered: done (toast),
+        // accepted and still running (pending marker), or failed (error).
+        var appsError = olivia.Shell.Content.Locator(".lt-apps-error[role=alert]");
+        var answered = olivia.Shell.Toasts.Filter(new() { HasText = $"{TaskBoardName} is uninstalled." })
+            .Or(olivia.Shell.Content.Locator("[data-lt-app-lifecycle-pending=\"uninstall\"]"))
+            .Or(appsError);
+        await Expect(answered.First).ToBeVisibleAsync(new() { Timeout = (float)OperationPatience.TotalMilliseconds });
+
         // A replicated uninstall may outlast the facade's 20 s answer and come back pending (#5482);
         // the run carries on, so follow it until the app leaves the list. An error is final. A pending
         // uninstall keeps the row but hides its Uninstall button, so wait on the row itself.
-        var appsError = olivia.Shell.Content.Locator(".lt-apps-error[role=alert]");
         var installed = olivia.Shell.Content.Locator($"[data-lt-installed-app=\"{Names.Apps.TaskBoard}\"]");
         var deadline = DateTime.UtcNow + OperationPatience;
         do
