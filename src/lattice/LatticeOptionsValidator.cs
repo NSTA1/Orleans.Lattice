@@ -324,6 +324,13 @@ if (options.ShardForwardTimeout <= TimeSpan.Zero
         $"{nameof(LatticeOptions.ShardForwardTimeout)} must be positive or {nameof(Timeout.InfiniteTimeSpan)} "
         + "(the outbound shard-forward deadline that prevents a parked forward during reshard swap from wedging the write pipeline).");
 }
+if (options.BulkAppendCatchUpBudget <= TimeSpan.Zero
+    && options.BulkAppendCatchUpBudget != Timeout.InfiniteTimeSpan)
+{
+    return ValidateOptionsResult.Fail(
+        $"{nameof(LatticeOptions.BulkAppendCatchUpBudget)} must be positive or {nameof(Timeout.InfiniteTimeSpan)} "
+        + "(the bound on a bulk append's rightmost-leaf catch-up drive that keeps the shard root responsive).");
+}
 if (options.ActivationReadyTimeout <= TimeSpan.Zero
     && options.ActivationReadyTimeout != Timeout.InfiniteTimeSpan)
 {
@@ -659,6 +666,7 @@ return ValidateOptionsResult.Success;
         (nameof(LatticeOptions.WalDrainBudget), options.WalDrainBudget),
         (nameof(LatticeOptions.WalAppendDispatchTimeout), options.WalAppendDispatchTimeout),
         (nameof(LatticeOptions.ShardForwardTimeout), options.ShardForwardTimeout),
+        (nameof(LatticeOptions.BulkAppendCatchUpBudget), options.BulkAppendCatchUpBudget),
         (nameof(LatticeOptions.ActivationReadyTimeout), options.ActivationReadyTimeout),
         (nameof(LatticeOptions.DigestPublishTimeout), options.DigestPublishTimeout),
         (nameof(LatticeOptions.EmptyTreeProbeBudget), options.EmptyTreeProbeBudget),

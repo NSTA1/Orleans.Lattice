@@ -38,6 +38,7 @@ public sealed class LatticeOptionsValidatorTimerCeilingTests
         (nameof(LatticeOptions.WalDrainBudget), (o, v) => o.WalDrainBudget = v),
         (nameof(LatticeOptions.WalAppendDispatchTimeout), (o, v) => o.WalAppendDispatchTimeout = v),
         (nameof(LatticeOptions.ShardForwardTimeout), (o, v) => o.ShardForwardTimeout = v),
+        (nameof(LatticeOptions.BulkAppendCatchUpBudget), (o, v) => o.BulkAppendCatchUpBudget = v),
         (nameof(LatticeOptions.ActivationReadyTimeout), (o, v) => o.ActivationReadyTimeout = v),
         (nameof(LatticeOptions.DigestPublishTimeout), (o, v) => o.DigestPublishTimeout = v),
         (nameof(LatticeOptions.EmptyTreeProbeBudget), (o, v) => o.EmptyTreeProbeBudget = v),
@@ -130,6 +131,7 @@ public sealed class LatticeOptionsValidatorTimerCeilingTests
             o.WalDrainBudget = Timeout.InfiniteTimeSpan;
             o.WalAppendDispatchTimeout = Timeout.InfiniteTimeSpan;
             o.ShardForwardTimeout = Timeout.InfiniteTimeSpan;
+            o.BulkAppendCatchUpBudget = Timeout.InfiniteTimeSpan;
             o.ActivationReadyTimeout = Timeout.InfiniteTimeSpan;
             o.DigestPublishTimeout = Timeout.InfiniteTimeSpan;
             o.EmptyTreeProbeBudget = Timeout.InfiniteTimeSpan;

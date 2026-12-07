@@ -558,6 +558,21 @@ public class LatticeOptionsValidatorTests
     }
 
     [Test]
+    public void BulkAppendCatchUpBudget_default_is_ten_seconds()
+    {
+        Assert.That(new LatticeOptions().BulkAppendCatchUpBudget, Is.EqualTo(TimeSpan.FromSeconds(10)));
+        Assert.That(LatticeOptions.DefaultBulkAppendCatchUpBudget, Is.EqualTo(TimeSpan.FromSeconds(10)));
+    }
+
+    [Test]
+    public void BulkAppendCatchUpBudget_negative_fails()
+    {
+        var result = Validate(o => o.BulkAppendCatchUpBudget = TimeSpan.FromSeconds(-1));
+        Assert.That(result.Failed, Is.True);
+        Assert.That(result.FailureMessage, Does.Contain(nameof(LatticeOptions.BulkAppendCatchUpBudget)));
+    }
+
+    [Test]
     public void ShardForwardTimeout_default_is_fifteen_seconds()
     {
         Assert.That(new LatticeOptions().ShardForwardTimeout, Is.EqualTo(TimeSpan.FromSeconds(15)));
