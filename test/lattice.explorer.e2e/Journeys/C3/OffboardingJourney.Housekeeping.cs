@@ -125,12 +125,17 @@ public sealed partial class OffboardingJourney
             ?? throw new InvalidOperationException($"{Names.Backups.LinesFull} is not catalogued: C3 consumes A10's produces.");
         await context.Estate.DeleteBackupArtifactAsync(linesFull.Id);
 
-        await olivia.Shell.GotoAsync("/backups/maintenance");
-        await olivia.Shell.ExpectHeadingAsync("Maintenance");
-        var check = olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "Check catalogue", Exact = true });
+        // Check catalogue and Remove orphan rows each open the scrub's operation page
+        // (/backups/operations/{id}); the maintenance page's last-run link is read after
+        // the scrub has finished and olivia is back on /backups/maintenance.
         var lastRun = olivia.Shell.Content.Locator("section[aria-labelledby=lt-backups-scrub-title] .lt-backups-last-run a.lt-backups-link");
+        var check = olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "Check catalogue", Exact = true });
+
+        await OpenMaintenanceAsync(olivia);
         await check.ClickAsync();
-        await Expect(lastRun).ToHaveTextAsync(new Regex(@"^Found \d+ orphan rows?\."), new() { Timeout = (float)OperationPatience.TotalMilliseconds });
+        await AwaitScrubAsync(olivia);
+        await OpenMaintenanceAsync(olivia);
+        await Expect(lastRun).ToHaveTextAsync(new Regex(@"^Found \d+ orphan rows?\."), new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "orphan-found", "Check catalogue finds the orphan row lines-full left behind");
 
         await olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "Remove orphan rows...", Exact = true }).ClickAsync();
@@ -138,12 +143,29 @@ public sealed partial class OffboardingJourney
         await confirm.TypeAsync("backup catalogue");
         await step.ShotAsync(olivia, "confirm-remove-orphans", "Remove orphan rows?: the store is untouched; olivia types backup catalogue");
         await confirm.ConfirmAsync("Remove");
-        await Expect(lastRun).ToHaveTextAsync(new Regex(@"^Removed \d+ orphan rows? from the catalogue\.$"), new() { Timeout = (float)OperationPatience.TotalMilliseconds });
+        await AwaitScrubAsync(olivia);
+        await OpenMaintenanceAsync(olivia);
+        await Expect(lastRun).ToHaveTextAsync(new Regex(@"^Removed \d+ orphan rows? from the catalogue\.$"), new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "orphans-removed", "The orphan row is removed from the catalogue");
 
         await check.ClickAsync();
-        await Expect(lastRun).ToHaveTextAsync("Every catalogue row has its backup in the store.", new() { Timeout = (float)OperationPatience.TotalMilliseconds });
+        await AwaitScrubAsync(olivia);
+        await OpenMaintenanceAsync(olivia);
+        await Expect(lastRun).ToHaveTextAsync("Every catalogue row has its backup in the store.", new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "recheck-clean", "A re-check is clean: every catalogue row has its backup in the store");
         step.Complete();
+    }
+
+    private static async Task OpenMaintenanceAsync(PersonaSession olivia)
+    {
+        await olivia.Shell.GotoAsync("/backups/maintenance");
+        await olivia.Shell.ExpectHeadingAsync("Maintenance");
+    }
+
+    private static async Task AwaitScrubAsync(PersonaSession olivia)
+    {
+        await Expect(olivia.Page).ToHaveURLAsync(new Regex("/backups/operations/[^/?#]+$"), new() { Timeout = PanelSettled.BoundMs });
+        await Expect(olivia.Shell.Content.Locator(".lt-operation-progress").First)
+            .ToHaveAttributeAsync("data-lt-operation-state", "Succeeded", new() { Timeout = (float)OperationPatience.TotalMilliseconds });
     }
 }
