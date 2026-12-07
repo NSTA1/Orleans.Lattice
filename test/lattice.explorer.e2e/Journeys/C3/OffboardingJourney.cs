@@ -74,7 +74,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
         using var step = C3Step.Begin(1, "olivia removes priya from data-stewards while priya's session is open");
         var entry = priya.Shell.Content.Locator(".lt-data-entry");
         var edit = entry.GetByRole(AriaRole.Button, new() { Name = "Edit", Exact = true });
-        await Expect(edit).ToBeVisibleAsync(new() { Timeout = 60_000 });
+        await Expect(edit).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await Expect(priya.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "New entry...", Exact = true })).ToBeVisibleAsync();
         await step.ShotAsync(priya, "priya-can-edit", "priya, a data steward, has order/000042 open with Edit, Delete... and New entry... offered");
 
@@ -122,11 +122,11 @@ public sealed partial class OffboardingJourney : JourneyChapter
             // priya while her write grant still answers: the editor then reports a conflict.
             // Overwriting issues the write itself, which is refused or lands like any save.
             var conflict = editor.Locator(".lt-data-editor__conflict");
-            await Expect(refused.Or(saved).Or(conflict)).ToBeVisibleAsync(new() { Timeout = 30_000 });
+            await Expect(refused.Or(saved).Or(conflict)).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             if (await conflict.IsVisibleAsync())
             {
                 await conflict.GetByRole(AriaRole.Button, new() { Name = "Overwrite with my value", Exact = true }).ClickAsync();
-                await Expect(refused.Or(saved)).ToBeVisibleAsync(new() { Timeout = 30_000 });
+                await Expect(refused.Or(saved)).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             }
 
             return await refused.IsVisibleAsync();
@@ -145,7 +145,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
         {
             await priya.Shell.GotoAsync(EntryPath);
             await Expect(priya.Shell.Heading).ToBeVisibleAsync();
-            await Expect(edit.Or(priya.Shell.Content.Locator(".lt-empty").First).Or(notFound)).ToBeVisibleAsync(new() { Timeout = 60_000 });
+            await Expect(edit.Or(priya.Shell.Content.Locator(".lt-empty").First).Or(notFound)).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             return await writeAffordances.CountAsync() == 0 && await edit.CountAsync() == 0;
         });
         await step.ShotAsync(priya, "priya-affordances-gone", "On refresh the tree offers priya no write affordance");
@@ -177,14 +177,14 @@ public sealed partial class OffboardingJourney : JourneyChapter
         {
             await priya.Shell.GotoAsync("/apps");
             await priya.Shell.ExpectHeadingAsync("Apps");
-            await Expect(yourApps.Locator(".lt-empty").Or(yourApps.GetByRole(AriaRole.Table)).First).ToBeVisibleAsync(new() { Timeout = 60_000 });
+            await Expect(yourApps.Locator(".lt-empty").Or(yourApps.GetByRole(AriaRole.Table)).First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             return await yourApps.GetByText(TaskBoardName, new() { Exact = true }).CountAsync() == 0;
         });
         await step.ShotAsync(priya, "priya-apps", "Your apps no longer offers priya the task board");
 
         await olivia.Shell.GotoAsync($"/apps/{Names.Apps.TaskBoard}");
         var notice = olivia.Shell.Content.Locator("[data-lt-holding]");
-        await Expect(notice).ToContainTextAsync(Names.Groups.DataStewards, new() { Timeout = 60_000 });
+        await Expect(notice).ToContainTextAsync(Names.Groups.DataStewards, new() { Timeout = PanelSettled.BoundMs });
         await notice.GetByRole(AriaRole.Button, new() { Name = "Check again", Exact = true }).ClickAsync();
         await Expect(notice).ToContainTextAsync($"editor to {Names.Groups.DataStewards}", new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "role-holding-notice", "The task board's page: its editor role is held only through data-stewards; Check again reads the bindings afresh");
@@ -192,7 +192,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
 
         await olivia.Shell.GotoAsync($"/access/explain?subject={Personas.Priya.Id}&kind=user&operation=write&tree={Names.Trees.FactoryOrders}");
         var verdict = olivia.Shell.Content.Locator("#lt-access-verdict");
-        await Expect(verdict).ToHaveTextAsync("Denied", new() { Timeout = 60_000 });
+        await Expect(verdict).ToHaveTextAsync("Denied", new() { Timeout = PanelSettled.BoundMs });
         await Expect(olivia.Shell.Content.GetByText("No groups.")).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "explain-denied", "Explain priya writing factory-orders: denied, and she is in no group");
         step.Complete();

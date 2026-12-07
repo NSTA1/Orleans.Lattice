@@ -43,7 +43,7 @@ public sealed partial class OffboardingJourney
             }
 
             await confirmDelete.ConfirmAsync("Delete");
-            await Expect(olivia.Shell.Toasts.Filter(new() { HasText = "Tree deleted." }).First).ToBeVisibleAsync(new() { Timeout = 60_000 });
+            await Expect(olivia.Shell.Toasts.Filter(new() { HasText = "Tree deleted." }).First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             var purge = content.GetByRole(AriaRole.Button, new() { Name = "Purge now...", Exact = true });
             await Expect(purge).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             if (first)
@@ -69,7 +69,7 @@ public sealed partial class OffboardingJourney
         }
 
         await olivia.Shell.GotoAsync("/data");
-        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = Names.Trees.FactoryOrders, Exact = true }).First).ToBeVisibleAsync(new() { Timeout = 60_000 });
+        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = Names.Trees.FactoryOrders, Exact = true }).First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         foreach (var tree in SnapshotTrees)
         {
             await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
@@ -91,7 +91,7 @@ public sealed partial class OffboardingJourney
         var content = olivia.Shell.Content;
         await olivia.Shell.GotoAsync($"/data/{Names.Trees.FactoryOrders}?tab=views");
         var row = content.Locator("tbody tr").Filter(new() { HasText = view });
-        await Expect(row).ToBeVisibleAsync(new() { Timeout = 60_000 });
+        await Expect(row).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "views-tab", "factory-orders' Views tab lists orders-by-status");
 
         await row.GetByRole(AriaRole.Button, new() { Name = "Rebuild", Exact = true }).ClickAsync();
@@ -102,7 +102,7 @@ public sealed partial class OffboardingJourney
 
         var progress = content.Locator("[data-lt-data-operation]");
         var stop = progress.GetByRole(AriaRole.Button, new() { Name = "Stop", Exact = true });
-        await Expect(progress).ToContainTextAsync($"Rebuilding {view}", new() { Timeout = 60_000 });
+        await Expect(progress).ToContainTextAsync($"Rebuilding {view}", new() { Timeout = PanelSettled.BoundMs });
         await Expect(stop).ToBeEnabledAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "rebuilding", "The rebuild runs on the cluster as a tracked operation, with Stop");
         await stop.ClickAsync();
@@ -110,13 +110,13 @@ public sealed partial class OffboardingJourney
         await step.ShotAsync(olivia, "rebuild-stopped", "olivia stops the rebuild; the view keeps its current generation");
 
         var drop = row.GetByRole(AriaRole.Button, new() { Name = "Drop view...", Exact = true });
-        await Expect(drop).ToBeEnabledAsync(new() { Timeout = 60_000 });
+        await Expect(drop).ToBeEnabledAsync(new() { Timeout = PanelSettled.BoundMs });
         await drop.ClickAsync();
         var confirmDrop = new ConfirmDialog(olivia.Page, "Drop this view?");
         await confirmDrop.TypeAsync(view);
         await step.ShotAsync(olivia, "confirm-drop", "Drop this view?: its maintenance stops and every generation is deleted; the source is untouched");
         await confirmDrop.ConfirmAsync("Drop view");
-        await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Dropped view {view}." })).ToHaveCountAsync(1, new() { Timeout = 60_000 });
+        await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Dropped view {view}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
         await Expect(content.Locator("tbody tr").Filter(new() { HasText = view })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "view-dropped", "orders-by-status is dropped: factory-orders has no view");
         Coverage.Hit("use-case:data/view-rebuild-stop-drop");

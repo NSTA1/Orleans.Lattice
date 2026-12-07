@@ -41,21 +41,21 @@ internal sealed class TaskBoardWindow(IPage page)
     /// <summary>Waits until the board has loaded its cards.</summary>
     public async Task WaitForBoardAsync()
     {
-        await Expect(Frame).ToBeVisibleAsync(new() { Timeout = 60_000 });
-        await Expect(Board.Locator("#tb-context")).ToContainTextAsync("task-board", new() { Timeout = 60_000 });
+        await Expect(Frame).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        await Expect(Board.Locator("#tb-context")).ToContainTextAsync("task-board", new() { Timeout = PanelSettled.BoundMs });
         // A column shows an li.tb-empty placeholder until the first scan renders, so only a real
         // card (or the access controls render paints alongside it) proves the board has loaded.
-        await Expect(Board.Locator("button.tb-card").First).ToBeVisibleAsync(new() { Timeout = 60_000 });
+        await Expect(Board.Locator("button.tb-card").First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         // Both controls are always in the DOM and render hides the one the role does not offer, so
         // select the unhidden one: Or(...).First resolves to #tb-add (first in DOM order) even for a viewer.
-        await Expect(Board.Locator("#tb-add:not([hidden]), #tb-read-only:not([hidden])").First).ToBeVisibleAsync(new() { Timeout = 30_000 });
+        await Expect(Board.Locator("#tb-add:not([hidden]), #tb-read-only:not([hidden])").First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
     }
 
     /// <summary>Whether the board offers its write controls (an editor) or reads as read-only (a viewer).</summary>
     /// <param name="editor">Whether the board's role is an editor's.</param>
     public async Task ExpectRoleAsync(bool editor)
     {
-        var settled = new LocatorAssertionsToBeVisibleOptions { Timeout = 30_000 };
+        var settled = new LocatorAssertionsToBeVisibleOptions { Timeout = PanelSettled.BoundMs };
         if (editor)
         {
             await Expect(Board.Locator("#tb-add")).ToBeVisibleAsync(settled);
