@@ -1122,11 +1122,21 @@ internal sealed partial class TxRegistryGrain(
     }
 
     /// <inheritdoc />
-    public async Task<Dictionary<Guid, TxStatus>> GetRecordedStatusManyAsync(IReadOnlyList<Guid> txids)
+    public Task<Dictionary<Guid, TxStatus>> GetRecordedStatusManyAsync(IReadOnlyList<Guid> txids)
     {
         ArgumentNullException.ThrowIfNull(txids);
         if (txids.Count > ITxRegistryGrain.MaxMaintenanceProbeBatchSize)
             throw new ArgumentOutOfRangeException(nameof(txids));
+        return ReadRecordedStatusManyCoreAsync(txids);
+    }
+
+    /// <summary>
+    /// Reads the recorded row of every txid in one pass and awaits durability
+    /// once for the whole set, rather than once per txid as repeated
+    /// <see cref="GetRecordedStatusAsync"/> calls would.
+    /// </summary>
+    private async Task<Dictionary<Guid, TxStatus>> ReadRecordedStatusManyCoreAsync(IReadOnlyList<Guid> txids)
+    {
         while (true)
         {
             var result = new Dictionary<Guid, TxStatus>(txids.Count);

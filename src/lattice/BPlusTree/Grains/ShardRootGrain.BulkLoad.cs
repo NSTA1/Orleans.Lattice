@@ -1059,9 +1059,9 @@ internal sealed partial class ShardRootGrain
         // frontier read against the rows it relocates. Best effort - a leaf that
         // cannot be driven now (saturated, or awaiting a rebuild) leaves the append
         // exactly as it was before this drive, starting at its lagging frontier.
-        phase = BulkPhaseMark("bulk.append.ms.prepare", phase);
+        phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.prepare", phase);
         await CatchUpRightmostLeafAsync(rightmostLeaf);
-        phase = BulkPhaseMark("bulk.append.ms.catch-up", phase);
+        phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.catch-up", phase);
 
         var (graftSeams, existingCount, rightEdge) = await ReadAppendTailAsync(rightmostLeaf);
 
@@ -1106,7 +1106,7 @@ internal sealed partial class ShardRootGrain
             }
         }
 
-        phase = BulkPhaseMark("bulk.append.ms.tail", phase);
+        phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.tail", phase);
 
         // Under the first attempt's layout the fill already landed below its first leaf.
         int space = priorLayoutLow is null ? maxLeafKeys - existingCount : 0;
@@ -1130,11 +1130,11 @@ internal sealed partial class ShardRootGrain
             // - at -1 on a fresh tree, where the cap then drops the birth hint and
             // every leaf this chunk grafts replays the whole WAL later. Banking
             // the fill here keeps the frontier at the head.
-            phase = BulkPhaseMark("bulk.append.ms.fill", phase);
+            phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.fill", phase);
             if (idx < sortedEntries.Count)
             {
                 await CatchUpRightmostLeafAsync(rightmostLeaf);
-                phase = BulkPhaseMark("bulk.append.ms.catch-up", phase);
+                phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.catch-up", phase);
             }
         }
 
@@ -1158,7 +1158,7 @@ internal sealed partial class ShardRootGrain
         // class, so the seed claims no append epoch for a leaf not yet grafted.
         var seedRouting = await BulkSeedRoutingAsync(operationId);
         var awaitsBirthHint = HasHandOffStorage();
-        phase = BulkPhaseMark("bulk.append.ms.switch", phase);
+        phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.switch", phase);
 
         var graftEntries = new List<GraftEntry>();
         var newLeafIds = new GrainId[newLeafCount];
@@ -1205,10 +1205,10 @@ internal sealed partial class ShardRootGrain
                 });
             }
             // #6166: the seed phase split per appended leaf - its birth, then its rows.
-            var mergeStarted = BulkPhaseMark("bulk.append.ms.seed.init", initStarted);
+            var mergeStarted = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.seed.init", initStarted);
             await WalFenceSeamRetry.RunAsync(
                 () => MergeBulkSeedAsync(newLeaf, batch, seedRouting), WalFenceSeamRetry.CallerShardCoordinator, TreeId);
-            BulkPhaseMark("bulk.append.ms.seed.merge", mergeStarted);
+            AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.seed.merge", mergeStarted);
             if (mergeStarted != 0)
             {
                 AwaitDiagnostics.Count("bulk.append.seed.leaves");
@@ -1220,7 +1220,7 @@ internal sealed partial class ShardRootGrain
             leafIndex++;
         }
 
-        phase = BulkPhaseMark("bulk.append.ms.seed", phase);
+        phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.seed", phase);
         NoteStructuralRoutingChange(); // #5876
         state.State.PendingBulkGraft = new PendingBulkGraft
         {
@@ -1232,9 +1232,9 @@ internal sealed partial class ShardRootGrain
         await WriteShardStateAsync();
 
         await CompleteBulkGraftAsync();
-        phase = BulkPhaseMark("bulk.append.ms.graft", phase);
+        phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.graft", phase);
         await MirrorBulkAppendAsync(mirrored, sortedEntries);
-        BulkPhaseMark("bulk.append.ms.mirror", phase);
+        AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.mirror", phase);
     }
 
     /// <summary>
@@ -1251,19 +1251,6 @@ internal sealed partial class ShardRootGrain
 
         AwaitDiagnostics.Count("bulk.append.calls");
         return System.Diagnostics.Stopwatch.GetTimestamp();
-    }
-
-    /// <summary>Adds the time since <paramref name="start"/> to <paramref name="region"/>'s census total and returns now; a no-op for 0.</summary>
-    private static long BulkPhaseMark(string region, long start)
-    {
-        if (start == 0)
-        {
-            return 0;
-        }
-
-        var now = System.Diagnostics.Stopwatch.GetTimestamp();
-        AwaitDiagnostics.Add(region, (long)System.Diagnostics.Stopwatch.GetElapsedTime(start, now).TotalMilliseconds);
-        return now;
     }
 
     /// <summary>
