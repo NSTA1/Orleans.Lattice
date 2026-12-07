@@ -106,7 +106,18 @@ public partial class TreeShardSplitGrainTests
         // preCheckStatus for every txid the sweep asks about;
         // post-sweep batch returns postSweepStatus (or preCheckStatus
         // when null).
+        // The sweep reads both its per-page pre-check and its post-sweep
+        // cleanup through GetStatusManyForSettlementAsync. A page read opens
+        // the pre-check phase; the first replayed shadow marker closes it, so
+        // a later batch is the cleanup. Each phase mirrors the registry's
+        // settlement read: a masked (Indeterminate) answer falls back to the
+        // recorded decision, which tests stub per txid.
         var effectivePost = postSweepStatus ?? preCheckStatus;
+        var cleanupPhase = false;
+        leaf.When(l => l.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>()))
+            .Do(_ => cleanupPhase = false);
+        targetShard.When(t => t.MarkSagaShadowAsync(Arg.Any<Guid>(), Arg.Any<IReadOnlyList<string>>()))
+            .Do(_ => cleanupPhase = true);
         var txRegistry = Substitute.For<ITxRegistryGrain>();
         txRegistry.GetStatusForTerminalAsync(Arg.Any<Guid>()).Returns(Task.FromResult(preCheckStatus));
         txRegistry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(Task.FromResult(preCheckStatus));
@@ -114,11 +125,12 @@ public partial class TreeShardSplitGrainTests
             .Returns(async ci =>
             {
                 var ids = (IReadOnlyList<Guid>)ci[0];
+                var phaseStatus = cleanupPhase ? effectivePost : preCheckStatus;
                 var map = new Dictionary<Guid, TxStatus>(ids.Count);
                 foreach (var id in ids)
-                    map[id] = effectivePost == TxStatus.Indeterminate
+                    map[id] = phaseStatus == TxStatus.Indeterminate
                         ? await txRegistry.GetRecordedStatusAsync(id)
-                        : effectivePost;
+                        : phaseStatus;
                 return map;
             });
         grainFactory.GetGrain<ITxRegistryGrain>(TreeId).Returns(txRegistry);

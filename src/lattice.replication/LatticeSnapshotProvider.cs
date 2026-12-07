@@ -1191,6 +1191,47 @@ internal sealed class LatticeSnapshotProvider(
     }
 
     /// <summary>
+    /// Overrides <paramref name="snap0"/> with the recorded verdict of every
+    /// <see cref="TxStatus.Indeterminate"/> saga in <paramref name="mutations"/>
+    /// not already in <paramref name="recordedResolved"/>, reading them in one
+    /// batched call per owning registry key (#4481). A page with no such saga
+    /// makes no call.
+    /// </summary>
+    private async Task ResolveRecordedIndeterminateAsync(
+        string treeName,
+        IReadOnlyList<PendingMutationSnapshot> mutations,
+        Dictionary<Guid, TxStatus> snap0,
+        HashSet<Guid> recordedResolved)
+    {
+        List<Guid>? indeterminate = null;
+        foreach (var m in mutations)
+        {
+            if (snap0.TryGetValue(m.TransactionId, out var status)
+                && status == TxStatus.Indeterminate
+                && recordedResolved.Add(m.TransactionId))
+            {
+                (indeterminate ??= new List<Guid>()).Add(m.TransactionId);
+            }
+        }
+
+        if (indeterminate is null)
+        {
+            return;
+        }
+
+        var recordedRows = await TxRegistryFanOut
+            .GetRecordedStatusManyAsync(_grainFactory, treeName, indeterminate)
+            .ConfigureAwait(false);
+        foreach (var (txid, recorded) in recordedRows)
+        {
+            if (recorded is TxStatus.Committed or TxStatus.Aborted)
+            {
+                snap0[txid] = recorded;
+            }
+        }
+    }
+
+    /// <summary>
     /// Walks every shard's leaf chain on the source tree and emits a
     /// <see cref="SnapshotEntry"/> with <see cref="SnapshotEntry.IsPrepared"/>
     /// set for every <c>(transactionId, key)</c> pair in any leaf's
@@ -1271,6 +1312,13 @@ internal sealed class LatticeSnapshotProvider(
                     .GetPendingMutationsForSlotsAndNextSiblingAsync(allSlots, virtualShardCount)
                     .ConfigureAwait(false);
 
+                // Resolve every not-yet-resolved Indeterminate saga on this page
+                // in one batched registry read (one call per owning key) rather
+                // than one GetRecordedStatusAsync per saga; see the per-row
+                // comment below for why the recorded verdict overrides snap0.
+                await ResolveRecordedIndeterminateAsync(treeName, page.Mutations, snap0, recordedResolved)
+                    .ConfigureAwait(false);
+
                 foreach (var m in page.Mutations)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -1309,21 +1357,9 @@ internal sealed class LatticeSnapshotProvider(
                     // unreachable cross-tree delegation) still ships as
                     // prepared rows, and a row already purged reads as absent
                     // and exports the split the source itself serves (#4508).
-                    if (snap0.TryGetValue(m.TransactionId, out var status)
-                        && status == TxStatus.Indeterminate
-                        && recordedResolved.Add(m.TransactionId))
-                    {
-                        var recorded = await Orleans.Lattice.BPlusTree.Grains.TxRegistryRouting
-                            .GetRegistry(_grainFactory, treeName, m.TransactionId)
-                            .GetRecordedStatusAsync(m.TransactionId)
-                            .ConfigureAwait(false);
-                        if (recorded is TxStatus.Committed or TxStatus.Aborted)
-                        {
-                            snap0[m.TransactionId] = recorded;
-                        }
-                    }
-
-                    var committedBucket = snap0.TryGetValue(m.TransactionId, out status)
+                    // The page's recorded verdicts were resolved above, in one
+                    // batched read, by ResolveRecordedIndeterminateAsync.
+                    var committedBucket = snap0.TryGetValue(m.TransactionId, out var status)
                         && status == TxStatus.Committed;
 
                     if (hasUpperBound && m.Timestamp > asOfHlc)
