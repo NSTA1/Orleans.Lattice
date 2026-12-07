@@ -53,7 +53,8 @@ internal sealed record ContentRecord
     /// <summary>
     /// Creates a content record carrying <paramref name="text"/> under the given
     /// identity, authored at <paramref name="clock"/>. The text is truncated to
-    /// <see cref="MaxContentChars"/> characters when it is longer.
+    /// <see cref="MaxContentChars"/> characters when it is longer, never splitting a
+    /// surrogate pair.
     /// </summary>
     /// <param name="repoId">The repository identifier. Must not be <see langword="null"/>.</param>
     /// <param name="path">The repository-relative file path. Must not be <see langword="null"/>.</param>
@@ -66,7 +67,7 @@ internal sealed record ContentRecord
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(text);
 
-        var bounded = text.Length > MaxContentChars ? text[..MaxContentChars] : text;
+        var bounded = OrdinalStrings.TruncateUtf16(text, MaxContentChars);
         return new ContentRecord
         {
             RepoId = repoId,

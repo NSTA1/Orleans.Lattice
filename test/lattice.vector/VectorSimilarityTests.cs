@@ -35,6 +35,47 @@ public sealed class VectorSimilarityTests
     }
 
     [Test]
+    public void Cosine_of_vectors_whose_float_norm_overflows_is_still_their_cosine()
+    {
+        float[] left = [3e38f, 3e38f];
+        float[] right = [3e38f, 0f];
+
+        Assert.That(VectorSimilarity.Cosine(left, right), Is.EqualTo(MathF.Sqrt(0.5f)).Within(1e-5f));
+    }
+
+    [Test]
+    public void Cosine_of_vectors_whose_float_norm_underflows_is_still_their_cosine()
+    {
+        float[] left = [1e-30f, 0f];
+        float[] right = [1e-30f, 1e-30f];
+
+        Assert.That(VectorSimilarity.Cosine(left, right), Is.EqualTo(MathF.Sqrt(0.5f)).Within(1e-5f));
+    }
+
+    [Test]
+    public void Scale_does_not_overflow_the_norm_product()
+    {
+        Assert.That(VectorSimilarity.Scale(1e38f, 1e20f, 1e20f), Is.EqualTo(0.01f).Within(1e-6f));
+    }
+
+    [Test]
+    public void Normalize_rescales_a_vector_whose_float_norm_overflows_or_underflows()
+    {
+        float[] huge = [3e38f, 3e38f];
+        float[] tiny = [3e-30f, 4e-30f];
+
+        VectorSimilarity.Normalize(huge);
+        VectorSimilarity.Normalize(tiny);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(huge[0], Is.EqualTo(MathF.Sqrt(0.5f)).Within(1e-5f));
+            Assert.That(tiny[0], Is.EqualTo(0.6f).Within(1e-5f));
+            Assert.That(tiny[1], Is.EqualTo(0.8f).Within(1e-5f));
+        });
+    }
+
+    [Test]
     public void Norm_of_a_zero_vector_is_zero()
     {
         Assert.That(VectorSimilarity.Norm([0f, 0f, 0f]), Is.EqualTo(0f));

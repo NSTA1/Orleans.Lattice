@@ -112,6 +112,19 @@ public sealed class BackupSetScheduleModelTests
         });
     }
 
+    [Test]
+    public void NextRun_saturates_rather_than_throwing_for_an_interval_past_the_calendar()
+    {
+        var anchor = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var period = TimeSpan.FromDays(3_000_000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(BackupSetSchedulerGrain.NextRun(anchor, period, anchor.AddHours(1)), Is.EqualTo(DateTimeOffset.MaxValue));
+            Assert.That(BackupSetSchedulerGrain.NextRun(anchor, TimeSpan.MaxValue, anchor), Is.EqualTo(DateTimeOffset.MaxValue));
+        });
+    }
+
     [TestCase("th-TH")]
     [TestCase("ar-SA")]
     [TestCase("fi-FI")]
