@@ -468,6 +468,12 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
         var activity = GetShardActivity(manifestPartitionKey);
 
+        // The append is in motion from before its claim (#6501): the claim
+        // stage can await I/O, and an append its caller abandoned there can
+        // still go on to land phase-1 rows. Reconciliation waits on this
+        // tracker, so an append it cannot see must not be able to write.
+        activity.Writes.Enter();
+
         // Claim the offsets before the first await so appends issued in
         // allocation order take the no-I/O path in that order.
         var claimed = activity.Fence.TryClaimAboveWritten(activity.Overlap, firstOffset, endOffsetInclusive, out var generation);
@@ -491,6 +497,8 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             {
                 activity.Overlap.Release(firstOffset, endOffsetInclusive);
             }
+
+            activity.Writes.Exit();
         }
     }
 
@@ -521,47 +529,42 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // enumerates batch partitions above TAIL. See
         // AzureTableWalStorageOptions.EliminateCandidateRowOnHotPath
         // for the soundness argument.
-        activity.Writes.Enter();
-        try
-        {
-            var candidateTask = eliminateCandidateRow
-                ? Task.CompletedTask
-                : WriteCandidateRowAsync(
-                    table, manifestPartitionKey, firstOffset, endOffsetInclusive, cancellationToken);
+        //
+        // The caller holds this append on activity.Writes for the whole
+        // call, claim stage included (#6501).
+        var candidateTask = eliminateCandidateRow
+            ? Task.CompletedTask
+            : WriteCandidateRowAsync(
+                table, manifestPartitionKey, firstOffset, endOffsetInclusive, cancellationToken);
 
-            // Phase 1: write the entry rows into the batch's own partition
-            // in a single transaction. Each batch hits a distinct Azure
-            // Tables partition server so concurrent batches against the
-            // same shard get true parallelism.
-            var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, firstOffset);
-            var phaseOneActions = new List<TableTransactionAction>(entries.Count);
-            EncodeEntriesForBatch(batchPartitionKey, entries, phaseOneActions, out var compressionStats);
-            var phaseOneTask = SubmitPhaseOneAsync(table, phaseOneActions, treeId, shardIndex, cancellationToken);
+        // Phase 1: write the entry rows into the batch's own partition
+        // in a single transaction. Each batch hits a distinct Azure
+        // Tables partition server so concurrent batches against the
+        // same shard get true parallelism.
+        var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, firstOffset);
+        var phaseOneActions = new List<TableTransactionAction>(entries.Count);
+        EncodeEntriesForBatch(batchPartitionKey, entries, phaseOneActions, out var compressionStats);
+        var phaseOneTask = SubmitPhaseOneAsync(table, phaseOneActions, treeId, shardIndex, cancellationToken);
 
-            // Await both before enqueueing phase 2 so a failure in either
-            // surfaces synchronously to the caller and the worker never
-            // sees a phase-2 commit whose phase 1 or phase 0 didn't land.
-            // A candidate-row write still running when phase 1 faults is
-            // awaited too, so the tracker never releases while it can land.
-            await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
+        // Await both before enqueueing phase 2 so a failure in either
+        // surfaces synchronously to the caller and the worker never
+        // sees a phase-2 commit whose phase 1 or phase 0 didn't land.
+        // A candidate-row write still running when phase 1 faults is
+        // awaited too, so the tracker never releases while it can land.
+        await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
 
-            // The phase-1 rows have landed, so the batch's payload bytes are
-            // now durable; attribute the compression savings to the tree.
-            RecordWalCompressionMetrics(treeId, in compressionStats);
+        // The phase-1 rows have landed, so the batch's payload bytes are
+        // now durable; attribute the compression savings to the tree.
+        RecordWalCompressionMetrics(treeId, in compressionStats);
 
-            // Phase 2: hand the (startOffset, endOffsetInclusive) pair to
-            // the per-shard worker. The worker batches up to 49 phase-2
-            // commits (each contributing 1 C-delete + 1 M-insert action,
-            // plus the shared TAIL upsert, fitting under the 100-action
-            // Azure Tables transaction cap) into one manifest-partition
-            // transaction in strict ascending start-offset order, then
-            // upserts TAIL to the group's highest endOffsetInclusive.
-            await DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            activity.Writes.Exit();
-        }
+        // Phase 2: hand the (startOffset, endOffsetInclusive) pair to
+        // the per-shard worker. The worker batches up to 49 phase-2
+        // commits (each contributing 1 C-delete + 1 M-insert action,
+        // plus the shared TAIL upsert, fitting under the 100-action
+        // Azure Tables transaction cap) into one manifest-partition
+        // transaction in strict ascending start-offset order, then
+        // upserts TAIL to the group's highest endOffsetInclusive.
+        await DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -608,7 +611,9 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
         var activity = GetShardActivity(manifestPartitionKey);
 
-        // Claimed before the first await; see AppendBatchAsync.
+        // In motion from before the claim, and claimed before the first
+        // await; see AppendBatchAsync.
+        activity.Writes.Enter();
         var claimed = activity.Fence.TryClaimAboveWritten(activity.Overlap, firstOffset, endOffsetInclusive, out var generation);
         try
         {
@@ -630,6 +635,8 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             {
                 activity.Overlap.Release(firstOffset, endOffsetInclusive);
             }
+
+            activity.Writes.Exit();
         }
     }
 
@@ -652,25 +659,19 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // Phase 0 / phase 1 / phase 2 split mirrors AppendBatchAsync;
         // see the comments there for the parallelism, candidate-row,
         // and monotonic-TAIL rationale.
+        // The caller holds this append on activity.Writes for the whole
+        // call, claim stage included (#6501).
         var eliminateCandidateRow = _options.EliminateCandidateRowOnHotPath;
-        activity.Writes.Enter();
-        try
-        {
-            var candidateTask = eliminateCandidateRow
-                ? Task.CompletedTask
-                : WriteCandidateRowAsync(
-                    table, manifestPartitionKey, firstOffset, endOffsetInclusive, cancellationToken);
-            var phaseOneTask = SubmitPhaseOneAsync(table, phaseOneActions, treeId, shardIndex, cancellationToken);
-            await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
+        var candidateTask = eliminateCandidateRow
+            ? Task.CompletedTask
+            : WriteCandidateRowAsync(
+                table, manifestPartitionKey, firstOffset, endOffsetInclusive, cancellationToken);
+        var phaseOneTask = SubmitPhaseOneAsync(table, phaseOneActions, treeId, shardIndex, cancellationToken);
+        await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
 
-            RecordWalCompressionMetrics(treeId, in compressionStats);
+        RecordWalCompressionMetrics(treeId, in compressionStats);
 
-            await DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            activity.Writes.Exit();
-        }
+        await DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
