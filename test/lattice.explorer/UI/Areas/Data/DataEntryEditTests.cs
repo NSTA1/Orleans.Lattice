@@ -206,6 +206,44 @@ public sealed class DataEntryEditTests : DataTestContext
     }
 
     [Test]
+    public void Losing_access_while_the_editor_is_open_reports_the_refusal_not_a_deletion()
+    {
+        Client.WithTree(Tree, keys: 2);
+        Writer.TreeRights[Tree] = (true, true);
+        var cut = RenderAt("data/orders?key=key%2F0001");
+        cut.WaitUntil(() => Button(cut, "Edit"));
+        Button(cut, "Edit").Click();
+        cut.WaitUntil(() => cut.Find("textarea"));
+
+        // The state API now hides the entry from the caller, and the write grant is gone.
+        Client.Entries[Tree].Remove("key/0001");
+        Writer.TreeRights.Remove(Tree);
+        cut.Find("textarea").Input("{\"n\":2}");
+        cut.Find(".lt-data-editor").Submit();
+
+        cut.WaitUntil(() => Assert.That(cut.FindAll(".lt-data-editor__error"), Is.Not.Empty));
+        Assert.That(cut.FindAll(".lt-data-editor__conflict"), Is.Empty);
+    }
+
+    [Test]
+    public void An_entry_deleted_by_another_writer_is_still_a_conflict()
+    {
+        Client.WithTree(Tree, keys: 2);
+        Writer.TreeRights[Tree] = (true, true);
+        var cut = RenderAt("data/orders?key=key%2F0001");
+        cut.WaitUntil(() => Button(cut, "Edit"));
+        Button(cut, "Edit").Click();
+        cut.WaitUntil(() => cut.Find("textarea"));
+
+        Client.Entries[Tree].Remove("key/0001");
+        cut.Find("textarea").Input("{\"n\":2}");
+        cut.Find(".lt-data-editor").Submit();
+
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-data-editor__conflict").TextContent, Does.Contain("deleted")));
+        Assert.That(Writer.Writes, Is.Empty);
+    }
+
+    [Test]
     public void The_schema_preview_lists_every_failing_rule_and_the_refusal_is_reported()
     {
         Client.WithTree(Tree, keys: 1);

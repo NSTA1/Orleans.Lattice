@@ -48,8 +48,9 @@ public sealed class A10Contract() : ChapterContract("A10")
         if (await ContractCalls.FindBackupAsync(backup, Names.Backups.LinesInc1, Names.Trees.FactoryLines) is not { } increment)
         {
             await ContractCalls.SetManyAsync(facades.Data, Names.Trees.FactoryLines, StoryData.LinesEditedBeforeIncrement);
-            var handle = await backup.StartIncrementalBackupAsync(new LatticeBackupIncrementalCaptureRequest(Names.Backups.LinesInc1, LinesScope, linesFull));
-            context.Record(StoryKeys.Backup(Names.Backups.LinesInc1), await ContractCalls.CapturedBackupIdAsync(backup, handle.OperationId, "the lines-inc-1 capture"));
+            context.Record(
+                StoryKeys.Backup(Names.Backups.LinesInc1),
+                await ContractCalls.CaptureIncrementalBackupAsync(backup, new LatticeBackupIncrementalCaptureRequest(Names.Backups.LinesInc1, LinesScope, linesFull), "the lines-inc-1 capture"));
         }
         else
         {
@@ -58,11 +59,13 @@ public sealed class A10Contract() : ChapterContract("A10")
 
         if (!(await ContractCalls.BackupsAsync(backup)).Any(manifest => manifest.SetName == Names.Backups.FactorySet1))
         {
-            var set = await backup.StartBackupSetAsync(new LatticeBackupSetCaptureRequest(
-                Names.Backups.FactorySet1,
-                [BackupScopeSelector.WholeTree(Names.Trees.FactoryOrders), LinesScope],
-                crossTreeConsistent: true));
-            await ContractWait.SucceededAsync("the factory-set-1 capture", () => backup.GetBackupOperationStatusAsync(set.OperationId), TimeSpan.FromMinutes(5));
+            await ContractCalls.CaptureBackupSetAsync(
+                backup,
+                new LatticeBackupSetCaptureRequest(
+                    Names.Backups.FactorySet1,
+                    [BackupScopeSelector.WholeTree(Names.Trees.FactoryOrders), LinesScope],
+                    crossTreeConsistent: true),
+                "the factory-set-1 capture");
         }
 
         if (!(await ContractCalls.TreeIsLiveAsync(facades.TreeAdmin, Names.Trees.FactoryLinesRestored)))
@@ -160,8 +163,7 @@ public sealed class A10Contract() : ChapterContract("A10")
         var id = (await ContractCalls.FindBackupAsync(backup, name, scope.TreeId))?.Id;
         if (id is null)
         {
-            var handle = await backup.StartBackupAsync(new LatticeBackupCaptureRequest(name, scope));
-            id = await ContractCalls.CapturedBackupIdAsync(backup, handle.OperationId, $"the {name} capture");
+            id = await ContractCalls.CaptureBackupAsync(backup, new LatticeBackupCaptureRequest(name, scope), $"the {name} capture");
         }
 
         context.Record(StoryKeys.Backup(name), id);
@@ -170,8 +172,14 @@ public sealed class A10Contract() : ChapterContract("A10")
 
     private static async Task RestoreAsync(ChapterContext context, bool cold, LatticeRestoreRequest request, string what)
     {
+        // The server reports a transient reminder-registry failure as Unavailable "retry". The
+        // request carries no operation id, so the server derives one from the request itself and
+        // a retried start resumes the restore an earlier attempt began rather than starting a second.
         var backup = ContractFacades.Of(context).Backup;
-        var handle = cold ? await backup.StartColdRestoreAsync(request) : await backup.StartRestoreAsync(request);
+        var handle = await ContractWait.RetryingAsync(
+            $"the start of {what}",
+            () => cold ? backup.StartColdRestoreAsync(request) : backup.StartRestoreAsync(request),
+            TimeSpan.FromMinutes(5));
         await ContractWait.SucceededAsync(what, () => backup.GetBackupOperationStatusAsync(handle.OperationId), TimeSpan.FromMinutes(5));
     }
 

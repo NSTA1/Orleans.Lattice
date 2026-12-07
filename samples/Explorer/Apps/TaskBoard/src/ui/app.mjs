@@ -27,7 +27,10 @@ const state = {
   selected: null,
   wanted: null,
   canEdit: false,
-  busy: false
+  busy: false,
+  // Set once the Explorer revokes the app: the kit then replaces the body with
+  // its own notice, so nothing below may touch the board's elements again.
+  revoked: false
 };
 
 function byId(id) {
@@ -57,6 +60,9 @@ function errorCode(error) {
 }
 
 function setStatus(text) {
+  if (state.revoked) {
+    return;
+  }
   byId("tb-status").textContent = text;
 }
 
@@ -173,12 +179,18 @@ function renderAccess() {
 }
 
 function render() {
+  if (state.revoked) {
+    return;
+  }
   renderAccess();
   renderColumns();
   renderDetail();
 }
 
 function showContext(context) {
+  if (state.revoked) {
+    return;
+  }
   byId("tb-context").textContent =
     context.slug + " " + context.version + (context.tenant ? " in " + context.tenant : "") + ".";
 }
@@ -200,6 +212,9 @@ function showIcon() {
 // ---------------------------------------------------------------- selection
 
 function select(id, sync) {
+  if (state.revoked) {
+    return;
+  }
   // A deep link can arrive before the board has loaded; remember it until it can resolve.
   state.wanted = id;
   state.selected = id !== null && state.tasks.has(id) ? id : null;
@@ -303,6 +318,9 @@ async function moveSelected(column) {
     state.tasks.set(moved.id, moved);
     setStatus("Moved \"" + moved.title + "\" to " + COLUMN_NAMES[column] + ".");
   }, "The task could not be moved");
+  if (state.revoked) {
+    return;
+  }
   // The pressed button is hidden once the task is in that column, so keep focus in the detail.
   byId("tb-detail-title").focus();
 }
@@ -320,15 +338,51 @@ async function deleteSelected() {
     lattice.request("nav.sync", { path: taskPath(null) }).catch(function () { });
     setStatus("Deleted \"" + task.title + "\".");
   }, "The task could not be deleted");
+  if (state.revoked) {
+    return;
+  }
   byId(state.canEdit ? "tb-add-title" : "tb-refresh").focus();
 }
 
+// A read that fails because the cluster is briefly overloaded or unreachable
+// is retried a bounded number of times with backoff, so a board opened during
+// a transient fault fills in by itself instead of staying empty until the user
+// presses Refresh. Refusals (denied, not_found, invalid, too_large) are final.
+const TRANSIENT_CODES = ["unavailable", "rate_limited"];
+const READ_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 10000, 10000];
+
+function delay(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+let refreshing = false;
+
 async function refresh() {
+  if (refreshing) {
+    return;
+  }
+  refreshing = true;
   try {
-    await loadAll();
-    setStatus("");
-  } catch (error) {
-    setStatus("The board could not be read (" + errorCode(error) + ").");
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await loadAll();
+        setStatus("");
+        break;
+      } catch (error) {
+        const code = errorCode(error);
+        if (state.revoked || !TRANSIENT_CODES.includes(code) || attempt >= READ_RETRY_DELAYS_MS.length) {
+          setStatus("The board could not be read (" + code + ").");
+          break;
+        }
+        setStatus("The board could not be read (" + code + "); retrying.");
+        await delay(READ_RETRY_DELAYS_MS[attempt]);
+        if (state.revoked) {
+          return;
+        }
+      }
+    }
+  } finally {
+    refreshing = false;
   }
   render();
 }
@@ -360,6 +414,7 @@ lattice.on("nav.changed", function (data) {
 lattice.on("lattice.revoked", function () {
   state.canEdit = false;
   state.busy = true;
+  state.revoked = true;
 });
 
 async function start() {
@@ -374,6 +429,9 @@ async function start() {
     state.canEdit = canWrite(context);
     await refresh();
   } catch (error) {
+    if (state.revoked) {
+      return;
+    }
     byId("tb-context").textContent = "The board could not start (" + errorCode(error) + ").";
     render();
   }
