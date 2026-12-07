@@ -446,6 +446,19 @@ internal sealed partial class BPlusLeafGrain
             if (ReferenceEquals(_replayBarrier, barrier))
                 _replayBarrier = null;
 
+            // Issue #6447. A slice read that outlived its per-read deadline is a
+            // transient stall of the WAL path, not a replay fault: surface it as
+            // retriable saturation. The deadline exception is internal and
+            // unserializable, so its text is folded in rather than nested.
+            if (barrier.Exception?.InnerException is ReplaySliceReadDeadlineExceededException deadlineExceeded)
+            {
+                throw new LatticeSaturatedException(
+                    $"Leaf '{context.GrainId}' could not complete its WAL replay: {deadlineExceeded.Message} " +
+                    "The next request re-arms the replay.",
+                    state.State.TreeId ?? string.Empty,
+                    LatticeSaturationSource.ReplayPermitAdmission);
+            }
+
             // Fails THIS REQUEST and leaves the activation usable (#2871
             // acceptance criterion 3).
             throw;
