@@ -97,7 +97,7 @@ public partial class ClusterTreeLifecycle : IDisposable
         }
 
         _status = status;
-        if (status.Value is { PurgeInProgress: true })
+        if (status.Value is { } value && InProgress(value))
         {
             Poller.Follow(RefreshAsync);
         }
@@ -130,11 +130,21 @@ public partial class ClusterTreeLifecycle : IDisposable
                 Toasts.Show(value.PurgeComplete ? "Tree purged." : "The purge stopped before it finished.", value.PurgeComplete ? LtToastTone.Success : LtToastTone.Warning);
             }
 
+            if (!value.RecoverInProgress && _status.Value is { RecoverInProgress: true })
+            {
+                TreeChanges.Changed();
+                Toasts.Show(value.IsDeleted ? "The recovery stopped before it finished." : "Tree recovered.", value.IsDeleted ? LtToastTone.Warning : LtToastTone.Success);
+            }
+
             _status = status;
             StateHasChanged();
         });
-        return value.PurgeInProgress ? ClusterPollOutcome.Running : ClusterPollOutcome.Settled;
+        return InProgress(value) ? ClusterPollOutcome.Running : ClusterPollOutcome.Settled;
     }
+
+    // Purge and recover are both accept-then-poll: the call can return while the
+    // cluster still works, so the page follows the status until neither runs.
+    private static bool InProgress(TreeDeletionStatus status) => status.PurgeInProgress || status.RecoverInProgress;
 
     private void Close(bool open)
     {
@@ -227,7 +237,9 @@ public partial class ClusterTreeLifecycle : IDisposable
     }
 
     private Task RecoverAsync() =>
-        RunAsync(ct => Facades.RequireTreeAdmin().RecoverTreeAsync(TreeId, ct), _ => "Tree recovered.");
+        RunAsync(
+            ct => Facades.RequireTreeAdmin().RecoverTreeAsync(TreeId, ct),
+            status => status.RecoverInProgress ? "Recovery accepted. It is still running; this page follows it." : "Tree recovered.");
 
     // Purge is accept-then-poll: the call can return while the shard walk still
     // runs, so "purged" is said only once the status says the purge is complete.
@@ -287,7 +299,7 @@ public partial class ClusterTreeLifecycle : IDisposable
         if (result.Value is { } value)
         {
             Show(result);
-            Toasts.Show(done(value), value.PurgeInProgress ? LtToastTone.Info : LtToastTone.Success);
+            Toasts.Show(done(value), InProgress(value) ? LtToastTone.Info : LtToastTone.Success);
             await OperationSettled.InvokeAsync();
         }
         else
@@ -300,6 +312,7 @@ public partial class ClusterTreeLifecycle : IDisposable
     {
         { PurgeComplete: true } => "Purged",
         { PurgeInProgress: true } => "Purging",
+        { RecoverInProgress: true } => "Recovering",
         { IsDeleted: true, CanRecover: true } => "Deleted, recoverable",
         { IsDeleted: true } => "Deleted",
         _ => "Live",

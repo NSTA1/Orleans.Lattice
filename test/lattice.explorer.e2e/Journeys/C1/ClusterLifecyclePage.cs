@@ -17,6 +17,12 @@ internal sealed class ClusterLifecyclePage(PersonaSession session)
     /// <summary>The toast the Lifecycle tab shows once a tree is recovered.</summary>
     public const string RecoveredToast = "Tree recovered.";
 
+    /// <summary>
+    /// The toast the Lifecycle tab shows when the cluster accepts a recovery that is still
+    /// running; the tab then follows it and toasts <see cref="RecoveredToast"/> once it settles.
+    /// </summary>
+    public const string RecoveryAcceptedToast = "Recovery accepted. It is still running; this page follows it.";
+
     private IPage Page => session.Page;
 
     /// <summary>The Lifecycle tab's deletion section.</summary>
@@ -87,6 +93,22 @@ internal sealed class ClusterLifecyclePage(PersonaSession session)
         await Expect(confirmation).ToBeHiddenAsync();
         await Expect(session.Shell.Toasts.Filter(new() { HasTextString = toast })).ToBeVisibleAsync();
         await Expect(State).ToHaveTextAsync(state);
+    }
+
+    /// <summary>
+    /// Confirms a recovery and waits for the tree to read <c>Live</c>. The cluster may answer
+    /// before the recovery finishes (it bounds its wait and completes the rest in the
+    /// background), so either the recovered or the accepted toast is valid, and the state is
+    /// awaited with room for the background completion.
+    /// </summary>
+    /// <param name="confirmation">The filled confirmation.</param>
+    public async Task ConfirmRecoverAsync(ILocator confirmation)
+    {
+        await confirmation.GetByRole(AriaRole.Button, new() { Name = "Recover", Exact = true }).ClickAsync();
+        await Expect(confirmation).ToBeHiddenAsync();
+        await Expect(session.Shell.Toasts.Filter(new() { HasTextString = RecoveredToast })
+            .Or(session.Shell.Toasts.Filter(new() { HasTextString = RecoveryAcceptedToast })).First).ToBeVisibleAsync();
+        await Expect(State).ToHaveTextAsync("Live", new() { Timeout = 60_000 });
     }
 
     private async Task<ILocator> RequestAsync(string button, string title)
