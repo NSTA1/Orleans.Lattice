@@ -13,6 +13,12 @@ internal static class SecurityResponseHeaders
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
         + "connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
+    /// <summary>
+    /// The second policy Blazor's interactive-server endpoint appends to a rendered page. Browsers
+    /// enforce every policy, so the shell's <c>frame-ancestors 'none'</c> still wins.
+    /// </summary>
+    public const string InteractiveServerPolicy = "frame-ancestors 'self'";
+
     /// <summary>The app-frame bootstrap's documented sandboxed policy; <c>frame-ancestors 'self'</c>.</summary>
     public const string FramePolicy =
         "sandbox allow-scripts; default-src 'none'; script-src 'self' blob:; style-src 'self' blob:; img-src 'self' blob: data:; "
@@ -32,7 +38,12 @@ internal static class SecurityResponseHeaders
         ArgumentNullException.ThrowIfNull(headers);
         Assert.Multiple(() =>
         {
-            Assert.That(Header(headers, "content-security-policy"), Is.EqualTo(ShellPolicy), $"{what}: Content-Security-Policy");
+            var policies = Policies(Header(headers, "content-security-policy"));
+            Assert.That(policies, Has.Exactly(1).EqualTo(ShellPolicy), $"{what}: Content-Security-Policy");
+            Assert.That(
+                policies.Where(policy => policy != ShellPolicy),
+                Is.All.EqualTo(InteractiveServerPolicy),
+                $"{what}: only the interactive-server frame-ancestors policy may accompany the shell policy");
             Assert.That(Header(headers, "x-frame-options"), Is.EqualTo("DENY"), $"{what}: X-Frame-Options");
             Assert.That(Header(headers, "x-content-type-options"), Is.EqualTo("nosniff"), $"{what}: X-Content-Type-Options");
             Assert.That(Header(headers, "referrer-policy"), Is.EqualTo("no-referrer"), $"{what}: Referrer-Policy");
@@ -76,6 +87,10 @@ internal static class SecurityResponseHeaders
         Assert.That(Header(headers, "access-control-allow-origin"), Is.EqualTo("*"), $"{what}: Access-Control-Allow-Origin");
         Assert.That(Header(headers, "cache-control"), Is.EqualTo(FrameCacheControl), $"{what}: Cache-Control");
     }
+
+    // A browser joins repeated headers with ", "; no policy in this file contains a comma.
+    private static string[] Policies(string? value) =>
+        value is null ? [] : value.Split(", ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private static string? Header(IReadOnlyDictionary<string, string> headers, string name) =>
         headers.TryGetValue(name, out var value) ? value : null;

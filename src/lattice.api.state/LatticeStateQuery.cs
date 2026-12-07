@@ -2786,11 +2786,15 @@ internal sealed class LatticeStateQuery(
     /// <see cref="IViewRegistryGrain"/> holds every runtime view cluster-wide; the
     /// union of the two, with the local catalog winning on a name conflict (startup
     /// declarations are authoritative and never recorded in the registry), yields a
-    /// consistent listing regardless of which silo serves the request.
+    /// consistent listing regardless of which silo serves the request. When the
+    /// registry answers it is authoritative for runtime views: a runtime view known
+    /// only to this silo's catalog is omitted unless its durable record is still in
+    /// flight, because a drop clears only the deleting silo's catalog.
     /// </summary>
     private async Task<IReadOnlyCollection<ViewListing>> CollectViewsAsync(CancellationToken cancellationToken)
     {
         var byName = new Dictionary<string, ViewListing>(StringComparer.Ordinal);
+        var registryRead = false;
 
         var registry = _grainFactory.GetGrain<IViewRegistryGrain>(IViewRegistryGrain.SingletonKey);
         try
@@ -2806,6 +2810,8 @@ internal sealed class LatticeStateQuery(
                     registration.ProjectionProviderKey,
                     registration.ProjectionVersion);
             }
+
+            registryRead = true;
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -2822,8 +2828,21 @@ internal sealed class LatticeStateQuery(
                 .ToHashSet(StringComparer.Ordinal);
             foreach (var registration in catalog.All())
             {
-                byName.TryGetValue(registration.ViewName, out var runtime);
+                var inRegistry = byName.TryGetValue(registration.ViewName, out var runtime);
                 var isStartup = startupNames.Contains(registration.ViewName);
+
+                // A drop clears only the deleting silo's catalog, so another silo can
+                // still hold a dropped runtime view. Once the registry has answered it
+                // is authoritative for runtime views: a catalog-only runtime entry is
+                // listed only while its durable record is still being persisted.
+                if (registryRead
+                    && !inRegistry
+                    && !isStartup
+                    && catalog.GetDurability(registration) == ViewCatalogDurability.Settled)
+                {
+                    continue;
+                }
+
                 var providerKey = isStartup
                     ? null
                     : registration.ProjectionProviderKey ?? runtime.ProjectionProviderKey;
