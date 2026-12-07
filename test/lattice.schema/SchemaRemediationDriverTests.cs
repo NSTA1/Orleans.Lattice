@@ -301,6 +301,34 @@ public sealed class SchemaRemediationDriverTests
     }
 
     [Test]
+    public async Task DriveAsync_waits_out_a_cutover_deferred_to_a_bootstrap_copy_past_the_saturation_budget()
+    {
+        // Issue #6490: the cutover defers while a replication bootstrap copy holds the
+        // tree. The copy cuts over on its own schedule, so the wait is not bounded by
+        // the saturation budget and is reported once as waiting for an alias operation.
+        var deferrals = SchemaRemediationDriver.MaxConsecutiveSliceSaturations + 2;
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        var calls = 0;
+        grain.RunSliceAsync(OperationId).Returns(_ => ++calls <= deferrals
+            ? throw new LatticeAliasOperationInProgressException("t", "resize:bootstrap")
+            : new SchemaRemediationSlice(Done, null));
+        var progress = new RecordingProgress();
+
+        var report = await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Cutover, 5), progress, CancellationToken.None, NoBackoff);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report, Is.EqualTo(Done), "a deferred cutover must not end the operation");
+            Assert.That(
+                progress.Reports.Count(r => r.Phase == SchemaOperationPhases.WaitingForAliasOperation),
+                Is.EqualTo(1),
+                "the wait is reported once");
+        });
+        await grain.Received(deferrals + 1).RunSliceAsync(OperationId);
+    }
+
+    [Test]
     public async Task DriveAsync_rethrows_the_saturation_once_the_bounded_consecutive_refusals_are_exhausted()
     {
         var grain = Substitute.For<ILatticeSchemaRemediationGrain>();

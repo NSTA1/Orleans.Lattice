@@ -460,6 +460,14 @@ internal sealed class TreeResizeGrain(
     }
 
     /// <inheritdoc />
+    public Task<string?> GetHeldBootstrapCopyOperationIdAsync()
+    {
+        var durable = DurableResizeState;
+        return Task.FromResult(
+            durable.InProgress && durable.HoldForBootstrap ? durable.OperationId : null);
+    }
+
+    /// <inheritdoc />
     public async Task CompleteBootstrapCopyAsync(string operationId)
     {
         ArgumentException.ThrowIfNullOrEmpty(operationId);

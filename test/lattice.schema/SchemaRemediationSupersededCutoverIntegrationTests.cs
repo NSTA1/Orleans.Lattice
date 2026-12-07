@@ -131,6 +131,68 @@ public sealed class SchemaRemediationSupersededCutoverIntegrationTests
     }
 
     /// <summary>
+    /// Issue #6490: a remediation that reached its cutover while a replication
+    /// bootstrap copy held the same tree swapped the alias under the copy, so the
+    /// copy's own cutover found the alias moved and the bootstrap handoff failed. The
+    /// cutover now defers while the copy is held, releasing its reservation, and the
+    /// copy cuts over unsuperseded.
+    /// </summary>
+    [Test]
+    public async Task Cutover_defers_while_a_bootstrap_copy_holds_the_tree_and_the_copy_cuts_over()
+    {
+        var (treeId, _) = await SeedAsync("bootstrap");
+        var remediation = Grains.GetGrain<ILatticeSchemaRemediationGrain>(treeId);
+        await DriveThroughFirstBuildSliceAsync(remediation);
+        LatticeSchemaRemediationReport status;
+        do
+        {
+            status = (await remediation.RunSliceAsync(OperationId)).Report;
+        }
+        while (status.Phase != LatticeSchemaRemediationPhase.Cutover);
+
+        var resize = Grains.GetGrain<ITreeResizeGrain>(treeId);
+        var copyOperation = Guid.NewGuid().ToString("N");
+        await resize.BeginBootstrapCopyAsync(copyOperation);
+        await resize.RunResizePassAsync();
+        Assert.That(await resize.IsBootstrapCopyReadyAsync(copyOperation), Is.True, "precondition: the copy is held");
+        Assert.That(await resize.GetHeldBootstrapCopyOperationIdAsync(), Is.EqualTo(copyOperation));
+        var copy = await resize.GetBootstrapCopyTreeIdAsync();
+
+        var deferred = Assert.ThrowsAsync<LatticeAliasOperationInProgressException>(
+            () => remediation.RunSliceAsync(OperationId));
+        var afterDeferral = await remediation.GetStatusAsync();
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(deferred!.Message, Does.Contain(copyOperation), deferred.Message);
+            Assert.That(afterDeferral.InProgress, Is.True, "the deferral is not terminal");
+            Assert.That(afterDeferral.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Cutover));
+            Assert.That(await Registry.ResolveAsync(treeId), Is.EqualTo(treeId), "the deferred cutover swapped nothing");
+        });
+
+        // The bootstrap's cutover takes the reservation the deferral released, and is
+        // not superseded by the remediation.
+        await resize.CompleteBootstrapCopyAsync(copyOperation);
+        await resize.RunResizePassAsync();
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await resize.GetHeldBootstrapCopyOperationIdAsync(), Is.Null, "the copy is no longer held");
+            Assert.That(await Registry.ResolveAsync(treeId), Is.EqualTo(copy), "the bootstrap copy is published");
+        });
+
+        // The remediation resumes and settles terminally against the tree it no longer
+        // owns, discarding its destination rather than overwriting the published copy.
+        var terminal = await DriveToTerminalAsync(remediation);
+        Assert.Multiple(async () =>
+        {
+            Assert.That(terminal.InProgress, Is.False, terminal.Reason);
+            Assert.That(await Registry.ResolveAsync(treeId), Is.EqualTo(copy), "the published copy is intact");
+            Assert.That(await CountSourcesAsync(treeId), Is.EqualTo(("T", KeyCount)));
+        });
+        await AssertReservationReleasedAsync(treeId);
+    }
+
+    /// <summary>
     /// Writes <see cref="KeyCount"/> keys to a tree T and to a second tree X, each
     /// value naming its tree.
     /// </summary>
