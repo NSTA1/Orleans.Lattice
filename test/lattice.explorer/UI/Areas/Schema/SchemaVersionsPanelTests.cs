@@ -96,6 +96,32 @@ public sealed class SchemaVersionsPanelTests : SchemaTestContext
         });
     }
 
+    [Test]
+    public void A_saved_config_closes_the_editor_before_the_slow_reload_returns()
+    {
+        // #6487: a saturated estate holds the post-save reload for seconds; the editor must not wait for it.
+        UseEstate();
+        var cut = Open();
+        ClickWhenShown(cut, "Change config");
+        var gate = new TaskCompletionSource();
+        Schema.VersionReadGate = gate;
+
+        Button(cut, "Save config").Click();
+
+        try
+        {
+            cut.WaitUntil(() =>
+            {
+                Assert.That(ToastService.Toasts.Single().Message, Is.EqualTo("The version config of orders is saved."));
+                Assert.That(cut.FindAll("button").Count(button => button.TextContent.Trim() == "Save config"), Is.Zero);
+            });
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+    }
+
     [TestCase("x", "1", "Enter the schema family as a whole number.")]
     [TestCase("1", "0", "Enter a target version of 1 or more.")]
     [TestCase("1", "-2", "Enter a target version of 1 or more.")]
