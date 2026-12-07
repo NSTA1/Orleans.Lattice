@@ -350,12 +350,15 @@ public sealed class C1Contract() : ChapterContract("C1")
 
                     lastPhysical[i] = physical;
                     var resize = await ResizeProgressAsync(facades.TreeAdmin);
-                    if (lastResize[i] is not null && resize != lastResize[i])
+                    if (!resize.StartsWith(UnreadableResize, StringComparison.Ordinal))
                     {
-                        resizeAdvances++;
-                    }
+                        if (lastResize[i] is not null && resize != lastResize[i])
+                        {
+                            resizeAdvances++;
+                        }
 
-                    lastResize[i] = resize;
+                        lastResize[i] = resize;
+                    }
                     parts.Add($"{regions[i]}: {physical}, resize {resize}, " + string.Join("; ", links.Select(link =>
                         $"{link.Direction} {link.PeerRegionId} {link.Health} behind={link.EntriesBehind} inflight={link.InFlight} stall={link.StallReason}")));
                 }
@@ -368,25 +371,21 @@ public sealed class C1Contract() : ChapterContract("C1")
         }
         catch (TimeoutException ex)
         {
-            if (!await AnyOutboundReseedRequiredAsync(estate, regions))
-            {
-                throw new TimeoutException($"{ex.Message} Last observed: {detail}", ex);
-            }
-
-            await ReseedWedgedBySupersededBootstrap.ReproducesAsync(async () =>
-                NUnit.Framework.Assert.That(await AnyOutboundReseedRequiredAsync(estate, regions), Is.True,
-                    "an outbound factory-orders link is still stalled ReseedRequired with no re-seed in flight"));
-            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6340: factory-orders' replication never settled because the re-seed's bootstrap copy made no progress: {ex.Message} Last observed: {detail}");
+            throw new TimeoutException($"{ex.Message} Last observed: {detail}", ex);
         }
 
         NUnit.Framework.TestContext.Progress.WriteLine($"C1 replay: settled - {detail}");
     }
 
+    /// <summary>The prefix of a resize signature whose read failed; such a poll is not compared.</summary>
+    private const string UnreadableResize = "unreadable";
+
     /// <summary>
     /// The region's resize of <c>factory-orders</c> as a comparable signature (in flight,
     /// phase, completed units). A re-seed copies the tree through a resize, so a change in the
     /// signature is the bootstrap copy advancing, and counts as progress for the settle wait.
-    /// A failed read is reported, not thrown: progress is then simply not observed this poll.
+    /// A failed read is reported, not thrown: progress is then simply not observed this poll,
+    /// and an unreadable/readable flap is not counted as an advance.
     /// </summary>
     /// <param name="treeAdmin">The region's tree-admin client.</param>
     private static async Task<string> ResizeProgressAsync(LatticeTreeAdminApiGrpcClient treeAdmin)
@@ -400,29 +399,8 @@ public sealed class C1Contract() : ChapterContract("C1")
         }
         catch (Exception ex) when (ex is Grpc.Core.RpcException or TimeoutException)
         {
-            return $"unreadable ({ex.GetType().Name})";
+            return $"{UnreadableResize} ({ex.GetType().Name})";
         }
-    }
-
-    private static readonly KnownDefect ReseedWedgedBySupersededBootstrap = new KnownDefect(
-        "#6340",
-        "after C1's alias change supersedes a receiver auto-bootstrap, the restarted bootstrap copy is starved by WAL saturation in the journeys estate and makes no progress within the settle window, so the sender's outbound link stays stalled ReseedRequired");
-
-    private static async Task<bool> AnyOutboundReseedRequiredAsync(JourneyEstate estate, IReadOnlyList<string> regions)
-    {
-        foreach (var region in regions)
-        {
-            var page = await ContractFacades.Of(estate, region: region).ReplicationStatus.GetPeerStatusAsync(
-                new ReplicationPeerStatusQuery { TreeId = Names.Trees.FactoryOrders, PageSize = ReplicationPeerStatusQuery.MaxPageSize });
-            if (page.Peers.Any(link => link.TreeId == Names.Trees.FactoryOrders
-                && link.Direction == ReplicationLinkDirection.Outbound
-                && link.StallReason == ReplicationLinkStallReason.ReseedRequired))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static bool IsSettled(ReplicationPeerStatusEntry link) =>
