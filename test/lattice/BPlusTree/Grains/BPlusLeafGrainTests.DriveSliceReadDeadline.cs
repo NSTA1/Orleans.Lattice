@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Testing;
@@ -91,11 +92,13 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task A_drive_slice_read_deadline_never_reaches_an_activation_replay()
+    public async Task A_request_driven_replay_gives_up_a_parked_slice_read_as_retriable_saturation_and_rearms()
     {
-        // Drive-only scope (D7). An activation replay whose read takes longer
-        // than the drive deadline must still complete: were the deadline to leak
-        // into it, the activation would fail with the drive's typed fault.
+        // Issue #6447, which supersedes the drive-only scope of #6007 (D7). An
+        // unbounded request-driven slice read parked the replay on one stalled
+        // slice, and every data call queued behind its barrier for the life of
+        // the activation. The read is now bounded by the same deadline, and the
+        // fault reaches the caller as retriable saturation, not a replay fault.
         var wal = new GrowingWal();
         wal.GrowTo(3);
         var (grain, _, _, _) = CreateGrainWithMaterialiser(
@@ -103,25 +106,46 @@ public partial class BPlusLeafGrainTests
             treeId: UniqueStarvationDriveTree(),
             persistedCheckpoint: -1L);
 
-        var slow = TestSliceReadDeadline * 3;
+        // Ignores cancellation, as storage that has stopped answering does.
+        var park = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
-        wal.OnRead = async () =>
+        wal.OnRead = () =>
         {
             Interlocked.Increment(ref reads);
-            await Task.Delay(slow);
+            return park.Task;
         };
 
         BPlusLeafGrain.DriveSliceReadDeadlineForTest = TestSliceReadDeadline;
         try
         {
-            Assert.DoesNotThrowAsync(async () => await ActivateAsync(grain),
-                "an activation replay must not inherit the starvation drive's per-read deadline");
-            Assert.That(Volatile.Read(ref reads), Is.GreaterThan(0),
-                "instrument validation: the activation must have read through the slow hook");
+            await ((IGrainBase)grain).OnActivateAsync(CancellationToken.None);
+
+            var stopwatch = Stopwatch.StartNew();
+            var ex = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await grain.GetAsync("k1"));
+            stopwatch.Stop();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Volatile.Read(ref reads), Is.GreaterThan(0),
+                    "instrument validation: the replay must have reached the parked slice read");
+                Assert.That(park.Task.IsCompleted, Is.False,
+                    "storage must still be parked, or this measures recovery rather than the deadline");
+                Assert.That(ex!.SaturationSource, Is.EqualTo(LatticeSaturationSource.ReplayPermitAdmission));
+                Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)),
+                    "the per-read deadline, not the activation lifetime, must end the wait");
+                Assert.That(grain.ReplayBarrierForTest, Is.Null,
+                    "the faulted replay must be disarmed so the next request re-arms it");
+            });
+
+            // Storage recovers: the next request re-arms the replay and is served.
+            wal.OnRead = null;
+            var value = await grain.GetAsync("k1");
+            Assert.That(value, Is.EqualTo(Encoding.UTF8.GetBytes("v1")));
         }
         finally
         {
             BPlusLeafGrain.DriveSliceReadDeadlineForTest = null;
+            park.TrySetResult();
         }
     }
 
