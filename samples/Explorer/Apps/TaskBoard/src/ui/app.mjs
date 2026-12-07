@@ -344,12 +344,45 @@ async function deleteSelected() {
   byId(state.canEdit ? "tb-add-title" : "tb-refresh").focus();
 }
 
+// A read that fails because the cluster is briefly overloaded or unreachable
+// is retried a bounded number of times with backoff, so a board opened during
+// a transient fault fills in by itself instead of staying empty until the user
+// presses Refresh. Refusals (denied, not_found, invalid, too_large) are final.
+const TRANSIENT_CODES = ["unavailable", "rate_limited"];
+const READ_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 10000, 10000];
+
+function delay(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+let refreshing = false;
+
 async function refresh() {
+  if (refreshing) {
+    return;
+  }
+  refreshing = true;
   try {
-    await loadAll();
-    setStatus("");
-  } catch (error) {
-    setStatus("The board could not be read (" + errorCode(error) + ").");
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await loadAll();
+        setStatus("");
+        break;
+      } catch (error) {
+        const code = errorCode(error);
+        if (state.revoked || !TRANSIENT_CODES.includes(code) || attempt >= READ_RETRY_DELAYS_MS.length) {
+          setStatus("The board could not be read (" + code + ").");
+          break;
+        }
+        setStatus("The board could not be read (" + code + "); retrying.");
+        await delay(READ_RETRY_DELAYS_MS[attempt]);
+        if (state.revoked) {
+          return;
+        }
+      }
+    }
+  } finally {
+    refreshing = false;
   }
   render();
 }
