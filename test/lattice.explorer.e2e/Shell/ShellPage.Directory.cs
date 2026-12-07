@@ -27,12 +27,18 @@ public sealed partial class ShellPage
 
         // The spine's reachability probes can take tens of seconds on a loaded estate.
         await Expect(Spine.Locator("[aria-busy=true]")).ToHaveCountAsync(0, new() { Timeout = 30_000 });
+
+        // A probe that timed out under load leaves its stop unchecked, which is neither
+        // open nor refused; the directory rechecks it on its own (2, 4, 8, 16 s ...),
+        // so wait for the answer rather than reading "not checked" as "unavailable".
+        await Expect(Spine.Locator("li[data-lt-area-state=unchecked]")).ToHaveCountAsync(0, new() { Timeout = 45_000 });
         await Expect(Stop("home")).ToBeVisibleAsync();
         var stops = await Spine.Locator("a[data-lt-command^=\"go.\"]").EvaluateAllAsync<StopState[]>(
             """
             links => links.map(link => ({
               area: link.getAttribute('data-lt-command').substring(3),
-              open: !link.classList.contains('lt-shell-directory__link--unavailable'),
+              open: !link.classList.contains('lt-shell-directory__link--unavailable')
+                && !link.classList.contains('lt-shell-directory__link--unchecked'),
             }))
             """);
 

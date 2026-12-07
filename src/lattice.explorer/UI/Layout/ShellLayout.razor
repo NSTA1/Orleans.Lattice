@@ -172,7 +172,7 @@
         }
         else if (GatedArea is { } area)
         {
-            @if (!_location.EntriesLoaded)
+            @if (!_location.CurrentLoaded)
             {
                 <LtSkeleton Lines="6" Label="Loading" />
             }
