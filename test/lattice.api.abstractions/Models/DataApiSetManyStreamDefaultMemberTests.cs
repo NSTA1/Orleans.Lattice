@@ -123,6 +123,20 @@ public sealed class DataApiSetManyStreamDefaultMemberTests
     }
 
     [Test]
+    public void Classify_does_not_split_a_surrogate_pair_at_the_reason_bound()
+    {
+        var message = new string('x', DataSetManyStreaming.MaxReasonLength - 1) + "\uD83D\uDE00" + "tail";
+
+        var reason = DataSetManyStreaming.Classify(new ArgumentException(message))!.Value.Reason;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reason.Length, Is.EqualTo(DataSetManyStreaming.MaxReasonLength - 1));
+            Assert.That(char.IsHighSurrogate(reason[^1]), Is.False, "a lone high surrogate is ill-formed on the wire");
+        });
+    }
+
+    [Test]
     public void DataSetManyStreamOptions_validate_every_bound()
     {
         Assert.Multiple(() =>

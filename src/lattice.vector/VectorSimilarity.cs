@@ -49,7 +49,16 @@ public static class VectorSimilarity
         RequireSameLength(left.Length, right.Length);
         var leftNorm = TensorPrimitives.Norm(left);
         var rightNorm = TensorPrimitives.Norm(right);
-        return Scale(TensorPrimitives.Dot(left, right), leftNorm, rightNorm);
+        var dot = TensorPrimitives.Dot(left, right);
+        if (float.IsFinite(dot) && IsRepresentable(leftNorm) && IsRepresentable(rightNorm))
+        {
+            return Scale(dot, leftNorm, rightNorm);
+        }
+
+        // A finite vector whose single-precision norm or dot product overflowed
+        // to infinity or underflowed to zero still has a well-defined cosine;
+        // recompute it in double precision rather than returning NaN or 0.
+        return WideCosine(left, right);
     }
 
     /// <summary>
@@ -64,8 +73,10 @@ public static class VectorSimilarity
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float Scale(float dot, float leftNorm, float rightNorm)
     {
-        var denominator = leftNorm * rightNorm;
-        return denominator == 0f ? 0f : dot / denominator;
+        // The product of two finite norms can overflow (or underflow) single
+        // precision even when the quotient is an ordinary value in [-1, 1].
+        var denominator = (double)leftNorm * rightNorm;
+        return denominator == 0d ? 0f : (float)(dot / denominator);
     }
 
     /// <summary>
@@ -77,12 +88,51 @@ public static class VectorSimilarity
     public static float Normalize(Span<float> vector)
     {
         var norm = TensorPrimitives.Norm(vector);
-        if (norm != 0f)
+        if (IsRepresentable(norm))
         {
             TensorPrimitives.Divide(vector, norm, vector);
+            return norm;
+        }
+
+        // The single-precision norm overflowed or underflowed. Rescale by the
+        // double-precision norm instead, so a finite non-zero vector still ends
+        // up unit length rather than zeroed (infinite norm) or untouched (zero).
+        var wide = WideNorm(vector);
+        if (wide != 0d && double.IsFinite(wide))
+        {
+            for (var i = 0; i < vector.Length; i++)
+            {
+                vector[i] = (float)(vector[i] / wide);
+            }
         }
 
         return norm;
+    }
+
+    private static bool IsRepresentable(float norm) => norm != 0f && float.IsFinite(norm);
+
+    private static double WideNorm(ReadOnlySpan<float> vector)
+    {
+        double sum = 0d;
+        for (var i = 0; i < vector.Length; i++)
+        {
+            double component = vector[i];
+            sum += component * component;
+        }
+
+        return Math.Sqrt(sum);
+    }
+
+    private static float WideCosine(ReadOnlySpan<float> left, ReadOnlySpan<float> right)
+    {
+        double dot = 0d;
+        for (var i = 0; i < left.Length; i++)
+        {
+            dot += (double)left[i] * right[i];
+        }
+
+        var denominator = WideNorm(left) * WideNorm(right);
+        return denominator == 0d ? 0f : (float)(dot / denominator);
     }
 
     private static void RequireSameLength(int left, int right)
