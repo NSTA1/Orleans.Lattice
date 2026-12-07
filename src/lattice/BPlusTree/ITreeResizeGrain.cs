@@ -45,6 +45,16 @@ internal interface ITreeResizeGrain : IGrainWithStringKey
     Task<string?> GetBootstrapCopyTreeIdAsync();
 
     /// <summary>
+    /// Returns the operation id of a bootstrap copy that is in progress and not yet
+    /// cut over - filling, draining, or held before its alias swap - otherwise
+    /// <see langword="null"/>. An alias operation that would swap the tree defers
+    /// while this is non-null, because a swap landing under the copy supersedes it
+    /// and fails the replication bootstrap handoff (issue #6490).
+    /// </summary>
+    [AlwaysInterleave]
+    Task<string?> GetHeldBootstrapCopyOperationIdAsync();
+
+    /// <summary>
     /// Releases the bootstrap hold and performs the alias cutover. Idempotent
     /// for the same operation id. Takes the tree's alias reservation first and
     /// throws <see cref="LatticeAliasOperationInProgressException"/>, leaving the

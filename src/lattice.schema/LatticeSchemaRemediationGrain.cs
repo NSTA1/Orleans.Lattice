@@ -117,6 +117,32 @@ internal sealed class LatticeSchemaRemediationGrain(
         catch { state.State.AliasReservationId = id; throw; }
     }
 
+    /// <summary>
+    /// Defers the cutover while a replication bootstrap copy of the tree is in
+    /// progress (issue #6490). The copy holds no alias reservation until its own
+    /// cutover, so without this a remediation swap landing mid-bootstrap moves the
+    /// alias under the copy, supersedes it, and fails the bootstrap handoff. The
+    /// remediation instead gives its reservation back - the copy's cutover needs it -
+    /// and throws <see cref="LatticeAliasOperationInProgressException"/> without
+    /// changing phase, so the driver retries the slice once the copy has cut over and
+    /// the swap then repoints the tree the bootstrap published.
+    /// </summary>
+    private async Task DeferWhileBootstrapCopyHeldAsync()
+    {
+        var heldCopy = await grainFactory.GetGrain<ITreeResizeGrain>(TreeId).GetHeldBootstrapCopyOperationIdAsync();
+        if (string.IsNullOrEmpty(heldCopy))
+        {
+            return;
+        }
+
+        logger.LogInformation(
+            "Schema remediation {OperationId} of tree '{TreeId}' deferred its cutover: bootstrap copy "
+            + "'{BootstrapOperationId}' is in progress.",
+            state.State.OperationId, TreeId, heldCopy);
+        await ReleaseAliasAsync();
+        throw new LatticeAliasOperationInProgressException(TreeId, heldCopy);
+    }
+
     /// <summary>The number of values one <see cref="RunSliceAsync(string)"/> processes before it persists its progress and returns.</summary>
     internal const int DefaultSliceSize = 512;
 
@@ -387,6 +413,7 @@ internal sealed class LatticeSchemaRemediationGrain(
                         await RunBuildSliceAsync();
                         break;
                     case LatticeSchemaRemediationPhase.Cutover:
+                        await DeferWhileBootstrapCopyHeldAsync();
                         if (await CutoverAsync())
                         {
                             await CompleteAsync();

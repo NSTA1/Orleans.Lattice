@@ -184,8 +184,10 @@ internal static class SchemaRemediationDriver
     /// rethrown unchanged, whatever its type.
     /// </exception>
     /// <param name="saturationBackoff">
-    /// The delays between slices refused by saturation, and between slices that timed
-    /// out with no progress (issue #6331), the last repeated;
+    /// The delays between slices refused by saturation, between slices that timed
+    /// out with no progress (issue #6331), and between cutover slices deferred to a
+    /// replication bootstrap copy holding the tree (issue #6490, an unbounded wait
+    /// reported once as waiting for an alias operation), the last repeated;
     /// <see cref="AliasWaitBackoff"/> by default.
     /// </param>
     internal static async Task<LatticeSchemaRemediationReport> DriveAsync(
@@ -201,6 +203,7 @@ internal static class SchemaRemediationDriver
         var followed = report.OperationId;
         var consecutiveTimeouts = 0;
         var consecutiveSaturations = 0;
+        var consecutiveDeferrals = 0;
         if (progress is not null && report.InProgress)
         {
             await ReportAsync(progress, report, phaseTotal: null, cancellationToken).ConfigureAwait(false);
@@ -231,6 +234,35 @@ internal static class SchemaRemediationDriver
                     : await grain.RunSliceAsync(followed).ConfigureAwait(false);
                 consecutiveTimeouts = 0;
                 consecutiveSaturations = 0;
+                consecutiveDeferrals = 0;
+            }
+            catch (LatticeAliasOperationInProgressException)
+            {
+                // The cutover deferred to a replication bootstrap copy of the tree
+                // (issue #6490): the swap would supersede the copy. The copy cuts over
+                // on its own schedule, so wait for it without counting the wait against
+                // the saturation or timeout budgets, then re-run the cutover slice.
+                if (consecutiveDeferrals++ == 0 && progress is not null)
+                {
+                    await ReportWaitingAsync(progress, cancellationToken).ConfigureAwait(false);
+                }
+
+                var delay = saturationBackoff.Count == 0
+                    ? TimeSpan.Zero
+                    : saturationBackoff[Math.Min(consecutiveDeferrals - 1, saturationBackoff.Count - 1)];
+                if (delay > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // Fall through: the loop head cancels the followed remediation.
+                    }
+                }
+
+                continue;
             }
             catch (Exception ex) when (ex is not TimeoutException && IsSliceSaturation(ex))
             {
