@@ -654,6 +654,24 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             var discardPending = false;
             var abortUnconfirmed = false;
             if (state.State.UseShadowCopy
+                && state.State.ShadowCopyTreeId is null
+                && !string.IsNullOrEmpty(state.State.OperationId)
+                && state.State.Phase is LatticeBootstrapState.RequestingSnapshot
+                    or LatticeBootstrapState.ApplyingSnapshot
+                    or LatticeBootstrapState.IncrementalHandoff)
+            {
+                // A begin call that timed out may still have started the copy:
+                // the resize grain records it under this operation id, and
+                // every later kickoff, under a fresh id, is refused as "already
+                // in progress" for as long as it is held. The copy's id is
+                // deterministic per operation, so record it and discard it as
+                // any recorded copy; the abort is fenced on the operation id, so
+                // a copy that never started is refused or reported discarded
+                // and nothing else is touched.
+                state.State.ShadowCopyTreeId = TreeResizeGrain.ResizedTreeId(TreeName, state.State.OperationId);
+            }
+
+            if (state.State.UseShadowCopy
                 && state.State.ShadowCopyTreeId is not null
                 && BootstrapCopySupersession.IsSupersededRefusal(ex))
             {
@@ -2562,8 +2580,28 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
 
             if (!await IsShadowCopyAuthoritativeAsync().ConfigureAwait(true))
             {
-                throw new InvalidOperationException(
-                    $"Bootstrap shadow copy for tree '{treeName}' did not become authoritative.");
+                // The cutover is persisted, but the resize phase loop performs the
+                // alias swap on its own ticks rather than in this turn (#6467), so
+                // the copy is not authoritative yet. The import stays read-fenced
+                // and the phase timer re-checks; CompleteBootstrapCopyAsync is
+                // idempotent and re-arms the resize loop on each call.
+                Logger.LogInformation(
+                    "Bootstrap of tree {TreeName} from {SourceClusterId} is waiting for its shadow copy cutover to publish.",
+                    treeName, sourceClusterId);
+                return;
+            }
+
+            // The alias is published at the swap, but the resize operation still
+            // rejects and cleans up the old copy on later phase ticks (#6467).
+            // Going live before it finishes would let the next bootstrap of this
+            // tree be refused because a copy is still in progress, so the import
+            // stays read-fenced until the operation has run to completion.
+            if (!await _grainFactory.GetGrain<ITreeResizeGrain>(treeName).IsIdleAsync().ConfigureAwait(true))
+            {
+                Logger.LogInformation(
+                    "Bootstrap of tree {TreeName} from {SourceClusterId} is waiting for its shadow copy cutover to finish.",
+                    treeName, sourceClusterId);
+                return;
             }
 
             // Alias publication invalidates the receiver frontier. Rebind the
