@@ -110,6 +110,7 @@ public sealed class BootstrapHoldStraddlingSagaTests
             "An old-tree reader must see the whole committed batch during the hold.");
 
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
         await TerminalAsync(apply, txid, committed: true);
 
         Assert.That(await VisibleCountAsync(tree), Is.EqualTo(Keys.Length),
@@ -130,6 +131,7 @@ public sealed class BootstrapHoldStraddlingSagaTests
 
         await TerminalAsync(apply, txid, committed: true);
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
         await TerminalAsync(apply, txid, committed: true);
 
         for (var i = 0; i < Keys.Length; i++)
@@ -183,6 +185,7 @@ public sealed class BootstrapHoldStraddlingSagaTests
         Assert.That(await VisibleCountAsync(tree), Is.EqualTo(0).Or.EqualTo(Keys.Length),
             "Old-tree readers must see none or all of the batch during the hold.");
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
         Assert.That(await VisibleCountAsync(tree), Is.EqualTo(Keys.Length),
             "The staging tree must hold the whole batch after cutover.");
     }
@@ -213,6 +216,7 @@ public sealed class BootstrapHoldStraddlingSagaTests
             "Old-tree readers must see none or all of the batch during the hold.");
 
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
         Assert.That(await VisibleCountAsync(tree), Is.EqualTo(Keys.Length),
             "The committed batch must be fully visible after cutover.");
     }

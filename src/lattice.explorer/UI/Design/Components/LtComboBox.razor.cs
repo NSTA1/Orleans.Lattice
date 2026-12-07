@@ -321,6 +321,15 @@ public partial class LtComboBox : IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>The note shown when a confirming lookup outlives <see cref="LookUpBudget"/>.</summary>
+    internal const string LookUpTimedOutReason = "Suggestions could not be checked in time, so the value is used as typed.";
+
+    /// <summary>
+    /// How long a confirming lookup may take before the value is used as typed.
+    /// Settable so tests need not wait out the production budget.
+    /// </summary>
+    internal TimeSpan LookUpBudget { get; set; } = TimeSpan.FromSeconds(2);
+
     /// <summary>
     /// Whether <paramref name="value"/> exists in the source: <see langword="true"/>,
     /// <see langword="false"/>, or <see langword="null"/> when the source cannot say.
@@ -689,15 +698,24 @@ public partial class LtComboBox : IAsyncDisposable
 
     private async Task<LtSuggestionSet> LookUpAsync(ILtSuggestionSource source, string value, CancellationToken edit)
     {
+        // A submit waits on this lookup, so a slow source (an uncached audit
+        // under estate load, say) must not hold the form: past the budget the
+        // value is used as typed, exactly as when the source faults.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(edit);
+        budget.CancelAfter(LookUpBudget);
         try
         {
-            var answer = await source.SuggestAsync(value, Limit, edit).ConfigureAwait(true);
+            var answer = await source.SuggestAsync(value, Limit, budget.Token).AsTask().WaitAsync(budget.Token).ConfigureAwait(true);
             if (!edit.IsCancellationRequested && string.Equals(value, _text, StringComparison.Ordinal) && ReferenceEquals(source, Source))
             {
                 Remember(value, answer);
             }
 
             return answer;
+        }
+        catch (OperationCanceledException) when (!edit.IsCancellationRequested)
+        {
+            return LtSuggestionSet.Unavailable(LookUpTimedOutReason);
         }
         catch (Exception)
         {

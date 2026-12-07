@@ -55,13 +55,17 @@ internal interface ITreeResizeGrain : IGrainWithStringKey
     Task<string?> GetHeldBootstrapCopyOperationIdAsync();
 
     /// <summary>
-    /// Releases the bootstrap hold and performs the alias cutover. Idempotent
+    /// Releases the bootstrap hold and persists the alias cutover. Idempotent
     /// for the same operation id. Takes the tree's alias reservation first and
     /// throws <see cref="LatticeAliasOperationInProgressException"/>, leaving the
     /// copy held so the call can be retried, while another alias operation holds
     /// it. Throws <see cref="InvalidOperationException"/> when the alias was
     /// moved during the copy, because the copy no longer reflects the live tree,
-    /// or while an abort of the copy is pending.
+    /// or while an abort of the copy is pending. The alias swap, the old copy's
+    /// rejection and its cleanup are carried out by the resize phase loop, not on
+    /// this call (issue #6467), so a caller polls until the logical tree resolves
+    /// to the copy; <see cref="RunResizePassAsync"/> drives them to completion
+    /// synchronously instead.
     /// </summary>
     Task CompleteBootstrapCopyAsync(string operationId);
 
