@@ -378,11 +378,17 @@ internal sealed class ExplorerAreaDirectory : IDisposable
                 ScheduleRecheck();
 
                 // A hidden answer stays hidden: a fault never reveals an area this
-                // caller was refused.
+                // caller was refused. A remembered refusal is not re-served either:
+                // it may have been read in a window that no longer holds (mid sign-in,
+                // say), and a stale refusal reads as a current one, so the recheck that
+                // could not answer leaves the area not checked until one does (#6492).
                 answer = _knownAvailability.TryGetValue(area.Key, out var known)
-                    ? known.Availability.IsShown
-                        ? (known.Availability, known.Badge, true)
-                        : (AreaAvailability.Hidden, null, false)
+                    ? known.Availability.Kind switch
+                    {
+                        AreaAvailabilityKind.Visible => (known.Availability, known.Badge, true),
+                        AreaAvailabilityKind.Unavailable => (AreaAvailability.Unchecked, null, false),
+                        _ => (AreaAvailability.Hidden, null, false),
+                    }
                     : (AreaAvailability.Unchecked, null, false);
             }
         }
