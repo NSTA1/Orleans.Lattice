@@ -55,6 +55,17 @@ internal interface ITreeResizeGrain : IGrainWithStringKey
     Task<string?> GetHeldBootstrapCopyOperationIdAsync();
 
     /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="physicalTreeId"/> is the
+    /// tree the most recent replication bootstrap copy of this tree cut the alias
+    /// over to. The record outlives the copy's resize, so the answer holds after the
+    /// copy has fully completed. An alias operation that deferred to the
+    /// copy (issue #6490) uses this to tell the bootstrap's publication - which it
+    /// must rebuild over - from a supersession by an administrator (issue #6390).
+    /// </summary>
+    [AlwaysInterleave]
+    Task<bool> IsBootstrapCopyCutoverTreeAsync(string physicalTreeId);
+
+    /// <summary>
     /// Releases the bootstrap hold and persists the alias cutover. Idempotent
     /// for the same operation id. Takes the tree's alias reservation first and
     /// throws <see cref="LatticeAliasOperationInProgressException"/>, leaving the

@@ -124,8 +124,10 @@ internal sealed class LatticeSchemaRemediationGrain(
     /// alias under the copy, supersedes it, and fails the bootstrap handoff. The
     /// remediation instead gives its reservation back - the copy's cutover needs it -
     /// and throws <see cref="LatticeAliasOperationInProgressException"/> without
-    /// changing phase, so the driver retries the slice once the copy has cut over and
-    /// the swap then repoints the tree the bootstrap published.
+    /// changing phase, so the driver retries the slice once the copy has cut over. The
+    /// copy's cutover moved the alias off the captured source, so the retried cutover
+    /// restarts the remediation over the published copy rather than swapping a
+    /// destination built from the superseded source (issue #6390).
     /// </summary>
     private async Task DeferWhileBootstrapCopyHeldAsync()
     {
@@ -1333,7 +1335,7 @@ internal sealed class LatticeSchemaRemediationGrain(
 
         if (await SupersedingCopyAsync(sourcePhysical, destinationPhysical) is { } supersededBeforeCutover)
         {
-            await RefuseSupersededAsync(sourcePhysical!, supersededBeforeCutover);
+            await SettleSupersededAsync(sourcePhysical!, supersededBeforeCutover);
             return false;
         }
 
@@ -1409,7 +1411,7 @@ internal sealed class LatticeSchemaRemediationGrain(
                 await RestorePolicyAsync(previousPolicy);
             }
 
-            await RefuseSupersededAsync(sourcePhysical!, superseding);
+            await SettleSupersededAsync(sourcePhysical!, superseding);
             return false;
         }
 
@@ -1478,6 +1480,69 @@ internal sealed class LatticeSchemaRemediationGrain(
         }
 
         policyProvider!.Invalidate(TreeId);
+    }
+
+    /// <summary>
+    /// Settles a cutover the tree's alias has moved out from under. When the tree now
+    /// resolves to the copy a replication bootstrap re-seed published (issue #6390),
+    /// the move is not an administrator's supersession but a re-seed of the same
+    /// logical data, which holds no alias reservation until its own cutover and so
+    /// can land while this remediation builds: the remediation restarts over the
+    /// published copy instead of failing. Any other supersession is refused (#5289).
+    /// </summary>
+    private async Task SettleSupersededAsync(string sourcePhysical, string superseding)
+    {
+        if (await grainFactory.GetGrain<ITreeResizeGrain>(TreeId).IsBootstrapCopyCutoverTreeAsync(superseding))
+        {
+            await RestartOverBootstrapCopyAsync(sourcePhysical, superseding);
+            return;
+        }
+
+        await RefuseSupersededAsync(sourcePhysical, superseding);
+    }
+
+    /// <summary>
+    /// Restarts the remediation over the copy a replication bootstrap published
+    /// (issue #6390): discards the destination built from the superseded source,
+    /// captures <paramref name="bootstrapCopy"/> as the new source, and returns to the
+    /// dry run with a fresh destination, keeping the operation id and the alias
+    /// reservation so the driver keeps slicing the same operation to completion.
+    /// </summary>
+    private async Task RestartOverBootstrapCopyAsync(string sourcePhysical, string bootstrapCopy)
+    {
+        logger.LogWarning(
+            "Schema remediation {OperationId} of tree '{TreeId}' restarts over bootstrap copy '{BootstrapCopy}': "
+            + "the copy cut the tree over from its captured source '{Source}' while it ran.",
+            state.State.OperationId, TreeId, bootstrapCopy, sourcePhysical);
+        await DiscardDestinationAsync(grainFactory.GetGrain<ILattice>(state.State.DestinationTreeId!));
+
+        var prevPhase = state.State.Phase;
+        var prevDestinationTreeId = state.State.DestinationTreeId;
+        var prevSourcePhysical = state.State.SourcePhysicalTreeId;
+        var prevScannedCount = state.State.ScannedCount;
+        var prevScanCursor = state.State.ScanCursor;
+        var prevPhaseTotal = state.State.PhaseTotal;
+
+        state.State.Phase = LatticeSchemaRemediationPhase.DryRun;
+        state.State.DestinationTreeId = $"{TreeId}/remediated/{Guid.NewGuid():N}";
+        state.State.SourcePhysicalTreeId = bootstrapCopy;
+        state.State.ScannedCount = 0;
+        state.State.ScanCursor = null;
+        state.State.PhaseTotal = null;
+        try
+        {
+            await WriteAndPublishStateAsync();
+        }
+        catch
+        {
+            state.State.Phase = prevPhase;
+            state.State.DestinationTreeId = prevDestinationTreeId;
+            state.State.SourcePhysicalTreeId = prevSourcePhysical;
+            state.State.ScannedCount = prevScannedCount;
+            state.State.ScanCursor = prevScanCursor;
+            state.State.PhaseTotal = prevPhaseTotal;
+            throw;
+        }
     }
 
     /// <summary>

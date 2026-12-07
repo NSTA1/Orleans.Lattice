@@ -217,7 +217,8 @@ internal sealed class TreeResizeGrain(
     /// </summary>
     private readonly record struct DurableResize(
         bool InProgress, bool Complete, string? OperationId, string? OldPhysicalTreeId, string? SnapshotTreeId,
-        ResizePhase Phase, int CopyShardCount, string? AliasReservationId, bool HoldForBootstrap)
+        ResizePhase Phase, int CopyShardCount, string? AliasReservationId, bool HoldForBootstrap,
+        string? LastBootstrapCopyTreeId)
     {
         public bool HasUndoTargets => OldPhysicalTreeId is not null && SnapshotTreeId is not null;
     }
@@ -248,7 +249,7 @@ internal sealed class TreeResizeGrain(
         state.State.InProgress, state.State.Complete, state.State.OperationId,
         state.State.OldPhysicalTreeId, state.State.SnapshotTreeId,
         state.State.Phase, state.State.ShardIndices?.Length ?? state.State.ShardCount,
-        state.State.AliasReservationId, state.State.HoldForBootstrap);
+        state.State.AliasReservationId, state.State.HoldForBootstrap, state.State.LastBootstrapCopyTreeId);
 
     private DurableIntent CaptureIntent() => new(
         undoIntent.State.RequestedOperationId, undoIntent.State.FailedOperationId,
@@ -468,6 +469,14 @@ internal sealed class TreeResizeGrain(
     }
 
     /// <inheritdoc />
+    public Task<bool> IsBootstrapCopyCutoverTreeAsync(string physicalTreeId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(physicalTreeId);
+        return Task.FromResult(
+            string.Equals(DurableResizeState.LastBootstrapCopyTreeId, physicalTreeId, StringComparison.Ordinal));
+    }
+
+    /// <inheritdoc />
     public async Task CompleteBootstrapCopyAsync(string operationId)
     {
         ArgumentException.ThrowIfNullOrEmpty(operationId);
@@ -509,9 +518,11 @@ internal sealed class TreeResizeGrain(
             var prevHold = state.State.HoldForBootstrap;
             var prevPhase = state.State.Phase;
             var prevBootstrapCopyCutover = state.State.BootstrapCopyCutover;
+            var prevLastBootstrapCopyTreeId = state.State.LastBootstrapCopyTreeId;
             state.State.HoldForBootstrap = false;
             state.State.Phase = ResizePhase.Swap;
             state.State.BootstrapCopyCutover = true;
+            state.State.LastBootstrapCopyTreeId = state.State.SnapshotTreeId;
             try
             {
                 await WriteResizeStateAsync();
@@ -521,6 +532,7 @@ internal sealed class TreeResizeGrain(
                 state.State.HoldForBootstrap = prevHold;
                 state.State.Phase = prevPhase;
                 state.State.BootstrapCopyCutover = prevBootstrapCopyCutover;
+                state.State.LastBootstrapCopyTreeId = prevLastBootstrapCopyTreeId;
                 throw;
             }
         }
