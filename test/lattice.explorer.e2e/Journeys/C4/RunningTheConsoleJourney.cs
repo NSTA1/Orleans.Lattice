@@ -89,7 +89,7 @@ public sealed class RunningTheConsoleJourney : JourneyChapter
 
             // The URL moves before the circuit renders the new area, so the previous area's h1 can
             // still be on screen; wait for it to be replaced before reading this area's heading.
-            await Expect(shell.Heading).Not.ToHaveTextAsync(previousHeading);
+            await Expect(shell.Heading).Not.ToHaveTextAsync(previousHeading, new() { Timeout = PanelSettled.BoundMs });
             var url = console.Page.Url;
             var heading = (await shell.Heading.TextContentAsync())?.Trim() ?? string.Empty;
             Assert.That(heading, Is.Not.Empty, $"the {area} area draws its heading");
@@ -98,7 +98,7 @@ public sealed class RunningTheConsoleJourney : JourneyChapter
             // The deep link resolves on the server too, not only inside the live circuit.
             var response = await console.ReloadAsync();
             Assert.That(response.Status, Is.EqualTo(200), $"{url} answers when loaded directly");
-            await Expect(console.Page).ToHaveURLAsync(url);
+            await Expect(console.Page).ToHaveURLAsync(url, new() { Timeout = PanelSettled.BoundMs });
             await shell.ExpectHeadingAsync(heading);
             await console.ExpectNothingEscapesBasePathAsync($"the {area} area");
             await console.Session.SubstepAsync(Recorder, step.Id, $"area-{area}",
@@ -229,7 +229,7 @@ public sealed class RunningTheConsoleJourney : JourneyChapter
         using var scope = Coverage.BeginScope(ScopeOf(step));
         var shell = kiosk.Shell;
 
-        await Expect(shell.SignInDialog).ToHaveCountAsync(0);
+        await Expect(shell.SignInDialog).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await shell.ExpectSignedInAsync(Personas.Olivia.Id);
         await shell.ExpectHeadingAsync("Estate");
         await shell.ExpectConnectionAsync("Connected");
@@ -249,7 +249,7 @@ public sealed class RunningTheConsoleJourney : JourneyChapter
             "contoso-kiosk opens straight onto the estate, connected to the endpoint its environment names, with no sign-in dialog");
 
         var session = await shell.OpenIdentityMenuAsync();
-        await Expect(session).ToContainTextAsync(Personas.Olivia.Id);
+        await Expect(session).ToContainTextAsync(Personas.Olivia.Id, new() { Timeout = PanelSettled.BoundMs });
         Coverage.Hit("option:AllowEnvironmentCredentialSeed");
         Coverage.Hit("use-case:shell/kiosk-credential-seed");
         await kiosk.Session.SubstepAsync(Recorder, step.Id, "kiosk-session",
@@ -261,7 +261,7 @@ public sealed class RunningTheConsoleJourney : JourneyChapter
         else
         {
             await kiosk.Page.Keyboard.PressAsync("Escape");
-            await Expect(session).ToBeHiddenAsync();
+            await Expect(session).ToBeHiddenAsync(new() { Timeout = PanelSettled.BoundMs });
         }
 
         scope.Complete();

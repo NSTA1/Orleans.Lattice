@@ -149,7 +149,7 @@ internal sealed class ConsoleHostPage : IAsyncDisposable
 
     /// <summary>Asserts the page's address is under the base path.</summary>
     public Task ExpectUnderBasePathAsync() =>
-        Expect(Page).ToHaveURLAsync(new Regex("^" + Regex.Escape(BaseUri.ToString())));
+        Expect(Page).ToHaveURLAsync(new Regex("^" + Regex.Escape(BaseUri.ToString())), new() { Timeout = PanelSettled.BoundMs });
 
     /// <summary>Requests one of the head's files at <paramref name="relative"/>, with the session's cookies, as the browser would.</summary>
     /// <param name="relative">The path relative to the base address, with no leading slash.</param>
@@ -167,14 +167,14 @@ internal sealed class ConsoleHostPage : IAsyncDisposable
         {
             await Shell.OpenMenuAsync();
             var value = Shell.MenuSheet.GetByRole(AriaRole.Region, new() { Name = "Connection" }).GetByText(endpoint).First;
-            await Expect(value).ToBeVisibleAsync();
+            await Expect(value).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             var text = (await value.TextContentAsync())?.Trim() ?? string.Empty;
             await Shell.CloseMenuAsync();
             return text;
         }
 
         var shown = Shell.Banner.Locator("code").Filter(new() { HasTextRegex = endpoint }).First;
-        await Expect(shown).ToBeVisibleAsync();
+        await Expect(shown).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         return (await shown.TextContentAsync())?.Trim() ?? string.Empty;
     }
 
