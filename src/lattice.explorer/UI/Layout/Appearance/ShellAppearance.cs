@@ -32,6 +32,8 @@ internal sealed class ShellAppearance : IDisposable
 
     private readonly IShellAppearanceApplier _applier;
     private readonly IExplorerShellPreferences? _preferences;
+    private readonly object _sync = new();
+    private readonly SemaphoreSlim _applyGate = new(1, 1);
     private int _scopeGeneration;
 
     /// <summary>Creates the appearance state.</summary>
@@ -99,10 +101,15 @@ internal sealed class ShellAppearance : IDisposable
             // replays the stored sign-in and moves the scope from anonymous to the
             // user. A restore read under the old scope must not land over the new
             // one, so it is redone until it completes under a single scope.
+            // The scope change is raised on the sign-in's thread, not this one, so
+            // the generation is checked again under the same lock that the change
+            // assigns under: a change that lands after the restore but before the
+            // assignment is never overwritten by the old scope's values (#6509).
             ShellTheme parsedTheme;
             ShellContrast parsedContrast;
             LtDensity parsedDensity;
             int generation;
+            bool assigned;
             do
             {
                 generation = Volatile.Read(ref _scopeGeneration);
@@ -117,14 +124,25 @@ internal sealed class ShellAppearance : IDisposable
                 ShellAppearanceNames.TryParseTheme(theme.Value, out parsedTheme);
                 ShellAppearanceNames.TryParseContrast(contrast.Value, out parsedContrast);
                 ShellAppearanceNames.TryParseDensity(density.Value, out parsedDensity);
-            }
-            while (generation != Volatile.Read(ref _scopeGeneration));
 
-            (Theme, Contrast, Density) = (parsedTheme, parsedContrast, parsedDensity);
+                lock (_sync)
+                {
+                    assigned = generation == _scopeGeneration;
+                    if (assigned)
+                    {
+                        (Theme, Contrast, Density) = (parsedTheme, parsedContrast, parsedDensity);
+                        IsLoaded = true;
+                    }
+                }
+            }
+            while (!assigned);
+        }
+        else
+        {
+            IsLoaded = true;
         }
 
-        IsLoaded = true;
-        await _applier.ApplyAsync(Theme, Contrast, Density, cancellationToken).ConfigureAwait(false);
+        await ApplyCurrentAsync(cancellationToken).ConfigureAwait(false);
         Changed?.Invoke();
     }
 
@@ -169,7 +187,7 @@ internal sealed class ShellAppearance : IDisposable
 
     private async Task ApplyAndRememberAsync(ExplorerPreferenceKey key, string name, CancellationToken cancellationToken)
     {
-        await _applier.ApplyAsync(Theme, Contrast, Density, cancellationToken).ConfigureAwait(false);
+        await ApplyCurrentAsync(cancellationToken).ConfigureAwait(false);
 
         // Remember the choice before announcing it, so whoever reacts to Changed (the
         // picker re-rendering as applied, a sign-out, a reload) cannot outrun the write
@@ -186,25 +204,36 @@ internal sealed class ShellAppearance : IDisposable
     // what this identity remembers and re-apply it.
     private void OnPreferencesChanged()
     {
-        Interlocked.Increment(ref _scopeGeneration);
-
-        if (!_preferences!.IsLoaded)
+        bool loaded;
+        lock (_sync)
         {
-            // The mirror is not hydrated yet, so every read would be a default and
-            // applying it would paint over the choice still to be restored. Leave
-            // the screen alone and let the next load restore under the new scope.
-            IsLoaded = false;
+            _scopeGeneration++;
+            loaded = _preferences!.IsLoaded;
+
+            if (!loaded)
+            {
+                // The mirror is not hydrated yet, so every read would be a default and
+                // applying it would paint over the choice still to be restored. Leave
+                // the screen alone and let the next load restore under the new scope.
+                IsLoaded = false;
+            }
+            else
+            {
+                ShellAppearanceNames.TryParseTheme(
+                    _preferences.GetOrDefault(ShellAppearancePreferenceKeys.Theme, string.Empty), out var theme);
+                ShellAppearanceNames.TryParseContrast(
+                    _preferences.GetOrDefault(ShellAppearancePreferenceKeys.Contrast, string.Empty), out var contrast);
+                ShellAppearanceNames.TryParseDensity(
+                    _preferences.GetOrDefault(ShellAppearancePreferenceKeys.Density, string.Empty), out var density);
+                (Theme, Contrast, Density) = (theme, contrast, density);
+            }
+        }
+
+        if (!loaded)
+        {
             Changed?.Invoke();
             return;
         }
-
-        ShellAppearanceNames.TryParseTheme(
-            _preferences!.GetOrDefault(ShellAppearancePreferenceKeys.Theme, string.Empty), out var theme);
-        ShellAppearanceNames.TryParseContrast(
-            _preferences.GetOrDefault(ShellAppearancePreferenceKeys.Contrast, string.Empty), out var contrast);
-        ShellAppearanceNames.TryParseDensity(
-            _preferences.GetOrDefault(ShellAppearancePreferenceKeys.Density, string.Empty), out var density);
-        (Theme, Contrast, Density) = (theme, contrast, density);
 
         _ = ApplyDetachedAsync();
         Changed?.Invoke();
@@ -214,11 +243,37 @@ internal sealed class ShellAppearance : IDisposable
     {
         try
         {
-            await _applier.ApplyAsync(Theme, Contrast, Density).ConfigureAwait(false);
+            await ApplyCurrentAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception)
         {
             // Cosmetic, and raised from an event handler: never fault the caller.
+        }
+    }
+
+    // Applies are issued from more than one thread (the load, a scope change raised
+    // by the sign-in, a choice) and the document keeps whichever lands last. Each
+    // one is therefore serialised and reads the state only once it holds the gate,
+    // so the last apply to land always carries the latest state and an older one
+    // still in flight cannot paint (and persist) a stale appearance over it (#6509).
+    private async Task ApplyCurrentAsync(CancellationToken cancellationToken)
+    {
+        await _applyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ShellTheme theme;
+            ShellContrast contrast;
+            LtDensity density;
+            lock (_sync)
+            {
+                (theme, contrast, density) = (Theme, Contrast, Density);
+            }
+
+            await _applier.ApplyAsync(theme, contrast, density, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _applyGate.Release();
         }
     }
 }
