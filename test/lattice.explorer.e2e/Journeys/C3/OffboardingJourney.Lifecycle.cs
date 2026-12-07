@@ -87,11 +87,11 @@ public sealed partial class OffboardingJourney
 
     /// <summary>
     /// C3.9: on <c>factory-orders</c>' Views tab olivia rebuilds <c>orders-by-status</c>, stops the
-    /// rebuild while it runs, and then drops the view (G5, #5369).
+    /// rebuild while it runs, and then drops it and <c>orders-history</c> (G5, #5369).
     /// </summary>
     private static async Task RebuildStopAndDropViewAsync(PersonaSession olivia)
     {
-        using var step = C3Step.Begin(9, "olivia rebuilds orders-by-status, stops the rebuild, and drops the view");
+        using var step = C3Step.Begin(9, "olivia rebuilds orders-by-status, stops the rebuild, and drops both views");
         var view = Names.Views.OrdersByStatus;
         var content = olivia.Shell.Content;
         await olivia.Shell.GotoAsync($"/data/{Names.Trees.FactoryOrders}?tab=views");
@@ -123,7 +123,20 @@ public sealed partial class OffboardingJourney
         await confirmDrop.ConfirmAsync("Drop view");
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Dropped view {view}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
         await Expect(content.Locator("tbody tr").Filter(new() { HasText = view })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
-        await step.ShotAsync(olivia, "view-dropped", "orders-by-status is dropped: factory-orders has no view");
+        await step.ShotAsync(olivia, "view-dropped", "orders-by-status is dropped: only orders-history remains over factory-orders");
+
+        // The C3 outcome (C3Contract) drops orders-history too, so no view outlives the offboarding.
+        var history = Names.Views.OrdersHistory;
+        var historyRow = content.Locator("tbody tr").Filter(new() { HasText = history });
+        var dropHistory = historyRow.GetByRole(AriaRole.Button, new() { Name = "Drop view...", Exact = true });
+        await Expect(dropHistory).ToBeEnabledAsync(new() { Timeout = PanelSettled.BoundMs });
+        await dropHistory.ClickAsync();
+        var confirmHistory = new ConfirmDialog(olivia.Page, "Drop this view?");
+        await confirmHistory.TypeAsync(history);
+        await confirmHistory.ConfirmAsync("Drop view");
+        await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Dropped view {history}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
+        await Expect(historyRow).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+        await step.ShotAsync(olivia, "history-dropped", "orders-history is dropped: factory-orders has no view");
         Coverage.Hit("use-case:data/view-rebuild-stop-drop");
         step.Complete();
     }
