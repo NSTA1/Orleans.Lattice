@@ -136,4 +136,26 @@ public partial class TreeResizeGrainTests
         Assert.That(state.State.SnapshotTreeId, Is.Null);
         discard.SetResult();
     }
+
+    [Test]
+    public async Task Undoing_a_snapshot_phase_resize_twice_adopts_the_running_discard()
+    {
+        // Issue #6467: a retried before-swap undo relaunched the destination
+        // discard while the earlier one was still in flight.
+        var (grain, state, _, factory, _) = CreateGrain();
+        SeedInFlightResize(state, ResizePhase.Snapshot);
+        SetupOldTreeDeletion(factory, isDeleted: false);
+        grain.BeforeSwapDiscardWait = TimeSpan.FromMilliseconds(50);
+        var snapshotTreeId = state.State.SnapshotTreeId!;
+        var destination = factory.GetGrain<ITreeDeletionGrain>(snapshotTreeId);
+        var discard = new TaskCompletionSource();
+        destination.DiscardDerivedPhysicalTreeAsync().Returns(discard.Task);
+
+        await grain.UndoResizeAsync();
+        SeedInFlightResize(state, ResizePhase.Snapshot);
+        await grain.UndoResizeAsync();
+
+        await destination.Received(1).DiscardDerivedPhysicalTreeAsync();
+        discard.SetResult();
+    }
 }
