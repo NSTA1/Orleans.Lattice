@@ -268,6 +268,69 @@ public partial class LatticeSchemaRemediationGrainTests
         await h.Destination.Received(2).SetAsync("k3", Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>
+    /// Issue #6331: on a saturated destination WAL every full-size batch outran its
+    /// write budget, so each retried slice timed out at the same size with no progress
+    /// and the remediation failed. A timed-out batch now halves the chunk the next
+    /// slice writes, so the build keeps advancing and completes.
+    /// </summary>
+    [Test]
+    public async Task A_build_batch_that_times_out_shrinks_the_next_chunk_until_the_build_advances()
+    {
+        var h = CreateGrain(FiveDocuments);
+        h.Grain.ChunkSize = 4;
+        await h.Grain.AcceptAsync(LatticeValueTransform.Passthrough(), JsonPolicy(), "op-shrink");
+        await h.Grain.RunSliceAsync();
+        Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Build), "precondition");
+        h.Destination.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>())
+            .Returns(async ci =>
+            {
+                var batch = ci.ArgAt<List<KeyValuePair<string, byte[]>>>(0);
+                if (batch.Count > 1)
+                {
+                    throw new AggregateException(new TimeoutException("batch write outran its budget"));
+                }
+
+                await h.Destination.SetAsync(batch[0].Key, batch[0].Value, ci.ArgAt<CancellationToken>(1));
+            });
+
+        Assert.That(async () => await h.Grain.RunSliceAsync(), Throws.TypeOf<AggregateException>());
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.Grain.EffectiveChunkSize, Is.EqualTo(2), "a timed-out batch halves the chunk");
+            Assert.That(h.State.State.ScannedCount, Is.Zero);
+        });
+        Assert.That(async () => await h.Grain.RunSliceAsync(), Throws.TypeOf<AggregateException>());
+        Assert.That(h.Grain.EffectiveChunkSize, Is.EqualTo(1));
+
+        var phase = LatticeSchemaRemediationPhase.Build;
+        var lastScanned = 0;
+        for (var i = 0; i < 20 && phase == LatticeSchemaRemediationPhase.Build; i++)
+        {
+            try
+            {
+                phase = (await h.Grain.RunSliceAsync()).Report.Phase;
+            }
+            catch (AggregateException)
+            {
+                // A recovered chunk grows back and may time out again, but only
+                // after the single-value batch before it was written and banked.
+            }
+
+            if (phase == LatticeSchemaRemediationPhase.Build)
+            {
+                Assert.That(h.State.State.ScannedCount, Is.GreaterThan(lastScanned), "every slice advances once the chunk fits");
+                lastScanned = h.State.State.ScannedCount;
+            }
+        }
+
+        Assert.That(phase, Is.EqualTo(LatticeSchemaRemediationPhase.Cutover));
+        foreach (var (key, _) in FiveDocuments)
+        {
+            await h.Destination.Received(1).SetAsync(key, Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        }
+    }
+
     [Test]
     public async Task A_faulted_dry_run_slice_banks_its_progress_and_resumes_after_it()
     {
