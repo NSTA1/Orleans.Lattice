@@ -98,7 +98,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await ClusterLifecyclePage.TypeNameAsync(confirmation, Archive, "Recover");
         await _steps.CaptureAsync(Olivia, "confirm", "Recover tree, confirmed by typing the archive's name");
 
-        await cluster.ConfirmAsync(confirmation, "Recover", ClusterLifecyclePage.RecoveredToast, "Live");
+        await cluster.ConfirmRecoverAsync(confirmation);
         await _steps.CaptureAsync(Olivia, "recovered", "The archive is live again");
 
         var data = new DataTreePage(Olivia);

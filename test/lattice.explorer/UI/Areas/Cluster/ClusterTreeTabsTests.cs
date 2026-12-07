@@ -4,6 +4,7 @@ using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using Orleans.Lattice.Api.Schema;
 using Orleans.Lattice.Api.TreeAdmin;
+using Orleans.Lattice.Explorer.UI.Areas.Cluster;
 using Orleans.Lattice.Explorer.UI.Areas.Cluster.Pages;
 using Orleans.Lattice.Explorer.UI.Design.Tokens;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
@@ -67,6 +68,37 @@ public sealed class ClusterTreeTabsTests : ClusterTestContext
         Button(recover, "Recover tree...").Click();
         ConfirmTyping(recover, TreeId);
         recover.WaitUntil(() => Assert.That(Toasts, Does.Contain("Tree recovered.")));
+    }
+
+    [Test]
+    public async Task An_accepted_recovery_still_running_is_followed_until_the_tree_serves_again()
+    {
+        var deleted = new TreeDeletionStatus { TreeId = TreeId, IsDeleted = true, CanRecover = true };
+        Admin.GetTreeDeletionStatusAsync(TreeId, Arg.Any<CancellationToken>()).Returns(deleted);
+        Admin.RecoverTreeAsync(TreeId, Arg.Any<CancellationToken>()).Returns(deleted with { RecoverInProgress = true });
+        var cut = RenderTab<ClusterTreeLifecycle>();
+
+        Button(cut, "Recover tree...").Click();
+        ConfirmTyping(cut, TreeId);
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Recovering").And.Not.Contain("Deleted, recoverable"));
+            Assert.That(Toasts, Does.Contain("Recovery accepted. It is still running; this page follows it."));
+            Assert.That(Toasts, Does.Not.Contain("Tree recovered."));
+            Assert.That(HasButton(cut, "Recover tree..."), Is.False);
+            Assert.That(HasButton(cut, "Purge now..."), Is.False);
+            Assert.That(Time.ArmedTimers, Is.EqualTo(1));
+        });
+
+        Admin.GetTreeDeletionStatusAsync(TreeId, Arg.Any<CancellationToken>()).Returns(new TreeDeletionStatus { TreeId = TreeId });
+        await cut.InvokeAsync(() => Time.Advance(ClusterStatusPoller.Interval));
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Live").And.Not.Contain("Recovering"));
+            Assert.That(Toasts, Does.Contain("Tree recovered."));
+            Assert.That(Time.ArmedTimers, Is.Zero);
+        });
     }
 
     [Test]
