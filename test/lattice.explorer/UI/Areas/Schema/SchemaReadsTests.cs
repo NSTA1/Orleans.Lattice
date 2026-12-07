@@ -18,7 +18,7 @@ namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Schema;
 /// </summary>
 [TestFixture]
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
-public sealed class SchemaReadsTests : SchemaTestContext
+public sealed partial class SchemaReadsTests : SchemaTestContext
 {
     [Test]
     public void The_catalogue_keeps_logical_trees_and_drops_every_physical_shadow()
