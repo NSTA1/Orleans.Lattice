@@ -1935,9 +1935,54 @@ internal sealed partial class BPlusLeafGrain
     /// by the number of registered trees and makes no registry call of its own, so it adds no
     /// unbounded load the gate exists to bound. Other system trees - the replication logs and
     /// queues among them - can be large, and stay gated.
+    /// <para>
+    /// The control-plane policy trees in <see cref="ControlPlaneReplayGateExemptTreeIds"/> are
+    /// exempt too (#6483, #6499). Every authorized request reads them - membership groups and
+    /// edges, the authorization policy, the app and tenant registries - so gated behind a
+    /// queue of user-tree and view replays they were refused admission, the refusal surfaced
+    /// as storage back-pressure on the authorization path, and the cluster's control plane was
+    /// unreachable for as long as the data plane was busy. Their replay reads its shard map
+    /// from the registry, which is itself exempt, so ungated it cannot wait on a gated holder.
+    /// The set is fixed, so the replays it admits outside the gate are bounded by those trees'
+    /// leaf counts. Their audit trees, history views, and usage ledgers grow with traffic,
+    /// and stay gated.
+    /// </para>
     /// </summary>
     internal static bool IsReplayGateExempt(string? treeId)
-        => string.Equals(treeId, LatticeConstants.RegistryTreeId, StringComparison.Ordinal);
+    {
+        if (treeId is null)
+            return false;
+
+        if (string.Equals(treeId, LatticeConstants.RegistryTreeId, StringComparison.Ordinal))
+            return true;
+
+        foreach (var exempt in ControlPlaneReplayGateExemptTreeIds)
+        {
+            // A physical tree derived from an exempt logical tree (a resize or restore
+            // target, "{logical}/resized/{id}") serves the same reads.
+            if (treeId.StartsWith(exempt, StringComparison.Ordinal)
+                && (treeId.Length == exempt.Length || treeId[exempt.Length] == '/'))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The control-plane policy trees whose leaves replay outside the per-silo replay gate
+    /// (#6483); see <see cref="IsReplayGateExempt"/>. The names are owned by the membership,
+    /// auth, apps, and tenancy packages and are part of their persisted format.
+    /// </summary>
+    internal static readonly string[] ControlPlaneReplayGateExemptTreeIds =
+    [
+        "sys-membership-groups",
+        "sys-membership-edges",
+        LatticeTenantAdminScope.PlatformScopeId,
+        LatticeConstants.AppRegistryTreePrefix + "registry",
+        LatticeConstants.TenantRegistryTreePrefix + "registry",
+    ];
 
     /// <summary>
     /// Applies the replay admission decision (issue #3284) and throws the
