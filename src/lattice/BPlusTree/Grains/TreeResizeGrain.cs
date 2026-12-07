@@ -1611,10 +1611,56 @@ internal sealed class TreeResizeGrain(
     /// and starved the snapshot's keepalive reminder (issue 3904). Exposed as
     /// <c>internal</c> for unit testing.
     /// </summary>
+    /// <remarks>
+    /// The slice is started and observed rather than awaited inside the phase
+    /// turn (issue #6466). Under WAL saturation one slice can overrun its budget
+    /// past the 30-second response timeout; awaiting it held this grain's turn for
+    /// that long, which starved the bootstrap coordinator's non-interleaved
+    /// <c>Begin</c>/<c>Complete</c>/<c>Abort</c> calls, and every later tick queued
+    /// another slice behind the still-running one on the non-reentrant snapshot
+    /// grain. Now at most one slice is ever outstanding, a tick that finds it still
+    /// running returns at once, and a faulted slice backs off before the next.
+    /// </remarks>
     internal async Task WaitForSnapshotAsync()
     {
-        var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(state.State.OldPhysicalTreeId!);
-        if (!await snapshot.RunSnapshotSliceAsync()) return;
+        var sliceKey = (state.State.OldPhysicalTreeId!, state.State.OperationId);
+        if (_inFlightSlice is { } pending && pending.Key != sliceKey)
+        {
+            _inFlightSlice = null;
+        }
+
+        if (_inFlightSlice is null)
+        {
+            if (_sliceBackoffTicksRemaining > 0)
+            {
+                _sliceBackoffTicksRemaining--;
+                return;
+            }
+
+            var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(sliceKey.Item1);
+            var started = snapshot.RunSnapshotSliceAsync();
+            ObserveFault(started);
+            _inFlightSlice = (sliceKey, started);
+        }
+
+        var slice = _inFlightSlice.Value.Slice;
+        if (!slice.IsCompleted) return;
+        _inFlightSlice = null;
+
+        bool finished;
+        try
+        {
+            finished = await slice;
+            _consecutiveSliceFailures = 0;
+        }
+        catch
+        {
+            _consecutiveSliceFailures++;
+            _sliceBackoffTicksRemaining = SliceBackoffTicks(_consecutiveSliceFailures);
+            throw;
+        }
+
+        if (!finished) return;
 
         // Do not swap the alias onto a copy the operator asked to discard while
         // this slice ran; the caller unwinds from the Snapshot phase instead,
@@ -2044,6 +2090,37 @@ internal sealed class TreeResizeGrain(
     /// re-derives it on its first tick from the registry.
     /// </summary>
     private string? _supersededBootstrapOperationId;
+
+    /// <summary>
+    /// The snapshot slice this activation has started and not yet observed, keyed
+    /// by the source physical tree and operation it was started for (issue #6466).
+    /// Activation-local: a fresh activation simply starts a new slice.
+    /// </summary>
+    private ((string Source, string? OperationId) Key, Task<bool> Slice)? _inFlightSlice;
+
+    private int _consecutiveSliceFailures;
+    private int _sliceBackoffTicksRemaining;
+
+    /// <summary>Upper bound on the phase ticks skipped after consecutive slice faults.</summary>
+    internal const int MaxSliceBackoffTicks = 16;
+
+    /// <summary>
+    /// Phase ticks to skip before the next slice after <paramref name="failures"/>
+    /// consecutive faulted slices: 1, 2, 4, ... capped at
+    /// <see cref="MaxSliceBackoffTicks"/>.
+    /// </summary>
+    internal static int SliceBackoffTicks(int failures) =>
+        failures <= 0 ? 0 : Math.Min(MaxSliceBackoffTicks, 1 << Math.Min(failures - 1, 30));
+
+    // Attached when the slice starts, so a fault is observed even when this
+    // activation abandons the slice (operation change, deactivation) and never
+    // awaits it. Awaiting a slice that is still referenced rethrows as usual.
+    private static void ObserveFault(Task<bool> slice) =>
+        _ = slice.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
     private async Task<bool> IsBootstrapCopySupersededAsync() =>
         (await ResolveBootstrapSupersessionAsync()).Superseded;
