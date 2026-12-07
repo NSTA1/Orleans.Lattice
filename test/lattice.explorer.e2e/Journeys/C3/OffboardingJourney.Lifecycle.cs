@@ -45,7 +45,7 @@ public sealed partial class OffboardingJourney
             await confirmDelete.ConfirmAsync("Delete");
             await Expect(olivia.Shell.Toasts.Filter(new() { HasText = "Tree deleted." }).First).ToBeVisibleAsync(new() { Timeout = 60_000 });
             var purge = content.GetByRole(AriaRole.Button, new() { Name = "Purge now...", Exact = true });
-            await Expect(purge).ToBeVisibleAsync();
+            await Expect(purge).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             if (first)
             {
                 await step.ShotAsync(olivia, "deleted", $"{tree} is soft-deleted and still recoverable; Purge now... is offered");
@@ -62,8 +62,8 @@ public sealed partial class OffboardingJourney
             await confirmPurge.ConfirmAsync("Purge");
             var bar = content.GetByRole(AriaRole.Progressbar, new() { Name = "Purge progress" });
             await Expect(bar).ToHaveAttributeAsync("aria-valuenow", "100", new() { Timeout = (float)OperationPatience.TotalMilliseconds });
-            await Expect(content.Locator(".lt-progress__detail")).ToHaveTextAsync(new Regex(@"^(\d+) of \1 shards? purged\.$"));
-            await Expect(purge).ToHaveCountAsync(0);
+            await Expect(content.Locator(".lt-progress__detail")).ToHaveTextAsync(new Regex(@"^(\d+) of \1 shards? purged\.$"), new() { Timeout = PanelSettled.BoundMs });
+            await Expect(purge).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
             await step.ShotAsync(olivia, $"purged-{tree}", $"{tree} is purged: every shard accounted for, and it cannot be recovered");
             first = false;
         }
@@ -72,7 +72,7 @@ public sealed partial class OffboardingJourney
         await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = Names.Trees.FactoryOrders, Exact = true }).First).ToBeVisibleAsync(new() { Timeout = 60_000 });
         foreach (var tree in SnapshotTrees)
         {
-            await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true })).ToHaveCountAsync(0);
+            await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         }
 
         await step.ShotAsync(olivia, "data-without-snapshots", "Data lists none of the purged snapshot trees");
@@ -103,7 +103,7 @@ public sealed partial class OffboardingJourney
         var progress = content.Locator("[data-lt-data-operation]");
         var stop = progress.GetByRole(AriaRole.Button, new() { Name = "Stop", Exact = true });
         await Expect(progress).ToContainTextAsync($"Rebuilding {view}", new() { Timeout = 60_000 });
-        await Expect(stop).ToBeEnabledAsync();
+        await Expect(stop).ToBeEnabledAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "rebuilding", "The rebuild runs on the cluster as a tracked operation, with Stop");
         await stop.ClickAsync();
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Stopped the rebuild of {view}." })).ToHaveCountAsync(1, new() { Timeout = (float)OperationPatience.TotalMilliseconds });
@@ -117,7 +117,7 @@ public sealed partial class OffboardingJourney
         await step.ShotAsync(olivia, "confirm-drop", "Drop this view?: its maintenance stops and every generation is deleted; the source is untouched");
         await confirmDrop.ConfirmAsync("Drop view");
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Dropped view {view}." })).ToHaveCountAsync(1, new() { Timeout = 60_000 });
-        await Expect(content.Locator("tbody tr").Filter(new() { HasText = view })).ToHaveCountAsync(0);
+        await Expect(content.Locator("tbody tr").Filter(new() { HasText = view })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "view-dropped", "orders-by-status is dropped: factory-orders has no view");
         Coverage.Hit("use-case:data/view-rebuild-stop-drop");
         step.Complete();

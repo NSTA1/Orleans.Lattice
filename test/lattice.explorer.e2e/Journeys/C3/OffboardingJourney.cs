@@ -102,7 +102,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
         // The confirmation closes as soon as it is pressed, before the write behind it returns,
         // so the toast is bounded by the server write, not by Playwright's 5-second default.
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"{Personas.Priya.Id} removed from {Names.Groups.DataStewards}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
-        await Expect(members.GetByText(Personas.Priya.Id, new() { Exact = true })).ToHaveCountAsync(0);
+        await Expect(members.GetByText(Personas.Priya.Id, new() { Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "priya-removed", "priya is removed from data-stewards");
 
         var save = editor.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true });
@@ -166,8 +166,8 @@ public sealed partial class OffboardingJourney : JourneyChapter
         await MembershipPropagation.EnforcedAsync("priya's move on her open board", board.MoveIsWithdrawnAsync);
         if (await board.Closed.IsVisibleAsync())
         {
-            await Expect(board.Closed).ToContainTextAsync("This app is no longer open to you");
-            await Expect(board.Closed).Not.ToContainTextAsync("upgraded");
+            await Expect(board.Closed).ToContainTextAsync("This app is no longer open to you", new() { Timeout = PanelSettled.BoundMs });
+            await Expect(board.Closed).Not.ToContainTextAsync("upgraded", new() { Timeout = PanelSettled.BoundMs });
         }
 
         await step.ShotAsync(priyasBoard, "priya-board-withdrawn", "priya moves a task on the board she had open: it is withdrawn, the frame saying the app is no longer open to her or the board reporting the move denied");
@@ -186,14 +186,14 @@ public sealed partial class OffboardingJourney : JourneyChapter
         var notice = olivia.Shell.Content.Locator("[data-lt-holding]");
         await Expect(notice).ToContainTextAsync(Names.Groups.DataStewards, new() { Timeout = 60_000 });
         await notice.GetByRole(AriaRole.Button, new() { Name = "Check again", Exact = true }).ClickAsync();
-        await Expect(notice).ToContainTextAsync($"editor to {Names.Groups.DataStewards}");
+        await Expect(notice).ToContainTextAsync($"editor to {Names.Groups.DataStewards}", new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "role-holding-notice", "The task board's page: its editor role is held only through data-stewards; Check again reads the bindings afresh");
         Coverage.Hit("use-case:apps/role-holding-notice");
 
         await olivia.Shell.GotoAsync($"/access/explain?subject={Personas.Priya.Id}&kind=user&operation=write&tree={Names.Trees.FactoryOrders}");
         var verdict = olivia.Shell.Content.Locator("#lt-access-verdict");
         await Expect(verdict).ToHaveTextAsync("Denied", new() { Timeout = 60_000 });
-        await Expect(olivia.Shell.Content.GetByText("No groups.")).ToBeVisibleAsync();
+        await Expect(olivia.Shell.Content.GetByText("No groups.")).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "explain-denied", "Explain priya writing factory-orders: denied, and she is in no group");
         step.Complete();
     }

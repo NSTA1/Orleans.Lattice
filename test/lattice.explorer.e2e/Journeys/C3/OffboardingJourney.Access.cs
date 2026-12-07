@@ -35,7 +35,7 @@ public sealed partial class OffboardingJourney
             var delete = content.GetByRole(AriaRole.Button, new() { Name = "Delete rule", Exact = true });
             if (records - deleted > 1)
             {
-                await Expect(candidates.Locator("tbody tr")).ToHaveCountAsync(records - deleted);
+                await Expect(candidates.Locator("tbody tr")).ToHaveCountAsync(records - deleted, new() { Timeout = PanelSettled.BoundMs });
                 await candidates.Locator("tbody tr").First.GetByRole(AriaRole.Link).First.ClickAsync();
             }
 
@@ -56,13 +56,13 @@ public sealed partial class OffboardingJourney
         // console error), so absence is proven where olivia lands: the rules list.
         await olivia.Shell.GotoAsync("/access/rules");
         await content.GetByRole(AriaRole.Searchbox, new() { Name = "Search rules" }).FillAsync(rule);
-        await Expect(content.Locator(".lt-access-count[role=status]")).ToHaveTextAsync(new Regex(@"^0( of \d+)? rules"));
+        await Expect(content.Locator(".lt-access-count[role=status]")).ToHaveTextAsync(new Regex(@"^0( of \d+)? rules"), new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "rule-gone", "Every record of stewards-factory is gone");
 
         var group = Names.Groups.DataStewards;
         await olivia.Shell.GotoAsync($"/access/groups/{group}");
         await olivia.Shell.ExpectHeadingAsync(group);
-        await Expect(content.GetByText("This group has no direct members.")).ToBeVisibleAsync();
+        await Expect(content.GetByText("This group has no direct members.")).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "group-empty", "data-stewards now has no member, and no rule names it directly");
 
         await content.GetByRole(AriaRole.Button, new() { Name = "Delete group", Exact = true }).ClickAsync();
@@ -72,7 +72,7 @@ public sealed partial class OffboardingJourney
         await deleteGroup.ConfirmAsync("Delete group");
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Group {group} deleted." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
         await olivia.Shell.ExpectHeadingAsync("Access");
-        await Expect(content.GetByRole(AriaRole.Link, new() { Name = group, Exact = true })).ToHaveCountAsync(0);
+        await Expect(content.GetByRole(AriaRole.Link, new() { Name = group, Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "group-deleted", "data-stewards is deleted and leaves the groups list");
         Coverage.Hit("use-case:access/group-delete");
         step.Complete();

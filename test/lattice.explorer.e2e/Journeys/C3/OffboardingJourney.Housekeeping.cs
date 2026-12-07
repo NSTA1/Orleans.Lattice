@@ -43,7 +43,7 @@ public sealed partial class OffboardingJourney
         await step.ShotAsync(olivia, $"{region}-confirm-disable", $"Disable replication in {region}: new changes stop shipping; data on peers is kept; olivia types factory-orders");
         await confirm.ConfirmAsync("Disable replication");
         await Expect(olivia.Shell.Toasts.Filter(new() { HasTextRegex = new Regex($"^Replication (was already )?disabled for {Regex.Escape(tree)}\\.$") })).ToHaveCountAsync(1, new() { Timeout = 60_000 });
-        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Enable replication for {tree}", Exact = true })).ToBeVisibleAsync();
+        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Enable replication for {tree}", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, $"{region}-disabled", $"factory-orders' replication is disabled in {region}");
     }
 
@@ -71,7 +71,7 @@ public sealed partial class OffboardingJourney
         await confirm.ConfirmAsync("Delete");
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Deleted backup {baseline}." })).ToHaveCountAsync(1, new() { Timeout = 60_000 });
         await olivia.Shell.GotoAsync($"/backups?tree={Names.Trees.FactoryOrders}&name={baseline}");
-        await Expect(olivia.Shell.Heading).ToBeVisibleAsync();
+        await Expect(olivia.Shell.Heading).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = baseline, Exact = true })).ToHaveCountAsync(0, new() { Timeout = 30_000 });
         await step.ShotAsync(olivia, "baseline-deleted", "orders-baseline is no longer in the catalogue");
         Coverage.Hit("use-case:backups/delete");
@@ -84,7 +84,7 @@ public sealed partial class OffboardingJourney
         var table = olivia.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "The tree's schedules" });
         await Expect(table).ToBeVisibleAsync(new() { Timeout = 60_000 });
         var cancel = table.GetByRole(AriaRole.Button, new() { Name = "Cancel schedule", Exact = true });
-        await Expect(cancel.First).ToBeVisibleAsync();
+        await Expect(cancel.First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, $"{label}-schedules", $"Schedules of {tree}: a schedule is registered");
 
         var first = true;
@@ -105,7 +105,7 @@ public sealed partial class OffboardingJourney
             await Expect(cancel).ToHaveCountAsync(registered - 1, new() { Timeout = 60_000 });
         }
 
-        await Expect(table.GetByText("Registered", new() { Exact = true })).ToHaveCountAsync(0);
+        await Expect(table.GetByText("Registered", new() { Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, $"{label}-no-schedule", $"{tree} has no schedule left");
     }
 

@@ -59,12 +59,12 @@ internal sealed class TaskBoardWindow(IPage page)
         if (editor)
         {
             await Expect(Board.Locator("#tb-add")).ToBeVisibleAsync(settled);
-            await Expect(Board.Locator("#tb-read-only")).ToBeHiddenAsync();
+            await Expect(Board.Locator("#tb-read-only")).ToBeHiddenAsync(new() { Timeout = PanelSettled.BoundMs });
         }
         else
         {
             await Expect(Board.Locator("#tb-read-only")).ToBeVisibleAsync(settled);
-            await Expect(Board.Locator("#tb-add")).ToBeHiddenAsync();
+            await Expect(Board.Locator("#tb-add")).ToBeHiddenAsync(new() { Timeout = PanelSettled.BoundMs });
         }
     }
 
@@ -136,7 +136,7 @@ internal sealed class TaskBoardWindow(IPage page)
     /// <param name="shell">The page's shell.</param>
     public async Task ExpectNoAppAsync(ShellPage shell)
     {
-        await Expect(shell.Heading).ToBeVisibleAsync();
-        await Expect(Frame).ToHaveCountAsync(0);
+        await Expect(shell.Heading).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        await Expect(Frame).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
     }
 }

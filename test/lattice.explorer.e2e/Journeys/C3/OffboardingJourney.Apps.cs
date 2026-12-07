@@ -57,7 +57,7 @@ public sealed partial class OffboardingJourney
             "The board neither closed nor reported the refresh denied.");
         if (await board.Closed.IsVisibleAsync())
         {
-            await Expect(board.Closed).ToContainTextAsync(new Regex("This app (was disabled|is no longer open to you)"));
+            await Expect(board.Closed).ToContainTextAsync(new Regex("This app (was disabled|is no longer open to you)"), new() { Timeout = PanelSettled.BoundMs });
         }
 
         await step.ShotAsync(dana, "dana-frame-closed", "dana's next read finds the app just changed: the board no longer answers her");
@@ -82,11 +82,11 @@ public sealed partial class OffboardingJourney
         var deadline = DateTime.UtcNow + OperationPatience;
         do
         {
-            await Expect(appsError).ToHaveCountAsync(0);
+            await Expect(appsError).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
             await olivia.Shell.GotoAsync("/apps");
             await olivia.Shell.ExpectHeadingAsync("Apps");
-            await Expect(appsError).ToHaveCountAsync(0);
-            await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = "Install app...", Exact = true })).ToBeVisibleAsync();
+            await Expect(appsError).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+            await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = "Install app...", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             if (await installed.CountAsync() == 0)
             {
                 break;
@@ -96,14 +96,14 @@ public sealed partial class OffboardingJourney
         }
         while (DateTime.UtcNow < deadline);
 
-        await Expect(installed).ToHaveCountAsync(0);
-        await Expect(olivia.Shell.Content.GetByText(TaskBoardName, new() { Exact = true })).ToHaveCountAsync(0);
+        await Expect(installed).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+        await Expect(olivia.Shell.Content.GetByText(TaskBoardName, new() { Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "uninstalled", "The task board is no longer installed");
 
         await olivia.Shell.GotoAsync("/access/rules");
         await olivia.Shell.Content.GetByLabel("Search rules").FillAsync(Names.Apps.TaskBoard);
-        await Expect(olivia.Shell.Content.Locator(".lt-access-count")).ToBeVisibleAsync();
-        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { NameRegex = new Regex($"app {Regex.Escape(Names.Apps.TaskBoard)}") })).ToHaveCountAsync(0);
+        await Expect(olivia.Shell.Content.Locator(".lt-access-count")).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { NameRegex = new Regex($"app {Regex.Escape(Names.Apps.TaskBoard)}") })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "app-rules-gone", "Access: searching for task-board finds none of its app-owned rules");
         Coverage.Hit("use-case:apps/disable-and-uninstall");
         step.Complete();
