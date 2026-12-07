@@ -135,7 +135,8 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
     private static Harness CreateHarness(
         int maxLeafKeys = 2,
         IWalAppendFenceGate? appendFenceGate = null,
-        Orleans.Timers.ITimerRegistry? timers = null)
+        Orleans.Timers.ITimerRegistry? timers = null,
+        LatticeOptions? baseOptions = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("shard", $"{TreeId}/0"));
@@ -170,7 +171,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
             state,
             factory,
             TestOptionsResolver.Create(
-                baseOptions: new LatticeOptions(),
+                baseOptions: baseOptions ?? new LatticeOptions(),
                 maxLeafKeys: maxLeafKeys,
                 shardCount: 1,
                 factory: factory),

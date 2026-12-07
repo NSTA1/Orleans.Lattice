@@ -350,6 +350,10 @@ public partial class SchemaVersionsPanel : IDisposable
             _editor = Editor.None;
             _formError = null;
             Toasts.Show(success, LtToastTone.Success);
+
+            // Close the editor now: the reload below is a cluster round trip that a
+            // saturated estate can hold for seconds, and the toast already says it is saved (#6487).
+            StateHasChanged();
             await ReloadAsync();
             await workspace.RefreshAsync();
         }

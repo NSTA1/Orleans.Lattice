@@ -38,6 +38,7 @@ public class LatticeOptionsValidatorBranchTests
         yield return Case("SnapshotBaselineTtl", o => o.SnapshotBaselineTtl = TimeSpan.Zero);
         yield return Case("WalFlushTimeout", o => o.WalFlushTimeout = TimeSpan.Zero);
         yield return Case("ShardForwardTimeout", o => o.ShardForwardTimeout = TimeSpan.Zero);
+        yield return Case("BulkAppendCatchUpBudget", o => o.BulkAppendCatchUpBudget = TimeSpan.Zero);
         yield return Case("ActivationReadyTimeout", o => o.ActivationReadyTimeout = TimeSpan.Zero);
         yield return Case("DigestPublishTimeout", o => o.DigestPublishTimeout = TimeSpan.Zero);
         yield return Case("WalAppendDispatchTimeout", o => o.WalAppendDispatchTimeout = TimeSpan.Zero);

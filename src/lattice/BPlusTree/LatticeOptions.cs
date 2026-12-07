@@ -3560,6 +3560,28 @@ public class LatticeOptions
     public static readonly TimeSpan DefaultShardForwardTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// How long a bulk append waits on the best-effort catch-up drive of the
+    /// shard's rightmost leaf before it reads the append tail (issue #6487).
+    /// The drive replays the WAL backlog into that leaf so the appended leaves
+    /// start near the head; it is itself bounded only by
+    /// <see cref="StarvationDriveBudget"/> (five minutes by default), and the
+    /// shard root that awaits it is non-reentrant, so an unbounded wait holds
+    /// every other call to the shard - bulk appends, reads, sampling - past the
+    /// Orleans response timeout under a large backlog. When the budget elapses
+    /// the append proceeds at the leaf's current, lagging frontier, which only
+    /// makes the graft's birth-hint cap more conservative; the drive keeps
+    /// running on the leaf. Defaults to
+    /// <see cref="DefaultBulkAppendCatchUpBudget"/> (10 seconds), well inside
+    /// the default 30 second response timeout. Set to
+    /// <see cref="Timeout.InfiniteTimeSpan"/> to wait for the drive unbounded;
+    /// the registered options validator rejects any other non-positive value.
+    /// </summary>
+    public TimeSpan BulkAppendCatchUpBudget { get; set; } = DefaultBulkAppendCatchUpBudget;
+
+    /// <summary>Default value for <see cref="BulkAppendCatchUpBudget"/> (10 seconds).</summary>
+    public static readonly TimeSpan DefaultBulkAppendCatchUpBudget = TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Ceiling on the emptiness probe that reshard and resize initiation run before
     /// taking their empty-tree fast paths.
     /// <para>

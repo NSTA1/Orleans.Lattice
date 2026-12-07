@@ -225,6 +225,7 @@ leave it off until every leaf has captured at least once, and only then roll bac
 | [`QueueCapacity`](queues.md) | `int?` | `null` (unbounded) | Yes |
 | [`RetryPolicy`](#retry-policy-options) | `ILatticeRetryPolicy?` | `null` (no retry) | Yes |
 | [`ShardForwardTimeout`](#shardforwardtimeout) | `TimeSpan` | 15 seconds | Yes (on each shard root's next activation) |
+| [`BulkAppendCatchUpBudget`](#bulkappendcatchupbudget) | `TimeSpan` | 10 seconds | Yes (on each shard root's next activation) |
 | [`ShardHealingBackpressureOpsPerSecond`](#shardhealingbackpressureopspersecond) | `double` | 200.0 | Yes (on next sweep) |
 | [`ShardHealingCooldown`](#shardhealingcooldown) | `TimeSpan` | 5 minutes | Yes (on next sweep) |
 | [`ShardHealingEnabled`](#shardhealingenabled) | `bool` | `true` | Yes (off on next sweep; on at the next sweep or keepalive tick, or at the next healing bootstrap if healing never started) |
@@ -299,7 +300,7 @@ leave it off until every leaf has captured at least once, and only then roll bac
 
 ### Timeout and budget ceiling
 
-The timeout, budget and cadence options the runtime arms as timers - `ActivationReadyTimeout`, `CompactionShardTickInterval`, `DigestPublishTimeout`, `EmptyTreeProbeBudget`, `HotShardSampleInterval`, `LeafReplayBarrierWaitBudget`, `MaxScanPageStallDuration`, `SetManyEnvelopeBudget`, `SetManyFanOutBudget`, `ShardForwardTimeout`, `ShardHealingInterval`, `StarvationDriveBudget`, `StorageUsageRollupBudget`, `WalAdmissionSaturationCallBudget`, `WalAdmissionSaturationWaitBudget`, `WalAppendDispatchTimeout`, `WalDrainBudget`, `WalFlushPreflightTimeout`, `WalFlushTimeout`, `WalSaturationSampleInterval` and `WalThrottledAdmissionPace` - must be at most `0xFFFFFFFE` milliseconds (about 49.7 days), the longest wait a .NET timer accepts and the longest period an Orleans grain timer accepts (`CompactionShardTickInterval`, `HotShardSampleInterval` and `ShardHealingInterval` are grain-timer periods). Options validation rejects a longer finite value such as `TimeSpan.MaxValue`, which would otherwise pass and then fail every operation that armed it. Where an option documents `Timeout.InfiniteTimeSpan`, use that to remove the bound instead.
+The timeout, budget and cadence options the runtime arms as timers - `ActivationReadyTimeout`, `BulkAppendCatchUpBudget`, `CompactionShardTickInterval`, `DigestPublishTimeout`, `EmptyTreeProbeBudget`, `HotShardSampleInterval`, `LeafReplayBarrierWaitBudget`, `MaxScanPageStallDuration`, `SetManyEnvelopeBudget`, `SetManyFanOutBudget`, `ShardForwardTimeout`, `ShardHealingInterval`, `StarvationDriveBudget`, `StorageUsageRollupBudget`, `WalAdmissionSaturationCallBudget`, `WalAdmissionSaturationWaitBudget`, `WalAppendDispatchTimeout`, `WalDrainBudget`, `WalFlushPreflightTimeout`, `WalFlushTimeout`, `WalSaturationSampleInterval` and `WalThrottledAdmissionPace` - must be at most `0xFFFFFFFE` milliseconds (about 49.7 days), the longest wait a .NET timer accepts and the longest period an Orleans grain timer accepts (`CompactionShardTickInterval`, `HotShardSampleInterval` and `ShardHealingInterval` are grain-timer periods). Options validation rejects a longer finite value such as `TimeSpan.MaxValue`, which would otherwise pass and then fail every operation that armed it. Where an option documents `Timeout.InfiniteTimeSpan`, use that to remove the bound instead.
 
 That list is not every cadence the runtime arms. The storage-usage poller and the WAL garbage collector clamp a longer `StorageUsagePollInterval`, `StorageUsageDeepPollInterval`, `WalGcInterval`, `WalGcMinInterval` or `WalGcStartupDelay` to the same ceiling instead of rejecting it, so each wakes at least that often.
 
@@ -1234,6 +1235,16 @@ Hard ceiling on how long a single outbound shard-to-shard write forward may run 
 During a reshard swap the destination shard's ownership is changing, and Orleans can reject the outbound forward message and leave the caller-side `await` neither completing nor faulting. Without a ceiling the forwarding turn never returns, the lattice grain's per-shard fan-out saturates at its in-flight limit, and the whole write pipeline wedges with no fault and no activation recycle. With the ceiling the parked forward is abandoned and the turn faults cleanly with a `TimeoutException`, which the existing transient-exception retry envelope on every mutation path catches and re-runs against refreshed routing once the swap has settled. Abandoning a forward never loses data: convergence on the destination shard is independently guaranteed by last-writer-wins plus the split coordinator's authoritative leaf-chain drain (the Drain phase and the Complete-phase final drain).
 
 Set to `InfiniteTimeSpan` to disable the ceiling and restore the historical unbounded-await behaviour; the options validator rejects any other non-positive value.
+
+This option can be changed freely at any time. A shard root resolves its tree's options once per activation, so a new value takes effect on each shard root's next activation.
+
+### `BulkAppendCatchUpBudget`
+
+How long a bulk append waits on the best-effort catch-up drive of the shard's rightmost leaf before it reads the append tail (default: 10 seconds).
+
+The drive replays the WAL backlog into that leaf so the appended leaves start near the head, and it can run for the leaf's whole `StarvationDriveBudget` (five minutes by default). The shard root that waits on it is non-reentrant, so an unbounded wait held every other call to the shard past the Orleans response timeout while a large backlog drained. When the budget elapses the append proceeds at the leaf's current frontier, which only makes the graft's birth-hint cap more conservative, and the drive keeps running on the leaf.
+
+Set to `InfiniteTimeSpan` to wait for the drive unbounded; the options validator rejects any other non-positive value.
 
 This option can be changed freely at any time. A shard root resolves its tree's options once per activation, so a new value takes effect on each shard root's next activation.
 
