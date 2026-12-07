@@ -58,6 +58,13 @@ public partial class DirectorySpine
         && CurrentLocation.CurrentEntry is not { IsUnchecked: true }
         && CurrentLocation.Entries.Any(entry => entry.NeedsRecheck);
 
+    // An area that could not be checked is not one the caller was refused: it is
+    // drawn as unchecked, never as unavailable, though it still does not admit.
+    private static string LinkClass(ExplorerAreaEntry entry) =>
+        entry.IsVisible ? "lt-spine__link lt-shell-directory__link"
+        : entry.IsUnchecked ? "lt-spine__link lt-shell-directory__link lt-shell-directory__link--unchecked"
+        : "lt-spine__link lt-shell-directory__link lt-shell-directory__link--unavailable";
+
     private ExplorerAddress AreaAddress(ExplorerAreaEntry entry) =>
         Navigator.Canonicalize(ExplorerAddress.ForArea(entry.Area.Key).WithTenant(CurrentLocation.Address.Tenant));
 }

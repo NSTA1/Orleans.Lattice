@@ -24,7 +24,7 @@
         {
             var current = IsCurrent(entry);
             <li class="lt-spine__stop" @key="entry.Area.Key" data-lt-area-state="@(entry.IsUnchecked ? "unchecked" : entry.IsStale ? "stale" : "current")">
-                <a class="@(entry.IsVisible ? "lt-spine__link lt-shell-directory__link" : "lt-spine__link lt-shell-directory__link lt-shell-directory__link--unavailable")"
+                <a class="@LinkClass(entry)"
                    href="@AreaAddress(entry).ToHref()"
                    aria-current="@(current ? "page" : null)"
                    data-lt-command="@ChromeCommands.GoToAreaId(entry.Area.Key)"
