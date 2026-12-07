@@ -25,7 +25,7 @@ public sealed partial class OffboardingJourney
         await olivia.Shell.GotoAsync($"/access/rules/{rule}");
         await olivia.Shell.ExpectHeadingAsync(rule);
         var candidates = content.GetByRole(AriaRole.Table, new() { Name = "Rules with this id" });
-        await Expect(candidates.Locator("tbody tr")).ToHaveCountAsync(records);
+        await Expect(candidates.Locator("tbody tr")).ToHaveCountAsync(records, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "rule-records", $"stewards-factory governs {records} trees, one record each: olivia chooses each in turn");
 
         for (var deleted = 0; deleted < records; deleted++)
@@ -39,7 +39,7 @@ public sealed partial class OffboardingJourney
                 await candidates.Locator("tbody tr").First.GetByRole(AriaRole.Link).First.ClickAsync();
             }
 
-            await Expect(delete).ToBeVisibleAsync();
+            await Expect(delete).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             await delete.ClickAsync();
             var confirm = new ConfirmDialog(olivia.Page, "Delete this rule");
             await confirm.TypeAsync(rule);

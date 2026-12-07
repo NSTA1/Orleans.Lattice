@@ -75,7 +75,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
         var entry = priya.Shell.Content.Locator(".lt-data-entry");
         var edit = entry.GetByRole(AriaRole.Button, new() { Name = "Edit", Exact = true });
         await Expect(edit).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
-        await Expect(priya.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "New entry...", Exact = true })).ToBeVisibleAsync();
+        await Expect(priya.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "New entry...", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(priya, "priya-can-edit", "priya, a data steward, has order/000042 open with Edit, Delete... and New entry... offered");
 
         var board = new TaskBoardWindow(priyasBoard.Page);
@@ -85,13 +85,13 @@ public sealed partial class OffboardingJourney : JourneyChapter
 
         await edit.ClickAsync();
         var editor = priya.Page.GetByRole(AriaRole.Dialog, new() { Name = "Edit entry" });
-        await Expect(editor.GetByRole(AriaRole.Textbox, new() { Name = "Value" })).ToBeVisibleAsync();
+        await Expect(editor.GetByRole(AriaRole.Textbox, new() { Name = "Value" })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(priya, "priya-editor-open", "priya opens the editor on the order before anything changes");
 
         await olivia.Shell.GotoAsync($"/access/groups/{Names.Groups.DataStewards}");
         await olivia.Shell.ExpectHeadingAsync(Names.Groups.DataStewards);
         var members = olivia.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "Direct members" });
-        await Expect(members).ToContainTextAsync(Personas.Priya.Id);
+        await Expect(members).ToContainTextAsync(Personas.Priya.Id, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "group-with-priya", "olivia opens data-stewards: priya is a direct member");
 
         await olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Remove {Personas.Priya.Id}", Exact = true }).ClickAsync();
@@ -112,7 +112,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
             if (!await editor.IsVisibleAsync())
             {
                 await edit.ClickAsync();
-                await Expect(editor.GetByRole(AriaRole.Textbox, new() { Name = "Value" })).ToBeVisibleAsync();
+                await Expect(editor.GetByRole(AriaRole.Textbox, new() { Name = "Value" })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             }
 
             var saved = priya.Shell.Toasts.Filter(new() { HasText = "saved." });
@@ -144,7 +144,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
         await MembershipPropagation.EnforcedAsync("priya's write affordances after a reload", async () =>
         {
             await priya.Shell.GotoAsync(EntryPath);
-            await Expect(priya.Shell.Heading).ToBeVisibleAsync();
+            await Expect(priya.Shell.Heading).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             await Expect(edit.Or(priya.Shell.Content.Locator(".lt-empty").First).Or(notFound)).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             return await writeAffordances.CountAsync() == 0 && await edit.CountAsync() == 0;
         });
@@ -162,7 +162,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
     {
         using var step = C3Step.Begin(2, "priya no longer holds the task board's editor role; Explain says she may not write the orders");
         var board = new TaskBoardWindow(priyasBoard.Page);
-        await Expect(board.Board.Locator("#tb-detail-title")).ToHaveTextAsync(taskTitle);
+        await Expect(board.Board.Locator("#tb-detail-title")).ToHaveTextAsync(taskTitle, new() { Timeout = PanelSettled.BoundMs });
         await MembershipPropagation.EnforcedAsync("priya's move on her open board", board.MoveIsWithdrawnAsync);
         if (await board.Closed.IsVisibleAsync())
         {

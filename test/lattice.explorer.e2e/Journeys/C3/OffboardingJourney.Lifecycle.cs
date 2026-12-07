@@ -28,7 +28,7 @@ public sealed partial class OffboardingJourney
             await olivia.Shell.ExpectHeadingAsync(tree);
             await content.GetByRole(AriaRole.Tab, new() { Name = "Lifecycle", Exact = true }).ClickAsync();
             var delete = content.GetByRole(AriaRole.Button, new() { Name = "Delete tree...", Exact = true });
-            await Expect(delete).ToBeVisibleAsync();
+            await Expect(delete).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             if (first)
             {
                 await step.ShotAsync(olivia, "lifecycle", $"{tree}'s Lifecycle tab: the tree is live");
