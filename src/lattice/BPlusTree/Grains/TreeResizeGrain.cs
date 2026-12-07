@@ -501,7 +501,12 @@ internal sealed class TreeResizeGrain(
             }
         }
 
-        await RunResizePassAsync();
+        // The swap, reject and cleanup run on the phase loop, one bounded phase per
+        // tick, rather than in this caller's turn (issue #6467): run in-turn they
+        // outlasted the bootstrap coordinator's response timeout while it held its
+        // own turn, starving every reseed and keepalive queued behind it. The
+        // cutover is persisted above, so the caller polls the alias for completion.
+        await StartCoordinatorAsync();
     }
 
     /// <inheritdoc />

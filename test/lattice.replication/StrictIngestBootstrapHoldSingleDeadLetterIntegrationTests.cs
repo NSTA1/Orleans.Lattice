@@ -152,6 +152,7 @@ public sealed class StrictIngestBootstrapHoldSingleDeadLetterIntegrationTests
     private async Task AssertOneDeadLetterAndNotAppliedAsync(string tree, ITreeResizeGrain resize, string operationId)
     {
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
         var lattice = _cluster.Client.GetGrain<ILattice>(tree);
         var refused = await lattice.GetAsync(RefusedKey);
         var valid = await lattice.GetAsync(ValidKey);

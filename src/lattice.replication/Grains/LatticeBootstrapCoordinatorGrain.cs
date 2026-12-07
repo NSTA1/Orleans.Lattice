@@ -2562,8 +2562,15 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
 
             if (!await IsShadowCopyAuthoritativeAsync().ConfigureAwait(true))
             {
-                throw new InvalidOperationException(
-                    $"Bootstrap shadow copy for tree '{treeName}' did not become authoritative.");
+                // The cutover is persisted, but the resize phase loop performs the
+                // alias swap on its own ticks rather than in this turn (#6467), so
+                // the copy is not authoritative yet. The import stays read-fenced
+                // and the phase timer re-checks; CompleteBootstrapCopyAsync is
+                // idempotent and re-arms the resize loop on each call.
+                Logger.LogInformation(
+                    "Bootstrap of tree {TreeName} from {SourceClusterId} is waiting for its shadow copy cutover to publish.",
+                    treeName, sourceClusterId);
+                return;
             }
 
             // Alias publication invalidates the receiver frontier. Rebind the
