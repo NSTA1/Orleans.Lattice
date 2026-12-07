@@ -82,7 +82,7 @@ public partial class TreeResizeGrainTests
     }
 
     [Test]
-    public async Task A_snapshot_abort_that_never_finishes_withdraws_the_undo_at_its_ceiling()
+    public async Task A_snapshot_abort_that_never_finishes_completes_the_undo_at_its_ceiling()
     {
         var undoState = new FakePersistentState<TreeResizeUndoState>();
         var (grain, state, _, factory, _) = CreateGrain(undoState: undoState, activationServices: TimerServices());
@@ -99,12 +99,14 @@ public partial class TreeResizeGrainTests
         Assert.That(undoState.State.RequestedOperationId, Is.EqualTo(BootstrapOperationId));
         Assert.That(undoState.State.FailedOperationId, Is.Null);
 
-        // The ceiling withdraws it, so the caller sees the failure instead of polling forever.
+        // Issue #6485: withdrawing at the ceiling leaked InProgress and the hold,
+        // refusing every later bootstrap copy. The ceiling now completes the unwind
+        // without the abort, so the tree is free for a new copy.
         await grain.ProcessNextPhaseAsync();
-        Assert.That(undoState.State.FailedOperationId, Is.EqualTo(BootstrapOperationId));
-        var failure = Assert.ThrowsAsync<InvalidOperationException>(
-            () => grain.RequestBootstrapCopyAbortAsync(BootstrapOperationId));
-        Assert.That(failure!.Message, Does.Contain("did not abort"));
-        Assert.That(state.State.InProgress, Is.True);
+        Assert.That(undoState.State.FailedOperationId, Is.Null);
+        Assert.That(state.State.InProgress, Is.False);
+        Assert.That(state.State.HoldForBootstrap, Is.False);
+        Assert.That(state.State.SnapshotTreeId, Is.Null);
+        Assert.That(await grain.RequestBootstrapCopyAbortAsync(BootstrapOperationId), Is.True);
     }
 }

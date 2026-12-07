@@ -119,7 +119,12 @@ internal sealed class TreeResizeGrain(
 
     /// <summary>
     /// How many consecutive <see cref="SnapshotAbortWait"/> timeouts an unwind
-    /// tolerates before it gives up and withdraws the undo as failed.
+    /// tolerates before it stops waiting for the abort and completes the
+    /// compensation without it. Withdrawing the undo instead left the resize
+    /// in progress with its alias reservation held, refusing every later
+    /// bootstrap copy of the tree (issue #6485). Completing is safe: clearing
+    /// shadow-forward makes every further snapshot step fail, and the queued
+    /// abort is idempotent and operation-guarded when it finally runs.
     /// </summary>
     internal int SnapshotAbortMaxAttempts { get; set; } = 5;
 
@@ -148,9 +153,11 @@ internal sealed class TreeResizeGrain(
         if (++_snapshotAbortTimeouts >= SnapshotAbortMaxAttempts)
         {
             _snapshotAbortTimeouts = 0;
-            throw new InvalidOperationException(
-                $"The snapshot for resize '{operationId}' of tree '{TreeId}' did not abort within "
-                + $"{SnapshotAbortMaxAttempts} attempts of {SnapshotAbortWait}; the undo was abandoned.");
+            Logger.LogWarning(
+                "The snapshot for resize {OperationId} of tree {TreeId} did not abort within {Attempts} attempts of {Wait}; "
+                + "completing the undo without it",
+                operationId, TreeId, SnapshotAbortMaxAttempts, SnapshotAbortWait);
+            return;
         }
 
         throw new TimeoutException(
