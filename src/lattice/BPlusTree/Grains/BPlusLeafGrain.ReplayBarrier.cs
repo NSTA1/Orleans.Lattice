@@ -314,7 +314,13 @@ internal sealed partial class BPlusLeafGrain
     /// A <see cref="ValueTask"/> rather than a <see cref="Task"/> so the satisfied
     /// path - which is every call after the first replay - allocates nothing.
     /// </remarks>
-    private ValueTask AwaitReplayBarrierAsync()
+    /// <param name="refuseWhileParkedForPermit">
+    /// True for a range read (issue #6523): a scan walks cold leaves one after
+    /// another, so waiting inline at each for a replay parked in the permit queue
+    /// compounds into a non-retryable caller timeout. Such a read is refused fast
+    /// instead. Every other entry point keeps the single bounded wait.
+    /// </param>
+    private ValueTask AwaitReplayBarrierAsync(bool refuseWhileParkedForPermit = false)
     {
         // A leaf with no state row that was not reached through a path creating
         // it may be one whose row was lost, and has nothing to serve but an empty
@@ -328,7 +334,7 @@ internal sealed partial class BPlusLeafGrain
         if (_replayBarrierSatisfied || _replayBarrierRetired || !_replayBarrierArmed)
             return ValueTask.CompletedTask;
 
-        return new ValueTask(JoinReplayBarrierAsync());
+        return new ValueTask(JoinReplayBarrierAsync(refuseWhileParkedForPermit));
     }
 
     /// <summary>
@@ -336,7 +342,7 @@ internal sealed partial class BPlusLeafGrain
     /// is not armed, waits for it, and - on a failure - disarms it so the next
     /// request re-attempts rather than inheriting a dead barrier.
     /// </summary>
-    private async Task JoinReplayBarrierAsync()
+    private async Task JoinReplayBarrierAsync(bool refuseWhileParkedForPermit)
     {
         // Read before the barrier is captured, so no await separates the
         // capture from the wait (issue #6447).
@@ -353,6 +359,14 @@ internal sealed partial class BPlusLeafGrain
         // and the barrier stays armed so the replay keeps its place.
         if (_replayRetention is { } retained)
             throw retained.Create();
+
+        // Issue #6523. A range read refuses an ordinary replay parked in the
+        // permit queue too: waiting for it inline holds this non-reentrant turn,
+        // and a range walk visiting several such leaves in sequence outlives
+        // its caller's deadline and fails as a non-retryable timeout. A point
+        // read waits once, within its budget, as before.
+        if (refuseWhileParkedForPermit && _replayParkedForPermit)
+            throw CreateParkedForPermitRefusal();
 
         // Wait on the barrier's OWN cancellation token rather than on the replay
         // task alone. Awaiting the task by itself makes acceptance criterion 3 -
@@ -386,17 +400,21 @@ internal sealed partial class BPlusLeafGrain
         budgetCts.CancelAfter(budget);
 
         RetainedReplayRefusal? retainedWhileWaiting = null;
+        var parkedWhileWaiting = false;
         try
         {
             using var awaitDiag = AwaitDiagnostics.Begin("leaf.replay-wait", context.GrainId, "tree=" + state.State.TreeId);
 
-            // Woken as well when the replay becomes retained, so a caller already
-            // waiting is refused at once rather than waiting out the retention.
+            // Woken as well when the replay becomes retained, or parks in the
+            // permit queue (issue #6523), so a caller already waiting is refused
+            // at once rather than waiting out the queue.
             var retainedSignal = (_replayRetainedSignal ??= new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             var first = await Task.WhenAny(barrier, retainedSignal).WaitAsync(budgetCts.Token);
             if (!ReferenceEquals(first, barrier) && _replayRetention is { } retainedNow)
                 retainedWhileWaiting = retainedNow;
+            else if (!ReferenceEquals(first, barrier) && refuseWhileParkedForPermit && _replayParkedForPermit)
+                parkedWhileWaiting = true;
             else
                 await barrier.WaitAsync(budgetCts.Token);
         }
@@ -488,7 +506,38 @@ internal sealed partial class BPlusLeafGrain
         // Outside the disarming catch: a retained replay is still the live one.
         if (retainedWhileWaiting is not null)
             throw retainedWhileWaiting.Create();
+
+        // Likewise a replay that parked in the permit queue keeps its place.
+        if (parkedWhileWaiting)
+            throw CreateParkedForPermitRefusal();
     }
+
+    /// <summary>
+    /// Records that this activation's replay is parked waiting for a gate
+    /// permit, and refuses every caller already waiting on its barrier
+    /// (issue #6523). Cleared when the permit wait ends.
+    /// </summary>
+    private void MarkReplayParkedForPermit()
+    {
+        if (_replayParkedForPermit)
+            return;
+
+        _replayParkedForPermit = true;
+        var signal = _replayRetainedSignal;
+        _replayRetainedSignal = null;
+        signal?.TrySetResult();
+    }
+
+    /// <summary>
+    /// The retryable refusal a caller receives while this activation's replay
+    /// is parked in the replay permit queue (issue #6523).
+    /// </summary>
+    private LatticeSaturatedException CreateParkedForPermitRefusal()
+        => new(
+            $"Leaf {context.GrainId} is cold and its WAL replay is queued for a replay permit; " +
+            "refusing rather than holding the leaf turn until it is admitted. Retry with backoff.",
+            state.State.TreeId ?? string.Empty,
+            LatticeSaturationSource.ReplayPermitAdmission);
 
     /// <summary>
     /// True when a replay fault is a dependency call that failed because its

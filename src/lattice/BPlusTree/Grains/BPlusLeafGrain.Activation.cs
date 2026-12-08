@@ -2275,17 +2275,33 @@ internal sealed partial class BPlusLeafGrain
                     // Only a leaf that actually queues declares the pages it will
                     // read (issue #5877, condition DT1); one admitted at once
                     // records its position with its first read.
-                    if (gate.CurrentCount == 0)
-                        await DeclareReplayDemandAsync(options);
-
                     try
                     {
-                        await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+                        // Issue #6523. A replay that parks in the permit queue
+                        // refuses its range callers fast rather than holding them
+                        // inline in their non-reentrant leaf turns. Detection is a
+                        // read of the free count, never an extra acquire (#5992 G1):
+                        // a race that frees a permit here only forfeits the
+                        // fast refusal for this wait.
+                        if (gate.CurrentCount == 0)
+                        {
+                            MarkReplayParkedForPermit();
+                            await DeclareReplayDemandAsync(options);
+                        }
+
+                        try
+                        {
+                            await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled);
+                            throw;
+                        }
                     }
-                    catch (OperationCanceledException)
+                    finally
                     {
-                        RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled);
-                        throw;
+                        _replayParkedForPermit = false;
                     }
 
                     RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitAcquired);
