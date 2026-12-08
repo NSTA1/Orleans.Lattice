@@ -927,7 +927,7 @@ internal sealed class TreeResizeGrain(
             await ReleaseAliasAsync();
             return;
         }
-        if (!AwaitingBootstrapCutover) await ReserveAliasAsync();
+        if (!AwaitingBootstrapCutover) await SyncAliasReservationWithPhaseAsync();
 
         if (UndoPending)
         {
@@ -1636,7 +1636,7 @@ internal sealed class TreeResizeGrain(
                 return;
             }
 
-            if (!AwaitingBootstrapCutover) await ReserveAliasAsync();
+            if (!AwaitingBootstrapCutover) await SyncAliasReservationWithPhaseAsync();
             else if (state.State.Phase == ResizePhase.Snapshot && await IsBootstrapCopySupersededAsync())
             {
                 // Slicing a copy that can never be cut over only contends with the
@@ -1934,6 +1934,9 @@ internal sealed class TreeResizeGrain(
             throw;
         }
 
+        // The swap is durable, so the alias is no longer this resize's to guard.
+        await ReleasePostSwapAliasAsync();
+
         // The logical tree now resolves to the copy: its replication shippers rebind
         // and register on the copy's log, which ends the hold the build kept on it
         // (#5471), within its grace at the latest.
@@ -2153,7 +2156,8 @@ internal sealed class TreeResizeGrain(
         // keepalive reminder that CompleteCoordinatorAsync unregisters is still
         // armed if the release is interrupted: InProgress stays true while a
         // completed resize holds the reservation, and the next phase tick
-        // releases it (issue #4527).
+        // releases it (issue #4527). Normally already released right after the
+        // swap (issue #6515), which makes this a no-op backstop.
         await ReleaseAliasAsync();
         await CompleteCoordinatorAsync();
     }
@@ -2293,6 +2297,38 @@ internal sealed class TreeResizeGrain(
         await grainFactory.GetGrain<ITreeDeletionGrain>(TreeId)
             .BeginAliasChangeAsync(reservationId);
         _confirmedAliasReservationId = reservationId;
+    }
+
+    /// <summary>
+    /// Holds the tree's alias reservation only while the resize can still change
+    /// the alias: before and during the swap. Once the swap is persisted the
+    /// reject and cleanup phases only retire the old physical tree, which can take
+    /// minutes under load; holding the reservation through them refused every
+    /// other alias change - a schema re-migration's cutover among them - for that
+    /// whole time (issue #6515). A post-swap undo re-takes the reservation itself.
+    /// </summary>
+    private Task SyncAliasReservationWithPhaseAsync() =>
+        state.State.Phase is ResizePhase.Reject or ResizePhase.Cleanup
+            ? ReleasePostSwapAliasAsync()
+            : ReserveAliasAsync();
+
+    /// <summary>
+    /// Releases the alias reservation after a persisted swap. Best-effort: a failed
+    /// release must not stall retiring the old tree, and the next phase tick or
+    /// the completion retries it.
+    /// </summary>
+    private async Task ReleasePostSwapAliasAsync()
+    {
+        try
+        {
+            await ReleaseAliasAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "Could not release the alias reservation of resize {OperationId} for tree {TreeId} after its swap; retrying on the next phase",
+                state.State.OperationId, TreeId);
+        }
     }
 
     private async Task ReleaseAliasAsync()
