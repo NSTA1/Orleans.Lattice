@@ -27,7 +27,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
 
     private static readonly KnownDefect RevertTimesOutUnderLoad = new KnownDefect("#6381", "reverting a restore under load times out in MarkRetainedTreeRedirectAsync's per-shard state-write fan-out, so the cluster answers Unavailable");
 
-    private const string RevertUnreachable = "The cluster could not be reached. Check the connection and try again.";
+    private const string RevertUnreachable = "The cluster could not be reached. Retry after a short backoff.";
 
     private readonly C1Steps _steps = new();
     private PersonaSession? _olivia;
