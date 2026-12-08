@@ -149,6 +149,16 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
             .Returns(callInfo =>
             {
                 var rowKey = callInfo.ArgAt<string>(1);
+                if (rowKey.StartsWith(AzureTableWalStorageProvider.ManifestRowKeyPrefix, StringComparison.Ordinal))
+                {
+                    // The resident batch is committed: its manifest row
+                    // exists, so a divergent occupant is a genuine collision
+                    // and never reclaimable (#6537).
+                    return Task.FromResult(Response.FromValue(
+                        new AzureTableWalEntity { PartitionKey = callInfo.ArgAt<string>(0), RowKey = rowKey },
+                        Substitute.For<Response>()));
+                }
+
                 if (!resident.TryGetValue(rowKey, out var entity))
                 {
                     throw new RequestFailedException(404, "Not found", "ResourceNotFound", innerException: null);
@@ -159,6 +169,9 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         return table;
     }
+
+    private static string IsEntryRowKey() =>
+        Arg.Is<string>(rk => rk.StartsWith(AzureTableWalStorageProvider.EntryRowKeyPrefix, StringComparison.Ordinal));
 
     [Test]
     public async Task SubmitPhaseOneAsync_resolves_409_as_success_when_every_resident_row_is_byte_identical()
@@ -415,6 +428,190 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
         });
     }
 
+    /// <summary>
+    /// Builds a table whose batch partition holds an earlier batch's rows at
+    /// the same start offset with different content (the leftover phase-1 rows
+    /// of a never-committed append, #6537). The first
+    /// <paramref name="conflictingSubmits"/> phase-1 submits answer 409; the
+    /// manifest row for the start is present only when
+    /// <paramref name="manifestPresent"/>. Every submitted transaction is
+    /// recorded in <paramref name="submitted"/>.
+    /// </summary>
+    private static TableClient CreateDivergentOccupantTable(
+        IReadOnlyList<TableTransactionAction> actions,
+        bool manifestPresent,
+        int conflictingSubmits,
+        List<List<TableTransactionAction>> submitted)
+    {
+        var table = Substitute.For<TableClient>();
+        var first = (AzureTableWalEntity)actions[0].Entity;
+        var occupant = actions
+            .Select(a => Clone((AzureTableWalEntity)a.Entity))
+            .ToList();
+        foreach (var row in occupant)
+        {
+            row.Payload = [0x5E, 0x1F];
+        }
+
+        var occupantByRowKey = occupant.ToDictionary(e => e.RowKey);
+        var manifestRowKey = AzureTableWalStorageProvider.BuildManifestRowKey(first.Offset);
+        var phaseOneSubmits = 0;
+
+        table.SubmitTransactionAsync(
+                Arg.Any<IEnumerable<TableTransactionAction>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                var batch = callInfo.ArgAt<IEnumerable<TableTransactionAction>>(0).ToList();
+                submitted.Add(batch);
+                if (batch.All(a => a.ActionType == TableTransactionActionType.Delete))
+                {
+                    return Task.FromResult(Substitute.For<Response<IReadOnlyList<Response>>>());
+                }
+
+                if (phaseOneSubmits++ < conflictingSubmits)
+                {
+                    throw new RequestFailedException(
+                        AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode,
+                        "0:The specified entity already exists.",
+                        "EntityAlreadyExists",
+                        innerException: null);
+                }
+
+                return Task.FromResult(Substitute.For<Response<IReadOnlyList<Response>>>());
+            });
+
+        table.GetEntityAsync<AzureTableWalEntity>(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<IEnumerable<string>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                var rowKey = callInfo.ArgAt<string>(1);
+                if (rowKey == manifestRowKey && manifestPresent)
+                {
+                    return Task.FromResult(Response.FromValue(
+                        new AzureTableWalEntity { PartitionKey = callInfo.ArgAt<string>(0), RowKey = rowKey },
+                        Substitute.For<Response>()));
+                }
+
+                if (rowKey != manifestRowKey && occupantByRowKey.TryGetValue(rowKey, out var entity))
+                {
+                    return Task.FromResult(Response.FromValue(Clone(entity), Substitute.For<Response>()));
+                }
+
+                throw new RequestFailedException(404, "Not found", "ResourceNotFound", innerException: null);
+            });
+
+        table.QueryAsync<AzureTableWalEntity>(
+                Arg.Any<string>(),
+                Arg.Any<int?>(),
+                Arg.Any<IEnumerable<string>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => AsyncPageable<AzureTableWalEntity>.FromPages(
+                [Page<AzureTableWalEntity>.FromValues(occupant.Select(Clone).ToList(), null, Substitute.For<Response>())]));
+
+        return table;
+    }
+
+    private void RecordOwnFailedBatch(AzureTableWalStorageProvider sut, IReadOnlyList<TableTransactionAction> actions)
+    {
+        var start = ((AzureTableWalEntity)actions[0].Entity).Offset;
+        sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex))
+            .FailedBatches.Add(start, start + actions.Count - 1);
+    }
+
+    [Test]
+    public async Task SubmitPhaseOneAsync_reclaims_its_own_failed_uncommitted_occupant_and_resubmits()
+    {
+        // #6537: this instance's own earlier append landed phase-1 rows at start
+        // 359, its commit failed (recorded in FailedBatches) and no manifest row
+        // exists; the writer reissued the offsets with new content. The occupant
+        // is provably this instance's dead batch, so it is reclaimed and the new
+        // batch lands instead of failing the append with a 409.
+        await using var sut = CreateProvider();
+        var actions = BuildBatchActions(firstOffset: 359, count: 2);
+        RecordOwnFailedBatch(sut, actions);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
+
+        await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None);
+
+        var batchPartitionKey = ((AzureTableWalEntity)actions[0].Entity).PartitionKey;
+        Assert.Multiple(() =>
+        {
+            Assert.That(submitted, Has.Count.EqualTo(3), "409 submit, reclaim delete, resubmit");
+            Assert.That(submitted[1].Select(a => a.ActionType), Is.All.EqualTo(TableTransactionActionType.Delete));
+            Assert.That(submitted[1].Select(a => a.Entity.PartitionKey), Is.All.EqualTo(batchPartitionKey));
+            Assert.That(submitted[1], Has.Count.EqualTo(actions.Count));
+            Assert.That(submitted[2].Select(a => a.ActionType), Is.All.EqualTo(TableTransactionActionType.Add));
+        });
+    }
+
+    [Test]
+    public void SubmitPhaseOneAsync_rethrows_409_without_deleting_an_uncommitted_occupant_it_does_not_own()
+    {
+        // An uncommitted occupant this instance never recorded as its own failed
+        // batch may be another writer's batch still in motion (#5799): refused,
+        // never deleted.
+        var sut = CreateProvider();
+        var actions = BuildBatchActions(firstOffset: 362, count: 2);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
+
+        Assert.That(
+            async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
+            Throws.TypeOf<RequestFailedException>()
+                .With.Property(nameof(RequestFailedException.Status))
+                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+        Assert.That(
+            submitted.SelectMany(b => b).Any(a => a.ActionType == TableTransactionActionType.Delete),
+            Is.False);
+    }
+
+    [Test]
+    public void SubmitPhaseOneAsync_rethrows_409_without_deleting_when_the_divergent_occupant_is_committed()
+    {
+        // A committed occupant (its manifest row exists) is a genuine offset
+        // collision: its rows are live data and must never be reclaimed.
+        var sut = CreateProvider();
+        var actions = BuildBatchActions(firstOffset: 360, count: 2);
+        RecordOwnFailedBatch(sut, actions);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: true, conflictingSubmits: 1, submitted);
+
+        Assert.That(
+            async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
+            Throws.TypeOf<RequestFailedException>()
+                .With.Property(nameof(RequestFailedException.Status))
+                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+        Assert.That(
+            submitted.SelectMany(b => b).Any(a => a.ActionType == TableTransactionActionType.Delete),
+            Is.False);
+    }
+
+    [Test]
+    public void SubmitPhaseOneAsync_reclaims_at_most_once_and_rethrows_a_second_divergent_409()
+    {
+        // The reclaim is a one-shot: a collision that persists after it is
+        // surfaced, not looped on.
+        var sut = CreateProvider();
+        var actions = BuildBatchActions(firstOffset: 361, count: 2);
+        RecordOwnFailedBatch(sut, actions);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: int.MaxValue, submitted);
+
+        Assert.That(
+            async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
+            Throws.TypeOf<RequestFailedException>()
+                .With.Property(nameof(RequestFailedException.Status))
+                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+        Assert.That(
+            submitted.Count(b => b.All(a => a.ActionType == TableTransactionActionType.Delete)),
+            Is.EqualTo(1));
+    }
+
     [Test]
     public async Task SubmitPhaseOneAsync_proves_replay_with_a_single_read_when_first_row_carries_the_sentinel()
     {
@@ -456,9 +653,9 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
                 .With.Property(nameof(RequestFailedException.Status))
                 .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
 
-        // Divergence was proven without reading every row.
+        // Divergence was proven without reading every entry row.
         table.Received(1).GetEntityAsync<AzureTableWalEntity>(
-            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string>(), IsEntryRowKey(), Arg.Any<IEnumerable<string>?>(), Arg.Any<CancellationToken>());
     }
 
     [Test]

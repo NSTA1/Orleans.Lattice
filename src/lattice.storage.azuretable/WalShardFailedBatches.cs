@@ -26,6 +26,35 @@ internal sealed class WalShardFailedBatches
         }
     }
 
+    /// <summary>
+    /// Removes the recorded batch starting at <paramref name="start"/>, returning
+    /// <see langword="false"/> when this instance recorded none: proof that the
+    /// rows at that start were written by this instance and their commit failed.
+    /// </summary>
+    internal bool TryRemove(long start, out long endInclusive)
+    {
+        endInclusive = 0;
+        lock (_gate)
+        {
+            if (_batches is null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < _batches.Count; i++)
+            {
+                if (_batches[i].Start == start)
+                {
+                    endInclusive = _batches[i].EndInclusive;
+                    _batches.RemoveAt(i);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     /// <summary>Removes and returns every recorded batch, or <see langword="null"/> when there is none.</summary>
     internal List<(long Start, long EndInclusive)>? TakeAll()
     {
