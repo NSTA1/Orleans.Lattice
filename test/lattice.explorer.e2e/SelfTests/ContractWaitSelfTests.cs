@@ -204,6 +204,53 @@ public sealed class ContractWaitSelfTests
 
     private static LatticeOperationStatus Status(LatticeOperationState state, long units, long total) => Status(state, units) with { TotalUnits = total };
 
+    /// <summary>
+    /// A migration's progress in #6541: Build advances, then the migration defers to
+    /// <c>WaitingForAliasOperation</c> behind a re-seed bootstrap copy past the stall window, and
+    /// succeeds once the copy lets the alias go.
+    /// </summary>
+    private static Func<Task<LatticeOperationStatus?>> MigrationDeferredBehindBootstrapCopy()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        return () => Task.FromResult<LatticeOperationStatus?>(
+            clock.Elapsed < Stall / 2 ? Status(LatticeOperationState.Running, 32, 384) with { Phase = "Build" }
+            : clock.Elapsed < Stall * 3 ? Status(LatticeOperationState.Running, 0) with { Phase = "WaitingForAliasOperation" }
+            : Status(LatticeOperationState.Succeeded, 384, 384));
+    }
+
+    private static (TimeSpan Stall, TimeSpan Convergence, TimeSpan Ceiling) MigrationTestBounds =>
+        (Stall, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+
+    /// <summary>
+    /// A migration deferred behind a bootstrap copy that holds its tree's alias waits out the copy
+    /// rather than failing on the stall check (#6541): the migration wait honours the alias wait.
+    /// </summary>
+    [Test]
+    public async Task A_migration_waiting_on_a_named_alias_holder_does_not_stall()
+    {
+        await Contracts.Contoso.U2Contract.AwaitMigrationAsync(
+            "the self-test migration",
+            MigrationDeferredBehindBootstrapCopy(),
+            Contracts.Contoso.U2Contract.AliasWait(() => Task.FromResult<string?>("the re-seed bootstrap copy of t")),
+            MigrationTestBounds);
+    }
+
+    /// <summary>
+    /// Without an alias wait the same migration fails on the stall check, as C1's re-migration did
+    /// in #6541; this is why every migration on a re-seeded tree passes one.
+    /// </summary>
+    [Test]
+    public void A_migration_without_an_alias_wait_stalls_behind_a_bootstrap_copy()
+    {
+        var ex = Assert.ThrowsAsync<TimeoutException>(() => Contracts.Contoso.U2Contract.AwaitMigrationAsync(
+            "the self-test migration",
+            MigrationDeferredBehindBootstrapCopy(),
+            aliasWait: null,
+            MigrationTestBounds));
+
+        Assert.That(ex!.Message, Does.Contain("made no progress"));
+    }
+
     private static ContractWait.ExternalWait Wait(TimeSpan ceiling, Func<string?> holder) =>
         new("waiting", ceiling, () => Task.FromResult(holder()));
 

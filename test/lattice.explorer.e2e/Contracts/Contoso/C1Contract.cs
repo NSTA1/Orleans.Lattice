@@ -157,7 +157,11 @@ public sealed class C1Contract() : ChapterContract("C1")
             U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
         try
         {
-            await U2Contract.MigrateAsync(schema, Names.Trees.FactoryOrders, "the re-migration to version 2");
+            await U2Contract.MigrateAsync(
+                schema,
+                Names.Trees.FactoryOrders,
+                "the re-migration to version 2",
+                U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
         }
         catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
         {

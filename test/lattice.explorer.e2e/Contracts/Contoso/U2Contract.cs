@@ -172,10 +172,15 @@ public sealed class U2Contract() : ChapterContract("U2")
     /// <param name="treeId">The remediated tree.</param>
     public static ContractWait.ExternalWait AliasWaitOn(
         Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin, string treeId) =>
-        new("WaitingForAliasOperation", AliasWaitCeiling, async () =>
+        AliasWait(async () =>
             await admin.GetResizeStatusAsync(treeId) is { InProgress: true } resize
                 ? $"the resize or re-seed bootstrap copy of {treeId} (undo requested: {resize.UndoRequested})"
                 : null);
+
+    /// <summary>A wait in <c>WaitingForAliasOperation</c> on whichever holder <paramref name="holder"/> names, bounded by <see cref="AliasWaitCeiling"/>.</summary>
+    /// <param name="holder">Names the alias's current holder, or returns <see langword="null"/> when none can be named.</param>
+    internal static ContractWait.ExternalWait AliasWait(Func<Task<string?>> holder) =>
+        new("WaitingForAliasOperation", AliasWaitCeiling, holder);
 
     /// <summary>
     /// The bounds on a migration wait. Like a remediation's, they judge health by progress, not
@@ -239,18 +244,38 @@ public sealed class U2Contract() : ChapterContract("U2")
     /// <param name="schema">The Schema API.</param>
     /// <param name="treeId">The tree.</param>
     /// <param name="what">The migration, for messages.</param>
-    public static async Task MigrateAsync(Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema, string treeId, string what)
+    /// <param name="aliasWait">
+    /// How to judge the migration's wait for another operation's alias reservation on its tree.
+    /// A migration defers every phase, Build included, to <c>WaitingForAliasOperation</c> while a
+    /// re-seed bootstrap copy holds the alias (#6536), and after a coordinated restore that copy
+    /// runs for minutes, so without this the stall check fails a migration that is waiting on a
+    /// named holder (#6541). <see langword="null"/> when the stall check alone applies.
+    /// </param>
+    public static async Task MigrateAsync(
+        Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema,
+        string treeId,
+        string what,
+        ContractWait.ExternalWait? aliasWait = null)
     {
         var operationId = NewOperationId("migration");
         var migration = await ContractWait.RetryingAsync(
             $"the start of {what}", () => schema.StartMigrationAsync(treeId, operationId), StartPatience);
-        await ContractWait.SucceededWhileAdvancingAsync(
-            what,
-            () => schema.GetSchemaOperationStatusAsync(migration.OperationId),
-            MigrationBounds.Stall,
-            MigrationBounds.Ceiling,
-            convergence: MigrationBounds.Convergence);
+        await AwaitMigrationAsync(
+            what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), aliasWait, MigrationBounds);
     }
+
+    /// <summary>Waits for a migration to succeed while it advances and converges, under <paramref name="bounds"/>.</summary>
+    /// <param name="what">The migration, for messages.</param>
+    /// <param name="status">Reads the migration's status.</param>
+    /// <param name="aliasWait">See <see cref="MigrateAsync"/>.</param>
+    /// <param name="bounds">The migration bounds; <see cref="MigrationBounds"/> outside self-tests.</param>
+    internal static Task AwaitMigrationAsync(
+        string what,
+        Func<Task<Orleans.Lattice.Api.Operations.LatticeOperationStatus?>> status,
+        ContractWait.ExternalWait? aliasWait,
+        (TimeSpan Stall, TimeSpan Convergence, TimeSpan Ceiling) bounds) =>
+        ContractWait.SucceededWhileAdvancingAsync(
+            what, status, bounds.Stall, bounds.Ceiling, convergence: bounds.Convergence, externalWait: aliasWait);
 
     /// <inheritdoc />
     public override async Task VerifyAsync(ChapterContext context)
