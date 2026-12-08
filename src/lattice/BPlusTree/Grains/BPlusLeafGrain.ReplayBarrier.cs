@@ -354,6 +354,13 @@ internal sealed partial class BPlusLeafGrain
         if (_replayRetention is { } retained)
             throw retained.Create();
 
+        // Issue #6523. The same holds for an ordinary replay parked in the
+        // permit queue: waiting for it inline holds this non-reentrant turn,
+        // and a range walk visiting several such leaves in sequence outlives
+        // its caller's deadline and fails as a non-retryable timeout.
+        if (_replayParkedForPermit)
+            throw CreateParkedForPermitRefusal();
+
         // Wait on the barrier's OWN cancellation token rather than on the replay
         // task alone. Awaiting the task by itself makes acceptance criterion 3 -
         // "a cancelled wait fails the request and leaves the activation usable" -
@@ -386,17 +393,21 @@ internal sealed partial class BPlusLeafGrain
         budgetCts.CancelAfter(budget);
 
         RetainedReplayRefusal? retainedWhileWaiting = null;
+        var parkedWhileWaiting = false;
         try
         {
             using var awaitDiag = AwaitDiagnostics.Begin("leaf.replay-wait", context.GrainId, "tree=" + state.State.TreeId);
 
-            // Woken as well when the replay becomes retained, so a caller already
-            // waiting is refused at once rather than waiting out the retention.
+            // Woken as well when the replay becomes retained, or parks in the
+            // permit queue (issue #6523), so a caller already waiting is refused
+            // at once rather than waiting out the queue.
             var retainedSignal = (_replayRetainedSignal ??= new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             var first = await Task.WhenAny(barrier, retainedSignal).WaitAsync(budgetCts.Token);
             if (!ReferenceEquals(first, barrier) && _replayRetention is { } retainedNow)
                 retainedWhileWaiting = retainedNow;
+            else if (!ReferenceEquals(first, barrier) && _replayParkedForPermit)
+                parkedWhileWaiting = true;
             else
                 await barrier.WaitAsync(budgetCts.Token);
         }
@@ -488,7 +499,38 @@ internal sealed partial class BPlusLeafGrain
         // Outside the disarming catch: a retained replay is still the live one.
         if (retainedWhileWaiting is not null)
             throw retainedWhileWaiting.Create();
+
+        // Likewise a replay that parked in the permit queue keeps its place.
+        if (parkedWhileWaiting)
+            throw CreateParkedForPermitRefusal();
     }
+
+    /// <summary>
+    /// Records that this activation's replay is parked waiting for a gate
+    /// permit, and refuses every caller already waiting on its barrier
+    /// (issue #6523). Cleared when the permit wait ends.
+    /// </summary>
+    private void MarkReplayParkedForPermit()
+    {
+        if (_replayParkedForPermit)
+            return;
+
+        _replayParkedForPermit = true;
+        var signal = _replayRetainedSignal;
+        _replayRetainedSignal = null;
+        signal?.TrySetResult();
+    }
+
+    /// <summary>
+    /// The retryable refusal a caller receives while this activation's replay
+    /// is parked in the replay permit queue (issue #6523).
+    /// </summary>
+    private LatticeSaturatedException CreateParkedForPermitRefusal()
+        => new(
+            $"Leaf {context.GrainId} is cold and its WAL replay is queued for a replay permit; " +
+            "refusing rather than holding the leaf turn until it is admitted. Retry with backoff.",
+            state.State.TreeId ?? string.Empty,
+            LatticeSaturationSource.ReplayPermitAdmission);
 
     /// <summary>
     /// True when a replay fault is a dependency call that failed because its

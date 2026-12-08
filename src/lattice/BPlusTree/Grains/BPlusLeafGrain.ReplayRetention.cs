@@ -59,6 +59,16 @@ internal sealed partial class BPlusLeafGrain
     private TaskCompletionSource? _replayRetainedSignal;
 
     /// <summary>
+    /// True while this activation's ordinary (not retained) replay is parked
+    /// in the replay permit queue. A caller that joins the barrier while it is
+    /// set is refused fast (issue #6523).
+    /// </summary>
+    private bool _replayParkedForPermit;
+
+    /// <summary>Test-only: whether this activation's replay is parked in the permit queue.</summary>
+    internal bool ReplayParkedForPermitForTest => _replayParkedForPermit;
+
+    /// <summary>
     /// Set when this activation's retained replay aged out, so the barrier's
     /// refusal handling does not report the refusal its callers already had.
     /// </summary>

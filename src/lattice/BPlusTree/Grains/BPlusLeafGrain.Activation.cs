@@ -2275,17 +2275,34 @@ internal sealed partial class BPlusLeafGrain
                     // Only a leaf that actually queues declares the pages it will
                     // read (issue #5877, condition DT1); one admitted at once
                     // records its position with its first read.
-                    if (gate.CurrentCount == 0)
-                        await DeclareReplayDemandAsync(options);
-
                     try
                     {
-                        await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+                        // Issue #6523. A replay that genuinely parks in the
+                        // permit queue refuses its callers fast rather than
+                        // holding them inline in their non-reentrant leaf turns.
+                        if (gate.CurrentCount == 0)
+                        {
+                            MarkReplayParkedForPermit();
+                            await DeclareReplayDemandAsync(options);
+                        }
+
+                        try
+                        {
+                            var permitWait = gate.WaitAsync(cancellationToken);
+                            if (!permitWait.IsCompleted)
+                                MarkReplayParkedForPermit();
+
+                            await permitWait.ConfigureAwait(true);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled);
+                            throw;
+                        }
                     }
-                    catch (OperationCanceledException)
+                    finally
                     {
-                        RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled);
-                        throw;
+                        _replayParkedForPermit = false;
                     }
 
                     RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitAcquired);
