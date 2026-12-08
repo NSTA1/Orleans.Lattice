@@ -1947,6 +1947,16 @@ internal sealed partial class BPlusLeafGrain
     /// leaf counts. Their audit trees, history views, and usage ledgers grow with traffic,
     /// and stay gated.
     /// </para>
+    /// <para>
+    /// The backup catalog and the runtime replication configuration are control-plane reads
+    /// of the same kind (#6483): after a silo loss the catalog's leaves were refused
+    /// admission on the wait_exceeded arm hundreds of times, so backup listing failed for as
+    /// long as user-tree replays held the queue. Both are bounded: the replication
+    /// configuration is a single OR-Map key, and the catalog holds one small manifest row per
+    /// backup, so a few leaves even for a long backup history. The backup artifact store,
+    /// the catalog's history and index views, and the replication logs and queues grow with
+    /// data, and stay gated.
+    /// </para>
     /// </summary>
     internal static bool IsReplayGateExempt(string? treeId)
     {
@@ -1973,7 +1983,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// The control-plane policy trees whose leaves replay outside the per-silo replay gate
     /// (#6483); see <see cref="IsReplayGateExempt"/>. The names are owned by the membership,
-    /// auth, apps, and tenancy packages and are part of their persisted format.
+    /// auth, apps, tenancy, backup, and replication packages and are part of their persisted
+    /// format.
     /// </summary>
     internal static readonly string[] ControlPlaneReplayGateExemptTreeIds =
     [
@@ -1982,6 +1993,8 @@ internal sealed partial class BPlusLeafGrain
         LatticeTenantAdminScope.PlatformScopeId,
         LatticeConstants.AppRegistryTreePrefix + "registry",
         LatticeConstants.TenantRegistryTreePrefix + "registry",
+        "sys-backup-catalog",
+        "sys-replication-config",
     ];
 
     /// <summary>
