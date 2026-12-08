@@ -233,7 +233,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
         }
 
         state.State.FenceHeldForDecommissionedSource = true;
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await PersistStateAsync().ConfigureAwait(true);
         return true;
     }
 
@@ -255,7 +255,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
             state.State.FenceHeldForDecommissionedSource = true;
             try
             {
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
             }
             catch
             {
@@ -288,7 +288,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
         state.State.Phase = LatticeBootstrapState.RequestingSnapshot;
         try
         {
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
         catch
         {
@@ -356,7 +356,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
                 || siblingsBefore != state.State.PendingSiblingBoundaries.Count)
             {
                 state.State.PendingCrossTreeBarriers = undecided;
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
             }
 
             Logger.LogDebug(
@@ -422,7 +422,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
         }
 
         state.State.SiblingReseedsRequested.Add(siblingTreeName);
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await PersistStateAsync().ConfigureAwait(true);
     }
 
     /// <inheritdoc />
@@ -448,7 +448,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
         state.State.Phase = LatticeBootstrapState.RequestingSnapshot;
         try
         {
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
         catch
         {
@@ -576,7 +576,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
                     // boundary. Back off before asking for another export, which
                     // must open after the boundary rather than merely repeat it.
                     state.State.SiblingBoundariesSinceUtcTicks = DateTime.UtcNow.Ticks;
-                    await state.WriteStateAsync().ConfigureAwait(true);
+                    await PersistStateAsync().ConfigureAwait(true);
                     continue;
                 }
             }
@@ -607,7 +607,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
 
                 try
                 {
-                    await state.WriteStateAsync().ConfigureAwait(true);
+                    await PersistStateAsync().ConfigureAwait(true);
                 }
                 catch
                 {
@@ -620,13 +620,13 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
                     if (!await coordinator.RefreshStuckSiblingImportAsync(sourceClusterId, TreeName).ConfigureAwait(true))
                     {
                         state.State.SiblingRefreshesRequested.Remove(sibling);
-                        await state.WriteStateAsync().ConfigureAwait(true);
+                        await PersistStateAsync().ConfigureAwait(true);
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     state.State.SiblingRefreshesRequested.Remove(sibling);
-                    await state.WriteStateAsync().ConfigureAwait(true);
+                    await PersistStateAsync().ConfigureAwait(true);
                     Logger.LogDebug(ex, "The request to refresh stuck sibling import '{Sibling}' failed; retried on a later tick", sibling);
                 }
 
@@ -672,7 +672,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain
             state.State.SiblingReseedsRequested.Remove(sibling);
             try
             {
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
             }
             catch (Exception writeException)
             {

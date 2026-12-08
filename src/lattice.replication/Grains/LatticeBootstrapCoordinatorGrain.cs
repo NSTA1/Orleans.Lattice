@@ -117,6 +117,31 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
     /// </summary>
     private long? _drainStartTimestamp;
 
+    /// <summary>
+    /// The snapshot drain started by a phase tick and still running, or
+    /// <see langword="null"/>. The drain is started and observed rather than
+    /// awaited inside the tick (issue #6511): under resize or remediation churn
+    /// its per-entry applies and retry backoff held this non-reentrant grain's
+    /// turn for many minutes, so every <c>BootstrapForReseedAsync</c>,
+    /// <c>RetryOwedReconcileAsync</c> and keepalive call queued behind it timed
+    /// out and a source's re-seed request was never recorded.
+    /// </summary>
+    private Task? _drainInFlight;
+
+    /// <summary>
+    /// Serialises <see cref="PersistStateAsync"/>. A drain left running across
+    /// ticks interleaves with request turns at its await points, so two state
+    /// writes could otherwise be outstanding at once and conflict on the etag.
+    /// </summary>
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
+
+    /// <summary>
+    /// How long a phase tick waits on an in-flight snapshot drain before
+    /// returning the turn. Bounded so request calls queue behind at most this
+    /// much. Settable for unit tests.
+    /// </summary>
+    internal TimeSpan DrainObservationWindow { get; set; } = TimeSpan.FromSeconds(1);
+
     private string TreeName => Context.GrainId.Key.ToString() ?? "";
 
     /// <inheritdoc />
@@ -251,7 +276,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             OwedRetryInitialDelay.Ticks << Math.Min(attempts, 16)));
         state.State.OwedRetryAttemptsBySource[sourceClusterId] = attempts + 1;
         state.State.OwedRetryNotBeforeTicksBySource[sourceClusterId] = now + delay.Ticks;
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await PersistStateAsync().ConfigureAwait(true);
 
         await BootstrapAsync(sourceClusterId, cancellationToken).ConfigureAwait(true);
     }
@@ -343,7 +368,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             requests[sourceClusterId] = reseedAfterEpoch;
             try
             {
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
             }
             catch
             {
@@ -515,7 +540,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         }
         try
         {
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
         catch
         {
@@ -579,6 +604,15 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
 
         try
         {
+            // A drain started by an earlier tick is observed first; a fault
+            // surfaces here and takes the catch below exactly as an inline
+            // drain's would.
+            if (_drainInFlight is not null)
+            {
+                await ObserveDrainAsync().ConfigureAwait(true);
+                return;
+            }
+
             if (state.State.UseShadowCopy
                 && (state.State.Phase is LatticeBootstrapState.RequestingSnapshot
                     or LatticeBootstrapState.ApplyingSnapshot
@@ -592,7 +626,13 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             {
                 case LatticeBootstrapState.RequestingSnapshot:
                 case LatticeBootstrapState.ApplyingSnapshot:
-                    await DrainSnapshotAsync().ConfigureAwait(true);
+                    _drainInFlight = DrainSnapshotAsync();
+                    _ = _drainInFlight.ContinueWith(
+                        static t => _ = t.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                    await ObserveDrainAsync().ConfigureAwait(true);
                     break;
 
                 case LatticeBootstrapState.IncrementalHandoff:
@@ -605,7 +645,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
                 default:
                     // Terminal / unexpected - stop the pump.
                     state.State.InProgress = false;
-                    await state.WriteStateAsync().ConfigureAwait(true);
+                    await PersistStateAsync().ConfigureAwait(true);
                     await CompleteCoordinatorAsync().ConfigureAwait(true);
                     break;
             }
@@ -726,7 +766,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             bool persisted;
             try
             {
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
                 persisted = true;
             }
             catch (Exception writeEx)
@@ -809,7 +849,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         state.State.Phase = LatticeBootstrapState.RequestingSnapshot;
         try
         {
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
         catch
         {
@@ -837,7 +877,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         state.State.Phase = LatticeBootstrapState.IncrementalHandoff;
         try
         {
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
         catch
         {
@@ -904,7 +944,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
 
         try
         {
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
         catch
         {
@@ -1159,7 +1199,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             state.State.ShadowCopyTreeId = destination;
             try
             {
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
             }
             catch
             {
@@ -1179,7 +1219,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             state.State.ShadowCopyCutoverComplete = true;
             try
             {
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
             }
             catch
             {
@@ -1282,7 +1322,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         state.State.FencedShardIndices = shards.ShardIndices;
         try
         {
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
         catch
         {
@@ -1303,7 +1343,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         if (!state.State.ImportApplied)
         {
             await LiftReadFenceAsync().ConfigureAwait(true);
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
 
         Logger.LogInformation(
@@ -1337,13 +1377,49 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         await LiftReadFenceAsync().ConfigureAwait(true);
         var wasRedriving = state.State.InProgress;
         state.State.InProgress = false;
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await PersistStateAsync().ConfigureAwait(true);
         if (wasRedriving)
         {
             await CompleteCoordinatorAsync().ConfigureAwait(true);
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Waits at most <see cref="DrainObservationWindow"/> on the in-flight drain.
+    /// When it has finished, clears it and awaits it so a fault propagates.
+    /// </summary>
+    private async Task ObserveDrainAsync()
+    {
+        var drain = _drainInFlight!;
+        if (!drain.IsCompleted && DrainObservationWindow > TimeSpan.Zero)
+        {
+            using var cts = new CancellationTokenSource();
+            var winner = await Task.WhenAny(drain, Task.Delay(DrainObservationWindow, cts.Token)).ConfigureAwait(true);
+            if (winner == drain) cts.Cancel();
+        }
+
+        if (!drain.IsCompleted) return;
+        _drainInFlight = null;
+        await drain.ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// Writes the persistent state, serialised against every other write on this
+    /// activation (see <see cref="_writeGate"/>).
+    /// </summary>
+    private async Task PersistStateAsync()
+    {
+        await _writeGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            await state.WriteStateAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
     }
 
     /// <summary>
@@ -1606,7 +1682,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             state.State.Phase = LatticeBootstrapState.ApplyingSnapshot;
             pivotedToApplying = true;
         }
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await PersistStateAsync().ConfigureAwait(true);
 
         // Issue #4549. Installed before the drain, and only once the import is
         // recorded. A failed shadow import discards its copy and clears this
@@ -1773,7 +1849,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
 
             if (++sinceLastPersist >= CursorPersistEntryInterval)
             {
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
                 sinceLastPersist = 0;
             }
         }
@@ -1904,7 +1980,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         }
 
         state.State.Phase = LatticeBootstrapState.IncrementalHandoff;
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await PersistStateAsync().ConfigureAwait(true);
 
         Logger.LogInformation(
             "Bootstrap phase transition for tree '{TreeName}' from source '{SourceClusterId}': ApplyingSnapshot -> IncrementalHandoff (LastAppliedHlc={LastAppliedHlc})",
@@ -2422,7 +2498,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
 
             state.State.PoisonSettleOriginClusterId = sourceClusterId;
             state.State.PoisonSettleTransactionIds = poisoned.Distinct().ToList();
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await PersistStateAsync().ConfigureAwait(true);
         }
     }
 
@@ -2622,7 +2698,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             state.State.ShadowCopyCutoverComplete = true;
             try
             {
-                await state.WriteStateAsync().ConfigureAwait(true);
+                await PersistStateAsync().ConfigureAwait(true);
             }
             catch
             {
@@ -2807,7 +2883,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
                 }
             }
         }
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await PersistStateAsync().ConfigureAwait(true);
 
         // Terminal duration recording: outcome=live. Reset the anchor
         // so a subsequent re-bootstrap on the same activation does not
