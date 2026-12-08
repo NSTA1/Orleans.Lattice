@@ -737,9 +737,12 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// <see cref="LatticeMetrics.ProviderRetryExhausted"/>, so an
     /// already-durable write neither fails the caller nor escalates the
     /// WAL saturation classifier. A 409 against the rows of an earlier batch
-    /// at the same start that never committed (no manifest row) reclaims
-    /// those rows and resubmits once (<see cref="TryReclaimUncommittedOccupantAsync"/>,
-    /// #6537); any other 409 still surfaces as a hard failure.
+    /// at the same start that this instance recorded as its own failed batch
+    /// and that never committed (no manifest row) reclaims those rows and
+    /// resubmits once (<see cref="TryReclaimUncommittedOccupantAsync"/>,
+    /// #6537); any other 409 - including one against an uncommitted batch
+    /// another writer may still have in motion (#5799) - still surfaces as a
+    /// hard failure.
     /// </para>
     /// Internal (callers in <see cref="AppendBatchAsync"/> and
     /// <see cref="AppendEncodedBatchAsync"/> share a single timed
@@ -800,10 +803,11 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
                     // replay by reading the resident batch-sentinel row back
                     // and confirming its hash + entry count match what this
                     // call tried to write (an O(1) proof that the whole batch
-                    // committed byte-identically). Otherwise, an occupant with
-                    // no manifest row is uncommitted garbage nothing can read,
-                    // so its rows are reclaimed and the batch resubmitted, at
-                    // most once. An occupant that is committed - or whose
+                    // committed byte-identically). Otherwise, an occupant this
+                    // instance recorded as its own failed batch and that has no
+                    // manifest row is uncommitted garbage nothing can read, so
+                    // its rows are reclaimed and the batch resubmitted, at most
+                    // once; a foreign occupant is refused (#5799). An occupant that is committed - or whose
                     // state cannot be read - is a genuine offset collision /
                     // upstream corruption, so we surface the original failure
                     // loudly rather than masking it. This mirrors the
@@ -1045,12 +1049,16 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// occupies the same start offset as the batch this call is writing
     /// (#6537). An append that failed, was abandoned, or was refused leaves
     /// its phase-1 entry rows durable with no manifest row; reconcile only
-    /// reclaims batches it recorded as failed, so once the shard's writer
-    /// re-reads TAIL and reissues those offsets with different content the
-    /// new phase-1 insert collides with garbage nothing can ever read.
+    /// reclaims recorded failed batches at or below the resulting TAIL, so once
+    /// the shard's writer re-reads TAIL and reissues those offsets with
+    /// different content the new phase-1 insert collides with garbage nothing
+    /// can ever read.
     /// <para>
-    /// The occupant is reclaimed only when it is provably uncommitted: the
-    /// manifest row for its start is absent, and this instance has no
+    /// The occupant is reclaimed only when it is provably this instance's own
+    /// and uncommitted: its start is recorded in this instance's failed-batch
+    /// set (an unrecorded occupant may be another writer's batch still in
+    /// motion, which must be refused, #5799), the manifest row for its start
+    /// is absent, and this instance has no
     /// phase-2 commit or abandoned submit in flight on the shard that could
     /// still record it. The caller holds the exclusive overlap claim on the
     /// range, so no other append on this instance targets the same start.
@@ -1082,6 +1090,15 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             return false;
         }
 
+        // Ownership: only rows this instance wrote and whose commit it saw fail are
+        // reclaimable. Any other uncommitted occupant may be a batch another
+        // writer still has in motion, so it is refused (issue #5799).
+        var failedBatches = GetShardActivity(manifestPartitionKey).FailedBatches;
+        if (!failedBatches.TryRemove(first.Offset, out var recordedEnd))
+        {
+            return false;
+        }
+
         try
         {
             var manifest = await TryReadEntityAsync(
@@ -1091,7 +1108,8 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
                 cancellationToken).ConfigureAwait(false);
             if (manifest is not null)
             {
-                // The occupant is committed: a genuine offset collision.
+                // The occupant is committed: a genuine offset collision. Reconcile
+                // keeps the committed batch, so the record is simply retired.
                 return false;
             }
 
@@ -1102,6 +1120,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         }
         catch (RequestFailedException)
         {
+            failedBatches.Add(first.Offset, recordedEnd);
             return false;
         }
     }

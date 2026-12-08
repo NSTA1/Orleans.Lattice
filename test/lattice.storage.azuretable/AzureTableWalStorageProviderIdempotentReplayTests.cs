@@ -515,15 +515,24 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
         return table;
     }
 
-    [Test]
-    public async Task SubmitPhaseOneAsync_reclaims_an_uncommitted_divergent_occupant_and_resubmits()
+    private void RecordOwnFailedBatch(AzureTableWalStorageProvider sut, IReadOnlyList<TableTransactionAction> actions)
     {
-        // #6537: a never-committed append left phase-1 rows at start 359 with
-        // no manifest row; the writer reissued the offsets with new content.
-        // The occupant is unreadable garbage, so it is reclaimed and the batch
-        // lands instead of failing the append with a 409.
+        var start = ((AzureTableWalEntity)actions[0].Entity).Offset;
+        sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex))
+            .FailedBatches.Add(start, start + actions.Count - 1);
+    }
+
+    [Test]
+    public async Task SubmitPhaseOneAsync_reclaims_its_own_failed_uncommitted_occupant_and_resubmits()
+    {
+        // #6537: this instance's own earlier append landed phase-1 rows at start
+        // 359, its commit failed (recorded in FailedBatches) and no manifest row
+        // exists; the writer reissued the offsets with new content. The occupant
+        // is provably this instance's dead batch, so it is reclaimed and the new
+        // batch lands instead of failing the append with a 409.
         await using var sut = CreateProvider();
         var actions = BuildBatchActions(firstOffset: 359, count: 2);
+        RecordOwnFailedBatch(sut, actions);
         var submitted = new List<List<TableTransactionAction>>();
         var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
 
@@ -541,12 +550,34 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
     }
 
     [Test]
+    public void SubmitPhaseOneAsync_rethrows_409_without_deleting_an_uncommitted_occupant_it_does_not_own()
+    {
+        // An uncommitted occupant this instance never recorded as its own failed
+        // batch may be another writer's batch still in motion (#5799): refused,
+        // never deleted.
+        var sut = CreateProvider();
+        var actions = BuildBatchActions(firstOffset: 362, count: 2);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
+
+        Assert.That(
+            async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
+            Throws.TypeOf<RequestFailedException>()
+                .With.Property(nameof(RequestFailedException.Status))
+                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+        Assert.That(
+            submitted.SelectMany(b => b).Any(a => a.ActionType == TableTransactionActionType.Delete),
+            Is.False);
+    }
+
+    [Test]
     public void SubmitPhaseOneAsync_rethrows_409_without_deleting_when_the_divergent_occupant_is_committed()
     {
         // A committed occupant (its manifest row exists) is a genuine offset
         // collision: its rows are live data and must never be reclaimed.
         var sut = CreateProvider();
         var actions = BuildBatchActions(firstOffset: 360, count: 2);
+        RecordOwnFailedBatch(sut, actions);
         var submitted = new List<List<TableTransactionAction>>();
         var table = CreateDivergentOccupantTable(actions, manifestPresent: true, conflictingSubmits: 1, submitted);
 
@@ -567,6 +598,7 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
         // surfaced, not looped on.
         var sut = CreateProvider();
         var actions = BuildBatchActions(firstOffset: 361, count: 2);
+        RecordOwnFailedBatch(sut, actions);
         var submitted = new List<List<TableTransactionAction>>();
         var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: int.MaxValue, submitted);
 
