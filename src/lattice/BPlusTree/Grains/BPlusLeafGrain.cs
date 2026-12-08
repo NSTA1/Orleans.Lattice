@@ -4424,7 +4424,7 @@ internal sealed partial class BPlusLeafGrain(
         // here rather than let each row re-walk the whole tree to rediscover it.
         var predicateFastPath = predicate is not null && LatticePredicateEvaluator.IsFastPathEligible(predicate.Value);
 
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseWhileParkedForPermit: true);
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var startTicks = Stopwatch.GetTimestamp();
@@ -4577,7 +4577,7 @@ internal sealed partial class BPlusLeafGrain(
         // here rather than let each row re-walk the whole tree to rediscover it.
         var predicateFastPath = predicate is not null && LatticePredicateEvaluator.IsFastPathEligible(predicate.Value);
 
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseWhileParkedForPermit: true);
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var startTicks = Stopwatch.GetTimestamp();

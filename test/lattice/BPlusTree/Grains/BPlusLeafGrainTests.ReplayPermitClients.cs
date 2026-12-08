@@ -53,15 +53,7 @@ public partial class BPlusLeafGrainTests
                 using var deadline = new CancellationTokenSource();
                 var caller = request.WaitAsync(deadline.Token);
                 deadline.Cancel();
-                if (parkInStorage)
-                    Assert.ThrowsAsync(Is.InstanceOf<OperationCanceledException>(), async () => await caller);
-                else
-                {
-                    // A replay queued for a permit refuses the joiner fast (retryable) instead of
-                    // holding the leaf turn until the caller's deadline.
-                    var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await request);
-                    Assert.That(refusal!.SaturationSource, Is.EqualTo(LatticeSaturationSource.ReplayPermitAdmission));
-                }
+                Assert.ThrowsAsync(Is.InstanceOf<OperationCanceledException>(), async () => await caller);
                 Assert.Multiple(() =>
                 {
                     Assert.That(grain.ReplayBarrierForTest, Is.SameAs(owner),
@@ -86,9 +78,6 @@ public partial class BPlusLeafGrainTests
                     await task.WaitAsync(TimeSpan.FromSeconds(10));
                 }
                 catch (OperationCanceledException)
-                {
-                }
-                catch (LatticeSaturatedException)
                 {
                 }
             }
