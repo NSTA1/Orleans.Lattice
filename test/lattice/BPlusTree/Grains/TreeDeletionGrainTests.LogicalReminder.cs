@@ -113,11 +113,15 @@ public partial class TreeDeletionGrainTests
     [Test]
     public async Task Recovery_of_partially_applied_delegated_delete_unmarks_every_shard()
     {
-        var (grain, state, _, factory, _) = CreateGrain();
+        var h = CreateTimedGrain();
+        var (grain, state, factory) = (h.Grain, h.State, h.Factory);
         var failedShard = factory.GetGrain<IShardRootGrain>($"{TreeId}/1");
         failedShard.MarkDeletedAsync().ThrowsAsync(new IOException("mark response lost"));
-        Assert.ThrowsAsync<IOException>(() => grain.DeleteDelegatedAsync());
-        Assert.That(state.State.IsDeleted, Is.False);
+
+        // The deletion is recorded and the faulted shard teardown is owed, not
+        // surfaced to the caller (issue #6517).
+        await grain.DeleteDelegatedAsync();
+        Assert.That(state.State.SoftDeleteTeardownPending, Is.True);
         Assert.That(await grain.IsPhysicalDeletedAsync(), Is.True);
 
         await grain.RecoverPhysicalAsync();
