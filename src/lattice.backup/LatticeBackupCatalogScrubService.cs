@@ -53,9 +53,12 @@ internal sealed class LatticeBackupCatalogScrubService(
         // does not mutate the collection being enumerated.
         //
         // A catalog leaf whose WAL replay outlasts its wait budget throws a
-        // TimeoutException while the replay keeps running (issue #6493), so the
-        // walk restarts after a backoff and skips the rows it already probed; only
-        // an exhausted bound fails the scrub.
+        // TimeoutException while the replay keeps running (issue #6493), and a
+        // read of the catalog or the sink abandoned under WAL saturation throws the
+        // retryable LatticeSaturatedException (issue #6531). Either way the walk
+        // restarts after a backoff and skips the rows it already probed; only an
+        // exhausted bound fails the scrub. A row counts as probed only once its
+        // probe returns, so a probe that faulted is re-run rather than skipped.
         var probed = new HashSet<string>(StringComparer.Ordinal);
         for (var attempt = 1; ; attempt++)
         {
@@ -63,14 +66,15 @@ internal sealed class LatticeBackupCatalogScrubService(
             {
                 await foreach (var manifest in _catalog.ListAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    if (!probed.Add(manifest.Id))
+                    if (probed.Contains(manifest.Id))
                     {
                         continue;
                     }
 
+                    var resolution = await _sink.ProbeAsync(manifest.Id, cancellationToken).ConfigureAwait(false);
+                    probed.Add(manifest.Id);
                     scanned++;
 
-                    var resolution = await _sink.ProbeAsync(manifest.Id, cancellationToken).ConfigureAwait(false);
                     if (!resolution.IsResolvable)
                     {
                         orphans.Add(manifest);
@@ -86,7 +90,8 @@ internal sealed class LatticeBackupCatalogScrubService(
 
                 break;
             }
-            catch (TimeoutException) when (attempt < MaxCatalogWalkAttempts && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is TimeoutException or LatticeSaturatedException
+                && attempt < MaxCatalogWalkAttempts && !cancellationToken.IsCancellationRequested)
             {
                 await Task.Delay(_walkRetryBackoff * attempt, cancellationToken).ConfigureAwait(false);
             }
