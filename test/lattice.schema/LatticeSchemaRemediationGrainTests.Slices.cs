@@ -491,4 +491,57 @@ public partial class LatticeSchemaRemediationGrainTests
         yield return new KeyValuePair<string, byte[]>("k2", Utf8("{\"a\":2}"));
         yield return new KeyValuePair<string, byte[]>("k3", Utf8("{\"a\":3}"));
     }
+
+    [Test]
+    public async Task RunSliceAsync_with_a_destination_write_that_hangs_returns_in_progress_and_the_next_call_observes_the_same_slice()
+    {
+        // Issue #6519: a slow destination write held the non-reentrant coordinator turn
+        // past the grain call timeout. The slice now runs in flight, so the call returns
+        // after a bounded window and a later call picks the same slice up.
+        var h = CreateGrain(FiveDocuments);
+        h.Grain.SliceObservationWindow = TimeSpan.FromMilliseconds(50);
+        await h.Grain.AcceptAsync(LatticeValueTransform.Passthrough(), JsonPolicy(), "op-hang");
+        while (h.State.State.Phase == LatticeSchemaRemediationPhase.DryRun)
+        {
+            await h.Grain.RunSliceAsync("op-hang");
+        }
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writes = 0;
+        h.Destination.SetAsync(Arg.Any<string>(), Arg.Any<byte[]>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                Interlocked.Increment(ref writes);
+                return release.Task;
+            });
+
+        var first = h.Grain.RunSliceAsync("op-hang");
+        var finished = await Task.WhenAny(first, Task.Delay(TimeSpan.FromSeconds(10)));
+        Assert.That(finished, Is.SameAs(first), "the slice call must not wait on the hung destination write");
+        var stalled = await first;
+        var second = await h.Grain.RunSliceAsync("op-hang");
+        var status = await h.Grain.GetStatusAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stalled.Report.InProgress, Is.True);
+            Assert.That(stalled.Report.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Build));
+            Assert.That(second.Report.InProgress, Is.True);
+            Assert.That(status.InProgress, Is.True);
+            Assert.That(Volatile.Read(ref writes), Is.EqualTo(1), "the second call observed the slice rather than starting another");
+        });
+
+        release.SetResult();
+        LatticeSchemaRemediationReport report = second.Report;
+        for (var i = 0; i < 200 && report.InProgress; i++)
+        {
+            report = (await h.Grain.RunSliceAsync("op-hang")).Report;
+        }
+
+        Assert.That(report.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Completed));
+        foreach (var (key, _) in FiveDocuments)
+        {
+            await h.Destination.Received(1).SetAsync(key, Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        }
+    }
 }

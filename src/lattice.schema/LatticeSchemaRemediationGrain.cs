@@ -241,12 +241,32 @@ internal sealed class LatticeSchemaRemediationGrain(
         return AcceptVersionMigrationCoreAsync(schemaId, targetVersion, operationId);
     }
 
+    /// <summary>
+    /// The slice a <see cref="RunSliceAsync(string)"/> call started and that is still
+    /// running, or <see langword="null"/> (issue #6519). A slice is started and
+    /// observed rather than awaited inside the call: under a saturated WAL one
+    /// destination <c>SetManyAsync</c> or discard <c>DeleteTreeAsync</c> can outlive
+    /// the grain call timeout, and awaited inline it held this non-reentrant grain's
+    /// turn for that long, so every later slice call queued behind it and timed out
+    /// too. Its continuations run between turns on the activation scheduler; every
+    /// verb that writes the state first observes it (<see cref="AwaitSliceInFlightAsync"/>)
+    /// or declines while it runs, so its writes never overlap another's.
+    /// </summary>
+    private Task? _sliceInFlight;
+
+    /// <summary>
+    /// How long one <see cref="RunSliceAsync(string)"/> call waits on its slice before
+    /// it returns the turn with the remediation's published progress, leaving the
+    /// slice running for the next call to observe. Well inside the grain call timeout,
+    /// so a slow slice no longer times its caller out. Settable for unit tests.
+    /// </summary>
+    internal TimeSpan SliceObservationWindow { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <inheritdoc />
     public async Task<SchemaRemediationSlice> RunSliceAsync()
     {
         EnsureControlPlaneOrigin();
-        await RunSliceCoreAsync();
-        return new SchemaRemediationSlice(GetStatus(), state.State.InProgress ? state.State.PhaseTotal : null);
+        return await RunOrObserveSliceAsync();
     }
 
     /// <inheritdoc />
@@ -258,17 +278,98 @@ internal sealed class LatticeSchemaRemediationGrain(
             && !string.Equals(state.State.OperationId, operationId, StringComparison.Ordinal))
         {
             // Another operation's remediation: the caller does not follow it.
-            return new SchemaRemediationSlice(GetStatus(), null);
+            return new SchemaRemediationSlice(PublishedStatus, null);
         }
 
-        await RunSliceCoreAsync();
-        return new SchemaRemediationSlice(GetStatus(), state.State.InProgress ? state.State.PhaseTotal : null);
+        return await RunOrObserveSliceAsync();
+    }
+
+    /// <summary>
+    /// Starts a slice, or observes the one an earlier call started, for at most
+    /// <see cref="SliceObservationWindow"/>. A finished slice is cleared and awaited,
+    /// so its fault reaches the caller exactly as an inline slice's did; one still
+    /// running leaves the call with the last durable progress.
+    /// </summary>
+    private async Task<SchemaRemediationSlice> RunOrObserveSliceAsync()
+    {
+        if (_sliceInFlight is null)
+        {
+            var slice = RunSliceCoreAsync();
+            if (slice.IsCompleted)
+            {
+                await slice;
+                return CurrentSlice();
+            }
+
+            _sliceInFlight = slice;
+            _ = slice.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        var inFlight = _sliceInFlight;
+        if (!inFlight.IsCompleted && SliceObservationWindow > TimeSpan.Zero)
+        {
+            using var cts = new CancellationTokenSource();
+            var winner = await Task.WhenAny(inFlight, Task.Delay(SliceObservationWindow, cts.Token));
+            if (winner == inFlight)
+            {
+                cts.Cancel();
+            }
+        }
+
+        if (!inFlight.IsCompleted)
+        {
+            var published = PublishedStatus;
+            return new SchemaRemediationSlice(published, published.InProgress ? state.State.PhaseTotal : null);
+        }
+
+        _sliceInFlight = null;
+        await inFlight;
+        return CurrentSlice();
+    }
+
+    private SchemaRemediationSlice CurrentSlice() =>
+        new(GetStatus(), state.State.InProgress ? state.State.PhaseTotal : null);
+
+    /// <summary>
+    /// Waits for the slice in flight, if any, to finish and clears it. A fault it ended
+    /// with is logged rather than rethrown when <paramref name="rethrow"/> is
+    /// <see langword="false"/>: the slice banked its progress before it faulted, so the
+    /// verb that observes it carries on from the durable state.
+    /// </summary>
+    private async Task AwaitSliceInFlightAsync(bool rethrow)
+    {
+        if (_sliceInFlight is not { } inFlight)
+        {
+            return;
+        }
+
+        try
+        {
+            await inFlight;
+        }
+        catch (Exception ex) when (!rethrow)
+        {
+            logger.LogWarning(
+                ex, "A schema remediation slice of tree '{TreeId}' faulted while it ran unobserved.", TreeId);
+        }
+        finally
+        {
+            if (ReferenceEquals(_sliceInFlight, inFlight))
+            {
+                _sliceInFlight = null;
+            }
+        }
     }
 
     /// <inheritdoc />
     public async Task RunRemediationPassAsync()
     {
         EnsureControlPlaneOrigin();
+        await AwaitSliceInFlightAsync(rethrow: false);
         if (!state.State.InProgress)
         {
             await ReleaseAliasAsync();
@@ -292,6 +393,14 @@ internal sealed class LatticeSchemaRemediationGrain(
             || state.State.Phase is not (LatticeSchemaRemediationPhase.DryRun or LatticeSchemaRemediationPhase.Build))
         {
             return GetStatus();
+        }
+
+        // A slice still running owns the state; let it bank its progress first, then
+        // re-check, since it may have moved the remediation on.
+        if (_sliceInFlight is not null)
+        {
+            await AwaitSliceInFlightAsync(rethrow: false);
+            return await CancelAsync(operationId);
         }
 
         using (LatticeAccessGateContext.EnterSystemOrigin())
@@ -320,6 +429,7 @@ internal sealed class LatticeSchemaRemediationGrain(
     {
         // Reject an uncompilable / non-linear regex here rather than mid-build.
         _ = CompiledSchemaPolicy.Compile(targetPolicy);
+        await AwaitSliceInFlightAsync(rethrow: false);
 
         if (state.State.InProgress)
         {
@@ -342,6 +452,7 @@ internal sealed class LatticeSchemaRemediationGrain(
     private async Task<LatticeSchemaRemediationReport> AcceptVersionMigrationCoreAsync(
         uint schemaId, uint targetVersion, string? operationId)
     {
+        await AwaitSliceInFlightAsync(rethrow: false);
         if (schemaRegistry is null)
         {
             throw new InvalidOperationException(
@@ -383,6 +494,7 @@ internal sealed class LatticeSchemaRemediationGrain(
     /// </summary>
     private async Task DriveToTerminalAsync()
     {
+        await AwaitSliceInFlightAsync(rethrow: false);
         while (state.State.InProgress)
         {
             await RunSliceCoreAsync();
@@ -471,10 +583,22 @@ internal sealed class LatticeSchemaRemediationGrain(
     /// </summary>
     private async Task WriteAndPublishStateAsync()
     {
-        var written = GetStatus();
-        await state.WriteStateAsync();
-        _publishedStatus = written;
+        // Serialised: a slice in flight resumes between other turns, so without the gate
+        // two etag-checked writes of this state could be outstanding at once.
+        await _writeGate.WaitAsync();
+        try
+        {
+            var written = GetStatus();
+            await state.WriteStateAsync();
+            _publishedStatus = written;
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
     }
+
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
 
     private LatticeSchemaRemediationReport GetStatus()
     {
