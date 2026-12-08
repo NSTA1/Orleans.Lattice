@@ -207,19 +207,34 @@ internal sealed partial class ViewMaintainerGrain
         // below would otherwise adopt it as the next view's live tree.
         generations.Add(state.State.ActiveGeneration + 1);
 
+        // Each generation is a distinct tree, so the deletes are issued together
+        // rather than one after another (issue #6529). A single DeleteTreeAsync can
+        // legitimately absorb several seconds (the tree-deletion grain observes its
+        // teardown before detaching it), and this runs inside the non-reentrant
+        // DecommissionAsync turn: serialising N generations summed those waits and
+        // a view that had rebuilt a few times outlived the caller's request timeout.
+        var deletes = new Task[generations.Count];
+        var index = 0;
         foreach (var generation in generations)
         {
-            var tree = grainFactory.GetGrain<ILattice>(GenerationTreeId(generation));
-            try
-            {
-                await tree.DeleteTreeAsync(cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "View '{ViewName}' failed to delete backing generation {Generation} during decommission; continuing teardown.", ViewName, generation);
-            }
+            deletes[index++] = DeleteBackingGenerationAsync(generation, cancellationToken);
         }
 
+        await Task.WhenAll(deletes);
+
         return generations.Max();
+    }
+
+    private async Task DeleteBackingGenerationAsync(long generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tree = grainFactory.GetGrain<ILattice>(GenerationTreeId(generation));
+            await tree.DeleteTreeAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "View '{ViewName}' failed to delete backing generation {Generation} during decommission; continuing teardown.", ViewName, generation);
+        }
     }
 }
