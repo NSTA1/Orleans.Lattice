@@ -736,8 +736,10 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// <see cref="LatticeMetrics.ProviderIdempotentReplays"/> instead of
     /// <see cref="LatticeMetrics.ProviderRetryExhausted"/>, so an
     /// already-durable write neither fails the caller nor escalates the
-    /// WAL saturation classifier. A 409 that is not a clean replay still
-    /// surfaces as a hard failure.
+    /// WAL saturation classifier. A 409 against the rows of an earlier batch
+    /// at the same start that never committed (no manifest row) reclaims
+    /// those rows and resubmits once (<see cref="TryReclaimUncommittedOccupantAsync"/>,
+    /// #6537); any other 409 still surfaces as a hard failure.
     /// </para>
     /// Internal (callers in <see cref="AppendBatchAsync"/> and
     /// <see cref="AppendEncodedBatchAsync"/> share a single timed
@@ -766,6 +768,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var maxRetries = Math.Max(0, _options.PhaseOneTransientRetryMaxAttempts);
         var transientAttempt = 0;
         var clientAbandonedAttempts = 0;
+        var reclaimedDivergentOccupant = false;
 
         try
         {
@@ -786,22 +789,28 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
                     // The resend then collides with the rows the first attempt
                     // durably wrote and the service returns 409
                     // EntityAlreadyExists. Because a WAL batch partition is
-                    // keyed by (treeId, shardIndex, firstOffset) and offsets
-                    // are allocated by a single writer, the only legitimate
-                    // cause of a 409 on this path is such a replay: the prior
-                    // write is already durable, so the batch is a no-op
-                    // success. We prove that by reading the resident
-                    // batch-sentinel row back and confirming its hash + entry
-                    // count match what this call tried to write (an O(1) proof
-                    // that the whole batch committed byte-identically). A
-                    // mismatch - or a row that is absent - is NOT a clean
-                    // replay; it indicates a genuine offset collision /
+                    // keyed by (treeId, shardIndex, firstOffset), a 409 here
+                    // is either such a replay (the prior write is already
+                    // durable, so the batch is a no-op success) or the rows of
+                    // an earlier batch at the same start that never committed:
+                    // an append that failed, was abandoned, or was refused
+                    // leaves its phase-1 rows behind without a manifest row,
+                    // and once the shard's writer re-reads TAIL it reissues
+                    // those offsets with different content (#6537). We prove a
+                    // replay by reading the resident batch-sentinel row back
+                    // and confirming its hash + entry count match what this
+                    // call tried to write (an O(1) proof that the whole batch
+                    // committed byte-identically). Otherwise, an occupant with
+                    // no manifest row is uncommitted garbage nothing can read,
+                    // so its rows are reclaimed and the batch resubmitted, at
+                    // most once. An occupant that is committed - or whose
+                    // state cannot be read - is a genuine offset collision /
                     // upstream corruption, so we surface the original failure
                     // loudly rather than masking it. This mirrors the
                     // candidate row's long-standing Upsert(Replace) idempotency
                     // (see WriteCandidateRowAsync) which the phase-1 entry rows
-                    // previously lacked. An unprovable 409 is never retried, so
-                    // this loop cannot spin on a genuine collision.
+                    // previously lacked. The single reclaim bound means this
+                    // loop cannot spin on a genuine collision.
                     bool isReplay;
                     try
                     {
@@ -814,6 +823,16 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
                         // as "not a replay" and surface the original conflict as a
                         // hard failure rather than masking it.
                         isReplay = false;
+                    }
+
+                    if (!isReplay
+                        && !reclaimedDivergentOccupant
+                        && await TryReclaimUncommittedOccupantAsync(table, actions, treeId, shardIndex, cancellationToken).ConfigureAwait(false))
+                    {
+                        // The occupant was never committed, so nothing can read it;
+                        // its rows are gone and this batch is resubmitted once.
+                        reclaimedDivergentOccupant = true;
+                        continue;
                     }
 
                     if (!isReplay)
@@ -1020,6 +1039,72 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// targets a row that does not exist.
     /// </summary>
     private const int EntityNotFoundStatusCode = 404;
+
+    /// <summary>
+    /// Reclaims the phase-1 rows of an earlier, never-committed batch that
+    /// occupies the same start offset as the batch this call is writing
+    /// (#6537). An append that failed, was abandoned, or was refused leaves
+    /// its phase-1 entry rows durable with no manifest row; reconcile only
+    /// reclaims batches it recorded as failed, so once the shard's writer
+    /// re-reads TAIL and reissues those offsets with different content the
+    /// new phase-1 insert collides with garbage nothing can ever read.
+    /// <para>
+    /// The occupant is reclaimed only when it is provably uncommitted: the
+    /// manifest row for its start is absent, and this instance has no
+    /// phase-2 commit or abandoned submit in flight on the shard that could
+    /// still record it. The caller holds the exclusive overlap claim on the
+    /// range, so no other append on this instance targets the same start.
+    /// A read fault is not proof, so it yields <see langword="false"/> and
+    /// the caller surfaces the original conflict.
+    /// </para>
+    /// Internal so the regression test can drive it against a substituted
+    /// <see cref="TableClient"/> without standing up Azurite.
+    /// </summary>
+    /// <returns><see langword="true"/> when the occupant's rows were deleted
+    /// and the batch can be resubmitted.</returns>
+    internal async Task<bool> TryReclaimUncommittedOccupantAsync(
+        TableClient table,
+        IReadOnlyList<TableTransactionAction> actions,
+        string treeId,
+        int shardIndex,
+        CancellationToken cancellationToken)
+    {
+        if (actions.Count == 0 || actions[0].Entity is not AzureTableWalEntity first)
+        {
+            return false;
+        }
+
+        var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
+        if (_phaseTwoWorkers.TryGetValue(manifestPartitionKey, out var worker)
+            && (worker.OutstandingCommits.Active != 0 || worker.AbandonedSubmits.Active != 0))
+        {
+            // A local commit could still be about to record the occupant.
+            return false;
+        }
+
+        try
+        {
+            var manifest = await TryReadEntityAsync(
+                table,
+                manifestPartitionKey,
+                BuildManifestRowKey(first.Offset),
+                cancellationToken).ConfigureAwait(false);
+            if (manifest is not null)
+            {
+                // The occupant is committed: a genuine offset collision.
+                return false;
+            }
+
+            var filter =
+                $"PartitionKey eq '{Escape(first.PartitionKey)}' and RowKey ge '{EntryRowKeyPrefix}' and RowKey lt 'F'";
+            await DeletePartitionInChunksAsync(table, filter, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (RequestFailedException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Decides whether a <c>409 EntityAlreadyExists</c> surfaced by a

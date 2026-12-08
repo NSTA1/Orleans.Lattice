@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Storage - WAL appends recover from abandoned uncommitted rows.** An append that collides with rows left by an earlier failed, never-committed batch now reclaims them and retries once instead of failing with `EntityAlreadyExists`. ([#6537](https://github.com/NSTA1/Orleans.Lattice/issues/6537)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Backup - Catalogue scrub retries transient WAL saturation.** A catalogue scrub whose walk or orphan probe hits the retryable `LatticeSaturatedException` now backs off and resumes the walk within its existing bounded attempts instead of ending the operation `Failed`, and a row whose probe faulted is re-probed rather than skipped. ([#6531](https://github.com/NSTA1/Orleans.Lattice/issues/6531)) (`Orleans.Lattice.Backup`)
 - **Schema - Remediation restart no longer stalls on discard.** Restarting, refusing or cancelling a remediation now deletes the abandoned destination tree in the background, so a slow deletion no longer blocks the remediation. ([#6527](https://github.com/NSTA1/Orleans.Lattice/issues/6527)) (`Orleans.Lattice.Schema`)
 - **Views - Dropping a rebuilt view no longer times out.** Decommission now deletes every backing view-tree generation concurrently instead of one at a time, so a view rebuilt several times drops within the request timeout. ([#6529](https://github.com/NSTA1/Orleans.Lattice/issues/6529)) (`Orleans.Lattice`)
