@@ -125,12 +125,8 @@ public partial class TreeDeletionGrainTests
     [Test]
     public void DeleteRetiredPhysicalTree_reverts_the_retention_when_WriteStateAsync_throws()
     {
-        var (grain, state, _, factory, _) = CreateGrain();
-        factory.GetGrain<IShardRootGrain>($"{TreeId}/0").MarkDeletedAsync().Returns(_ =>
-        {
-            state.ThrowOnWrite = new InvalidOperationException("simulated storage failure");
-            return Task.CompletedTask;
-        });
+        var (grain, state, _, _, _) = CreateGrain();
+        FailTheWriteThatRecordsTheDeletion(state);
 
         Assert.ThrowsAsync<InvalidOperationException>(() => grain.DeleteRetiredPhysicalTreeAsync());
 

@@ -72,6 +72,10 @@ internal sealed partial class TreeDeletionGrain
     Task IGrainBase.OnActivateAsync(CancellationToken token)
     {
         _durable = CaptureDurable();
+
+        // Resume a soft-delete teardown the previous activation still owed.
+        if (state.State.SoftDeleteTeardownPending && !state.State.RecoverInProgress)
+            ArmTeardownTimer();
         return Task.CompletedTask;
     }
 

@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - Tree deletion returns promptly under load.** Deleting a tree, dropping a view, or deleting before a purge now returns once the deletion is durably recorded; the shard teardown finishes in the background instead of timing out the call. ([#6517](https://github.com/NSTA1/Orleans.Lattice/issues/6517)) (`Orleans.Lattice`)
 - **Replay - Backup catalog and replication config readable after a restart.** Their leaves now skip the shared replay gate like other control-plane trees, so backup listing and replication setup no longer fail while user-tree replays fill it. ([#6483](https://github.com/NSTA1/Orleans.Lattice/issues/6483)) (`Orleans.Lattice`)
 - **Azure Table storage - WAL reconcile waits for appends still claiming offsets.** An append now counts as in flight from before it claims its offset range, so a reconcile can no longer run past a flush that timed out mid-claim and later fail its phase-one write with a 409 conflict. ([#6501](https://github.com/NSTA1/Orleans.Lattice/issues/6501)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Schema - Remediation survives a bootstrap copy cutover.** A remediation whose source was replaced by a replication bootstrap copy now rebuilds over the published copy and completes, instead of failing as superseded. ([#6390](https://github.com/NSTA1/Orleans.Lattice/issues/6390)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)

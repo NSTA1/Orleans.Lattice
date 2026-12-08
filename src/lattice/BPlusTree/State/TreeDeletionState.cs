@@ -170,5 +170,15 @@ internal sealed class TreeDeletionState
     /// write that clears <see cref="IsDeleted"/>. A purge is refused while set.
     /// </summary>
     [Id(26)] public bool RecoverInProgress { get; set; }
+
+    /// <summary>
+    /// Whether a recorded soft delete still owes its teardown (issue #6517):
+    /// marking every shard deleted, stopping the tree's compaction and autonomic
+    /// loops, and publishing the deletion event. Set in the same write that
+    /// records the deletion, so the delete returns without waiting on that
+    /// fan-out; a grain timer anchored by the keepalive reminder finishes it and
+    /// clears the flag. Every step is idempotent, so a resume re-runs it whole.
+    /// </summary>
+    [Id(27)] public bool SoftDeleteTeardownPending { get; set; }
 }
 
