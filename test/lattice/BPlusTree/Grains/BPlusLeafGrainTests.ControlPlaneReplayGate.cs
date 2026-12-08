@@ -16,7 +16,10 @@ public partial class BPlusLeafGrainTests
     [TestCase("sys-auth-policy")]
     [TestCase("sys-app-registry")]
     [TestCase("sys-tenant-registry")]
+    [TestCase("sys-backup-catalog")]
+    [TestCase("sys-replication-config")]
     [TestCase("sys-membership-groups/resized/0123abcd")]
+    [TestCase("sys-backup-catalog/resized/0123abcd")]
     [TestCase(LatticeConstants.RegistryTreeId)]
     public void A_control_plane_tree_is_replay_gate_exempt(string treeId)
     {
@@ -30,6 +33,11 @@ public partial class BPlusLeafGrainTests
     [TestCase("sys-auth-audit")]
     [TestCase("sys-tenant-usage")]
     [TestCase("sys-app-trees")]
+    [TestCase("sys-backup-catalog-history")]
+    [TestCase("sys-backup-catalog-index")]
+    [TestCase("sys-backup-store")]
+    [TestCase("sys-backup-health")]
+    [TestCase("sys-replication-configx")]
     [TestCase("_lattice_replog_orders")]
     [TestCase("view-orders-by-status")]
     [TestCase("tenant-a/sys-membership-groups")]
@@ -38,9 +46,10 @@ public partial class BPlusLeafGrainTests
         Assert.That(BPlusLeafGrain.IsReplayGateExempt(treeId), Is.False);
     }
 
-    [Test]
+    [TestCase("sys-membership-groups")]
+    [TestCase("sys-backup-catalog")]
     [NonParallelizable]
-    public async Task A_membership_leaf_activates_while_every_replay_permit_is_taken()
+    public async Task A_control_plane_leaf_activates_while_every_replay_permit_is_taken(string controlPlaneTreeId)
     {
         BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
         var gate = (SemaphoreSlim?)null;
@@ -63,7 +72,7 @@ public partial class BPlusLeafGrainTests
 
             var (membershipLeaf, _, _, _) = CreateLeafForCoverageRepair(
                 persistedCheckpoint: -1L,
-                treeId: "sys-membership-groups",
+                treeId: controlPlaneTreeId,
                 maxConcurrentReplays: TimerAdmissionCeiling,
                 replayCoordinator: new GrowingWal().Coordinator);
             var (userLeaf, _, _, _) = CreateLeafForCoverageRepair(
@@ -94,7 +103,7 @@ public partial class BPlusLeafGrainTests
             Assert.Multiple(() =>
             {
                 Assert.That(membershipActivated, Is.True,
-                    "a membership leaf waited on the replay gate behind data-plane replays");
+                    $"a {controlPlaneTreeId} leaf waited on the replay gate behind data-plane replays");
                 Assert.That(userWaited, Is.True, "a user-tree leaf bypassed the replay gate");
             });
         }
