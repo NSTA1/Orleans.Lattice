@@ -459,6 +459,27 @@ internal sealed partial class BPlusLeafGrain
                     LatticeSaturationSource.ReplayPermitAdmission);
             }
 
+            // Issue #6497. After a silo loss the replay's dependency calls (the
+            // snapshot load, the coordinator reads) fail on activations cancelled
+            // or stranded on the dead silo. That is the same transient condition:
+            // the barrier is already disarmed, so surface retriable saturation and
+            // let the next request re-arm at once rather than failing as Internal.
+            // On a stopping host the cancelled surface is deliberate (the stop
+            // routing latch short-circuits the replay), so it is kept as is.
+            if (!cancellation.IsCancellationRequested
+                && ResolveStopRoutingLatch()?.IsStopping != true
+                && (barrier.IsCanceled || IsTransientReplayDependencyFault(barrier.Exception?.InnerException)))
+            {
+                var cause = barrier.Exception?.InnerException is { } fault
+                    ? DescribeTransientReplayDependencyFault(fault)
+                    : "a dependency call was cancelled";
+                throw new LatticeSaturatedException(
+                    $"Leaf '{context.GrainId}' could not complete its WAL replay: {cause}. " +
+                    "The next request re-arms the replay.",
+                    state.State.TreeId ?? string.Empty,
+                    LatticeSaturationSource.ReplayPermitAdmission);
+            }
+
             // Fails THIS REQUEST and leaves the activation usable (#2871
             // acceptance criterion 3).
             throw;
@@ -467,6 +488,37 @@ internal sealed partial class BPlusLeafGrain
         // Outside the disarming catch: a retained replay is still the live one.
         if (retainedWhileWaiting is not null)
             throw retainedWhileWaiting.Create();
+    }
+
+    /// <summary>
+    /// True when a replay fault is a dependency call that failed because its
+    /// target activation was cancelled or stranded on a lost silo (issue #6497):
+    /// a foreign <see cref="OperationCanceledException"/>, or the Orleans
+    /// silo-churn rejections <see cref="ShardActivationRetry.IsTransientSiloChurn"/>
+    /// recognises, anywhere in the inner chain. A snapshot load wrapped in
+    /// <see cref="LeafSnapshotUnavailableException"/> qualifies through its inner
+    /// exception; the replay still fails closed, only the surface changes.
+    /// </summary>
+    internal static bool IsTransientReplayDependencyFault(Exception? fault)
+    {
+        if (fault is null)
+            return false;
+
+        for (var e = fault; e is not null; e = e.InnerException)
+        {
+            if (e is OperationCanceledException)
+                return true;
+        }
+
+        return ShardActivationRetry.IsTransientSiloChurn(fault);
+    }
+
+    private static string DescribeTransientReplayDependencyFault(Exception fault)
+    {
+        var innermost = fault;
+        while (innermost.InnerException is not null)
+            innermost = innermost.InnerException;
+        return $"a dependency call failed transiently ({innermost.GetType().Name}: {innermost.Message})";
     }
 
     /// <summary>
@@ -557,14 +609,28 @@ internal sealed partial class BPlusLeafGrain
             {
                 if (ShouldLogCursorPublishFailure())
                 {
-                    ResolveLogger()?.LogWarning(
-                        ex,
-                        "Deferred WAL replay failed for leaf {GrainId} on tree {TreeId}. The activation is still alive and "
-                        + "metadata getters continue to answer, so this failure is NOT visible as an activation failure; the "
-                        + "symptom is that data operations on this leaf fail until a replay succeeds. The barrier is re-armed on "
-                        + "the next data operation or the next WAL GC touch.",
-                        context.GrainId,
-                        treeId);
+                    if (IsTransientReplayDependencyFault(ex))
+                    {
+                        // Issue #6497: a dependency stranded on a lost silo is
+                        // expected churn, recovered by the next re-arm.
+                        ResolveLogger()?.LogInformation(
+                            "Deferred WAL replay for leaf {GrainId} on tree {TreeId} failed transiently ({Fault}); "
+                            + "the next data operation re-arms it.",
+                            context.GrainId,
+                            treeId,
+                            ex.GetBaseException().GetType().Name);
+                    }
+                    else
+                    {
+                        ResolveLogger()?.LogWarning(
+                            ex,
+                            "Deferred WAL replay failed for leaf {GrainId} on tree {TreeId}. The activation is still alive and "
+                            + "metadata getters continue to answer, so this failure is NOT visible as an activation failure; the "
+                            + "symptom is that data operations on this leaf fail until a replay succeeds. The barrier is re-armed on "
+                            + "the next data operation or the next WAL GC touch.",
+                            context.GrainId,
+                            treeId);
+                    }
                 }
             }
             catch
