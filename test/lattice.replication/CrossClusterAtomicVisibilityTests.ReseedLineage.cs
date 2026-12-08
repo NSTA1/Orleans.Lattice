@@ -14,8 +14,22 @@ namespace Orleans.Lattice.Replication.Tests;
 /// </summary>
 public partial class CrossClusterAtomicVisibilityTests
 {
-    private static readonly System.Reflection.MethodInfo MemberwiseCloneMethod =
-        typeof(object).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+    private static Orleans.Lattice.Replication.Grains.SourceFrontierShipperState Snapshot(
+        Orleans.Lattice.Replication.Grains.SourceFrontierShipperState frontier) => new()
+    {
+        LineageObserved = frontier.LineageObserved,
+        Lineage = frontier.Lineage,
+        LineageReseedPending = frontier.LineageReseedPending,
+        LineageReseedLeased = frontier.LineageReseedLeased,
+        Prepares = new(frontier.Prepares),
+        OverflowClamp = frontier.OverflowClamp,
+        SkipClamp = frontier.SkipClamp,
+        SkipClampEpoch = frontier.SkipClampEpoch,
+        ModernAcceptedBeforeFirstLineage = frontier.ModernAcceptedBeforeFirstLineage,
+        DataAcknowledgementTracked = frontier.DataAcknowledgementTracked,
+        DataAcknowledged = frontier.DataAcknowledged,
+        SettledReseedLineage = frontier.SettledReseedLineage,
+    };
 
     private static WalRecord PeerOriginSet(string tree, string key, HybridLogicalClock stamp) => new()
     {
@@ -107,13 +121,13 @@ public partial class CrossClusterAtomicVisibilityTests
         // later tick than the one that settled the re-seed (#6538).
         var replaced = transport.Lineage;
         var settleWritten = false;
-        object? persistedFrontier = null;
+        Orleans.Lattice.Replication.Grains.SourceFrontierShipperState? persistedFrontier = null;
         state.OnAfterWrite = written =>
         {
             if (!settleWritten && written.ReseedRequiredEpoch is null)
             {
                 settleWritten = true;
-                persistedFrontier = MemberwiseCloneMethod.Invoke(written.Frontier, null);
+                persistedFrontier = Snapshot(written.Frontier);
                 state.ThrowOnWrite = new InvalidOperationException("the silo stopped before the lineage was persisted");
             }
         };
@@ -127,7 +141,7 @@ public partial class CrossClusterAtomicVisibilityTests
         state.OnAfterWrite = null;
 
         // Storage still holds what the settle wrote: the in-memory move was never persisted.
-        state.State.Frontier = (Orleans.Lattice.Replication.Grains.SourceFrontierShipperState)persistedFrontier!;
+        state.State.Frontier = persistedFrontier!;
         Assert.That(state.State.Frontier.Lineage, Is.EqualTo(replaced), "precondition: storage still holds the replaced lineage");
 
         var (reactivated, _, _, _) = FrontierShipper(tree, Hlc(ticks, 50), reactivate: (feeds, transport, state));
