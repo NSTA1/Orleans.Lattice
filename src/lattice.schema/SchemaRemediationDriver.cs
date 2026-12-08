@@ -185,8 +185,8 @@ internal static class SchemaRemediationDriver
     /// </exception>
     /// <param name="saturationBackoff">
     /// The delays between slices refused by saturation, between slices that timed
-    /// out with no progress (issue #6331), and between cutover slices deferred to a
-    /// replication bootstrap copy holding the tree (issue #6490, an unbounded wait
+    ///     out with no progress (issue #6331), and between slices deferred to a
+        /// replication bootstrap copy holding the tree (issues #6490, #6535, an unbounded wait
     /// reported once as waiting for an alias operation), the last repeated;
     /// <see cref="AliasWaitBackoff"/> by default.
     /// </param>
@@ -238,10 +238,11 @@ internal static class SchemaRemediationDriver
             }
             catch (LatticeAliasOperationInProgressException)
             {
-                // The cutover deferred to a replication bootstrap copy of the tree
-                // (issue #6490): the swap would supersede the copy. The copy cuts over
-                // on its own schedule, so wait for it without counting the wait against
-                // the saturation or timeout budgets, then re-run the cutover slice.
+                // The slice deferred to a replication bootstrap copy of the tree
+                // (issues #6490, #6535): a cutover would supersede the copy, and a dry
+                // run or build would read the source the copy is replacing. The copy
+                // cuts over on its own schedule, so wait for it without counting the
+                // wait against the saturation or timeout budgets, then re-run the slice.
                 if (consecutiveDeferrals++ == 0 && progress is not null)
                 {
                     await ReportWaitingAsync(progress, cancellationToken).ConfigureAwait(false);

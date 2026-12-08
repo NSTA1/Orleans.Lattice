@@ -118,16 +118,16 @@ internal sealed class LatticeSchemaRemediationGrain(
     }
 
     /// <summary>
-    /// Defers the cutover while a replication bootstrap copy of the tree is in
-    /// progress (issue #6490). The copy holds no alias reservation until its own
-    /// cutover, so without this a remediation swap landing mid-bootstrap moves the
-    /// alias under the copy, supersedes it, and fails the bootstrap handoff. The
-    /// remediation instead gives its reservation back - the copy's cutover needs it -
-    /// and throws <see cref="LatticeAliasOperationInProgressException"/> without
-    /// changing phase, so the driver retries the slice once the copy has cut over. The
-    /// copy's cutover moved the alias off the captured source, so the retried cutover
-    /// restarts the remediation over the published copy rather than swapping a
-    /// destination built from the superseded source (issue #6390).
+    /// Defers every slice - dry run, build and cutover - while a replication bootstrap
+    /// copy of the tree is in progress. The copy holds no alias reservation until its
+    /// own cutover, so without this a remediation swap landing mid-bootstrap moves the
+    /// alias under the copy, supersedes it, and fails the bootstrap handoff (issue
+    /// #6490). The dry run and build defer too (issue #6535): the copy is about to
+    /// replace the source they read, so anything they build over it is discarded when
+    /// the copy cuts over and the remediation restarts over the copy (issue #6390). The
+    /// remediation gives its reservation back - the copy's cutover needs it - and
+    /// throws <see cref="LatticeAliasOperationInProgressException"/> without changing
+    /// phase or progress, so the driver retries the slice once the copy has cut over.
     /// </summary>
     private async Task DeferWhileBootstrapCopyHeldAsync()
     {
@@ -138,9 +138,9 @@ internal sealed class LatticeSchemaRemediationGrain(
         }
 
         logger.LogInformation(
-            "Schema remediation {OperationId} of tree '{TreeId}' deferred its cutover: bootstrap copy "
+            "Schema remediation {OperationId} of tree '{TreeId}' deferred its {Phase} slice: bootstrap copy "
             + "'{BootstrapOperationId}' is in progress.",
-            state.State.OperationId, TreeId, heldCopy);
+            state.State.OperationId, TreeId, state.State.Phase, heldCopy);
         await ReleaseAliasAsync();
         throw new LatticeAliasOperationInProgressException(TreeId, heldCopy);
     }
@@ -518,6 +518,13 @@ internal sealed class LatticeSchemaRemediationGrain(
             await ReserveAliasAsync();
             try
             {
+                await DeferWhileBootstrapCopyHeldAsync();
+                if (state.State.Phase is LatticeSchemaRemediationPhase.DryRun or LatticeSchemaRemediationPhase.Build
+                    && await RestartIfSupersededByBootstrapCopyAsync())
+                {
+                    return;
+                }
+
                 switch (state.State.Phase)
                 {
                     case LatticeSchemaRemediationPhase.DryRun:
@@ -527,7 +534,6 @@ internal sealed class LatticeSchemaRemediationGrain(
                         await RunBuildSliceAsync();
                         break;
                     case LatticeSchemaRemediationPhase.Cutover:
-                        await DeferWhileBootstrapCopyHeldAsync();
                         if (await CutoverAsync())
                         {
                             await CompleteAsync();
@@ -1623,6 +1629,27 @@ internal sealed class LatticeSchemaRemediationGrain(
         }
 
         await RefuseSupersededAsync(sourcePhysical, superseding);
+    }
+
+    /// <summary>
+    /// Restarts a dry run or build at once when a replication bootstrap copy has
+    /// already cut the tree over from the captured source (issue #6535), rather than
+    /// building the rest of the destination over the superseded source only for the
+    /// cutover to discard it. Any other supersession is left to the cutover, which
+    /// refuses it (issue #5289).
+    /// </summary>
+    /// <returns><see langword="true"/> when the remediation restarted.</returns>
+    private async Task<bool> RestartIfSupersededByBootstrapCopyAsync()
+    {
+        var sourcePhysical = state.State.SourcePhysicalTreeId;
+        if (await SupersedingCopyAsync(sourcePhysical, state.State.DestinationTreeId!) is not { } superseding
+            || !await grainFactory.GetGrain<ITreeResizeGrain>(TreeId).IsBootstrapCopyCutoverTreeAsync(superseding))
+        {
+            return false;
+        }
+
+        await RestartOverBootstrapCopyAsync(sourcePhysical!, superseding);
+        return true;
     }
 
     /// <summary>
