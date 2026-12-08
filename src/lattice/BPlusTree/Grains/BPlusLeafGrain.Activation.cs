@@ -2288,11 +2288,11 @@ internal sealed partial class BPlusLeafGrain
 
                         try
                         {
-                            var permitWait = gate.WaitAsync(cancellationToken);
-                            if (!permitWait.IsCompleted)
+                            if (!gate.Wait(0))
+                            {
                                 MarkReplayParkedForPermit();
-
-                            await permitWait.ConfigureAwait(true);
+                                await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+                            }
                         }
                         catch (OperationCanceledException)
                         {
