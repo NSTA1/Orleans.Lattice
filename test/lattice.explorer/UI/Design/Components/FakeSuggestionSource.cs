@@ -17,8 +17,25 @@ internal sealed class FakeSuggestionSource : ILtSuggestionSource
     /// <summary>The existing values, matched by prefix, exact match first.</summary>
     public List<string> Values { get; }
 
-    /// <summary>Every query, in order.</summary>
-    public List<Query> Queries { get; } = [];
+    private readonly Lock _queriesLock = new();
+    private Query[] _queries = [];
+
+    /// <summary>
+    /// A consistent snapshot of every query, in order. Queries are recorded on the
+    /// renderer's thread while a test may be spinning on this from its own, so the
+    /// list is never exposed live: a <see cref="List{T}"/> publishes its new count
+    /// before the element, letting a concurrent reader see a null slot.
+    /// </summary>
+    public IReadOnlyList<Query> Queries
+    {
+        get
+        {
+            lock (_queriesLock)
+            {
+                return _queries;
+            }
+        }
+    }
 
     /// <summary>Whether each query waits for the test to release it.</summary>
     public bool Gated { get; set; }
@@ -36,7 +53,11 @@ internal sealed class FakeSuggestionSource : ILtSuggestionSource
     public ValueTask<LtSuggestionSet> SuggestAsync(string text, int limit, CancellationToken cancellationToken)
     {
         var query = new Query(text, limit, cancellationToken);
-        Queries.Add(query);
+        lock (_queriesLock)
+        {
+            _queries = [.. _queries, query];
+        }
+
         if (Throws is { } exception)
         {
             return ValueTask.FromException<LtSuggestionSet>(exception);
