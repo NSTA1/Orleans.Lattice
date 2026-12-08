@@ -550,6 +550,98 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
     }
 
     [Test]
+    public async Task SubmitPhaseOneAsync_reclaims_its_own_failed_occupant_while_an_unrelated_commit_is_outstanding()
+    {
+        // #6543: under pipelined phase 2 an unrelated commit (here [500..501])
+        // is almost always outstanding. It cannot write the M-row of the
+        // recorded failed batch at 370, so it must not veto the reclaim; the
+        // old whole-shard OutstandingCommits guard refused and the reissue 409'd.
+        await using var sut = CreateProvider();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = InstallStalledWorker(sut, gate);
+        var outstanding = worker.EnqueueAsync(500, 501);
+        var actions = BuildBatchActions(firstOffset: 370, count: 2);
+        RecordOwnFailedBatch(sut, actions);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
+
+        try
+        {
+            await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None);
+        }
+        finally
+        {
+            await ReleaseStalledWorkerAsync(sut, worker, gate, outstanding);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(submitted, Has.Count.EqualTo(3), "409 submit, reclaim delete, resubmit");
+            Assert.That(submitted[1].Select(a => a.ActionType), Is.All.EqualTo(TableTransactionActionType.Delete));
+            Assert.That(submitted[2].Select(a => a.ActionType), Is.All.EqualTo(TableTransactionActionType.Add));
+        });
+    }
+
+    [Test]
+    public async Task SubmitPhaseOneAsync_refuses_to_reclaim_an_occupant_an_outstanding_commit_overlaps()
+    {
+        // #6543 / #5799: an outstanding commit whose range overlaps the occupant
+        // may still write its M-row, so the occupant's rows are not provably dead
+        // and are never deleted; the failed-batch record is kept for a later try.
+        await using var sut = CreateProvider();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = InstallStalledWorker(sut, gate);
+        var outstanding = worker.EnqueueAsync(371, 372);
+        var actions = BuildBatchActions(firstOffset: 371, count: 2);
+        RecordOwnFailedBatch(sut, actions);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
+
+        try
+        {
+            Assert.That(
+                async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
+                Throws.TypeOf<RequestFailedException>()
+                    .With.Property(nameof(RequestFailedException.Status))
+                    .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+        }
+        finally
+        {
+            await ReleaseStalledWorkerAsync(sut, worker, gate, outstanding);
+        }
+
+        var failedBatches = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex)).FailedBatches;
+        Assert.Multiple(() =>
+        {
+            Assert.That(submitted.SelectMany(b => b).Any(a => a.ActionType == TableTransactionActionType.Delete), Is.False);
+            Assert.That(failedBatches.TryRemove(371, out var end), Is.True, "record kept for a later reclaim");
+            Assert.That(end, Is.EqualTo(372));
+        });
+    }
+
+    private static PhaseTwoWorker InstallStalledWorker(
+        AzureTableWalStorageProvider sut,
+        TaskCompletionSource gate)
+    {
+        var key = AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex);
+        var worker = new PhaseTwoWorker((_, _) => gate.Task, key);
+        Assert.That(sut._phaseTwoWorkers.TryAdd(key, worker), Is.True);
+        return worker;
+    }
+
+    private static async Task ReleaseStalledWorkerAsync(
+        AzureTableWalStorageProvider sut,
+        PhaseTwoWorker worker,
+        TaskCompletionSource gate,
+        Task outstanding)
+    {
+        sut._phaseTwoWorkers.TryRemove(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex), out _);
+        gate.TrySetResult();
+        await outstanding;
+        await worker.DisposeAsync();
+    }
+
+    [Test]
     public void SubmitPhaseOneAsync_rethrows_409_without_deleting_an_uncommitted_occupant_it_does_not_own()
     {
         // An uncommitted occupant this instance never recorded as its own failed

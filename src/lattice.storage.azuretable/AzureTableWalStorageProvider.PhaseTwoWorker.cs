@@ -556,6 +556,36 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Whether any commit this worker has accepted and not yet discarded or
+    /// pruned covers an offset in
+    /// [<paramref name="startOffset"/>, <paramref name="endOffsetInclusive"/>]
+    /// (issue #6543). Every outstanding commit is in the accepted set from
+    /// <see cref="EnqueueAsync"/> until it commits or is faulted, so a range no
+    /// accepted commit overlaps is one no outstanding commit of this worker can
+    /// still record a manifest row for.
+    /// </summary>
+    internal bool HasAcceptedRangeOverlapping(long startOffset, long endOffsetInclusive)
+    {
+        lock (_acceptedGate)
+        {
+            foreach (var (start, endInclusive) in _acceptedRanges)
+            {
+                if (start > endOffsetInclusive)
+                {
+                    return false;
+                }
+
+                if (endInclusive >= startOffset)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     private KeyValuePair<long, long> FirstAcceptedRange()
     {
         foreach (var range in _acceptedRanges)

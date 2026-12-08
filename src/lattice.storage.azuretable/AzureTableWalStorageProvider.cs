@@ -1058,9 +1058,12 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// and uncommitted: its start is recorded in this instance's failed-batch
     /// set (an unrecorded occupant may be another writer's batch still in
     /// motion, which must be refused, #5799), the manifest row for its start
-    /// is absent, and this instance has no
-    /// phase-2 commit or abandoned submit in flight on the shard that could
-    /// still record it. The caller holds the exclusive overlap claim on the
+    /// is absent, no phase-2 commit this instance has accepted and not yet
+    /// settled covers the occupant's offsets, and no abandoned submit is in
+    /// flight on the shard that could still record it. Commits for other
+    /// offsets do not block the reclaim: under pipelined phase 2 one is almost
+    /// always in flight, and blocking on them left every reissue to 409 (#6543).
+    /// The caller holds the exclusive overlap claim on the
     /// range, so no other append on this instance targets the same start.
     /// A read fault is not proof, so it yields <see langword="false"/> and
     /// the caller surfaces the original conflict.
@@ -1083,10 +1086,10 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         }
 
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
-        if (_phaseTwoWorkers.TryGetValue(manifestPartitionKey, out var worker)
-            && (worker.OutstandingCommits.Active != 0 || worker.AbandonedSubmits.Active != 0))
+        _phaseTwoWorkers.TryGetValue(manifestPartitionKey, out var worker);
+        if (worker is not null && worker.AbandonedSubmits.Active != 0)
         {
-            // A local commit could still be about to record the occupant.
+            // An abandoned submit carries no range and can still land M-rows.
             return false;
         }
 
@@ -1096,6 +1099,18 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var failedBatches = GetShardActivity(manifestPartitionKey).FailedBatches;
         if (!failedBatches.TryRemove(first.Offset, out var recordedEnd))
         {
+            return false;
+        }
+
+        // Only a local commit over the occupant's own offsets could still record
+        // it. Commits for unrelated offsets are always in flight under pipelined
+        // phase 2, so refusing on any of them refused every reissue (#6543).
+        var occupantEnd = actions[^1].Entity is AzureTableWalEntity last
+            ? Math.Max(recordedEnd, last.Offset)
+            : recordedEnd;
+        if (worker is not null && worker.HasAcceptedRangeOverlapping(first.Offset, occupantEnd))
+        {
+            failedBatches.Add(first.Offset, recordedEnd);
             return false;
         }
 
