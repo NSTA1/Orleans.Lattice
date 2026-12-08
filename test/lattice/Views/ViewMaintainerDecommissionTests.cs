@@ -397,6 +397,39 @@ public class ViewMaintainerDecommissionTests
     // ------------------------------------------------------------- plumbing
 
     [Test]
+    public async Task Every_generation_delete_is_issued_before_any_of_them_completes()
+    {
+        // Regression for #6529: each DeleteTreeAsync can absorb seconds, and the
+        // deletes run inside the non-reentrant decommission turn, so serialising
+        // them summed those waits past the caller's request timeout.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var issued = 0;
+        var h = Create(activeGeneration: 4, treeFactory: _ =>
+        {
+            var tree = Substitute.For<ILattice>();
+            tree.DeleteTreeAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+            {
+                Interlocked.Increment(ref issued);
+                return release.Task;
+            });
+            return tree;
+        });
+
+        var decommission = h.Grain.DecommissionAsync();
+        var allIssued = SpinWait.SpinUntil(() => Volatile.Read(ref issued) == 6, TimeSpan.FromSeconds(10));
+        release.SetResult();
+        await decommission;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(allIssued, Is.True,
+                "All six generation deletes (0..4 plus the shadow 5) must be in flight together, "
+                + "not awaited one after another.");
+            Assert.That(h.State.State.ActiveGeneration, Is.EqualTo(6));
+        });
+    }
+
+    [Test]
     public async Task Decommission_forwards_the_cancellation_token_to_the_pin_release()
     {
         var cursors = Substitute.For<IWalCursorRegistry>();
