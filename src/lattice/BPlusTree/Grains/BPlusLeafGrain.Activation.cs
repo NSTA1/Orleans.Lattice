@@ -2277,9 +2277,12 @@ internal sealed partial class BPlusLeafGrain
                     // records its position with its first read.
                     try
                     {
-                        // Issue #6523. A replay that genuinely parks in the
-                        // permit queue refuses its callers fast rather than
-                        // holding them inline in their non-reentrant leaf turns.
+                        // Issue #6523. A replay that parks in the permit queue
+                        // refuses its range callers fast rather than holding them
+                        // inline in their non-reentrant leaf turns. Detection is a
+                        // read of the free count, never an extra acquire (#5992 G1):
+                        // a race that frees a permit here only forfeits the
+                        // fast refusal for this wait.
                         if (gate.CurrentCount == 0)
                         {
                             MarkReplayParkedForPermit();
@@ -2288,11 +2291,7 @@ internal sealed partial class BPlusLeafGrain
 
                         try
                         {
-                            if (!gate.Wait(0))
-                            {
-                                MarkReplayParkedForPermit();
-                                await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
-                            }
+                            await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
                         }
                         catch (OperationCanceledException)
                         {
