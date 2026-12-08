@@ -1692,25 +1692,47 @@ internal sealed class LatticeSchemaRemediationGrain(
 
     private async Task DiscardDestinationAsync(ILattice destination)
     {
+        var discarded = state.State.DestinationTreeId;
+
         // A discarded destination is never cut over: release the hold on its log (#5471).
-        if (state.State.DestinationTreeId is { } discarded)
+        if (discarded is not null)
         {
             await WalCopyLogHold.ReleaseAsync(grainFactory, discarded, logger);
         }
 
+        // The soft-delete is started, never awaited in this turn (issue #6527): it
+        // reaches the tree-deletion grain and the registry, which a saturated cluster
+        // can hold past the call timeout, and this non-reentrant grain must not stall
+        // its abort, cancel, or bootstrap-copy restart behind a best-effort discard.
+        // A failed soft-delete is logged; the orphan is left for the soft-delete sweeper.
+        Task deletion;
         try
         {
-            await destination.DeleteTreeAsync();
+            deletion = destination.DeleteTreeAsync();
         }
         catch (Exception ex)
         {
-            // A failed soft-delete of the throwaway destination must not mask the
-            // remediation abort; the orphan is left for the soft-delete sweeper.
-            logger.LogWarning(
-                ex, "Schema remediation for tree '{TreeId}' failed to discard partial destination '{DestinationTreeId}'.",
-                TreeId, state.State.DestinationTreeId);
+            deletion = Task.FromException(ex);
         }
+
+        LastDiscard = deletion;
+        var log = logger;
+        var treeId = TreeId;
+        _ = deletion.ContinueWith(
+            task => log.LogWarning(
+                task.Exception!.GetBaseException(),
+                "Schema remediation for tree '{TreeId}' failed to discard partial destination '{DestinationTreeId}'.",
+                treeId, discarded),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
+
+    /// <summary>
+    /// The soft-delete of the destination most recently discarded, started detached
+    /// from the grain turn (issue #6527); exposed so tests can observe it.
+    /// </summary>
+    internal Task? LastDiscard { get; private set; }
 
     /// <summary>
     /// Moves to <paramref name="phase"/>, which starts from the beginning of the

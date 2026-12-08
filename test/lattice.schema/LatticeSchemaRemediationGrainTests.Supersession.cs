@@ -75,6 +75,97 @@ public partial class LatticeSchemaRemediationGrainTests
         });
     }
 
+    // Issue #6527: discarding a destination never holds the grain turn on its
+    // soft-delete, which a saturated cluster can stall past the call timeout.
+
+    [Test]
+    public async Task A_restart_over_a_bootstrap_copy_does_not_wait_on_the_discarded_destination_soft_delete()
+    {
+        var h = CreateGrain(new[] { ("k1", "{\"a\":1}") });
+        h.Grain.SliceObservationWindow = TimeSpan.Zero;
+        var resize = Substitute.For<ITreeResizeGrain>();
+        resize.IsBootstrapCopyCutoverTreeAsync("bootstrap-copy").Returns(true);
+        h.GrainFactory.GetGrain<ITreeResizeGrain>(TreeId).Returns(resize);
+        var hung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Destination.DeleteTreeAsync(Arg.Any<CancellationToken>()).Returns(hung.Task);
+        await h.Grain.AcceptAsync(LatticeValueTransform.Passthrough(), JsonPolicy(), "op");
+        while (h.State.State.Phase != LatticeSchemaRemediationPhase.Cutover)
+        {
+            await h.Grain.RunSliceAsync("op");
+        }
+
+        var discarded = h.State.State.DestinationTreeId;
+        h.Registry.ResolveAsync(TreeId).Returns("bootstrap-copy");
+        var slice = h.Grain.RunSliceAsync("op");
+        var finished = await Task.WhenAny(slice, Task.Delay(TimeSpan.FromSeconds(10)));
+
+        Assert.That(finished, Is.SameAs(slice), "the restart must not wait on the hung soft-delete");
+        await slice;
+        Assert.Multiple(async () =>
+        {
+            Assert.That(h.State.State.InProgress, Is.True);
+            Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.DryRun));
+            Assert.That(h.State.State.SourcePhysicalTreeId, Is.EqualTo("bootstrap-copy"));
+            Assert.That(h.State.State.DestinationTreeId, Is.Not.EqualTo(discarded));
+            Assert.That(h.Grain.LastDiscard!.IsCompleted, Is.False, "the soft-delete still runs detached");
+            await h.Destination.Received(1).DeleteTreeAsync(Arg.Any<CancellationToken>());
+        });
+        hung.SetResult();
+    }
+
+    [Test]
+    public async Task A_refused_supersession_and_a_cancel_do_not_wait_on_the_discarded_destination_soft_delete()
+    {
+        var hung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var refused = CreateGrain(new[] { ("k1", "{\"a\":1}") });
+        refused.Grain.SliceObservationWindow = TimeSpan.Zero;
+        refused.Destination.DeleteTreeAsync(Arg.Any<CancellationToken>()).Returns(hung.Task);
+        await refused.Grain.AcceptAsync(LatticeValueTransform.Passthrough(), JsonPolicy(), "op");
+        while (refused.State.State.Phase != LatticeSchemaRemediationPhase.Cutover)
+        {
+            await refused.Grain.RunSliceAsync("op");
+        }
+
+        refused.Registry.ResolveAsync(TreeId).Returns("admin-copy");
+        var slice = refused.Grain.RunSliceAsync("op");
+
+        var seed = ReservedInFlight(LatticeSchemaRemediationPhase.Build);
+        var cancelled = CreateGrain(FiveDocuments, seed);
+        cancelled.Destination.DeleteTreeAsync(Arg.Any<CancellationToken>()).Returns(hung.Task);
+        var cancel = cancelled.Grain.CancelAsync("op-rollback");
+
+        var both = Task.WhenAll(slice, cancel);
+        var finished = await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(10)));
+
+        Assert.That(finished, Is.SameAs(both), "neither path may wait on the hung soft-delete");
+        Assert.Multiple(() =>
+        {
+            Assert.That(slice.Result.Report.DidAbort, Is.True);
+            Assert.That(refused.State.State.InProgress, Is.False);
+            Assert.That(cancel.Result.WasCancelled, Is.True);
+            Assert.That(cancelled.State.State.InProgress, Is.False);
+        });
+        hung.SetResult();
+    }
+
+    [Test]
+    public async Task A_failed_detached_soft_delete_still_leaves_the_remediation_aborted()
+    {
+        var seed = InFlightTransform(
+            LatticeSchemaRemediationPhase.Build,
+            LatticeValueTransform.Passthrough(),
+            MaxLenPolicy(3));
+        var h = CreateGrain(new[] { ("k1", "{\"too\":\"big\"}") }, seed);
+        h.Destination.DeleteTreeAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("delete failed")));
+
+        await h.Grain.RunRemediationPassAsync();
+
+        Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Aborted));
+        Assert.That(h.Grain.LastDiscard!.IsFaulted, Is.True);
+    }
+
     [Test]
     public void Cutover_swap_refused_while_still_on_the_captured_source_stays_in_cutover_for_retry()
     {
