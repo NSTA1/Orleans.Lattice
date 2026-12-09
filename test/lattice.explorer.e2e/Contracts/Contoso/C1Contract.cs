@@ -155,6 +155,15 @@ public sealed class C1Contract() : ChapterContract("C1")
             async () => (await schema.StartRemediationAsync(Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised)).OperationId,
             "the negative-total remediation of the restored orders",
             U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
+
+        // The remediation's cutover moves factory-orders' lineage, so the peer re-seeds it
+        // through a bootstrap copy that starts tens of seconds later and holds the tree's alias
+        // for minutes (#6545). A migration started first queues behind it, then restarts on a
+        // superseded source, and spends its own budget waiting out the re-seed.
+        await AwaitInducedReseedAsync(
+            InducedReseedObservedAsync(context.Estate, (await admin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId),
+            () => WaitForSettledReplicationAsync(context.Estate),
+            ReseedOnsetWindow);
         try
         {
             await U2Contract.MigrateAsync(
@@ -301,6 +310,77 @@ public sealed class C1Contract() : ChapterContract("C1")
 
     /// <summary>How many consecutive polls must find the replication settled.</summary>
     private const int SettledPolls = 10;
+
+    /// <summary>
+    /// How long after the remediation to look for the re-seed its cutover induces; the peer
+    /// notices the new lineage on a later shipping tick, observed 26-56 s after the cutover (#6545).
+    /// </summary>
+    internal static readonly TimeSpan ReseedOnsetWindow = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Sequences the step that follows a cutover behind the re-seed that cutover induces (#6545):
+    /// waits up to <paramref name="onsetWindow"/> for <paramref name="reseedObserved"/> to report
+    /// the re-seed has begun (or already landed), then runs <paramref name="settle"/> so the next
+    /// step starts only once it is over. A re-seed that never appears within the window is not a
+    /// failure; the settle still runs and confirms the replication is quiet.
+    /// </summary>
+    /// <param name="reseedObserved">Whether the induced re-seed has started or completed.</param>
+    /// <param name="settle">Waits until the replication is settled.</param>
+    /// <param name="onsetWindow">How long to look for the re-seed to start.</param>
+    internal static async Task AwaitInducedReseedAsync(Func<Task<bool>> reseedObserved, Func<Task> settle, TimeSpan onsetWindow)
+    {
+        try
+        {
+            await ContractWait.UntilAsync("the re-seed the remediation's cutover induces to start", reseedObserved, onsetWindow);
+        }
+        catch (TimeoutException)
+        {
+            NUnit.Framework.TestContext.Progress.WriteLine($"C1: no re-seed of factory-orders observed within {onsetWindow.TotalSeconds:0} s of the remediation.");
+        }
+
+        await settle();
+    }
+
+    /// <summary>
+    /// Observes the re-seed of <c>factory-orders</c> a cutover induces: in either region a link
+    /// waits on a re-seed or the tree's resize (the bootstrap copy) is running, or west's physical
+    /// copy has moved past <paramref name="physicalAfterRemediation"/> (the re-seed already cut over).
+    /// A failed read is not an observation.
+    /// </summary>
+    /// <param name="estate">The Contoso estate.</param>
+    /// <param name="physicalAfterRemediation">West's physical tree id right after the remediation.</param>
+    private static Func<Task<bool>> InducedReseedObservedAsync(JourneyEstate estate, string physicalAfterRemediation) => async () =>
+    {
+        foreach (var region in new[] { JourneyEstate.West, JourneyEstate.East })
+        {
+            var facades = ContractFacades.Of(estate, region: region);
+            try
+            {
+                if ((await facades.TreeAdmin.GetResizeStatusAsync(Names.Trees.FactoryOrders)).InProgress)
+                {
+                    return true;
+                }
+
+                if (region == JourneyEstate.West
+                    && (await facades.TreeAdmin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId != physicalAfterRemediation)
+                {
+                    return true;
+                }
+
+                var page = await facades.ReplicationStatus.GetPeerStatusAsync(
+                    new ReplicationPeerStatusQuery { TreeId = Names.Trees.FactoryOrders, PageSize = ReplicationPeerStatusQuery.MaxPageSize });
+                if (page.Peers.Any(link => link.TreeId == Names.Trees.FactoryOrders && link.StallReason == ReplicationLinkStallReason.ReseedRequired))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is Grpc.Core.RpcException or TimeoutException)
+            {
+            }
+        }
+
+        return false;
+    };
 
     /// <summary>How long the replication may stay unsettled after the last re-seed or cutover.</summary>
     private static readonly TimeSpan SettleStall = TimeSpan.FromMinutes(4);
