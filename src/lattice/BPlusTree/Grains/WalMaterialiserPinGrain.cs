@@ -877,7 +877,10 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
     public async Task ReportAsync(string consumerId, HybridLogicalClock frontier)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerId);
-        await WaitForExclusiveAsync();
+        while (_exclusive is not null)
+        {
+            await WaitForExclusiveAsync();
+        }
         if (Merge(consumerId, frontier, checkpointOffset: NoOffset))
         {
             await ScheduleOrFlushAsync();
@@ -896,7 +899,10 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
             AwaitDiagnostics.Count("wal.pin.grain.report.turn");
         }
 
-        await WaitForExclusiveAsync();
+        while (_exclusive is not null)
+        {
+            await WaitForExclusiveAsync();
+        }
         var changed = false;
         for (var i = 0; i < reports.Count; i++)
         {
@@ -917,7 +923,10 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
     public async Task SeedManyAsync(IReadOnlyList<MaterialiserPinReport> reports)
     {
         ArgumentNullException.ThrowIfNull(reports);
-        await WaitForExclusiveAsync();
+        while (_exclusive is not null)
+        {
+            await WaitForExclusiveAsync();
+        }
         List<uint>? changedHashes = null;
         for (var i = 0; i < reports.Count; i++)
         {
@@ -931,7 +940,15 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
 
         if (changedHashes is null)
         {
-            return;
+            // A seed that changes nothing still returns only once its pin is durable: the
+            // entry it merged into may be one a report has merged but not yet written - a
+            // write in flight, a failed write's restored claim, or an advance left for the
+            // flush timer (#6554).
+            changedHashes = PendingSeedHashes(reports);
+            if (changedHashes is null)
+            {
+                return;
+            }
         }
 
         // Birth path: persist through durably (awaited) so the block pin is
@@ -953,6 +970,29 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         }
     }
 
+    /// <summary>
+    /// The routing hashes of the seeded consumers whose in-memory pin may not yet be durable,
+    /// or <see langword="null"/> when every one already is: no write is in flight and none of
+    /// their slots is dirty.
+    /// </summary>
+    private List<uint>? PendingSeedHashes(IReadOnlyList<MaterialiserPinReport> reports)
+    {
+        List<uint>? pending = null;
+        for (var i = 0; i < reports.Count; i++)
+        {
+            var hash = HashOf(reports[i].ConsumerId);
+            var dirty = _bucketCount <= 1 || _relayoutTarget != 0
+                ? _dirty
+                : _dirtyBuckets.Contains((int)(hash % (uint)_bucketCount));
+            if (dirty || _flushInFlight)
+            {
+                (pending ??= new List<uint>(reports.Count)).Add(hash);
+            }
+        }
+
+        return pending;
+    }
+
     /// <inheritdoc />
     public Task<IReadOnlyDictionary<string, HybridLogicalClock>> GetPinsAsync() =>
         ReadOutsideExclusiveAsync<IReadOnlyDictionary<string, HybridLogicalClock>>(
@@ -972,7 +1012,10 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
             ArgumentException.ThrowIfNullOrWhiteSpace(consumerIds[i]);
         }
 
-        await WaitForExclusiveAsync();
+        while (_exclusive is not null)
+        {
+            await WaitForExclusiveAsync();
+        }
 
         // Fail fast before touching memory: a hold that is not durable must not
         // be reported as raised, and nothing is merged that a failed write would
@@ -1053,7 +1096,10 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
     public async Task RemoveAsync(string consumerId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerId);
-        await WaitForExclusiveAsync();
+        while (_exclusive is not null)
+        {
+            await WaitForExclusiveAsync();
+        }
 
         // Resolve the routing hash before removing: once the consumer is gone
         // from the in-memory map its bucket still has to be rewritten to make
@@ -1109,7 +1155,10 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
     public async Task<bool> RemoveIfUnmergedSinceAsync(string consumerId, WalMaterialiserPinToken token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerId);
-        await WaitForExclusiveAsync();
+        while (_exclusive is not null)
+        {
+            await WaitForExclusiveAsync();
+        }
 
         // Checked and acted on in one turn before any await, so no merge can
         // land between the fence and the in-memory removal: RemoveAsync's own
@@ -1144,7 +1193,10 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
             throw GrainStateWriteFaults.ConflictedActivation(StateWriteGrainType, GrainKey);
         }
 
-        await WaitForExclusiveAsync();
+        while (_exclusive is not null)
+        {
+            await WaitForExclusiveAsync();
+        }
         if (_state.State.Pins.Count == 0
             && _state.State.Offsets.Count == 0
             && _state.State.OverrideHolds.Count == 0)

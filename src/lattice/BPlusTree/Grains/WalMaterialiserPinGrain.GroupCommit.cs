@@ -184,8 +184,11 @@ internal sealed partial class WalMaterialiserPinGrain
     }
 
     /// <summary>
-    /// Completes once no exclusive write is in flight. Synchronous when none is, so a mutation
-    /// that awaits it and then mutates without a further await is never overlapped by one.
+    /// Completes once no exclusive write is in flight. Synchronous when none is. A caller
+    /// resumes in a turn of its own after the wait, and an exclusive write may begin in
+    /// between, so every caller re-checks <see cref="_exclusive"/> on resumption
+    /// (<c>while (_exclusive is not null) await WaitForExclusiveAsync();</c>) and only then
+    /// mutates, without a further await, so it is never overlapped by one (#6554).
     /// </summary>
     private Task WaitForExclusiveAsync() => _exclusive is null ? Task.CompletedTask : WaitForExclusiveSlowAsync();
 
@@ -229,7 +232,11 @@ internal sealed partial class WalMaterialiserPinGrain
 
     private async Task<T> ReadAfterExclusiveAsync<T>(Func<T> read)
     {
-        await WaitForExclusiveSlowAsync();
+        while (_exclusive is not null)
+        {
+            await WaitForExclusiveSlowAsync();
+        }
+
         return read();
     }
 }
