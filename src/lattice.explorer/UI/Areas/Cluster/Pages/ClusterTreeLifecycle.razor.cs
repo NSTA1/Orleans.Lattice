@@ -305,7 +305,41 @@ public partial class ClusterTreeLifecycle : IDisposable
         else
         {
             Toasts.Show(result.Error!, LtToastTone.Danger);
+            if (!result.Denied)
+            {
+                FollowAfterFailedVerb();
+            }
         }
+    }
+
+    // A verb that failed may still have been applied: a timeout or a dropped
+    // connection leaves its outcome unknown, and an accepted purge or recovery
+    // keeps running in the cluster (issue 6560). The page therefore reads the
+    // status again, backing off while reads fail, shows whatever the cluster
+    // reports, and keeps following while an operation runs.
+    private void FollowAfterFailedVerb()
+    {
+        var reconciled = false;
+        Poller.Follow(async cancellationToken =>
+        {
+            var outcome = await RefreshAsync(cancellationToken);
+            if (outcome != ClusterPollOutcome.Failed && !reconciled)
+            {
+                reconciled = true;
+                await InvokeAsync(async () =>
+                {
+                    if (_lifetime.IsLeft || cancellationToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    TreeChanges.Changed();
+                    await OperationSettled.InvokeAsync();
+                });
+            }
+
+            return outcome;
+        });
     }
 
     private static string StateText(TreeDeletionStatus status) => status switch
