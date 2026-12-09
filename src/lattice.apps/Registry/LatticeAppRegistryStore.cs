@@ -16,17 +16,29 @@ internal sealed class LatticeAppRegistryStore : IAppRegistryStore
 {
     private readonly IGrainFactory _grainFactory;
     private readonly Serializer<AppRegistryRecord> _serializer;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
     /// <summary>Initializes a new <see cref="LatticeAppRegistryStore"/>.</summary>
     /// <param name="grainFactory">The grain factory used to open the registry tree.</param>
     /// <param name="serializer">The Orleans serializer for registry records.</param>
     /// <exception cref="ArgumentNullException">Any argument is <c>null</c>.</exception>
     public LatticeAppRegistryStore(IGrainFactory grainFactory, Serializer<AppRegistryRecord> serializer)
+        : this(grainFactory, serializer, AppStoreScan.SystemDelay)
+    {
+    }
+
+    /// <summary>Initializes a new <see cref="LatticeAppRegistryStore"/> with an injected scan backoff delay.</summary>
+    internal LatticeAppRegistryStore(
+        IGrainFactory grainFactory,
+        Serializer<AppRegistryRecord> serializer,
+        Func<TimeSpan, CancellationToken, Task> delay)
     {
         ArgumentNullException.ThrowIfNull(grainFactory);
         ArgumentNullException.ThrowIfNull(serializer);
+        ArgumentNullException.ThrowIfNull(delay);
         _grainFactory = grainFactory;
         _serializer = serializer;
+        _delay = delay;
     }
 
     private ILattice Registry => _grainFactory.GetGrain<ILattice>(AppRegistryTreeNames.RegistryTree);
@@ -65,17 +77,15 @@ internal sealed class LatticeAppRegistryStore : IAppRegistryStore
         string? endExclusive,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        using (LatticeSystemOrigin.Enter())
+        // The resilient ScanEntriesAsync wrapper reopens the scan from the last yielded key
+        // when the tree grain deactivates mid-stream, and the shared scan does the same after a
+        // replay-permit admission refusal (issue #6551), so a snapshot rebuild sees one
+        // deterministic enumeration with no duplicates or gaps.
+        await foreach (var entry in AppStoreScan
+            .EntriesAsync(Registry, startInclusive, endExclusive, _delay, cancellationToken)
+            .ConfigureAwait(false))
         {
-            // The resilient ScanEntriesAsync wrapper reopens the scan from the last
-            // yielded key when the tree grain deactivates mid-stream, so a snapshot
-            // rebuild sees one deterministic enumeration with no duplicates or gaps.
-            await foreach (var entry in Registry
-                .ScanEntriesAsync(startInclusive, endExclusive, cancellationToken: cancellationToken)
-                .ConfigureAwait(false))
-            {
-                yield return _serializer.Deserialize(entry.Value);
-            }
+            yield return _serializer.Deserialize(entry.Value);
         }
     }
 }
