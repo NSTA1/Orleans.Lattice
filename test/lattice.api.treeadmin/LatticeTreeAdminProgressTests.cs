@@ -105,6 +105,36 @@ public sealed class LatticeTreeAdminProgressTests
     }
 
     [Test]
+    public async Task GetResizeStatusAsync_projects_the_entries_a_held_bootstrap_copy_has_applied()
+    {
+        // Issue #6577: the copy units freeze during a bootstrap hold; the applied
+        // entries are what moves.
+        var (factory, _, _) = Wire();
+        ResizeReporting(factory, new ResizeProgress(true, ResizePhase.BootstrapHold, 64, 67, 4200), idle: false);
+
+        var status = await Create(factory).GetResizeStatusAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(status.Phase, Is.EqualTo(TreeResizePhase.Copy));
+            Assert.That(status.CompletedUnits, Is.EqualTo(64));
+            Assert.That(status.BootstrapEntriesApplied, Is.EqualTo(4200));
+        });
+    }
+
+    [TestCase(true, 4200)]
+    [TestCase(false, 0)]
+    public async Task GetResizeStatusAsync_reports_no_bootstrap_entries_when_none_are_in_flight(bool idle, long applied)
+    {
+        var (factory, _, _) = Wire();
+        ResizeReporting(factory, new ResizeProgress(true, ResizePhase.Snapshot, 3, 7, applied), idle: idle);
+
+        var status = await Create(factory).GetResizeStatusAsync(Tree);
+
+        Assert.That(status.BootstrapEntriesApplied, Is.Null);
+    }
+
+    [Test]
     public async Task GetResizeStatusAsync_reports_no_progress_once_the_resize_has_completed()
     {
         var (factory, lattice, _) = Wire();

@@ -1181,6 +1181,33 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         }
     }
 
+    /// <summary>
+    /// Tells the held bootstrap copy how many snapshot entries this drain has
+    /// applied, so the tree's resize progress moves while the copy is held and its
+    /// shard-copy count is frozen (issue #6577). Best-effort: progress reporting
+    /// never fails the drain.
+    /// </summary>
+    private async Task ReportShadowCopyProgressAsync(string treeName)
+    {
+        if (!state.State.UseShadowCopy || state.State.ShadowCopyTreeId is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _grainFactory.GetGrain<ITreeResizeGrain>(treeName)
+                .ReportBootstrapProgressAsync(state.State.OperationId, state.State.EntriesApplied)
+                .ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex,
+                "Could not report bootstrap progress of tree '{TreeName}' to its held copy",
+                treeName);
+        }
+    }
+
     private async Task<bool> EnsureShadowCopyReadyAsync()
     {
         var treeName = TreeName;
@@ -1851,6 +1878,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             {
                 await PersistStateAsync().ConfigureAwait(true);
                 sinceLastPersist = 0;
+                await ReportShadowCopyProgressAsync(treeName).ConfigureAwait(true);
             }
         }
 
