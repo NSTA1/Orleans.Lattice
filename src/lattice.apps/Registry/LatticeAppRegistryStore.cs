@@ -82,7 +82,7 @@ internal sealed class LatticeAppRegistryStore : IAppRegistryStore
         // replay-permit admission refusal (issue #6551), so a snapshot rebuild sees one
         // deterministic enumeration with no duplicates or gaps.
         await foreach (var entry in AppStoreScan
-            .EntriesAsync(Registry, startInclusive, endExclusive, _delay, cancellationToken)
+            .ScanEntriesAsync(Registry, startInclusive, endExclusive, _delay, cancellationToken)
             .ConfigureAwait(false))
         {
             yield return _serializer.Deserialize(entry.Value);
