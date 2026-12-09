@@ -2483,6 +2483,9 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
             Phase = undoRequested ? TreeResizePhase.Undo : running ? ToResizePhase(progress.Phase) : null,
             CompletedUnits = running ? progress.CompletedUnits : 0,
             TotalUnits = running && progress.TotalUnits > 0 ? progress.TotalUnits : null,
+            BootstrapEntriesApplied = running && progress.BootstrapEntriesApplied > 0
+                ? progress.BootstrapEntriesApplied
+                : null,
         };
     }
 

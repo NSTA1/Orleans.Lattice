@@ -38,6 +38,17 @@ internal interface ITreeResizeGrain : IGrainWithStringKey
     Task<bool> IsBootstrapCopyReadyAsync(string operationId);
 
     /// <summary>
+    /// Records how many snapshot entries the bootstrap coordinator has applied to
+    /// the bootstrap copy <paramref name="operationId"/>, so
+    /// <see cref="GetProgressAsync"/> reports the drain as progress while the copy
+    /// is held and its shard-copy count no longer moves (issue #6577). Held in
+    /// memory only and ignored unless <paramref name="operationId"/> names the
+    /// bootstrap copy in progress.
+    /// </summary>
+    [AlwaysInterleave]
+    Task ReportBootstrapProgressAsync(string operationId, long entriesApplied);
+
+    /// <summary>
     /// Returns the destination of an active bootstrap copy so replication
     /// applies arriving while the copy is held can join the staged view.
     /// </summary>

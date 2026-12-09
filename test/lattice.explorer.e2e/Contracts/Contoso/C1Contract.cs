@@ -466,8 +466,11 @@ public sealed class C1Contract() : ChapterContract("C1")
 
     /// <summary>
     /// The region's resize of <c>factory-orders</c> as a comparable signature (in flight,
-    /// phase, completed units). A re-seed copies the tree through a resize, so a change in the
+    /// phase, completed units, and the snapshot entries a held bootstrap copy has applied). A
+    /// re-seed copies the tree through a resize, so a change in the
     /// signature is the bootstrap copy advancing, and counts as progress for the settle wait.
+    /// The applied-entry count matters because a bootstrap copy holds at its last copy unit
+    /// while the snapshot drains into it, which can outlast the stall window (#6577).
     /// A failed read is reported, not thrown: progress is then simply not observed this poll,
     /// and an unreadable/readable flap is not counted as an advance.
     /// </summary>
@@ -479,6 +482,7 @@ public sealed class C1Contract() : ChapterContract("C1")
             var status = await treeAdmin.GetResizeStatusAsync(Names.Trees.FactoryOrders);
             return status.InProgress
                 ? $"{status.Phase}:{status.CompletedUnits}/{status.TotalUnits?.ToString() ?? "?"}"
+                    + (status.BootstrapEntriesApplied is { } applied ? $":bootstrap={applied}" : string.Empty)
                 : "idle";
         }
         catch (Exception ex) when (ex is Grpc.Core.RpcException or TimeoutException)

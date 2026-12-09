@@ -18,6 +18,12 @@ namespace Orleans.Lattice.BPlusTree;
 /// The work units the resize consists of, or zero when that is not known - when
 /// no resize is in flight, or when the resize state predates the shard set.
 /// </param>
+/// <param name="BootstrapEntriesApplied">
+/// For a bootstrap copy, the snapshot entries its coordinator has reported
+/// applying to the copy (see <see cref="ITreeResizeGrain.ReportBootstrapProgressAsync"/>);
+/// otherwise zero. It moves while the copy's shard count stays put, so a caller
+/// watching for progress sees the drain advance.
+/// </param>
 [GenerateSerializer]
 [Alias(TypeAliases.ResizeProgress)]
 [Immutable]
@@ -25,7 +31,8 @@ internal readonly record struct ResizeProgress(
     [property: Id(0)] bool InProgress,
     [property: Id(1)] ResizePhase Phase,
     [property: Id(2)] int CompletedUnits,
-    [property: Id(3)] int TotalUnits)
+    [property: Id(3)] int TotalUnits,
+    [property: Id(4)] long BootstrapEntriesApplied = 0)
 {
     /// <summary>The number of work units after the copy: the alias swap, rejecting the old shards, and retiring the old copy.</summary>
     public const int StepsAfterCopy = 3;

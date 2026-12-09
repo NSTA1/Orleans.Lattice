@@ -448,6 +448,42 @@ internal sealed class TreeResizeGrain(
             && string.Equals(durable.OperationId, operationId, StringComparison.Ordinal));
     }
 
+    // The latest snapshot-entry count the bootstrap coordinator reported for the
+    // copy named by _bootstrapProgressOperationId (issue #6577). Activation-local:
+    // the coordinator re-reports on its next persisted batch.
+    private string? _bootstrapProgressOperationId;
+    private long _bootstrapEntriesApplied;
+
+    /// <inheritdoc />
+    public Task ReportBootstrapProgressAsync(string operationId, long entriesApplied)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(operationId);
+        var durable = DurableResizeState;
+        if (!durable.InProgress
+            || !durable.HoldForBootstrap
+            || !string.Equals(durable.OperationId, operationId, StringComparison.Ordinal))
+        {
+            return Task.CompletedTask;
+        }
+
+        if (!string.Equals(_bootstrapProgressOperationId, operationId, StringComparison.Ordinal))
+        {
+            _bootstrapProgressOperationId = operationId;
+            _bootstrapEntriesApplied = 0;
+        }
+
+        // A re-driven drain restarts its count; any change is progress, so the
+        // latest report wins rather than the maximum.
+        _bootstrapEntriesApplied = Math.Max(0, entriesApplied);
+        return Task.CompletedTask;
+    }
+
+    private long BootstrapEntriesAppliedFor(DurableResize resize) =>
+        resize.HoldForBootstrap
+        && string.Equals(_bootstrapProgressOperationId, resize.OperationId, StringComparison.Ordinal)
+            ? _bootstrapEntriesApplied
+            : 0;
+
     /// <inheritdoc />
     public Task<string?> GetBootstrapCopyTreeIdAsync()
     {
@@ -2519,7 +2555,12 @@ internal sealed class TreeResizeGrain(
             _ => await CopiedShardsAsync(resize, copyShards),
         };
 
-        return new ResizeProgress(true, resize.Phase, total == 0 ? 0 : Math.Min(completed, total), total);
+        return new ResizeProgress(
+            true,
+            resize.Phase,
+            total == 0 ? 0 : Math.Min(completed, total),
+            total,
+            BootstrapEntriesAppliedFor(resize));
     }
 
     private async Task<int> CopiedShardsAsync(DurableResize resize, int copyShards)
