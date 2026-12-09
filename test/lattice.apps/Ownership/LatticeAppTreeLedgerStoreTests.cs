@@ -126,6 +126,70 @@ public sealed class LatticeAppTreeLedgerStoreTests
     }
 
     [Test]
+    public async Task ScanAsync_resumes_past_the_last_key_after_a_replay_permit_refusal()
+    {
+        var delays = new List<TimeSpan>();
+        var store = new LatticeAppTreeLedgerStore(_grainFactory, _serializer, (d, _) => { delays.Add(d); return Task.CompletedTask; });
+        var origins = new List<bool>();
+        _lattice.EntriesAsync(null, null, false, Arg.Any<bool?>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            origins.Add(LatticeSystemOrigin.IsActive);
+            return EntriesThen(Refusal(LatticeSaturationSource.ReplayPermitAdmission), ("a/billing/x", Claim("billing")));
+        });
+        _lattice.EntriesAsync("a/billing/x\0", null, false, Arg.Any<bool?>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            origins.Add(LatticeSystemOrigin.IsActive);
+            return Entries(("a/crm/y", Claim()));
+        });
+
+        var entries = await store.ScanAsync(CancellationToken.None).ToListAsync();
+
+        Assert.That(entries.Select(e => e.Key), Is.EqualTo(new[] { "a/billing/x", "a/crm/y" }));
+        Assert.That(delays, Has.Count.EqualTo(1));
+        Assert.That(delays[0], Is.InRange(TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(2.5)));
+        Assert.That(origins, Is.EqualTo(new[] { true, true }));
+    }
+
+    [Test]
+    public void ScanAsync_rethrows_other_saturation_sources_without_retrying()
+    {
+        var delays = 0;
+        var store = new LatticeAppTreeLedgerStore(_grainFactory, _serializer, (_, _) => { delays++; return Task.CompletedTask; });
+        _lattice.EntriesAsync(null, null, false, Arg.Any<bool?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => EntriesThen(Refusal(LatticeSaturationSource.SnapshotCursorOpen)));
+
+        var thrown = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await store.ScanAsync(CancellationToken.None).ToListAsync());
+
+        Assert.That(thrown!.SaturationSource, Is.EqualTo(LatticeSaturationSource.SnapshotCursorOpen));
+        Assert.That(delays, Is.Zero);
+    }
+
+    [Test]
+    public void ScanAsync_rethrows_a_persistent_replay_permit_refusal_after_the_bounded_reopens()
+    {
+        var delays = 0;
+        var store = new LatticeAppTreeLedgerStore(_grainFactory, _serializer, (_, _) => { delays++; return Task.CompletedTask; });
+        _lattice.EntriesAsync(null, null, false, Arg.Any<bool?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => EntriesThen(Refusal(LatticeSaturationSource.ReplayPermitAdmission)));
+
+        Assert.ThrowsAsync<LatticeSaturatedException>(async () => await store.ScanAsync(CancellationToken.None).ToListAsync());
+
+        Assert.That(delays, Is.EqualTo(AppStoreScan.ReopenBackoff.Length));
+    }
+
+    [Test]
+    public void IsReplayPermitRefusal_judges_the_outermost_saturation_in_the_chain()
+    {
+        var retryable = Refusal(LatticeSaturationSource.ReplayPermitAdmission);
+        var shed = Refusal(LatticeSaturationSource.SnapshotCursorOpen);
+
+        Assert.That(AppStoreScan.IsReplayPermitRefusal(new InvalidOperationException("wrap", retryable)), Is.True);
+        Assert.That(AppStoreScan.IsReplayPermitRefusal(
+            new LatticeSaturatedException("outer", "t", LatticeSaturationSource.SnapshotCursorOpen, retryable)), Is.False);
+        Assert.That(AppStoreScan.IsReplayPermitRefusal(shed), Is.False);
+        Assert.That(AppStoreScan.IsReplayPermitRefusal(new TimeoutException()), Is.False);
+    }
+    [Test]
     public async Task Facts_read_the_core_registry_under_system_origin()
     {
         var facts = new LatticeAppTreeFacts(_grainFactory);
@@ -212,6 +276,17 @@ public sealed class LatticeAppTreeLedgerStoreTests
         Assert.That(() => new LatticeAppTreeFacts(null!), Throws.ArgumentNullException);
     }
 
+    private static LatticeSaturatedException Refusal(LatticeSaturationSource source) =>
+        new("refused", AppRegistryTreeNames.TreeLedgerTree, source);
+
+    private async IAsyncEnumerable<KeyValuePair<string, byte[]>> EntriesThen(
+        Exception failure, params (string Key, AppTreeClaim Claim)[] entries)
+    {
+        foreach (var (key, claim) in entries)
+            yield return new(key, _serializer.SerializeToArray(claim));
+        await Task.CompletedTask;
+        throw failure;
+    }
     private async IAsyncEnumerable<KeyValuePair<string, byte[]>> Entries(params (string Key, AppTreeClaim Claim)[] entries)
     {
         foreach (var (key, claim) in entries)
