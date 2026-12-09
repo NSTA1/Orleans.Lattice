@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Replication - Maintenance no longer floods WAL storage.** A slow fall-off scan is now cancelled within one phase tick and waits for its normal cadence, instead of retrying every tick and starving replication reads. ([#6566](https://github.com/NSTA1/Orleans.Lattice/issues/6566)) (`Orleans.Lattice.Replication`)
 - **Explorer - Lifecycle verbs with an unknown outcome are followed.** A purge, recover or delete whose request times out now keeps reading the tree's status, so a purge still running shows its progress bar instead of only an error toast. ([#6560](https://github.com/NSTA1/Orleans.Lattice/issues/6560)) (`Orleans.Lattice.Explorer`)
 - **Explorer - Data export rides out an unanswered page.** An export whose page read times out or finds the cluster unavailable now backs off and reopens after the last key written, instead of stopping part-way. ([#6556](https://github.com/NSTA1/Orleans.Lattice/issues/6556)) (`Orleans.Lattice.Explorer`)
 - **Core - New leaves no longer queue behind pin writes.** Leaf birth seeds that arrive together now share one durable pin write instead of waiting for each other, so remediation and view rebuilds no longer time out binding new leaves. ([#6554](https://github.com/NSTA1/Orleans.Lattice/issues/6554)) (`Orleans.Lattice`)
