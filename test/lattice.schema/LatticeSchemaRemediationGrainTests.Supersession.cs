@@ -104,7 +104,8 @@ public partial class LatticeSchemaRemediationGrainTests
         Assert.Multiple(async () =>
         {
             Assert.That(h.State.State.InProgress, Is.True);
-            Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.DryRun));
+            Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Build), "issue #6571: the passed dry run is not repeated");
+            Assert.That(h.State.State.PhaseTotal, Is.EqualTo(1), "the build's total is the copied count");
             Assert.That(h.State.State.SourcePhysicalTreeId, Is.EqualTo("bootstrap-copy"));
             Assert.That(h.State.State.DestinationTreeId, Is.Not.EqualTo(discarded));
             Assert.That(h.Grain.LastDiscard!.IsCompleted, Is.False, "the soft-delete still runs detached");

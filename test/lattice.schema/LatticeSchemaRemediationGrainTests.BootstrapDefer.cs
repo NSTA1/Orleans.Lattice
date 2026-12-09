@@ -60,18 +60,84 @@ public partial class LatticeSchemaRemediationGrainTests
         }
 
         var discarded = h.State.State.DestinationTreeId;
+        var dryRunTotal = h.State.State.PhaseTotal;
         h.Registry.ResolveAsync(TreeId).Returns("bootstrap-copy");
 
         await h.Grain.RunSliceAsync("op");
 
+        // Issue #6571: the passed dry run is not repeated; the build restarts from the
+        // start of the copy into a fresh destination.
         Assert.Multiple(async () =>
         {
             Assert.That(h.State.State.InProgress, Is.True);
-            Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.DryRun));
+            Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Build));
+            Assert.That(h.State.State.PhaseTotal, Is.EqualTo(dryRunTotal).And.EqualTo(5));
             Assert.That(h.State.State.SourcePhysicalTreeId, Is.EqualTo("bootstrap-copy"));
             Assert.That(h.State.State.ScannedCount, Is.Zero);
+            Assert.That(h.State.State.ScanCursor, Is.Null);
             Assert.That(h.State.State.DestinationTreeId, Is.Not.EqualTo(discarded));
             await h.Destination.Received(1).DeleteTreeAsync(Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task A_dry_run_restarts_its_dry_run_over_a_bootstrap_copy_that_replaced_its_source()
+    {
+        var h = CreateGrain(FiveDocuments);
+        h.Grain.SliceObservationWindow = TimeSpan.Zero;
+        h.Grain.SliceSize = 2;
+        h.Registry.ResolveAsync(TreeId).Returns(TreeId);
+        var resize = Substitute.For<ITreeResizeGrain>();
+        resize.IsBootstrapCopyCutoverTreeAsync("bootstrap-copy").Returns(true);
+        h.GrainFactory.GetGrain<ITreeResizeGrain>(TreeId).Returns(resize);
+        await h.Grain.AcceptAsync(LatticeValueTransform.Passthrough(), JsonPolicy(), "op");
+        await h.Grain.RunSliceAsync("op");
+        Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.DryRun), "the dry run is part-way");
+        Assert.That(h.State.State.ScannedCount, Is.Positive);
+
+        h.Registry.ResolveAsync(TreeId).Returns("bootstrap-copy");
+        await h.Grain.RunSliceAsync("op");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.DryRun));
+            Assert.That(h.State.State.PhaseTotal, Is.Null);
+            Assert.That(h.State.State.ScannedCount, Is.Zero);
+            Assert.That(h.State.State.ScanCursor, Is.Null);
+            Assert.That(h.State.State.SourcePhysicalTreeId, Is.EqualTo("bootstrap-copy"));
+        });
+    }
+
+    [Test]
+    public async Task A_build_restarted_over_a_bootstrap_copy_reaches_cutover_without_a_second_dry_run()
+    {
+        var h = CreateGrain(FiveDocuments);
+        h.Grain.SliceObservationWindow = TimeSpan.Zero;
+        h.Registry.ResolveAsync(TreeId).Returns(TreeId);
+        var resize = Substitute.For<ITreeResizeGrain>();
+        resize.IsBootstrapCopyCutoverTreeAsync("bootstrap-copy").Returns(true);
+        h.GrainFactory.GetGrain<ITreeResizeGrain>(TreeId).Returns(resize);
+        await h.Grain.AcceptAsync(LatticeValueTransform.Passthrough(), JsonPolicy(), "op");
+        while (h.State.State.Phase != LatticeSchemaRemediationPhase.Build)
+        {
+            await h.Grain.RunSliceAsync("op");
+        }
+
+        h.Registry.ResolveAsync(TreeId).Returns("bootstrap-copy");
+        var phases = new List<LatticeSchemaRemediationPhase>();
+        var report = default(LatticeSchemaRemediationReport);
+        while (h.State.State.InProgress && h.State.State.Phase != LatticeSchemaRemediationPhase.Cutover)
+        {
+            report = (await h.Grain.RunSliceAsync("op")).Report;
+            phases.Add(h.State.State.Phase);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.DidAbort, Is.False, report.Reason);
+            Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Cutover));
+            Assert.That(h.State.State.ScannedCount, Is.EqualTo(5), "the build covered the whole copy");
+            Assert.That(phases, Does.Not.Contain(LatticeSchemaRemediationPhase.DryRun));
         });
     }
 
