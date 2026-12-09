@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer - Group members show while related reads are slow.** A group page now lists its members as soon as they are read; a slow or failed read of its parent groups or rules is reported in those sections with a Read again button. ([#6574](https://github.com/NSTA1/Orleans.Lattice/issues/6574)) (`Orleans.Lattice.Explorer`)
 - **Schema - Remediation resumes its build after a bootstrap copy.** A remediation whose source a replication bootstrap copy replaced now restarts only its build over the copy, instead of repeating the whole dry run, so it completes under load. ([#6571](https://github.com/NSTA1/Orleans.Lattice/issues/6571)) (`Orleans.Lattice.Schema`)
 - **Fix - Split hand-off markers no longer stay open.** A split acknowledgement that arrives while another split is in progress is now re-applied once it finishes, and a failed marker close keeps the obligation for retry. ([#6570](https://github.com/NSTA1/Orleans.Lattice/issues/6570)) (`Orleans.Lattice`)
 - **Replication - Re-seed handoff completes under WAL load.** A re-seed no longer loops in its final handoff, leaving the peer stalled, when the local oldest-retained WAL read times out; it seals at the applied cut instead. ([#6563](https://github.com/NSTA1/Orleans.Lattice/issues/6563)) (`Orleans.Lattice.Replication`)
