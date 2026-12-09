@@ -2790,12 +2790,34 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         // recur. This is safe because every locally-retained source entry has
         // already been applied (a trimmed prefix is by definition durably
         // consumed), so the seal never advances past unapplied data.
+        //
+        // The fold is best-effort (issue #6563). It only ever raises the
+        // seal, and the read fans out to every local WAL partition, so under
+        // storage load it can time out on every attempt. The shadow cutover is
+        // already durable at this point, so letting that failure propagate
+        // re-drives the handoff forever and the re-seed never reaches
+        // LiveIncremental, leaving the outbound Stalled ReseedRequired.
+        // Skipping the fold seals at the frontier/applied cut instead; the
+        // worst case is a later false-positive fall-off that re-bootstraps,
+        // which retries this fold and is self-healing.
         if (!string.IsNullOrEmpty(sourceClusterId))
         {
-            var localOldestByOrigin = await _walIntrospection
-                .GetOldestAvailableHlcByOriginAsync(treeName, CancellationToken.None)
-                .ConfigureAwait(true);
-            if (localOldestByOrigin.TryGetValue(sourceClusterId, out var localOldestSource)
+            IReadOnlyDictionary<string, HybridLogicalClock>? localOldestByOrigin = null;
+            try
+            {
+                localOldestByOrigin = await _walIntrospection
+                    .GetOldestAvailableHlcByOriginAsync(treeName, CancellationToken.None)
+                    .ConfigureAwait(true);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.LogWarning(ex,
+                    "Bootstrap coordinator for tree {TreeName} could not read the local oldest-retained source-origin WAL coordinate during IncrementalHandoff; sealing source {SourceClusterId} at the frontier/applied cut {Cut} instead.",
+                    treeName, sourceClusterId, cut);
+            }
+
+            if (localOldestByOrigin is not null
+                && localOldestByOrigin.TryGetValue(sourceClusterId, out var localOldestSource)
                 && localOldestSource.CompareTo(cut) > 0)
             {
                 cut = localOldestSource;

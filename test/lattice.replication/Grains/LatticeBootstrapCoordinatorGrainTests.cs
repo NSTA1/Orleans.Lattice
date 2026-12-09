@@ -49,7 +49,8 @@ public partial class LatticeBootstrapCoordinatorGrainTests
             LatticeReplicationOptions? replicationOptions = null,
             IReadOnlyDictionary<string, HybridLogicalClock>? localOldestByOrigin = null,
             FakeBootstrapReadFence? readFence = null,
-            IServiceProvider? activationServices = null)
+            IServiceProvider? activationServices = null,
+            Exception? localOldestByOriginFault = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("bootstrap-coordinator", treeName));
@@ -130,8 +131,10 @@ public partial class LatticeBootstrapCoordinatorGrainTests
         var walIntrospection = Substitute.For<ILatticeWalIntrospection>();
         walIntrospection
             .GetOldestAvailableHlcByOriginAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(localOldestByOrigin
-                ?? new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal));
+            .Returns(_ => localOldestByOriginFault is not null
+                ? Task.FromException<IReadOnlyDictionary<string, HybridLogicalClock>>(localOldestByOriginFault)
+                : Task.FromResult<IReadOnlyDictionary<string, HybridLogicalClock>>(localOldestByOrigin
+                    ?? new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal)));
         var fakeState = existingState ?? new FakePersistentState<BootstrapCoordinatorState>();
         var grain = new LatticeBootstrapCoordinatorGrain(
             context, factory, provider, apply, reminders, resolver, optionsMonitor,
@@ -708,6 +711,37 @@ public partial class LatticeBootstrapCoordinatorGrainTests
         // consumption coordinate at the snapshot's causal-stable cut (the
         // maximum frontier coordinate) even though the source authored
         // nothing of its own, so HWM[source] is no longer left at zero.
+        await hwm.Received(1).MergeBootstrapFrontierAsync(
+            asOf,
+            Arg.Is<VersionVector>(v => v.GetClock(SourceCluster) == Hlc(99)),
+            Arg.Any<CancellationToken>());
+        Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.LiveIncremental));
+        Assert.That(fake.State.InProgress, Is.False);
+    }
+
+    [Test]
+    public async Task ProcessNextPhase_in_IncrementalHandoff_completes_when_local_oldest_by_origin_read_times_out()
+    {
+        // Regression for issue #6563: the local oldest-retained by-origin
+        // WAL read is a best-effort seal fold. Under storage load it timed
+        // out on every attempt; because the shadow cutover was already
+        // durable, the handoff re-drove forever and never reached
+        // LiveIncremental, leaving the outbound Stalled ReseedRequired.
+        var fake = new FakePersistentState<BootstrapCoordinatorState>();
+        Seed(fake, LatticeBootstrapState.IncrementalHandoff);
+        var asOf = Hlc(99);
+        var frontier = new VersionVector();
+        frontier.Entries["us"] = Hlc(99);
+        fake.State.SnapshotAsOfHlc = asOf;
+        fake.State.CausalStableFrontier = frontier;
+        var (grain, _, _, _, reminders, _, hwm, _) = Create(
+            fake,
+            localOldestByOriginFault: new TimeoutException("WAL shard read timed out"));
+        reminders.GetReminder(Arg.Any<GrainId>(), "bootstrap-keepalive")
+            .Returns(Task.FromResult<IGrainReminder?>(null));
+
+        await grain.ProcessNextPhaseAsync();
+
         await hwm.Received(1).MergeBootstrapFrontierAsync(
             asOf,
             Arg.Is<VersionVector>(v => v.GetClock(SourceCluster) == Hlc(99)),
