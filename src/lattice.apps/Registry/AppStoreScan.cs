@@ -49,7 +49,7 @@ internal static class AppStoreScan
     /// <param name="endExclusive">Exclusive upper bound, or <c>null</c>.</param>
     /// <param name="delay">The backoff delay; injectable so tests do not sleep.</param>
     /// <param name="cancellationToken">Honoured by the scan and the backoff.</param>
-    internal static async IAsyncEnumerable<KeyValuePair<string, byte[]>> EntriesAsync(
+    internal static async IAsyncEnumerable<KeyValuePair<string, byte[]>> ScanEntriesAsync(
         ILattice tree,
         string? startInclusive,
         string? endExclusive,

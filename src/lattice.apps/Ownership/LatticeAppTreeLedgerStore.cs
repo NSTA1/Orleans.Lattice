@@ -77,7 +77,7 @@ internal sealed class LatticeAppTreeLedgerStore : IAppTreeLedgerStore
         // shared scan reopens past the last yielded key rather than failing the release that
         // issued it (issue #6551).
         await foreach (var entry in AppStoreScan
-            .EntriesAsync(Ledger, null, null, _delay, cancellationToken)
+            .ScanEntriesAsync(Ledger, null, null, _delay, cancellationToken)
             .ConfigureAwait(false))
         {
             yield return new(entry.Key, _serializer.Deserialize(entry.Value));
