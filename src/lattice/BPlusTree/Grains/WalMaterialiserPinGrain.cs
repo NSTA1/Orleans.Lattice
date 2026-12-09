@@ -28,7 +28,9 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// that lags the in-memory frontier only ever retains more WAL (always
 /// GC-safe). The birth seed path (<see cref="SeedManyAsync"/>) bypasses the
 /// window and writes through durably, preserving the crash-safety guarantee
-/// that a new leaf's block pin is durable before its data becomes reachable. A
+/// that a new leaf's block pin is durable before its data becomes reachable;
+/// reports and seeds interleave, and concurrent seeds share a write (issue
+/// #6166, see <c>WalMaterialiserPinGrain.GroupCommit.cs</c>). A
 /// final flush runs on deactivation so a clean shutdown loses no pending
 /// advance.
 /// </para>
@@ -604,6 +606,9 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         }
 
         _legacyRetirePending = false;
+
+        // Exclusive: the live map is swapped out while the empty blob is written (#6166).
+        EnterExclusive();
         var live = _state.State;
         _state.State = new WalMaterialiserPinState();
         try
@@ -624,6 +629,7 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         finally
         {
             _state.State = live;
+            ExitExclusive();
         }
     }
 
@@ -871,10 +877,13 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
     public async Task ReportAsync(string consumerId, HybridLogicalClock frontier)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerId);
+        await WaitForExclusiveAsync();
         if (Merge(consumerId, frontier, checkpointOffset: NoOffset))
         {
             await ScheduleOrFlushAsync();
         }
+
+        await WaitIfDurableWriteStalledAsync();
     }
 
     /// <inheritdoc />
@@ -887,6 +896,7 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
             AwaitDiagnostics.Count("wal.pin.grain.report.turn");
         }
 
+        await WaitForExclusiveAsync();
         var changed = false;
         for (var i = 0; i < reports.Count; i++)
         {
@@ -899,12 +909,15 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         {
             await ScheduleOrFlushAsync();
         }
+
+        await WaitIfDurableWriteStalledAsync();
     }
 
     /// <inheritdoc />
     public async Task SeedManyAsync(IReadOnlyList<MaterialiserPinReport> reports)
     {
         ArgumentNullException.ThrowIfNull(reports);
+        await WaitForExclusiveAsync();
         List<uint>? changedHashes = null;
         for (var i = 0; i < reports.Count; i++)
         {
@@ -924,16 +937,17 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         // Birth path: persist through durably (awaited) so the block pin is
         // durable before the caller lets the new leaf's data become reachable.
         // Only the seeded consumers' slots are written, so the cost of a seed
-        // is bounded by a slot rather than by the shard. While the store is
+        // is bounded by a slot rather than by the shard, and seeds that arrive
+        // while a write is in flight share the next one (#6166). While the store is
         // failing persistently the seed fails fast instead: the pin is already
         // merged in memory (which is what the WAL GC reads) and stays dirty, so
         // the next successful flush makes it durable.
         ThrowIfFailingFast("seed");
         var turnStarted = AwaitDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0L;
-        await PersistAsync(MaterialiserPinBirthOutcome, PersistScope.Consumers, changedHashes);
+        await JoinSeedRound(changedHashes);
         if (turnStarted != 0L)
         {
-            // #6166: a seed's own turn; wal.pin.seed.us at the caller minus this is queue.
+            // #6166: a seed's wait for its group-committed round.
             AwaitDiagnostics.Count("wal.pin.grain.seed.turn");
             AwaitDiagnostics.Add("wal.pin.grain.seed.turn.us", (long)Stopwatch.GetElapsedTime(turnStarted).TotalMicroseconds);
         }
@@ -941,13 +955,13 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
 
     /// <inheritdoc />
     public Task<IReadOnlyDictionary<string, HybridLogicalClock>> GetPinsAsync() =>
-        Task.FromResult<IReadOnlyDictionary<string, HybridLogicalClock>>(
-            new Dictionary<string, HybridLogicalClock>(_state.State.Pins, StringComparer.Ordinal));
+        ReadOutsideExclusiveAsync<IReadOnlyDictionary<string, HybridLogicalClock>>(
+            () => new Dictionary<string, HybridLogicalClock>(_state.State.Pins, StringComparer.Ordinal));
 
     /// <inheritdoc />
     public Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync() =>
-        Task.FromResult<IReadOnlyDictionary<string, long>>(
-            new Dictionary<string, long>(_state.State.Offsets, StringComparer.Ordinal));
+        ReadOutsideExclusiveAsync<IReadOnlyDictionary<string, long>>(
+            () => new Dictionary<string, long>(_state.State.Offsets, StringComparer.Ordinal));
 
     /// <inheritdoc />
     public async Task RaiseOverrideHoldsAsync(IReadOnlyList<string> consumerIds)
@@ -957,6 +971,8 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(consumerIds[i]);
         }
+
+        await WaitForExclusiveAsync();
 
         // Fail fast before touching memory: a hold that is not durable must not
         // be reported as raised, and nothing is merged that a failed write would
@@ -1030,13 +1046,14 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
 
     /// <inheritdoc />
     public Task<IReadOnlyCollection<string>> GetOverrideHoldsAsync() =>
-        Task.FromResult<IReadOnlyCollection<string>>(
-            new HashSet<string>(_state.State.OverrideHolds, StringComparer.Ordinal));
+        ReadOutsideExclusiveAsync<IReadOnlyCollection<string>>(
+            () => new HashSet<string>(_state.State.OverrideHolds, StringComparer.Ordinal));
 
     /// <inheritdoc />
     public async Task RemoveAsync(string consumerId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerId);
+        await WaitForExclusiveAsync();
 
         // Resolve the routing hash before removing: once the consumer is gone
         // from the in-memory map its bucket still has to be rewritten to make
@@ -1092,9 +1109,11 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
     public async Task<bool> RemoveIfUnmergedSinceAsync(string consumerId, WalMaterialiserPinToken token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerId);
+        await WaitForExclusiveAsync();
 
         // Checked and acted on in one turn before any await, so no merge can
-        // land between the fence and the in-memory removal.
+        // land between the fence and the in-memory removal: RemoveAsync's own
+        // exclusive wait completes synchronously, since none can begin in between.
         long? lastMerged = _lastMerged.TryGetValue(consumerId, out var merged) ? merged : null;
         if (!WalOrphanPinRetirementCore.MayRemove(token, _activationEpoch, lastMerged))
         {
@@ -1125,6 +1144,7 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
             throw GrainStateWriteFaults.ConflictedActivation(StateWriteGrainType, GrainKey);
         }
 
+        await WaitForExclusiveAsync();
         if (_state.State.Pins.Count == 0
             && _state.State.Offsets.Count == 0
             && _state.State.OverrideHolds.Count == 0)
@@ -1171,6 +1191,8 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
     /// </summary>
     private async Task ClearLegacySlotAsync()
     {
+        await AcquireFlushAsync();
+        EnterExclusive();
         try
         {
             await WriteLegacySlotAsync();
@@ -1181,6 +1203,11 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
                 ex,
                 "Clearing the legacy WAL materialiser pin slot for {GrainKey} failed; stale pins may keep WAL retained until the next clear.",
                 GrainKey);
+        }
+        finally
+        {
+            ExitExclusive();
+            ReleaseFlush();
         }
     }
 
@@ -1626,12 +1653,7 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
             throw GrainStateWriteFaults.ConflictedActivation(StateWriteGrainType, GrainKey);
         }
 
-        while (_flushInFlight)
-        {
-            await Task.Yield();
-        }
-
-        _flushInFlight = true;
+        await AcquireFlushAsync();
         var startedTickMs = Environment.TickCount64;
         try
         {
@@ -1653,7 +1675,6 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         }
         finally
         {
-            _flushInFlight = false;
             RefreshDirty();
 
             // Record what this write cost so the coalesced flush can amortise
@@ -1671,6 +1692,8 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
                 AwaitDiagnostics.Add(string.Concat(kind, ".consumers"), _state.State.Pins.Count);
                 AwaitDiagnostics.Add(string.Concat(kind, ".width"), _bucketCount);
             }
+
+            ReleaseFlush();
         }
     }
 
@@ -1707,10 +1730,21 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
             }
         }
 
+        // A relayout and a legacy-slot write are exclusive (#6166): no merge may land
+        // while the layout changes or the live map is serialised.
         if (_relayoutTarget != 0)
         {
+            EnterExclusive();
             var relayoutStarted = AwaitDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0L;
-            await RelayoutAsync(_relayoutTarget);
+            try
+            {
+                await RelayoutAsync(_relayoutTarget);
+            }
+            finally
+            {
+                ExitExclusive();
+            }
+
             if (relayoutStarted != 0L)
             {
                 // #6166: a relayout rewrites every slot in one turn.
@@ -1728,8 +1762,17 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
                 return wrote;
             }
 
-            await WriteLegacySlotAsync();
-            _dirty = false;
+            EnterExclusive();
+            try
+            {
+                await WriteLegacySlotAsync();
+                _dirty = false;
+            }
+            finally
+            {
+                ExitExclusive();
+            }
+
             return true;
         }
 
@@ -1866,18 +1909,40 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         phase = AwaitDiagnostics.MarkPhaseMicroseconds("wal.pin.grain.slots.holders.us", phase);
         var slices = BuildSlices(_bucketCount, slots, _persistedWidth);
         phase = AwaitDiagnostics.MarkPhaseMicroseconds("wal.pin.grain.slots.build.us", phase);
-        await WriteGroupsAsync(slots, slices);
+
+        // Claimed with the contents just built (#6166): a merge that lands while the write is
+        // in flight marks its slot dirty again, and a failed write puts the claim back.
+        List<int>? drained = null;
+        foreach (var slot in slots)
+        {
+            _dirtyBuckets.Remove(slot);
+            if (_legacyDrainBuckets.Remove(slot))
+            {
+                (drained ??= new List<int>()).Add(slot);
+            }
+        }
+
+        try
+        {
+            await WriteGroupsAsync(slots, slices);
+        }
+        catch
+        {
+            _dirtyBuckets.UnionWith(slots);
+            if (drained is not null)
+            {
+                _legacyDrainBuckets.UnionWith(drained);
+            }
+
+            throw;
+        }
+
         if (phase != 0L)
         {
             // #6166: BuildSlices walks the whole map; the storage writes are per slot.
             AwaitDiagnostics.MarkPhaseMicroseconds("wal.pin.grain.slots.store.us", phase);
             AwaitDiagnostics.Count("wal.pin.grain.slots.write");
             AwaitDiagnostics.Add("wal.pin.grain.slots.written", slots.Count);
-        }
-        foreach (var slot in slots)
-        {
-            _dirtyBuckets.Remove(slot);
-            _legacyDrainBuckets.Remove(slot);
         }
     }
 
