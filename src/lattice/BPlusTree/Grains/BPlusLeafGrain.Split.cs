@@ -849,37 +849,99 @@ internal sealed partial class BPlusLeafGrain
         // A checkpoint flush can synchronously run a snapshot recheck while a
         // foreground split still owns this gate. That capture may link this
         // donor's split before returning to the split that owns the gate; waiting
-        // here would make the outer split wait on its own gate. The durable
-        // unlinked marker is safe to leave for the next operation to re-surface.
+        // here would make the outer split wait on its own gate. Issue #6570: the
+        // acknowledgement is not dropped, though - nothing guarantees a later
+        // operation re-surfaces it, so the sibling's marker would stay open. It is
+        // re-driven on its own interleaving turn once the gate is free.
         if (!_splitGate.Wait(0))
+        {
+            DeferSplitAcknowledgement(siblingId);
+            return;
+        }
+
+        try
+        {
+            await AcknowledgeSplitLinkUnderGateAsync(siblingId);
+        }
+        finally
+        {
+            _splitGate.Release();
+        }
+    }
+
+    private async Task AcknowledgeSplitLinkUnderGateAsync(GrainId siblingId)
+    {
+        if (state.State.UnlinkedSplitSiblingId != siblingId)
+        {
+            return;
+        }
+
+        // Epic #5605, member 2: re-drives a split marker close that failed at
+        // completion. A no-op (one marker read) when the close already landed.
+        // #5837, L3 and #6570: an unsettled close keeps the obligation in every
+        // mode; the split re-surfaces and the shard root's link re-drives it.
+        // Retiring it here would strand the sibling's marker open for ever.
+        if (!await CloseSplitHandOffAsync(siblingId))
+        {
+            return;
+        }
+
+        state.State.UnlinkedSplitSiblingId = null;
+        state.State.UnlinkedSplitKey = null;
+        await PersistAsync();
+    }
+
+    /// <summary>
+    /// Issue #6570: records an acknowledgement that arrived while the split gate
+    /// was held and dispatches at most one one-shot interleaving turn that waits
+    /// for the gate and applies it. The wait is on a separate turn, so it cannot
+    /// deadlock a split nested under the holder (#4918). With no grain runtime
+    /// (a unit-test harness) nothing is dispatched and the durable obligation
+    /// re-surfaces on the next write, as before.
+    /// </summary>
+    private void DeferSplitAcknowledgement(GrainId siblingId)
+    {
+        _pendingSplitAcknowledgement = siblingId;
+        if (_splitAcknowledgementRedrive is not null)
         {
             return;
         }
 
         try
         {
-            if (state.State.UnlinkedSplitSiblingId != siblingId)
-            {
-                return;
-            }
+            // The callback cannot run before this assignment: it is queued on the
+            // activation and the current turn does not yield before it.
+            _splitAcknowledgementRedrive = this.RegisterGrainTimer(
+                _ => RedriveSplitAcknowledgementAsync(),
+                new GrainTimerCreationOptions(TimeSpan.Zero, Timeout.InfiniteTimeSpan) { Interleave = true });
+        }
+        catch
+        {
+            _splitAcknowledgementRedrive = null;
+        }
+    }
 
-            // Epic #5605, member 2: re-drives a split marker close that failed at
-            // completion. A no-op (one marker read) when the close already landed.
-            // #5837, L3: under the pre-arm gate only the donor closes its sibling's window,
-            // so an unsettled close keeps the obligation; the split re-surfaces and the
-            // shard root's link re-drives it.
-            if (!await CloseSplitHandOffAsync(siblingId) && IsPreArmGateOpen())
+    private async Task RedriveSplitAcknowledgementAsync()
+    {
+        try
+        {
+            await _splitGate.WaitAsync();
+            try
             {
-                return;
+                while (_pendingSplitAcknowledgement is { } siblingId)
+                {
+                    _pendingSplitAcknowledgement = null;
+                    await AcknowledgeSplitLinkUnderGateAsync(siblingId);
+                }
             }
-
-            state.State.UnlinkedSplitSiblingId = null;
-            state.State.UnlinkedSplitKey = null;
-            await PersistAsync();
+            finally
+            {
+                _splitGate.Release();
+            }
         }
         finally
         {
-            _splitGate.Release();
+            System.Threading.Interlocked.Exchange(ref _splitAcknowledgementRedrive, null)?.Dispose();
         }
     }
 
