@@ -34,6 +34,12 @@ public partial class CrossTreeSiblingBoundaryIntegrationTests
         var trace = services.GetRequiredService<NaturalObservationTrace>();
         // Natural passes over the sibling are deferred until the explicit trim below; see HoldNaturalCollection.
         using var naturalHold = trace.HoldNaturalCollection(sibling);
+        // The origin's own natural passes over the sibling are deferred until its outbound shipper
+        // has registered too (#6568, as #6226 row 6). Unheld, a site-a pass that lands first trims the
+        // seed row nothing yet holds, so the forward shipper starts below the first retained sequence
+        // and takes a forced-gap re-seed of site b, moving the binding this case asserts on.
+        using var originNaturalHold = NaturalServices(_siteA).GetRequiredService<NaturalObservationTrace>()
+            .HoldNaturalCollection(sibling);
         using var warnings = new MissingPrefixWarnings($"shipper {sibling}/{SiteAClusterId}");
         services.GetRequiredService<ILoggerFactory>().AddProvider(warnings);
         RequireMissingPrefixEligible(services.GetRequiredService<IOptionsMonitor<LatticeOptions>>()
@@ -132,6 +138,9 @@ public partial class CrossTreeSiblingBoundaryIntegrationTests
                 _siteB.Client.GetGrain<IReplicationShipperGrain>($"{treeName}/{SiteAClusterId}")
                     .EnsureActiveAsync(CancellationToken.None));
         }
+        RequireMissingPrefixEligible(await WaitForOriginSiblingShipperRegisteredAsync(sibling, TimeSpan.FromSeconds(30)),
+            "the origin's outbound sibling shipper never registered as a consumer of its log");
+        originNaturalHold.Dispose();
         await _siteA.Client.GetGrain<ILattice>(tree).SetAsync("tenant-status", System.Text.Encoding.UTF8.GetBytes("Draining"));
         await SignalShipperAsync(_siteA.Client, tree, SiteBClusterId);
         var drainingArrived = await WaitForValueAsync(_siteB.Client, tree, "tenant-status", "Draining", TimeSpan.FromSeconds(40));
