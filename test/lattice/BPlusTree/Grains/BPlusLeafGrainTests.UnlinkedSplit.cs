@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using NUnit.Framework;
 using Orleans.Lattice.BPlusTree;
@@ -5,6 +6,7 @@ using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
+using Orleans.Timers;
 using System.Reflection;
 using System.Text;
 
@@ -23,13 +25,19 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     private static async Task<(BPlusLeafGrain Grain, FakePersistentState<LeafNodeState> State, SplitResult Split)>
-        CompleteADivisionAsync(IGrainFactory? factory = null)
+        CompleteADivisionAsync(IGrainFactory? factory = null, ITimerRegistry? timerRegistry = null)
     {
         var state = new FakePersistentState<LeafNodeState>();
         var grainFactory = factory ?? Substitute.For<IGrainFactory>();
         var siblingMock = Substitute.For<IBPlusLeafGrain>();
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("leaf", "test-leaf"));
+        if (timerRegistry is not null)
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton(timerRegistry);
+            context.ActivationServices.Returns(services.BuildServiceProvider());
+        }
 
         var siblingId = GrainId.Create("leaf", Guid.NewGuid().ToString());
         grainFactory.GetGrain<IBPlusLeafGrain>(siblingId).Returns(siblingMock);
@@ -122,6 +130,55 @@ public partial class BPlusLeafGrainTests
 
         await grain.AcknowledgeSplitLinkRecordedAsync(split.NewSiblingId);
         Assert.That(state.State.UnlinkedSplitSiblingId, Is.Null);
+    }
+
+    [Test]
+    public async Task Acknowledgement_deferred_by_a_held_split_gate_is_re_driven_without_a_later_operation()
+    {
+        // Issue #6570: the contended acknowledgement used to be dropped, leaving the
+        // sibling's split marker open until some unrelated write re-surfaced it.
+        var timer = Substitute.For<IGrainTimer>();
+        var registry = Substitute.For<ITimerRegistry>();
+        registry.RegisterGrainTimer(
+            Arg.Any<IGrainContext>(),
+            Arg.Any<Func<Func<CancellationToken, Task>, CancellationToken, Task>>(),
+            Arg.Any<Func<CancellationToken, Task>>(),
+            Arg.Any<GrainTimerCreationOptions>()).Returns(timer);
+        var (grain, state, split) = await CompleteADivisionAsync(timerRegistry: registry);
+        var gate = (SemaphoreSlim)typeof(BPlusLeafGrain)
+            .GetField("_splitGate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(grain)!;
+        Assert.That(gate.Wait(0), Is.True, "gate should start free");
+
+        Task redrive;
+        try
+        {
+            await grain.AcknowledgeSplitLinkRecordedAsync(split.NewSiblingId);
+            await grain.AcknowledgeSplitLinkRecordedAsync(split.NewSiblingId);
+
+            var registrations = registry.ReceivedCalls()
+                .Where(c => c.GetMethodInfo().Name == nameof(ITimerRegistry.RegisterGrainTimer)).ToArray();
+            Assert.That(registrations, Has.Length.EqualTo(1),
+                "A contended acknowledgement must dispatch exactly one re-drive turn.");
+            var arguments = registrations[0].GetArguments();
+            var options = (GrainTimerCreationOptions)arguments[3]!;
+            Assert.That(options.Interleave, Is.True);
+            Assert.That(options.DueTime, Is.EqualTo(TimeSpan.Zero));
+            Assert.That(options.Period, Is.EqualTo(Timeout.InfiniteTimeSpan));
+
+            redrive = ((Func<CancellationToken, Task>)arguments[2]!)(CancellationToken.None);
+            Assert.That(redrive.IsCompleted, Is.False, "The re-drive must wait for the held gate, not bypass it.");
+            Assert.That(state.State.UnlinkedSplitSiblingId, Is.EqualTo(split.NewSiblingId));
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        await redrive;
+        Assert.That(state.State.UnlinkedSplitSiblingId, Is.Null,
+            "The deferred acknowledgement must be applied once the gate is free.");
+        Assert.That(state.State.UnlinkedSplitKey, Is.Null);
+        timer.Received(1).Dispose();
     }
 
     [Test]
