@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Replication - Re-seed handoff completes under WAL load.** A re-seed no longer loops in its final handoff, leaving the peer stalled, when the local oldest-retained WAL read times out; it seals at the applied cut instead. ([#6563](https://github.com/NSTA1/Orleans.Lattice/issues/6563)) (`Orleans.Lattice.Replication`)
 - **Replication - Maintenance no longer floods WAL storage.** A slow fall-off scan is now cancelled within one phase tick and waits for its normal cadence, instead of retrying every tick and starving replication reads. ([#6566](https://github.com/NSTA1/Orleans.Lattice/issues/6566)) (`Orleans.Lattice.Replication`)
 - **Core - Writes no longer wait on compaction setup.** A tree's first write no longer stalls when its background compaction reminder is slow to register, so schema policy clears and other writes under load no longer time out. ([#6562](https://github.com/NSTA1/Orleans.Lattice/issues/6562)) (`Orleans.Lattice`)
 - **Explorer - Lifecycle verbs with an unknown outcome are followed.** A purge, recover or delete whose request times out now keeps reading the tree's status, so a purge still running shows its progress bar instead of only an error toast. ([#6560](https://github.com/NSTA1/Orleans.Lattice/issues/6560)) (`Orleans.Lattice.Explorer`)
