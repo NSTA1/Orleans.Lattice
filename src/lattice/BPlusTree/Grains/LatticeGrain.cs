@@ -478,6 +478,7 @@ internal sealed partial class LatticeGrain(
     }
 
     private bool _compactionEnsured;
+    private bool _compactionEnsureInFlight;
     private bool _monitorEnsured;
     private bool _healingEnsured;
 
@@ -2051,7 +2052,7 @@ internal sealed partial class LatticeGrain(
             var gateStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                await EnsureCompactionReminderAsync();
+                StartCompactionReminderEnsure();
                 await EnsureMonitorAsync();
             }
             finally
@@ -2229,7 +2230,7 @@ internal sealed partial class LatticeGrain(
         }
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -2303,7 +2304,7 @@ internal sealed partial class LatticeGrain(
         }
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
         var applied = LatticeIdempotencyContext.IsActive
@@ -2371,7 +2372,7 @@ internal sealed partial class LatticeGrain(
         }
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
         var version = LatticeIdempotencyContext.IsActive
@@ -2440,7 +2441,7 @@ internal sealed partial class LatticeGrain(
 
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -2544,7 +2545,7 @@ internal sealed partial class LatticeGrain(
         }
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
         var existing = LatticeIdempotencyContext.IsActive
@@ -2617,7 +2618,7 @@ internal sealed partial class LatticeGrain(
             var gateStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                await EnsureCompactionReminderAsync();
+                StartCompactionReminderEnsure();
                 await EnsureMonitorAsync();
             }
             finally
@@ -3159,7 +3160,7 @@ internal sealed partial class LatticeGrain(
         var startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
-            await EnsureCompactionReminderAsync();
+            StartCompactionReminderEnsure();
             await EnsureMonitorAsync();
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -3610,7 +3611,7 @@ internal sealed partial class LatticeGrain(
         cancellationToken.ThrowIfCancellationRequested();
 
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         cancellationToken.ThrowIfCancellationRequested();
         var existed = await RetryOnStaleRoutingAsync(
             (self: this, key),
@@ -3646,7 +3647,7 @@ internal sealed partial class LatticeGrain(
         }
 
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         cancellationToken.ThrowIfCancellationRequested();
         var deleted = LatticeIdempotencyContext.IsActive
             ? await RunMutationAsync(ct => DeleteRangeAsyncOuter(startInclusive, endExclusive, null, ct), cancellationToken)
@@ -3669,7 +3670,7 @@ internal sealed partial class LatticeGrain(
         await EnforceRangeDeleteAsync(startInclusive, endExclusive, cancellationToken);
         await ThrowIfWriteNotAdmittedAsync(cancellationToken);
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         cancellationToken.ThrowIfCancellationRequested();
         var deleted = LatticeIdempotencyContext.IsActive
             ? await RunMutationAsync(ct => DeleteRangeAsyncOuter(startInclusive, endExclusive, predicate, ct), cancellationToken)
@@ -4798,32 +4799,64 @@ internal sealed partial class LatticeGrain(
     /// activation, so every new stateless worker asks once; that is safe because
     /// the compaction grain registers only when the reminder is absent and never
     /// moves an existing schedule (issue #3592).
+    /// <para>
+    /// The attempt is started, not awaited (#6562). Arming the reminder is a
+    /// best-effort background-GC bootstrap the write itself never needs, yet it
+    /// is a grain call that activates the compaction grain and reads (and may
+    /// write) the reminder table. Awaited inline, a stalled compaction-grain
+    /// activation or a slow reminder table under load held the caller's write
+    /// for the full response timeout and failed it - a
+    /// <c>ClearPolicy</c> on <c>sys-schema-policy</c> timed out after 30 s
+    /// while the delete it carried was never reached. At most one attempt is in
+    /// flight per activation; a failed attempt leaves the latch clear, so a
+    /// later write re-attempts.
+    /// </para>
+    /// </summary>
+    private void StartCompactionReminderEnsure()
+    {
+        if (_compactionEnsured || _compactionEnsureInFlight) return;
+        if (Options.TombstoneGracePeriod == Timeout.InfiniteTimeSpan) return;
+
+        // Set before the attempt starts, and cleared by the attempt itself, so a
+        // synchronously-completing attempt leaves no stale in-flight latch.
+        _compactionEnsureInFlight = true;
+        _ = EnsureCompactionReminderAsync();
+    }
+
+    /// <summary>
+    /// One compaction-reminder arming attempt, started by
+    /// <see cref="StartCompactionReminderEnsure"/>. Never faults: every failure
+    /// is logged and leaves <see cref="_compactionEnsured"/> clear for a later
+    /// write to retry, so the un-awaited task is never an unobserved exception.
     /// </summary>
     private async Task EnsureCompactionReminderAsync()
     {
-        if (_compactionEnsured) return;
-        if (Options.TombstoneGracePeriod == Timeout.InfiniteTimeSpan) return;
-
-        var compaction = grainFactory.GetGrain<ITombstoneCompactionGrain>(TreeId);
         try
         {
-            await compaction.EnsureReminderAsync();
+            await grainFactory.GetGrain<ITombstoneCompactionGrain>(TreeId).EnsureReminderAsync();
+            _compactionEnsured = true;
         }
         catch (Exception ex) when (ReminderServiceReadiness.IsStillInitializing(ex))
         {
-            // Registering the tombstone-compaction keepalive reminder is a
-            // best-effort background-GC bootstrap that runs on the first write to
-            // a tree. The Orleans reminder service initialises asynchronously
-            // after the silo reaches Active, so a write in that startup window
-            // throws a transient "still initializing" - which must never fail the
-            // user's write. Defer: leave _compactionEnsured false so a later write
-            // (once the service is up, within seconds of silo start) registers it.
+            // The Orleans reminder service initialises asynchronously after the
+            // silo reaches Active, so an attempt in that startup window throws a
+            // transient "still initializing". A later write (once the service is
+            // up, within seconds of silo start) registers it.
             logger.LogDebug(
                 "Deferred tombstone-compaction reminder registration for tree {TreeId}: reminder service still initializing; will retry on a subsequent write.",
                 TreeId);
-            return;
         }
-        _compactionEnsured = true;
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Tombstone-compaction reminder registration for tree {TreeId} failed; the write was not affected and a subsequent write will retry.",
+                TreeId);
+        }
+        finally
+        {
+            _compactionEnsureInFlight = false;
+        }
     }
 
     /// <summary>

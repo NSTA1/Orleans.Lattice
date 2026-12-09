@@ -145,8 +145,14 @@ public partial class LatticeGrainTests
             new LatticeOptions { SetManyEnvelopeBudget = envelopeBudget },
             shardCount: 1);
 
-        var compaction = SetupCompactionGrain(factory, treeId);
-        compaction.EnsureReminderAsync().Returns(_ => Task.Delay(gateDelay));
+        SetupCompactionGrain(factory, treeId);
+
+        // The gate is slowed through the hot-shard monitor arm, which the gate
+        // still awaits. The compaction-reminder bootstrap is started, not
+        // awaited (#6562), so it no longer contributes to the gate.
+        var monitor = Substitute.For<IHotShardMonitorGrain>();
+        factory.GetGrain<IHotShardMonitorGrain>(treeId, Arg.Any<string>()).Returns(monitor);
+        monitor.EnsureRunningAsync().Returns(_ => Task.Delay(gateDelay));
 
         var shardRoot = SetupShardRoot(factory);
         var straggler = new TaskCompletionSource(
