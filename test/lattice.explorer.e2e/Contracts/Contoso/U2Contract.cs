@@ -43,8 +43,22 @@ public sealed class U2Contract() : ChapterContract("U2")
         // The stored values are not migrated here: the one phase-1 consumer, U4, reads only the
         // target version and the policy. U2's own journey still migrates through the UI.
 
-        await schema.ClearPolicyAsync(Names.Trees.FactoryOrdersArchive);
-        await schema.ClearVersionConfigAsync(Names.Trees.FactoryOrdersArchive);
+        // A clear under load can report DeadlineExceeded with its outcome unknown (#6562). Both
+        // clears are idempotent, so each attempt confirms the state first and clears only what
+        // is still set; a transient failure is retried within StartPatience.
+        var archive = Names.Trees.FactoryOrdersArchive;
+        await ContractWait.UntilAsync($"the policy clear of {archive}", async () =>
+        {
+            if (await schema.GetPolicyAsync(archive) is null) return true;
+            await schema.ClearPolicyAsync(archive);
+            return await schema.GetPolicyAsync(archive) is null;
+        }, StartPatience);
+        await ContractWait.UntilAsync($"the version-config clear of {archive}", async () =>
+        {
+            if (await schema.GetVersionConfigAsync(archive) is null) return true;
+            await schema.ClearVersionConfigAsync(archive);
+            return await schema.GetVersionConfigAsync(archive) is null;
+        }, StartPatience);
     }
 
     /// <summary>
