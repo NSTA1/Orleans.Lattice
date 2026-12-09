@@ -309,7 +309,10 @@ A token that is reused, expired, or presented from another tab is refused with a
 empty `204`, so the console stays put and the dialog says what happened.
 
 If the scan's cursor expires mid-export it is reopened just after the last key
-written, so no key is written twice or skipped.
+written, so no key is written twice or skipped. A page the cluster does not answer in
+time (`Unavailable` or `DeadlineExceeded`) is reopened the same way after a short,
+growing backoff. Three reopens in a row without progress stop the export, and the
+trailer says why. Any other fault stops it at once.
 
 The file format is `lattice-export/1`, written in UTF-8 without a byte-order mark:
 

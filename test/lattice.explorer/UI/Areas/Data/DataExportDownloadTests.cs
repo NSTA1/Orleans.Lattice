@@ -183,6 +183,71 @@ public sealed class DataExportDownloadTests
         });
     }
 
+    [TestCase(StatusCode.DeadlineExceeded)]
+    [TestCase(StatusCode.Unavailable)]
+    public async Task A_page_the_cluster_did_not_answer_is_reopened_after_the_last_key_with_no_duplicate_or_gap(StatusCode status)
+    {
+        // Issue #6556: the fifth page of a 1,024-entry export timed out under load and the
+        // export stopped instead of reopening the read.
+        var source = Seed(1300);
+        source.FailNextContinuations = 1;
+        source.ContinuationFault = new RpcException(new Status(status, "outcome unknown"));
+        var waits = new List<TimeSpan>();
+
+        var (text, ticket) = await RunAsync(source, Request(), waits);
+
+        var keys = text.Split('\n', StringSplitOptions.RemoveEmptyEntries)[..^1]
+            .Select(line => line.Split('"')[3])
+            .ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(keys, Is.EqualTo(Enumerable.Range(0, 1300).Select(i => $"key-{i:D4}")));
+            Assert.That(source.Requests[2].ContinuationToken, Is.Null, "a fresh scan is opened rather than queueing behind the stalled cursor");
+            Assert.That(source.Requests[2].StartInclusive, Is.EqualTo("key-0255\0"));
+            Assert.That(waits, Is.EqualTo(new[] { DataExportDownload.UnansweredPageBackoffStep }));
+            Assert.That(ticket.Trailer!.Complete, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task A_cluster_that_keeps_not_answering_stops_after_the_bound_with_a_growing_backoff()
+    {
+        var source = Seed(3);
+        source.Fault = new RpcException(new Status(StatusCode.DeadlineExceeded, "outcome unknown"));
+        var waits = new List<TimeSpan>();
+
+        var (_, ticket) = await RunAsync(source, Request(), waits);
+
+        var step = DataExportDownload.UnansweredPageBackoffStep;
+        Assert.Multiple(() =>
+        {
+            Assert.That(source.Requests, Has.Count.EqualTo(DataExportDownload.MaxResumesWithoutProgress + 1));
+            Assert.That(waits, Is.EqualTo(new[] { step, step * 2, step * 3 }));
+            Assert.That(ticket.Trailer!.Complete, Is.False);
+            Assert.That(ticket.Trailer.Reason, Is.EqualTo("The cluster stopped answering part-way through, so the export stopped."));
+        });
+    }
+
+    [TestCase(StatusCode.Internal)]
+    [TestCase(StatusCode.PermissionDenied)]
+    [TestCase(StatusCode.ResourceExhausted)]
+    public async Task A_page_fault_the_cluster_answered_is_not_re_asked(StatusCode status)
+    {
+        var source = Seed(600);
+        source.FailNextContinuations = 1;
+        source.ContinuationFault = new RpcException(new Status(status, "server detail"));
+        var waits = new List<TimeSpan>();
+
+        var (_, ticket) = await RunAsync(source, Request(), waits);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source.Requests, Has.Count.EqualTo(2));
+            Assert.That(waits, Is.Empty);
+            Assert.That(ticket.Trailer!.Complete, Is.False);
+        });
+    }
+
     [Test]
     public async Task An_unwritable_key_stops_the_export_after_the_keys_before_it()
     {
@@ -235,6 +300,7 @@ public sealed class DataExportDownloadTests
             Assert.That(download.Request.TreeId, Is.EqualTo("factory-orders"));
             Assert.That(() => new DataExportDownload(null!, () => new FakeDataExportSource()), Throws.ArgumentNullException);
             Assert.That(() => new DataExportDownload(Request(), null!), Throws.ArgumentNullException);
+            Assert.That(() => new DataExportDownload(Request(), () => new FakeDataExportSource(), null!), Throws.ArgumentNullException);
         });
     }
 
@@ -279,10 +345,14 @@ public sealed class DataExportDownloadTests
         return source;
     }
 
-    private static async Task<(string Text, ExplorerDownloadTicket Ticket)> RunAsync(FakeDataExportSource source, DataExportRequest request)
+    private static async Task<(string Text, ExplorerDownloadTicket Ticket)> RunAsync(FakeDataExportSource source, DataExportRequest request, List<TimeSpan>? waits = null)
     {
         var store = new ExplorerDownloadTicketStore();
-        var ticket = store.Mint(new DataExportDownload(request, () => source), "b");
+        var ticket = store.Mint(new DataExportDownload(request, () => source, (wait, _) =>
+        {
+            waits?.Add(wait);
+            return Task.CompletedTask;
+        }), "b");
         store.Redeem(ticket.Token, "b", out _);
         using var body = new MemoryStream();
         await ticket.Download.RunAsync(body, ticket, CancellationToken.None);
