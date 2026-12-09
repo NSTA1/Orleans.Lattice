@@ -1655,31 +1655,51 @@ internal sealed class LatticeSchemaRemediationGrain(
     /// <summary>
     /// Restarts the remediation over the copy a replication bootstrap published
     /// (issue #6390): discards the destination built from the superseded source,
-    /// captures <paramref name="bootstrapCopy"/> as the new source, and returns to the
-    /// dry run with a fresh destination, keeping the operation id and the alias
-    /// reservation so the driver keeps slicing the same operation to completion.
+    /// captures <paramref name="bootstrapCopy"/> as the new source, and rebuilds into a
+    /// fresh destination from the start of the copy, keeping the operation id and the
+    /// alias reservation so the driver keeps slicing the same operation to completion.
+    /// <para>
+    /// A restart from the dry run restarts the dry run. A restart once the dry run has
+    /// passed - from the build or at cutover - goes straight back to the build rather
+    /// than repeating the whole dry run (issue #6571): the copy is a re-seed of the same
+    /// logical data, and the build rewrites and revalidates every value it copies,
+    /// aborting on the first offender exactly as the dry run would, so a second full
+    /// scan only doubles the work of a restart that already lands on a loaded cluster.
+    /// </para>
     /// </summary>
     private async Task RestartOverBootstrapCopyAsync(string sourcePhysical, string bootstrapCopy)
     {
+        var prevPhase = state.State.Phase;
+        var resumePhase = prevPhase == LatticeSchemaRemediationPhase.DryRun
+            ? LatticeSchemaRemediationPhase.DryRun
+            : LatticeSchemaRemediationPhase.Build;
+
         logger.LogWarning(
-            "Schema remediation {OperationId} of tree '{TreeId}' restarts over bootstrap copy '{BootstrapCopy}': "
-            + "the copy cut the tree over from its captured source '{Source}' while it ran.",
-            state.State.OperationId, TreeId, bootstrapCopy, sourcePhysical);
+            "Schema remediation {OperationId} of tree '{TreeId}' restarts its {Phase} over bootstrap copy "
+            + "'{BootstrapCopy}': the copy cut the tree over from its captured source '{Source}' while it ran.",
+            state.State.OperationId, TreeId, resumePhase, bootstrapCopy, sourcePhysical);
         await DiscardDestinationAsync(grainFactory.GetGrain<ILattice>(state.State.DestinationTreeId!));
 
-        var prevPhase = state.State.Phase;
         var prevDestinationTreeId = state.State.DestinationTreeId;
         var prevSourcePhysical = state.State.SourcePhysicalTreeId;
         var prevScannedCount = state.State.ScannedCount;
         var prevScanCursor = state.State.ScanCursor;
         var prevPhaseTotal = state.State.PhaseTotal;
 
-        state.State.Phase = LatticeSchemaRemediationPhase.DryRun;
+        state.State.Phase = resumePhase;
         state.State.DestinationTreeId = $"{TreeId}/remediated/{Guid.NewGuid():N}";
         state.State.SourcePhysicalTreeId = bootstrapCopy;
         state.State.ScannedCount = 0;
         state.State.ScanCursor = null;
-        state.State.PhaseTotal = null;
+
+        // The build's total is the passed dry run's count: kept from the build, and at
+        // cutover (which clears it) the count the finished build copied.
+        state.State.PhaseTotal = prevPhase switch
+        {
+            LatticeSchemaRemediationPhase.DryRun => null,
+            LatticeSchemaRemediationPhase.Build => prevPhaseTotal,
+            _ => prevScannedCount,
+        };
         try
         {
             await WriteAndPublishStateAsync();

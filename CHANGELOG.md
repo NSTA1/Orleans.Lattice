@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Schema - Remediation resumes its build after a bootstrap copy.** A remediation whose source a replication bootstrap copy replaced now restarts only its build over the copy, instead of repeating the whole dry run, so it completes under load. ([#6571](https://github.com/NSTA1/Orleans.Lattice/issues/6571)) (`Orleans.Lattice.Schema`)
 - **Fix - Split hand-off markers no longer stay open.** A split acknowledgement that arrives while another split is in progress is now re-applied once it finishes, and a failed marker close keeps the obligation for retry. ([#6570](https://github.com/NSTA1/Orleans.Lattice/issues/6570)) (`Orleans.Lattice`)
 - **Replication - Re-seed handoff completes under WAL load.** A re-seed no longer loops in its final handoff, leaving the peer stalled, when the local oldest-retained WAL read times out; it seals at the applied cut instead. ([#6563](https://github.com/NSTA1/Orleans.Lattice/issues/6563)) (`Orleans.Lattice.Replication`)
 - **Replication - Maintenance no longer floods WAL storage.** A slow fall-off scan is now cancelled within one phase tick and waits for its normal cadence, instead of retrying every tick and starving replication reads. ([#6566](https://github.com/NSTA1/Orleans.Lattice/issues/6566)) (`Orleans.Lattice.Replication`)
