@@ -1325,6 +1325,10 @@ internal sealed partial class ViewMaintainerGrain(
     {
         using var viewWriteScope = ViewWriteContext.BeginScope();
 
+        // Background drain (#6596): its replays yield the permit gate to
+        // foreground ones rather than queue ahead of them.
+        using var admissionScope = LatticeReplayAdmissionContext.BeginBulkScope();
+
         // A decommission is imminent (#5729): do not start a drain that the
         // decommission turn would have to queue behind.
         if (IsDecommissionHoldActive)
@@ -1743,6 +1747,10 @@ internal sealed partial class ViewMaintainerGrain(
     private async Task OnTimerTickAsync(CancellationToken cancellationToken)
     {
         using var viewWriteScope = ViewWriteContext.BeginScope();
+
+        // Background drain (#6596): its replays yield the permit gate to
+        // foreground ones rather than queue ahead of them.
+        using var admissionScope = LatticeReplayAdmissionContext.BeginBulkScope();
 
         // Source back-pressure deferral: while the source tree is throttled or
         // saturated the maintainer skips background drain ticks so it stops piling
