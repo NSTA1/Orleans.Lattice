@@ -36,6 +36,10 @@ internal sealed class LineFeedOrderIndexGrain(ILatticeTagIndexFactory tagIndexes
     public async Task<int> TickAsync()
     {
         using var origin = LatticeSystemOrigin.Enter();
+
+        // A full walk of the orders tree is background work (#6596): its replays
+        // yield the permit gate to the line feed's own writes.
+        using var admission = LatticeReplayAdmissionContext.BeginBulkScope();
         var orders = GrainFactory.GetGrain<ILattice>(OrdersTree);
         if (!await orders.TreeExistsAsync())
         {

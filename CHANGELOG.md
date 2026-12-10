@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - Foreground writes no longer refused after silo loss.** Background re-activations now queue behind foreground replays, so writes after a silo failure are no longer refused as saturated. ([#6596](https://github.com/NSTA1/Orleans.Lattice/issues/6596)) (`Orleans.Lattice`, `Orleans.Lattice.Auth`, `Orleans.Lattice.Schema`)
 - **Views - Reconcile survives a transient shard timeout.** A view reconcile now resumes its digest scan past the last key read after a transient shard timeout, instead of ending `Failed` while digesting under load. ([#6496](https://github.com/NSTA1/Orleans.Lattice/issues/6496)) (`Orleans.Lattice`)
 - **Replication - Re-seed no longer blocked by an orphaned copy.** A held copy left under a superseded re-seed operation is now discarded, so later re-seeds of the tree start instead of failing as already in progress. ([#6475](https://github.com/NSTA1/Orleans.Lattice/issues/6475)) (`Orleans.Lattice.Replication`)
 - **Azure Table WAL - Timed-out appends no longer block the shard.** An append that times out after its rows were written is now reclaimed, so the next write at that offset succeeds instead of failing with an `EntityAlreadyExists` conflict. ([#6587](https://github.com/NSTA1/Orleans.Lattice/issues/6587)) (`Orleans.Lattice.Storage.AzureTable`)
