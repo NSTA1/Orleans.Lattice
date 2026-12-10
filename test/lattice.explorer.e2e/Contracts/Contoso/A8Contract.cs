@@ -40,15 +40,6 @@ public sealed class A8Contract() : ChapterContract("A8")
 
     private static readonly KnownDefect ReshardShrinkStalls = new KnownDefect("#6384", "a shrink reshard under load stops committing shard maps, or commits them too slowly to finish by the ceiling, because its consolidation folds time out behind shard-root purges and merges");
 
-    /// <summary>How many times the WAL move is started when a fence renewal times out (#6363).</summary>
-    private const int WalMoveAttempts = 3;
-
-    /// <summary>Whether a failed WAL move's message is a registry fence-renewal response timeout (#6363).</summary>
-    /// <param name="exception">The failure <see cref="ContractWait.SucceededAsync"/> raised.</param>
-    private static bool IsFenceRenewalTimeout(InvalidOperationException exception) =>
-        exception.Message.Contains("did not arrive on time", StringComparison.Ordinal)
-        && exception.Message.Contains("RaiseWalMoveFencesAsync", StringComparison.Ordinal);
-
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -165,29 +156,16 @@ public sealed class A8Contract() : ChapterContract("A8")
         if (await PartitionKeyAsync(admin) != JourneyHostEnvironment.SecondaryWalProviderKey)
         {
             var source = await PartitionKeyAsync(admin);
-            for (var attempt = 1; ; attempt++)
+
+            // A start that reports DeadlineExceeded has an unknown outcome; a fixed idempotency
+            // id makes re-issuing it resolve to the same operation, not a second move.
+            var operationId = $"a8-telemetry-wal-move-{Guid.NewGuid():N}";
+            await ContractWait.UntilAsync("the telemetry WAL move start", async () =>
             {
-                // A start that reports DeadlineExceeded has an unknown outcome; a fixed idempotency
-                // id per attempt makes re-issuing it resolve to the same operation, not a second move.
-                var operationId = $"a8-telemetry-wal-move-{Guid.NewGuid():N}";
-                await ContractWait.UntilAsync("the telemetry WAL move start", async () =>
-                {
-                    await admin.StartWalMoveAsync(telemetry, MovedPartition, JourneyHostEnvironment.SecondaryWalProviderKey, operationId: operationId);
-                    return true;
-                }, StructuralPatience);
-                try
-                {
-                    await ContractWait.SucceededAsync("the telemetry WAL move", () => admin.GetTreeAdminOperationStatusAsync(operationId), StructuralPatience);
-                    break;
-                }
-                catch (InvalidOperationException ex) when (attempt < WalMoveAttempts && IsFenceRenewalTimeout(ex))
-                {
-                    // A move that fails before its flip leaves the source live and unfenced, and a
-                    // fresh start resumes the copy, but the move treats one fence-renewal response
-                    // timeout as terminal (#6363), so it is started again.
-                    TestContext.Progress.WriteLine($"the telemetry WAL move attempt {attempt} timed out renewing its fence (#6363); moving again: {ex.Message}");
-                }
-            }
+                await admin.StartWalMoveAsync(telemetry, MovedPartition, JourneyHostEnvironment.SecondaryWalProviderKey, operationId: operationId);
+                return true;
+            }, StructuralPatience);
+            await ContractWait.SucceededAsync("the telemetry WAL move", () => admin.GetTreeAdminOperationStatusAsync(operationId), StructuralPatience);
 
             // Re-running a completed reclaim is idempotent, so a DeadlineExceeded reclaim is re-issued.
             await ContractWait.UntilAsync("the moved WAL source reclaim", async () =>
