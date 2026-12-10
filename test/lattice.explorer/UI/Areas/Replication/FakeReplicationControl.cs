@@ -30,12 +30,23 @@ internal sealed class FakeReplicationControl : ILatticeReplicationControl
     /// <summary>Every tree id <see cref="ProbeCapabilitiesAsync"/> was asked about, in order.</summary>
     public List<string> Probes { get; } = [];
 
+    /// <summary>Trees the caller may configure even when <see cref="MayConfigure"/> is false.</summary>
+    public HashSet<string> ConfigurableTrees { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Trees whose probe faults, unless the probe fails outright.</summary>
+    public HashSet<string> FailingTrees { get; } = new(StringComparer.Ordinal);
+
     public Task<ReplicationCapabilities> ProbeCapabilitiesAsync(string treeId, CancellationToken cancellationToken = default)
     {
         Probes.Add(treeId);
-        return ProbeFailure is not null
-            ? Task.FromException<ReplicationCapabilities>(ProbeFailure)
-            : Task.FromResult(new ReplicationCapabilities(treeId, MayConfigure));
+        if (ProbeFailure is not null)
+        {
+            return Task.FromException<ReplicationCapabilities>(ProbeFailure);
+        }
+
+        return FailingTrees.Contains(treeId)
+            ? Task.FromException<ReplicationCapabilities>(new TimeoutException("probe timed out"))
+            : Task.FromResult(new ReplicationCapabilities(treeId, MayConfigure || ConfigurableTrees.Contains(treeId)));
     }
 
     public List<(string TreeId, LatticeMergeMode Mode, string? Bootstrap)> Enables { get; } = [];
