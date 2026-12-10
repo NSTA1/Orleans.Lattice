@@ -61,15 +61,62 @@ public sealed class RepoContextVectorWriterResumableMarkerScanTests
         FailFirst = 0,
     };
 
-    private static RepoContextMcpHarnessOptions Options(LatticeTreeFaultInjector injector) => new()
+    private static RepoContextMcpHarnessOptions Options(
+        LatticeTreeFaultInjector injector, RangeReadRecorder? recorder = null) => new()
     {
         Posture = RepoContextMcpAuthPosture.Writer,
         ConfigureSilo = silo =>
         {
             silo.Services.AddSingleton(injector);
             silo.Services.AddSingleton<IIncomingGrainCallFilter, LatticeTreeFaultInjectingFilter>();
+            if (recorder is not null)
+            {
+                silo.Services.AddSingleton<IIncomingGrainCallFilter>(recorder);
+            }
         },
     };
+
+    /// <summary>
+    /// Records the start key of every shard-level range read on the membership
+    /// tree, tagged with the walk that issued it. The tag travels in the
+    /// <see cref="RequestContext"/>, which Orleans propagates from the facade call
+    /// to every shard call it fans out, so a read is attributed to the walk that
+    /// caused it even when it lands after that walk has returned.
+    /// </summary>
+    private sealed class RangeReadRecorder : IIncomingGrainCallFilter
+    {
+        public const string WindowKey = "marker-scan-test-window";
+
+        private readonly System.Collections.Concurrent.ConcurrentQueue<(string? Window, string? Start)> reads = new();
+
+        public IReadOnlyList<string?> StartsIn(string window)
+            => reads.Where(r => r.Window == window).Select(r => r.Start).ToList();
+
+        public Task Invoke(IIncomingGrainCallContext context)
+        {
+            if (context.InterfaceMethod?.Name == "GetSortedEntriesBatchAsync"
+                && context.TargetContext.GrainId.Key.ToString()
+                    .StartsWith(RepoContextTrees.VectorMembership + "/", StringComparison.Ordinal))
+            {
+                reads.Enqueue((RequestContext.Get(WindowKey) as string, context.Request.GetArgument(0) as string));
+            }
+
+            return context.Invoke();
+        }
+    }
+
+    private static async Task<T> InWindowAsync<T>(string window, Func<Task<T>> walk)
+    {
+        RequestContext.Set(RangeReadRecorder.WindowKey, window);
+        try
+        {
+            return await walk();
+        }
+        finally
+        {
+            RequestContext.Remove(RangeReadRecorder.WindowKey);
+        }
+    }
 
     [Test]
     public async Task The_marker_scan_walks_a_multi_page_range_to_completion()
@@ -115,7 +162,8 @@ public sealed class RepoContextVectorWriterResumableMarkerScanTests
         // the next and the fault point is measured from the previous step rather
         // than guessed.
         var injector = RangeReadInjector();
-        await using var harness = await RepoContextMcpHarness.StartAsync(Options(injector), Ct);
+        var recorder = new RangeReadRecorder();
+        await using var harness = await RepoContextMcpHarness.StartAsync(Options(injector, recorder), Ct);
         var writer = harness.Services.GetRequiredService<RepoContextVectorWriter>();
         var reporter = harness.Services.GetRequiredService<RepoContextMemoryMarkerScanReporter>();
         var keys = MarkerKeys();
@@ -126,7 +174,7 @@ public sealed class RepoContextVectorWriterResumableMarkerScanTests
 
         // 1. Measure a healthy whole walk.
         var mark = injector.Matched;
-        var calibration = await writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct);
+        var calibration = await InWindowAsync("calibration", () => writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct));
         var wholeWalkReads = injector.Matched - mark;
         Assert.That(calibration.Complete, Is.True, "Precondition: a healthy walk completes.");
         Assert.That(wholeWalkReads, Is.GreaterThan(1),
@@ -136,25 +184,37 @@ public sealed class RepoContextVectorWriterResumableMarkerScanTests
         //    through, then fail every one after that.
         injector.FailAfterMatches = injector.Matched + (wholeWalkReads / 2);
         injector.FailFirst = int.MaxValue;
-        var partial = await writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct);
+        var partial = await InWindowAsync("partial", () => writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct));
 
         // 3. A second attempt that cannot read a single page must still hold
         //    everything the first one banked.
-        var retriedWhileStalled = await writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct);
+        var retriedWhileStalled = await InWindowAsync("stalled", () => writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct));
 
         // 4. The store recovers: the walk resumes rather than restarting.
         injector.FailFirst = 0;
         mark = injector.Matched;
-        var resumed = await writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct);
+        var resumed = await InWindowAsync("resume", () => writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct));
         var resumeReads = injector.Matched - mark;
 
         // 5. Once complete the cursor is dropped, so the pass after that walks the
         //    whole range again and sees markers added or disabled since.
         mark = injector.Matched;
-        var fresh = await writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct);
+        var fresh = await InWindowAsync("fresh", () => writer.LoadEmbeddedMemoryKeysAsync(RepoId, Ct));
         var freshReads = injector.Matched - mark;
 
         var armsAfter = reporter.Snapshot();
+
+        // "Resumed rather than restarted" is proven by WHERE the resume's range
+        // reads start, not by how many there were (#6622). A raw read count is not
+        // deterministic: LatticeGrain is a stateless worker, so under CPU load a
+        // MoveNext can land on a worker that does not hold the enumerator, and the
+        // resilient ScanEntriesAsync reopens from its last key - correct and
+        // gap-free, but it re-reads every shard, inflating a 2-page resume to the
+        // read count of a 3-page whole walk. A reopen never starts at or before the
+        // walk's start key; a restart always does.
+        var walkStart = recorder.StartsIn("calibration").Min(StringComparer.Ordinal);
+        var resumeStarts = recorder.StartsIn("resume");
+        var freshStarts = recorder.StartsIn("fresh");
 
         Assert.Multiple(() =>
         {
@@ -175,9 +235,15 @@ public sealed class RepoContextVectorWriterResumableMarkerScanTests
             Assert.That(resumed.Passes, Is.GreaterThan(1),
                 "reporting the passes the walk actually took, which is what makes 'the range was exhausted "
                 + "after N passes' observable in a log rather than inferred from an absent warning.");
-            Assert.That(resumeReads, Is.LessThan(freshReads),
-                "having cost less than a whole walk because it resumed from the banked continuation token "
-                + "instead of re-reading the range from the start.");
+            Assert.That(resumeStarts, Is.Not.Empty,
+                "The resumed walk issued range reads,");
+            Assert.That(resumeStarts.Where(s => string.CompareOrdinal(s, walkStart) <= 0), Is.Empty,
+                "and none of them started at the walk's start key, because it resumed from the banked "
+                + $"continuation token instead of re-reading the range from the start (resume reads: "
+                + $"{resumeReads}, whole walk: {freshReads}; counts vary with reopens and are not asserted).");
+            Assert.That(freshStarts, Does.Contain(walkStart),
+                "The pass after completion does start at the walk's start key, so the check above is not "
+                + "vacuous.");
 
             Assert.That(fresh.Keys, Is.EquivalentTo(keys),
                 "and the pass after completion walks the whole range again rather than serving a stale "
