@@ -112,64 +112,84 @@ public sealed class C1Contract() : ChapterContract("C1")
             () => recovering);
     }
 
+    /// <summary>
+    /// The budget for C1's establish steps: under the conformance leg's 30-minute blame
+    /// inactivity guard, which resets only when a test starts or finishes, so a step still
+    /// waiting when it runs out fails naming itself instead of the testhost being killed (#6593).
+    /// </summary>
+    internal static readonly TimeSpan EstablishBudget = TimeSpan.FromMinutes(27);
+
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
         var olivia = ContractFacades.Of(context);
         var admin = olivia.TreeAdmin;
+        var budget = new ContractBudget("C1", EstablishBudget);
 
-        if (!(await admin.GetTreeDeletionStatusAsync(Names.Trees.FactoryOrdersArchive)).IsDeleted)
+        await budget.StepAsync("the archive delete and recovery", async () =>
         {
-            await ContractFacades.Of(context, Personas.Priya.Id).TreeAdmin.DeleteTreeAsync(Names.Trees.FactoryOrdersArchive);
-        }
+            if (!(await admin.GetTreeDeletionStatusAsync(Names.Trees.FactoryOrdersArchive)).IsDeleted)
+            {
+                await ContractFacades.Of(context, Personas.Priya.Id).TreeAdmin.DeleteTreeAsync(Names.Trees.FactoryOrdersArchive);
+            }
 
-        await RecoverArchiveAsync(admin);
+            await RecoverArchiveAsync(admin);
+        });
 
         var feed = context.Estate.LineFeed;
-        var wrong = (await feed.StatusAsync()).WrongPricesWritten;
-        await feed.InjectWrongPriceBurstAsync(SeederBurst);
-        await feed.WaitUntilAsync(status => status.WrongPricesWritten >= wrong + SeederBurst, TimeSpan.FromMinutes(2));
+        await budget.StepAsync("the wrong-price burst", async () =>
+        {
+            var wrong = (await feed.StatusAsync()).WrongPricesWritten;
+            await feed.InjectWrongPriceBurstAsync(SeederBurst);
+            await feed.WaitUntilAsync(status => status.WrongPricesWritten >= wrong + SeederBurst, TimeSpan.FromMinutes(2));
+        });
 
         var backup = olivia.Backup;
-        var restore = await backup.StartRestoreAsync(new LatticeRestoreRequest(
-            context.Recall(StoryKeys.OrdersBaselineBackup), Names.Trees.FactoryOrders, mode: LatticeRestoreMode.ShadowCutover));
-        await ContractWait.SucceededAsync("the orders-baseline restore", () => backup.GetBackupOperationStatusAsync(restore.OperationId), OperationPatience);
+        await budget.StepAsync("the orders-baseline restore", async () =>
+        {
+            var restore = await backup.StartRestoreAsync(new LatticeRestoreRequest(
+                context.Recall(StoryKeys.OrdersBaselineBackup), Names.Trees.FactoryOrders, mode: LatticeRestoreMode.ShadowCutover));
+            await ContractWait.SucceededAsync("the orders-baseline restore", () => backup.GetBackupOperationStatusAsync(restore.OperationId), OperationPatience);
+        });
 
         // A ShadowCutover restore makes the peer re-seed factory-orders through a resize bootstrap
         // copy; writes issued while it runs time out for minutes, so wait it out first.
-        await ContractWait.UntilAsync(
+        await budget.StepAsync("the post-restore re-seed of factory-orders", () => ContractWait.UntilAsync(
             "the post-restore re-seed of factory-orders",
             async () => (await admin.GetResizeStatusAsync(Names.Trees.FactoryOrders)) is not { InProgress: true },
-            U2Contract.AliasWaitCeiling);
+            U2Contract.AliasWaitCeiling));
 
         var priya = ContractFacades.Of(context, Personas.Priya.Id).Data;
-        foreach (var correction in StoryData.Corrections)
+        await budget.StepAsync("the corrections", async () =>
         {
-            await U1Contract.TrySetAsync(priya, correction, CorrectionPatience);
-        }
+            foreach (var correction in StoryData.Corrections)
+            {
+                await U1Contract.TrySetAsync(priya, correction, CorrectionPatience);
+            }
+        });
 
         var schema = ContractFacades.Of(context, Personas.Sam.Id).Schema;
-        await U2Contract.RemediateAsync(
+        await budget.StepAsync("the negative-total remediation", () => U2Contract.RemediateAsync(
             schema,
             async () => (await schema.StartRemediationAsync(Names.Trees.FactoryOrders, ContosoSchema.NegativeTotalToZero, ContosoSchema.OrdersRevised)).OperationId,
             "the negative-total remediation of the restored orders",
-            U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
+            U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders)));
 
         // The remediation's cutover moves factory-orders' lineage, so the peer re-seeds it
         // through a bootstrap copy that starts tens of seconds later and holds the tree's alias
         // for minutes (#6545). A migration started first queues behind it, then restarts on a
         // superseded source, and spends its own budget waiting out the re-seed.
-        await AwaitInducedReseedAsync(
+        await budget.StepAsync("the induced re-seed and replication settle", async () => await AwaitInducedReseedAsync(
             InducedReseedObservedAsync(context.Estate, (await admin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId),
             () => WaitForSettledReplicationAsync(context.Estate),
-            ReseedOnsetWindow);
-        await U2Contract.MigrateAsync(
+            ReseedOnsetWindow));
+        await budget.StepAsync("the re-migration to version 2", () => U2Contract.MigrateAsync(
             schema,
             Names.Trees.FactoryOrders,
             "the re-migration to version 2",
-            U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
+            U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders)));
 
-        await ReplayCapturedOrdersFromEastAsync(context.Estate);
+        await budget.StepAsync("the replay of captured orders from east", () => ReplayCapturedOrdersFromEastAsync(context.Estate));
     }
 
     /// <inheritdoc />

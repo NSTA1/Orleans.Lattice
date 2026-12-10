@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer - Journey waits fail on a stuck resize.** A journey waiting behind a resize that stops making progress now fails within minutes and names it, instead of hanging until the test host is killed. ([#6593](https://github.com/NSTA1/Orleans.Lattice/issues/6593)) (`repository-wide`)
 - **Replication - Re-seed no longer blocked by an orphaned copy.** A held copy left under a superseded re-seed operation is now discarded, so later re-seeds of the tree start instead of failing as already in progress. ([#6475](https://github.com/NSTA1/Orleans.Lattice/issues/6475)) (`Orleans.Lattice.Replication`)
 - **Azure Table WAL - Timed-out appends no longer block the shard.** An append that times out after its rows were written is now reclaimed, so the next write at that offset succeeds instead of failing with an `EntityAlreadyExists` conflict. ([#6587](https://github.com/NSTA1/Orleans.Lattice/issues/6587)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Views - Source heal resumes past a failed shadow clear.** When a view rebuilds after its source tree changed identity, a transient failure while clearing its shadow tree now retries only the clear, not the whole capture, so the rebuild finishes under load. ([#6580](https://github.com/NSTA1/Orleans.Lattice/issues/6580)) (`Orleans.Lattice`)

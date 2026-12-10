@@ -178,23 +178,43 @@ public sealed class U2Contract() : ChapterContract("U2")
     public static readonly TimeSpan AliasWaitCeiling = TimeSpan.FromMinutes(10);
 
     /// <summary>
+    /// How long a named alias holder may go without progress before the wait fails as stuck
+    /// behind it (#6593). A named holder pauses the waiting operation's own stall check, so
+    /// without this a holder that retries a failing phase forever (C1's re-migration behind a
+    /// resize whose Snapshot kept timing out, run 48499084037) is waited out to
+    /// <see cref="AliasWaitCeiling"/> and past the leg's hang guard. Healthy bootstrap copies
+    /// advance their phase, units, or applied entries within two or three minutes.
+    /// </summary>
+    public static readonly TimeSpan AliasHolderStall = TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// The alias wait for a remediation of <paramref name="treeId"/>: the holder the harness can
     /// name is the tree's resize or replication re-seed bootstrap copy, both of which run through
-    /// the tree's resize grain and reserve its alias.
+    /// the tree's resize grain and reserve its alias. The holder's name is stable, so a changing
+    /// detail cannot restart <see cref="AliasWaitCeiling"/>; the resize's phase, units, and
+    /// applied bootstrap entries are its progress, judged against <see cref="AliasHolderStall"/>.
     /// </summary>
     /// <param name="admin">The Tree Admin API.</param>
     /// <param name="treeId">The remediated tree.</param>
     public static ContractWait.ExternalWait AliasWaitOn(
         Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin, string treeId) =>
-        AliasWait(async () =>
-            await admin.GetResizeStatusAsync(treeId) is { InProgress: true } resize
-                ? $"the resize or re-seed bootstrap copy of {treeId} (undo requested: {resize.UndoRequested})"
-                : null);
+        AliasWait(
+            async () => await admin.GetResizeStatusAsync(treeId) is { InProgress: true }
+                ? $"the resize or re-seed bootstrap copy of {treeId}"
+                : null,
+            new ContractWait.HolderProgress(
+                async () => await admin.GetResizeStatusAsync(treeId) is { InProgress: true } resize
+                    ? $"{resize.Phase}:{resize.CompletedUnits}/{resize.TotalUnits?.ToString() ?? "?"}"
+                        + (resize.BootstrapEntriesApplied is { } applied ? $":bootstrap={applied}" : string.Empty)
+                        + (resize.UndoRequested ? ":undo" : string.Empty)
+                    : null,
+                AliasHolderStall));
 
     /// <summary>A wait in <c>WaitingForAliasOperation</c> on whichever holder <paramref name="holder"/> names, bounded by <see cref="AliasWaitCeiling"/>.</summary>
     /// <param name="holder">Names the alias's current holder, or returns <see langword="null"/> when none can be named.</param>
-    internal static ContractWait.ExternalWait AliasWait(Func<Task<string?>> holder) =>
-        new("WaitingForAliasOperation", AliasWaitCeiling, holder);
+    /// <param name="progress">How to read the named holder's own progress, if the harness can.</param>
+    internal static ContractWait.ExternalWait AliasWait(Func<Task<string?>> holder, ContractWait.HolderProgress? progress = null) =>
+        new("WaitingForAliasOperation", AliasWaitCeiling, holder, progress);
 
     /// <summary>
     /// The bounds on a migration wait. Like a remediation's, they judge health by progress, not
