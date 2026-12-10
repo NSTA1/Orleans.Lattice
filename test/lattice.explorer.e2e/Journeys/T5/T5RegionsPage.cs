@@ -50,37 +50,22 @@ internal sealed class T5RegionsPage(ShellPage shell)
         Expect(Pill(region)).ToHaveTextAsync(new Regex("^(Removed|Not in residency)$"), new() { Timeout = RemovedPatience });
 
     /// <summary>
-    /// Takes <paramref name="region"/> out of the residency and applies it, confirming the drain.
-    /// </summary>
-    /// <param name="region">The region.</param>
-    /// <param name="confirming">Runs while the drain confirmation is open: its screenshot.</param>
-    public async Task UnresideAsync(string region, Func<Task> confirming)
-    {
-        ArgumentNullException.ThrowIfNull(confirming);
-        await SetResidentAsync(region, resident: false);
-        var apply = shell.Content.GetByRole(AriaRole.Button, new() { Name = "Apply residency", Exact = true });
-        await Expect(apply).ToBeEnabledAsync();
-        await apply.ClickAsync();
-
-        var dialog = Page.GetByRole(AriaRole.Alertdialog, new() { Name = "Remove regions from the residency?" });
-        await Expect(dialog).ToBeVisibleAsync();
-        await Expect(dialog).ToContainTextAsync(region);
-        await confirming();
-        await dialog.GetByRole(AriaRole.Button, new() { Name = "Drain and apply", Exact = true }).ClickAsync();
-        await Expect(dialog).ToBeHiddenAsync();
-        await Expect(apply).ToBeDisabledAsync();
-    }
-
-    /// <summary>
-    /// Takes <paramref name="region"/> out of the residency when the drain would strand
-    /// <paramref name="strandedTree"/>: the cluster refuses the drain and names the tree, and the
+    /// Takes <paramref name="region"/> out of the residency when the drain would strand trees: the
+    /// cluster refuses the drain and names every tenant tree not enrolled for replication, and the
     /// operator then drains anyway through the explicit override (#6411).
     /// </summary>
     /// <param name="region">The region.</param>
-    /// <param name="strandedTree">The tree the refusal must name.</param>
+    /// <param name="strandedTrees">The trees the refusal must name: the tenant's trees not enrolled for replication.</param>
+    /// <param name="enrolledTrees">Trees enrolled for replication, which the refusal must not name.</param>
     /// <param name="refused">Runs while the refusal is shown: its screenshot.</param>
-    public async Task UnresideStrandingAsync(string region, string strandedTree, Func<Task> refused)
+    public async Task UnresideStrandingAsync(
+        string region,
+        IReadOnlyCollection<string> strandedTrees,
+        IReadOnlyCollection<string> enrolledTrees,
+        Func<Task> refused)
     {
+        ArgumentNullException.ThrowIfNull(strandedTrees);
+        ArgumentNullException.ThrowIfNull(enrolledTrees);
         ArgumentNullException.ThrowIfNull(refused);
         await SetResidentAsync(region, resident: false);
         var apply = shell.Content.GetByRole(AriaRole.Button, new() { Name = "Apply residency", Exact = true });
@@ -89,15 +74,27 @@ internal sealed class T5RegionsPage(ShellPage shell)
 
         var dialog = Page.GetByRole(AriaRole.Alertdialog, new() { Name = "Remove regions from the residency?" });
         await Expect(dialog).ToBeVisibleAsync();
+        await Expect(dialog).ToContainTextAsync(region);
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Drain and apply", Exact = true }).ClickAsync();
 
+        // The refusal retitles the same dialog, so "dialog" above no longer matches it: assert on
+        // the refusal itself, never on the confirmation's absence.
         var refusal = Page.GetByRole(AriaRole.Alertdialog, new() { Name = "Drain would strand trees" });
         await Expect(refusal).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await Expect(refusal).ToContainTextAsync("not enrolled for replication");
-        await Expect(refusal).ToContainTextAsync(strandedTree);
+        foreach (var tree in strandedTrees)
+        {
+            await Expect(refusal).ToContainTextAsync(tree);
+        }
+
+        foreach (var tree in enrolledTrees)
+        {
+            await Expect(refusal).Not.ToContainTextAsync(tree);
+        }
+
         await refused();
         await refusal.GetByRole(AriaRole.Button, new() { Name = "Drain anyway and strand these trees", Exact = true }).ClickAsync();
-        await Expect(refusal).ToBeHiddenAsync();
+        await Expect(Page.GetByRole(AriaRole.Alertdialog)).ToBeHiddenAsync();
         await Expect(apply).ToBeDisabledAsync();
     }
 

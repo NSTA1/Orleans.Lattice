@@ -93,16 +93,15 @@ public sealed class T5Journey : JourneyChapter
             await regions.Regions.OpenAsync(acme);
             if (!Regex.IsMatch(await regions.StatusAsync(west), "^(Removed|Not in residency)$"))
             {
-                if (context.IsProduced("T7"))
-                {
-                    await regions.UnresideAsync(west, () => steps.ShotAsync("drain", "hal confirms west is drained out of the residency"));
-                }
-                else
-                {
-                    // acme-inventory is not enrolled for replication yet, so only west holds it and the
-                    // drain is refused naming it (#6411). hal drains anyway, knowingly stranding it.
-                    await regions.UnresideStrandingAsync(west, tree, () => steps.ShotAsync("drain-refused", "the drain is refused: it would strand acme-inventory, which is not enrolled for replication"));
-                }
+                // T2 seeded acme's existing trees, which are never enrolled for replication, so the
+                // drain is always refused naming them (#6411). When T7 has enrolled acme-inventory
+                // (story order) the refusal leaves it out; otherwise it is stranded too. hal drains
+                // anyway, knowingly stranding what the refusal names.
+                IReadOnlyCollection<string> enrolled = context.IsProduced("T7") ? [tree] : [];
+                IReadOnlyCollection<string> stranded = context.IsProduced("T7")
+                    ? FabrikamAccess.AcmeExistingTrees
+                    : [.. FabrikamAccess.AcmeExistingTrees, tree];
+                await regions.UnresideStrandingAsync(west, stranded, enrolled, () => steps.ShotAsync("drain-refused", "the drain is refused: it would strand acme's trees that are not enrolled for replication"));
             }
 
             await regions.ExpectRemovedAsync(west);

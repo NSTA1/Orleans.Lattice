@@ -14,8 +14,11 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Tenancy;
 /// <remarks>
 /// <para>
 /// The established tenant leads, so the first entry is the one to fall back to.
-/// A suspended tenant is not offered, since scoping to one would show a surface
-/// of refusals, but the established tenant is kept whatever its state.
+/// A suspended tenant is not offered while the caller can reach an active one,
+/// since scoping to it would show a surface of refusals, but the established
+/// tenant is kept whatever its state. A caller whose every tenant is suspended is
+/// offered those tenants rather than nothing, so they are scoped to their own
+/// tenant, whose standing they may still read, instead of the reserved default.
 /// </para>
 /// <para>
 /// The established tenant is only ever one established for the identity asking
@@ -60,17 +63,41 @@ internal sealed class TenancyAccessibleTenantSource(TenancyCatalog catalog, IExp
 
         try
         {
-            foreach (var tenant in await _catalog.GetTenantsAsync(cancellationToken).ConfigureAwait(true))
+            var tenants = await _catalog.GetTenantsAsync(cancellationToken).ConfigureAwait(true);
+            var anyActive = false;
+            foreach (var tenant in tenants)
             {
                 if (tenant.Status != TenantLifecycleStatus.Active || string.IsNullOrEmpty(tenant.TenantId))
                 {
                     continue;
                 }
 
+                anyActive = true;
                 var candidate = new ExplorerTenantId(tenant.TenantId);
                 if (candidate != established)
                 {
                     reachable.Add(candidate);
+                }
+            }
+
+            // A caller whose every tenant is suspended would otherwise be scoped to the
+            // reserved default tenant, where nothing of theirs is shown and the address of
+            // their own tenant resolves to Not found. Their suspended tenant is offered
+            // instead, so its My tenant page can say why it refuses reads and writes.
+            if (!anyActive)
+            {
+                foreach (var tenant in tenants)
+                {
+                    if (tenant.Status != TenantLifecycleStatus.Suspended || string.IsNullOrEmpty(tenant.TenantId))
+                    {
+                        continue;
+                    }
+
+                    var candidate = new ExplorerTenantId(tenant.TenantId);
+                    if (candidate != established)
+                    {
+                        reachable.Add(candidate);
+                    }
                 }
             }
         }
