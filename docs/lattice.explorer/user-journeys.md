@@ -248,17 +248,14 @@ At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/is
 
 | Issue | Where | Symptom the wrapper asserts |
 |---|---|---|
-| [#5675](https://github.com/NSTA1/Orleans.Lattice/issues/5675) | `Journeys/U4/AuditorsReviewChapter.cs` | The WAL-window History read of the line feed's latest reading times out behind a replay on a saturated WAL shard. |
-| [#5729](https://github.com/NSTA1/Orleans.Lattice/issues/5729) | `Contracts/Contoso/C3Contract.cs` | `DropView` times out behind the view maintainer's post-swap rebuild, which holds the grain turn and cannot be cancelled. |
 | [#6343](https://github.com/NSTA1/Orleans.Lattice/issues/6343) | `Contracts/Fabrikam/T2Contract.cs` | The tenant tree-count meter counts a tree's physical `/resized/` copy as a second tree. |
 | [#6381](https://github.com/NSTA1/Orleans.Lattice/issues/6381) | `Journeys/C1/IncidentAndRecoveryStory.cs` | Reverting a restore under load times out in the per-shard redirect state-write fan-out. |
 | [#6382](https://github.com/NSTA1/Orleans.Lattice/issues/6382) | `Journeys/T3/T3Journey.cs` (two sites) | A grantee member cannot list its received grants, so the shared rows are missing. |
 | [#6384](https://github.com/NSTA1/Orleans.Lattice/issues/6384) | `Contracts/Contoso/A8Contract.cs` | A shrink reshard under load stalls because its consolidation folds time out behind shard-root purges and merges. |
 | [#6386](https://github.com/NSTA1/Orleans.Lattice/issues/6386) | `Journeys/T3/T3Journey.cs` | The reserved `t/` namespace guard refuses a grantee's write before the tenant gate admits it. |
 | [#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398) | `Journeys/T4/T4Journey.cs` | An operator inside a tenant cannot read the tenant's group and rule history. |
-| [#6411](https://github.com/NSTA1/Orleans.Lattice/issues/6411) | `Journeys/T5/T5Journey.cs` | Draining a region out of a tenant's residency strands a tree that is not enrolled for replication. |
 
-That is ten wrapper sites across nine issues. The authoritative list for any
+That is seven wrapper sites across six issues. The authoritative list for any
 run is the one `PendingWrapperGateTests` publishes in that run's job summary.
 
 ## Phase 2
