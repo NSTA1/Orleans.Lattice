@@ -120,15 +120,16 @@ public sealed class C1Contract() : ChapterContract("C1")
     /// bootstrap count or operation units stop advancing for a few minutes). C1 awaits three
     /// cutover-induced re-seeds one after another (#6617), and a healthy run on a loaded runner
     /// needed about 30 minutes (#6626: the re-migration's re-seed started at 1172 s and was at
-    /// Swap 64/67 when the old 27-minute budget expired), so the ceiling leaves headroom over
-    /// that. It must stay under the conformance leg's blame guard (C1 is a test of its own
+    /// Swap 64/67 when the old 27-minute budget expired), and later about 34 minutes (#6630: the
+    /// re-migration's own re-seed was still copying at RetireOldCopy 66/67 when C1 had run
+    /// 1942 s), so the ceiling leaves headroom over that. It must stay under the conformance leg's blame guard (C1 is a test of its own
     /// there) and, with the chapters established before it, under the isolated and contract
     /// legs' hang budget; <c>C1EstablishBudgetSelfTests</c> reads both from the workflow.
     /// </summary>
-    internal static readonly TimeSpan EstablishBudget = TimeSpan.FromMinutes(45);
+    internal static readonly TimeSpan EstablishBudget = TimeSpan.FromMinutes(52);
 
-    /// <summary>The establish time a healthy C1 needed on a loaded runner (#6626).</summary>
-    internal static readonly TimeSpan ObservedEstablishNeed = TimeSpan.FromMinutes(30);
+    /// <summary>The establish time a healthy C1 needed on a loaded runner (#6626, #6630).</summary>
+    internal static readonly TimeSpan ObservedEstablishNeed = TimeSpan.FromMinutes(36);
 
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
@@ -415,8 +416,13 @@ public sealed class C1Contract() : ChapterContract("C1")
     /// <summary>How long the replication may stay unsettled after the last re-seed or cutover.</summary>
     private static readonly TimeSpan SettleStall = TimeSpan.FromMinutes(4);
 
-    /// <summary>The absolute deadline for the replication to settle, however many re-seeds it waits out.</summary>
-    private static readonly TimeSpan SettleCeiling = TimeSpan.FromMinutes(12);
+    /// <summary>
+    /// The absolute deadline for the replication to settle, however many re-seeds it waits out.
+    /// It is a backstop: <see cref="SettleStall"/> fails a copy that stops advancing. A re-seed
+    /// still copying under load ran past the old 12 minutes (#6630), so it is set well above that
+    /// and left to <see cref="EstablishBudget"/> to bound in aggregate.
+    /// </summary>
+    private static readonly TimeSpan SettleCeiling = TimeSpan.FromMinutes(20);
 
     /// <summary>
     /// Waits until <c>factory-orders</c>' replication is settled in both directions: in each

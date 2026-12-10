@@ -152,7 +152,7 @@ OUTLINE_CHAPTER = re.compile(r'\bChapter\(\s*"([A-Za-z]\d+)"\s*,\s*\d+\s*,\s*"(?
 JOURNEY_FOLDER = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 # The harness leg carries the east-region and Fabrikam estate fixtures (#5362). A contract
 # leg establishes up to its whole storyline on one estate, as a conformance shard does.
-TIMEOUTS = {"harness": 60, "isolated": 95, "contract": 95, "story": 150}
+TIMEOUTS = {"harness": 60, "isolated": 110, "contract": 110, "story": 150}
 # Each leg's `estimate` is its measured job wall time in minutes, from ESTIMATES, falling
 # back to its timeout. runner-overflow.py reads it only to send the longest legs to the
 # self-hosted pool first. When every leg carried its timeout as its estimate the order was
@@ -181,11 +181,12 @@ def estimate(name, kind):
 # so does an isolated case: U4 consumes A2 to U6, whose establishment alone can take 18 minutes
 # on a loaded runner (#5735). A contract case for C3 or C4 establishes the whole storyline
 # first and has taken 28 minutes or more under replay-permit starvation (#5569). C1 alone
-# now waits out three cutover-induced re-seeds in turn under a 45-minute establish budget
-# (C1Contract.EstablishBudget, #6626), so a C3 or C4 case needs that budget plus about 20
-# minutes of chapters before C1 and a few after it: both carry 80 minutes, inside 95-minute
-# job timeouts. C1EstablishBudgetSelfTests reads the contract figure from this line.
-HANGS = {"harness": 20, "isolated": 80, "contract": 80, "story": 20}
+# now waits out three cutover-induced re-seeds in turn under a 52-minute establish budget
+# (C1Contract.EstablishBudget, #6626, #6630), so a C3 or C4 case needs that budget plus about
+# 12 minutes of chapters before C1 (isolated-c4 took 11.7) and about 10 after it: both carry
+# 95 minutes, inside 110-minute job timeouts. C1EstablishBudgetSelfTests reads the contract
+# figure from this line.
+HANGS = {"harness": 20, "isolated": 95, "contract": 95, "story": 20}
 # Contract legs pinned to the self-hosted pool (runner-overflow.py's `needsPool`). C4
 # establishes the whole Contoso storyline across both regions against one co-located
 # Azurite, and on a GitHub-hosted ubuntu-24.04 runner its WAL reads time out at 30 s
