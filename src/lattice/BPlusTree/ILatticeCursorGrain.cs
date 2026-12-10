@@ -108,6 +108,21 @@ internal interface ILatticeCursorGrain : IGrainWithStringKey
     Task<LatticeCursorRawEntriesPage> NextRawEntriesAsync(int pageSize);
 
     /// <summary>
+    /// As <see cref="NextRawEntriesAsync"/>, but resumes the drain strictly after
+    /// <paramref name="resumeAfterKey"/> (in scan order) instead of after the
+    /// cursor's own persisted progress, or from the start of the range when it is
+    /// <see langword="null"/>. The caller passes the
+    /// <see cref="LatticeCursorRawEntriesPage.ContinuationKey"/> of the last page
+    /// it actually received, so a page read whose response was lost (a timeout
+    /// after the cursor had already advanced) can be retried without skipping or
+    /// duplicating entries. A cursor that reported exhaustion to a response the
+    /// caller never received is reopened for the retry.
+    /// </summary>
+    /// <param name="resumeAfterKey">The continuation key of the last received page, or <see langword="null"/> before the first.</param>
+    /// <param name="pageSize">The maximum number of raw entries to return.</param>
+    Task<LatticeCursorRawEntriesPage> NextRawEntriesAfterAsync(string? resumeAfterKey, int pageSize);
+
+    /// <summary>
     /// Returns the tree-wide snapshot coordinate this cursor was opened against.
     /// Valid only on a zero-observable-writes snapshot cursor; throws
     /// <see cref="InvalidOperationException"/> otherwise. The backup capture

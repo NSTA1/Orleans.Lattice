@@ -1405,6 +1405,7 @@ The following inventory includes directly declared public members and overloads,
 - `public const string ReasonUnknown`
 - `public const string ReasonIncrementalFallback`
 - `public const string ReasonCrossTreeFence`
+- `public const string ReasonTransientTimeout`
 - `public static readonly Counter<long> Captures`
 - `public static readonly Histogram<long> BackupBytes`
 - `public static readonly Histogram<long> BackupArtifacts`
