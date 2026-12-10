@@ -516,10 +516,12 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         var prevShadowCopyTreeId = state.State.ShadowCopyTreeId;
         var prevShadowCopyCutoverComplete = state.State.ShadowCopyCutoverComplete;
         var prevDrainServedReseedEpoch = state.State.DrainServedReseedEpoch;
+        var prevSupersededOperationIds = state.State.SupersededOperationIds;
 
         state.State.InProgress = true;
         state.State.Phase = LatticeBootstrapState.RequestingSnapshot;
         state.State.SourceClusterId = sourceClusterId;
+        state.State.SupersededOperationIds = WithSuperseded(prevSupersededOperationIds, prevOperationId);
         state.State.OperationId = Guid.NewGuid().ToString("N");
         state.State.LastAppliedHlc = HybridLogicalClock.Zero;
         state.State.SnapshotAsOfHlc = HybridLogicalClock.Zero;
@@ -563,6 +565,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             state.State.ShadowCopyTreeId = prevShadowCopyTreeId;
             state.State.ShadowCopyCutoverComplete = prevShadowCopyCutoverComplete;
             state.State.DrainServedReseedEpoch = prevDrainServedReseedEpoch;
+            state.State.SupersededOperationIds = prevSupersededOperationIds;
             throw;
         }
 
@@ -1186,8 +1189,16 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
     private async Task<bool> IsWaitingForBusyResizeAsync(ITreeResizeGrain resize)
     {
         var held = await resize.GetHeldBootstrapCopyOperationIdAsync().ConfigureAwait(true);
-        if (string.Equals(held, state.State.OperationId, StringComparison.Ordinal)
-            || await resize.IsIdleAsync().ConfigureAwait(true))
+        if (string.Equals(held, state.State.OperationId, StringComparison.Ordinal))
+        {
+            _busyResizeSinceTicks = null;
+            return false;
+        }
+
+        var supersededDiscardPending = held is not null
+            && await TryDiscardSupersededHeldCopyAsync(resize, held).ConfigureAwait(true) == false;
+
+        if (!supersededDiscardPending && await resize.IsIdleAsync().ConfigureAwait(true))
         {
             _busyResizeSinceTicks = null;
             return false;
@@ -1205,6 +1216,104 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             "Bootstrap of tree '{TreeName}' from source '{SourceClusterId}' is waiting for a previous resize or bootstrap copy to finish before its shadow copy begins",
             TreeName, state.State.SourceClusterId);
         return true;
+    }
+
+    /// <summary>
+    /// Most superseded operation ids a coordinator remembers (issue #6475).
+    /// The tree's resize grain holds at most one copy at a time, so only the
+    /// newest few ids can still name a held copy.
+    /// </summary>
+    internal const int MaxSupersededOperationIds = 8;
+
+    private static List<string> WithSuperseded(List<string> superseded, string? operationId)
+    {
+        var next = new List<string>(superseded);
+        if (!string.IsNullOrEmpty(operationId) && !next.Contains(operationId, StringComparer.Ordinal))
+        {
+            next.Add(operationId);
+        }
+
+        if (next.Count > MaxSupersededOperationIds)
+        {
+            next.RemoveRange(0, next.Count - MaxSupersededOperationIds);
+        }
+
+        return next;
+    }
+
+    /// <summary>
+    /// Discards a bootstrap copy the resize grain still holds under an
+    /// operation id this coordinator minted and later superseded (issue #6475):
+    /// a begin that outlived its caller's deadline never recorded the copy, so
+    /// nothing else would release it. Returns <see langword="null"/> when the
+    /// held copy is not provably this coordinator's - its id was never
+    /// superseded here - so it is left alone; <see langword="true"/> once the
+    /// copy is discarded; <see langword="false"/> while the discard is pending.
+    /// A copy that refuses its discard (it was cut over or became
+    /// authoritative) is never discarded and is no longer tracked.
+    /// </summary>
+    private async Task<bool?> TryDiscardSupersededHeldCopyAsync(ITreeResizeGrain resize, string held)
+    {
+        if (!state.State.SupersededOperationIds.Contains(held, StringComparer.Ordinal))
+        {
+            return null;
+        }
+
+        bool discarded;
+        try
+        {
+            discarded = await resize.RequestBootstrapCopyAbortAsync(held).ConfigureAwait(true);
+        }
+        catch (InvalidOperationException ex)
+        {
+            Logger.LogWarning(ex,
+                "The bootstrap copy of tree '{TreeName}' held under superseded operation '{OperationId}' refused its discard; it is left in place",
+                TreeName, held);
+            await ForgetSupersededOperationIdAsync(held).ConfigureAwait(true);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "Could not discard the bootstrap copy of tree '{TreeName}' held under superseded operation '{OperationId}'; the discard is retried",
+                TreeName, held);
+            return false;
+        }
+
+        if (!discarded)
+        {
+            Logger.LogInformation(
+                "Bootstrap of tree '{TreeName}' is discarding the copy held under superseded operation '{OperationId}' before its shadow copy begins",
+                TreeName, held);
+            return false;
+        }
+
+        Logger.LogInformation(
+            "Bootstrap of tree '{TreeName}' discarded the orphaned copy held under superseded operation '{OperationId}'",
+            TreeName, held);
+        await ForgetSupersededOperationIdAsync(held).ConfigureAwait(true);
+        return true;
+    }
+
+    private async Task ForgetSupersededOperationIdAsync(string operationId)
+    {
+        var previous = state.State.SupersededOperationIds;
+        var next = new List<string>(previous);
+        next.Remove(operationId);
+        state.State.SupersededOperationIds = next;
+        try
+        {
+            await PersistStateAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            // Harmless to keep: the id is only acted on while the resize grain
+            // still reports a copy held under it.
+            state.State.SupersededOperationIds = previous;
+            Logger.LogWarning(ex,
+                "Could not persist that tree '{TreeName}' no longer tracks superseded operation '{OperationId}'",
+                TreeName, operationId);
+        }
     }
 
     private async Task<string?> TryBeginShadowCopyAsync(ITreeResizeGrain resize)
