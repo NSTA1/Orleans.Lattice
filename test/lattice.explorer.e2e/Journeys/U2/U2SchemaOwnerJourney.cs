@@ -4,6 +4,7 @@ using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Checkpoints;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Contoso;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using static Microsoft.Playwright.Assertions;
@@ -173,8 +174,18 @@ public sealed class U2SchemaOwnerJourney : JourneyChapter
 
             var migration = await schema.ReviewMigrationAsync(target: 2);
             await step.SubstepAsync("migrate", "Migrate stored values: rewrite every value at version 2, in the background");
+            var startedAt = DateTimeOffset.UtcNow;
             await migration.GetByRole(AriaRole.Button, new() { Name = "Start migration", Exact = true }).ClickAsync();
             await Expect(migration).ToHaveCountAsync(0);
+
+            // The status line reads "Running in the cluster." for the whole migration, so its
+            // health is judged from the operation's progress, not from how long the line waits.
+            await U2Contract.AwaitStartedMigrationAsync(
+                ContractFacades.Of(context, Personas.Sam.Id).Schema,
+                ContractFacades.Of(context).TreeAdmin,
+                orders,
+                startedAt,
+                "sam's migration of factory-orders to version 2");
 
             await schema.ChooseTabAsync("remediation");
             await schema.ExpectOperationFinishedAsync();
