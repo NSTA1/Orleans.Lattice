@@ -441,6 +441,17 @@ internal sealed class TreeResizeGrain(
         }
 
         var durable = DurableResizeState;
+
+        // A copy whose resize failed terminally - its snapshot slices faulted
+        // until the retry cap unwound it (issue #6599) - will never become ready
+        // either; report the recorded diagnosis instead of polling false forever.
+        if ((!durable.InProgress || !string.Equals(durable.OperationId, operationId, StringComparison.Ordinal))
+            && DurableIntentState is { FailedOperationId: { } failed, FailureMessage: { } failure }
+            && string.Equals(failed, operationId, StringComparison.Ordinal))
+        {
+            return Task.FromException<bool>(new InvalidOperationException(failure));
+        }
+
         return Task.FromResult(
             durable.InProgress
             && durable.HoldForBootstrap
@@ -1755,6 +1766,21 @@ internal sealed class TreeResizeGrain(
             _inFlightSlice = null;
         }
 
+        // Failures counted against another copy or operation say nothing about
+        // this one.
+        if (_sliceFailureKey is { } failedKey && failedKey != sliceKey)
+        {
+            ResetSliceFailureTracking();
+        }
+
+        // A terminal failure whose unwind faulted is retried before any further
+        // slice is started (issue #6599).
+        if (_inFlightSlice is null && _terminalSliceFault is { } terminal)
+        {
+            await FailResizeFromSnapshotAsync(terminal, firstAttempt: false);
+            return;
+        }
+
         // A slice carried over from an earlier tick that has since completed is
         // observed first; when it left work remaining, this same tick starts the
         // next slice, so a fast copy keeps the one-slice-per-tick cadence the
@@ -1801,18 +1827,31 @@ internal sealed class TreeResizeGrain(
     /// </summary>
     private async Task<bool> ObserveCompletedSliceAsync()
     {
-        var slice = _inFlightSlice!.Value.Slice;
+        var (sliceKey, slice) = _inFlightSlice!.Value;
         _inFlightSlice = null;
 
         bool finished;
         try
         {
             finished = await slice;
-            _consecutiveSliceFailures = 0;
+            ResetSliceFailureTracking();
         }
-        catch
+        catch (Exception ex)
         {
+            _sliceFailureKey = sliceKey;
             _consecutiveSliceFailures++;
+            if (_consecutiveSliceFailures >= MaxConsecutiveSliceFailures && !UndoPending)
+            {
+                // Retrying a slice that keeps faulting holds the tree's alias
+                // reservation forever and stalls every alias operation queued
+                // behind it (issue #6599). Fail the resize terminally instead.
+                // An undo already requested performs the same unwind, so it is
+                // left to run at the end of this tick.
+                _terminalSliceFault = ex;
+                await FailResizeFromSnapshotAsync(ex, firstAttempt: true);
+                return true;
+            }
+
             _sliceBackoffTicksRemaining = SliceBackoffTicks(_consecutiveSliceFailures);
             throw;
         }
@@ -2262,6 +2301,89 @@ internal sealed class TreeResizeGrain(
 
     private int _consecutiveSliceFailures;
     private int _sliceBackoffTicksRemaining;
+
+    // The copy and operation _consecutiveSliceFailures counts against, and the
+    // fault that tipped it over MaxConsecutiveSliceFailures while the terminal
+    // unwind has not yet succeeded (issue #6599). Activation-local, like the
+    // count: a fresh activation starts counting again.
+    private (string Source, string? OperationId)? _sliceFailureKey;
+    private Exception? _terminalSliceFault;
+
+    /// <summary>
+    /// Consecutive faulted snapshot slices after which the resize stops retrying
+    /// and fails terminally (issue #6599). With the
+    /// <see cref="SliceBackoffTicks"/> backoff between them the cap is reached a
+    /// few minutes after the first fault. A snapshot that cannot make progress
+    /// for that long holds the tree's alias reservation and stalls every alias
+    /// operation queued behind it, so it is unwound - its copy discarded and the
+    /// reservation released - and the diagnosis is recorded where
+    /// <see cref="GetUndoProgressAsync"/> and a bootstrap coordinator's readiness
+    /// poll report it.
+    /// </summary>
+    internal const int MaxConsecutiveSliceFailures = 5;
+
+    private void ResetSliceFailureTracking()
+    {
+        _consecutiveSliceFailures = 0;
+        _sliceBackoffTicksRemaining = 0;
+        _sliceFailureKey = null;
+        _terminalSliceFault = null;
+    }
+
+    /// <summary>
+    /// Unwinds a resize whose snapshot slices have faulted
+    /// <see cref="MaxConsecutiveSliceFailures"/> times in a row and records the
+    /// diagnosis as the operation's failure (issue #6599). If the unwind itself
+    /// fails the fault is kept, and the next phase tick retries the unwind
+    /// rather than starting another slice.
+    /// </summary>
+    private async Task FailResizeFromSnapshotAsync(Exception fault, bool firstAttempt)
+    {
+        var operationId = state.State.OperationId;
+        var diagnosis = DescribeSnapshotFailure(fault);
+        if (firstAttempt)
+        {
+            Logger.LogError(fault, "{Diagnosis}", diagnosis);
+        }
+
+        await ExecuteUndoAsync();
+        await WithdrawUndoAsync(operationId, diagnosis);
+        ResetSliceFailureTracking();
+        await CompleteCoordinatorAsync();
+    }
+
+    private string DescribeSnapshotFailure(Exception fault)
+    {
+        var activation = FindShardActivationTimeout(fault);
+        var cause = activation is not null
+            ? $"shard {activation.ShardIndex} of physical tree '{(string.IsNullOrEmpty(activation.TreeId) ? state.State.OldPhysicalTreeId : activation.TreeId)}' "
+              + $"did not complete its activation seed within {activation.TimeoutSeconds:0.###}s "
+              + $"({nameof(ShardActivationTimeoutException)})"
+            : $"{fault.GetType().Name}: {fault.Message}";
+        return $"Resize operation '{state.State.OperationId}' for tree '{TreeId}' failed in its {ResizePhase.Snapshot} phase: "
+            + $"{_consecutiveSliceFailures} consecutive snapshot slices of source physical tree '{state.State.OldPhysicalTreeId}' "
+            + $"faulted, the last because {cause}. The copy was discarded and the tree's alias reservation released; "
+            + "the tree still serves its previous copy and the resize can be retried.";
+    }
+
+    private static ShardActivationTimeoutException? FindShardActivationTimeout(Exception fault)
+    {
+        for (var current = fault; current is not null; current = current.InnerException)
+        {
+            if (current is ShardActivationTimeoutException timeout) return timeout;
+            if (current is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    if (FindShardActivationTimeout(inner) is { } found) return found;
+                }
+
+                return null;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// How long one phase tick waits inline for a running slice before returning
