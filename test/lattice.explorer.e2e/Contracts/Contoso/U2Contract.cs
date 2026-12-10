@@ -332,6 +332,54 @@ public sealed class U2Contract() : ChapterContract("U2")
         DateTimeOffset startedAfter,
         string what)
     {
+        var operationId = await FindStartedOperationAsync(
+            schema, Orleans.Lattice.Schema.SchemaOperationKinds.Migration, treeId, startedAfter, what);
+        await AwaitMigrationAsync(
+            what, () => schema.GetSchemaOperationStatusAsync(operationId), AliasWaitOn(admin, treeId), StoryMigrationBounds);
+    }
+
+    /// <summary>
+    /// Waits for the remediation of <paramref name="treeId"/> that a person started from the
+    /// Explorer at or after <paramref name="startedAfter"/> to succeed, as
+    /// <see cref="AwaitRemediationAsync"/> judges it: by the operation's progress over the
+    /// Schema API, not by how long the Explorer's status line reads "Running in the cluster."
+    /// (#6628).
+    /// </summary>
+    /// <param name="schema">The Schema API.</param>
+    /// <param name="admin">The Tree Admin API, for the alias wait.</param>
+    /// <param name="treeId">The remediated tree.</param>
+    /// <param name="startedAfter">When the person pressed Start remediation.</param>
+    /// <param name="what">The remediation, for messages.</param>
+    public static async Task AwaitStartedRemediationAsync(
+        Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema,
+        Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin,
+        string treeId,
+        DateTimeOffset startedAfter,
+        string what)
+    {
+        var operationId = await FindStartedOperationAsync(
+            schema, Orleans.Lattice.Schema.SchemaOperationKinds.Remediation, treeId, startedAfter, what);
+        await AwaitRemediationAsync(schema, operationId, what, AliasWaitOn(admin, treeId));
+    }
+
+    /// <summary>
+    /// Finds the newest schema operation of <paramref name="kind"/> on <paramref name="treeId"/>
+    /// started at or after <paramref name="startedAfter"/> (less a minute of clock skew), waiting
+    /// up to <see cref="StartedOperationPatience"/> for it to appear.
+    /// </summary>
+    /// <param name="schema">The Schema API.</param>
+    /// <param name="kind">The operation kind, a <see cref="Orleans.Lattice.Schema.SchemaOperationKinds"/> value.</param>
+    /// <param name="treeId">The operation's tree.</param>
+    /// <param name="startedAfter">When the person started it.</param>
+    /// <param name="what">The operation, for messages.</param>
+    /// <returns>The operation's id.</returns>
+    private static async Task<string> FindStartedOperationAsync(
+        Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema,
+        string kind,
+        string treeId,
+        DateTimeOffset startedAfter,
+        string what)
+    {
         string? operationId = null;
         await ContractWait.UntilAsync($"{what} to appear among the schema operations", async () =>
         {
@@ -345,15 +393,17 @@ public sealed class U2Contract() : ChapterContract("U2")
                 return false;
             }
 
-            operationId = page.Operations.FirstOrDefault(operation =>
-                operation.Kind == Orleans.Lattice.Schema.SchemaOperationKinds.Migration
-                && operation.Scope.TreeIds.Contains(treeId)
-                && operation.StartedAtUtc >= startedAfter - TimeSpan.FromMinutes(1))?.OperationId;
+            operationId = page.Operations
+                .Where(operation =>
+                    operation.Kind == kind
+                    && operation.Scope.TreeIds.Contains(treeId)
+                    && operation.StartedAtUtc >= startedAfter - TimeSpan.FromMinutes(1))
+                .OrderByDescending(operation => operation.StartedAtUtc)
+                .FirstOrDefault()?.OperationId;
             return operationId is not null;
         }, StartedOperationPatience);
 
-        await AwaitMigrationAsync(
-            what, () => schema.GetSchemaOperationStatusAsync(operationId!), AliasWaitOn(admin, treeId), StoryMigrationBounds);
+        return operationId!;
     }
 
     /// <summary>Waits for a migration to succeed while it advances and converges, under <paramref name="bounds"/>.</summary>

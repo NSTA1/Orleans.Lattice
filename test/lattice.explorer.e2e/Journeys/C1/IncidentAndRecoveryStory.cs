@@ -237,8 +237,18 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await remediation.WriteConditionalSetAsync("total", "0", lessThan: "0");
         await remediation.AddStepAsync("Set total to 0 where total is less than 0");
         await remediation.ReviewRemediationAsync(steps: 1);
+
+        // After C1.5-C1.7 the estate is saturated (30 s reminder timeouts in run 48647406687),
+        // and the status line reads "Running in the cluster." for the whole operation, so each
+        // operation's health is judged from its progress over the Schema API first, failing
+        // fast on a stall, and the UI is asserted only once it has converged (#6628).
+        var schemaApi = ContractFacades.Of(context, Personas.Sam.Id).Schema;
+        var treeAdmin = ContractFacades.Of(context).TreeAdmin;
+        var remediationStarted = DateTimeOffset.UtcNow;
         await remediation.ConfirmAsync("Remediate this tree", Orders, "Start remediation",
             () => _steps.CaptureAsync(sam, "remediate", "sam re-runs the remediation: total becomes 0 only where it is less than 0"));
+        await U2Contract.AwaitStartedRemediationAsync(
+            schemaApi, treeAdmin, Orders, remediationStarted, "sam's re-run remediation of factory-orders");
         await remediation.ExpectOperationFinishedAsync();
         await _steps.CaptureAsync(sam, "remediated", "The remediation finished: the restored negative totals are 0 again");
         await remediation.ClearResultAsync();
@@ -250,7 +260,10 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         var dialog = await schema.RequestMigrationAsync(TargetVersion);
         await _steps.CaptureAsync(sam, "confirm", "Migrate stored values rewrites every restored value at version 2");
 
+        var migrationStarted = DateTimeOffset.UtcNow;
         await schema.StartMigrationAsync(dialog, TargetVersion);
+        await U2Contract.AwaitStartedMigrationAsync(
+            schemaApi, treeAdmin, Orders, migrationStarted, "sam's re-migration of factory-orders to version 2");
         await schema.ExpectMigrationFinishedAsync();
         await _steps.CaptureAsync(sam, "migrated", "The migration finished, and factory-orders serves its values at version 2");
     }
