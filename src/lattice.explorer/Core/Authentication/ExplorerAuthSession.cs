@@ -156,7 +156,11 @@ public sealed class ExplorerAuthSession : IExplorerAuthSession, IDisposable
 
                 _minted = new MintedSignIn(signIn, endpoint);
                 HookReauthSource();
-                await ReconfigureAsync(cancellationToken).ConfigureAwait(false);
+
+                // Apply the replayed credential without waiting for the
+                // endpoint's first answer (#6594); the outcome lands on the
+                // connection status.
+                ConnectionStart.Detach(ReconfigureAsync(cancellationToken));
                 changed = true;
             }
         }
