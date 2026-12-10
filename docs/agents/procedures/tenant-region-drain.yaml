@@ -24,11 +24,14 @@ preconditions:
   - id: region-identity
     check: "Name the region to drain by its replication cluster id (Replication:ClusterId), not the Orleans cluster id. Only the silos serving that region id drive its drain to Removed."
     source: "src/lattice.tenancy/TenantLocalRegion.cs"
+  - id: trees-enrolled
+    check: "Every tenant tree must be enrolled for replication before an Online region is drained: backfill copies only enrolled trees, so an unenrolled tree resident only in the drained region would be stranded. The drain is refused with TenantDrainStrandsTreesException naming the trees; enrol them (lattice_replication_enable) first, or resubmit with allowStrandingUnenrolledTrees only when losing them is intended."
+    source: "src/lattice.api.tenantadmin/LatticeTenantRegionAdmin.cs#SetResidencyAsync"
 steps:
   - n: 1
     action: "Read the current status, then set the complete desired residency set without the region to drain."
     api: "ILatticeTenantRegionAdmin.SetResidencyAsync / lattice_tenant_set_residency"
-    expects: "RemovedRegions reports the drop; its lifecycle status becomes Draining."
+    expects: "RemovedRegions reports the drop; its lifecycle status becomes Draining. Leave allowStrandingUnenrolledTrees false unless the trees-enrolled precondition was deliberately waived."
     source: "src/lattice.api.tenantadmin/LatticeTenantRegionAdmin.cs#SetResidencyAsync"
   - n: 2
     action: "Poll status until the dropped region is Removed; no operator advance is needed."
@@ -48,6 +51,10 @@ failure_modes:
     signal: "TenantLastRegionException."
     effect: "The operation is refused; a failed post-join guard repairs only this call's removed regions."
     response: "Backfill a replacement region first and resubmit a complete non-empty residency set."
+  - id: strands-unenrolled-trees
+    signal: "TenantDrainStrandsTreesException (FailedPrecondition over gRPC) naming the tenant trees that are not enrolled for replication."
+    effect: "The drain is refused before any state changes; if a tree appears between the check and the commit, the post-commit re-check restores only this call's removed regions to Online and refuses."
+    response: "Enrol the named trees for replication and resubmit, or resubmit with allowStrandingUnenrolledTrees set to acknowledge that those trees lose their serving region."
   - id: revoke-before-drain
     signal: "TenantRegionNotAllowedException when revoking an allowed region."
     effect: "A resident region remains allowed."
@@ -70,6 +77,8 @@ rollback:
   source: "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantRegionAdmin.cs"
 concurrency:
   - rule: "The last-region guard runs before write and after the committed CRDT join; concurrent removals cannot empty residency."
+    source: "src/lattice.api.tenantadmin/LatticeTenantRegionAdmin.cs#SetResidencyAsync"
+  - rule: "The stranded-tree guard runs before the write and again after it; a refusal after the commit restores only this call's removed regions."
     source: "src/lattice.api.tenantadmin/LatticeTenantRegionAdmin.cs#SetResidencyAsync"
   - rule: "Drain-only promotion is a no-op when a concurrent re-add supersedes the old status; the listener never promotes an added region Online."
     source: "src/lattice.api.tenantadmin/TenantRegionLifecycleDriver.cs#CompleteDrainStepAsync"

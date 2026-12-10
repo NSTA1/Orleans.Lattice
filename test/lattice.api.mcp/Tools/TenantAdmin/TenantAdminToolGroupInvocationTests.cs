@@ -323,7 +323,7 @@ public sealed class TenantAdminToolGroupInvocationTests
     [Test]
     public async Task Set_residency_tool_delegate_reports_the_added_and_removed_regions()
     {
-        _regionAdmin.SetResidencyAsync("acme", Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+        _regionAdmin.SetResidencyAsync("acme", Arg.Any<IReadOnlyCollection<string>>(), false, Arg.Any<CancellationToken>())
             .Returns(new TenantResidencyChangeResult
             {
                 TenantId = "acme",
@@ -359,7 +359,7 @@ public sealed class TenantAdminToolGroupInvocationTests
     [Test]
     public async Task Set_residency_tool_delegate_substitutes_an_empty_set_for_a_null_list()
     {
-        _regionAdmin.SetResidencyAsync("acme", Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+        _regionAdmin.SetResidencyAsync("acme", Arg.Any<IReadOnlyCollection<string>>(), false, Arg.Any<CancellationToken>())
             .Returns(new TenantResidencyChangeResult
             {
                 TenantId = "acme",
@@ -376,6 +376,7 @@ public sealed class TenantAdminToolGroupInvocationTests
         await _regionAdmin.Received(1).SetResidencyAsync(
             "acme",
             Arg.Is<IReadOnlyCollection<string>>(r => r.Count == 0),
+            false,
             Arg.Any<CancellationToken>());
     }
 

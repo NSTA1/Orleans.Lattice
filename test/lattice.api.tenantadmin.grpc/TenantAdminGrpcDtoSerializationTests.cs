@@ -410,6 +410,19 @@ public sealed class TenantAdminGrpcDtoSerializationTests
     }
 
     [Test]
+    public void TenantAdminRegionSetRequest_round_trips_the_stranding_override()
+    {
+        var copy = RoundTrip(new TenantAdminRegionSetRequest
+        {
+            TenantId = "acme",
+            Regions = ["ap-south"],
+            AllowStrandingUnenrolledTrees = true,
+        });
+
+        Assert.That(copy.AllowStrandingUnenrolledTrees, Is.True);
+    }
+
+    [Test]
     public void TenantAdminRegionSetRequest_round_trips_an_empty_region_list()
     {
         // The empty set is the meaningful "revoke everything" / "drain out of every

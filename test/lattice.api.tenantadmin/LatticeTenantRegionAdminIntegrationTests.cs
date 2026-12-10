@@ -49,6 +49,8 @@ public sealed class LatticeTenantRegionAdminIntegrationTests
     private const string RegionA = "us-east";
     private const string RegionB = "us-west";
     private const string BackfillTree = "t/backfill-data/orders";
+    private const string StrandedTree = "t/strand-refused/orders";
+    private const string EnrolledDrainTree = "t/strand-enrolled/orders";
 
     private readonly FacadeClusterFixture _fixture = new();
 
@@ -328,6 +330,65 @@ public sealed class LatticeTenantRegionAdminIntegrationTests
         }
     }
 
+    [Test]
+    public async Task Draining_a_resident_region_is_refused_while_an_unenrolled_tree_would_be_stranded()
+    {
+        // Issue #6411: backfill copies only enrolled trees, so draining the only
+        // region holding an unenrolled tree would leave it served nowhere.
+        var tenant = TenantId.Parse("strand-refused");
+        await SeedTenantAsync(tenant, RegionA);
+        await WriteTenantTreeAsync(tenant, StrandedTree);
+
+        using (LatticeSystemOrigin.Enter())
+        {
+            await Facade.AuthorizeAllowedRegionsAsync(tenant.Value, new[] { RegionA, RegionB });
+            await Facade.SetResidencyAsync(tenant.Value, new[] { RegionA, RegionB });
+
+            var refusal = Assert.ThrowsAsync<TenantDrainStrandsTreesException>(
+                async () => await Facade.SetResidencyAsync(tenant.Value, new[] { RegionB }));
+            var before = await Facade.GetTenantRegionStatusAsync(tenant.Value);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(refusal!.StrandedTrees, Is.EqualTo(new[] { StrandedTree }));
+                Assert.That(refusal.DrainedRegions, Is.EqualTo(new[] { RegionA }));
+                Assert.That(refusal.Message, Does.StartWith(TenantDrainStrandsTreesException.MessagePrefix).And.Contain(StrandedTree));
+                Assert.That(before.Regions.Single(r => r.RegionId == RegionA).Status, Is.EqualTo(TenantRegionLifecycleStatus.Online),
+                    "a refused drain changes nothing");
+            });
+
+            var change = await Facade.SetResidencyAsync(tenant.Value, new[] { RegionB }, allowStrandingUnenrolledTrees: true);
+            Assert.That(change.RemovedRegions, Does.Contain(RegionA), "the explicit override drains knowingly");
+        }
+    }
+
+    [Test]
+    public async Task Draining_a_resident_region_proceeds_when_every_tenant_tree_is_enrolled()
+    {
+        var tenant = TenantId.Parse("strand-enrolled");
+        await SeedTenantAsync(tenant, RegionA);
+        await WriteTenantTreeAsync(tenant, EnrolledDrainTree);
+
+        using (LatticeSystemOrigin.Enter())
+        {
+            await Facade.AuthorizeAllowedRegionsAsync(tenant.Value, new[] { RegionA, RegionB });
+            await Facade.SetResidencyAsync(tenant.Value, new[] { RegionA, RegionB });
+
+            var change = await Facade.SetResidencyAsync(tenant.Value, new[] { RegionB });
+            Assert.That(change.RemovedRegions, Does.Contain(RegionA));
+        }
+    }
+
+    private async Task WriteTenantTreeAsync(TenantId tenant, string treeId)
+    {
+        using (LatticeSystemOrigin.Enter())
+        using (LatticeActiveTenantContext.With(tenant))
+        {
+            var tree = _fixture.SiloServices.GetRequiredService<IGrainFactory>().GetGrain<ILattice>(treeId);
+            await tree.SetAsync("k", Bytes("v"));
+        }
+    }
+
     private async Task<TenantRegionLifecycleStatus> WaitForStatusAsync(
         TenantId tenant, string regionId, TenantRegionLifecycleStatus expected)
     {
@@ -420,6 +481,7 @@ public sealed class LatticeTenantRegionAdminIntegrationTests
                     options.ReplicatedTrees = new Dictionary<string, LatticeMergeMode>(StringComparer.Ordinal)
                     {
                         [BackfillTree] = LatticeMergeMode.LwwRegister,
+                        [EnrolledDrainTree] = LatticeMergeMode.LwwRegister,
                     };
                 });
                 siloBuilder.AddLatticeMembership();
