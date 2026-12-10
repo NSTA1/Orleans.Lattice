@@ -77,7 +77,11 @@ public sealed class ExplorerSession : IExplorerSession
                 // unreachable, so setting Current first cannot leave a stale value.
                 Current = configuration;
                 IsConfigured = true;
-                await Connection.ConfigureAsync(configuration.ToConnectionSettings(), cancellationToken).ConfigureAwait(false);
+
+                // Start connecting without waiting for the endpoint's first
+                // answer: loading the configuration must not stall on a busy
+                // cluster (#6594); the outcome lands on Connection.Status.
+                ConnectionStart.Detach(Connection.ConfigureAsync(configuration.ToConnectionSettings(), cancellationToken));
             }
 
             _initialized = true;
