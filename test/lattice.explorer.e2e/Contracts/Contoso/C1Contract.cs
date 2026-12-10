@@ -153,11 +153,10 @@ public sealed class C1Contract() : ChapterContract("C1")
         });
 
         // A ShadowCutover restore makes the peer re-seed factory-orders through a resize bootstrap
-        // copy; writes issued while it runs time out for minutes, so wait it out first.
-        await budget.StepAsync("the post-restore re-seed of factory-orders", () => ContractWait.UntilAsync(
-            "the post-restore re-seed of factory-orders",
-            async () => (await admin.GetResizeStatusAsync(Names.Trees.FactoryOrders)) is not { InProgress: true },
-            U2Contract.AliasWaitCeiling));
+        // copy; writes issued while it runs time out for minutes, so wait it out first. The copy
+        // starts tens of seconds after the cutover, so an immediate "no resize in flight" read
+        // passes before it begins (#6617): look for its onset, then wait for the estate to settle.
+        await budget.StepAsync("the post-restore re-seed of factory-orders", () => AwaitCutoverReseedAsync(context.Estate, "the restore"));
 
         var priya = ContractFacades.Of(context, Personas.Priya.Id).Data;
         await budget.StepAsync("the corrections", async () =>
@@ -179,17 +178,17 @@ public sealed class C1Contract() : ChapterContract("C1")
         // through a bootstrap copy that starts tens of seconds later and holds the tree's alias
         // for minutes (#6545). A migration started first queues behind it, then restarts on a
         // superseded source, and spends its own budget waiting out the re-seed.
-        await budget.StepAsync("the induced re-seed and replication settle", async () => await AwaitInducedReseedAsync(
-            InducedReseedObservedAsync(context.Estate, (await admin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId),
-            () => WaitForSettledReplicationAsync(context.Estate),
-            ReseedOnsetWindow));
+        await budget.StepAsync("the induced re-seed and replication settle", () => AwaitCutoverReseedAsync(context.Estate, "the remediation"));
         await budget.StepAsync("the re-migration to version 2", () => U2Contract.MigrateAsync(
             schema,
             Names.Trees.FactoryOrders,
             "the re-migration to version 2",
             U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders)));
 
-        await budget.StepAsync("the replay of captured orders from east", () => ReplayCapturedOrdersFromEastAsync(context.Estate));
+        // The migration's cutover moves the lineage too, inducing a third re-seed (#6617); it is
+        // a step of its own so the budget names it rather than charging it to the replay.
+        await budget.StepAsync("the re-seed the re-migration induces", () => AwaitCutoverReseedAsync(context.Estate, "the re-migration"));
+        await budget.StepAsync("the replay of captured orders from east", () => ReplayCapturedOrdersFromEastAsync(context.Estate, awaitInducedReseed: false));
     }
 
     /// <inheritdoc />
@@ -247,7 +246,11 @@ public sealed class C1Contract() : ChapterContract("C1")
     /// letters (a replicated atomic batch is an intercepted system-origin write).
     /// </summary>
     /// <param name="estate">The Contoso estate.</param>
-    public static async Task ReplayCapturedOrdersFromEastAsync(JourneyEstate estate)
+    /// <param name="awaitInducedReseed">
+    /// Whether to first wait out the re-seed the preceding re-migration's cutover induces (#6617);
+    /// <see langword="false"/> when the caller has already awaited it, so only the settle runs.
+    /// </param>
+    public static async Task ReplayCapturedOrdersFromEastAsync(JourneyEstate estate, bool awaitInducedReseed = true)
     {
         var east = ContractFacades.Of(estate, region: JourneyEstate.East).Data;
         var schema = ContractFacades.Of(estate).Schema;
@@ -263,7 +266,15 @@ public sealed class C1Contract() : ChapterContract("C1")
             }
         }
 
-        await WaitForSettledReplicationAsync(estate);
+        if (awaitInducedReseed)
+        {
+            await AwaitCutoverReseedAsync(estate, "the re-migration");
+        }
+        else
+        {
+            await WaitForSettledReplicationAsync(estate);
+        }
+
         await DiagAsync("before-batch");
         await east.SetManyAtomicAsync(new DataAtomicRequest
         {
@@ -314,29 +325,50 @@ public sealed class C1Contract() : ChapterContract("C1")
     /// <param name="reseedObserved">Whether the induced re-seed has started or completed.</param>
     /// <param name="settle">Waits until the replication is settled.</param>
     /// <param name="onsetWindow">How long to look for the re-seed to start.</param>
-    internal static async Task AwaitInducedReseedAsync(Func<Task<bool>> reseedObserved, Func<Task> settle, TimeSpan onsetWindow)
+    /// <param name="cause">The cutover that induces the re-seed, for the wait and log text.</param>
+    internal static async Task AwaitInducedReseedAsync(Func<Task<bool>> reseedObserved, Func<Task> settle, TimeSpan onsetWindow, string cause)
     {
+        ArgumentNullException.ThrowIfNull(cause);
         try
         {
-            await ContractWait.UntilAsync("the re-seed the remediation's cutover induces to start", reseedObserved, onsetWindow);
+            await ContractWait.UntilAsync($"the re-seed {cause}'s cutover induces to start", reseedObserved, onsetWindow);
         }
         catch (TimeoutException)
         {
-            NUnit.Framework.TestContext.Progress.WriteLine($"C1: no re-seed of factory-orders observed within {onsetWindow.TotalSeconds:0} s of the remediation.");
+            NUnit.Framework.TestContext.Progress.WriteLine($"C1: no re-seed of factory-orders observed within {onsetWindow.TotalSeconds:0} s of {cause}.");
         }
 
         await settle();
     }
 
     /// <summary>
+    /// Waits out the re-seed of <c>factory-orders</c> that <paramref name="cause"/>'s cutover
+    /// induces in the peer (#6545, #6617): each of C1's restore, remediation, and re-migration
+    /// moves the tree's lineage, and the peer re-seeds through a bootstrap copy that starts only
+    /// on a later shipping tick and runs for minutes under load. The step that follows must start
+    /// after that copy, not race it.
+    /// </summary>
+    /// <param name="estate">The Contoso estate.</param>
+    /// <param name="cause">The cutover that induced the re-seed.</param>
+    private static async Task AwaitCutoverReseedAsync(JourneyEstate estate, string cause)
+    {
+        var physical = (await ContractFacades.Of(estate).TreeAdmin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId;
+        await AwaitInducedReseedAsync(
+            InducedReseedObservedAsync(estate, physical),
+            () => WaitForSettledReplicationAsync(estate),
+            ReseedOnsetWindow,
+            cause);
+    }
+
+    /// <summary>
     /// Observes the re-seed of <c>factory-orders</c> a cutover induces: in either region a link
     /// waits on a re-seed or the tree's resize (the bootstrap copy) is running, or west's physical
-    /// copy has moved past <paramref name="physicalAfterRemediation"/> (the re-seed already cut over).
+    /// copy has moved past <paramref name="physicalAfterCutover"/> (the re-seed already cut over).
     /// A failed read is not an observation.
     /// </summary>
     /// <param name="estate">The Contoso estate.</param>
-    /// <param name="physicalAfterRemediation">West's physical tree id right after the remediation.</param>
-    private static Func<Task<bool>> InducedReseedObservedAsync(JourneyEstate estate, string physicalAfterRemediation) => async () =>
+    /// <param name="physicalAfterCutover">West's physical tree id right after the cutover.</param>
+    private static Func<Task<bool>> InducedReseedObservedAsync(JourneyEstate estate, string physicalAfterCutover) => async () =>
     {
         foreach (var region in new[] { JourneyEstate.West, JourneyEstate.East })
         {
@@ -349,7 +381,7 @@ public sealed class C1Contract() : ChapterContract("C1")
                 }
 
                 if (region == JourneyEstate.West
-                    && (await facades.TreeAdmin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId != physicalAfterRemediation)
+                    && (await facades.TreeAdmin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId != physicalAfterCutover)
                 {
                     return true;
                 }
@@ -379,7 +411,9 @@ public sealed class C1Contract() : ChapterContract("C1")
     /// Waits until <c>factory-orders</c>' replication is settled in both directions: in each
     /// region no link of the tree is stalled (in particular, none waits on a re-seed), every
     /// outbound link is healthy, and the tree's physical copy has not changed, all held for
-    /// <see cref="SettledPolls"/> consecutive polls, so no import or cutover is in flight.
+    /// <see cref="SettledPolls"/> consecutive polls, so no import or cutover is in flight. Each
+    /// region must also have no resize in flight: a re-seed copies through a resize that can
+    /// run for minutes while every link already reads healthy, so links alone settle early (#6617).
     /// C1's restore and remediation re-seed both regions; a batch written while one of
     /// them is still re-seeding is re-appended into the new copy as plain last-writer-wins rows,
     /// which strict ingest does not judge (#5684), so the east ledger waits for the estate to settle.
@@ -398,6 +432,7 @@ public sealed class C1Contract() : ChapterContract("C1")
         var stablePolls = 0;
         var cutovers = 0L;
         var resizeAdvances = 0L;
+        var polls = 0;
         try
         {
             await ContractWait.UntilAdvancingAsync("factory-orders' replication to settle in both directions", async () =>
@@ -413,7 +448,6 @@ public sealed class C1Contract() : ChapterContract("C1")
                     var physical = (await facades.TreeAdmin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId;
                     var held = physical == lastPhysical[i];
                     var hasOutbound = links.Any(link => link.Direction == ReplicationLinkDirection.Outbound);
-                    settled &= hasOutbound && held && links.All(IsSettled);
                     if (lastPhysical[i] is not null && !held)
                     {
                         cutovers++;
@@ -421,6 +455,10 @@ public sealed class C1Contract() : ChapterContract("C1")
 
                     lastPhysical[i] = physical;
                     var resize = await ResizeProgressAsync(facades.TreeAdmin);
+
+                    // A running bootstrap copy is a re-seed still in flight even while every
+                    // link reads healthy (#6617), and an unreadable resize proves nothing.
+                    settled &= IsRegionSettled(hasOutbound, held, links.All(IsSettled), resize);
                     if (!resize.StartsWith(UnreadableResize, StringComparison.Ordinal))
                     {
                         if (lastResize[i] is not null && resize != lastResize[i])
@@ -435,6 +473,11 @@ public sealed class C1Contract() : ChapterContract("C1")
                 }
 
                 detail = string.Join(" | ", parts);
+                if (polls++ % ProgressEveryPolls == 0)
+                {
+                    NUnit.Framework.TestContext.Progress.WriteLine($"C1 settle: {DateTime.UtcNow:HH:mm:ss} {detail}");
+                }
+
                 stablePolls = settled ? stablePolls + 1 : 0;
                 return stablePolls >= SettledPolls;
             }, () => cutovers + resizeAdvances, SettleStall, SettleCeiling,
@@ -450,6 +493,25 @@ public sealed class C1Contract() : ChapterContract("C1")
 
     /// <summary>The prefix of a resize signature whose read failed; such a poll is not compared.</summary>
     private const string UnreadableResize = "unreadable";
+
+    /// <summary>The resize signature of a region with no resize in flight.</summary>
+    private const string IdleResize = "idle";
+
+    /// <summary>How many settle polls pass between progress lines (about 30 s at the poll interval).</summary>
+    private const int ProgressEveryPolls = 60;
+
+    /// <summary>
+    /// Whether one region's poll reads settled: it has an outbound link, its physical copy held
+    /// since the last poll, every link of the tree is settled, and no resize is in flight. A
+    /// bootstrap copy is a resize, so a re-seed still copying is not settled even while every
+    /// link reads healthy; and an unreadable resize is not evidence of idleness (#6617).
+    /// </summary>
+    /// <param name="hasOutbound">Whether the region has an outbound link for the tree.</param>
+    /// <param name="held">Whether the region's physical copy is unchanged since the last poll.</param>
+    /// <param name="linksSettled">Whether every link of the tree in the region is settled.</param>
+    /// <param name="resize">The region's resize signature from <see cref="ResizeProgressAsync"/>.</param>
+    internal static bool IsRegionSettled(bool hasOutbound, bool held, bool linksSettled, string resize) =>
+        hasOutbound && held && linksSettled && resize == IdleResize;
 
     /// <summary>
     /// The region's resize of <c>factory-orders</c> as a comparable signature (in flight,
@@ -470,7 +532,7 @@ public sealed class C1Contract() : ChapterContract("C1")
             return status.InProgress
                 ? $"{status.Phase}:{status.CompletedUnits}/{status.TotalUnits?.ToString() ?? "?"}"
                     + (status.BootstrapEntriesApplied is { } applied ? $":bootstrap={applied}" : string.Empty)
-                : "idle";
+                : IdleResize;
         }
         catch (Exception ex) when (ex is Grpc.Core.RpcException or TimeoutException)
         {
