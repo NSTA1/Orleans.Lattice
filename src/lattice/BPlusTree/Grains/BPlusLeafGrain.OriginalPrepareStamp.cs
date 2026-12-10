@@ -98,8 +98,76 @@ internal sealed partial class BPlusLeafGrain
     /// Drops every classification recorded under <paramref name="transactionId"/>,
     /// once its bucket has drained or been discarded.
     /// </summary>
-    private void ForgetPrepareStampClassification(Guid transactionId) =>
+    private void ForgetPrepareStampClassification(Guid transactionId)
+    {
         _unmarkedPrepares?.Remove(transactionId);
+        _unmarkedSupersededByMarkedDrain?.Remove(transactionId);
+    }
+
+    /// <summary>
+    /// Unmarked prepared keys, per saga, that a later saga's marked drain has
+    /// already settled above their stamp (issue #6579). Null in the steady state
+    /// (no unmarked prepares). Activation-scoped; replay rebuilds it because the
+    /// drains that populate it replay in the same order.
+    /// </summary>
+    private Dictionary<Guid, HashSet<string>>? _unmarkedSupersededByMarkedDrain;
+
+    /// <summary>
+    /// Records that the marked drain of <paramref name="transactionId"/> at
+    /// <paramref name="markedStamp"/> supersedes every other saga's unmarked
+    /// last-writer-wins prepare of <paramref name="key"/> stamped below it.
+    /// <para>
+    /// An unmarked prepare may be stamped on the destination's own clock, so the
+    /// row the marked drain stores - migrated when its stamp was carried from
+    /// another shard (issue #4564) - is exempt from the unmarked supersession test
+    /// by the migrated-row carve-out (Fix M). Without this record the older
+    /// prepare, orphaned by a terminal lost across a silo restart mid-resize,
+    /// kept deciding the key on the read gate and served its stale value over
+    /// the committed newer round, and a late terminal for it would overwrite
+    /// that round. Its stamp below the marked stamp places it before the marked
+    /// saga: a prepare minted after the marked prepare reached this leaf is
+    /// stamped above it (the leaf clock merged the carried stamp).
+    /// </para>
+    /// </summary>
+    private void RecordUnmarkedPreparesSupersededBy(Guid transactionId, string key, HybridLogicalClock markedStamp)
+    {
+        if (_unmarkedPrepares is not { Count: > 0 } || _pendingTx is null)
+            return;
+
+        foreach (var (otherTx, keys) in _unmarkedPrepares)
+        {
+            if (otherTx == transactionId
+                || !keys.Contains(key)
+                || !_pendingTx.TryGetValue(otherTx, out var bucket)
+                || !bucket.TryGetValue(key, out var prepared)
+                || prepared.Timestamp.CompareTo(markedStamp) >= 0)
+                continue;
+
+            if (_pendingTxDeltas is not null
+                && _pendingTxDeltas.TryGetValue(otherTx, out var deltas)
+                && deltas.ContainsKey(key))
+                continue;
+
+            _unmarkedSupersededByMarkedDrain ??= new Dictionary<Guid, HashSet<string>>();
+            if (!_unmarkedSupersededByMarkedDrain.TryGetValue(otherTx, out var superseded))
+            {
+                superseded = new HashSet<string>(StringComparer.Ordinal);
+                _unmarkedSupersededByMarkedDrain[otherTx] = superseded;
+            }
+
+            superseded.Add(key);
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="key"/>'s unmarked prepare under
+    /// <paramref name="transactionId"/> was superseded by a later saga's marked
+    /// drain (see <see cref="RecordUnmarkedPreparesSupersededBy"/>).
+    /// </summary>
+    private bool IsUnmarkedPrepareSupersededByMarkedDrain(Guid transactionId, string key) =>
+        _unmarkedSupersededByMarkedDrain is not null
+        && _unmarkedSupersededByMarkedDrain.TryGetValue(transactionId, out var keys)
+        && keys.Contains(key);
 
     /// <summary>
     /// Mints the stamp for a saga prepare-phase write of <paramref name="key"/>
