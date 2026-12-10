@@ -551,7 +551,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // sees a phase-2 commit whose phase 1 or phase 0 didn't land.
         // A candidate-row write still running when phase 1 faults is
         // awaited too, so the tracker never releases while it can land.
-        await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
+        await AwaitPhaseZeroAndOneAsync(activity, candidateTask, phaseOneTask, firstOffset, endOffsetInclusive).ConfigureAwait(false);
 
         // The phase-1 rows have landed, so the batch's payload bytes are
         // now durable; attribute the compression savings to the tree.
@@ -667,11 +667,42 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             : WriteCandidateRowAsync(
                 table, manifestPartitionKey, firstOffset, endOffsetInclusive, cancellationToken);
         var phaseOneTask = SubmitPhaseOneAsync(table, phaseOneActions, treeId, shardIndex, cancellationToken);
-        await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
+        await AwaitPhaseZeroAndOneAsync(activity, candidateTask, phaseOneTask, firstOffset, endOffsetInclusive).ConfigureAwait(false);
 
         RecordWalCompressionMetrics(treeId, in compressionStats);
 
         await DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Awaits <see cref="AwaitBothAsync"/> and, when it faults although the phase-1
+    /// transaction committed, records the batch with the shard's failed batches
+    /// before rethrowing (issue #6587). The append surfaces a fault, so phase 2 is
+    /// never enqueued and the batch's entry rows are durable with no manifest row.
+    /// Unrecorded, the WAL shard's resync can reissue their offsets with different
+    /// content, the reissue collides with those rows (409 EntityAlreadyExists), and
+    /// neither the replay proof nor the reclaim of an uncommitted occupant (#6537),
+    /// which accepts only a recorded failed batch, can clear it. Recorded, the
+    /// reconciliation reclaims the rows, and a reissue that collides first reclaims
+    /// them itself. A candidate-row write cancelled by the flush deadline after
+    /// phase 1 landed is the common case. Only the fault path does any work.
+    /// </summary>
+    internal static async Task AwaitPhaseZeroAndOneAsync(
+        WalShardActivity activity,
+        Task candidateTask,
+        Task phaseOneTask,
+        long firstOffset,
+        long endOffsetInclusive)
+    {
+        try
+        {
+            await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
+        }
+        catch (Exception) when (phaseOneTask.IsCompletedSuccessfully)
+        {
+            activity.FailedBatches.Add(firstOffset, endOffsetInclusive);
+            throw;
+        }
     }
 
     /// <summary>

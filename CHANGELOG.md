@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Azure Table WAL - Timed-out appends no longer block the shard.** An append that times out after its rows were written is now reclaimed, so the next write at that offset succeeds instead of failing with an `EntityAlreadyExists` conflict. ([#6587](https://github.com/NSTA1/Orleans.Lattice/issues/6587)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Views - Source heal resumes past a failed shadow clear.** When a view rebuilds after its source tree changed identity, a transient failure while clearing its shadow tree now retries only the clear, not the whole capture, so the rebuild finishes under load. ([#6580](https://github.com/NSTA1/Orleans.Lattice/issues/6580)) (`Orleans.Lattice`)
 - **Replication - Re-seed progress shows in resize status.** While a re-seed applies its snapshot into a held copy, the tree's resize status now reports `BootstrapEntriesApplied`, so a long apply no longer reads as a stall. ([#6577](https://github.com/NSTA1/Orleans.Lattice/issues/6577)) (`Orleans.Lattice`, `Orleans.Lattice.Replication`, `Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.TreeAdmin`)
 - **Replication - Re-seeds finish without waiting for old-copy cleanup.** A re-seed completes once its copy is live, one behind a finishing resize waits instead of failing, and a resized copy keeps its log until a reader registers. ([#6583](https://github.com/NSTA1/Orleans.Lattice/issues/6583)) (`Orleans.Lattice.Replication`, `Orleans.Lattice`)

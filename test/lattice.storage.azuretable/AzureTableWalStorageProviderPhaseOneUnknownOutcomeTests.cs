@@ -194,6 +194,41 @@ public class AzureTableWalStorageProviderPhaseOneUnknownOutcomeTests
     }
 
     [Test]
+    public async Task A_candidate_row_fault_after_phase_one_landed_records_the_batch_as_failed()
+    {
+        // #6587: phase 1 committed but the candidate-row write faulted (here a
+        // flush-deadline cancellation), so the append fails before phase 2 is
+        // enqueued. The durable entry rows must be recorded as this instance's
+        // failed batch, or a reissue of the offsets 409s with nothing to reclaim.
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+        var candidateFault = new OperationCanceledException("flush deadline");
+
+        Assert.That(
+            async () => await AzureTableWalStorageProvider.AwaitPhaseZeroAndOneAsync(
+                activity, Task.FromException(candidateFault), Task.CompletedTask, 13, 13),
+            Throws.Exception.SameAs(candidateFault));
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.EqualTo(new[] { (13L, 13L) }));
+    }
+
+    [Test]
+    public async Task A_phase_one_fault_is_not_recorded_by_the_pre_enqueue_guard()
+    {
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+        var phaseOneFault = new InvalidOperationException("non-transient refusal");
+
+        Assert.That(
+            async () => await AzureTableWalStorageProvider.AwaitPhaseZeroAndOneAsync(
+                activity, Task.CompletedTask, Task.FromException(phaseOneFault), 13, 13),
+            Throws.Exception.SameAs(phaseOneFault));
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.Null.Or.Empty,
+            "a phase-1 fault is owned by the unknown-outcome settle, not this guard");
+    }
+
+    [Test]
     public async Task A_candidate_row_fault_carries_the_phase_one_unknown_outcome()
     {
         var phaseOneFault = new TimeoutException("phase 1");
