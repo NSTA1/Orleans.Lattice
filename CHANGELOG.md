@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Views - Source heal resumes past a failed shadow clear.** When a view rebuilds after its source tree changed identity, a transient failure while clearing its shadow tree now retries only the clear, not the whole capture, so the rebuild finishes under load. ([#6580](https://github.com/NSTA1/Orleans.Lattice/issues/6580)) (`Orleans.Lattice`)
 - **Replication - Re-seed progress shows in resize status.** While a re-seed applies its snapshot into a held copy, the tree's resize status now reports `BootstrapEntriesApplied`, so a long apply no longer reads as a stall. ([#6577](https://github.com/NSTA1/Orleans.Lattice/issues/6577)) (`Orleans.Lattice`, `Orleans.Lattice.Replication`, `Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.TreeAdmin`)
 - **Explorer - Group members show while related reads are slow.** A group page now lists its members as soon as they are read; a slow or failed read of its parent groups or rules is reported in those sections with a Read again button. ([#6574](https://github.com/NSTA1/Orleans.Lattice/issues/6574)) (`Orleans.Lattice.Explorer`)
 - **Schema - Remediation resumes its build after a bootstrap copy.** A remediation whose source a replication bootstrap copy replaced now restarts only its build over the copy, instead of repeating the whole dry run, so it completes under load. ([#6571](https://github.com/NSTA1/Orleans.Lattice/issues/6571)) (`Orleans.Lattice.Schema`)

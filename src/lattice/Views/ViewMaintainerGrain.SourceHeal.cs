@@ -30,6 +30,11 @@ internal sealed partial class ViewMaintainerGrain
     // generation change, or a further source swap.
     private ShadowBuildProgress? _shadowHeal;
 
+    // The source-identity transition last warned about (#6580), so the warning is
+    // logged once per transition rather than on every drain until the heal swaps.
+    private string? _warnedIdentityChangeFrom;
+    private string? _warnedIdentityChangeTo;
+
     /// <summary>First retry delay after a transient heal-step failure.</summary>
     internal static readonly TimeSpan HealTransientBackoffInitial = TimeSpan.FromSeconds(2);
 
@@ -181,6 +186,14 @@ internal sealed partial class ViewMaintainerGrain
                 _shadowHeal = heal;
             }
 
+            // Retained before the clear (#6580): a clear of a large partial shadow
+            // that times out under load resumes here on the next step instead of
+            // re-capturing the floors and re-running the replay scan.
+            if (!heal.ShadowCleared)
+            {
+                await ClearShadowAsync(heal, cancellationToken);
+            }
+
             if (heal.Keys is null)
             {
                 await ScanShadowKeysAsync(heal, cancellationToken);
@@ -283,6 +296,9 @@ internal sealed partial class ViewMaintainerGrain
         public HistoryRetentionPolicy HistoryPolicy { get; } = historyPolicy;
 
         public long HistoryNowTicks { get; } = historyNowTicks;
+
+        /// <summary>Whether the shadow generation tree has been cleared for this build.</summary>
+        public bool ShadowCleared { get; set; }
 
         /// <summary>The scanned source keys; <see langword="null"/> until the scan step has run.</summary>
         public string[]? Keys { get; set; }

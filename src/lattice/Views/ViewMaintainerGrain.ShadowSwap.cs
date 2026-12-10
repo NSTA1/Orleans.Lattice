@@ -528,6 +528,7 @@ internal sealed partial class ViewMaintainerGrain
     private async Task<ShadowBuildResult> BuildShadowAsync(ViewRegistration registration, CancellationToken cancellationToken)
     {
         var progress = await BeginShadowBuildAsync(registration, cancellationToken);
+        await ClearShadowAsync(progress, cancellationToken);
         await ScanShadowKeysAsync(progress, cancellationToken);
         await ProjectShadowSliceAsync(progress, int.MaxValue, cancellationToken);
         return progress.ToResult();
@@ -535,8 +536,9 @@ internal sealed partial class ViewMaintainerGrain
 
     /// <summary>
     /// First build step: captures the resume floors, abandons staged atomic
-    /// batches, freshens the aggregation idempotency keys, and clears the shadow
-    /// generation tree. Returns the progress the remaining steps advance.
+    /// batches, and freshens the aggregation idempotency keys. Returns the progress
+    /// the remaining steps advance; <see cref="ClearShadowAsync"/> clears the shadow
+    /// generation tree next.
     /// </summary>
     private async Task<ShadowBuildProgress> BeginShadowBuildAsync(
         ViewRegistration registration,
@@ -589,11 +591,6 @@ internal sealed partial class ViewMaintainerGrain
         var baseGeneration = state.State.ActiveGeneration;
         var shadowTree = grainFactory.GetGrain<ILattice>(GenerationTreeId(baseGeneration + 1));
 
-        // Clear the shadow: it is empty in the steady state, but an earlier crashed
-        // (or abandoned sliced) build may have left a partial generation under the
-        // same id.
-        await ClearTreeAsync(shadowTree, cancellationToken);
-
         // An accumulative (history) view shapes every rebuilt row under the source
         // tree's live retention policy, exactly as the incremental drain does, so a
         // rebuild (initial backfill, fall-off-log recovery, or an explicit operator
@@ -618,6 +615,20 @@ internal sealed partial class ViewMaintainerGrain
             registration.IsAggregation ? CreateAggregationApplier(shadowTree) : null,
             historyPolicy,
             historyNowTicks);
+    }
+
+    /// <summary>
+    /// Clears the shadow generation tree of <paramref name="progress"/> and records
+    /// that it is clear. The shadow is empty in the steady state, but an earlier
+    /// crashed (or abandoned sliced) build may have left a partial generation under
+    /// the same id. Kept separate from <see cref="BeginShadowBuildAsync"/> so a
+    /// sliced heal that retains its progress resumes a failed clear without
+    /// re-capturing the resume floors (#6580); the clear is idempotent.
+    /// </summary>
+    private async Task ClearShadowAsync(ShadowBuildProgress progress, CancellationToken cancellationToken)
+    {
+        await ClearTreeAsync(progress.ShadowTree, cancellationToken);
+        progress.ShadowCleared = true;
     }
 
     /// <summary>Second build step: drains the physical source's key set into <paramref name="progress"/>.</summary>
