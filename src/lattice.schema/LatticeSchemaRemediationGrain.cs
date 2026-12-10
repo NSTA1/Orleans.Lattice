@@ -512,7 +512,9 @@ internal sealed class LatticeSchemaRemediationGrain(
         // Remediation is enforcement infrastructure: its reads and writes to the
         // source, destination, and reserved policy tree run under a system-origin
         // scope so the access gate never blocks them and the write interceptor is
-        // not re-entered while the destination is populated.
+        // not re-entered while the destination is populated. A slice walks the
+        // corpus, so its replays yield the permit gate to foreground ones (#6596).
+        using var admission = LatticeReplayAdmissionContext.BeginBulkScope();
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
             await ReserveAliasAsync();
