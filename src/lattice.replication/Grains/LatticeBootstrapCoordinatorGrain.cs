@@ -1156,8 +1156,61 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
     /// </summary>
     private long? _splitRefusalSinceTicks;
 
+    /// <summary>
+    /// Longest a bootstrap waits for a previous resize or bootstrap copy of the
+    /// tree to finish before its own shadow copy begins (issue #6583). Past it
+    /// the copy start is attempted, and refused, as before.
+    /// </summary>
+    internal static readonly TimeSpan DefaultBusyResizeMaxWait = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The busy-resize ceiling this activation applies; settable for tests.
+    /// </summary>
+    internal TimeSpan BusyResizeMaxWait { get; set; } = DefaultBusyResizeMaxWait;
+
+    /// <summary>
+    /// UTC ticks at which the current busy-resize wait began, or
+    /// <see langword="null"/>. Activation-local, like the split-refusal wait.
+    /// </summary>
+    private long? _busyResizeSinceTicks;
+
+    /// <summary>
+    /// Whether the tree's resize grain is still running an operation other than
+    /// this bootstrap's own held copy, typically the cleanup of a previous
+    /// bootstrap's swapped-out copy (issue #6583). The wait is bounded by
+    /// <see cref="BusyResizeMaxWait"/>.
+    /// </summary>
+    private async Task<bool> IsWaitingForBusyResizeAsync(ITreeResizeGrain resize)
+    {
+        var held = await resize.GetHeldBootstrapCopyOperationIdAsync().ConfigureAwait(true);
+        if (string.Equals(held, state.State.OperationId, StringComparison.Ordinal)
+            || await resize.IsIdleAsync().ConfigureAwait(true))
+        {
+            _busyResizeSinceTicks = null;
+            return false;
+        }
+
+        var now = DateTime.UtcNow.Ticks;
+        _busyResizeSinceTicks ??= now;
+        if (now - _busyResizeSinceTicks.Value >= BusyResizeMaxWait.Ticks)
+        {
+            _busyResizeSinceTicks = null;
+            return false;
+        }
+
+        Logger.LogInformation(
+            "Bootstrap of tree '{TreeName}' from source '{SourceClusterId}' is waiting for a previous resize or bootstrap copy to finish before its shadow copy begins",
+            TreeName, state.State.SourceClusterId);
+        return true;
+    }
+
     private async Task<string?> TryBeginShadowCopyAsync(ITreeResizeGrain resize)
     {
+        if (await IsWaitingForBusyResizeAsync(resize).ConfigureAwait(true))
+        {
+            return null;
+        }
+
         try
         {
             var destination = await resize.BeginBootstrapCopyAsync(state.State.OperationId).ConfigureAwait(true);
@@ -2695,18 +2748,13 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
                 return;
             }
 
-            // The alias is published at the swap, but the resize operation still
-            // rejects and cleans up the old copy on later phase ticks (#6467).
-            // Going live before it finishes would let the next bootstrap of this
-            // tree be refused because a copy is still in progress, so the import
-            // stays read-fenced until the operation has run to completion.
-            if (!await _grainFactory.GetGrain<ITreeResizeGrain>(treeName).IsIdleAsync().ConfigureAwait(true))
-            {
-                Logger.LogInformation(
-                    "Bootstrap of tree {TreeName} from {SourceClusterId} is waiting for its shadow copy cutover to finish.",
-                    treeName, sourceClusterId);
-                return;
-            }
+            // The copy is authoritative once the alias swap has published. The
+            // resize still rejects and deletes the old copy on later phase ticks,
+            // but that cleanup touches only the retired physical tree, so the
+            // import goes live now rather than staying read-fenced, with the
+            // sender's re-seed unanswered, for the whole cleanup (#6583). A next
+            // bootstrap that arrives before the cleanup finishes waits for it
+            // in TryBeginShadowCopyAsync instead of being refused.
 
             // Alias publication invalidates the receiver frontier. Rebind the
             // drained source lineage and pin to the new epoch before serving the

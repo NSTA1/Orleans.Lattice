@@ -44,16 +44,47 @@ public sealed class WalCopyLogHoldGrainTests
     }
 
     [Test]
-    public async Task A_copy_whose_source_no_consumer_reads_is_not_held()
+    public async Task A_copy_whose_source_no_consumer_reads_yet_is_still_held()
     {
         var rig = Rig.Create(shipperReadsSource: false);
 
         Assert.Multiple(async () =>
         {
-            Assert.That(await rig.Grain.ArmAsync(Source, Lease), Is.False);
-            Assert.That(rig.CopyRegistry.Consumers, Is.Empty, "nothing registers");
-            Assert.That(await rig.Grain.GetDurableReadPositionsAsync(Copy), Is.Null);
+            Assert.That(await rig.Grain.ArmAsync(Source, Lease), Is.True,
+                "a shipper activated during the build reads the copy's log from its start (#6583)");
+            Assert.That(rig.CopyRegistry.Consumers, Does.Contain(HoldId));
+            Assert.That(await rig.Grain.GetDurableReadPositionsAsync(Copy), Is.Not.Null.And.Empty);
         });
+    }
+
+    [Test]
+    public async Task A_published_hold_that_recorded_no_consumer_ends_once_any_other_consumer_registered_on_the_copy()
+    {
+        var rig = Rig.Create(shipperReadsSource: false);
+        await rig.Grain.ArmAsync(Source, Lease);
+        await rig.Grain.PublishAsync(Grace);
+        Assert.That(await rig.Grain.GetDurableReadPositionsAsync(Copy), Is.Not.Null,
+            "precondition: only the hold itself is registered on the copy");
+
+        rig.CopyRegistry.Consumers.Add(Shipper);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await rig.Grain.GetDurableReadPositionsAsync(Copy), Is.Null);
+            Assert.That(await rig.Grain.WithdrawIfEndedAsync(), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task A_published_hold_that_recorded_no_consumer_lapses_after_its_grace()
+    {
+        var rig = Rig.Create(shipperReadsSource: false);
+        await rig.Grain.ArmAsync(Source, Lease);
+        await rig.Grain.PublishAsync(Grace);
+
+        rig.Clock.Advance(Grace + TimeSpan.FromSeconds(1));
+
+        Assert.That(await rig.Grain.GetDurableReadPositionsAsync(Copy), Is.Null, "the grace bounds the hold");
     }
 
     [Test]
@@ -73,7 +104,9 @@ public sealed class WalCopyLogHoldGrainTests
         rig.SourceRegistry.Consumers.Clear();
         rig.SourceRegistry.Consumers.Add(GrainId.Create("walcopyloghold", Source));
 
-        Assert.That(await rig.Grain.ArmAsync(Source, Lease), Is.False, "a hold never registers on another copy");
+        await rig.Grain.ArmAsync(Source, Lease);
+
+        Assert.That(rig.State.State.Consumers, Is.Empty, "a hold never registers on another copy, so it is not waited for");
     }
 
     [Test]

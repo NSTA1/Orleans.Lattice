@@ -72,11 +72,12 @@ public partial class LatticeBootstrapCoordinatorGrainTests
     }
 
     [Test]
-    public async Task A_published_cutover_whose_resize_has_not_finished_does_not_go_live_until_it_does()
+    public async Task A_published_cutover_goes_live_while_the_resize_is_still_cleaning_up_the_old_copy()
     {
-        // The alias is published at the swap while the resize still rejects and
-        // cleans up the old copy. Going live then lets the next bootstrap of the
-        // tree collide with the in-progress copy, so the coordinator waits.
+        // Issue #6583: the alias is published at the swap while the resize still
+        // rejects and deletes the old copy. That cleanup can run for minutes on a
+        // loaded silo; holding the bootstrap for it left the sender's re-seed
+        // unanswered, so the cutover completes as soon as the copy is authoritative.
         var fake = new FakePersistentState<BootstrapCoordinatorState>();
         Seed(fake, LatticeBootstrapState.IncrementalHandoff);
         fake.State.UseShadowCopy = true;
@@ -87,16 +88,64 @@ public partial class LatticeBootstrapCoordinatorGrainTests
 
         await grain.ProcessNextPhaseAsync();
 
-        Assert.Multiple(() =>
+        Assert.That(fake.State.ShadowCopyCutoverComplete, Is.True);
+    }
+
+    [Test]
+    public async Task A_copy_start_while_a_previous_resize_is_still_finishing_waits_instead_of_failing()
+    {
+        // Issue #6583: with the cutover no longer waiting for the old copy's
+        // cleanup, the next bootstrap of the tree can arrive while that cleanup
+        // still runs. It waits for the resize to go idle rather than being refused.
+        var fake = new FakePersistentState<BootstrapCoordinatorState>();
+        Seed(fake, LatticeBootstrapState.RequestingSnapshot);
+        fake.State.UseShadowCopy = true;
+        var (grain, _, factory, _, _, _, _, _) = Create(fake);
+        var resize = factory.GetGrain<ITreeResizeGrain>(Tree);
+        resize.IsIdleAsync().Returns(false);
+        resize.GetHeldBootstrapCopyOperationIdAsync().Returns((string?)null);
+        resize.BeginBootstrapCopyAsync(Arg.Any<string>())
+            .ThrowsAsync(new InvalidOperationException("A resize or bootstrap copy is already in progress."));
+
+        await grain.ProcessNextPhaseAsync();
+
+        Assert.Multiple(async () =>
         {
+            Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.RequestingSnapshot));
             Assert.That(fake.State.InProgress, Is.True);
-            Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.IncrementalHandoff));
-            Assert.That(fake.State.ShadowCopyCutoverComplete, Is.False);
+            Assert.That(fake.State.ShadowCopyTreeId, Is.Null);
+            await resize.DidNotReceive().BeginBootstrapCopyAsync(Arg.Any<string>());
         });
 
         resize.IsIdleAsync().Returns(true);
-        await grain.ProcessNextPhaseAsync();
+        resize.BeginBootstrapCopyAsync(Arg.Any<string>()).Returns($"{Tree}/shadow");
+        try
+        {
+            await grain.ProcessNextPhaseAsync();
+        }
+        catch (Exception)
+        {
+            // The drain beyond the copy start is not faked here; only the copy start matters.
+        }
 
-        Assert.That(fake.State.ShadowCopyCutoverComplete, Is.True);
+        await resize.Received(1).BeginBootstrapCopyAsync("test-op");
+    }
+
+    [Test]
+    public async Task A_copy_start_behind_a_busy_resize_past_the_ceiling_is_attempted()
+    {
+        var fake = new FakePersistentState<BootstrapCoordinatorState>();
+        Seed(fake, LatticeBootstrapState.RequestingSnapshot);
+        fake.State.UseShadowCopy = true;
+        var (grain, _, factory, _, _, _, _, _) = Create(fake);
+        var resize = factory.GetGrain<ITreeResizeGrain>(Tree);
+        resize.IsIdleAsync().Returns(false);
+        resize.GetHeldBootstrapCopyOperationIdAsync().Returns((string?)null);
+        resize.BeginBootstrapCopyAsync(Arg.Any<string>())
+            .ThrowsAsync(new InvalidOperationException("A resize or bootstrap copy is already in progress."));
+        grain.BusyResizeMaxWait = TimeSpan.Zero;
+
+        Assert.ThrowsAsync<InvalidOperationException>(() => grain.ProcessNextPhaseAsync());
+        await resize.Received(1).BeginBootstrapCopyAsync("test-op");
     }
 }

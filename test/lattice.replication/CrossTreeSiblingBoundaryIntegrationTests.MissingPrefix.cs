@@ -92,6 +92,13 @@ public partial class CrossTreeSiblingBoundaryIntegrationTests
         RequireMissingPrefixEligible(beforeBinding is not null && beforeBinding.PhysicalTreeId == physical
                 && beforeBinding.Lineage == binding.Lineage, "binding changed during materialisation");
 
+        // The published copy's log hold keeps this prefix until the reverse reader registers or its
+        // publish grace lapses (#6583); the trim this case drives is only reachable once it lapses,
+        // so the lapse is modelled by withdrawing the hold, after proving it was in force.
+        var copyHold = _siteB.Client.GetGrain<IWalCopyLogHoldGrain>(physical);
+        RequireMissingPrefixEligible(await copyHold.GetDurableReadPositionsAsync(physical) is { Length: 0 },
+            "the published copy's log hold must still protect the prefix before the reverse reader registers");
+        await copyHold.ReleaseAsync();
         LatticeWalGcReport report;
         using (ObservedNaturalGc.Explicit())
         {
