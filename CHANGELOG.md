@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **WAL move - Fence renewal timeout no longer fails the move.** A WAL move whose fence renewal times out on a busy registry now retries it a bounded number of times; a refused renewal still aborts. ([#6363](https://github.com/NSTA1/Orleans.Lattice/issues/6363)) (`Orleans.Lattice`)
 - **Resize - Stalled snapshot fails instead of retrying forever.** A resize whose snapshot slices keep timing out now fails after five attempts, names the shard and timeout, and releases the tree's alias, so queued alias changes proceed. ([#6599](https://github.com/NSTA1/Orleans.Lattice/issues/6599)) (`Orleans.Lattice`)
 - **Explorer - Sessions open on a busy cluster.** The Explorer shell no longer sticks on "Loading the connection settings" while the first connection check is pending; the status bar reports its outcome. ([#6594](https://github.com/NSTA1/Orleans.Lattice/issues/6594)) (`Orleans.Lattice.Explorer`)
 - **Explorer journeys - Task board retries recognised.** The U3 journey now recognises the board's "retrying" read status, so its bounded reload runs on an unavailable read instead of waiting out its patience. ([#6595](https://github.com/NSTA1/Orleans.Lattice/issues/6595)) (`repository-wide`)
