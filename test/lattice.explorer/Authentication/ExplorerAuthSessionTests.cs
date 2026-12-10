@@ -118,6 +118,26 @@ public class ExplorerAuthSessionTests
     }
 
     [Test]
+    public async Task InitializeAsync_withStoredCredential_does_not_wait_for_the_endpoint_to_answer()
+    {
+        // Issue #6594: replaying the stored credential awaited the connection's
+        // first probe, which has no deadline, so a busy cluster held the shell on
+        // its loading skeleton.
+        var (session, connection, applied, store) = CreateSession();
+        var probe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ConfigureAsync(Arg.Any<LatticeConnectionSettings>(), Arg.Any<CancellationToken>()).Returns(probe.Task);
+        await store.SetAsync(new StoredCredential("alice", "Password1"));
+
+        var initialize = session.InitializeAsync();
+
+        Assert.That(initialize.IsCompletedSuccessfully, Is.True, "initialisation waited for the endpoint's first answer");
+        Assert.That(session.IsAuthenticated, Is.True);
+        Assert.That(applied.Last().Authentication, Is.Not.Null);
+        probe.SetResult();
+        await initialize;
+    }
+
+    [Test]
     public async Task InitializeAsync_withStoredCredential_appliesHeader()
     {
         var (session, _, applied, store) = CreateSession();

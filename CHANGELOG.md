@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer - Sessions open on a busy cluster.** The Explorer shell no longer sticks on "Loading the connection settings" while the first connection check is pending; the status bar reports its outcome. ([#6594](https://github.com/NSTA1/Orleans.Lattice/issues/6594)) (`Orleans.Lattice.Explorer`)
 - **Explorer journeys - Task board retries recognised.** The U3 journey now recognises the board's "retrying" read status, so its bounded reload runs on an unavailable read instead of waiting out its patience. ([#6595](https://github.com/NSTA1/Orleans.Lattice/issues/6595)) (`repository-wide`)
 - **Tenancy - Region drain no longer strands unenrolled trees.** Removing a region now refuses, naming the tenant's trees not enrolled for replication, unless you pass an explicit override. ([#6411](https://github.com/NSTA1/Orleans.Lattice/issues/6411)) (`Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Api.TenantAdmin.Grpc`, `Orleans.Lattice.Api.Mcp`, `Orleans.Lattice.Explorer`)
 - **Explorer - Journey waits fail on a stuck resize.** A journey waiting behind a resize that stops making progress now fails within minutes and names it, instead of hanging until the test host is killed. ([#6593](https://github.com/NSTA1/Orleans.Lattice/issues/6593)) (`repository-wide`)
