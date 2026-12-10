@@ -244,7 +244,7 @@ linked to an open issue.
 
 ### Wrapper census at landing
 
-At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Most wrap only the failure branch they name, so a healthy run stays strict. The T3, T4 and T5 (#6414) wrappers wrap the step itself, because the defect reproduces on every run:
+At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Most wrap only the failure branch they name, so a healthy run stays strict. The T3 and T4 wrappers wrap the step itself, because the defect reproduces on every run:
 
 | Issue | Where | Symptom the wrapper asserts |
 |---|---|---|
@@ -257,9 +257,8 @@ At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/is
 | [#6386](https://github.com/NSTA1/Orleans.Lattice/issues/6386) | `Journeys/T3/T3Journey.cs` | The reserved `t/` namespace guard refuses a grantee's write before the tenant gate admits it. |
 | [#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398) | `Journeys/T4/T4Journey.cs` | An operator inside a tenant cannot read the tenant's group and rule history. |
 | [#6411](https://github.com/NSTA1/Orleans.Lattice/issues/6411) | `Journeys/T5/T5Journey.cs` | Draining a region out of a tenant's residency strands a tree that is not enrolled for replication. |
-| [#6414](https://github.com/NSTA1/Orleans.Lattice/issues/6414) | `Journeys/T5/T5Journey.cs` | A suspended tenant's own admin is shown Not found instead of the suspended note. |
 
-That is eleven wrapper sites across ten issues. The authoritative list for any
+That is ten wrapper sites across nine issues. The authoritative list for any
 run is the one `PendingWrapperGateTests` publishes in that run's job summary.
 
 ## Phase 2
