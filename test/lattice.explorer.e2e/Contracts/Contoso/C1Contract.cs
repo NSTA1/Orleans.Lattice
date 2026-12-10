@@ -113,11 +113,22 @@ public sealed class C1Contract() : ChapterContract("C1")
     }
 
     /// <summary>
-    /// The budget for C1's establish steps: under the conformance leg's 30-minute blame
-    /// inactivity guard, which resets only when a test starts or finishes, so a step still
-    /// waiting when it runs out fails naming itself instead of the testhost being killed (#6593).
+    /// The aggregate ceiling on C1's establish steps, so a step still waiting when it runs out
+    /// fails naming itself instead of the testhost being killed (#6593). It is a backstop, not
+    /// the fail-fast path: every long step is a progress-watched wait (the recovery, each
+    /// cutover's induced re-seed and the migration fail once their resize phase, copy count,
+    /// bootstrap count or operation units stop advancing for a few minutes). C1 awaits three
+    /// cutover-induced re-seeds one after another (#6617), and a healthy run on a loaded runner
+    /// needed about 30 minutes (#6626: the re-migration's re-seed started at 1172 s and was at
+    /// Swap 64/67 when the old 27-minute budget expired), so the ceiling leaves headroom over
+    /// that. It must stay under the conformance leg's blame guard (C1 is a test of its own
+    /// there) and, with the chapters established before it, under the isolated and contract
+    /// legs' hang budget; <c>C1EstablishBudgetSelfTests</c> reads both from the workflow.
     /// </summary>
-    internal static readonly TimeSpan EstablishBudget = TimeSpan.FromMinutes(27);
+    internal static readonly TimeSpan EstablishBudget = TimeSpan.FromMinutes(45);
+
+    /// <summary>The establish time a healthy C1 needed on a loaded runner (#6626).</summary>
+    internal static readonly TimeSpan ObservedEstablishNeed = TimeSpan.FromMinutes(30);
 
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
