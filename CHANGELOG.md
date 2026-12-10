@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Resize - Stalled snapshot fails instead of retrying forever.** A resize whose snapshot slices keep timing out now fails after five attempts, names the shard and timeout, and releases the tree's alias, so queued alias changes proceed. ([#6599](https://github.com/NSTA1/Orleans.Lattice/issues/6599)) (`Orleans.Lattice`)
 - **Explorer - Journey waits fail on a stuck resize.** A journey waiting behind a resize that stops making progress now fails within minutes and names it, instead of hanging until the test host is killed. ([#6593](https://github.com/NSTA1/Orleans.Lattice/issues/6593)) (`repository-wide`)
 - **Views - Reconcile survives a transient shard timeout.** A view reconcile now resumes its digest scan past the last key read after a transient shard timeout, instead of ending `Failed` while digesting under load. ([#6496](https://github.com/NSTA1/Orleans.Lattice/issues/6496)) (`Orleans.Lattice`)
 - **Replication - Re-seed no longer blocked by an orphaned copy.** A held copy left under a superseded re-seed operation is now discarded, so later re-seeds of the tree start instead of failing as already in progress. ([#6475](https://github.com/NSTA1/Orleans.Lattice/issues/6475)) (`Orleans.Lattice.Replication`)
