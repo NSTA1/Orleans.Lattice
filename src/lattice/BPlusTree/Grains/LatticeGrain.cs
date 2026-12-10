@@ -723,20 +723,39 @@ internal sealed partial class LatticeGrain(
         // trees. The active tenant is an assertion already re-validated against
         // the caller's membership by the tenancy layer's resolver before it can
         // compose anything, and the tenant gate independently authorizes the
-        // crossing, so this admits nothing the caller could not already reach.
+        // access, so this admits nothing the caller could not already reach.
         // With tenancy off there is never an ambient active tenant, so this is a
-        // no-op and the namespace stays wholly uncreatable. Mirrors the identical
-        // ownership exit in LatticeTreeAdmin.ThrowIfReserved, so administration
-        // and the data plane agree on which composed ids are legitimate.
+        // no-op and the namespace stays wholly uncreatable.
+        //
+        // A well-formed id owned by ANOTHER tenant than the active one is a
+        // cross-tenant crossing, not a namespace misuse (issue #6386): the tenant
+        // gate admits it exactly when the owner issued an Active delegated grant
+        // carrying Write to the active tenant. It is therefore handed to the
+        // access gate that runs after this guard, but only when that gate will
+        // actually decide it (tenancy marker registered, real gate, not bypassed);
+        // otherwise nothing downstream would refuse it, so it is denied here,
+        // fail-closed, as an authorization failure. The same rule is applied by
+        // LatticeTreeAdmin.ThrowIfReserved, so administration and the data plane
+        // agree on which t/ ids reach the gate.
         if (LatticeTenantTrees.IsTenantScoped(TreeId)
             && !LatticeAccessGateContext.IsSystemOrigin
             && !IsOwnedByActiveTenant(TreeId))
-            throw new LatticeReservedTreeNamespaceException(
-                TreeId,
-                $"Tree ID '{TreeId}' is reserved: names starting with '{LatticeTenantTrees.SegmentPrefix}' " +
-                "are reserved for the structural tenant namespace and are composed internally by the Lattice " +
-                "tenancy layer; they cannot be created via the public ILattice surface. Address a tenant tree " +
-                "by its unqualified name instead.");
+        {
+            if (LatticeTenantCrossingGuard.IsCrossing(TreeId))
+            {
+                if (!AccessGateDecidesTenantCrossing)
+                    throw LatticeTenantCrossingGuard.CreateUndecidableCrossingDenial(TreeId, LatticeOperation.Write);
+            }
+            else
+            {
+                throw new LatticeReservedTreeNamespaceException(
+                    TreeId,
+                    $"Tree ID '{TreeId}' is reserved: names starting with '{LatticeTenantTrees.SegmentPrefix}' " +
+                    "are reserved for the structural tenant namespace and are composed internally by the Lattice " +
+                    "tenancy layer; they cannot be created via the public ILattice surface. Address a tenant tree " +
+                    "by its unqualified name instead.");
+            }
+        }
 
         // Reserve the all-trees authorization sentinel ("*") as a non-creatable
         // tree id. The authorization decision engine promotes "*" into a
@@ -757,9 +776,10 @@ internal sealed partial class LatticeGrain(
         // Reserve the tenant-wide authorization sentinel (t/{tenant}/*) the same
         // way. A tenant-wide rule is keyed by that id and stands for every tree the
         // tenant owns, so a real tenant tree whose id ends in "/*" must never
-        // exist. Only an active tenant's own composed id can reach here (the t/
-        // guard above refuses every other t/ id), so with tenancy off this is a
-        // no-op. The literal mirrors Orleans.Lattice.Auth LatticeScope.TenantWide.
+        // exist. Only an active tenant's own composed id, or a crossing the tenant
+        // gate decides, can reach here (the t/ guard above refuses every other t/
+        // id), so with tenancy off this is a no-op. The literal mirrors
+        // Orleans.Lattice.Auth LatticeScope.TenantWide.
         if (TreeId.EndsWith(TenantWideAuthSentinelSuffix, StringComparison.Ordinal)
             && LatticeTenantTrees.IsTenantScoped(TreeId)
             && !LatticeAccessGateContext.IsSystemOrigin)

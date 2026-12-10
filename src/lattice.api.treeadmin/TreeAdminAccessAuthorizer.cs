@@ -84,6 +84,12 @@ internal sealed class TreeAdminAccessAuthorizer
     }
 
     /// <summary>
+    /// <c>true</c> when a real access gate (not the no-op core gate) is
+    /// registered, so an authorization check actually decides the request.
+    /// </summary>
+    internal bool IsGateActive => _gate is not NullLatticeAccessGate;
+
+    /// <summary>
     /// Authorizes a per-tree diagnostics <b>read</b> (hotness, diagnostics, shard-map
     /// inspection, projection digest, tree statistics) over <paramref name="treeId"/>
     /// for the current caller, throwing <see cref="LatticeAuthorizationDeniedException"/>
