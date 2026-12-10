@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer journeys - Task board retries recognised.** The U3 journey now recognises the board's "retrying" read status, so its bounded reload runs on an unavailable read instead of waiting out its patience. ([#6595](https://github.com/NSTA1/Orleans.Lattice/issues/6595)) (`repository-wide`)
 - **Views - Reconcile survives a transient shard timeout.** A view reconcile now resumes its digest scan past the last key read after a transient shard timeout, instead of ending `Failed` while digesting under load. ([#6496](https://github.com/NSTA1/Orleans.Lattice/issues/6496)) (`Orleans.Lattice`)
 - **Replication - Re-seed no longer blocked by an orphaned copy.** A held copy left under a superseded re-seed operation is now discarded, so later re-seeds of the tree start instead of failing as already in progress. ([#6475](https://github.com/NSTA1/Orleans.Lattice/issues/6475)) (`Orleans.Lattice.Replication`)
 - **Tenancy - Suspended tenants' admins see why.** An admin of a suspended tenant opening its tenancy page now sees the suspended note instead of Not Found; all data access stays refused. ([#6414](https://github.com/NSTA1/Orleans.Lattice/issues/6414)) (`Orleans.Lattice.Tenancy`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Explorer`)
