@@ -603,8 +603,9 @@ static or both, app ownership and worst link health. Every listed tree is one th
 caller may manage, so a listed disabled runtime tree offers **Enable** and an
 enabled one **Disable**. **Enable replication for a tree** (a new tree) is
 offered only when the facade's capability probe says the caller holds the
-Replication grant, or the list holds a tree they manage: the report is readable
-by every caller, so an empty list proves nothing (#5478). The cluster still
+Replication grant, cluster-wide or on one of the first 64 directory trees outside
+apps and the shared tree (#6380), or the list holds a tree they manage: the report
+is readable by every caller, so an empty list proves nothing (#5478). The cluster still
 authorizes every enable and disable. Enabling asks for the logical tree id (a picker
 that accepts only a tree you can reach until a bootstrap source is named, and then
 any id, because the bootstrap brings a tree this region does not hold yet), merge

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.Api.Replication;
 using Orleans.Lattice.Api.TenantAdmin;
+using Orleans.Lattice.Explorer.UI.Areas.Data;
 using Orleans.Lattice.Explorer.UI.Areas.Replication;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
 using Orleans.Lattice.Explorer.Tests.UI.Session;
@@ -224,6 +225,170 @@ public sealed class ReplicationDataSourceTests
 
         Assert.That(async () => await data.CanEnableAsync(refresh: false, CancellationToken.None), Throws.InstanceOf<OperationCanceledException>());
     }
+
+    [Test]
+    public async Task A_caller_granted_only_a_named_tree_is_offered_enable_through_the_listed_trees()
+    {
+        _control.MayConfigure = false;
+        _control.ConfigurableTrees.Add("orders");
+        using var data = Create();
+        data.Catalogue = Listed(Listing("audit"), Listing("orders"));
+
+        var canEnable = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+        var reused = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(canEnable, Is.True, "issue #6380: the per-tree gate admits the named tree");
+            Assert.That(reused, Is.True);
+            Assert.That(_control.Probes, Is.EqualTo(new[] { ReplicationDataSource.ProbeTreeId, "audit", "orders" }), "a cluster answer is remembered");
+        });
+    }
+
+    [Test]
+    public async Task A_caller_granted_no_listed_tree_is_not_offered_enable_and_the_answer_is_remembered()
+    {
+        _control.MayConfigure = false;
+        using var data = Create();
+        data.Catalogue = Listed(Listing("audit"), Listing("orders"));
+
+        var canEnable = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+        await data.CanEnableAsync(refresh: false, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(canEnable, Is.False);
+            Assert.That(_control.Probes, Has.Count.EqualTo(3));
+        });
+    }
+
+    [Test]
+    public async Task Views_app_trees_and_shared_trees_are_never_probed()
+    {
+        _control.MayConfigure = false;
+        _control.ConfigurableTrees.UnionWith(["view", "a/billing/ledger", "t/other/orders"]);
+        using var data = Create();
+        data.Catalogue = Listed(
+            Listing("view") with { Kind = DataTreeKind.View },
+            Listing("a/billing/ledger") with { AppSlug = "billing" },
+            Listing("t/other/orders") with { SharedBy = "other" });
+
+        var canEnable = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(canEnable, Is.False);
+            Assert.That(_control.Probes, Is.EqualTo(new[] { ReplicationDataSource.ProbeTreeId }));
+        });
+    }
+
+    [Test]
+    public async Task At_most_the_bounded_number_of_listed_trees_is_probed()
+    {
+        _control.MayConfigure = false;
+        var trees = Enumerable.Range(0, ReplicationDataSource.MaximumTreeProbes + 10).Select(i => Listing($"tree-{i:D3}")).ToArray();
+        _control.ConfigurableTrees.Add(trees[^1].LogicalId);
+        using var data = Create();
+        data.Catalogue = Listed(trees);
+
+        var canEnable = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(canEnable, Is.False, "a grant beyond the bound is not found, which fails closed");
+            Assert.That(_control.Probes, Has.Count.EqualTo(ReplicationDataSource.MaximumTreeProbes + 1));
+        });
+    }
+
+    [Test]
+    public async Task A_faulting_catalogue_fails_closed_and_is_not_remembered()
+    {
+        _control.MayConfigure = false;
+        _control.ConfigurableTrees.Add("orders");
+        using var data = Create();
+        var fail = true;
+        data.Catalogue = cancellationToken => fail
+            ? Task.FromException<IReadOnlyList<DataTreeEntry>>(new TimeoutException())
+            : Task.FromResult<IReadOnlyList<DataTreeEntry>>([Listing("orders")]);
+
+        var failed = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+        fail = false;
+        var answered = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed, Is.False);
+            Assert.That(answered, Is.True, "a fault proved nothing, so the next read asks again");
+        });
+    }
+
+    [Test]
+    public async Task A_faulting_tree_probe_counts_as_not_granted_and_is_not_remembered()
+    {
+        _control.MayConfigure = false;
+        _control.FailingTrees.Add("orders");
+        _control.ConfigurableTrees.Add("orders");
+        using var data = Create();
+        data.Catalogue = Listed(Listing("orders"));
+
+        var failed = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+        _control.FailingTrees.Clear();
+        var answered = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed, Is.False);
+            Assert.That(answered, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task A_granted_tree_wins_over_a_faulting_sibling()
+    {
+        _control.MayConfigure = false;
+        _control.FailingTrees.Add("audit");
+        _control.ConfigurableTrees.Add("orders");
+        using var data = Create();
+        data.Catalogue = Listed(Listing("audit"), Listing("orders"));
+
+        Assert.That(await data.CanEnableAsync(refresh: false, CancellationToken.None), Is.True);
+    }
+
+    [Test]
+    public void A_cancelled_tree_probe_escapes()
+    {
+        _control.MayConfigure = false;
+        using var data = Create();
+        using var cancellation = new CancellationTokenSource();
+        data.Catalogue = _ =>
+        {
+            cancellation.Cancel();
+            return Task.FromResult<IReadOnlyList<DataTreeEntry>>([Listing("orders")]);
+        };
+
+        Assert.That(async () => await data.CanEnableAsync(refresh: false, cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test]
+    public async Task Without_a_catalogue_only_the_reserved_tree_is_probed()
+    {
+        _control.MayConfigure = false;
+        _control.ConfigurableTrees.Add("orders");
+        using var data = Create();
+
+        var canEnable = await data.CanEnableAsync(refresh: false, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(canEnable, Is.False);
+            Assert.That(_control.Probes, Is.EqualTo(new[] { ReplicationDataSource.ProbeTreeId }));
+        });
+    }
+
+    private static DataTreeEntry Listing(string id) => new() { LogicalId = id, StateId = id, Kind = DataTreeKind.Tree };
+
+    private static Func<CancellationToken, Task<IReadOnlyList<DataTreeEntry>>> Listed(params DataTreeEntry[] entries) =>
+        _ => Task.FromResult<IReadOnlyList<DataTreeEntry>>(entries);
 
     [Test]
     public async Task With_no_facade_registered_every_read_fails_closed_as_not_served()
