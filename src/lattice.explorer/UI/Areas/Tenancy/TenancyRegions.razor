@@ -190,7 +190,21 @@
     }
 </section>
 
-<LtDialog Open="_confirmResidency" OpenChanged="@(open => _confirmResidency = open)" Title="@ConfirmTitle" Alert="true" Placement="DialogPlacement">
+<LtDialog Open="_confirmResidency" OpenChanged="@(open => { if (!open) CloseResidencyConfirmation(); })" Title="@ConfirmTitle" Alert="true" Placement="DialogPlacement">
+    @if (_strandingRefusal is { } refusal)
+    {
+        <p class="lt-tenancy-consequence lt-tenancy-stranding" role="status">@refusal</p>
+        <p>
+            Nothing was changed. Enrol these trees for replication so a remaining region receives a copy, keep the region in the residency,
+            or drain anyway: tenant <code class="lt-tenancy-mono">@TenantId</code> then loses these trees, because no remaining region holds them.
+        </p>
+        <div class="lt-dialog__actions">
+            <LtButton OnClick="CloseResidencyConfirmation">Keep the residency</LtButton>
+            <LtButton Variant="LtButtonVariant.Destructive" OnClick="DrainAnywayAsync" Disabled="_busy">Drain anyway and strand these trees</LtButton>
+        </div>
+    }
+    else
+    {
     @if (_plan.Removed is { Count: > 0 } removed)
     {
         <p>
@@ -206,16 +220,17 @@
             <code class="lt-tenancy-mono">@TenancyFormat.RegionList(_plan.Planned)</code>.
         </p>
         <div class="lt-dialog__actions">
-            <LtButton OnClick="@(() => _confirmResidency = false)">Keep serving @TenantId</LtButton>
+            <LtButton OnClick="CloseResidencyConfirmation">Keep serving @TenantId</LtButton>
             <LtButton Variant="LtButtonVariant.Destructive" OnClick="SetResidencyAsync" Disabled="_busy">Stop serving @TenantId</LtButton>
         </div>
     }
     else
     {
         <div class="lt-dialog__actions">
-            <LtButton Variant="LtButtonVariant.Quiet" OnClick="@(() => _confirmResidency = false)">Cancel</LtButton>
+            <LtButton Variant="LtButtonVariant.Quiet" OnClick="CloseResidencyConfirmation">Cancel</LtButton>
             <LtButton Variant="LtButtonVariant.Destructive" OnClick="SetResidencyAsync" Disabled="_busy">Drain and apply</LtButton>
         </div>
+    }
     }
 </LtDialog>
 

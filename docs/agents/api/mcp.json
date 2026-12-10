@@ -10979,6 +10979,12 @@
           "notes": "The complete desired residency set. This is a replacement, not a delta: a currently-resident region absent from this list begins draining. Must not be empty."
         },
         {
+          "name": "allowStrandingUnenrolledTrees",
+          "type": "boolean",
+          "required": false,
+          "notes": "Default false: draining an Online region is refused when a tenant tree not enrolled for replication would be stranded. Set true only to acknowledge that those trees lose their serving region."
+        },
+        {
           "name": "region",
           "type": "string",
           "required": false,

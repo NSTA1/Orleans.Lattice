@@ -34,7 +34,6 @@ public sealed class T5Journey : JourneyChapter
 
     private static readonly KnownDefect SuspendedIsNotFound = new KnownDefect("#6414", "the tenant gate denies a suspended tenant's own admin, so its overview is Nothing lives at this address instead of the note: " + SuspendedNote);
 
-    private static readonly KnownDefect StrandedByDrain = new KnownDefect("#6411", "draining west out of acme's residency strands acme-inventory, which is not enrolled for replication, so east answers Nothing lives at this address");
 
     /// <inheritdoc />
     public override async Task RunAsync(ChapterContext context)
@@ -55,7 +54,7 @@ public sealed class T5Journey : JourneyChapter
         var regions = new T5RegionsPage(shell);
         var directory = new TenancyDirectoryPage(shell);
         var lifecycle = new TenantLifecyclePage(shell);
-        // ada reads in west while east joins the residency, before the drain strands the tree (#6411).
+        // ada reads in west while east joins the residency, before west is drained.
         async Task AdaReadsAsync(string substep, string title)
         {
             var entry = new DataEntry(ada.Shell);
@@ -96,16 +95,25 @@ public sealed class T5Journey : JourneyChapter
             await regions.Regions.OpenAsync(acme);
             if (!Regex.IsMatch(await regions.StatusAsync(west), "^(Removed|Not in residency)$"))
             {
-                await regions.UnresideAsync(west, () => steps.ShotAsync("drain", "hal confirms west is drained out of the residency"));
+                if (context.IsProduced("T7"))
+                {
+                    await regions.UnresideAsync(west, () => steps.ShotAsync("drain", "hal confirms west is drained out of the residency"));
+                }
+                else
+                {
+                    // acme-inventory is not enrolled for replication yet, so only west holds it and the
+                    // drain is refused naming it (#6411). hal drains anyway, knowingly stranding it.
+                    await regions.UnresideStrandingAsync(west, tree, () => steps.ShotAsync("drain-refused", "the drain is refused: it would strand acme-inventory, which is not enrolled for replication"));
+                }
             }
 
             await regions.ExpectRemovedAsync(west);
             await steps.ShotAsync("west-removed", "west has drained; acme is served from east alone");
             Coverage.Hit("use-case:tenancy/residency-drain");
 
-            // After the drain acme-inventory should still be read in east. Backfill copies only
-            // trees enrolled for replication. When T7 has already enrolled it (story order), east
-            // holds the backfilled copy; otherwise the drain strands it and east answers Not found.
+            // Backfill copies only trees enrolled for replication. When T7 has already enrolled
+            // acme-inventory (story order), east holds the backfilled copy; otherwise hal drained
+            // through the explicit override and east has no copy, as the refusal said.
             if (context.IsProduced("T7"))
             {
                 await using var adaEast = await context.Estate.SignInAsAsync(Personas.Ada, east);
@@ -117,15 +125,14 @@ public sealed class T5Journey : JourneyChapter
                 return;
             }
 
-            await StrandedByDrain.ReproducesAsync(async () =>
+            await using (var adaEast = await context.Estate.SignInAsAsync(Personas.Ada, east))
             {
-                await using var adaEast = await context.Estate.SignInAsAsync(Personas.Ada, east);
                 await adaEast.Shell.GotoAsync($"/t/{acme}/data/{tree}?key={Uri.EscapeDataString(item.Key)}");
                 await Expect(adaEast.Shell.Content).ToContainTextAsync(
                     ShellPage.NotFoundHeading,
                     new() { Timeout = PanelSettled.BoundMs });
-                await steps.ShotAsync(adaEast, "ada-reads-east", "after the drain, east has no copy of acme-inventory (#6411)");
-            });
+                await steps.ShotAsync(adaEast, "ada-reads-east", "after the acknowledged drain, east has no copy of the stranded acme-inventory");
+            }
         });
 
         await steps.RunAsync(2, "hal revokes west from acme's allowed regions", async () =>

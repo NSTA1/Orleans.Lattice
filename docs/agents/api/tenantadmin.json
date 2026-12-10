@@ -3760,7 +3760,7 @@
     },
     {
       "id": "failed-precondition",
-      "type": "ReservedTenantOperationException, TenantAccessAdministrationDisabledException, TenantLastAdminSubjectException, TenantLastRegionException, TenantGrantTransitionException, TenantRegionNotAllowedException, InvalidOperationException",
+      "type": "ReservedTenantOperationException, TenantAccessAdministrationDisabledException, TenantLastAdminSubjectException, TenantLastRegionException, TenantDrainStrandsTreesException, TenantGrantTransitionException, TenantRegionNotAllowedException, InvalidOperationException",
       "grpc_status": "FailedPrecondition",
       "retryable": false,
       "meaning": "Cluster state or reserved-target invariants refused a well-formed request.",
