@@ -29,10 +29,8 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T5;
 [JourneyChapter("T5", After = new[] { "T2", "T3" })]
 public sealed class T5Journey : JourneyChapter
 {
-    /// <summary>The note a suspended tenant's own admins should see on its overview, once #6414 is fixed.</summary>
+    /// <summary>The note a suspended tenant's own admins see on its overview.</summary>
     private const string SuspendedNote = "This tenant is suspended: its trees refuse reads and writes until a platform operator resumes it.";
-
-    private static readonly KnownDefect SuspendedIsNotFound = new KnownDefect("#6414", "the tenant gate denies a suspended tenant's own admin, so its overview is Nothing lives at this address instead of the note: " + SuspendedNote);
 
 
     /// <inheritdoc />
@@ -166,16 +164,12 @@ public sealed class T5Journey : JourneyChapter
                 }
 
                 await steps.ShotAsync("suspended", "globex is suspended");
-                // gus should be told globex is suspended. The tenant gate denies acting as a
-                // suspended tenant even to its own admin, so the overview is Not found instead.
+                // gus, globex's own admin, may still read its standing while it is suspended.
                 await gus.Shell.GotoAsync($"/t/{globex}/tenancy");
-                await SuspendedIsNotFound.ReproducesAsync(async () =>
-                {
-                    await Expect(gus.Shell.Content).ToContainTextAsync(
-                        ShellPage.NotFoundHeading,
-                        new() { Timeout = PanelSettled.BoundMs });
-                    await steps.ShotAsync(gus, "gus-sees", "gus is shown Not found for suspended globex (#6414)");
-                });
+                await Expect(gus.Shell.Content.Locator("p.lt-tenancy-note")).ToContainTextAsync(
+                    SuspendedNote,
+                    new() { Timeout = PanelSettled.BoundMs });
+                await steps.ShotAsync(gus, "gus-sees", "gus is told globex is suspended");
 
                 await lifecycle.OpenAsync(globex);
                 await lifecycle.ResumeAsync(globex);

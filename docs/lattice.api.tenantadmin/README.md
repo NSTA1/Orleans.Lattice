@@ -350,6 +350,18 @@ caller's own context, and a caller with no tenant in context resolves to the res
 caller whose asserted active tenant was refused gets a `LatticeTenantAccessDeniedException`
 instead of a report for a tenant it does not hold.
 
+One narrow exception applies to `GetCurrentTenantAsync` alone: when the resolver
+refuses an asserted tenant only because it is not active, a caller the tenant policy
+engine's `ValidateTenantStandingRead` admits - one the active-tenant fence would admit
+if the tenant were active - gets the descriptor with its `Suspended` status, so a
+suspended tenant's admins can see why their tenant is unavailable. Membership is
+checked before the status is read, and every other refusal (an unregistered tenant,
+a non-member, an anonymous caller) is the same generic
+`LatticeTenantAccessDeniedException`, with the cause logged only at debug level.
+No other operation gains the exception: tree reads and writes, cross-tenant
+crossings, replication and every administrative call still refuse a suspended
+tenant for everyone.
+
 `ListAccessibleTenantsAsync` returns, in ascending ordinal tenant-id order, the
 tenants the caller is a registered administrator of plus its own current tenant when
 that is non-default, so an anonymous or non-privileged caller under the default tenant
