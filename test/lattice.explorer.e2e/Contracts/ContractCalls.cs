@@ -438,18 +438,6 @@ public static class ContractCalls
 
                 TestContext.Progress.WriteLine($"{what} attempt {attempt} timed out on a capture call before publishing (#6356, #6357, #6359, #6374, #6446); capturing again: {ex.Message}");
             }
-            catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && ex.Message.Contains(RunnerLeaseExpired, StringComparison.Ordinal))
-            {
-                // The lease fails the record while the runner may still be capturing, so
-                // wait out the abandoned attempt's publish before starting another.
-                if (await PublishedAfterLeaseLossAsync(published, startedAt) is { } result)
-                {
-                    TestContext.Progress.WriteLine($"{what} attempt {attempt} published {result} after its operation lease expired (#6369).");
-                    return result;
-                }
-
-                TestContext.Progress.WriteLine($"{what} attempt {attempt} lost its operation lease before publishing (#6369); capturing again: {ex.Message}");
-            }
         }
     }
 
@@ -466,35 +454,6 @@ public static class ContractCalls
             || exception.Message.Contains("NextRawEntriesAsync", StringComparison.Ordinal)
             || exception.Message.Contains(nameof(ILattice.GetLeafProjectionDigestForRangeAsync), StringComparison.Ordinal)
             || exception.Message.Contains(nameof(ILattice.OpenSnapshotEntryCursorAsync), StringComparison.Ordinal));
-
-    /// <summary>The failure reason of an operation whose tracking lease expired (#6369).</summary>
-    private const string RunnerLeaseExpired = "runner stopped reporting for longer than";
-
-    /// <summary>
-    /// Polls for a publish by a capture whose lease expired while its runner kept
-    /// working, for as long as one capture can run, and returns <see langword="null"/>
-    /// when none appears.
-    /// </summary>
-    /// <param name="published">The result of a capture published since the given instant, or <see langword="null"/>.</param>
-    /// <param name="startedAt">When the attempt started.</param>
-    private static async Task<string?> PublishedAfterLeaseLossAsync(Func<DateTimeOffset, Task<string?>> published, DateTimeOffset startedAt)
-    {
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(2);
-        while (true)
-        {
-            if (await published(startedAt) is { } result)
-            {
-                return result;
-            }
-
-            if (DateTimeOffset.UtcNow >= deadline)
-            {
-                return null;
-            }
-
-            await Task.Delay(TimeSpan.FromSeconds(5));
-        }
-    }
 
     /// <summary>How many times <see cref="CaptureBackupAsync"/> starts a capture whose page fill stalls.</summary>
     private const int StalledCaptureAttempts = 3;
