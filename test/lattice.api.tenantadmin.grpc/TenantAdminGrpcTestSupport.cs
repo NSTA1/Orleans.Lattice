@@ -170,6 +170,15 @@ internal sealed class FakeTenantRegionAdmin : ILatticeTenantRegionAdmin
             });
     }
 
+    public bool? LastAllowStrandingUnenrolledTrees { get; private set; }
+
+    public Task<TenantResidencyChangeResult> SetResidencyAsync(
+        string tenantId, IReadOnlyCollection<string> residencyRegions, bool allowStrandingUnenrolledTrees, CancellationToken cancellationToken = default)
+    {
+        LastAllowStrandingUnenrolledTrees = allowStrandingUnenrolledTrees;
+        return SetResidencyAsync(tenantId, residencyRegions, cancellationToken);
+    }
+
     public Task<TenantResidencyChangeResult> SetResidencyAsync(
         string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default)
     {

@@ -167,6 +167,34 @@ public sealed class LatticeTenantAdminGrpcServiceStatusMappingTests
     }
 
     [Test]
+    public void A_drain_that_would_strand_unenrolled_trees_maps_to_failed_precondition_naming_the_trees()
+    {
+        _regionAdmin.Throw = new TenantDrainStrandsTreesException("acme", ["eu"], ["t/acme/orders"]);
+
+        var ex = Assert.ThrowsAsync<RpcException>(async () => await _service.SetTenantResidency(
+            RegionSet("ap"),
+            Context(LatticeTenantAdminGrpcMethods.SetTenantResidencyMethodName)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.StatusCode, Is.EqualTo(StatusCode.FailedPrecondition));
+            Assert.That(ex.Status.Detail, Does.StartWith(TenantDrainStrandsTreesException.MessagePrefix).And.Contain("t/acme/orders"));
+        });
+    }
+
+    [Test]
+    public async Task The_stranding_override_is_passed_through_to_the_facade()
+    {
+        var request = new TenantAdminRegionSetRequest { TenantId = "acme", Regions = ["ap"], AllowStrandingUnenrolledTrees = true };
+
+        await _service.SetTenantResidency(request, Context(LatticeTenantAdminGrpcMethods.SetTenantResidencyMethodName));
+        Assert.That(_regionAdmin.LastAllowStrandingUnenrolledTrees, Is.True);
+
+        await _service.SetTenantResidency(RegionSet("ap"), Context(LatticeTenantAdminGrpcMethods.SetTenantResidencyMethodName));
+        Assert.That(_regionAdmin.LastAllowStrandingUnenrolledTrees, Is.False, "the default refuses");
+    }
+
+    [Test]
     public void The_last_resident_region_guard_maps_to_failed_precondition_not_internal()
     {
         _regionAdmin.Throw = new TenantLastRegionException("acme");

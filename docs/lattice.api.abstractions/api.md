@@ -2362,6 +2362,7 @@ Implemented by [`Orleans.Lattice.Api.TenantAdmin`](../lattice.api.tenantadmin/ap
 | `TenantGroupRemovalResult` | sealed record | The result of `RemoveGroupAsync`: whether the group existed and was removed, and everything the removal cascaded to. |
 | `TenantLastAdminSubjectException` | sealed class (exception) | Thrown when removing a tenant-admin subject would empty the tenant's admin-subject set, orphaning the tenant: no subject would be left able to administer it, and it would disappear from every self-service surface, leaving only a platform operator able to reach it. |
 | `TenantLastRegionException` | sealed class (exception) | Thrown when a tenant admin's residency change would remove the tenant's last resident region, leaving it with nowhere to hold its data. |
+| `TenantDrainStrandsTreesException` | sealed class (exception) | Thrown when a residency change would drain an `Online` region while the tenant owns trees not enrolled for replication; names the stranded trees. |
 | `TenantLifecycleStatus` | enum | The transport-agnostic lifecycle status of a tenant as reported by the tenant-administration control facade. |
 | `TenantMemberEntry` | sealed record | One entry of a tenant's member set or admin set: a user, one of the tenant's own groups, or a cluster group. |
 | `TenantMemberPage` | sealed record | One page of a tenant's member set, in ascending ordinal order of entry id. |

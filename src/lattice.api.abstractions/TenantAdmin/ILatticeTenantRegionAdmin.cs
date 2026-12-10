@@ -92,9 +92,54 @@ public interface ILatticeTenantRegionAdmin
     /// <exception cref="TenantNotFoundException">No tenant with that id is registered.</exception>
     /// <exception cref="TenantRegionNotAllowedException">A requested residency region is not in the allowed set.</exception>
     /// <exception cref="TenantLastRegionException">The change would remove the last resident region, either as submitted or once merged with a concurrent removal.</exception>
+    /// <exception cref="TenantDrainStrandsTreesException">The change would drain a resident region while the tenant owns trees that are not enrolled for replication. Use the <see cref="SetResidencyAsync(string, IReadOnlyCollection{string}, bool, CancellationToken)"/> overload to drain knowingly.</exception>
     /// <exception cref="Orleans.Lattice.LatticeAuthorizationDeniedException">The caller is neither a platform operator nor a tenant admin.</exception>
     Task<TenantResidencyChangeResult> SetResidencyAsync(
         string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sets a tenant's residency set exactly as
+    /// <see cref="SetResidencyAsync(string, IReadOnlyCollection{string}, CancellationToken)"/>
+    /// does, with an explicit choice about stranding trees that are not enrolled
+    /// for replication.
+    /// </summary>
+    /// <remarks>
+    /// A region added to residency is filled only by replication backfill, which
+    /// copies only enrolled trees. Draining a resident region while the tenant owns
+    /// an unenrolled tree therefore leaves that tree with no resident region
+    /// serving it once every region holding it has drained. By default such a
+    /// drain is refused with <see cref="TenantDrainStrandsTreesException"/>, which
+    /// names the trees; the check runs before anything is written and again on the
+    /// committed record, so a tree created concurrently is also caught. Passing
+    /// <paramref name="allowStrandingUnenrolledTrees"/> as <c>true</c> is the
+    /// operator's explicit acknowledgement that those trees will stop being served,
+    /// and lets the drain proceed. The override never bypasses the
+    /// last-resident-region guard. An implementation that does not support the
+    /// override refuses it with <see cref="NotSupportedException"/> rather than
+    /// silently ignoring it.
+    /// </remarks>
+    /// <param name="tenantId">The tenant id. Must be a valid, non-empty tenant id.</param>
+    /// <param name="residencyRegions">The complete desired residency set. Must not be <c>null</c>; each id must be non-empty; must not be empty.</param>
+    /// <param name="allowStrandingUnenrolledTrees"><c>true</c> to drain even though unenrolled tenant trees will be stranded; <c>false</c> (the default behaviour) to refuse such a drain.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The residency-change result with the added, removed, and resulting regions.</returns>
+    /// <exception cref="ArgumentException"><paramref name="tenantId"/> is invalid, or an entry of <paramref name="residencyRegions"/> is <c>null</c> or empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="residencyRegions"/> is <c>null</c>.</exception>
+    /// <exception cref="TenantNotFoundException">No tenant with that id is registered.</exception>
+    /// <exception cref="TenantRegionNotAllowedException">A requested residency region is not in the allowed set.</exception>
+    /// <exception cref="TenantLastRegionException">The change would remove the last resident region.</exception>
+    /// <exception cref="TenantDrainStrandsTreesException"><paramref name="allowStrandingUnenrolledTrees"/> is <c>false</c> and the change would strand unenrolled tenant trees.</exception>
+    /// <exception cref="NotSupportedException"><paramref name="allowStrandingUnenrolledTrees"/> is <c>true</c> and the implementation does not support the override.</exception>
+    /// <exception cref="Orleans.Lattice.LatticeAuthorizationDeniedException">The caller is neither a platform operator nor a tenant admin.</exception>
+    Task<TenantResidencyChangeResult> SetResidencyAsync(
+        string tenantId,
+        IReadOnlyCollection<string> residencyRegions,
+        bool allowStrandingUnenrolledTrees,
+        CancellationToken cancellationToken = default)
+        => allowStrandingUnenrolledTrees
+            ? throw new NotSupportedException(
+                "This tenant region-admin implementation does not support draining with allowStrandingUnenrolledTrees.")
+            : SetResidencyAsync(tenantId, residencyRegions, cancellationToken);
 
     /// <summary>
     /// Reads a tenant's per-region residency status (a <b>tenant-admin</b> action):

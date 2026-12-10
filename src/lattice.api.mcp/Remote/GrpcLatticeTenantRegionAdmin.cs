@@ -40,6 +40,14 @@ internal sealed class GrpcLatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
         => _client.SetTenantResidencyAsync(tenantId, residencyRegions, cancellationToken);
 
     /// <inheritdoc />
+    public Task<TenantResidencyChangeResult> SetResidencyAsync(
+        string tenantId,
+        IReadOnlyCollection<string> residencyRegions,
+        bool allowStrandingUnenrolledTrees,
+        CancellationToken cancellationToken = default)
+        => _client.SetTenantResidencyAsync(tenantId, residencyRegions, allowStrandingUnenrolledTrees, cancellationToken);
+
+    /// <inheritdoc />
     public Task<TenantRegionStatusReport> GetTenantRegionStatusAsync(
         string tenantId, CancellationToken cancellationToken = default)
         => _client.GetTenantRegionStatusAsync(tenantId, cancellationToken);

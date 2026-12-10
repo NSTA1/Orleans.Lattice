@@ -222,6 +222,7 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
                 "1 Regions",
                 "2 RegionId",
                 "3 AcknowledgeDataInPlace",
+                "4 AllowStrandingUnenrolledTrees",
             }));
         });
     }
