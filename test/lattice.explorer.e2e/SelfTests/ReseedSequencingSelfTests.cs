@@ -26,7 +26,8 @@ public sealed class ReseedSequencingSelfTests
                 settledAt = clock.Elapsed;
                 return Task.CompletedTask;
             },
-            TimeSpan.FromSeconds(30));
+            TimeSpan.FromSeconds(30),
+            "the remediation");
 
         Assert.That(settledAt, Is.Not.Null.And.GreaterThanOrEqualTo(onset));
     }
@@ -43,8 +44,18 @@ public sealed class ReseedSequencingSelfTests
                 settled = true;
                 return Task.CompletedTask;
             },
-            TimeSpan.FromSeconds(1));
+            TimeSpan.FromSeconds(1),
+            "the remediation");
 
         Assert.That(settled, Is.True);
+    }
+
+    [TestCase("idle", true)]
+    [TestCase("RejectOldShards:65/67", false)]
+    [TestCase("Snapshot:0/?:bootstrap=120", false)]
+    [TestCase("unreadable (RpcException)", false)]
+    public void A_region_settles_only_with_no_resize_in_flight(string resize, bool expected)
+    {
+        Assert.That(C1Contract.IsRegionSettled(hasOutbound: true, held: true, linksSettled: true, resize), Is.EqualTo(expected));
     }
 }
