@@ -368,7 +368,7 @@ internal sealed class LatticeBackupCaptureService(
             // publish below republishes it in place.
             var backupId = BackupIdentity.Increment(request.BaseBackupId, collector.ContentHash);
             var lattice = grainFactory.GetGrain<ILattice>(treeId);
-            var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken)
+            var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken, logger)
                 .ConfigureAwait(false);
             var consistencyCut = BuildIncrementalCut(
                 baseManifest.ConsistencyCut,
@@ -1040,9 +1040,13 @@ internal sealed class LatticeBackupCaptureService(
             // shard-root push-up aggregate and reject up front - before a snapshot
             // is opened - when the scope would exceed the per-shard replay budget, so
             // a doomed capture never pins a baseline.
-            var inScopeCount = await lattice
-                .CountAsync(startInclusive, endExclusive, cancellationToken)
-                .ConfigureAwait(false);
+            // The count is a read of the settled shard-root aggregate, so a transient
+            // timeout is retried rather than ending the capture (#6374).
+            var inScopeCount = await BackupCaptureTransientRetry.RunAsync(
+                () => lattice.CountAsync(startInclusive, endExclusive, cancellationToken),
+                logger,
+                nameof(ILattice.CountAsync),
+                cancellationToken).ConfigureAwait(false);
             if (inScopeCount > options.MaxSnapshotReplayEntries)
             {
                 throw new LatticeSnapshotReplayBudgetExceededException(
@@ -1104,7 +1108,7 @@ internal sealed class LatticeBackupCaptureService(
             }
             catch
             {
-                await lattice.CloseCursorAsync(cursorId, CancellationToken.None).ConfigureAwait(false);
+                await TryCloseCursorAsync(lattice, cursorId, treeId).ConfigureAwait(false);
                 throw;
             }
         }
@@ -1218,7 +1222,7 @@ internal sealed class LatticeBackupCaptureService(
                 // per-key descriptors, the content digest, the byte length, and the
                 // chunk count. WriteArtifactAsync fully drains the enumerable, so the
                 // collector is complete once it returns.
-                var collector = new RawEntryCollector(serializer, ResolveTreeMergeMode(treeId));
+                var collector = new RawEntryCollector(serializer, ResolveTreeMergeMode(treeId), logger);
                 var stream = collector.StreamAsync(cursor, pageSize, cancellationToken);
                 if (progress is not null)
                 {
@@ -1236,7 +1240,7 @@ internal sealed class LatticeBackupCaptureService(
                 // one belongs to a backup of another scope (issue #5620).
                 var backupId = BackupIdentity.Full(collector.ContentHash);
 
-                var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken)
+                var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken, logger)
                     .ConfigureAwait(false);
                 var consistencyCut = BuildConsistencyCut(
                     coordinate, collector.HighestHlc, collector.PerOriginHighWater, pinned.WalPartitionOffsets);
@@ -1322,7 +1326,10 @@ internal sealed class LatticeBackupCaptureService(
     /// Releases a pinned snapshot: evicts its in-memory snapshot leaves (best
     /// effort - they would otherwise linger until the runtime collects them) and
     /// closes the cursor, which deletes any durable baseline the pin spilled.
-    /// Never throws for a failed eviction; the close is what releases the pin.
+    /// Never throws: it runs in the capture's <c>finally</c>, after a publish may
+    /// already have succeeded, so a failed close must not turn a published backup
+    /// into a reported failure (#6356). A cursor the close could not reach is
+    /// reclaimed by its idle TTL, which also releases its pin.
     /// </summary>
     private async Task ReleasePinAsync(PinnedTree pinned)
     {
@@ -1338,7 +1345,28 @@ internal sealed class LatticeBackupCaptureService(
                 pinned.Scope.TreeId);
         }
 
-        await pinned.Lattice.CloseCursorAsync(pinned.CursorId, CancellationToken.None).ConfigureAwait(false);
+        await TryCloseCursorAsync(pinned.Lattice, pinned.CursorId, pinned.Scope.TreeId).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Best-effort cursor close used on every capture cleanup path. A failure is
+    /// logged and swallowed so it can neither mask the capture's own outcome nor
+    /// replace the exception already propagating; the cursor's idle TTL reclaims a
+    /// cursor (and its snapshot pin) the close could not reach.
+    /// </summary>
+    private async Task TryCloseCursorAsync(ILattice lattice, string cursorId, string treeId)
+    {
+        try
+        {
+            await lattice.CloseCursorAsync(cursorId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Backup capture of tree {TreeId}: closing snapshot cursor {CursorId} failed; its idle TTL reclaims it.",
+                treeId, cursorId);
+        }
     }
 
     /// <summary>
@@ -1992,7 +2020,9 @@ internal sealed class LatticeBackupCaptureService(
         ILattice lattice,
         string? startInclusive,
         string? endExclusive,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ILogger? logger = null,
+        IReadOnlyList<TimeSpan>? retryBackoff = null)
     {
         // Force a refresh: the tree grain is a stateless worker that caches its
         // routing per activation, and a fold or split that landed after that cache
@@ -2010,7 +2040,9 @@ internal sealed class LatticeBackupCaptureService(
         var digests = await BoundedFanOut.RunAsync(
             physicalShards.Count,
             BoundedFanOut.DefaultWidth,
-            i => ResolveShardDigestAsync(lattice, physicalShards[i], startInclusive, endExclusive, cancellationToken),
+            i => ResolveShardDigestAsync(
+                lattice, physicalShards[i], startInclusive, endExclusive,
+                retryBackoff ?? BackupCaptureTransientRetry.DefaultBackoff, logger, cancellationToken),
             cancellationToken).ConfigureAwait(false);
 
         return new BackupTopologySnapshot(physicalShards.Count, routing.Map.VirtualShardCount, digests);
@@ -2021,13 +2053,20 @@ internal sealed class LatticeBackupCaptureService(
         int shardIndex,
         string? startInclusive,
         string? endExclusive,
+        IReadOnlyList<TimeSpan> retryBackoff,
+        ILogger? logger,
         CancellationToken cancellationToken)
     {
         try
         {
-            var digest = await lattice
-                .GetLeafProjectionDigestForRangeAsync(shardIndex, startInclusive, endExclusive, cancellationToken)
-                .ConfigureAwait(false);
+            // An idempotent read of the shard's maintained digest: a transient
+            // timeout is retried rather than ending the capture (#6359).
+            var digest = await BackupCaptureTransientRetry.RunAsync(
+                () => lattice.GetLeafProjectionDigestForRangeAsync(shardIndex, startInclusive, endExclusive, cancellationToken),
+                retryBackoff,
+                logger,
+                nameof(ILattice.GetLeafProjectionDigestForRangeAsync),
+                cancellationToken).ConfigureAwait(false);
             return Convert.ToHexStringLower(digest.Hash);
         }
         catch (InvalidOperationException ex) when (ex is not ILatticeDomainFault)

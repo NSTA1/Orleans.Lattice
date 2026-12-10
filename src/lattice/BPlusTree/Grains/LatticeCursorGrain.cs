@@ -442,15 +442,7 @@ internal sealed partial class LatticeCursorGrain(
         }
 
         EnsureOpenFor(LatticeCursorKind.Entries);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
-
-        // Raw metadata is only well-defined against a pinned point-in-time cut.
-        if (!state.State.Spec.ZeroObservableWrites)
-        {
-            throw new InvalidOperationException(
-                $"Cursor '{CursorKey}' is not a snapshot cursor; raw-entry drain requires "
-                + "a zero-observable-writes point-in-time cursor.");
-        }
+        EnsureRawEntriesDrainable(pageSize);
 
         if (state.State.Phase == LatticeCursorPhase.Exhausted)
         {
@@ -462,6 +454,46 @@ internal sealed partial class LatticeCursorGrain(
         }
 
         return await NextSnapshotRawEntriesAsync(pageSize);
+    }
+
+    /// <inheritdoc />
+    public async Task<LatticeCursorRawEntriesPage> NextRawEntriesAfterAsync(string? resumeAfterKey, int pageSize)
+    {
+        if (await AwaitPendingOpenAsync())
+        {
+            return new LatticeCursorRawEntriesPage
+            {
+                Entries = Array.Empty<LwwEntry>(),
+                HasMore = true,
+            };
+        }
+
+        EnsureOpenFor(LatticeCursorKind.Entries);
+        EnsureRawEntriesDrainable(pageSize);
+
+        // The caller's acknowledged position is authoritative: a page whose response
+        // was lost advanced (or exhausted) the persisted cursor without the caller
+        // ever seeing it, so rewind to what the caller actually received.
+        state.State.LastYieldedKey = resumeAfterKey;
+        if (state.State.Phase == LatticeCursorPhase.Exhausted)
+        {
+            state.State.Phase = LatticeCursorPhase.Open;
+        }
+
+        return await NextSnapshotRawEntriesAsync(pageSize);
+    }
+
+    private void EnsureRawEntriesDrainable(int pageSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
+
+        // Raw metadata is only well-defined against a pinned point-in-time cut.
+        if (!state.State.Spec.ZeroObservableWrites)
+        {
+            throw new InvalidOperationException(
+                $"Cursor '{CursorKey}' is not a snapshot cursor; raw-entry drain requires "
+                + "a zero-observable-writes point-in-time cursor.");
+        }
     }
 
     /// <inheritdoc />
