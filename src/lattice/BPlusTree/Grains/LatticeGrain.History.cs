@@ -362,22 +362,17 @@ internal sealed partial class LatticeGrain
 
         var revisions = new List<EntryRevision>(Math.Min(effectiveLimit, 16));
         string? continuationOut = null;
-        var earliest = HybridLogicalClock.Zero;
-        var earliestResolved = false;
+        var earliest = truncated
+            ? await ReadEarliestRetainedAsync(reader, physicalTreeId, partition, cancellationToken)
+            : HybridLogicalClock.Zero;
         var reported = new HashSet<HybridLogicalClock>();
 
-        // Every page reads from the trim point, so its first readable entry is
-        // the oldest one on the partition, and the records an earlier page
-        // covered are seen again to collapse their replays (see remarks).
-        await foreach (var (offset, mutation) in reader
-            .ReadAsync(physicalTreeId, partition, -1, cancellationToken))
+        // Every page reads the key's records from the trim point, so the records
+        // an earlier page covered are seen again to collapse their replays (see
+        // remarks).
+        await foreach (var (offset, mutation) in ReadKeyRecordsAsync(
+            reader, physicalTreeId, partition, key, long.MaxValue, cancellationToken))
         {
-            if (!earliestResolved)
-            {
-                earliest = mutation.Timestamp;
-                earliestResolved = true;
-            }
-
             if (!EntryHistoryReader.WalMutationMatchesKey(mutation, key))
             {
                 continue;
@@ -412,6 +407,54 @@ internal sealed partial class LatticeGrain
             EarliestAvailable = truncated ? earliest : HybridLogicalClock.Zero,
             Source = EntryHistorySource.WalWindow,
         };
+    }
+
+    /// <summary>
+    /// Reads the records of the retained window up to
+    /// <paramref name="toOffsetInclusive"/> that can be revisions of
+    /// <paramref name="key"/>, from the trim point. The exact-key filter is pushed
+    /// down to storage, so the point writes of every other key on the partition are
+    /// neither decoded nor shipped to this activation; range deletes and other
+    /// records whose ownership is not a single key still arrive, as does one
+    /// routing-only marker for a trailing excluded record, and the caller's
+    /// <see cref="EntryHistoryReader.WalMutationMatchesKey"/> check rejects the
+    /// ones that are not revisions of the key. An unfiltered read here cost the
+    /// whole retained partition on every page, which on a partition shared with a
+    /// high-rate writer outgrew the grain call timeout (issue #6623).
+    /// </summary>
+    private static IAsyncEnumerable<(long Offset, LatticeMutation Mutation)> ReadKeyRecordsAsync(
+        ICommitLogReader reader,
+        string physicalTreeId,
+        int partition,
+        string key,
+        long toOffsetInclusive,
+        CancellationToken cancellationToken) =>
+        reader.ReadFilteredAsync(
+            physicalTreeId,
+            partition,
+            -1,
+            toOffsetInclusive,
+            int.MaxValue,
+            new WalKeyFilter(key, key + "\0"),
+            cancellationToken);
+
+    /// <summary>
+    /// The clock of the oldest still-readable record on the partition, whatever its
+    /// key: the point history was trimmed at. Examines a single record.
+    /// </summary>
+    private static async Task<HybridLogicalClock> ReadEarliestRetainedAsync(
+        ICommitLogReader reader,
+        string physicalTreeId,
+        int partition,
+        CancellationToken cancellationToken)
+    {
+        await foreach (var (_, mutation) in reader.ReadFilteredAsync(
+            physicalTreeId, partition, -1, long.MaxValue, 1, default, cancellationToken))
+        {
+            return mutation.Timestamp;
+        }
+
+        return HybridLogicalClock.Zero;
     }
 
     /// <summary>
@@ -465,19 +508,19 @@ internal sealed partial class LatticeGrain
         // each newer one evicts the oldest.
         var window = new Queue<(long Offset, LatticeMutation Mutation)>(Math.Min(effectiveLimit, 16));
         var eligible = 0;
-        var earliest = HybridLogicalClock.Zero;
-        var earliestResolved = false;
+        var earliest = truncated
+            ? await ReadEarliestRetainedAsync(reader, physicalTreeId, partition, cancellationToken)
+            : HybridLogicalClock.Zero;
         var reported = new HashSet<HybridLogicalClock>();
 
-        await foreach (var (offset, mutation) in reader
-            .ReadAsync(physicalTreeId, partition, -1, cancellationToken))
+        await foreach (var (offset, mutation) in ReadKeyRecordsAsync(
+            reader,
+            physicalTreeId,
+            partition,
+            key,
+            toOffsetExclusive == long.MaxValue ? long.MaxValue : toOffsetExclusive - 1,
+            cancellationToken))
         {
-            if (!earliestResolved)
-            {
-                earliest = mutation.Timestamp;
-                earliestResolved = true;
-            }
-
             if (offset >= toOffsetExclusive)
             {
                 // Every revision at or above the bound was reported by an earlier

@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **History - Entry history loads on a busy WAL.** A key's history read from the write-ahead log now reads only that key's records instead of the whole retained log, so it no longer times out when the log is large. ([#6623](https://github.com/NSTA1/Orleans.Lattice/issues/6623)) (`Orleans.Lattice`)
 - **Explorer - Suspended tenant's admin reaches its tenancy page.** A user who administers only a suspended tenant now lands on that tenant's tenancy page and sees its suspended status, instead of being offered no tenant. ([#6615](https://github.com/NSTA1/Orleans.Lattice/issues/6615), [#6616](https://github.com/NSTA1/Orleans.Lattice/issues/6616)) (`Orleans.Lattice.Explorer`)
 - **Tenancy - Delegated Write grants admit cross-tenant writes.** A write to another tenant's tree under an Active Write grant now reaches the tenant gate instead of failing as a reserved namespace; without a grant it is denied as unauthorized. ([#6386](https://github.com/NSTA1/Orleans.Lattice/issues/6386)) (`Orleans.Lattice`, `Orleans.Lattice.Tenancy`, `Orleans.Lattice.Api.TreeAdmin`)
 - **WAL move - Fence renewal timeout no longer fails the move.** A WAL move whose fence renewal times out on a busy registry now retries it a bounded number of times; a refused renewal still aborts. ([#6363](https://github.com/NSTA1/Orleans.Lattice/issues/6363)) (`Orleans.Lattice`)
