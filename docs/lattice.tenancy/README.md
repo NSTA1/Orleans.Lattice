@@ -785,6 +785,11 @@ Enforced by `ILatticeTenantRegionAdmin` and never bypassed by a transport bindin
   the allowed set is refused with `TenantRegionNotAllowedException`.
 - **The last resident region can never be removed.** Narrowing residency to the empty
   set is refused with `TenantLastRegionException`.
+- **A drain never silently strands a tree.** Removing an `Online` region while the
+  tenant owns trees not enrolled for replication is refused with
+  `TenantDrainStrandsTreesException`, which names those trees, unless the caller passes
+  the explicit `allowStrandingUnenrolledTrees` override. Backfill copies only enrolled
+  trees, so an unenrolled tree has no other region to serve it.
 - **A region a tenant is still resident in cannot be revoked.** Drain it with
   `SetResidencyAsync` first, then revoke it with `AuthorizeAllowedRegionsAsync`.
 - **An unknown tenant fails closed** on every operation: with

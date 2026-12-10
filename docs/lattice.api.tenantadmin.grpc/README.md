@@ -124,7 +124,8 @@ exactly as in-process and independent of the data-plane `DefaultEffect`.
 
 `AuthorizeAllowedRegions` and `SetTenantResidency` share the
 `TenantAdminRegionSetRequest` DTO (`TenantId` plus the complete replacement region
-set); `AdvanceTenantRegion` uses the same DTO's `RegionId` and `AcknowledgeDataInPlace` members instead of its region set; `GetTenantRegionStatus` reuses the existing `TenantAdminTenantRequest`. The
+set, plus `AllowStrandingUnenrolledTrees`, which only `SetTenantResidency` reads);
+`AdvanceTenantRegion` uses the same DTO's `RegionId` and `AcknowledgeDataInPlace` members instead of its region set; `GetTenantRegionStatus` reuses the existing `TenantAdminTenantRequest`. The
 interceptor decodes the authorization target from each, so an audit record names the
 tenant the call acts on.
 
@@ -173,6 +174,7 @@ same vocabulary; the last column notes where an arm applies to only some of them
 | `TenantAlreadyExistsException` | `AlreadyExists` | `CreateTenant` was called for an id already registered. Lifecycle only. |
 | `TenantRegionNotAllowedException` | `FailedPrecondition` | The requested residency is outside the operator-authored allowed set, or the revoked region is still resident. The caller must change state first, then retry. Region residency only. |
 | `TenantLastRegionException` | `FailedPrecondition` | The change would remove the tenant's last resident region. Region residency only. |
+| `TenantDrainStrandsTreesException` | `FailedPrecondition` | The change would drain an `Online` region while the tenant owns trees not enrolled for replication; the detail names them. Retry with `AllowStrandingUnenrolledTrees` to drain anyway. Region residency only. |
 | `TenantLastAdminSubjectException` | `FailedPrecondition` | The removal would leave the tenant with no admin subjects. Tenant-admin subjects and `RemoveTenantGroup` only. |
 | `TenantAccessAdministrationDisabledException` | `FailedPrecondition` | Delegated tenant access administration is off on the cluster. Delegated tenant access RPCs only, except `GetTenantAccessPosture`, which answers while it is off. |
 | `TenantAccessConfinementException` | `InvalidArgument` | The request would nest a tenant group outside its tenant, name another tenant's group, or write a rule over a tree, operation or id the tenant may not use. Mapped before the `ArgumentException` arm it derives from. Delegated tenant access RPCs only. |

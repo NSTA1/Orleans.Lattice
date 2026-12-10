@@ -312,9 +312,29 @@ public static class ContractWait
     /// <param name="Ceiling">How long one continuous wait in <paramref name="Phase"/> may last.</param>
     /// <param name="Holder">
     /// Names the work being waited on, or returns <see langword="null"/> when it cannot be
-    /// identified; a transient gRPC failure counts as unidentified.
+    /// identified; a transient gRPC failure counts as unidentified. The name is the holder's
+    /// identity: a change in it starts a new wait, so it must not carry state that changes
+    /// while the same holder runs.
     /// </param>
-    public sealed record ExternalWait(string Phase, TimeSpan Ceiling, Func<Task<string?>> Holder);
+    /// <param name="Progress">
+    /// The holder's own progress, when the harness can observe it (#6593). Naming a holder
+    /// pauses the operation's stall check, so without this a holder that is itself stuck - a
+    /// resize retrying a failing phase forever - is waited on until <paramref name="Ceiling"/>,
+    /// and every restart of the wait restarts that clock. With it, a holder whose progress
+    /// signature has not changed for <see cref="HolderProgress.Stall"/> fails the wait at once,
+    /// naming the holder and the signature it is stuck at. <see langword="null"/> when the
+    /// holder's progress cannot be observed.
+    /// </param>
+    public sealed record ExternalWait(string Phase, TimeSpan Ceiling, Func<Task<string?>> Holder, HolderProgress? Progress = null);
+
+    /// <summary>The observable progress of an <see cref="ExternalWait"/>'s holder.</summary>
+    /// <param name="Signature">
+    /// The holder's progress as a comparable signature (its phase, completed units, and so on);
+    /// any change counts as the holder advancing. <see langword="null"/> when it cannot be read
+    /// this poll, which is neither an advance nor a regression.
+    /// </param>
+    /// <param name="Stall">How long the holder's signature may stay unchanged while the operation waits on it.</param>
+    public sealed record HolderProgress(Func<Task<string?>> Signature, TimeSpan Stall);
 
     /// <summary>Tracks one continuous <see cref="ExternalWait"/> and its holder.</summary>
     private sealed class ExternalWaitTracker(ExternalWait? wait)
@@ -322,6 +342,8 @@ public static class ContractWait
         private TimeSpan? _since;
         private string? _holder;
         private string? _lastHolder;
+        private string? _signature;
+        private TimeSpan _signatureAt;
 
         /// <summary>Whether the stall check is paused: the operation waits on a holder the harness has named.</summary>
         public bool Holding { get; private set; }
@@ -343,7 +365,9 @@ public static class ContractWait
             }
             catch (RpcException ex) when (IsTransient(ex.StatusCode))
             {
-                holder = null;
+                // An unreadable poll is not a change of holder: restarting the wait on it would
+                // restart the ceiling every time the estate is slow to answer (#6593).
+                holder = _since is null ? null : _holder;
             }
 
             _lastHolder = holder ?? _lastHolder;
@@ -352,6 +376,8 @@ public static class ContractWait
                 // A new wait, or one now on a different (or no longer named) holder, starts over.
                 _since = now;
                 _holder = holder;
+                _signature = null;
+                _signatureAt = now;
             }
 
             Holding = holder is not null;
@@ -360,11 +386,42 @@ public static class ContractWait
                 throw new TimeoutException(
                     $"Timed out after {now.TotalSeconds:0} seconds: {what} waited in {wait.Phase} for "
                     + $"{wait.Ceiling.TotalSeconds:0} seconds on {holder ?? "a holder the harness cannot name"}. "
-                    + $"Progress: {string.Join(", ", trajectory)}.");
+                    + $"Progress: {string.Join(", ", trajectory)}.{DescribeSignature()}");
+            }
+
+            if (holder is not null && wait.Progress is { } progress)
+            {
+                string? signature;
+                try
+                {
+                    signature = await progress.Signature();
+                }
+                catch (RpcException ex) when (IsTransient(ex.StatusCode))
+                {
+                    signature = null;
+                }
+
+                if (signature is not null && signature != _signature)
+                {
+                    _signature = signature;
+                    _signatureAt = now;
+                }
+
+                if (now - _signatureAt > progress.Stall)
+                {
+                    throw new TimeoutException(
+                        $"Timed out after {now.TotalSeconds:0} seconds: {what} waited in {wait.Phase} on {holder}, "
+                        + $"whose progress has not moved from {_signature ?? "an unreadable state"} for "
+                        + $"{(now - _signatureAt).TotalSeconds:0} seconds (stall window {progress.Stall.TotalSeconds:0} s), "
+                        + $"so the holder itself is stuck. Progress: {string.Join(", ", trajectory)}.");
+                }
             }
         }
 
-        public string Describe() => _lastHolder is null ? string.Empty : $"; last {wait!.Phase} holder: {_lastHolder}";
+        public string Describe() =>
+            (_lastHolder is null ? string.Empty : $"; last {wait!.Phase} holder: {_lastHolder}") + DescribeSignature();
+
+        private string DescribeSignature() => _signature is null ? string.Empty : $"; holder progress: {_signature}";
     }
 
     /// <summary>

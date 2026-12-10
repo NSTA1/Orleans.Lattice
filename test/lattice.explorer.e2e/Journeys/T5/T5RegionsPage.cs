@@ -72,6 +72,36 @@ internal sealed class T5RegionsPage(ShellPage shell)
     }
 
     /// <summary>
+    /// Takes <paramref name="region"/> out of the residency when the drain would strand
+    /// <paramref name="strandedTree"/>: the cluster refuses the drain and names the tree, and the
+    /// operator then drains anyway through the explicit override (#6411).
+    /// </summary>
+    /// <param name="region">The region.</param>
+    /// <param name="strandedTree">The tree the refusal must name.</param>
+    /// <param name="refused">Runs while the refusal is shown: its screenshot.</param>
+    public async Task UnresideStrandingAsync(string region, string strandedTree, Func<Task> refused)
+    {
+        ArgumentNullException.ThrowIfNull(refused);
+        await SetResidentAsync(region, resident: false);
+        var apply = shell.Content.GetByRole(AriaRole.Button, new() { Name = "Apply residency", Exact = true });
+        await Expect(apply).ToBeEnabledAsync();
+        await apply.ClickAsync();
+
+        var dialog = Page.GetByRole(AriaRole.Alertdialog, new() { Name = "Remove regions from the residency?" });
+        await Expect(dialog).ToBeVisibleAsync();
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Drain and apply", Exact = true }).ClickAsync();
+
+        var refusal = Page.GetByRole(AriaRole.Alertdialog, new() { Name = "Drain would strand trees" });
+        await Expect(refusal).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        await Expect(refusal).ToContainTextAsync("not enrolled for replication");
+        await Expect(refusal).ToContainTextAsync(strandedTree);
+        await refused();
+        await refusal.GetByRole(AriaRole.Button, new() { Name = "Drain anyway and strand these trees", Exact = true }).ClickAsync();
+        await Expect(refusal).ToBeHiddenAsync();
+        await Expect(apply).ToBeDisabledAsync();
+    }
+
+    /// <summary>
     /// Revokes <paramref name="region"/> from <paramref name="tenant"/>'s allowed regions: removes its
     /// chip, saves, and confirms the revocation.
     /// </summary>
