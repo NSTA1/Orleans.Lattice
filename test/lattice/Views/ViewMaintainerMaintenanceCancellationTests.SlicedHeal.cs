@@ -103,6 +103,60 @@ public sealed partial class ViewMaintainerMaintenanceCancellationTests
     }
 
     [Test]
+    public async Task EnsureBound_heal_resumes_past_a_transient_shadow_clear_timeout_without_recapturing()
+    {
+        var h = Create(bound: Retired, sourceKeyCount: 1);
+        var clears = 0;
+        h.Shadow.KeysAsync(Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<bool?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ++clears == 1 ? ThrowingKeys(new TimeoutException("shadow clear timed out")) : KeysFrom([], null));
+
+        Assert.That(async () => await h.Grain.EnsureBoundForTestingAsync(h.Registration),
+            Throws.InstanceOf<TimeoutException>());
+
+        h.Clock.Advance(ViewMaintainerGrain.HealTransientBackoffInitial + TimeSpan.FromMilliseconds(1));
+        Assert.That(await h.Grain.EnsureBoundForTestingAsync(h.Registration), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.State.State.ActiveGeneration, Is.EqualTo(1),
+                "the resumed heal must publish the generation it began, not mint another");
+            Assert.That(h.State.State.BoundPhysicalTreeId, Is.EqualTo(First));
+        });
+        await h.Reader.Received(1).GetHeadOffsetAsync(First, 0, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task EnsureBound_logs_the_identity_change_once_across_heal_backoff_drains()
+    {
+        var h = Create(bound: Retired, sourceKeyCount: 1);
+        var calls = 0;
+        h.Reader.GetHeadOffsetAsync(First, 0, Arg.Any<CancellationToken>())
+            .Returns(_ => ++calls == 1
+                ? Task.FromException<long>(new TimeoutException("replay read timed out"))
+                : Task.FromResult(0L));
+
+        Assert.That(async () => await h.Grain.EnsureBoundForTestingAsync(h.Registration),
+            Throws.InstanceOf<TimeoutException>());
+        await h.Grain.EnsureBoundForTestingAsync(h.Registration);
+        await h.Grain.EnsureBoundForTestingAsync(h.Registration);
+        h.Clock.Advance(ViewMaintainerGrain.HealTransientBackoffInitial + TimeSpan.FromMilliseconds(1));
+        await h.Grain.EnsureBoundForTestingAsync(h.Registration);
+
+        Assert.That(h.State.State.BoundPhysicalTreeId, Is.EqualTo(First));
+        Assert.That(h.Logs.Warnings.Count(w => w.Message.Contains("physical identity changed", StringComparison.Ordinal)),
+            Is.EqualTo(1), "a heal held in backoff must not re-log the transition on every drain");
+    }
+
+    private static async IAsyncEnumerable<string> ThrowingKeys(Exception fault)
+    {
+        await Task.Yield();
+        throw fault;
+#pragma warning disable CS0162 // Unreachable: the yield makes this an iterator.
+        yield break;
+#pragma warning restore CS0162
+    }
+
+    [Test]
     public async Task EnsureBound_heal_restarts_without_backoff_after_a_non_transient_fault()
     {
         var h = Create(bound: Retired, sourceKeyCount: 1);

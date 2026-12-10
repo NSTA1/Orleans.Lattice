@@ -1551,8 +1551,13 @@ internal sealed partial class ViewMaintainerGrain(
 
         // Retain the old binding and pin until the captured new generation and
         // its source-specific offsets are durably published.
-        if (_shadowHeal is null)
+        // Warned once per transition (#6580): a heal held in backoff, or restarted
+        // after a failed begin step, otherwise re-logged this on every drain tick.
+        if (!string.Equals(_warnedIdentityChangeFrom, bound, StringComparison.Ordinal)
+            || !string.Equals(_warnedIdentityChangeTo, physical, StringComparison.Ordinal))
         {
+            _warnedIdentityChangeFrom = bound;
+            _warnedIdentityChangeTo = physical;
             logger.LogWarning(
                 "View '{ViewName}' source '{Source}' physical identity changed from '{OldPhysical}' to '{NewPhysical}'; rebuilding before retiring the old WAL pin.",
                 ViewName, logical, bound, physical);
