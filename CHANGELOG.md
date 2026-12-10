@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Tenancy - Region drain no longer strands unenrolled trees.** Removing a region now refuses, naming the tenant's trees not enrolled for replication, unless you pass an explicit override. ([#6411](https://github.com/NSTA1/Orleans.Lattice/issues/6411)) (`Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Api.TenantAdmin.Grpc`, `Orleans.Lattice.Api.Mcp`, `Orleans.Lattice.Explorer`)
 - **Explorer - Journey waits fail on a stuck resize.** A journey waiting behind a resize that stops making progress now fails within minutes and names it, instead of hanging until the test host is killed. ([#6593](https://github.com/NSTA1/Orleans.Lattice/issues/6593)) (`repository-wide`)
 - **Views - Reconcile survives a transient shard timeout.** A view reconcile now resumes its digest scan past the last key read after a transient shard timeout, instead of ending `Failed` while digesting under load. ([#6496](https://github.com/NSTA1/Orleans.Lattice/issues/6496)) (`Orleans.Lattice`)
 - **Replication - Re-seed no longer blocked by an orphaned copy.** A held copy left under a superseded re-seed operation is now discarded, so later re-seeds of the tree start instead of failing as already in progress. ([#6475](https://github.com/NSTA1/Orleans.Lattice/issues/6475)) (`Orleans.Lattice.Replication`)

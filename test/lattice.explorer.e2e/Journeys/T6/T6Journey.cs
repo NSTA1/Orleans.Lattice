@@ -96,7 +96,16 @@ public sealed class T6Journey : JourneyChapter
             await regions.Regions.OpenAsync(acme);
             if (!Regex.IsMatch(await regions.Lifecycle.StatusAsync(west), "^(Removed|Not in residency)$"))
             {
-                await regions.Lifecycle.UnresideAsync(west, () => steps.ShotAsync("drain", "hal confirms west is drained out of the residency"));
+                if (context.IsProduced("T7"))
+                {
+                    await regions.Lifecycle.UnresideAsync(west, () => steps.ShotAsync("drain", "hal confirms west is drained out of the residency"));
+                }
+                else
+                {
+                    // acme-inventory is still not enrolled for replication, so the drain is refused
+                    // naming it (#6411), and hal drains anyway, as in T5.
+                    await regions.Lifecycle.UnresideStrandingAsync(west, Names.Trees.AcmeInventory, () => steps.ShotAsync("drain-refused", "the drain is refused: it would strand acme-inventory, which is not enrolled for replication"));
+                }
             }
 
             await regions.Lifecycle.ExpectRemovedAsync(west);

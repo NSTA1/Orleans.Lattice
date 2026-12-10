@@ -47,6 +47,7 @@ public partial class TenancyRegions : IDisposable
     private bool _busy;
     private string? _savePhase;
     private bool _confirmResidency;
+    private string? _strandingRefusal;
     private bool _confirmAllowed;
     private string? _operatorAdvanceRegion;
     private bool _acknowledgeDataInPlace;
@@ -92,7 +93,7 @@ public partial class TenancyRegions : IDisposable
 
     private string ResidencyHeadingId => "tenancy-residency-heading-" + TenantId;
 
-    private string ConfirmTitle => _plan.StopsServing ? $"Stop serving tenant {TenantId}?" : "Remove regions from the residency?";
+    private string ConfirmTitle => _strandingRefusal is not null ? "Drain would strand trees" : _plan.StopsServing ? $"Stop serving tenant {TenantId}?" : "Remove regions from the residency?";
 
     private string StopServingOpenText => $"Apply anyway and stop serving {TenantId}...";
 
@@ -338,9 +339,23 @@ public partial class TenancyRegions : IDisposable
         await SetResidencyAsync().ConfigureAwait(true);
     }
 
-    private async Task SetResidencyAsync()
+    private Task SetResidencyAsync() => ApplyPlannedResidencyAsync(allowStrandingUnenrolledTrees: false);
+
+    // Only reachable from the refusal the cluster gave for this very plan: the
+    // operator has read which trees the drain strands and chooses to proceed.
+    private Task DrainAnywayAsync() =>
+        _strandingRefusal is null ? Task.CompletedTask : ApplyPlannedResidencyAsync(allowStrandingUnenrolledTrees: true);
+
+    private void CloseResidencyConfirmation()
     {
         _confirmResidency = false;
+        _strandingRefusal = null;
+    }
+
+    private async Task ApplyPlannedResidencyAsync(bool allowStrandingUnenrolledTrees)
+    {
+        _confirmResidency = false;
+        _strandingRefusal = null;
         if (_busy)
         {
             return;
@@ -352,7 +367,7 @@ public partial class TenancyRegions : IDisposable
         StateHasChanged();
         try
         {
-            var result = await Catalog.Regions!.SetResidencyAsync(TenantId, _plan.Planned).ConfigureAwait(true);
+            var result = await Catalog.Regions!.SetResidencyAsync(TenantId, _plan.Planned, allowStrandingUnenrolledTrees).ConfigureAwait(true);
             if (_lifetime.IsLeft)
             {
                 return;
@@ -360,6 +375,13 @@ public partial class TenancyRegions : IDisposable
 
             Adopt(result.Regions);
             Toasts.Show(ResidencyDone(result), LtToastTone.Success);
+        }
+        catch (Exception exception) when (!allowStrandingUnenrolledTrees && TenancyFailure.From(exception) is { StrandsUnenrolledTrees: true } stranding)
+        {
+            // Nothing changed: the confirmation reopens with the cluster's reason and
+            // the explicit override, so the operator decides with the trees named.
+            _strandingRefusal = stranding.Message;
+            _confirmResidency = true;
         }
         catch (Exception exception) when (TenancyFailure.From(exception) is { } failure)
         {

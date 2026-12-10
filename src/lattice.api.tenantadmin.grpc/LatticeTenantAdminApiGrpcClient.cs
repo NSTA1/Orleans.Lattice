@@ -213,7 +213,9 @@ public sealed partial class LatticeTenantAdminApiGrpcClient
     /// <b>tenant-admin</b> action - the server authorizes the caller as the platform
     /// operator <b>or</b> a live admin subject on the tenant record. A region
     /// outside the allowed set, and a change that would remove the last resident
-    /// region, are both refused with <c>FailedPrecondition</c>.
+    /// region, are both refused with <c>FailedPrecondition</c>. So is a drain that
+    /// would strand tenant trees not enrolled for replication; use the overload taking
+    /// <c>allowStrandingUnenrolledTrees</c> to drain anyway.
     /// </summary>
     /// <param name="tenantId">The tenant id whose residency to author. Must not be <c>null</c> or empty.</param>
     /// <param name="residencyRegions">The complete desired residency set. Must not be <c>null</c>.</param>
@@ -223,13 +225,41 @@ public sealed partial class LatticeTenantAdminApiGrpcClient
     /// <exception cref="ArgumentNullException"><paramref name="residencyRegions"/> is <c>null</c>.</exception>
     public Task<TenantResidencyChangeResult> SetTenantResidencyAsync(
         string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default)
+        => SetTenantResidencyAsync(tenantId, residencyRegions, allowStrandingUnenrolledTrees: false, cancellationToken);
+
+    /// <summary>
+    /// Sets a tenant's residency set, optionally acknowledging that draining a region
+    /// strands tenant trees that are not enrolled for replication. With
+    /// <paramref name="allowStrandingUnenrolledTrees"/> <see langword="false"/> this is
+    /// identical to the overload without it.
+    /// </summary>
+    /// <param name="tenantId">The tenant id whose residency to author. Must not be <c>null</c> or empty.</param>
+    /// <param name="residencyRegions">The complete desired residency set. Must not be <c>null</c>.</param>
+    /// <param name="allowStrandingUnenrolledTrees">
+    /// <see langword="true"/> to drain even though unenrolled tenant trees are left with
+    /// no resident region serving them.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The residency-change result with the added, removed, and resulting regions.</returns>
+    /// <exception cref="ArgumentException"><paramref name="tenantId"/> is <c>null</c> or empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="residencyRegions"/> is <c>null</c>.</exception>
+    public Task<TenantResidencyChangeResult> SetTenantResidencyAsync(
+        string tenantId,
+        IReadOnlyCollection<string> residencyRegions,
+        bool allowStrandingUnenrolledTrees,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(tenantId);
         ArgumentNullException.ThrowIfNull(residencyRegions);
 
         return UnaryAsync(
             _methods.SetTenantResidency,
-            new TenantAdminRegionSetRequest { TenantId = tenantId, Regions = [.. residencyRegions] },
+            new TenantAdminRegionSetRequest
+            {
+                TenantId = tenantId,
+                Regions = [.. residencyRegions],
+                AllowStrandingUnenrolledTrees = allowStrandingUnenrolledTrees,
+            },
             cancellationToken);
     }
 
