@@ -6,7 +6,6 @@ using Orleans.Lattice.Api.TreeAdmin.Grpc;
 using Orleans.Lattice.Backup;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
 
@@ -164,46 +163,14 @@ public sealed class C1Contract() : ChapterContract("C1")
             InducedReseedObservedAsync(context.Estate, (await admin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId),
             () => WaitForSettledReplicationAsync(context.Estate),
             ReseedOnsetWindow);
-        try
-        {
-            await U2Contract.MigrateAsync(
-                schema,
-                Names.Trees.FactoryOrders,
-                "the re-migration to version 2",
-                U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
-        }
-        catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
-        {
-            await MigrationStartTimesOutOnReminderRegistration.ReproducesAsync(() =>
-            {
-                NUnit.Framework.Assert.That(ex.StatusCode, Is.EqualTo(Grpc.Core.StatusCode.DeadlineExceeded),
-                    "starting the re-migration timed out inside the cluster with an unknown outcome");
-                return Task.CompletedTask;
-            });
-            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6373: the re-migration to version 2 could not start: {ex.Status.Detail}");
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("ended Failed in phase 'Build'", StringComparison.Ordinal)
-            && ex.Message.Contains("remediation slice timed out", StringComparison.Ordinal))
-        {
-            await MigrationBuildFailsOnSliceTimeouts.ReproducesAsync(() =>
-            {
-                NUnit.Framework.Assert.That(ex.Message, Does.Contain("remediation slice timed out"),
-                    "the re-migration's Build phase gave up after consecutive remediation slice timeouts");
-                return Task.CompletedTask;
-            });
-            NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6377: {ex.Message}");
-        }
+        await U2Contract.MigrateAsync(
+            schema,
+            Names.Trees.FactoryOrders,
+            "the re-migration to version 2",
+            U2Contract.AliasWaitOn(admin, Names.Trees.FactoryOrders));
 
         await ReplayCapturedOrdersFromEastAsync(context.Estate);
     }
-
-    private static readonly KnownDefect MigrationBuildFailsOnSliceTimeouts = new KnownDefect(
-        "#6377",
-        "a schema migration fails in Build when LatticeSchemaRemediationGrain.RunSliceAsync times out 5 consecutive times under a saturated cluster");
-
-    private static readonly KnownDefect MigrationStartTimesOutOnReminderRegistration = new KnownDefect(
-        "#6373",
-        "LatticeOperationGrain.BeginAsync waits on reminder registration with a 5 s budget, so StartMigration fails DeadlineExceeded while the reminder service is saturated");
 
     /// <inheritdoc />
     public override async Task VerifyAsync(ChapterContext context)

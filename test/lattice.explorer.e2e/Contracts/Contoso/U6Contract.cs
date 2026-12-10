@@ -1,4 +1,3 @@
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Orleans.Lattice.Schema;
@@ -43,30 +42,10 @@ public sealed class U6Contract() : ChapterContract("U6")
 
         if ((await schema.GetVersionConfigAsync(lines))?.TargetVersion != 2)
         {
-            Orleans.Lattice.Api.Operations.LatticeOperationHandle advance;
-            try
-            {
-                advance = await schema.StartAdvanceAndMigrateAsync(lines, 2);
-            }
-            catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
-            {
-                await AdvanceStartTimesOutOnReminderRegistration.ReproducesAsync(() =>
-                {
-                    NUnit.Framework.Assert.That(ex.StatusCode, Is.EqualTo(Grpc.Core.StatusCode.DeadlineExceeded),
-                        "starting the lines' advance and migrate timed out inside the cluster with an unknown outcome");
-                    return Task.CompletedTask;
-                });
-                NUnit.Framework.Assert.Ignore($"KNOWN DEFECT #6373: the lines' advance and migrate could not start: {ex.Status.Detail}");
-                return;
-            }
-
+            var advance = await schema.StartAdvanceAndMigrateAsync(lines, 2);
             await ContractWait.SucceededAsync("the lines' advance and migrate to version 2", () => schema.GetSchemaOperationStatusAsync(advance.OperationId), OperationPatience);
         }
     }
-
-    private static readonly KnownDefect AdvanceStartTimesOutOnReminderRegistration = new KnownDefect(
-        "#6373",
-        "LatticeOperationGrain.BeginAsync waits on reminder registration with a 5 s budget, so StartAdvanceAndMigrate fails DeadlineExceeded while the reminder service is saturated");
 
     /// <inheritdoc />
     public override async Task VerifyAsync(ChapterContext context)
