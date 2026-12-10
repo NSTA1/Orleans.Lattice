@@ -63,7 +63,8 @@ public partial class ReplicationTreesPage
 
     /// <summary>
     /// Whether to offer enabling replication for a tree the caller names (issue #5478):
-    /// the facade's probe says the caller holds the Replication capability, or the
+    /// the facade's probe says the caller holds the Replication capability - over any
+    /// tree, or over one of the trees it can list (issue #6380) - or the
     /// report lists a tree, which it does only for a tree the caller may manage. The
     /// report alone proves nothing, because every caller may read it. Presentation
     /// only; the facade authorizes every enable on attempt.

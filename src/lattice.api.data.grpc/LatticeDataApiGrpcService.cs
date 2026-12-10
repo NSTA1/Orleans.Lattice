@@ -638,6 +638,28 @@ internal sealed class LatticeDataApiGrpcService : LatticeDataApiGrpcServiceBase
             _logger.LogWarning(ex, "Api.Data: gRPC call to {Method} hit a WAL shard quiesced for a placement move.", context.Method);
             throw new RpcException(new Status(StatusCode.Unavailable, "A storage partition is briefly paused for a placement move and the write was not applied. Retry after a short backoff."));
         }
+        catch (LatticeWriteFencedException ex)
+        {
+            // A cross-cluster saga (for example a restore) holds the tree's write fence and
+            // refused the write without committing it (#6576). The fence lifts at the saga's
+            // decision or its cutover deadline, so the retryable Unavailable, never a server error.
+            _logger.LogWarning(ex, "Api.Data: gRPC call to {Method} was refused by a cross-cluster write fence.", context.Method);
+            throw new RpcException(new Status(StatusCode.Unavailable, "The tree is briefly write-fenced by a cross-cluster operation (for example a restore) and the write was not applied. Retry after a short backoff."));
+        }
+        catch (LatticeTreePurgeSettlingException ex)
+        {
+            // A purge still holds the tree id and refused the write without committing it
+            // (#6576, #5458). The purge tail settles within about a minute, so Unavailable.
+            _logger.LogWarning(ex, "Api.Data: gRPC call to {Method} reached a tree whose purge is still settling.", context.Method);
+            throw new RpcException(new Status(StatusCode.Unavailable, "The tree is still being purged and the write was not applied. Retry after about a minute."));
+        }
+        catch (LatticeShuttingDownException ex)
+        {
+            // The serving silo is draining for shutdown and refused the operation without
+            // committing it (#6576). Unavailable lets the client fail over or retry later.
+            _logger.LogWarning(ex, "Api.Data: gRPC call to {Method} reached a silo that is shutting down.", context.Method);
+            throw new RpcException(new Status(StatusCode.Unavailable, "The serving cluster node is shutting down and the operation was not applied. Retry after a short backoff."));
+        }
         catch (OrleansMessageRejectionException ex)
         {
             // A silo was unavailable or rejected the message (#5742): a transient cluster
