@@ -917,7 +917,48 @@ internal sealed partial class ViewMaintainerGrain
     /// the contributions are XOR-folded (commutative, self-inverse) and the final
     /// hash is <c>XxHash128(xor || entryCount)</c>.
     /// </summary>
-    private static async Task<ViewDigest> ComputeTreeDigestAsync(ILattice tree, bool isAggregation, CancellationToken cancellationToken)
+    private static Task<ViewDigest> ComputeTreeDigestAsync(ILattice tree, bool isAggregation, CancellationToken cancellationToken) =>
+        ComputeTreeDigestAsync(tree, isAggregation, DigestSystemDelay, cancellationToken);
+
+    /// <summary>
+    /// Nominal backoff before each reopen of the digest scan after a transient
+    /// timeout, before jitter. Its length is the consecutive-reopen budget; the
+    /// budget is replenished whenever the reopened scan yields an entry.
+    /// </summary>
+    internal static readonly TimeSpan[] DigestReopenBackoff =
+    [
+        TimeSpan.FromSeconds(2),
+        TimeSpan.FromSeconds(4),
+        TimeSpan.FromSeconds(8),
+    ];
+
+    /// <summary>Proportional jitter on <see cref="DigestReopenBackoff"/> (0.25 = +/-25%).</summary>
+    private const double DigestBackoffJitter = 0.25;
+
+    /// <summary>The production backoff delay of the digest scan.</summary>
+    internal static readonly Func<TimeSpan, CancellationToken, Task> DigestSystemDelay = Task.Delay;
+
+    /// <summary>
+    /// Computes the digest as <see cref="ComputeTreeDigestAsync(ILattice, bool, CancellationToken)"/>
+    /// does, with an injectable backoff delay.
+    /// <para>
+    /// The resilient scan beneath reopens only after an aborted enumeration or a
+    /// stalled page. A plain transient <see cref="TimeoutException"/> - an Orleans
+    /// response timeout on one shard-root page fetch under estate load - used to
+    /// propagate and end the whole reconcile <c>Failed</c> in <c>Digesting</c> or
+    /// <c>Comparing</c> (issue #6496). The scan now reopens just past the last key it
+    /// folded, after a bounded backoff, so no entry is folded twice or skipped. A
+    /// timeout that is (or wraps) an <see cref="ILatticeDomainFault"/> - a stalled
+    /// page, an exhausted shard-activation budget, an unknown transaction outcome -
+    /// is a decision made below and still propagates, as does cancellation. No
+    /// timeout, wait, or ceiling is widened.
+    /// </para>
+    /// </summary>
+    internal static async Task<ViewDigest> ComputeTreeDigestAsync(
+        ILattice tree,
+        bool isAggregation,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        CancellationToken cancellationToken)
     {
         var floor = isAggregation ? AggregationRowCodec.FirstNonReservedKey : null;
         var accumulator = new byte[16];
@@ -936,31 +977,77 @@ internal sealed partial class ViewMaintainerGrain
         // The appended bytes - length prefix, key bytes, value - are identical,
         // so the computed digest is byte-for-byte unchanged.
         var keyBuffer = ArrayPool<byte>.Shared.Rent(256);
+        string? lastKey = null;
+        var reopens = 0;
         try
         {
-            await foreach (var entry in tree.ScanEntriesAsync(floor, cancellationToken: cancellationToken))
+            while (true)
             {
-                var key = entry.Key;
-                var maxByteCount = Encoding.UTF8.GetMaxByteCount(key.Length);
-                if (maxByteCount > keyBuffer.Length)
+                var start = lastKey is null ? floor : lastKey + "\0";
+                var enumerator = tree.ScanEntriesAsync(start, cancellationToken: cancellationToken)
+                    .GetAsyncEnumerator(cancellationToken);
+                var completed = false;
+                try
                 {
-                    ArrayPool<byte>.Shared.Return(keyBuffer);
-                    keyBuffer = ArrayPool<byte>.Shared.Rent(maxByteCount);
+                    while (true)
+                    {
+                        bool hasNext;
+                        try
+                        {
+                            hasNext = await enumerator.MoveNextAsync();
+                        }
+                        catch (Exception ex) when (reopens < DigestReopenBackoff.Length
+                            && !cancellationToken.IsCancellationRequested
+                            && IsTransientDigestTimeout(ex))
+                        {
+                            break;
+                        }
+
+                        if (!hasNext)
+                        {
+                            completed = true;
+                            break;
+                        }
+
+                        reopens = 0;
+                        var entry = enumerator.Current;
+                        var key = entry.Key;
+                        lastKey = key;
+                        var maxByteCount = Encoding.UTF8.GetMaxByteCount(key.Length);
+                        if (maxByteCount > keyBuffer.Length)
+                        {
+                            ArrayPool<byte>.Shared.Return(keyBuffer);
+                            keyBuffer = ArrayPool<byte>.Shared.Rent(maxByteCount);
+                        }
+
+                        var written = Encoding.UTF8.GetBytes(key, keyBuffer);
+                        BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, written);
+                        hasher.Append(lengthPrefix);
+                        hasher.Append(keyBuffer.AsSpan(0, written));
+                        hasher.Append(entry.Value);
+                        hasher.GetHashAndReset(entryHash);
+
+                        for (var i = 0; i < 16; i++)
+                        {
+                            accumulator[i] ^= entryHash[i];
+                        }
+
+                        count++;
+                    }
+                }
+                finally
+                {
+                    await enumerator.DisposeAsync();
                 }
 
-                var written = Encoding.UTF8.GetBytes(key, keyBuffer);
-                BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, written);
-                hasher.Append(lengthPrefix);
-                hasher.Append(keyBuffer.AsSpan(0, written));
-                hasher.Append(entry.Value);
-                hasher.GetHashAndReset(entryHash);
-
-                for (var i = 0; i < 16; i++)
+                if (completed)
                 {
-                    accumulator[i] ^= entryHash[i];
+                    break;
                 }
 
-                count++;
+                var factor = 1.0 + ((Random.Shared.NextDouble() * 2.0 - 1.0) * DigestBackoffJitter);
+                await delay(DigestReopenBackoff[reopens] * factor, cancellationToken);
+                reopens++;
             }
         }
         finally
@@ -976,6 +1063,32 @@ internal sealed partial class ViewMaintainerGrain
         hasher.GetHashAndReset(finalHash);
 
         return new ViewDigest { Hash = finalHash, EntryCount = count };
+    }
+
+    /// <summary>
+    /// <c>true</c> when <paramref name="ex"/> is a plain transient
+    /// <see cref="TimeoutException"/> (an Orleans response timeout) that the digest
+    /// scan may reopen past. Any <see cref="ILatticeDomainFault"/> anywhere in the
+    /// chain - notably <see cref="ScanPageStalledException"/> and
+    /// <see cref="ShardActivationTimeoutException"/>, both <see cref="TimeoutException"/>
+    /// subclasses - is a decision taken below and is never retried here.
+    /// </summary>
+    internal static bool IsTransientDigestTimeout(Exception ex)
+    {
+        if (ex is not TimeoutException)
+        {
+            return false;
+        }
+
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is ILatticeDomainFault)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
