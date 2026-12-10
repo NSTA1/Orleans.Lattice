@@ -318,6 +318,83 @@ public sealed class ContractWaitSelfTests
         Assert.That(ex!.Message, Does.Contain("made no progress").And.Contain("last waiting holder: the resize of t"));
     }
 
+    private static ContractWait.ExternalWait Wait(TimeSpan ceiling, Func<string?> holder, Func<string?> signature) =>
+        new("waiting", ceiling, () => Task.FromResult(holder()), new ContractWait.HolderProgress(() => Task.FromResult(signature()), Stall));
+
+    /// <summary>
+    /// A named holder whose own progress does not move fails after the holder stall window,
+    /// long before the alias ceiling (#6593: C1's re-migration waited on a resize whose Snapshot
+    /// phase retried forever, until the leg's hang guard killed the testhost).
+    /// </summary>
+    [Test]
+    public void A_wait_on_a_stuck_named_holder_fails_at_the_holder_stall_window()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var ex = Assert.ThrowsAsync<TimeoutException>(() => ContractWait.SucceededWhileAdvancingAsync(
+            "the self-test operation",
+            () => Task.FromResult<LatticeOperationStatus?>(Waiting()),
+            TimeSpan.FromMinutes(1),
+            TimeSpan.FromMinutes(1),
+            externalWait: Wait(TimeSpan.FromMinutes(1), () => "the resize of t", () => "Snapshot:3/8")));
+
+        Assert.That(ex!.Message, Does.Contain("the resize of t").And.Contain("has not moved from Snapshot:3/8"));
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)));
+    }
+
+    /// <summary>A named holder whose progress keeps moving outlasts the holder stall window.</summary>
+    [Test]
+    public async Task A_wait_on_an_advancing_named_holder_does_not_stall()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var applied = 0;
+
+        var done = await ContractWait.SucceededWhileAdvancingAsync(
+            "the self-test operation",
+            () => Task.FromResult<LatticeOperationStatus?>(clock.Elapsed > Stall * 3
+                ? Status(LatticeOperationState.Succeeded, 1)
+                : Waiting()),
+            Stall,
+            TimeSpan.FromMinutes(1),
+            externalWait: Wait(TimeSpan.FromMinutes(1), () => "the resize of t", () => $"Bootstrap:0/1:bootstrap={++applied}"));
+
+        Assert.That(done.State, Is.EqualTo(LatticeOperationState.Succeeded));
+    }
+
+    /// <summary>An unreadable holder poll does not restart the alias ceiling (#6593).</summary>
+    [Test]
+    public void An_unreadable_holder_poll_does_not_restart_the_ceiling()
+    {
+        var polls = 0;
+        var wait = new ContractWait.ExternalWait(
+            "waiting",
+            Stall,
+            () => ++polls % 2 == 0
+                ? throw new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "slow"))
+                : Task.FromResult<string?>("the resize of t"));
+
+        var ex = Assert.ThrowsAsync<TimeoutException>(() => ContractWait.SucceededWhileAdvancingAsync(
+            "the self-test operation",
+            () => Task.FromResult<LatticeOperationStatus?>(Waiting()),
+            TimeSpan.FromMinutes(1),
+            TimeSpan.FromMinutes(1),
+            externalWait: wait));
+
+        Assert.That(ex!.Message, Does.Contain("waited in waiting").And.Contain("the resize of t"));
+    }
+
+    /// <summary>A budgeted step still running when the budget runs out fails naming that step (#6593).</summary>
+    [Test]
+    public async Task A_budget_overrun_names_the_step_it_was_waiting_on()
+    {
+        var budget = new ContractBudget("the self-test chapter", Stall);
+        await budget.StepAsync("a quick step", () => Task.CompletedTask);
+
+        var ex = Assert.ThrowsAsync<TimeoutException>(() => budget.StepAsync("the stuck step", () => Task.Delay(Timeout.Infinite)));
+
+        Assert.That(ex!.Message, Does.Contain("the self-test chapter").And.Contain("still waiting on the stuck step"));
+    }
+
     private static LatticeOperationStatus Status(LatticeOperationState state, long units) => new()
     {
         OperationId = "op",
