@@ -822,7 +822,8 @@ internal sealed partial class BPlusLeafGrain
                 // A marked LWW prepare is applied at its own stamp (issue #4522,
                 // below), never at terminalStamp, so it must not pull
                 // terminalStamp: only unmarked keys and CRDT folds use it.
-                if (IsMarkedLwwPrepare(transactionId, kvp.Key, deltaBucket))
+                if (IsMarkedLwwPrepare(transactionId, kvp.Key, deltaBucket)
+                    || IsUnmarkedPrepareSupersededByMarkedDrain(transactionId, kvp.Key))
                     continue;
                 anyUsesTerminalStamp = true;
 
@@ -944,8 +945,16 @@ internal sealed partial class BPlusLeafGrain
                 {
                     if (!IsRowAtOrAboveOriginalStamp(kvp.Key, kvp.Value.Timestamp))
                         StoreAtOriginalStamp(kvp.Key, kvp.Value);
+                    RecordUnmarkedPreparesSupersededBy(transactionId, kvp.Key, kvp.Value.Timestamp);
                     continue;
                 }
+
+                // Issue #6579: a later saga's marked drain already settled this
+                // key past this unmarked prepare; draining it would overwrite the
+                // newer value (its row may be migrated, which the guard below
+                // exempts).
+                if (IsUnmarkedPrepareSupersededByMarkedDrain(transactionId, kvp.Key))
+                    continue;
 
                 // Orphan-drain guard. Under an online reshard, a saga's
                 // shadow-forwarded prepare can land on a destination
@@ -1762,7 +1771,9 @@ internal sealed partial class BPlusLeafGrain
     /// <item><description>
     /// An unmarked prepare keeps the pre-#4522 drain: a newer, non-migrated row
     /// means the drain skips the prepare, so the prepare can never become the
-    /// key's visible value whatever its saga's outcome.
+    /// key's visible value whatever its saga's outcome. It is also superseded,
+    /// migrated row or not, once a later saga's marked drain settled the key
+    /// above its stamp (issue #6579), since its drain then skips it too.
     /// </description></item>
     /// </list>
     /// A CRDT-delta prepare is folded into the row rather than LWW-merged, so the
@@ -1780,6 +1791,9 @@ internal sealed partial class BPlusLeafGrain
 
         if (IsPrepareStampOriginal(txid, key))
             return row.Timestamp.CompareTo(value.Timestamp) >= 0;
+
+        if (IsUnmarkedPrepareSupersededByMarkedDrain(txid, key))
+            return true;
 
         if (row.IsMigrated)
             return false;
