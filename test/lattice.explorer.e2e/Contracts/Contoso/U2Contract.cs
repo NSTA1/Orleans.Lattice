@@ -298,6 +298,64 @@ public sealed class U2Contract() : ChapterContract("U2")
             what, () => schema.GetSchemaOperationStatusAsync(migration.OperationId), aliasWait, MigrationBounds);
     }
 
+    /// <summary>
+    /// The bounds on the migration U2.6 starts from the Explorer in the storyline. It runs right
+    /// after U2.3's remediation cut <c>factory-orders</c> over, while the views rebuild onto the
+    /// new copy and the WAL drains, so its Build is refused and retried for minutes: in run
+    /// 48573686144 it started at 15:40:51 and cut over at 15:52:27, 11.6 minutes later, past
+    /// <see cref="MigrationBounds"/>' ceiling while it kept advancing. Stall and convergence keep
+    /// their <see cref="MigrationBounds"/> values, so a migration that stops still fails fast;
+    /// only the hang guard is wider.
+    /// </summary>
+    internal static readonly (TimeSpan Stall, TimeSpan Convergence, TimeSpan Ceiling) StoryMigrationBounds =
+        (MigrationBounds.Stall, MigrationBounds.Convergence, TimeSpan.FromMinutes(16));
+
+    /// <summary>How long the migration a person started may take to appear in the operation list.</summary>
+    private static readonly TimeSpan StartedOperationPatience = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Waits for the migration of <paramref name="treeId"/> that a person started from the
+    /// Explorer at or after <paramref name="startedAfter"/> to succeed while it advances and
+    /// converges, under <see cref="StoryMigrationBounds"/>. The Explorer's status line says only
+    /// that the operation is running, so the harness judges its health from the operation's
+    /// phase and units over the Schema API instead of from how long the line reads the same.
+    /// </summary>
+    /// <param name="schema">The Schema API.</param>
+    /// <param name="admin">The Tree Admin API, for the alias wait.</param>
+    /// <param name="treeId">The migrated tree.</param>
+    /// <param name="startedAfter">When the person pressed Start migration.</param>
+    /// <param name="what">The migration, for messages.</param>
+    public static async Task AwaitStartedMigrationAsync(
+        Orleans.Lattice.Api.Schema.Grpc.LatticeSchemaApiGrpcClient schema,
+        Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin,
+        string treeId,
+        DateTimeOffset startedAfter,
+        string what)
+    {
+        string? operationId = null;
+        await ContractWait.UntilAsync($"{what} to appear among the schema operations", async () =>
+        {
+            Orleans.Lattice.Api.Operations.LatticeOperationPage page;
+            try
+            {
+                page = await schema.ListSchemaOperationsAsync(new Orleans.Lattice.Api.Operations.LatticeOperationListRequest { PageSize = 50 });
+            }
+            catch (Exception ex) when (ex is Grpc.Core.RpcException or TimeoutException)
+            {
+                return false;
+            }
+
+            operationId = page.Operations.FirstOrDefault(operation =>
+                operation.Kind == Orleans.Lattice.Schema.SchemaOperationKinds.Migration
+                && operation.Scope.TreeIds.Contains(treeId)
+                && operation.StartedAtUtc >= startedAfter - TimeSpan.FromMinutes(1))?.OperationId;
+            return operationId is not null;
+        }, StartedOperationPatience);
+
+        await AwaitMigrationAsync(
+            what, () => schema.GetSchemaOperationStatusAsync(operationId!), AliasWaitOn(admin, treeId), StoryMigrationBounds);
+    }
+
     /// <summary>Waits for a migration to succeed while it advances and converges, under <paramref name="bounds"/>.</summary>
     /// <param name="what">The migration, for messages.</param>
     /// <param name="status">Reads the migration's status.</param>
