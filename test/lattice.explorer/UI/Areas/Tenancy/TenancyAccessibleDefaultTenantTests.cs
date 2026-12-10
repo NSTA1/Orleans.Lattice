@@ -72,6 +72,34 @@ public sealed class TenancyAccessibleDefaultTenantTests : TenancyTestContext
         Assert.That(context.ActiveTenant, Is.EqualTo(ExplorerTenantId.Default));
     }
 
+    [Test]
+    public async Task A_caller_whose_every_tenant_is_suspended_is_offered_those_tenants()
+    {
+        Cluster.Tenants["acme"].Status = TenantLifecycleStatus.Suspended;
+        Cluster.WithTenant("globex", TenantLifecycleStatus.Suspended);
+        UseTenancyAs(isOperator: false);
+        var source = new TenancyAccessibleTenantSource(Catalog, null);
+
+        var tenants = await source.GetAccessibleTenantsAsync();
+
+        Assert.That(tenants.Select(tenant => tenant.Value), Is.EqualTo(new[] { "acme", "globex" }));
+    }
+
+    [Test]
+    public async Task The_identity_resolver_lands_an_admin_of_only_a_suspended_tenant_on_that_tenant()
+    {
+        UseTenancyAs(isOperator: false);
+        Cluster.Tenants["acme"].Status = TenantLifecycleStatus.Suspended;
+        var context = new ExplorerTenantContext();
+        var view = new ExplorerTenantView(context, new StubGate(false));
+        var resolver = new DefaultExplorerTenantIdentityResolver(view, Auth, context, new TenancyAccessibleTenantSource(Catalog, context));
+
+        await resolver.ResolveAsync();
+
+        Assert.That(context.ActiveTenant, Is.EqualTo(new ExplorerTenantId("acme")),
+            "scoping to the reserved default instead would resolve the tenant's own address to Not found");
+    }
+
     private sealed class StubGate(bool isOperator) : IExplorerTenantOperatorGate
     {
         public ValueTask<bool> IsPlatformOperatorAsync(CancellationToken cancellationToken = default) => new(isOperator);
