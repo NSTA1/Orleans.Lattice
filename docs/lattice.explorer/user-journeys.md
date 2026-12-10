@@ -252,10 +252,9 @@ At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/is
 | [#6381](https://github.com/NSTA1/Orleans.Lattice/issues/6381) | `Journeys/C1/IncidentAndRecoveryStory.cs` | Reverting a restore under load times out in the per-shard redirect state-write fan-out. |
 | [#6382](https://github.com/NSTA1/Orleans.Lattice/issues/6382) | `Journeys/T3/T3Journey.cs` (two sites) | A grantee member cannot list its received grants, so the shared rows are missing. |
 | [#6384](https://github.com/NSTA1/Orleans.Lattice/issues/6384) | `Contracts/Contoso/A8Contract.cs` | A shrink reshard under load stalls because its consolidation folds time out behind shard-root purges and merges. |
-| [#6386](https://github.com/NSTA1/Orleans.Lattice/issues/6386) | `Journeys/T3/T3Journey.cs` | The reserved `t/` namespace guard refuses a grantee's write before the tenant gate admits it. |
 | [#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398) | `Journeys/T4/T4Journey.cs` | An operator inside a tenant cannot read the tenant's group and rule history. |
 
-That is seven wrapper sites across six issues. The authoritative list for any
+That is six wrapper sites across five issues. The authoritative list for any
 run is the one `PendingWrapperGateTests` publishes in that run's job summary.
 
 ## Phase 2

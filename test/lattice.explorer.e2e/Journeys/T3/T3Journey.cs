@@ -213,7 +213,7 @@ public sealed class T3Journey : JourneyChapter
             }
         });
 
-        await steps.RunAsync(7, "hal adds Write; gia's edit is refused until #6386 is fixed", async () =>
+        await steps.RunAsync(7, "hal adds Write; gia edits acme's inventory", async () =>
         {
             var rules = new RulesPage(hal);
             await hal.Shell.GotoAsync("/access");
@@ -231,14 +231,9 @@ public sealed class T3Journey : JourneyChapter
                 await entry.OpenAsync(sharedTree, item.Key);
                 var dialog = await entry.EditAsync(System.Text.Encoding.UTF8.GetString(item.Value));
                 await dialog.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
-                await new KnownDefect("#6386", "the reserved t/ namespace guard refuses a grantee's write before the tenant gate admits it").ReproducesAsync(async () =>
-                {
-                    await Expect(dialog.GetByRole(AriaRole.Alert)).ToContainTextAsync("could not write this key");
-                    await Expect(gia.Shell.Toasts).ToHaveCountAsync(0);
-                });
-                await steps.ShotAsync(gia, "written", "gia's edit to acme's tree is refused until #6386 is fixed");
-                await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+                await Expect(gia.Shell.Toasts).ToContainTextAsync([$"Entry {item.Key} saved."]);
                 await Expect(dialog).ToHaveCountAsync(0);
+                await steps.ShotAsync(gia, "written", "gia saves an edit to acme's tree");
             }
         });
 

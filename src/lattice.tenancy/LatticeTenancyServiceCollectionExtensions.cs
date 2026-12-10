@@ -280,6 +280,11 @@ public static class LatticeTenancyServiceCollectionExtensions
             ServiceDescriptor.Singleton<ITenantGateEnforcer>(
                 sp => sp.GetRequiredService<TenantGateEnforcer>()));
 
+        // Signal to the core reserved-namespace guards that a cross-tenant
+        // crossing is now decided by the tenant gate against delegated grants
+        // (issue #6386). Without this marker the guards deny every crossing.
+        builder.Services.TryAddSingleton<LatticeTenantCrossingEnforcementMarker>();
+
         // Replace the core null tenant-context and enumeration seams with the
         // active implementations. Both are declared in core with a no-op default
         // so a non-tenancy cluster pays nothing, and both document that "the

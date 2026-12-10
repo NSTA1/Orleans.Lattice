@@ -18,14 +18,39 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// surface, mirroring the <c>sys-</c> system-data guard. The guard sits only on
 /// the write surface (reads are never gated) and is suppressed under a
 /// <see cref="LatticeAccessGateContext.EnterSystemOrigin"/> scope so the tenancy
-/// layer's internally-composed routing is unaffected.
+/// layer's internally-composed routing is unaffected. A write to another tenant's
+/// <c>t/</c> tree while a tenant is active is a crossing (issue #6386): it is
+/// handed to the tenant gate when one is registered, and otherwise denied with
+/// <see cref="LatticeAuthorizationDeniedException"/>.
 /// </summary>
 [TestFixture]
 public class LatticeGrainTenantTreeGuardTests
 {
     private const string TenantTreeId = "t/contoso/orders";
 
-    private static (LatticeGrain grain, IGrainFactory factory) CreateGrain(string treeId)
+    /// <summary>A gate that allows every request, standing in for an Active delegated Write grant.</summary>
+    private sealed class AllowingGate : ILatticeAccessGate
+    {
+        public int CallCount { get; private set; }
+
+        public ValueTask<LatticeAccessDecision> AuthorizeAsync(
+            in LatticeAccessRequest request, CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return new(LatticeAccessDecision.Allow());
+        }
+    }
+
+    /// <summary>A gate that denies every request, standing in for a crossing with no grant.</summary>
+    private sealed class DenyingGate : ILatticeAccessGate
+    {
+        public ValueTask<LatticeAccessDecision> AuthorizeAsync(
+            in LatticeAccessRequest request, CancellationToken cancellationToken = default)
+            => new(LatticeAccessDecision.Deny("no delegated grant"));
+    }
+
+    private static (LatticeGrain grain, IGrainFactory factory) CreateGrain(
+        string treeId, ILatticeAccessGate? gate = null, bool crossingEnforced = false)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("lattice", treeId));
@@ -42,6 +67,17 @@ public class LatticeGrainTenantTreeGuardTests
 
         var optionsResolver = TestOptionsResolver.ForFactory(grainFactory);
         var services = Substitute.For<IServiceProvider>();
+        if (gate is not null)
+        {
+            services.GetService(typeof(ILatticeAccessGate)).Returns(gate);
+        }
+
+        if (crossingEnforced)
+        {
+            services.GetService(typeof(LatticeTenantCrossingEnforcementMarker))
+                .Returns(new LatticeTenantCrossingEnforcementMarker());
+        }
+
         var grain = new LatticeGrain(context, grainFactory, optionsMonitor, optionsResolver, services, NullLogger<LatticeGrain>.Instance);
         return (grain, grainFactory);
     }
@@ -183,15 +219,90 @@ public class LatticeGrainTenantTreeGuardTests
     // ----- but only that tenant's own namespace -----
 
     [Test]
-    public void SetAsync_rejects_another_tenants_id_while_a_tenant_is_active()
+    public void SetAsync_denies_another_tenants_id_while_a_tenant_is_active_without_a_tenant_gate()
     {
         // Acting as one tenant must never let a caller name another tenant's
-        // namespace: the ownership exit is an equality check, not a t/ bypass.
+        // namespace: with no tenancy gate to decide the crossing it is refused,
+        // and refused as an authorization denial rather than a namespace misuse
+        // (issue #6386), so the caller sees the same error a gate denial yields.
         var (grain, factory) = CreateGrain(TenantTreeId);
         var shardRoot = Substitute.For<IShardRootGrain>();
         factory.GetGrain<IShardRootGrain>(Arg.Any<string>(), Arg.Any<string>()).Returns(shardRoot);
 
         using var _ = LatticeActiveTenantContext.With(TenantId.Parse("globex"));
+
+        var ex = Assert.ThrowsAsync<LatticeAuthorizationDeniedException>(() => grain.SetAsync("k", [1]));
+        Assert.That(ex!.TreeId, Is.EqualTo(TenantTreeId));
+    }
+
+    // ----- A crossing the tenant gate decides is admitted or denied by that gate (#6386) -----
+
+    [Test]
+    public void SetAsync_admits_another_tenants_id_when_the_tenant_gate_allows_the_crossing()
+    {
+        // An Active delegated Write grant on the owner is exactly the gate's
+        // allow; the reserved-namespace guard must hand the crossing to it rather
+        // than refuse it outright, or a delegated write can never succeed.
+        var gate = new AllowingGate();
+        var (grain, factory) = CreateGrain(TenantTreeId, gate, crossingEnforced: true);
+        var shardRoot = Substitute.For<IShardRootGrain>();
+        factory.GetGrain<IShardRootGrain>(Arg.Any<string>(), Arg.Any<string>()).Returns(shardRoot);
+
+        using var _ = LatticeActiveTenantContext.With(TenantId.Parse("globex"));
+
+        Assert.DoesNotThrowAsync(() => grain.SetAsync("k", [1]));
+        Assert.That(gate.CallCount, Is.GreaterThan(0), "the crossing must be decided by the gate");
+    }
+
+    [Test]
+    public void SetAsync_denies_another_tenants_id_when_the_tenant_gate_refuses_the_crossing()
+    {
+        var (grain, factory) = CreateGrain(TenantTreeId, new DenyingGate(), crossingEnforced: true);
+        var shardRoot = Substitute.For<IShardRootGrain>();
+        factory.GetGrain<IShardRootGrain>(Arg.Any<string>(), Arg.Any<string>()).Returns(shardRoot);
+
+        using var _ = LatticeActiveTenantContext.With(TenantId.Parse("globex"));
+
+        Assert.ThrowsAsync<LatticeAuthorizationDeniedException>(() => grain.SetAsync("k", [1]));
+    }
+
+    [Test]
+    public void SetAsync_denies_a_crossing_when_the_marker_is_present_but_no_real_gate_is_registered()
+    {
+        // Tenancy registered without an auth add-on leaves only the permissive
+        // null gate, which would allow anything: the crossing is undecidable and
+        // must fail closed rather than be waved through.
+        var (grain, factory) = CreateGrain(TenantTreeId, crossingEnforced: true);
+        var shardRoot = Substitute.For<IShardRootGrain>();
+        factory.GetGrain<IShardRootGrain>(Arg.Any<string>(), Arg.Any<string>()).Returns(shardRoot);
+
+        using var _ = LatticeActiveTenantContext.With(TenantId.Parse("globex"));
+
+        Assert.ThrowsAsync<LatticeAuthorizationDeniedException>(() => grain.SetAsync("k", [1]));
+    }
+
+    [Test]
+    public void SetAsync_denies_a_crossing_when_a_gate_is_registered_without_the_tenant_marker()
+    {
+        // A non-tenancy gate does not resolve delegated grants, so an allow from
+        // it is not a tenant-gate decision and must not admit the crossing.
+        var gate = new AllowingGate();
+        var (grain, factory) = CreateGrain(TenantTreeId, gate);
+        var shardRoot = Substitute.For<IShardRootGrain>();
+        factory.GetGrain<IShardRootGrain>(Arg.Any<string>(), Arg.Any<string>()).Returns(shardRoot);
+
+        using var _ = LatticeActiveTenantContext.With(TenantId.Parse("globex"));
+
+        Assert.ThrowsAsync<LatticeAuthorizationDeniedException>(() => grain.SetAsync("k", [1]));
+        Assert.That(gate.CallCount, Is.Zero);
+    }
+
+    [Test]
+    public void A_tenant_gate_does_not_unlock_a_tenant_id_when_no_tenant_is_active()
+    {
+        // No active tenant means there is no crossing to decide: the namespace
+        // stays uncreatable exactly as before, even with a tenant gate present.
+        var (grain, _) = CreateGrain(TenantTreeId, new AllowingGate(), crossingEnforced: true);
 
         Assert.ThrowsAsync<LatticeReservedTreeNamespaceException>(() => grain.SetAsync("k", [1]));
     }

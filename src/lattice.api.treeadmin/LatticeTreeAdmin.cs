@@ -59,6 +59,7 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
     private readonly LatticeOperationRunner? _operationRunner;
     private readonly RuntimeViewProjectionProviderCatalog? _viewProviders;
     private readonly ILatticeAdminAuditTrail? _audit;
+    private readonly LatticeTenantCrossingEnforcementMarker? _crossingMarker;
 
     /// <summary>Initializes a new <see cref="LatticeTreeAdmin"/>.</summary>
     /// <param name="schemaControl">
@@ -119,6 +120,16 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
     /// view factory by <c>AddLatticeViews</c>, or <c>null</c> when the materialised-view
     /// subsystem is not enabled. When <c>null</c> the provider listing is empty.
     /// </param>
+    /// <param name="auditTrail">
+    /// The optional administrative audit trail, or <c>null</c> when none is registered.
+    /// </param>
+    /// <param name="crossingMarker">
+    /// The tenancy layer's crossing-enforcement marker, or <c>null</c> when no tenancy
+    /// add-on is registered. When present (and a real access gate is registered) a
+    /// caller-supplied id in another tenant's <c>t/{tenant}/</c> namespace is handed to
+    /// the authorizer, which decides it against the owner's delegated grants; when
+    /// absent such an id is denied fail-closed.
+    /// </param>
     /// <exception cref="ArgumentNullException">A required dependency is <c>null</c>.</exception>
     public LatticeTreeAdmin(
         ILatticeSchemaControl schemaControl,
@@ -133,7 +144,8 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
         ITenantAdmissionController? admission = null,
         LatticeOperationRunner? operationRunner = null,
         RuntimeViewProjectionProviderCatalog? viewProviders = null,
-        ILatticeAdminAuditTrail? auditTrail = null)
+        ILatticeAdminAuditTrail? auditTrail = null,
+        LatticeTenantCrossingEnforcementMarker? crossingMarker = null)
     {
         ArgumentNullException.ThrowIfNull(schemaControl);
         ArgumentNullException.ThrowIfNull(grainFactory);
@@ -153,6 +165,7 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
         _operationRunner = operationRunner;
         _viewProviders = viewProviders;
         _audit = auditTrail;
+        _crossingMarker = crossingMarker;
     }
 
     /// <summary>
@@ -2605,7 +2618,12 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
     /// catalogued, permanently unusable tree inside another tenant's namespace. A
     /// composed id whose owner IS the active tenant is allowed through unchanged,
     /// which is exactly what the facade's own composition produces, so a tenant
-    /// caller naming its own tree by its unqualified name passes cleanly.
+    /// caller naming its own tree by its unqualified name passes cleanly. A
+    /// well-formed id owned by a different tenant than the active one is a
+    /// cross-tenant crossing rather than a namespace misuse: it passes to the
+    /// authorizer only when the tenancy gate will decide it against the owner's
+    /// delegated grants, and is otherwise refused with
+    /// <see cref="LatticeAuthorizationDeniedException"/> (issue #6386).
     /// </remarks>
     /// <param name="treeId">The (already tenant-composed) tree id to guard.</param>
     /// <param name="paramName">
@@ -2613,7 +2631,7 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
     /// second tree id (an alias target, a snapshot destination) reports the
     /// rejection against the right argument.
     /// </param>
-    private static void ThrowIfReserved(string treeId, string paramName = "treeId")
+    private void ThrowIfReserved(string treeId, string paramName = "treeId")
     {
         if (treeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
         {
@@ -2634,6 +2652,24 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
             && owner.Tenant.Equals(activeTenant))
         {
             return;
+        }
+
+        // A well-formed id owned by another tenant than the active one is a
+        // cross-tenant crossing (issue #6386). It is handed to the authorizer that
+        // every verb consults next only when that gate will decide it against the
+        // owner's delegated grants (tenancy marker registered, real gate, not
+        // bypassed); otherwise it is denied here, fail-closed, as an authorization
+        // failure. Mirrors the data plane's LatticeGrain reserved-namespace guard.
+        if (LatticeTenantCrossingGuard.IsCrossing(treeId))
+        {
+            if (_crossingMarker is not null
+                && _authorizer.IsGateActive
+                && !LatticeAccessGateContext.IsGateBypassed)
+            {
+                return;
+            }
+
+            throw LatticeTenantCrossingGuard.CreateUndecidableCrossingDenial(treeId, LatticeOperation.Admin);
         }
 
         throw new ArgumentException(
