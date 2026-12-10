@@ -117,6 +117,9 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
     /// </summary>
     private long? _drainStartTimestamp;
 
+    // The retry policy the running drain resolved; null outside a drain.
+    private (int MaxAttempts, TimeSpan InitialDelay, TimeSpan MaxDelay, Func<Exception, bool> Classifier)? _drainRetryPolicy;
+
     /// <summary>
     /// The snapshot drain started by a phase tick and still running, or
     /// <see langword="null"/>. The drain is started and observed rather than
@@ -1547,24 +1550,35 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         // retry. The grain-local loop below preserves
         // TaskScheduler.Current across every awaiter via the existing
         // ConfigureAwait(true) convention used throughout this grain.
-        var (maxAttempts, initial, max, classifier) = ResolveRetryPolicy();
+        var policy = ResolveRetryPolicy();
+        var (maxAttempts, initial, max, classifier) = policy;
 
-        for (var attempt = 1; ; attempt++)
+        // Shared with the per-record apply retry so a drain resolves the policy
+        // (and allocates its classifier closure) once, not once per entry.
+        _drainRetryPolicy = policy;
+        try
         {
-            try
+            for (var attempt = 1; ; attempt++)
             {
-                await DrainSnapshotOnceAsync(CancellationToken.None).ConfigureAwait(true);
-                return;
-            }
-            catch (Exception ex) when (attempt < maxAttempts
-                && (ex is LatticeBootstrapEntryDeferredException || classifier(ex)))
-            {
-                var delay = ComputeBackoff(attempt, initial, max);
-                if (delay > TimeSpan.Zero)
+                try
                 {
-                    await Task.Delay(delay).ConfigureAwait(true);
+                    await DrainSnapshotOnceAsync(CancellationToken.None).ConfigureAwait(true);
+                    return;
+                }
+                catch (Exception ex) when (attempt < maxAttempts
+                    && (ex is LatticeBootstrapEntryDeferredException || classifier(ex)))
+                {
+                    var delay = ComputeBackoff(attempt, initial, max);
+                    if (delay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(delay).ConfigureAwait(true);
+                    }
                 }
             }
+        }
+        finally
+        {
+            _drainRetryPolicy = null;
         }
     }
 
@@ -2484,7 +2498,40 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
         }
     }
 
+    /// <summary>
+    /// Applies one bootstrap record, retrying a classified-transient fault of
+    /// that single apply in place under the
+    /// <see cref="LatticeReplicationOptions.BootstrapTransientRetry"/> budget
+    /// before failing the drain attempt (issue #6585). Without this, one
+    /// timed-out apply on a loaded cluster abandoned the whole attempt and
+    /// re-exported and re-drained the full snapshot from its first entry, so a
+    /// slow but progressing bootstrap could restart for minutes and hold the
+    /// peer's re-seed open. Re-applying the record is a no-op under per-key LWW.
+    /// A deferral or a tenant-isolation refusal is not retried here.
+    /// </summary>
     private async Task<ApplyResult> ApplyBootstrapRecordAsync(WalRecord record, CancellationToken cancellationToken)
+    {
+        var (maxAttempts, initial, max, classifier) = _drainRetryPolicy ?? ResolveRetryPolicy();
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await ApplyBootstrapRecordOnceAsync(record, cancellationToken).ConfigureAwait(true);
+            }
+            catch (Exception ex) when (attempt < maxAttempts
+                && !cancellationToken.IsCancellationRequested
+                && classifier(ex))
+            {
+                var delay = ComputeBackoff(attempt, initial, max);
+                if (delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(true);
+                }
+            }
+        }
+    }
+
+    private async Task<ApplyResult> ApplyBootstrapRecordOnceAsync(WalRecord record, CancellationToken cancellationToken)
     {
         using var shadowRouteScope = state.State.UseShadowCopy
             ? LatticeBootstrapShadowRouteContext.BeginScope(
