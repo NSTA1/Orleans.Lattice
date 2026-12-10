@@ -21,7 +21,10 @@ public enum LatticeReplayAdmissionClass
     /// request - an index key walk, a re-derivation sweep, a bulk re-embed.
     /// Admitted to the replay-permit queue at a shallower depth than
     /// <see cref="Interactive"/>, so a bulk fan-out cannot fill the queue an
-    /// interactive read has to enter.
+    /// interactive read has to enter. A bulk waiter also yields a freed permit
+    /// to any queued interactive waiter, and its wait is excluded from the
+    /// saturation signal, so a background backlog cannot refuse interactive
+    /// work (issue #6596).
     /// </summary>
     Bulk = 1,
 }

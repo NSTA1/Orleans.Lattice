@@ -246,6 +246,14 @@ internal sealed partial class BPlusLeafGrain
     private static int _retainedReplayWaiters;
 
     /// <summary>
+    /// Interactive replay gate waits currently pending on this silo, ordinary
+    /// and retained alike (issue #6596). A Bulk wait that acquires a permit
+    /// while this is positive hands the permit back and requeues behind them,
+    /// so background replays never hold the gate ahead of foreground ones.
+    /// </summary>
+    private static int _queuedInteractiveReplayWaiters;
+
+    /// <summary>
     /// Exponentially-weighted mean of the <b>observed</b> permit queue wait, in
     /// <see cref="TimeSpan"/> ticks, updated as each wait terminates by either
     /// route. Zero until the first wait terminates.
@@ -672,6 +680,7 @@ internal sealed partial class BPlusLeafGrain
             _replayProcessCpu = RealProcessCpu;
             Volatile.Write(ref _queuedReplayPermitWaiters, 0);
             Volatile.Write(ref _retainedReplayWaiters, 0);
+            Volatile.Write(ref _queuedInteractiveReplayWaiters, 0);
             Volatile.Write(ref RetainedReplayFaultForTest, null);
             Interlocked.Increment(ref _replayGateGeneration);
             RetainedReplayMaxAgeForTest = null;
@@ -2198,6 +2207,7 @@ internal sealed partial class BPlusLeafGrain
         // No-progress still needs depth: quietness alone must not refuse a new
         // burst. A disabled bound and an empty queue retain unconditional admission.
         var admissionClass = LatticeReplayAdmissionContext.Current;
+        var bulk = admissionClass == LatticeReplayAdmissionClass.Bulk;
         var retention = ThrowIfReplayAdmissionRefused(options, admissionClass, sideEffectFree: false);
         var retentionHandedOff = false;
 
@@ -2291,11 +2301,11 @@ internal sealed partial class BPlusLeafGrain
 
                         try
                         {
-                            await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+                            await WaitReplayPermitByClassAsync(gate, admissionClass, cancellationToken).ConfigureAwait(true);
                         }
                         catch (OperationCanceledException)
                         {
-                            RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled);
+                            RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled, excludeFromWaitMean: bulk);
                             throw;
                         }
                     }
@@ -2304,7 +2314,7 @@ internal sealed partial class BPlusLeafGrain
                         _replayParkedForPermit = false;
                     }
 
-                    RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitAcquired);
+                    RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitAcquired, excludeFromWaitMean: bulk);
                 }
             }
             finally
@@ -2328,6 +2338,71 @@ internal sealed partial class BPlusLeafGrain
 
         _replayAdmissionPhase = ReplayAdmissionPhase.HoldsPermit;
         return gate;
+    }
+
+    /// <summary>
+    /// Waits for a replay permit according to the caller's admission class
+    /// (issue #6596). An Interactive wait registers in
+    /// <see cref="_queuedInteractiveReplayWaiters"/> for its duration. A Bulk
+    /// wait that acquires while Interactive waits are pending returns the permit
+    /// and requeues at the tail of the gate's FIFO, so the permit rotates past
+    /// queued Bulk waits to the first Interactive one.
+    /// </summary>
+    /// <remarks>
+    /// Without this, Bulk only ever gave way at admission: once queued, a
+    /// background replay (a view maintainer, a reconciler, a remediation sweep)
+    /// held its FIFO place ahead of every foreground replay that arrived after
+    /// it, and a reactivation storm of background leaves filled the
+    /// Interactive queue bound and refused the foreground leaf outright.
+    /// Permit accounting stays exact: each pass returns exactly the permit it
+    /// took before waiting again, and a wait that ends cancelled holds none. A
+    /// re-wait that completes synchronously found nobody queued (the stale count
+    /// of an Interactive wait about to deregister, or one on a replaced gate), so
+    /// the Bulk wait keeps the permit rather than spin.
+    /// </remarks>
+    internal static async Task WaitReplayPermitByClassAsync(
+        SemaphoreSlim gate, LatticeReplayAdmissionClass admissionClass, CancellationToken cancellationToken)
+    {
+        if (admissionClass != LatticeReplayAdmissionClass.Bulk)
+        {
+            Interlocked.Increment(ref _queuedInteractiveReplayWaiters);
+            try
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _queuedInteractiveReplayWaiters);
+            }
+
+            return;
+        }
+
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        while (Volatile.Read(ref _queuedInteractiveReplayWaiters) > 0)
+        {
+            gate.Release();
+            var requeued = gate.WaitAsync(cancellationToken);
+            if (requeued.IsCompletedSuccessfully)
+                return;
+
+            await requeued.ConfigureAwait(true);
+        }
+    }
+
+    /// <summary>
+    /// Folds one finished permit wait into the saturation state. A wait excluded
+    /// from the mean - a Bulk or retained wait, which yields to Interactive ones
+    /// by design and so can wait arbitrarily long while the gate serves
+    /// foreground work - still stamps queue progress when it acquires, but never
+    /// moves the wait-mean arm that refuses Interactive activations (issue #6596).
+    /// </summary>
+    internal static void NoteReplayPermitQueueWaitByClass(TimeSpan elapsed, bool acquired, bool excludeFromWaitMean)
+    {
+        if (!excludeFromWaitMean)
+            NoteReplayPermitQueueWait(elapsed, acquired);
+        else if (acquired)
+            Volatile.Write(ref _lastReplayPermitProgress, Stopwatch.GetTimestamp());
     }
 
     /// <summary>
@@ -3872,19 +3947,17 @@ internal sealed partial class BPlusLeafGrain
     /// </remarks>
     /// <param name="queuedAt">The <see cref="Stopwatch.GetTimestamp"/> reading taken as the wait began.</param>
     /// <param name="outcome">Whether the wait ended in acquisition or cancellation.</param>
-    /// <param name="retained">
-    /// Whether the wait was retained (issue #6006). A retained wait is recorded
-    /// on the histogram but never folded into the wait-arm mean: it is the
-    /// longest wait by construction, and feeding it back would raise the mean
-    /// and refuse more.
+    /// <param name="excludeFromWaitMean">
+    /// Whether the wait is recorded on the histogram but never folded into the
+    /// wait-arm mean. True for a retained wait (issue #6006), which is the
+    /// longest wait by construction, and for a Bulk wait (issue #6596), which
+    /// yields to every Interactive one; feeding either back would raise the
+    /// mean and refuse Interactive work over waits it never experiences.
     /// </param>
-    private void RecordReplayPermitQueueWait(long queuedAt, KeyValuePair<string, object?> outcome, bool retained = false)
+    private void RecordReplayPermitQueueWait(long queuedAt, KeyValuePair<string, object?> outcome, bool excludeFromWaitMean = false)
     {
         var elapsed = Stopwatch.GetElapsedTime(queuedAt);
-        if (!retained)
-            NoteReplayPermitQueueWait(elapsed, acquired: outcome.Equals(LatticeMetrics.PermitQueueWaitAcquired));
-        else if (outcome.Equals(LatticeMetrics.PermitQueueWaitAcquired))
-            Volatile.Write(ref _lastReplayPermitProgress, Stopwatch.GetTimestamp());
+        NoteReplayPermitQueueWaitByClass(elapsed, outcome.Equals(LatticeMetrics.PermitQueueWaitAcquired), excludeFromWaitMean);
 
         // Tagged from the values cached before the wait: this runs after the
         // permit is taken, when a state read on an invalidated activation would
