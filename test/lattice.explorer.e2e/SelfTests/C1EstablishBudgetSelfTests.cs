@@ -12,8 +12,11 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.SelfTests;
 [Category("EndToEnd")]
 public sealed class C1EstablishBudgetSelfTests
 {
-    /// <summary>The chapters a C3 or C4 case establishes around C1, as an upper estimate.</summary>
-    private static readonly TimeSpan OtherChapters = TimeSpan.FromMinutes(25);
+    /// <summary>
+    /// The chapters a C3 or C4 case establishes around C1, as an upper estimate: about 12 minutes
+    /// ran before C1 in isolated-c4 (#6630) and C2 to C4 need about 10 more.
+    /// </summary>
+    private static readonly TimeSpan OtherChapters = TimeSpan.FromMinutes(30);
 
     /// <summary>The budget leaves headroom over the establish time a healthy C1 needed.</summary>
     [Test]
