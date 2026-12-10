@@ -117,6 +117,35 @@ public interface ITenantPolicyEngine
     }
 
     /// <summary>
+    /// Validates whether a subject may read the standing (lifecycle status) of
+    /// <paramref name="tenant"/>: a narrow, read-only exception to the active-tenant
+    /// fence that lets a suspended tenant's own admins see that it is suspended. It
+    /// admits exactly the subjects
+    /// <see cref="ValidateActiveTenant(string, IReadOnlyCollection{string}, TenantId)"/>
+    /// would admit were the tenant active - the tenant must be registered, and the
+    /// subject must be an admin by exact id or, while delegated tenant access
+    /// administration is enabled and the tenant is group-aware, a member directly or
+    /// through a group - and ignores only the status test. It authorizes reading
+    /// the tenant's standing and nothing else: the data plane keeps refusing a
+    /// suspended tenant to every subject.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation denies, so an engine written before this member
+    /// existed fails closed rather than admitting a status read it never evaluated.
+    /// </remarks>
+    /// <param name="subjectId">The caller subject id. Must not be <c>null</c>.</param>
+    /// <param name="groupIds">The subject's resolved transitive group ids. Must not be <c>null</c>.</param>
+    /// <param name="tenant">The tenant whose standing is being read.</param>
+    /// <returns>An allow decision, or a denial carrying the reason.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="subjectId"/> or <paramref name="groupIds"/> is <c>null</c>.</exception>
+    TenantAccessDecision ValidateTenantStandingRead(string subjectId, IReadOnlyCollection<string> groupIds, TenantId tenant)
+    {
+        ArgumentNullException.ThrowIfNull(subjectId);
+        ArgumentNullException.ThrowIfNull(groupIds);
+        return TenantAccessDecision.Deny("This tenant policy engine does not evaluate tenant standing reads.");
+    }
+
+    /// <summary>
     /// Resolves whether <paramref name="sourceTenant"/> holds a cross-tenant grant
     /// to perform <paramref name="operation"/> against <paramref name="scope"/> of
     /// <paramref name="targetTenant"/>'s data. A grant matches when the target
