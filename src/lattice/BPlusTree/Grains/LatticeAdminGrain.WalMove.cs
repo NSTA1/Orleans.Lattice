@@ -572,8 +572,8 @@ internal sealed partial class LatticeAdminGrain
                 // Renew the durable fence before every re-quiesce. A renewal never
                 // re-creates a fence that lapsed and was released - the source may
                 // have served appends since - so a lost fence aborts the move here.
-                await registry.RaiseWalMoveFencesAsync(
-                    physicalTreeId, basePin.Version, [partition], moveId, opts.EffectiveQuiesceLease, renew: true);
+                await RenewWalMoveFenceAsync(
+                    registry, physicalTreeId, basePin.Version, partition, moveId, opts.EffectiveQuiesceLease, cancellationToken);
                 var recheck = await wal.QuiesceForMoveAsync(basePin.Version, opts.EffectiveQuiesceLease, cancellationToken);
                 ThrowIfNotQuiesced(recheck, physicalTreeId, partition, basePin.Version, " during convergence");
                 if (recheck.HighestOffsetInclusive <= srcHighest)
@@ -676,6 +676,48 @@ internal sealed partial class LatticeAdminGrain
             $"WAL move of {physicalTreeId}/{partition} aborted{phase}: the source activation resolved placement version "
             + $"{result.ObservedPlacementVersion}, but the coordinator expected {expectedVersion}. The placement changed "
             + "underneath the move; re-read placement and retry.");
+    }
+
+    /// <summary>
+    /// The number of attempts a WAL move makes to renew its durable fence before a
+    /// renewal that keeps timing out aborts the move (issue #6363).
+    /// </summary>
+    internal const int MaxWalMoveFenceRenewalAttempts = 3;
+
+    /// <summary>
+    /// Renews a single-partition move's own durable fence, retrying a renewal call
+    /// that timed out. The registry grain is non-reentrant, so a renewal can queue
+    /// behind slow registry work past the response timeout even though the fence
+    /// is intact. Retrying is safe: renewing the move's own fence is idempotent, a
+    /// fence that was released or taken over is refused with an
+    /// <see cref="InvalidOperationException"/> that is never retried, and the flip
+    /// still requires the move's own fence to be held (issue #6363).
+    /// </summary>
+    private async Task RenewWalMoveFenceAsync(
+        ILatticeRegistry registry,
+        string physicalTreeId,
+        long expectedVersion,
+        int partition,
+        string moveId,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await registry.RaiseWalMoveFencesAsync(
+                    physicalTreeId, expectedVersion, [partition], moveId, lease, renew: true);
+                return;
+            }
+            catch (TimeoutException ex) when (attempt < MaxWalMoveFenceRenewalAttempts && !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Renewing the fence of WAL move {MoveId} of {TreeId}/{Partition} timed out (attempt {Attempt} of {MaxAttempts}); retrying.",
+                    moveId, physicalTreeId, partition, attempt, MaxWalMoveFenceRenewalAttempts);
+            }
+        }
     }
 
     /// <summary>A fresh identity for one WAL move's durable fence.</summary>

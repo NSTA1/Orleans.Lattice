@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **WAL move - Fence renewal timeout no longer fails the move.** A WAL move whose fence renewal times out on a busy registry now retries it a bounded number of times; a refused renewal still aborts. ([#6363](https://github.com/NSTA1/Orleans.Lattice/issues/6363)) (`Orleans.Lattice`)
 - **Operations - Live runners no longer failed as lost.** A long operation on a busy cluster is no longer marked Failed while its runner is still working: a late heartbeat renews its lease, and a lapsed lease fails it only once its silo has left the cluster. ([#6369](https://github.com/NSTA1/Orleans.Lattice/issues/6369)) (`Orleans.Lattice`)
 - **Data API - Write fences are retryable.** A gRPC data write refused by a cross-cluster write fence, a settling purge or a shutting-down silo now returns the retryable `Unavailable` with a Warning log, not `Internal` with an Error log. ([#6576](https://github.com/NSTA1/Orleans.Lattice/issues/6576)) (`Orleans.Lattice.Api.Data.Grpc`)
 - **Core - Foreground writes no longer refused after silo loss.** Background re-activations now queue behind foreground replays, so writes after a silo failure are no longer refused as saturated. ([#6596](https://github.com/NSTA1/Orleans.Lattice/issues/6596)) (`Orleans.Lattice`, `Orleans.Lattice.Auth`, `Orleans.Lattice.Schema`)
