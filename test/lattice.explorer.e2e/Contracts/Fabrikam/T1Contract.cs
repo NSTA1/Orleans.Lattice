@@ -109,7 +109,9 @@ public sealed class T1Contract() : ChapterContract("T1")
         await tenants.AuthorizeAllowedRegionsAsync(tenant, allowed);
         if (Status(await tenants.GetTenantRegionStatusAsync(tenant), FabrikamAccess.West) != TenantRegionLifecycleStatus.Online)
         {
-            await tenants.SetTenantResidencyAsync(tenant, [FabrikamAccess.West]);
+            // On re-establish after T5 the tenant may be resident in east only, so returning it to
+            // west drains east and can strand trees not enrolled for replication (#6411).
+            await tenants.SetTenantResidencyAsync(tenant, [FabrikamAccess.West], allowStrandingUnenrolledTrees: true);
         }
 
         await ContractWait.UntilAsync($"{tenant} to be online in west", async () =>

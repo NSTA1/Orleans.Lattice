@@ -30,7 +30,9 @@ public sealed class T5Contract() : ChapterContract("T5")
 
         if (T1Contract.Status(await tenants.GetTenantRegionStatusAsync(acme), FabrikamAccess.West) is not (TenantRegionLifecycleStatus.Removed or TenantRegionLifecycleStatus.None))
         {
-            await tenants.SetTenantResidencyAsync(acme, [FabrikamAccess.East]);
+            // Draining west strands acme's trees that are not enrolled for replication (#6411);
+            // the chapter drains knowingly, as the journey does through the explicit override.
+            await tenants.SetTenantResidencyAsync(acme, [FabrikamAccess.East], allowStrandingUnenrolledTrees: true);
             await WaitForAsync(tenants, acme, FabrikamAccess.West, TenantRegionLifecycleStatus.Removed);
         }
 
