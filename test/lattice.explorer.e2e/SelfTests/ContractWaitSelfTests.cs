@@ -187,7 +187,7 @@ public sealed class ContractWaitSelfTests
     public void The_re_migration_bounds_fit_the_contract_legs_hang_budget()
     {
         var plan = File.ReadAllText(Path.Combine(Estate.JourneyPaths.RepositoryRoot, ".github", "workflows", "explorer-journeys-plan.py"));
-        var match = System.Text.RegularExpressions.Regex.Match(plan, @"""contract"":\s*(\d+)");
+        var match = System.Text.RegularExpressions.Regex.Match(plan, @"^HANGS = \{[^}]*""contract"":\s*(\d+)", System.Text.RegularExpressions.RegexOptions.Multiline);
         Assert.That(match.Success, Is.True, "HANGS[\"contract\"] was not found in explorer-journeys-plan.py.");
         var hang = TimeSpan.FromMinutes(int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
         var bounds = Contracts.Contoso.U2Contract.MigrationBounds;

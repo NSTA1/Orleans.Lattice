@@ -790,6 +790,9 @@ jobs:
       # tla-toolchain: not-required - the filter selects TestCategory=EndToEnd
       # inside test/lattice.explorer.e2e, which contains no `Tlc`-category
       # fixture. See spec/README.md and CiTlaToolchainProvisioningTests.
+      # Each chapter is one test, and the blame hang guard times a whole test: it must
+      # exceed the longest chapter's establish budget (C1Contract.EstablishBudget, 45 minutes,
+      # #6626), which C1EstablishBudgetSelfTests reads from this line.
       - name: Run the ${{ matrix.storyline }} contract conformance self-test
         run: |
           dotnet test "$E2E_PROJECT" --no-build --configuration Release \
@@ -797,7 +800,7 @@ jobs:
             --results-directory "$RESULTS" \
             --logger "trx;LogFileName=contract-conformance.trx" \
             --logger "console;verbosity=normal" \
-            --blame-hang-timeout 30m --blame-hang-dump-type none
+            --blame-hang-timeout 50m --blame-hang-dump-type none
 
       # Every process's log and every screenshot and trace, kept on success too:
       # member PRs take their journey screenshots from this artifact.
