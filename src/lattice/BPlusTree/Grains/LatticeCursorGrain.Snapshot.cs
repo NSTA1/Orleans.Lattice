@@ -519,7 +519,7 @@ internal sealed partial class LatticeCursorGrain
         await TryReportSnapshotPinAsync();
         await SlideTtlAsync();
 
-        return new LatticeCursorRawEntriesPage { Entries = collected, HasMore = hasMore };
+        return new LatticeCursorRawEntriesPage { Entries = collected, HasMore = hasMore, ContinuationKey = continuationKey };
     }
     /// <summary>
     /// Fans a snapshot key page out across every physical shard the snapshot

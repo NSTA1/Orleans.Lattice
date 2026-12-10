@@ -341,15 +341,12 @@ public static class ContractCalls
     /// product documents for a capture. A start refused with the control API's transient
     /// <c>Unavailable</c> "retry" is retried under one caller-chosen operation id, so a retry
     /// either starts the capture or returns the one an earlier attempt already started, never a
-    /// second. A capture that ends <c>Failed</c> on a <see cref="ScanPageStalledException"/> is
-    /// started again, at most <see cref="StalledCaptureAttempts"/> times in all: that exception
-    /// documents that the page fill was abandoned so the operation can be retried, while the
-    /// capture service treats it as terminal (#6352). A capture that ends <c>Failed</c> because a
-    /// capture call timed out - the close releasing its pin (#6356), a page read (#6357), or a
-    /// topology range-digest read (#6359) - may
-    /// already have published its manifest, so that manifest is returned when the catalogue holds
-    /// it, and the capture is started again when it does not. Any other failure surfaces on the
-    /// first attempt.
+    /// second. A capture that ends <c>Failed</c> because its snapshot cursor open timed out
+    /// (#6446) is started again, at most <see cref="StalledCaptureAttempts"/> times in all,
+    /// unless the catalogue already holds its manifest. The capture service itself retries the
+    /// transient timeouts of its page reads, size-gate count and topology digests and releases
+    /// its pin best-effort (#6352, #6356, #6357, #6359, #6374), so those are not retried here.
+    /// Any other failure surfaces on the first attempt.
     /// </summary>
     /// <param name="backup">The Backup API.</param>
     /// <param name="request">The capture.</param>
@@ -424,19 +421,15 @@ public static class ContractCalls
             {
                 return await finish(handle.OperationId);
             }
-            catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && ex.Message.Contains(nameof(ScanPageStalledException), StringComparison.Ordinal))
-            {
-                TestContext.Progress.WriteLine($"{what} attempt {attempt} abandoned a stalled page fill; capturing again: {ex.Message}");
-            }
-            catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && IsCursorCallTimeout(ex))
+            catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && IsCursorOpenTimeout(ex))
             {
                 if (await published(startedAt) is { } result)
                 {
-                    TestContext.Progress.WriteLine($"{what} attempt {attempt} published {result} before a capture call timed out (#6356).");
+                    TestContext.Progress.WriteLine($"{what} attempt {attempt} published {result} before its cursor open timed out (#6446).");
                     return result;
                 }
 
-                TestContext.Progress.WriteLine($"{what} attempt {attempt} timed out on a capture call before publishing (#6356, #6357, #6359, #6374, #6446); capturing again: {ex.Message}");
+                TestContext.Progress.WriteLine($"{what} attempt {attempt} timed out opening its snapshot cursor (#6446); capturing again: {ex.Message}");
             }
             catch (InvalidOperationException ex) when (attempt < StalledCaptureAttempts && ex.Message.Contains(RunnerLeaseExpired, StringComparison.Ordinal))
             {
@@ -454,18 +447,12 @@ public static class ContractCalls
     }
 
     /// <summary>
-    /// Whether a failed capture's message is a capture-call response timeout: the pin-release close
-    /// (#6356), a page read while capturing (#6357), a topology range-digest read (#6359), or the
-    /// pre-pin size-gate count (#6374), or the snapshot cursor open (#6446).
+    /// Whether a failed capture's message is a response timeout on its snapshot cursor open (#6446).
     /// </summary>
     /// <param name="exception">The failure <see cref="ContractWait.SucceededAsync"/> raised.</param>
-    private static bool IsCursorCallTimeout(InvalidOperationException exception) =>
+    private static bool IsCursorOpenTimeout(InvalidOperationException exception) =>
         exception.Message.Contains("did not arrive on time", StringComparison.Ordinal)
-        && (exception.Message.Contains(nameof(ILattice.CloseCursorAsync), StringComparison.Ordinal)
-            || exception.Message.Contains($".{nameof(ILattice.CountAsync)}(", StringComparison.Ordinal)
-            || exception.Message.Contains("NextRawEntriesAsync", StringComparison.Ordinal)
-            || exception.Message.Contains(nameof(ILattice.GetLeafProjectionDigestForRangeAsync), StringComparison.Ordinal)
-            || exception.Message.Contains(nameof(ILattice.OpenSnapshotEntryCursorAsync), StringComparison.Ordinal));
+        && exception.Message.Contains(nameof(ILattice.OpenSnapshotEntryCursorAsync), StringComparison.Ordinal);
 
     /// <summary>The failure reason of an operation whose tracking lease expired (#6369).</summary>
     private const string RunnerLeaseExpired = "runner stopped reporting for longer than";
