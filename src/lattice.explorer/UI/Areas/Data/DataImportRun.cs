@@ -32,10 +32,13 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Data;
 /// the batch that was in flight is harmless; a refusal or unreadable line is listed once.
 /// </para>
 /// <para>
-/// <b>Stop.</b> <see cref="Stop"/> ends the import gracefully: no entry is read after it, the
-/// batch or chunk already in flight completes, and the counts report exactly what was
-/// written. Cancelling the token passed to <see cref="RunAsync"/> - the circuit ending -
-/// abandons the import instead, recorded as <see cref="DataImportPhase.Cancelled"/>.
+/// <b>Stop.</b> <see cref="Stop"/> ends the import gracefully: no entry is read after it, a
+/// pending retry is abandoned at once, the batch or chunk already in flight has
+/// <see cref="StopGrace"/> to complete, and the counts report exactly what the cluster
+/// acknowledged. A write the cluster has not answered by then is abandoned, so a stop always
+/// ends the import promptly (issue #6650). Cancelling the token passed to
+/// <see cref="RunAsync"/> - the circuit ending - abandons the import instead, recorded as
+/// <see cref="DataImportPhase.Cancelled"/>.
 /// </para>
 /// </remarks>
 internal sealed class DataImportRun : IDisposable
@@ -68,6 +71,12 @@ internal sealed class DataImportRun : IDisposable
     private int _phase;
     private volatile bool _stopRequested;
     private CancellationTokenSource? _reading;
+
+    // Cancelled the moment a stop is asked for: a retry waiting to re-open a stream gives up.
+    private readonly CancellationTokenSource _stopNow = new();
+
+    // Cancelled StopGrace after a stop is asked for: a write still unanswered is abandoned.
+    private readonly CancellationTokenSource _stopGrace = new();
     private string? _failure;
     private string? _note;
     private long? _treeKeys;
@@ -179,7 +188,13 @@ internal sealed class DataImportRun : IDisposable
     /// <summary>Whether <see cref="Stop"/> has been asked for.</summary>
     public bool StopRequested => _stopRequested;
 
-    /// <summary>Asks the import to stop after the batch or chunk in flight.</summary>
+    /// <summary>
+    /// How long, after <see cref="Stop"/>, the batch or chunk in flight may take to be answered
+    /// before the import abandons it and ends as <see cref="DataImportPhase.Stopped"/>.
+    /// </summary>
+    internal TimeSpan StopGrace { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Asks the import to stop after the batch or chunk in flight, waiting at most <see cref="StopGrace"/> for it.</summary>
     public void Stop()
     {
         _stopRequested = true;
@@ -189,6 +204,8 @@ internal sealed class DataImportRun : IDisposable
         try
         {
             _ = Volatile.Read(ref _reading)?.CancelAsync();
+            _ = _stopNow.CancelAsync();
+            _stopGrace.CancelAfter(StopGrace);
         }
         catch (ObjectDisposedException)
         {
@@ -208,6 +225,7 @@ internal sealed class DataImportRun : IDisposable
         }
 
         _clock.Start();
+        using var writes = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopGrace.Token);
         try
         {
             if (_settings.Mode == DataImportMode.Seed)
@@ -218,12 +236,12 @@ internal sealed class DataImportRun : IDisposable
                 }
 
                 SetPhase(DataImportPhase.Importing);
-                await SeedAsync(cancellationToken).ConfigureAwait(false);
+                await SeedAsync(writes.Token).ConfigureAwait(false);
             }
             else
             {
                 SetPhase(DataImportPhase.Importing);
-                await UpsertAsync(cancellationToken).ConfigureAwait(false);
+                await UpsertAsync(writes.Token).ConfigureAwait(false);
             }
 
             if (_settings.Format == DataImportFormat.LatticeExport && _reader is { } reader)
@@ -238,6 +256,12 @@ internal sealed class DataImportRun : IDisposable
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
             SetPhase(DataImportPhase.Cancelled);
+        }
+        catch (Exception exception) when (_stopRequested && (exception is OperationCanceledException || _stopGrace.IsCancellationRequested))
+        {
+            // The stop abandoned a pending retry, or a write the cluster did not answer within
+            // StopGrace: what was acknowledged before it is exactly what the counts report.
+            SetPhase(DataImportPhase.Stopped);
         }
         catch (Exception exception)
         {
@@ -284,6 +308,8 @@ internal sealed class DataImportRun : IDisposable
     {
         _file?.Dispose();
         Rejections.Dispose();
+        _stopNow.Dispose();
+        _stopGrace.Dispose();
     }
 
     /// <summary>A plain sentence for a fault that ended an import.</summary>
@@ -410,7 +436,9 @@ internal sealed class DataImportRun : IDisposable
                 // The cluster did not answer in time, or shed the call under storage
                 // back-pressure (a restore or resize can hold a shard briefly): open a
                 // fresh stream after the last acknowledged batch.
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                // A stop abandons the pause at once rather than opening another stream.
+                using var pause = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopNow.Token);
+                await Task.Delay(delay, pause.Token).ConfigureAwait(false);
                 delay += delay;
             }
         }
