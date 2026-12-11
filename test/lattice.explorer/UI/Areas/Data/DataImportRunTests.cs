@@ -137,6 +137,7 @@ public sealed class DataImportRunTests
             Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped));
             Assert.That(run.EntriesCommitted, Is.EqualTo(written), "the count must be exactly what landed");
             Assert.That(written, Is.LessThanOrEqualTo(2 * DataImportRun.UpsertBatchSize), "no more than the batch in flight after the stop");
+            Assert.That(run.WriteOutcomeUnknown, Is.False, "every write was answered, so the counts are the tree's contents");
         });
         run.Dispose();
     }
@@ -420,6 +421,7 @@ public sealed class DataImportRunTests
         {
             Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped), "a write the cluster never answers must not hold the import open");
             Assert.That(run.EntriesCommitted, Is.EqualTo(DataImportRun.SeedChunkSize), "the count is what was acknowledged before the stop");
+            Assert.That(run.WriteOutcomeUnknown, Is.True, "an abandoned write was sent and may still reach the tree (#6673)");
         });
         run.Dispose();
     }

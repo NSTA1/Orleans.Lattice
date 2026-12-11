@@ -217,6 +217,7 @@ public partial class DataImportDialog : IDisposable
                 ? $"Seeded {written}. The tree holds {Count(keys, "live key", "live keys")}."
                 : $"Imported {written}. Every line was written.",
             DataImportPhase.Succeeded => $"Imported {written}. {Count(refused, "line was", "lines were")} refused; each is listed below.",
+            DataImportPhase.Stopped when run.WriteOutcomeUnknown => $"Stopped. {written} were confirmed before the stop. The cluster did not answer for the write in flight, so some of it may still reach the tree.",
             DataImportPhase.Stopped => $"Stopped. {written} were written before the stop, and nothing after it.",
             DataImportPhase.Cancelled => $"Cancelled when the session ended. {written} were written.",
             _ => (run.Failure ?? "The import stopped.") + (run.EntriesCommitted > 0 ? $" {written} were written before it stopped." : string.Empty),
@@ -466,7 +467,7 @@ public partial class DataImportDialog : IDisposable
         _ = InvokeAsync(async () =>
         {
             StateHasChanged();
-            if (run.IsFinished && run.EntriesCommitted > 0 && !_announced)
+            if (run.IsFinished && (run.EntriesCommitted > 0 || run.WriteOutcomeUnknown) && !_announced)
             {
                 _announced = true;
                 await Imported.InvokeAsync();

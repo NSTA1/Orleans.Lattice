@@ -81,7 +81,7 @@
             }
             else
             {
-                <div class="lt-data-import__result" role="status">
+                <div class="lt-data-import__result" role="status" data-lt-import-outcome="@(run.WriteOutcomeUnknown ? "unknown" : "known")">
                     <p>@ResultText(run)</p>
                     @if (run.Note is { } note)
                     {
