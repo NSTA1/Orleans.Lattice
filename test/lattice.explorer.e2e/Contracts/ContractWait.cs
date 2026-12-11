@@ -240,6 +240,44 @@ public static class ContractWait
             () => $"{attempts} attempts, {answered} recoveries answered; the last failure: {failure}");
     }
 
+    /// <summary>
+    /// Runs idempotent work that is a sequence of calls, again from its start on a transient
+    /// failure, while the cluster keeps answering its calls (#6642): <paramref name="pass"/>
+    /// re-reads state and makes the next call, reporting each call the cluster answered through
+    /// the callback it is given, and returns once the work is done. A transient failure in a pass
+    /// is recorded in <see cref="ContractRetries"/> and the pass is run again; a non-transient
+    /// failure propagates at once. The work fails when no call has been answered for
+    /// <paramref name="stall"/>, or when <paramref name="ceiling"/> has elapsed in all.
+    /// </summary>
+    /// <param name="what">The work, for the timeout's message.</param>
+    /// <param name="pass">One pass over the work; it calls its argument after each answered call.</param>
+    /// <param name="stall">How long the cluster may go without answering a call.</param>
+    /// <param name="ceiling">The absolute deadline, however often the cluster answers.</param>
+    /// <exception cref="TimeoutException">The cluster stopped answering, or the ceiling passed.</exception>
+    public static Task WhileAnsweringAsync(
+        string what,
+        Func<Action, Task> pass,
+        TimeSpan stall,
+        TimeSpan ceiling)
+    {
+        ArgumentNullException.ThrowIfNull(pass);
+        long answered = 0;
+        var passes = 0;
+        void Answered() => answered++;
+        return UntilAdvancingAsync(
+            what,
+            async () =>
+            {
+                passes++;
+                await pass(Answered);
+                return true;
+            },
+            () => answered,
+            stall,
+            ceiling,
+            () => $"{passes} passes, {answered} calls answered");
+    }
+
     /// <summary>Polls a tracked operation until it is terminal, and requires it to have succeeded.</summary>
     /// <param name="what">The operation, for the failure message.</param>
     /// <param name="status">Reads the operation's status.</param>
