@@ -229,6 +229,52 @@ public class AzureTableWalStorageProviderPhaseOneUnknownOutcomeTests
     }
 
     [Test]
+    public async Task A_cancelled_phase_two_dispatch_records_the_landed_batch_as_failed()
+    {
+        // #6663: phase 1 landed and phase 2 was enqueued, but the flush deadline
+        // cancelled the dispatch's wait on the pipelined predecessor. The durable
+        // rows must be recorded, or the shard's reissue of those offsets 409s with
+        // nothing to reclaim and the shard latches a sticky failure.
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+        var deadline = new OperationCanceledException("flush deadline");
+
+        Assert.That(
+            async () => await AzureTableWalStorageProvider.AwaitPhaseTwoDispatchAsync(
+                activity, Task.FromException(deadline), 144, 144),
+            Throws.Exception.SameAs(deadline));
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.EqualTo(new[] { (144L, 144L) }));
+    }
+
+    [Test]
+    public async Task A_faulted_phase_two_dispatch_recorded_by_the_worker_too_is_held_once()
+    {
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+        var fault = new InvalidOperationException("phase-2 transaction fault");
+        activity.FailedBatches.Add(128, 129);
+
+        Assert.That(
+            async () => await AzureTableWalStorageProvider.AwaitPhaseTwoDispatchAsync(
+                activity, Task.FromException(fault), 128, 129),
+            Throws.Exception.SameAs(fault));
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.EqualTo(new[] { (128L, 129L) }));
+    }
+
+    [Test]
+    public async Task A_completed_phase_two_dispatch_records_nothing()
+    {
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+
+        await AzureTableWalStorageProvider.AwaitPhaseTwoDispatchAsync(activity, Task.CompletedTask, 13, 13);
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.Null.Or.Empty);
+    }
+
+    [Test]
     public async Task A_candidate_row_fault_carries_the_phase_one_unknown_outcome()
     {
         var phaseOneFault = new TimeoutException("phase 1");

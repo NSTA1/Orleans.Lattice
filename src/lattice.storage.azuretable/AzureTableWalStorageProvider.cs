@@ -564,7 +564,11 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // Azure Tables transaction cap) into one manifest-partition
         // transaction in strict ascending start-offset order, then
         // upserts TAIL to the group's highest endOffsetInclusive.
-        await DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken).ConfigureAwait(false);
+        await AwaitPhaseTwoDispatchAsync(
+            activity,
+            DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken),
+            firstOffset,
+            endOffsetInclusive).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -671,7 +675,43 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
 
         RecordWalCompressionMetrics(treeId, in compressionStats);
 
-        await DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken).ConfigureAwait(false);
+        await AwaitPhaseTwoDispatchAsync(
+            activity,
+            DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken),
+            firstOffset,
+            endOffsetInclusive).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Awaits the phase-2 dispatch of a batch whose phase-1 entry rows have landed and,
+    /// when it faults, records the batch with the shard's failed batches before
+    /// rethrowing (issue #6663). Under pipelined phase 2 the dispatch enqueues this
+    /// batch's commit and then awaits the previous batch's, so a flush deadline that
+    /// cancels that wait - or a predecessor's fault - surfaces a failure while this
+    /// batch's rows are durable and its commit may never land. Unrecorded, the shard's
+    /// resync reissues those offsets with different content, the reissue collides with
+    /// the rows (409 EntityAlreadyExists), and the reclaim of an uncommitted occupant
+    /// (#6537), which accepts only a recorded failed batch, refuses it, so the shard
+    /// latches a sticky failure. Recording is safe when the queued commit later lands:
+    /// the reclaim and the reconciliation both keep a batch whose manifest row exists,
+    /// and the reconciliation waits for outstanding commits before it scans. Only the
+    /// fault path does any work.
+    /// </summary>
+    internal static async Task AwaitPhaseTwoDispatchAsync(
+        WalShardActivity activity,
+        Task dispatch,
+        long firstOffset,
+        long endOffsetInclusive)
+    {
+        try
+        {
+            await dispatch.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            activity.FailedBatches.Add(firstOffset, endOffsetInclusive);
+            throw;
+        }
     }
 
     /// <summary>

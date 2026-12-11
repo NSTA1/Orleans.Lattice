@@ -17,12 +17,24 @@ internal sealed class WalShardFailedBatches
     private readonly object _gate = new();
     private List<(long Start, long EndInclusive)>? _batches;
 
-    /// <summary>Records a batch whose commit failed.</summary>
+    /// <summary>
+    /// Records a batch whose commit failed. Idempotent for an identical range: a batch
+    /// both the phase-2 worker and the append path record (issue #6663) is held once.
+    /// </summary>
     internal void Add(long start, long endInclusive)
     {
         lock (_gate)
         {
-            (_batches ??= new List<(long, long)>()).Add((start, endInclusive));
+            _batches ??= new List<(long, long)>();
+            for (var i = 0; i < _batches.Count; i++)
+            {
+                if (_batches[i].Start == start && _batches[i].EndInclusive == endInclusive)
+                {
+                    return;
+                }
+            }
+
+            _batches.Add((start, endInclusive));
         }
     }
 
