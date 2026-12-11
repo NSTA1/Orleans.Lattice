@@ -84,6 +84,8 @@ internal static class DataErrors
                 $"The value was rejected by this tree's schema policy. {validation.Reason} Correct the value or update the policy before retrying.",
             KeyNotFoundException => "It no longer exists, or you cannot see it.",
             LatticeStateApiException state when StatusOf(state) == StatusCode.NotFound => "It no longer exists, or you cannot see it.",
+            ShellTransportException { InnerException: RpcException rpc } when ShellTransportFaults.IsBackPressure(rpc) =>
+                $"The cluster was too busy to {action} and asked the Explorer to back off. Try again shortly.",
             _ when IsTransient(exception) =>
                 $"The cluster did not answer in time, so the Explorer could not {action}. Try again.",
             _ => $"The Explorer could not {action}. Try again.",

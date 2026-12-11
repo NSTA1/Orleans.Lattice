@@ -407,8 +407,9 @@ internal sealed class DataImportRun : IDisposable
                 && !_stopRequested
                 && !cancellationToken.IsCancellationRequested)
             {
-                // The cluster did not answer in time (a restore or resize can hold a shard
-                // briefly): open a fresh stream after the last acknowledged batch.
+                // The cluster did not answer in time, or shed the call under storage
+                // back-pressure (a restore or resize can hold a shard briefly): open a
+                // fresh stream after the last acknowledged batch.
                 await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                 delay += delay;
             }

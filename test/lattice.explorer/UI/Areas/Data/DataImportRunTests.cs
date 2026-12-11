@@ -1,10 +1,12 @@
 using System.Reflection;
 using System.Text;
+using Grpc.Core;
 using Orleans.Lattice.Api.Data;
 using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.UI.Areas.Data;
 using Orleans.Lattice.Explorer.UI.Downloads;
+using Orleans.Lattice.Explorer.UI.Transport;
 
 namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Data;
 
@@ -317,6 +319,69 @@ public sealed class DataImportRunTests
             Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Failed));
             Assert.That(fake.Calls, Is.EqualTo(DataImportRun.UpsertAttempts));
             Assert.That(run.Failure, Does.Contain("did not answer in time"));
+        });
+    }
+
+    [Test]
+    public async Task An_upsert_shed_by_storage_back_pressure_is_retried_and_succeeds()
+    {
+        var data = FakeStreamingData.Create();
+        var fake = FakeStreamingData.Of(data);
+        fake.StreamFault = ShellTransportFaults.Map(
+            new RpcException(new Status(StatusCode.ResourceExhausted, "The requested tree is busy (storage back-pressure) and the operation was refused. Retry after a short backoff.")),
+            CancellationToken.None);
+        fake.FaultedCalls = 1;
+        using var run = Upsert(data, "{\"id\":\"a\"}\n{\"id\":\"b\"}\n");
+
+        await run.RunAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Succeeded), run.Failure);
+            Assert.That(fake.Calls, Is.EqualTo(2));
+            Assert.That(fake.Written, Is.EqualTo(new[] { "a", "b" }));
+        });
+    }
+
+    [Test]
+    public async Task An_upsert_kept_busy_by_back_pressure_fails_saying_the_cluster_was_busy()
+    {
+        var data = FakeStreamingData.Create();
+        var fake = FakeStreamingData.Of(data);
+        fake.StreamFault = ShellTransportFaults.Map(
+            new RpcException(new Status(StatusCode.ResourceExhausted, "The requested tree is busy (storage back-pressure) and the operation was refused. Retry after a short backoff.")),
+            CancellationToken.None);
+        using var run = Upsert(data, "{\"id\":\"a\"}\n");
+
+        await run.RunAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Failed));
+            Assert.That(fake.Calls, Is.EqualTo(DataImportRun.UpsertAttempts));
+            Assert.That(run.Failure, Does.Contain("too busy").And.Not.Contain("reached a limit"));
+        });
+    }
+
+    [Test]
+    public async Task An_upsert_refused_by_a_reached_quota_is_not_retried()
+    {
+        var data = FakeStreamingData.Create();
+        var fake = FakeStreamingData.Of(data);
+        fake.StreamFault = ShellTransportFaults.Map(
+            new RpcException(
+                new Status(StatusCode.ResourceExhausted, "The tree reached its admission quota (storage back-pressure)."),
+                new global::Grpc.Core.Metadata { { "lattice-quota-dimension", "entries" } }),
+            CancellationToken.None);
+        using var run = Upsert(data, "{\"id\":\"a\"}\n");
+
+        await run.RunAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Failed));
+            Assert.That(fake.Calls, Is.EqualTo(1));
+            Assert.That(run.Failure, Does.Contain("reached a limit"));
         });
     }
 
