@@ -17,6 +17,9 @@ public static class ContractCalls
 {
     private const int PageSize = 500;
 
+    /// <summary>How many entries one seed write carries; small, so a write spans few shards (#6634).</summary>
+    private const int SeedChunkSize = 100;
+
     /// <summary>Creates a group (or renames it) and adds every pinned member; idempotent.</summary>
     /// <param name="auth">The Auth API.</param>
     /// <param name="group">The pinned group.</param>
@@ -159,6 +162,35 @@ public static class ContractCalls
                 }));
         }
     }
+
+    /// <summary>
+    /// Upserts <paramref name="entries"/> until every one holds its value, judged by the entries
+    /// landed rather than by one deadline per batch (#6634); see <see cref="ContractSeed"/>. A
+    /// batch whose write fails is read back, so the entries it did land count as progress.
+    /// </summary>
+    /// <param name="data">The Data API.</param>
+    /// <param name="treeId">The tree.</param>
+    /// <param name="entries">The entries; each key once.</param>
+    public static Task SetManyWhileAdvancingAsync(LatticeDataApiGrpcClient data, string treeId, IEnumerable<StoryEntry> entries) =>
+        ContractSeed.WhileAdvancingAsync(
+            $"seeding {treeId}",
+            entries,
+            SeedChunkSize,
+            chunk => data.SetManyAsync(new DataSetManyRequest
+            {
+                TreeId = treeId,
+                Upserts = [.. chunk.Select(entry => new DataEntry { Key = entry.Key, Value = entry.Value })],
+            }),
+            async chunk =>
+            {
+                var expected = chunk.ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+                var held = await RangeAsync(data, treeId, chunk[0].Key, chunk[^1].Key + '\0');
+                return held
+                    .Where(entry => expected.TryGetValue(entry.Key, out var value) && entry.Value.AsSpan().SequenceEqual(value))
+                    .Select(entry => entry.Key);
+            },
+            ContractSeed.DefaultStall,
+            ContractSeed.DefaultCeiling);
 
     /// <summary>Every live entry of <paramref name="treeId"/> in <c>[start, end)</c>.</summary>
     /// <param name="data">The Data API.</param>

@@ -33,7 +33,7 @@ public sealed class U1Contract() : ChapterContract("U1")
             await priya.TreeAdmin.CreateTreeAsync(Names.Trees.FactoryOrdersArchive);
         }
 
-        await ContractCalls.SetManyAsync(data, Names.Trees.FactoryOrdersArchive, StoryData.Archive);
+        await ContractCalls.SetManyWhileAdvancingAsync(data, Names.Trees.FactoryOrdersArchive, StoryData.Archive);
 
         if (!(await olivia.TreeAdmin.GetTreeDeletionStatusAsync(Names.Trees.FactoryHistory)).IsDeleted)
         {
