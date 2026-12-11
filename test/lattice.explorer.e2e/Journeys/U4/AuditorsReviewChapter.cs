@@ -35,7 +35,7 @@ public sealed partial class AuditorsReviewChapter : JourneyChapter
         {
             await StepAsync("1", () => DanaSignsInAsync(dana));
             await StepAsync("2", () => HistoryOfTheOrdersAsync(dana));
-            await StepAsync("3", () => TelemetryThroughTheNestedGroupAsync(dana));
+            await StepAsync("3", () => TelemetryThroughTheNestedGroupAsync(dana, context.Estate.LineFeed));
             await StepAsync("4", () => ExportsAsync(dana));
             await StepAsync("5", () => NoWriteAffordanceInDataAsync(dana));
             await StepAsync("6", () => SchemaIsReadOnlyAsync(dana));

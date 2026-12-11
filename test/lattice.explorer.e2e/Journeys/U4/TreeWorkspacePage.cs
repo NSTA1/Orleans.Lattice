@@ -104,11 +104,12 @@ public sealed class TreeWorkspacePage(ShellPage shell)
 
     /// <summary>As <see cref="HistorySettledAsync"/>, failing with the panel's own words when the read did not draw.</summary>
     /// <param name="drawn">What the History tab shows once the read succeeds.</param>
-    public async Task ExpectHistoryDrawnAsync(ILocator drawn)
+    /// <param name="read">The read, as the failure names it.</param>
+    public async Task ExpectHistoryDrawnAsync(ILocator drawn, string read = "the history")
     {
         if (!await HistorySettledAsync(drawn))
         {
-            Assert.Fail("The History panel said the history did not load: " + await HistoryDidNotLoad.Locator("xpath=..").InnerTextAsync());
+            Assert.Fail($"The History panel said {read} did not load: " + await HistoryDidNotLoad.Locator("xpath=..").InnerTextAsync());
         }
     }
 
@@ -231,11 +232,11 @@ public sealed class TreeWorkspacePage(ShellPage shell)
 
     /// <summary>
     /// Types <paramref name="instant"/> into <b>As of</b>, chooses <b>Show as of</b>, and waits for
-    /// the point-in-time read to end. Returns whether it drew, with one revision marked in effect;
-    /// otherwise the panel shows its failure state.
+    /// the point-in-time read to end, with one revision marked in effect. Fails with the panel's
+    /// own words when the read did not draw (#6632).
     /// </summary>
     /// <param name="instant">The instant, in whole seconds.</param>
-    public async Task<bool> ShowAsOfAsync(DateTimeOffset instant)
+    public async Task ShowAsOfAsync(DateTimeOffset instant)
     {
         var text = instant.ToUniversalTime().ToString(InstantFormat, CultureInfo.InvariantCulture);
         await AsOf.FillAsync(text);
@@ -243,39 +244,34 @@ public sealed class TreeWorkspacePage(ShellPage shell)
         await Expect(Page).ToHaveURLAsync(new Regex("[?&]at=" + Regex.Escape(Uri.EscapeDataString(text)) + "(&|$)"));
         var readable = instant.ToUniversalTime().ToString(TimelineTimeFormat, CultureInfo.InvariantCulture);
         await Expect(Content.GetByText("Showing the key as it stood at " + readable)).ToBeVisibleAsync();
-        if (!await HistorySettledAsync(RevisionInEffect))
-        {
-            return false;
-        }
-
+        await ExpectHistoryDrawnAsync(RevisionInEffect, "the history as of " + readable);
         await Expect(RevisionInEffect).ToHaveCountAsync(1);
-        return true;
     }
 
     /// <summary>
-    /// Chooses <b>Latest</b>, leaving the point-in-time view, and waits for the re-read to end.
-    /// Returns whether the timeline was drawn again; otherwise the panel shows its failure state.
+    /// Chooses <b>Latest</b>, leaving the point-in-time view, and waits for the re-read to draw
+    /// the timeline again. Fails with the panel's own words when it did not (#6632).
     /// </summary>
-    public async Task<bool> ShowLatestAsync()
+    public async Task ShowLatestAsync()
     {
         await Content.GetByRole(AriaRole.Button, new() { Name = "Latest", Exact = true }).ClickAsync();
         await Expect(Page).Not.ToHaveURLAsync(new Regex("[?&]at="));
         await Expect(Content.GetByText("Showing the key as it stood at")).ToHaveCountAsync(0);
         await Expect(RevisionInEffect).ToHaveCountAsync(0);
         await Expect(AsOf).ToHaveValueAsync(string.Empty);
-        return await HistorySettledAsync(Revisions.First);
+        await ExpectHistoryDrawnAsync(Revisions.First, "the latest history");
     }
 
     /// <summary>
-    /// Chooses <b>Load older revisions</b> and waits for the next page to end. Returns whether the
-    /// count grew past <paramref name="before"/>; otherwise the panel shows its failure state.
+    /// Chooses <b>Load older revisions</b> and waits for the count to grow past
+    /// <paramref name="before"/>. Fails with the panel's own words when the page did not load (#6632).
     /// </summary>
     /// <param name="before">The revision count before the click.</param>
-    public async Task<bool> LoadOlderAsync(int before)
+    public async Task LoadOlderAsync(int before)
     {
         await LoadOlder.ClickAsync();
         var grown = RevisionCount.Filter(new() { HasNotTextRegex = new Regex("^" + before.ToString(CultureInfo.InvariantCulture) + " ") });
-        return await HistorySettledAsync(grown);
+        await ExpectHistoryDrawnAsync(grown, "the next page of older revisions");
     }
 
     /// <summary>Turns the History tab's <b>Follow new revisions</b> switch off, so the timeline holds still.</summary>
