@@ -28,40 +28,43 @@ public sealed class C3Contract() : ChapterContract("C3")
 
     private static readonly TimeSpan OperationPatience = TimeSpan.FromMinutes(5);
 
-    /// <inheritdoc />
-    public override async Task EstablishAsync(ChapterContext context)
-    {
-        // Late in the story the estate is loaded enough that a teardown call can outlast the
-        // grain call timeout after it took effect. Every step below checks state before it
-        // acts, so the whole teardown is simply run again on such a failure.
-        for (var attempt = 1; ; attempt++)
-        {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                await EstablishOnceAsync(context);
-                return;
-            }
-            catch (RpcException ex) when (attempt < 3 && ex.StatusCode is StatusCode.Internal or StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.ResourceExhausted)
-            {
-                ContractRetries.Record("C3's teardown", clock.Elapsed, $"{ex.StatusCode}: {ex.Status.Detail}");
-                await Task.Delay(TimeSpan.FromSeconds(10));
-            }
-        }
-    }
+    /// <summary>How long the teardown may go without the cluster answering any of its calls.</summary>
+    private static readonly TimeSpan TeardownStall = TimeSpan.FromMinutes(3);
 
-    private static async Task EstablishOnceAsync(ChapterContext context)
+    /// <summary>The absolute deadline for retrying the teardown, however often the cluster answers.</summary>
+    private static readonly TimeSpan TeardownCeiling = TimeSpan.FromMinutes(25);
+
+    /// <inheritdoc />
+    public override Task EstablishAsync(ChapterContext context) =>
+        // Late in the story the estate is loaded enough that a teardown call can outlast the
+        // grain call timeout after it took effect, and the backup store can refuse calls with
+        // storage back-pressure (ResourceExhausted) for minutes at a time (#6655). Every step
+        // below checks state before it acts, so the whole teardown is run again on a transient
+        // failure for as long as the cluster keeps answering its calls, rather than a fixed
+        // number of times.
+        ContractWait.WhileAnsweringAsync(
+            "C3's teardown",
+            answered => EstablishOnceAsync(context, answered),
+            TeardownStall,
+            TeardownCeiling);
+
+    private static async Task EstablishOnceAsync(ChapterContext context, Action answered)
     {
         var facades = ContractFacades.Of(context);
         var auth = facades.Auth;
 
         if (await ContractCalls.GroupExistsAsync(auth, Names.Groups.DataStewards))
         {
-            if ((await ContractCalls.MembersAsync(auth, Names.Groups.DataStewards)).Contains(Personas.Priya.Id))
+            var members = await ContractCalls.MembersAsync(auth, Names.Groups.DataStewards);
+            answered();
+            if (members.Contains(Personas.Priya.Id))
             {
                 await auth.RemoveMemberAsync(new AuthMemberEdge { GroupId = Names.Groups.DataStewards, MemberId = Personas.Priya.Id, MemberKind = MembershipMemberKind.User });
+                answered();
             }
         }
+
+        answered();
 
         // A lifecycle run that outlasts the facade's accept window returns Pending and keeps
         // running, owned rules still in place, so each step is taken only once no run is in
@@ -88,10 +91,12 @@ public sealed class C3Contract() : ChapterContract("C3")
             await apps.UninstallAsync(Names.Apps.TaskBoard);
             return await A5Contract.InstalledAsync(apps) is null;
         }, OperationPatience);
+        answered();
 
         foreach (var rule in ContosoAccess.A2RulesNamed(Names.Rules.StewardsFactory))
         {
             await auth.RemoveRuleAsync(new AuthRuleRef { TreeId = rule.TreeId, RuleId = rule.RuleId });
+            answered();
         }
 
         if (await ContractCalls.GroupExistsAsync(auth, Names.Groups.DataStewards))
@@ -99,42 +104,67 @@ public sealed class C3Contract() : ChapterContract("C3")
             await auth.RemoveGroupAsync(new AuthGroupRef { GroupId = Names.Groups.DataStewards });
         }
 
+        answered();
+
         foreach (var region in new[] { JourneyEstate.West, JourneyEstate.East })
         {
             await ContractFacades.Of(context, region: region).Replication.DisableReplicationAsync(Names.Trees.FactoryOrders);
+            answered();
         }
 
         var backup = facades.Backup;
         await backup.CancelScheduleAsync(A6Contract.TelemetryScope, incremental: false);
+        answered();
         await backup.CancelScheduleAsync(A10Contract.LinesScope, incremental: true);
+        answered();
         if (await ContractCalls.FindBackupAsync(backup, Names.Backups.OrdersBaseline, Names.Trees.FactoryOrders) is { } baseline)
         {
-            await backup.DeleteBackupAsync(baseline.Id);
+            answered();
+
+            // The delete reports false when the backup is already gone; a NotFound is the same
+            // outcome, for a delete an earlier pass made whose answer was lost.
+            try
+            {
+                await backup.DeleteBackupAsync(baseline.Id);
+            }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.NotFound)
+            {
+            }
         }
+
+        answered();
 
         if (await ContractCalls.FindBackupAsync(backup, Names.Backups.LinesFull, Names.Trees.FactoryLines) is { } linesFull)
         {
+            answered();
             await context.Estate.DeleteBackupArtifactAsync(linesFull.Id);
         }
 
+        answered();
+
         var scrub = await backup.StartCatalogScrubAsync(pruneOrphans: true);
+        answered();
         await ContractWait.SucceededAsync("the catalogue scrub", () => backup.GetBackupOperationStatusAsync(scrub.OperationId), OperationPatience);
+        answered();
 
         // Each purge walks its tree's shards one after another, telemetry-snap-online's at least
         // 32 of them, so all three are started before any is awaited and their walks overlap.
         foreach (var tree in SnapshotTrees)
         {
             await ContractCalls.BeginDeleteAndPurgeAsync(facades.TreeAdmin, tree);
+            answered();
         }
 
         foreach (var tree in SnapshotTrees)
         {
             await ContractCalls.WaitForPurgeAsync(facades.TreeAdmin, tree);
+            answered();
         }
 
         foreach (var view in new[] { Names.Views.OrdersByStatus, Names.Views.OrdersHistory })
         {
             await DropViewAsync(facades.TreeAdmin, view);
+            answered();
         }
     }
 
