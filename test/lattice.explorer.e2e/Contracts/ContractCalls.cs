@@ -308,23 +308,49 @@ public static class ContractCalls
         await WaitForPurgeAsync(admin, treeId);
     }
 
-    /// <summary>Soft-deletes a tree and starts its purge, without waiting for it; idempotent.</summary>
+    /// <summary>
+    /// Soft-deletes a tree and starts its purge, without waiting for it; idempotent. Each pass
+    /// re-reads the tree's existence and deletion state before it acts, so a call that timed out
+    /// inside a loaded cluster, its outcome unknown, is resolved by running the pass again: the
+    /// start is retried on a transient failure while the cluster keeps answering its calls, and
+    /// fails when it answers none for <see cref="PurgeStall"/> or runs past
+    /// <see cref="PurgeStartCeiling"/> (#6642).
+    /// </summary>
     /// <param name="admin">The TreeAdmin API.</param>
     /// <param name="treeId">The tree.</param>
-    public static async Task BeginDeleteAndPurgeAsync(LatticeTreeAdminApiGrpcClient admin, string treeId)
-    {
-        if (await TreeIsPurgedAsync(admin, treeId))
-        {
-            return;
-        }
+    public static Task BeginDeleteAndPurgeAsync(LatticeTreeAdminApiGrpcClient admin, string treeId) =>
+        ContractWait.WhileAnsweringAsync(
+            $"starting the purge of {treeId}",
+            async answered =>
+            {
+                var exists = (await admin.CheckTreeExistsAsync(treeId)).Exists;
+                answered();
+                if (!exists)
+                {
+                    return;
+                }
 
-        if (!(await admin.GetTreeDeletionStatusAsync(treeId)).IsDeleted)
-        {
-            await admin.DeleteTreeAsync(treeId);
-        }
+                var status = await admin.GetTreeDeletionStatusAsync(treeId);
+                answered();
+                if (status.PurgeComplete)
+                {
+                    return;
+                }
 
-        await admin.PurgeTreeAsync(treeId, confirm: true);
-    }
+                if (!status.IsDeleted)
+                {
+                    await admin.DeleteTreeAsync(treeId);
+                    answered();
+                }
+
+                await admin.PurgeTreeAsync(treeId, confirm: true);
+                answered();
+            },
+            PurgeStall,
+            PurgeStartCeiling);
+
+    /// <summary>The absolute deadline for starting one purge, however often the cluster answers.</summary>
+    public static readonly TimeSpan PurgeStartCeiling = TimeSpan.FromMinutes(5);
 
     /// <summary>How long a purge may go without purging another shard.</summary>
     public static readonly TimeSpan PurgeStall = TimeSpan.FromMinutes(3);
