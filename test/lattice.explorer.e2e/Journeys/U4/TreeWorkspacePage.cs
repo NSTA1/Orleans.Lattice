@@ -103,15 +103,23 @@ public sealed class TreeWorkspacePage(ShellPage shell)
         return !await HistoryDidNotLoad.IsVisibleAsync();
     }
 
-    /// <summary>As <see cref="HistorySettledAsync"/>, failing with the panel's own words when the read did not draw.</summary>
+    /// <summary>
+    /// Waits for a History read to draw <paramref name="drawn"/>. A key with no history view is
+    /// read by scanning its WAL window, and under cluster load a read can outlast the server
+    /// timeout, which leaves the panel in its failure state (#6638, #6640). Each failure is
+    /// followed by the panel's <b>Try again</b>, which re-reads the same view (the <c>at=</c>
+    /// instant included), for as long as the cluster keeps answering (see
+    /// <see cref="HistoryReadAsync"/>). Fails with the panel's own words when it stops answering.
+    /// </summary>
     /// <param name="drawn">What the History tab shows once the read succeeds.</param>
     /// <param name="read">The read, as the failure names it.</param>
-    public async Task ExpectHistoryDrawnAsync(ILocator drawn, string read = "the history")
+    public Task ExpectHistoryDrawnAsync(ILocator drawn, string read = "the history")
     {
-        if (!await HistorySettledAsync(drawn))
-        {
-            Assert.Fail($"The History panel said {read} did not load: " + await HistoryDidNotLoad.Locator("xpath=..").InnerTextAsync());
-        }
+        ArgumentNullException.ThrowIfNull(drawn);
+        return HistoryReadAsync(
+            read,
+            async () => await HistorySettledAsync(drawn) ? null : await HistoryFailureAsync(),
+            () => TryAgainAsync(drawn));
     }
 
     /// <summary>Opens the tree from the Data directory, filtering it by name first.</summary>
@@ -264,29 +272,31 @@ public sealed class TreeWorkspacePage(ShellPage shell)
     }
 
     /// <summary>
-    /// How long <see cref="LoadOlderAsync"/> may go without the cluster answering a History read:
-    /// one failed older page and one failed first-page reload, each within
-    /// <see cref="ServerReadBound"/>, plus margin.
+    /// How long one History read may go without the cluster answering it: one failed read and one
+    /// failed Try again, each within <see cref="ServerReadBound"/>, plus margin. A real stall
+    /// fails within this bound.
     /// </summary>
-    public static readonly TimeSpan OlderPageStall = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan HistoryReadStall = TimeSpan.FromMinutes(5);
 
-    /// <summary>The absolute bound on <see cref="LoadOlderAsync"/>, however often the cluster answers.</summary>
-    public static readonly TimeSpan OlderPageCeiling = TimeSpan.FromMinutes(12);
+    /// <summary>
+    /// The absolute bound on one History read, however often the cluster answers. It is reached
+    /// only by a cluster that keeps answering yet keeps failing the read, and the isolated U4
+    /// leg's per-test hang bound caps the journey as a whole.
+    /// </summary>
+    public static readonly TimeSpan HistoryReadCeiling = TimeSpan.FromMinutes(12);
 
     /// <summary>
     /// Chooses <b>Load older revisions</b> and waits for the count to grow past
-    /// <paramref name="before"/>. A key with no history view is read by scanning its WAL window,
-    /// and under cluster load one page can outlast the server timeout, which leaves the panel in
-    /// its failure state (#6638). The panel's <b>Try again</b> re-reads from the first page, so
-    /// each failure is followed by Try again and another Load older, for as long as the cluster
-    /// keeps answering History reads (<see cref="OlderPageStall"/>, <see cref="OlderPageCeiling"/>).
-    /// Fails with the panel's own words when it stops answering.
+    /// <paramref name="before"/>. Under cluster load one page can outlast the server timeout
+    /// (#6638). The panel's <b>Try again</b> re-reads from the first page, so each failure is
+    /// followed by Try again and another Load older, for as long as the cluster keeps answering
+    /// (see <see cref="HistoryReadAsync"/>). Fails with the panel's own words when it stops answering.
     /// </summary>
     /// <param name="before">The revision count before the click.</param>
     public async Task LoadOlderAsync(int before)
     {
         var count = before;
-        await ContractWait.UntilAnsweredAsync(
+        await HistoryReadAsync(
             "the next page of older revisions",
             async () =>
             {
@@ -300,31 +310,48 @@ public sealed class TreeWorkspacePage(ShellPage shell)
                 var grown = RevisionCount.Filter(new() { HasNotTextRegex = new Regex("^" + count.ToString(CultureInfo.InvariantCulture) + " ") });
                 return await HistorySettledAsync(grown) ? null : await HistoryFailureAsync();
             },
-            TryAgainAsync,
-            OlderPageStall,
-            OlderPageCeiling);
+            async () =>
+            {
+                if (!await TryAgainAsync(Revisions.First))
+                {
+                    return false;
+                }
 
-        async Task<bool> TryAgainAsync()
+                count = await RevisionCountAsync();
+                return true;
+            });
+    }
+
+    /// <summary>
+    /// Retries a History read until it draws, while the cluster keeps answering: every U4 History
+    /// read (the first draw, <b>Show as of</b>, <b>Latest</b> and <b>Load older</b>) shares these
+    /// bounds and the panel's <b>Try again</b> recovery (#6638, #6640).
+    /// </summary>
+    /// <param name="read">The read, as the failure names it.</param>
+    /// <param name="attempt">One attempt: <see langword="null"/> on success, else the panel's failure text.</param>
+    /// <param name="recover">Readies the next attempt; whether the cluster answered it.</param>
+    private static Task HistoryReadAsync(string read, Func<Task<string?>> attempt, Func<Task<bool>> recover) =>
+        ContractWait.UntilAnsweredAsync(read, attempt, recover, HistoryReadStall, HistoryReadCeiling);
+
+    /// <summary>
+    /// Chooses the failed panel's <b>Try again</b>, which re-reads the same view, and returns
+    /// whether the cluster answered it by drawing <paramref name="drawn"/>.
+    /// </summary>
+    /// <param name="drawn">What the History tab shows once the re-read succeeds.</param>
+    private async Task<bool> TryAgainAsync(ILocator drawn)
+    {
+        await HistoryDidNotLoad.Locator("xpath=..").GetByRole(AriaRole.Button, new() { Name = "Try again", Exact = true }).ClickAsync();
+        try
         {
-            await HistoryDidNotLoad.Locator("xpath=..").GetByRole(AriaRole.Button, new() { Name = "Try again", Exact = true }).ClickAsync();
-            try
-            {
-                await Expect(HistoryDidNotLoad).ToBeHiddenAsync();
-            }
-            catch (PlaywrightException)
-            {
-                // The re-read failed again before its loading state was seen.
-                return false;
-            }
-
-            if (!await HistorySettledAsync(Revisions.First))
-            {
-                return false;
-            }
-
-            count = await RevisionCountAsync();
-            return true;
+            await Expect(HistoryDidNotLoad).ToBeHiddenAsync();
         }
+        catch (PlaywrightException)
+        {
+            // The re-read failed again before its loading state was seen.
+            return false;
+        }
+
+        return await HistorySettledAsync(drawn);
     }
 
     private async Task<string> HistoryFailureAsync() => await HistoryDidNotLoad.Locator("xpath=..").InnerTextAsync();
