@@ -112,6 +112,48 @@ public sealed class C1Contract() : ChapterContract("C1")
             () => recovering);
     }
 
+    /// <summary>How long the archive's delete may go without the cluster answering a call.</summary>
+    internal static readonly TimeSpan DeleteStall = TimeSpan.FromMinutes(3);
+
+    /// <summary>The hang guard for the archive's delete, however often the cluster answers.</summary>
+    internal static readonly TimeSpan DeleteCeiling = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Deletes the archive, confirming before every retry (#6665). Under a brownout the delete
+    /// can run past its deadline inside the cluster and report <c>DeadlineExceeded</c> with its
+    /// outcome unknown. Each pass reads the deletion status first and issues the delete only
+    /// for a tree not yet deleted, so a delete that landed is confirmed rather than re-issued;
+    /// a transient failure reruns the pass for as long as the cluster keeps answering calls
+    /// (<see cref="ContractWait.WhileAnsweringAsync"/>). The delete is idempotent in any case.
+    /// </summary>
+    /// <param name="isDeleted">Reads whether the archive is deleted.</param>
+    /// <param name="delete">Issues the delete.</param>
+    /// <param name="stall">How long the cluster may go without answering a call.</param>
+    /// <param name="ceiling">The absolute deadline.</param>
+    internal static Task DeleteArchiveAsync(Func<Task<bool>> isDeleted, Func<Task> delete, TimeSpan stall, TimeSpan ceiling) =>
+        ContractWait.WhileAnsweringAsync(
+            "the archive's delete",
+            async answered =>
+            {
+                var deleted = await isDeleted();
+                answered();
+                if (deleted)
+                {
+                    return;
+                }
+
+                await delete();
+                answered();
+            },
+            stall,
+            ceiling);
+
+    /// <summary>How long reading factory-orders' physical copy may go without the cluster answering.</summary>
+    private static readonly TimeSpan ResolveStall = TimeSpan.FromMinutes(3);
+
+    /// <summary>The hang guard for reading factory-orders' physical copy.</summary>
+    private static readonly TimeSpan ResolveCeiling = TimeSpan.FromMinutes(10);
+
     /// <summary>
     /// The aggregate ceiling on C1's establish steps, so a step still waiting when it runs out
     /// fails naming itself instead of the testhost being killed (#6593). It is a backstop, not
@@ -140,10 +182,12 @@ public sealed class C1Contract() : ChapterContract("C1")
 
         await budget.StepAsync("the archive delete and recovery", async () =>
         {
-            if (!(await admin.GetTreeDeletionStatusAsync(Names.Trees.FactoryOrdersArchive)).IsDeleted)
-            {
-                await ContractFacades.Of(context, Personas.Priya.Id).TreeAdmin.DeleteTreeAsync(Names.Trees.FactoryOrdersArchive);
-            }
+            var priyaAdmin = ContractFacades.Of(context, Personas.Priya.Id).TreeAdmin;
+            await DeleteArchiveAsync(
+                async () => (await admin.GetTreeDeletionStatusAsync(Names.Trees.FactoryOrdersArchive)).IsDeleted,
+                () => priyaAdmin.DeleteTreeAsync(Names.Trees.FactoryOrdersArchive),
+                DeleteStall,
+                DeleteCeiling);
 
             await RecoverArchiveAsync(admin);
         });
@@ -400,7 +444,18 @@ public sealed class C1Contract() : ChapterContract("C1")
     /// <param name="cause">The cutover that induced the re-seed.</param>
     private static async Task AwaitCutoverReseedAsync(JourneyEstate estate, string cause)
     {
-        var physical = (await ContractFacades.Of(estate).TreeAdmin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId;
+        // A brownout can time this read out like any other call (#6665); it is retried while the
+        // cluster keeps answering rather than failing the step on one slow read.
+        var physical = string.Empty;
+        await ContractWait.WhileAnsweringAsync(
+            "the read of factory-orders' physical copy",
+            async answered =>
+            {
+                physical = (await ContractFacades.Of(estate).TreeAdmin.ResolveTreeAliasAsync(Names.Trees.FactoryOrders)).PhysicalTreeId;
+                answered();
+            },
+            ResolveStall,
+            ResolveCeiling);
         await AwaitInducedReseedAsync(
             InducedReseedObservedAsync(estate, physical),
             () => WaitForSettledReplicationAsync(estate),
