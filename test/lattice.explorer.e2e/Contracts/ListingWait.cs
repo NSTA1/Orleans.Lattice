@@ -9,6 +9,10 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 /// whichever bound comes first. It returns rather than throws, so the caller can tell a listing
 /// that was read and came up short (a defect, always strict) from one that could never be read
 /// because every read failed transiently (back-pressure, a timeout, or a read cut at the bound).
+/// A read the store answers with a transient refusal (back-pressure such as the backup store's
+/// <c>ResourceExhausted</c>) restarts the stall clock just as a rising count does (#6659): the
+/// store is answering, it just cannot serve the read yet, so the wait runs on to the ceiling. A
+/// read that hangs until it is cut is no answer and leaves the stall clock where it was.
 /// </summary>
 public static class ListingWait
 {
@@ -20,7 +24,7 @@ public static class ListingWait
     /// <param name="read">Reads the whole listing; it must honour the token, which cuts a hanging read at the wait's bound.</param>
     /// <param name="listed">How many of the expected rows a listing holds.</param>
     /// <param name="target">How many expected rows there are.</param>
-    /// <param name="stall">How long the listed count may go without rising.</param>
+    /// <param name="stall">How long the listed count may go without rising and the store without answering.</param>
     /// <param name="ceiling">The absolute deadline.</param>
     /// <param name="describe">What a listing holds, for the trajectory.</param>
     /// <returns>The last listing read and how the wait ended.</returns>
@@ -42,22 +46,25 @@ public static class ListingWait
         IReadOnlyList<T> rows = [];
         var best = -1;
         var advancedAt = TimeSpan.Zero;
+        var answeredAt = TimeSpan.Zero;
         var successful = 0;
         var failed = 0;
+        var refusals = 0;
         string? lastFailure = null;
         var failureRun = 0;
         while (true)
         {
             var now = clock.Elapsed;
-            var bound = Min(advancedAt + stall, ceiling) - now;
+            var bound = Min(Max(advancedAt, answeredAt) + stall, ceiling) - now;
             if (bound <= TimeSpan.Zero)
             {
                 FlushFailures();
+                var answered = refusals == 0 ? string.Empty : $" ({refusals} reads answered with a transient refusal)";
                 var reason = successful == 0
-                    ? $"no read succeeded in {now.TotalSeconds:0} seconds"
+                    ? $"no read succeeded in {now.TotalSeconds:0} seconds{answered}"
                     : now >= ceiling
-                        ? $"the listed count was still rising after the {ceiling.TotalSeconds:0}-second ceiling"
-                        : $"the listed count made no progress for {stall.TotalSeconds:0} seconds";
+                        ? $"the listed count did not reach its target by the {ceiling.TotalSeconds:0}-second ceiling{answered}"
+                        : $"the listed count made no progress for {stall.TotalSeconds:0} seconds{answered}";
                 return new ListingWaitResult<T>(
                     rows,
                     Complete: false,
@@ -90,6 +97,12 @@ public static class ListingWait
                 catch (RpcException ex) when (ContractWait.IsTransient(ex.StatusCode) || (cut.IsCancellationRequested && ex.StatusCode == StatusCode.Cancelled))
                 {
                     var failure = cut.IsCancellationRequested ? "read cut at the wait's bound" : ex.StatusCode.ToString();
+                    if (!cut.IsCancellationRequested)
+                    {
+                        refusals++;
+                        answeredAt = clock.Elapsed;
+                    }
+
                     Failed(failure);
                     ContractRetries.Record(what, attempt.Elapsed, $"{ex.StatusCode}: {ex.Status.Detail}");
                 }
@@ -127,6 +140,8 @@ public static class ListingWait
     }
 
     private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
 }
 
 /// <summary>How a <see cref="ListingWait"/> ended.</summary>
