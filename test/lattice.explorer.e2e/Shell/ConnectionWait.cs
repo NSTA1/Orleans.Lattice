@@ -6,8 +6,16 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Shell;
 /// Waits for the connection indicator to read <c>Connected</c> (#6646). <c>Connecting</c> and
 /// <c>Reconnecting</c> are transitional: the Explorer still has a probe of the state API in flight,
 /// and under load that probe can take longer than any one fixed deadline. A terminal state
-/// (<c>Disconnected</c>, <c>Sign-in required</c>, <c>Not configured</c>) fails at once.
+/// (<c>Sign-in required</c>, <c>Not configured</c>) fails at once.
 /// </summary>
+/// <remarks>
+/// <c>Disconnected</c> is not terminal (#6657). The console draws it for a connection whose
+/// transient failures outlasted its degrade window (<c>Faulted</c> after <c>Reconnecting</c>),
+/// and its health monitor keeps probing that connection and returns it to <c>Connected</c> on
+/// the next answered probe. A head opened while the cluster browns out reads it first and
+/// recovers, so the wait goes on; one that never recovers fails at the stall window or the
+/// ceiling, with the last reading.
+/// </remarks>
 /// <remarks>
 /// The progress is the number of reads the page has answered: while the console keeps rendering
 /// a transitional state the wait goes on, up to <see cref="Ceiling"/>; once the page stops
@@ -27,9 +35,10 @@ internal static class ConnectionWait
     /// </summary>
     public static readonly TimeSpan Ceiling = TimeSpan.FromMinutes(5);
 
-    private static readonly string[] Terminal = ["Disconnected", "Sign-in required", "Not configured"];
+    private static readonly string[] Terminal = ["Sign-in required", "Not configured"];
 
-    private static readonly string[] Transitional = ["Reconnecting", "Connecting"];
+    // "Disconnected" is checked before "Connected" can match it as a substring.
+    private static readonly string[] Transitional = ["Reconnecting", "Connecting", "Disconnected"];
 
     /// <summary>What an indicator reading means for the wait.</summary>
     public enum Reading
@@ -37,7 +46,7 @@ internal static class ConnectionWait
         /// <summary>Nothing readable yet, or a word the wait does not know: keep waiting.</summary>
         Pending,
 
-        /// <summary>A transitional state: keep waiting.</summary>
+        /// <summary>A transitional or recoverable state (Connecting, Reconnecting, Disconnected): keep waiting.</summary>
         Transitional,
 
         /// <summary>Connected: the wait is over.</summary>
