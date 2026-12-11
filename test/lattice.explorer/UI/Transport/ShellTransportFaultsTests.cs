@@ -62,6 +62,33 @@ public sealed class ShellTransportFaultsTests
     }
 
     [Test]
+    public void A_storage_back_pressure_shed_is_a_transient_transport_fault()
+    {
+        var fault = new RpcException(new Status(
+            StatusCode.ResourceExhausted,
+            "The requested tree is busy (storage back-pressure) and the operation was refused. Retry after a short backoff."));
+
+        var mapped = ShellTransportFaults.Map(fault, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(mapped, Is.TypeOf<ShellTransportException>());
+            Assert.That(((ShellTransportException)mapped).IsTransient, Is.True);
+            Assert.That(mapped.InnerException, Is.SameAs(fault));
+        });
+    }
+
+    [Test]
+    public void A_reached_quota_stays_a_lasting_refusal_even_when_its_detail_mentions_back_pressure()
+    {
+        var fault = new RpcException(
+            new Status(StatusCode.ResourceExhausted, "busy (storage back-pressure)"),
+            new global::Grpc.Core.Metadata { { "lattice-quota-dimension", "entries" } });
+
+        Assert.That(ShellTransportFaults.Map(fault, CancellationToken.None), Is.TypeOf<InvalidOperationException>());
+    }
+
+    [Test]
     public void A_cancellation_carries_the_callers_token()
     {
         using var source = new CancellationTokenSource();
