@@ -725,7 +725,11 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// which accepts only a recorded failed batch, can clear it. Recorded, the
     /// reconciliation reclaims the rows, and a reissue that collides first reclaims
     /// them itself. A candidate-row write cancelled by the flush deadline after
-    /// phase 1 landed is the common case. Only the fault path does any work.
+    /// phase 1 landed is the common case. A phase-1 transaction that was itself
+    /// cancelled, timed out, or failed with a fault that leaves its outcome open is
+    /// recorded too (issue #6669): its rows may be durable, and the unknown-outcome
+    /// settle records the batch only once its probe settles, which a reissue at the
+    /// same offsets can outrun. Only the fault path does any work.
     /// </summary>
     internal static async Task AwaitPhaseZeroAndOneAsync(
         WalShardActivity activity,
@@ -738,11 +742,42 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         {
             await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
         }
-        catch (Exception) when (phaseOneTask.IsCompletedSuccessfully)
+        catch (Exception) when (PhaseOneMayHaveLanded(phaseOneTask))
         {
             activity.FailedBatches.Add(firstOffset, endOffsetInclusive);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Whether the completed phase-1 task <paramref name="phaseOneTask"/> leaves open
+    /// that its entry rows are durable: it committed, was cancelled, or faulted with
+    /// a fault that may have landed or carries an unknown-outcome mark. A definitive
+    /// rejection, such as a non-replay 409, wrote nothing and returns false.
+    /// </summary>
+    internal static bool PhaseOneMayHaveLanded(Task phaseOneTask)
+    {
+        if (phaseOneTask.IsCompletedSuccessfully || phaseOneTask.IsCanceled)
+        {
+            return true;
+        }
+
+        if (!phaseOneTask.IsFaulted || phaseOneTask.Exception is not { } aggregate)
+        {
+            return false;
+        }
+
+        foreach (var fault in aggregate.InnerExceptions)
+        {
+            if (fault is OperationCanceledException or TimeoutException
+                || MayHaveLanded(fault)
+                || WalAppendOutcomeUnknown.Find(fault) is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

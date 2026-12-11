@@ -228,6 +228,71 @@ public class AzureTableWalStorageProviderPhaseOneUnknownOutcomeTests
             "a phase-1 fault is owned by the unknown-outcome settle, not this guard");
     }
 
+    private static IEnumerable<TestCaseData> PossiblyLandedPhaseOneTasks()
+    {
+        yield return new TestCaseData(Task.FromCanceled(new CancellationToken(canceled: true))).SetName("Cancelled phase one");
+        yield return new TestCaseData(Task.FromException(new OperationCanceledException("flush deadline"))).SetName("Faulted with a cancellation");
+        yield return new TestCaseData(Task.FromException(new TimeoutException("network timeout"))).SetName("Faulted with a timeout");
+        yield return new TestCaseData(Task.FromException(
+            new RequestFailedException(503, "Server busy", "ServerBusy", innerException: null))).SetName("Faulted with a transient status");
+    }
+
+    [TestCaseSource(nameof(PossiblyLandedPhaseOneTasks))]
+    public async Task A_phase_one_that_may_have_landed_records_the_batch_at_once(Task phaseOneTask)
+    {
+        // #6669: the flush deadline cancelled the phase-1 transaction itself. Its
+        // rows may be durable, and the unknown-outcome settle records the batch only
+        // once its probe settles, so the resync's reissue at those offsets 409ed
+        // before the batch was recorded and the reclaim refused it.
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+
+        Assert.That(
+            async () => await AzureTableWalStorageProvider.AwaitPhaseZeroAndOneAsync(
+                activity, Task.CompletedTask, phaseOneTask, 14, 15),
+            Throws.Exception);
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.EqualTo(new[] { (14L, 15L) }));
+    }
+
+    [Test]
+    public async Task A_phase_one_fault_marked_unknown_records_the_batch_at_once()
+    {
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+        var table = CreateTable(
+            attempt => attempt == 1
+                ? new TaskCanceledException("the client gave up on the first attempt")
+                : new InvalidOperationException("a definite refusal of the retry"),
+            () => false);
+        var fault = await SubmitExpectingFaultAsync(sut, table, Batch(20, 1));
+        Assert.That(WalAppendOutcomeUnknown.Find(fault), Is.Not.Null, "PRECONDITION: the fault carries an unknown outcome");
+        _ = activity.FailedBatches.TakeAll();
+
+        Assert.That(
+            async () => await AzureTableWalStorageProvider.AwaitPhaseZeroAndOneAsync(
+                activity, Task.CompletedTask, Task.FromException(fault), 20, 20),
+            Throws.Exception.SameAs(fault));
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.EqualTo(new[] { (20L, 20L) }));
+    }
+
+    [Test]
+    public async Task A_definite_phase_one_conflict_is_not_recorded_by_the_pre_enqueue_guard()
+    {
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+        var conflict = new RequestFailedException(409, "exists", "EntityAlreadyExists", innerException: null);
+
+        Assert.That(
+            async () => await AzureTableWalStorageProvider.AwaitPhaseZeroAndOneAsync(
+                activity, Task.CompletedTask, Task.FromException(conflict), 14, 14),
+            Throws.Exception.SameAs(conflict));
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.Null.Or.Empty,
+            "a rejected transaction wrote nothing, and the occupant is another batch's");
+    }
+
     [Test]
     public async Task A_cancelled_phase_two_dispatch_records_the_landed_batch_as_failed()
     {
