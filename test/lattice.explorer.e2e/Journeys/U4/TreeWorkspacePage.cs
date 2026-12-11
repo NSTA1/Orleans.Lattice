@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.Playwright;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Shell;
 using static Microsoft.Playwright.Assertions;
 
@@ -263,16 +264,70 @@ public sealed class TreeWorkspacePage(ShellPage shell)
     }
 
     /// <summary>
+    /// How long <see cref="LoadOlderAsync"/> may go without the cluster answering a History read:
+    /// one failed older page and one failed first-page reload, each within
+    /// <see cref="ServerReadBound"/>, plus margin.
+    /// </summary>
+    public static readonly TimeSpan OlderPageStall = TimeSpan.FromMinutes(5);
+
+    /// <summary>The absolute bound on <see cref="LoadOlderAsync"/>, however often the cluster answers.</summary>
+    public static readonly TimeSpan OlderPageCeiling = TimeSpan.FromMinutes(12);
+
+    /// <summary>
     /// Chooses <b>Load older revisions</b> and waits for the count to grow past
-    /// <paramref name="before"/>. Fails with the panel's own words when the page did not load (#6632).
+    /// <paramref name="before"/>. A key with no history view is read by scanning its WAL window,
+    /// and under cluster load one page can outlast the server timeout, which leaves the panel in
+    /// its failure state (#6638). The panel's <b>Try again</b> re-reads from the first page, so
+    /// each failure is followed by Try again and another Load older, for as long as the cluster
+    /// keeps answering History reads (<see cref="OlderPageStall"/>, <see cref="OlderPageCeiling"/>).
+    /// Fails with the panel's own words when it stops answering.
     /// </summary>
     /// <param name="before">The revision count before the click.</param>
     public async Task LoadOlderAsync(int before)
     {
-        await LoadOlder.ClickAsync();
-        var grown = RevisionCount.Filter(new() { HasNotTextRegex = new Regex("^" + before.ToString(CultureInfo.InvariantCulture) + " ") });
-        await ExpectHistoryDrawnAsync(grown, "the next page of older revisions");
+        var count = before;
+        await ContractWait.UntilAnsweredAsync(
+            "the next page of older revisions",
+            async () =>
+            {
+                if (!await HistorySettledAsync(LoadOlder))
+                {
+                    // The last Try again did not re-draw the first page, so read it again first.
+                    return await HistoryFailureAsync();
+                }
+
+                await LoadOlder.ClickAsync();
+                var grown = RevisionCount.Filter(new() { HasNotTextRegex = new Regex("^" + count.ToString(CultureInfo.InvariantCulture) + " ") });
+                return await HistorySettledAsync(grown) ? null : await HistoryFailureAsync();
+            },
+            TryAgainAsync,
+            OlderPageStall,
+            OlderPageCeiling);
+
+        async Task<bool> TryAgainAsync()
+        {
+            await HistoryDidNotLoad.Locator("xpath=..").GetByRole(AriaRole.Button, new() { Name = "Try again", Exact = true }).ClickAsync();
+            try
+            {
+                await Expect(HistoryDidNotLoad).ToBeHiddenAsync();
+            }
+            catch (PlaywrightException)
+            {
+                // The re-read failed again before its loading state was seen.
+                return false;
+            }
+
+            if (!await HistorySettledAsync(Revisions.First))
+            {
+                return false;
+            }
+
+            count = await RevisionCountAsync();
+            return true;
+        }
     }
+
+    private async Task<string> HistoryFailureAsync() => await HistoryDidNotLoad.Locator("xpath=..").InnerTextAsync();
 
     /// <summary>Turns the History tab's <b>Follow new revisions</b> switch off, so the timeline holds still.</summary>
     public async Task StopFollowingAsync()

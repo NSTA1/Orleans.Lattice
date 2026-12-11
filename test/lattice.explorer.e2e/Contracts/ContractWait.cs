@@ -188,6 +188,58 @@ public static class ContractWait
         }
     }
 
+    /// <summary>
+    /// Retries a read that ends in a failure state until it succeeds, while the cluster keeps
+    /// answering (#6638): after each failed <paramref name="attempt"/>, <paramref name="recover"/>
+    /// returns the reader to where it can try again and reports whether the cluster answered it.
+    /// The wait fails when nothing (neither an attempt nor a recovery) has been answered for
+    /// <paramref name="stall"/>, or when <paramref name="ceiling"/> has elapsed in all. Every
+    /// failed attempt is recorded in <see cref="ContractRetries"/>.
+    /// </summary>
+    /// <param name="what">What is read, for the timeout's message.</param>
+    /// <param name="attempt">One attempt: <see langword="null"/> on success, else the failure as the reader states it.</param>
+    /// <param name="recover">Readies the next attempt; whether the cluster answered it.</param>
+    /// <param name="stall">How long the cluster may go without answering.</param>
+    /// <param name="ceiling">The absolute deadline, however often the cluster answers.</param>
+    /// <exception cref="TimeoutException">The cluster stopped answering, or the ceiling passed.</exception>
+    public static Task UntilAnsweredAsync(
+        string what,
+        Func<Task<string?>> attempt,
+        Func<Task<bool>> recover,
+        TimeSpan stall,
+        TimeSpan ceiling)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        ArgumentNullException.ThrowIfNull(recover);
+        long answered = 0;
+        var attempts = 0;
+        string? failure = null;
+        return UntilAdvancingAsync(
+            what,
+            async () =>
+            {
+                attempts++;
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                failure = await attempt();
+                if (failure is null)
+                {
+                    return true;
+                }
+
+                ContractRetries.Record(what, timer.Elapsed, failure);
+                if (await recover())
+                {
+                    answered++;
+                }
+
+                return false;
+            },
+            () => answered,
+            stall,
+            ceiling,
+            () => $"{attempts} attempts, {answered} recoveries answered; the last failure: {failure}");
+    }
+
     /// <summary>Polls a tracked operation until it is terminal, and requires it to have succeeded.</summary>
     /// <param name="what">The operation, for the failure message.</param>
     /// <param name="status">Reads the operation's status.</param>
