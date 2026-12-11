@@ -462,6 +462,49 @@ public sealed class DataImportRunTests
         run.Dispose();
     }
 
+    [Test]
+    public async Task Stop_during_the_seed_check_reads_out_the_rest_of_the_upload_before_releasing_it()
+    {
+        var admin = FakeStreamingAdmin.Create();
+        var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 5_000).Select(i => $"{{\"id\":\"k{i:D5}\"}}\n")));
+        DataImportRun? run = null;
+        var file = new DisposalTrackingStream(bytes) { OnFirstRead = () => run!.Stop() };
+        run = new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id", Mode = DataImportMode.Seed }, () => file, bytes.Length, data: null, admin);
+
+        await Task.WhenAny(run.RunAsync(CancellationToken.None), Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped));
+            Assert.That(run.EntriesCommitted, Is.Zero);
+            Assert.That(FakeStreamingAdmin.Of(admin).Loaded, Is.Null, "nothing is written after a stop in the check");
+            Assert.That(SpinWait.SpinUntil(() => file.Disposed, TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(file.ReadToEndBeforeDispose, Is.True, "an upload left unread stalls the browser until the circuit is ended (#6671)");
+        });
+        run.Dispose();
+    }
+
+    [Test]
+    public async Task Stop_before_the_first_upsert_batch_answers_reads_out_the_rest_of_the_upload()
+    {
+        var data = FakeStreamingData.Create();
+        var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 20_000).Select(i => $"{{\"id\":\"k{i}\"}}\n")));
+        DataImportRun? run = null;
+        var file = new DisposalTrackingStream(bytes) { OnFirstRead = () => run!.Stop() };
+        run = new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id" }, () => file, bytes.Length, data, admin: null, channelCapacity: 16);
+
+        await Task.WhenAny(run.RunAsync(CancellationToken.None), Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped));
+            Assert.That(run.EntriesCommitted, Is.EqualTo(FakeStreamingData.Of(data).Written.Count));
+            Assert.That(SpinWait.SpinUntil(() => file.Disposed, TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(file.ReadToEndBeforeDispose, Is.True, "an upload left unread stalls the browser until the circuit is ended (#6671)");
+        });
+        run.Dispose();
+    }
+
     private static DataImportRun Upsert(ILatticeDataApi data, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
@@ -481,13 +524,47 @@ public sealed class DataImportRunTests
     private sealed class DisposalTrackingStream(byte[] bytes) : MemoryStream(bytes)
     {
         private volatile bool _disposed;
+        private int _reads;
 
         internal bool Disposed => _disposed;
 
+        internal bool ReadToEndBeforeDispose { get; private set; }
+
+        /// <summary>Runs on the first read, before any entry can have been written.</summary>
+        internal Action? OnFirstRead { get; init; }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            FirstRead();
+            return base.Read(buffer, offset, count);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            FirstRead();
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
         protected override void Dispose(bool disposing)
         {
+            if (!_disposed)
+            {
+                ReadToEndBeforeDispose = Position >= Length;
+            }
+
             _disposed = true;
             base.Dispose(disposing);
+        }
+
+        private void FirstRead()
+        {
+            if (Interlocked.Increment(ref _reads) == 1)
+            {
+                OnFirstRead?.Invoke();
+            }
         }
     }
 
