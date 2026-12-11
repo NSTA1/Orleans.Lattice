@@ -159,6 +159,21 @@ internal static class SchemaRemediationDriver
     }
 
     /// <summary>
+    /// Whether a slice fault is a deadline the driver retries rather than a failure:
+    /// a <see cref="TimeoutException"/> (issue #5440), or an
+    /// <see cref="OperationCanceledException"/> raised while
+    /// <paramref name="cancellationToken"/> was not cancelled (issue #6675). A slice
+    /// carries no token of its own, so a cancellation it surfaces came from a deadline
+    /// inside it, for example a destination grain activation cancelled under brownout,
+    /// and the slice banked its cursor before it faulted.
+    /// </summary>
+    /// <param name="exception">The fault a slice raised.</param>
+    /// <param name="cancellationToken">The driver's own cancellation token.</param>
+    internal static bool IsSliceDeadline(Exception exception, CancellationToken cancellationToken) =>
+        exception is TimeoutException
+        || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested);
+
+    /// <summary>
     /// Drives <paramref name="accepted"/> to a terminal report.
     /// </summary>
     /// <param name="grain">The tree's remediation coordinator.</param>
@@ -176,7 +191,9 @@ internal static class SchemaRemediationDriver
     /// </returns>
     /// <exception cref="TimeoutException">
     /// <see cref="MaxConsecutiveSliceTimeouts"/> slices in a row timed out with no
-    /// progress observed between them; the inner exception is the last timeout.
+    /// progress observed between them; the inner exception is the last timeout. A
+    /// cancellation the driver did not request counts as a timeout here
+    /// (<see cref="IsSliceDeadline"/>, issue #6675).
     /// </exception>
     /// <exception cref="LatticeSaturatedException">
     /// <see cref="MaxConsecutiveSliceSaturations"/> slices in a row were refused by
@@ -292,9 +309,12 @@ internal static class SchemaRemediationDriver
 
                 continue;
             }
-            catch (TimeoutException ex)
+            catch (Exception ex) when (IsSliceDeadline(ex, cancellationToken))
             {
-                // The call outran the grain call timeout (issue #5440). The slice
+                // The call outran the grain call timeout (issue #5440), or a call inside
+                // the slice was cancelled by a deadline the driver does not own, such as
+                // an activation of a destination WAL shard cancelled under brownout
+                // (issue #6675); both are retried the same way. The slice
                 // itself may still be running, and it persists its cursor before it
                 // returns or banks what it wrote before it faults, so the next slice
                 // queues behind it on the non-reentrant coordinator and resumes from

@@ -331,6 +331,57 @@ public partial class LatticeSchemaRemediationGrainTests
         }
     }
 
+    /// <summary>
+    /// Issue #6675: under brownout a destination batch write faulted with a
+    /// <see cref="TaskCanceledException"/> from a cancelled shard activation. The
+    /// cancellation is a deadline inside the slice, so it shrinks the next chunk like a
+    /// timeout and leaves the remediation in flight; the next slice resumes the build.
+    /// </summary>
+    [Test]
+    public async Task A_build_batch_cancelled_by_a_deadline_shrinks_the_chunk_and_the_build_resumes()
+    {
+        var h = CreateGrain(FiveDocuments);
+        h.Grain.ChunkSize = 4;
+        await h.Grain.AcceptAsync(LatticeValueTransform.Passthrough(), JsonPolicy(), "op-cancelled");
+        await h.Grain.RunSliceAsync();
+        Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Build), "precondition");
+        var cancelled = false;
+        h.Destination.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>())
+            .Returns(async ci =>
+            {
+                if (!cancelled)
+                {
+                    cancelled = true;
+                    throw new TaskCanceledException("A task was canceled.");
+                }
+
+                foreach (var (key, value) in ci.ArgAt<List<KeyValuePair<string, byte[]>>>(0))
+                {
+                    await h.Destination.SetAsync(key, value, ci.ArgAt<CancellationToken>(1));
+                }
+            });
+
+        Assert.That(async () => await h.Grain.RunSliceAsync(), Throws.InstanceOf<OperationCanceledException>());
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.Grain.EffectiveChunkSize, Is.EqualTo(2), "a cancelled batch halves the chunk");
+            Assert.That(h.State.State.InProgress, Is.True, "a deadline must not end the remediation");
+            Assert.That(h.State.State.Phase, Is.EqualTo(LatticeSchemaRemediationPhase.Build));
+        });
+
+        var phase = LatticeSchemaRemediationPhase.Build;
+        for (var i = 0; i < 20 && phase == LatticeSchemaRemediationPhase.Build; i++)
+        {
+            phase = (await h.Grain.RunSliceAsync()).Report.Phase;
+        }
+
+        Assert.That(phase, Is.EqualTo(LatticeSchemaRemediationPhase.Cutover));
+        foreach (var (key, _) in FiveDocuments)
+        {
+            await h.Destination.Received(1).SetAsync(key, Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        }
+    }
+
     [Test]
     public async Task A_faulted_dry_run_slice_banks_its_progress_and_resumes_after_it()
     {

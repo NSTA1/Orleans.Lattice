@@ -172,6 +172,42 @@ public sealed class SchemaRemediationDriverTests
     }
 
     [Test]
+    public async Task DriveAsync_retries_a_slice_cancelled_by_a_deadline_it_does_not_own()
+    {
+        // Issue #6675: a destination activation cancelled under brownout surfaced from
+        // the Build slice as a TaskCanceledException and failed the operation.
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        var calls = 0;
+        grain.RunSliceAsync(OperationId).Returns(_ => ++calls switch
+        {
+            1 => throw new TaskCanceledException("A task was canceled."),
+            2 => Slice(LatticeSchemaRemediationPhase.Build, 4, 5),
+            _ => new SchemaRemediationSlice(Done, null),
+        });
+
+        var report = await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 2), progress: null, CancellationToken.None, NoBackoff);
+
+        Assert.That(report, Is.EqualTo(Done), "a deadline cancellation must not end the operation");
+        await grain.Received(3).RunSliceAsync(OperationId);
+    }
+
+    [Test]
+    public void IsSliceDeadline_does_not_retry_a_cancellation_the_driver_itself_requested()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SchemaRemediationDriver.IsSliceDeadline(new TaskCanceledException(), CancellationToken.None), Is.True);
+            Assert.That(SchemaRemediationDriver.IsSliceDeadline(new TimeoutException(), cts.Token), Is.True);
+            Assert.That(SchemaRemediationDriver.IsSliceDeadline(new OperationCanceledException(), cts.Token), Is.False);
+            Assert.That(SchemaRemediationDriver.IsSliceDeadline(new InvalidOperationException(), CancellationToken.None), Is.False);
+        });
+    }
+
+    [Test]
     public async Task DriveAsync_fails_with_the_cause_once_the_bounded_consecutive_timeouts_are_exhausted()
     {
         var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
