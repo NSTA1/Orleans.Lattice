@@ -208,9 +208,11 @@ public sealed class C1Contract() : ChapterContract("C1")
     {
         var west = ContractFacades.Of(context);
         Require(await ContractCalls.TreeIsLiveAsync(west.TreeAdmin, Names.Trees.FactoryOrdersArchive), "the archive is recovered");
-        RequireEqual(await ContractCalls.CountPrefixAsync(west.Data, Names.Trees.FactoryOrdersArchive, "order/"), Names.Files.ArchiveRows, "the recovered archive holds 5,000 entries");
+        // The recovered archive's leaves still hold an undrained WAL, so a cold page waits on
+        // replay admission back-pressure; the reads are judged by progress, not a retry budget (#6636).
+        RequireEqual(await ContractCalls.CountPrefixWhileAdvancingAsync(west.Data, Names.Trees.FactoryOrdersArchive, "order/"), Names.Files.ArchiveRows, "the recovered archive holds 5,000 entries");
 
-        var wrongInWest = await WrongPricesAsync(west.Data);
+        var wrongInWest = await WrongPricesAsync(west.Data, whileAdvancing: true);
         Require(wrongInWest.Count == 0, $"no wrong price remains in west ({string.Join(", ", wrongInWest)})");
 
         foreach (var number in StoryData.CorrectedOrders)
@@ -562,10 +564,13 @@ public sealed class C1Contract() : ChapterContract("C1")
         && (link.Health == ReplicationLinkHealth.Healthy
             || (link.Health == ReplicationLinkHealth.Unknown && link.Direction == ReplicationLinkDirection.Inbound));
 
-    private static async Task<IReadOnlyList<string>> WrongPricesAsync(LatticeDataApiGrpcClient data)
+    private static async Task<IReadOnlyList<string>> WrongPricesAsync(LatticeDataApiGrpcClient data, bool whileAdvancing = false)
     {
         var wrong = new List<string>();
-        foreach (var entry in await ContractCalls.RangeAsync(data, Names.Trees.FactoryOrders, "order/", ContractCalls.PrefixEnd("order/")))
+        var entries = whileAdvancing
+            ? await ContractCalls.RangeWhileAdvancingAsync(data, Names.Trees.FactoryOrders, "order/", ContractCalls.PrefixEnd("order/"))
+            : await ContractCalls.RangeAsync(data, Names.Trees.FactoryOrders, "order/", ContractCalls.PrefixEnd("order/"));
+        foreach (var entry in entries)
         {
             if (TryTotal(entry.Value) is { } total && total >= WrongPriceFloor)
             {
