@@ -28,8 +28,38 @@ public sealed class ConnectionWaitSelfTests
         Assert.That(clock.Elapsed, Is.GreaterThan(Stall * 2));
     }
 
+    /// <summary>
+    /// A head opened in a brownout reads Disconnected (its degrade window spent) and its health
+    /// monitor recovers it: the wait goes on until it connects (#6657).
+    /// </summary>
+    [Test]
+    public async Task Disconnected_is_waited_out_while_the_monitor_recovers_the_connection()
+    {
+        var reads = 0;
+
+        await ConnectionWait.UntilConnectedAsync(
+            "in the self-test",
+            () => Task.FromResult<string?>(++reads switch { 1 => "Connecting", < 5 => "Disconnected", _ => "Connected" }),
+            Stall,
+            TimeSpan.FromMinutes(1));
+
+        Assert.That(reads, Is.EqualTo(5));
+    }
+
+    /// <summary>A console that stays Disconnected fails at the ceiling, naming the last reading.</summary>
+    [Test]
+    public void Disconnected_past_the_ceiling_fails()
+    {
+        var ex = Assert.ThrowsAsync<TimeoutException>(() => ConnectionWait.UntilConnectedAsync(
+            "in the self-test",
+            () => Task.FromResult<string?>("Disconnected"),
+            TimeSpan.FromMinutes(1),
+            Stall));
+
+        Assert.That(ex!.Message, Does.Contain("ceiling").And.Contain("last reading 'Disconnected'"));
+    }
+
     /// <summary>A terminal state fails the first read, naming the state.</summary>
-    [TestCase("Disconnected")]
     [TestCase("Sign-in required")]
     [TestCase("Not configured")]
     public void A_terminal_state_fails_at_once(string state)
