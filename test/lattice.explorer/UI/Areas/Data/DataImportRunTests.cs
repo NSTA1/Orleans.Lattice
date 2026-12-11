@@ -402,6 +402,66 @@ public sealed class DataImportRunTests
         });
     }
 
+    [Test]
+    public async Task Stop_ends_a_seed_whose_in_flight_chunk_never_answers_within_the_grace()
+    {
+        var admin = FakeStreamingAdmin.Create();
+        DataImportRun? run = null;
+        FakeStreamingAdmin.Of(admin).HangAfterFirstChunk = () => run!.Stop();
+        var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 2_500).Select(i => $"{{\"id\":\"k{i:D5}\"}}\n")));
+        run = new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id", Mode = DataImportMode.Seed }, () => new MemoryStream(bytes), bytes.Length, data: null, admin)
+        {
+            StopGrace = TimeSpan.FromMilliseconds(100),
+        };
+
+        await Task.WhenAny(run.RunAsync(CancellationToken.None), Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped), "a write the cluster never answers must not hold the import open");
+            Assert.That(run.EntriesCommitted, Is.EqualTo(DataImportRun.SeedChunkSize), "the count is what was acknowledged before the stop");
+        });
+        run.Dispose();
+    }
+
+    [Test]
+    public async Task Ending_the_circuit_cancels_a_seed_whose_in_flight_chunk_never_answers()
+    {
+        var admin = FakeStreamingAdmin.Create();
+        using var circuit = new CancellationTokenSource();
+        FakeStreamingAdmin.Of(admin).HangAfterFirstChunk = () => circuit.CancelAfter(TimeSpan.FromMilliseconds(50));
+        var lines = string.Concat(Enumerable.Range(0, 2_500).Select(i => $"{{\"id\":\"k{i:D5}\"}}\n"));
+        using var run = Seed(admin, lines);
+
+        await Task.WhenAny(run.RunAsync(circuit.Token), Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Cancelled));
+    }
+
+    [Test]
+    public async Task Stop_abandons_a_pending_upsert_retry_without_opening_another_stream()
+    {
+        var data = FakeStreamingData.Create();
+        var fake = FakeStreamingData.Of(data);
+        DataImportRun? run = null;
+        fake.StreamFault = new LatticeStateApiException("deadline") { IsTransient = true };
+        fake.OnStreamFault = () => _ = Task.Delay(TimeSpan.FromMilliseconds(200)).ContinueWith(_ => run!.Stop(), TaskScheduler.Default);
+        var bytes = Encoding.UTF8.GetBytes("{\"id\":\"a\"}\n");
+        run = new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id" }, () => new MemoryStream(bytes), bytes.Length, data, admin: null, channelCapacity: 16)
+        {
+            UpsertRetryDelay = TimeSpan.FromHours(1),
+        };
+
+        await Task.WhenAny(run.RunAsync(CancellationToken.None), Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped), "a stop must not wait out the back-off");
+            Assert.That(fake.Calls, Is.EqualTo(1));
+        });
+        run.Dispose();
+    }
+
     private static DataImportRun Upsert(ILatticeDataApi data, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
@@ -452,6 +512,8 @@ public sealed class DataImportRunTests
 
         internal int Calls { get; private set; }
 
+        internal Action? OnStreamFault { get; set; }
+
         internal static ILatticeDataApi Create() => Create<ILatticeDataApi, FakeStreamingData>();
 
         internal static FakeStreamingData Of(ILatticeDataApi api) => (FakeStreamingData)(object)api;
@@ -493,6 +555,7 @@ public sealed class DataImportRunTests
 
                 if (StreamFault is { } streamFault && call <= FaultedCalls && batchIndex >= FaultAfterBatches)
                 {
+                    OnStreamFault?.Invoke();
                     throw streamFault;
                 }
 
@@ -535,6 +598,9 @@ public sealed class DataImportRunTests
 
         internal Exception? FaultAfterFirstChunk { get; set; }
 
+        /// <summary>Runs after the first chunk is acknowledged; the load then never answers until its token is cancelled.</summary>
+        internal Action? HangAfterFirstChunk { get; set; }
+
         internal static ILatticeTreeAdmin Create() => Create<ILatticeTreeAdmin, FakeStreamingAdmin>();
 
         internal static FakeStreamingAdmin Of(ILatticeTreeAdmin admin) => (FakeStreamingAdmin)(object)admin;
@@ -560,6 +626,12 @@ public sealed class DataImportRunTests
                     if (FaultAfterFirstChunk is { } fault)
                     {
                         throw fault;
+                    }
+
+                    if (HangAfterFirstChunk is { } hang)
+                    {
+                        hang();
+                        await Task.Delay(Timeout.Infinite, cancellationToken);
                     }
                 }
             }
