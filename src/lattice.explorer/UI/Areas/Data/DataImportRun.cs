@@ -550,8 +550,8 @@ internal sealed class DataImportRun : IDisposable
         }
         finally
         {
-            // Nothing reads the file after this, so release it: a browser upload left unread
-            // times out and faults the circuit.
+            // Nothing reads the file after this, so release it; an upload let go of before its
+            // end is read out in the background (DataImportUploadStream, #6671).
             await file.DisposeAsync().ConfigureAwait(false);
         }
     }, CancellationToken.None);
@@ -613,7 +613,8 @@ internal sealed class DataImportRun : IDisposable
     private (DataImportCountingStream File, DataImportReader Reader) Open()
     {
         _file?.Dispose();
-        var file = new DataImportCountingStream(_openFile());
+        // Wrapped so a pass that lets go of the upload before its end still reads it out (#6671).
+        var file = new DataImportCountingStream(new DataImportUploadStream(_openFile()));
         var reader = new DataImportReader(_settings, _maxLineBytes);
         _file = file;
         _reader = reader;
