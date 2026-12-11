@@ -36,7 +36,9 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Data;
 /// pending retry is abandoned at once, the batch or chunk already in flight has
 /// <see cref="StopGrace"/> to complete, and the counts report exactly what the cluster
 /// acknowledged. A write the cluster has not answered by then is abandoned, so a stop always
-/// ends the import promptly (issue #6650). Cancelling the token passed to
+/// ends the import promptly (issue #6650). An abandoned write was still sent, so the cluster may
+/// yet apply some or all of it: <see cref="WriteOutcomeUnknown"/> reports that the tree may hold
+/// more than the counts say (issue #6673). Cancelling the token passed to
 /// <see cref="RunAsync"/> - the circuit ending - abandons the import instead, recorded as
 /// <see cref="DataImportPhase.Cancelled"/>.
 /// </para>
@@ -77,6 +79,7 @@ internal sealed class DataImportRun : IDisposable
 
     // Cancelled StopGrace after a stop is asked for: a write still unanswered is abandoned.
     private readonly CancellationTokenSource _stopGrace = new();
+    private volatile bool _writeOutcomeUnknown;
     private string? _failure;
     private string? _note;
     private long? _treeKeys;
@@ -189,6 +192,13 @@ internal sealed class DataImportRun : IDisposable
     public bool StopRequested => _stopRequested;
 
     /// <summary>
+    /// Whether the stop abandoned a write the cluster had not answered within
+    /// <see cref="StopGrace"/>. Such a write was sent, so some or all of it may still reach the
+    /// tree: <see cref="EntriesCommitted"/> is then a floor, not the tree's contents.
+    /// </summary>
+    public bool WriteOutcomeUnknown => _writeOutcomeUnknown;
+
+    /// <summary>
     /// How long, after <see cref="Stop"/>, the batch or chunk in flight may take to be answered
     /// before the import abandons it and ends as <see cref="DataImportPhase.Stopped"/>.
     /// </summary>
@@ -260,7 +270,9 @@ internal sealed class DataImportRun : IDisposable
         catch (Exception exception) when (_stopRequested && (exception is OperationCanceledException || _stopGrace.IsCancellationRequested))
         {
             // The stop abandoned a pending retry, or a write the cluster did not answer within
-            // StopGrace: what was acknowledged before it is exactly what the counts report.
+            // StopGrace: what was acknowledged before it is exactly what the counts report. An
+            // abandoned write was already sent, so the cluster may still apply it (#6673).
+            _writeOutcomeUnknown = _stopGrace.IsCancellationRequested;
             SetPhase(DataImportPhase.Stopped);
         }
         catch (Exception exception)

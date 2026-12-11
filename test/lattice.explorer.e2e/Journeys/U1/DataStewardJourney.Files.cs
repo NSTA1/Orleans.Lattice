@@ -92,14 +92,23 @@ public sealed partial class DataStewardJourney
         await import.Stop.ClickAsync();
         await ExpectStoppedAsync(import, history);
         var committed = await import.CommittedAsync();
+        var unknown = await import.OutcomeUnknownAsync();
         var written = committed.ToString("N0", CultureInfo.InvariantCulture) + (committed == 1 ? " entry" : " entries");
-        await Expect(import.Result).ToContainTextAsync($"Stopped. {written} were written before the stop, and nothing after it.");
+        await Expect(import.Result).ToContainTextAsync(unknown
+            ? $"Stopped. {written} were confirmed before the stop. The cluster did not answer for the write in flight, so some of it may still reach the tree."
+            : $"Stopped. {written} were written before the stop, and nothing after it.");
         Assert.That(committed, Is.LessThan(Names.Files.History2025Lines), "stopped within seconds, the import did not finish");
         await CheckpointAsync("9", "stopped", $"Cancelled within seconds: the import reports exactly what it committed ({written})");
 
         await import.Done.ClickAsync();
         await Expect(import.Dialog).ToHaveCountAsync(0);
-        if (committed == 0)
+        if (unknown)
+        {
+            // The stop abandoned a write the cluster had not answered, so some of it may have
+            // landed (#6673): the tree is either still empty or holds keys.
+            await Expect(_tree.EmptyKeys.Or(_tree.KeyLinks.First)).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        }
+        else if (committed == 0)
         {
             await Expect(_tree.EmptyKeys).ToContainTextAsync("This tree holds no keys yet.", new() { Timeout = PanelSettled.BoundMs });
         }
