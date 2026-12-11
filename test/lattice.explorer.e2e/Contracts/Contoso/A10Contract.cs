@@ -153,7 +153,8 @@ public sealed class A10Contract() : ChapterContract("A10")
 
         if (!offboarded)
         {
-            Require((await backup.GetScopeStatusAsync(LinesScope)) is { IncrementalScheduleRegistered: true }, "an incremental schedule is registered on factory-lines");
+            var lines = await ContractWait.ReadWhileAnsweringAsync("A10's lines scope status", () => backup.GetScopeStatusAsync(LinesScope));
+            Require(lines is { IncrementalScheduleRegistered: true }, "an incremental schedule is registered on factory-lines");
         }
     }
 
