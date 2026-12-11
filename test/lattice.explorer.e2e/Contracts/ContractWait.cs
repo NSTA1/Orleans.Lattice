@@ -573,6 +573,67 @@ public static class ContractWait
         return result;
     }
 
+    /// <summary>How long a <see cref="ReadWhileAnsweringAsync{T}"/> read may go without the cluster answering it.</summary>
+    public static readonly TimeSpan ReadStall = TimeSpan.FromMinutes(3);
+
+    /// <summary>The absolute deadline of a <see cref="ReadWhileAnsweringAsync{T}"/> read, however often the cluster answers.</summary>
+    public static readonly TimeSpan ReadCeiling = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Reads one idempotent value, again on a transient failure, while the cluster keeps answering
+    /// the read (#6667). Under a brownout the backup store refuses reads with storage
+    /// back-pressure (<c>ResourceExhausted</c>, "the backup store is busy") for longer than the
+    /// read interceptor's fixed retry budget, although it answers every one. Such an answered
+    /// refusal restarts the stall clock; a read cut off by a deadline, or one that never reaches
+    /// the store (<c>Unavailable</c>), is retried but is no answer and leaves the stall clock
+    /// where it was. A non-transient failure propagates at once. The read fails when it has not
+    /// been answered for <paramref name="stall"/>, or when <paramref name="ceiling"/> has elapsed.
+    /// </summary>
+    /// <typeparam name="T">The value read.</typeparam>
+    /// <param name="what">What is read, for retries and the timeout's message.</param>
+    /// <param name="read">The read; it must be side-effect free.</param>
+    /// <param name="stall">How long the read may go unanswered; <see cref="ReadStall"/> by default.</param>
+    /// <param name="ceiling">The absolute deadline; <see cref="ReadCeiling"/> by default.</param>
+    /// <returns>The value the read returned.</returns>
+    /// <exception cref="TimeoutException">The read went unanswered for the stall window, or ran past the ceiling.</exception>
+    public static async Task<T> ReadWhileAnsweringAsync<T>(string what, Func<Task<T>> read, TimeSpan? stall = null, TimeSpan? ceiling = null)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        T result = default!;
+        long refusals = 0;
+        var attempts = 0;
+        await UntilAdvancingAsync(
+            what,
+            async () =>
+            {
+                attempts++;
+                try
+                {
+                    result = await read();
+                    return true;
+                }
+                catch (RpcException ex) when (IsAnsweredRefusal(ex.StatusCode))
+                {
+                    refusals++;
+                    throw;
+                }
+            },
+            () => refusals,
+            stall ?? ReadStall,
+            ceiling ?? ReadCeiling,
+            () => $"{attempts} attempts, {refusals} answered with a transient refusal");
+        return result;
+    }
+
+    /// <summary>
+    /// Whether a transient failure is the cluster's answer, a refusal it chose to make (storage
+    /// back-pressure, an aborted conflict), rather than a call that never reached it or was cut
+    /// off by a deadline.
+    /// </summary>
+    /// <param name="code">The status code.</param>
+    public static bool IsAnsweredRefusal(StatusCode code) =>
+        code is StatusCode.ResourceExhausted or StatusCode.Aborted;
+
     /// <summary>Whether a gRPC status is one a retry may clear: the estate settling, not a refusal.</summary>
     /// <param name="code">The status code.</param>
     public static bool IsTransient(StatusCode code) =>

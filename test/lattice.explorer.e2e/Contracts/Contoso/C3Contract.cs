@@ -210,9 +210,9 @@ public sealed class C3Contract() : ChapterContract("C3")
         }
 
         var backup = facades.Backup;
-        var telemetry = await backup.GetScopeStatusAsync(A6Contract.TelemetryScope);
+        var telemetry = await ContractWait.ReadWhileAnsweringAsync("C3's telemetry scope status", () => backup.GetScopeStatusAsync(A6Contract.TelemetryScope));
         Require(telemetry is null or { FullScheduleRegistered: false, IncrementalScheduleRegistered: false }, "factory-telemetry has no schedule");
-        var lines = await backup.GetScopeStatusAsync(A10Contract.LinesScope);
+        var lines = await ContractWait.ReadWhileAnsweringAsync("C3's lines scope status", () => backup.GetScopeStatusAsync(A10Contract.LinesScope));
         Require(lines is null or { FullScheduleRegistered: false, IncrementalScheduleRegistered: false }, "factory-lines has no schedule");
         Require(await ContractCalls.FindBackupAsync(backup, Names.Backups.OrdersBaseline) is null, "orders-baseline is deleted");
 

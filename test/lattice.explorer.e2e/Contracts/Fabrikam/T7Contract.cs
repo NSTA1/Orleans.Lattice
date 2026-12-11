@@ -74,7 +74,10 @@ public sealed class T7Contract() : ChapterContract("T7")
         Require(app!.RoleBindings.Any(binding => binding.RoleName == Apps.ViewerRole && binding.GroupId == Names.Groups.AcmeAnalysts), "viewer is bound to acme-analysts");
 
         var id = context.Recall(StoryKeys.Backup(Names.Backups.AcmeInv1));
-        var described = await ContractFacades.Of(context, Personas.Ada.Id, region, Names.Tenants.Acme).Backup.DescribeBackupAsync(id);
+        // #6667: the backup store can refuse with "busy" under load; keep reading while the cluster answers.
+        var described = await ContractWait.ReadWhileAnsweringAsync(
+            "acme-inv-1 backup description",
+            () => ContractFacades.Of(context, Personas.Ada.Id, region, Names.Tenants.Acme).Backup.DescribeBackupAsync(id));
         Require(described is { Manifest.Name: Names.Backups.AcmeInv1 }, "acme-inv-1 is catalogued");
 
         var config = await ContractFacades.Of(context, Personas.Ada.Id, region, Names.Tenants.Acme).Replication.GetReplicationConfigAsync();
