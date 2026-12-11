@@ -303,22 +303,56 @@ public sealed class C1Contract() : ChapterContract("C1")
 
         await DiagAsync("after-batch");
         var polls = 0;
-        await ContractWait.UntilAsync("the replayed orders to reach west's dead letters", async () =>
+        var found = 0;
+        var refusals = 0L;
+        var listings = 0;
+        var lastFound = "none";
+        await ContractWait.UntilAdvancingAsync("the replayed orders to reach west's dead letters", async () =>
         {
-            if (polls++ % 20 == 0)
+            try
             {
-                await DiagAsync("poll");
-            }
+                if (polls++ % 20 == 0)
+                {
+                    await DiagAsync("poll");
+                }
 
-            var keys = new HashSet<string>(StringComparer.Ordinal);
-            await foreach (var letter in schema.ListDeadLettersAsync(Names.Trees.FactoryOrders))
+                var keys = new HashSet<string>(StringComparer.Ordinal);
+                await foreach (var letter in schema.ListDeadLettersAsync(Names.Trees.FactoryOrders))
+                {
+                    keys.Add(letter.Key);
+                }
+
+                listings++;
+                var present = Names.Orders.NegativeTotals.Where(keys.Contains).ToList();
+                found = Math.Max(found, present.Count);
+                lastFound = present.Count == 0 ? "none" : string.Join(", ", present);
+                return present.Count == Names.Orders.NegativeTotals.Count;
+            }
+            catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.ResourceExhausted)
             {
-                keys.Add(letter.Key);
+                // An explicit back-pressure refusal is an answer (#6661): after the re-seed the
+                // dead-letter tree's leaves queue on west's WAL replay admission, which refuses
+                // both the applier's dead-letter writes (it retries) and this listing. A read that
+                // hangs to DeadlineExceeded is no answer and does not restart the stall clock.
+                refusals++;
+                throw;
             }
-
-            return Names.Orders.NegativeTotals.All(keys.Contains);
-        });
+        }, () => found + refusals, DeadLetterStall, DeadLetterCeiling,
+            () => $"{listings} listing(s) completed, {refusals} answered with back-pressure; dead-lettered so far: {lastFound}");
     }
+
+    /// <summary>
+    /// How long the dead-letter wait may go with neither a replayed order newly dead-lettered nor
+    /// the store answering with back-pressure (#6661).
+    /// </summary>
+    private static readonly TimeSpan DeadLetterStall = TimeSpan.FromMinutes(3);
+
+    /// <summary>
+    /// The hang guard for the dead-letter wait. After a re-seed, west's WAL replay admission can
+    /// refuse the dead-letter tree for minutes while the cluster keeps answering (#6661); the
+    /// aggregate is still bounded by <see cref="EstablishBudget"/>.
+    /// </summary>
+    private static readonly TimeSpan DeadLetterCeiling = TimeSpan.FromMinutes(12);
 
     /// <summary>How many consecutive polls must find the replication settled.</summary>
     private const int SettledPolls = 10;
