@@ -219,6 +219,39 @@ public static class ContractCalls
         return entries;
     }
 
+    /// <summary>
+    /// Every live entry of <paramref name="treeId"/> in <c>[start, end)</c>, judged by the pages
+    /// read rather than by one retry budget per page (#6636); see <see cref="ContractRead"/>.
+    /// </summary>
+    /// <param name="data">The Data API.</param>
+    /// <param name="treeId">The tree.</param>
+    /// <param name="start">The first key, or <see langword="null"/> for the tree's first.</param>
+    /// <param name="end">The key the range stops before, or <see langword="null"/> for the tree's end.</param>
+    public static Task<IReadOnlyList<DataEntry>> RangeWhileAdvancingAsync(LatticeDataApiGrpcClient data, string treeId, string? start = null, string? end = null) =>
+        ContractRead.WhileAdvancingAsync<DataEntry>(
+            $"reading {treeId} [{start}, {end})",
+            async token =>
+            {
+                var page = await data.ReadRangeAsync(new DataRangeRequest
+                {
+                    TreeId = treeId,
+                    StartInclusive = start,
+                    EndExclusive = end,
+                    PageSize = PageSize,
+                    ContinuationToken = token,
+                });
+                return (page.Entries, page.ContinuationToken);
+            },
+            ContractRead.DefaultStall,
+            ContractRead.DefaultCeiling);
+
+    /// <summary>How many live keys share <paramref name="prefix"/>, read while the read advances (#6636).</summary>
+    /// <param name="data">The Data API.</param>
+    /// <param name="treeId">The tree.</param>
+    /// <param name="prefix">The prefix.</param>
+    public static async Task<int> CountPrefixWhileAdvancingAsync(LatticeDataApiGrpcClient data, string treeId, string prefix) =>
+        (await RangeWhileAdvancingAsync(data, treeId, prefix, PrefixEnd(prefix))).Count;
+
     /// <summary>How many live keys share <paramref name="prefix"/>.</summary>
     /// <param name="data">The Data API.</param>
     /// <param name="treeId">The tree.</param>
