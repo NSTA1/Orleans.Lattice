@@ -308,8 +308,6 @@ internal sealed class DataImportRun : IDisposable
     {
         _file?.Dispose();
         Rejections.Dispose();
-        _stopNow.Dispose();
-        _stopGrace.Dispose();
     }
 
     /// <summary>A plain sentence for a fault that ended an import.</summary>
