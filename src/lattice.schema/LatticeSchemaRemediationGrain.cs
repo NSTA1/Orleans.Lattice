@@ -1255,13 +1255,16 @@ internal sealed class LatticeSchemaRemediationGrain(
     /// <summary>
     /// Whether a destination batch write failed by outrunning its time budget (a
     /// <see cref="TimeoutException"/> anywhere in the chain), which a smaller batch can
-    /// avoid, as opposed to a fault no batch size would change (issue #6331).
+    /// avoid, as opposed to a fault no batch size would change (issue #6331). A
+    /// cancellation counts too (issue #6675): a slice carries no token of its own, so
+    /// one surfacing from the write is a deadline inside it, such as a destination
+    /// shard activation cancelled under brownout.
     /// </summary>
     private static bool IsBatchWriteTimeout(Exception ex)
     {
         for (var current = ex; current is not null; current = current.InnerException)
         {
-            if (current is TimeoutException)
+            if (current is TimeoutException or OperationCanceledException)
             {
                 return true;
             }
