@@ -295,20 +295,56 @@ public sealed partial class ShellPage
     /// <c>Sign-in required</c>, <c>Disconnected</c>, ...): in the header, or in the <b>Menu</b>
     /// sheet when compact.
     /// </summary>
+    /// <remarks>
+    /// <c>Connected</c> is awaited by progress, not by one fixed deadline (#6646): while the
+    /// indicator reads <c>Connecting</c> or <c>Reconnecting</c> and the page keeps answering, the
+    /// wait goes on (see <see cref="ConnectionWait"/>), and a terminal state fails it at once.
+    /// Any other state is asserted as before.
+    /// </remarks>
     /// <param name="state">The status in words, or a pattern for it.</param>
     public async Task ExpectConnectionAsync(string state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        if (await IsCompactAsync())
+        var compact = await IsCompactAsync();
+        if (compact)
         {
             await OpenMenuAsync();
-            await Expect(MenuSheet.GetByRole(AriaRole.Region, new() { Name = "Connection" }).GetByRole(AriaRole.Status).First).ToContainTextAsync(state);
-            await CloseMenuAsync();
-            return;
         }
 
-        await Expect(Banner.GetByRole(AriaRole.Status).First).ToContainTextAsync(state);
+        var indicator = compact
+            ? MenuSheet.GetByRole(AriaRole.Region, new() { Name = "Connection" }).GetByRole(AriaRole.Status).First
+            : Banner.GetByRole(AriaRole.Status).First;
+        if (state == ConnectionWait.Connected)
+        {
+            await ConnectionWait.UntilConnectedAsync(
+                compact ? "in the Menu sheet" : "in the header",
+                async () =>
+                {
+                    try
+                    {
+                        return await indicator.TextContentAsync(new() { Timeout = IndicatorReadMs }) ?? string.Empty;
+                    }
+                    catch (PlaywrightException)
+                    {
+                        return null;
+                    }
+                },
+                ConnectionWait.Stall,
+                ConnectionWait.Ceiling);
+        }
+        else
+        {
+            await Expect(indicator).ToContainTextAsync(state);
+        }
+
+        if (compact)
+        {
+            await CloseMenuAsync();
+        }
     }
+
+    // One read of the indicator: a page that cannot answer it in this long counts as not answering.
+    private const float IndicatorReadMs = 10_000;
 
     // ----- The compact sheets -----
 
