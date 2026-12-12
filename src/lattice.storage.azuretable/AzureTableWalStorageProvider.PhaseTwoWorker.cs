@@ -619,6 +619,19 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     }
 
     /// <summary>
+    /// Discards the one accepted range starting at <paramref name="startOffset"/>, for a
+    /// commit refused on its own while the rest of the worker's commits stay vouched for.
+    /// </summary>
+    private void DiscardAcceptedRange(long startOffset)
+    {
+        lock (_acceptedGate)
+        {
+            _acceptedRanges.Remove(startOffset);
+            _acceptedCommits.Remove(startOffset);
+        }
+    }
+
+    /// <summary>
     /// Commits accepted by <see cref="EnqueueAsync"/> whose completion
     /// has not yet been settled.
     /// <see cref="AzureTableWalStorageProvider.ReconcileAsync"/> drains
@@ -815,7 +828,6 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     {
         // commits is non-empty and sorted ascending by StartOffset by
         // construction (SortedSet.Min drains in ascending order).
-        var highestEndOffset = commits[^1].EndOffsetInclusive;
         // Phase A horizontal-scaling diagnostic: publish the coalesced
         // batch size (number of phase-2 commits about to fold into one
         // manifest transaction) before we issue the round-trip, so the
@@ -823,7 +835,14 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         // matching duration histogram is recorded around the actual
         // _submit call below.
         LatticeMetrics.ProviderPhase2BatchSize.Record(commits.Count, _treeTag, _shardTag, _tenantTag);
+        if (RefuseSupersededCommits(commits))
+        {
+            return;
+        }
+
+        var highestEndOffset = commits[^1].EndOffsetInclusive;
         var generation = commits[0].Generation;
+        var refusedBeforeSubmit = false;
         try
         {
             // The commit fence (issue #5810). Every batch in the group must have been
@@ -842,6 +861,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
 
                 if (fenced)
                 {
+                    refusedBeforeSubmit = true;
                     throw FenceRefusal(cause: null);
                 }
             }
@@ -1038,10 +1058,31 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            // Any failed or abandoned commit - a refusal by the fence included - may
-            // mean another writer moved TAIL, or that this one's own submit can still
-            // land: either way the held ETag can no longer condition a commit, and the
-            // batches claimed under it are refused (issue #5810).
+            // Any failed or abandoned submit may mean another writer moved TAIL, or that
+            // this one's own submit can still land: either way the held ETag can no
+            // longer condition a commit, and the batches claimed under it are refused
+            // (issue #5810). A refusal before any submit proves neither - nothing was
+            // sent, so the fence already describes TAIL - and advancing its generation
+            // again would only fence claims made under the current one (issue #6694).
+            // For the same reason only the refused group is faulted: the commits still
+            // pending were not part of it and may well have been claimed under the
+            // current generation, so each is judged when it reaches the head itself.
+            if (refusedBeforeSubmit)
+            {
+                for (var i = 0; i < commits.Count; i++)
+                {
+                    _failedBatches?.Add(commits[i].StartOffset, commits[i].EndOffsetInclusive);
+                    DiscardAcceptedRange(commits[i].StartOffset);
+                }
+
+                for (var i = 0; i < commits.Count; i++)
+                {
+                    SettleFault(commits[i], ex);
+                }
+
+                return;
+            }
+
             _fence?.Invalidate();
 
             // A fenced TAIL write refused with 412 is the commit fence refusing at the
@@ -1117,6 +1158,94 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                     _tenantTag,
                 });
         }
+    }
+
+    /// <summary>
+    /// Refuses, without a submit, every commit in <paramref name="commits"/> claimed under
+    /// a fence generation the fence has since left behind, and removes them from the list
+    /// (issue #6694). Returns <see langword="true"/> when none remain to commit.
+    /// <para>
+    /// Such a commit belongs to an append that was still in motion when the shard
+    /// resynced - typically one whose flush the grain abandoned on its deadline - and
+    /// arrives after the resync reset the fence. Only it is fenced: nothing was submitted,
+    /// so the fence, the commits claimed under its current generation, and the worker's
+    /// vouching for them are all still sound. Treating it as a failed commit instead
+    /// advanced the generation and faulted every healthy commit behind it, each of which
+    /// latched the shard into a further resync that fenced the next appends in turn.
+    /// </para>
+    /// </summary>
+    private bool RefuseSupersededCommits(List<PhaseTwoCommit> commits)
+    {
+        if (_fence is null)
+        {
+            return false;
+        }
+
+        // The generation only ever advances, so a commit carrying any other is fenced for
+        // good, whether or not the fence has been filled again since.
+        _fence.TryGetGeneration(out var current);
+
+        List<PhaseTwoCommit>? refused = null;
+        var kept = 0;
+        for (var i = 0; i < commits.Count; i++)
+        {
+            var commit = commits[i];
+            if (commit.Generation == current)
+            {
+                commits[kept++] = commit;
+            }
+            else
+            {
+                (refused ??= []).Add(commit);
+            }
+        }
+
+        if (refused is null)
+        {
+            return false;
+        }
+
+        commits.RemoveRange(kept, commits.Count - kept);
+
+        // The still-pending commits of the same superseded generation go with them, so
+        // none of their ranges is vouched for once a caller wakes to the first fault.
+        foreach (var pending in _pending)
+        {
+            if (pending.Generation != current)
+            {
+                refused.Add(pending);
+            }
+        }
+
+        _pending.RemoveWhere(p => p.Generation != current);
+
+        // Their entry rows have landed (phase 2 follows phase 1): each is recorded for the
+        // reconciliation of the grain's resync to reclaim, and none is vouched for any
+        // longer, before the first fault can wake a caller (see the failure path's
+        // ordering note).
+        foreach (var commit in refused)
+        {
+            _failedBatches?.Add(commit.StartOffset, commit.EndOffsetInclusive);
+            DiscardAcceptedRange(commit.StartOffset);
+        }
+
+        var refusal = FenceRefusal(cause: null);
+        foreach (var commit in refused)
+        {
+            SettleFault(commit, refusal);
+        }
+
+        LatticeMetrics.ProviderRetryExhausted.Add(
+            1,
+            new System.Diagnostics.TagList
+            {
+                _treeTag,
+                _shardTag,
+                LatticeMetrics.PhasePhase2Tag,
+                new KeyValuePair<string, object?>(LatticeMetrics.TagStatus, ResolveProviderStatusTag(refusal)),
+                _tenantTag,
+            });
+        return kept == 0;
     }
 
     /// <summary>

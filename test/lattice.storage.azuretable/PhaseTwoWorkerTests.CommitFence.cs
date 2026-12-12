@@ -140,6 +140,84 @@ public partial class PhaseTwoWorkerTests
     }
 
     [Test]
+    public async Task A_locally_refused_stale_commit_leaves_the_fence_and_current_commits_intact()
+    {
+        // #6694: a stale-generation commit refused before any submit must not invalidate
+        // the fence, or every commit claimed under the current generation is refused too
+        // and the shard resyncs forever.
+        var submitter = new FencedSubmitter();
+        var guard = new WalShardOverlapGuard();
+        var fence = new WalShardCommitFence();
+        var failed = new WalShardFailedBatches();
+        var stale = fence.Fill(guard, new ETag("first"), tail: 3L, writtenUpperBound: 3L);
+        fence.Reset(guard, writtenUpperBound: 3L);
+        var current = fence.Fill(guard, new ETag("second"), tail: 3L, writtenUpperBound: 3L);
+        await using var worker = new PhaseTwoWorker(submitter.SubmitAsync, ManifestPartitionKey, fence, failed);
+
+        Assert.ThrowsAsync<TimeoutException>(() => worker.EnqueueAsync(4, 5, generation: stale));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fence.TryGetGeneration(out var after), Is.True, "a local refusal invalidated the fence");
+            Assert.That(after, Is.EqualTo(current), "a local refusal advanced the generation");
+            Assert.That(failed.TakeAll(), Is.EqualTo(new[] { (4L, 5L) }), "the refused batch was not recorded for reclaim");
+        });
+
+        await worker.EnqueueAsync(6, 7, generation: current);
+        Assert.That(submitter.Submits, Has.Count.EqualTo(1), "the current commit was not submitted");
+        Assert.That(failed.TakeAll(), Is.Null);
+    }
+
+    [Test]
+    public async Task A_stale_commit_coalesced_with_current_ones_faults_alone()
+    {
+        // #6694: a stale commit drained in the same batch as current ones is refused
+        // alone; the current commits still land.
+        var submitter = new FencedSubmitter();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstSubmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var guard = new WalShardOverlapGuard();
+        var fence = new WalShardCommitFence();
+        var stale = fence.Fill(guard, new ETag("first"), tail: -1L, writtenUpperBound: -1L);
+        fence.Reset(guard, writtenUpperBound: -1L);
+        var current = fence.Fill(guard, tailETag: null, tail: -1L, writtenUpperBound: -1L);
+        await using var worker = new PhaseTwoWorker(
+            async (actions, ct) =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    firstSubmitted.TrySetResult();
+                    await release.Task;
+                }
+
+                return await submitter.SubmitAsync(actions, ct);
+            },
+            ManifestPartitionKey,
+            fence);
+
+        var blocker = worker.EnqueueAsync(0, 1, generation: current);
+        await firstSubmitted.Task;
+        var staleCommit = worker.EnqueueAsync(2, 3, generation: stale);
+        var currentCommit = worker.EnqueueAsync(4, 5, generation: current);
+        release.SetResult();
+
+        await blocker;
+        Assert.ThrowsAsync<TimeoutException>(() => staleCommit);
+        await currentCommit;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fence.TryGetGeneration(out var after), Is.True, "the stale commit invalidated the fence");
+            Assert.That(after, Is.EqualTo(current));
+            Assert.That(
+                submitter.Submits.SelectMany(TailActions).Select(t => ((AzureTableWalEntity)t.Entity).Offset).Max(),
+                Is.EqualTo(5L),
+                "the current commit drained with the stale one never landed");
+        });
+    }
+
+    [Test]
     public async Task A_refused_tail_write_invalidates_the_fence_and_refuses_the_claims_made_under_it()
     {
         var submitter = new FencedSubmitter
