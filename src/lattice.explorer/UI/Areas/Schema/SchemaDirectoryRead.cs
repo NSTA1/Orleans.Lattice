@@ -11,6 +11,12 @@ internal sealed record SchemaDirectoryRead(
     bool Truncated,
     DateTimeOffset ReadAt)
 {
+    /// <summary>
+    /// How many inspected trees are still being read; zero for a finished listing. A
+    /// listing still reading holds only the rows read so far.
+    /// </summary>
+    public int Pending { get; init; }
+
     /// <summary>The trees under schema.</summary>
     public IEnumerable<SchemaTreeRow> Governed => Rows.Where(row => row.IsGoverned);
 

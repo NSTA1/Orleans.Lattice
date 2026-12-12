@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer - Schema directory shows trees as they are read.** Each tree appears once its schema is read, with a note of how many are still reading, so one slow tree or app read no longer hides the whole directory behind a skeleton. ([#6701](https://github.com/NSTA1/Orleans.Lattice/issues/6701)) (`Orleans.Lattice.Explorer`)
 - **Explorer - A started compliance scan can be stopped at once.** Stop scanning is enabled as soon as the cluster accepts the scan, instead of waiting for its first progress read, which lags under load. ([#6698](https://github.com/NSTA1/Orleans.Lattice/issues/6698)) (`Orleans.Lattice.Explorer`)
 - **Core - Failover replay no longer stalls on a hung read.** A shared replay page read that every waiting caller has given up on is now cancelled, and a replay still stalled at a second range read is abandoned and re-armed, so reads recover after a silo loss. ([#6695](https://github.com/NSTA1/Orleans.Lattice/issues/6695)) (`Orleans.Lattice`)
 - **Core - Range reads fail fast on a stalled replay.** A range read on a leaf whose replay is stalled by storage back-pressure is now refused at once as retryable saturation, instead of waiting out the barrier budget per leaf. ([#6691](https://github.com/NSTA1/Orleans.Lattice/issues/6691)) (`Orleans.Lattice`)

@@ -58,7 +58,8 @@ public partial class SchemaDirectoryPage
             }
 
             var governed = _read.Governed.Count();
-            return $"{SchemaFormat.Count(governed, "tree")} of {SchemaFormat.Count(_read.TreeCount, "tree")} under schema. Read at {SchemaFormat.Time(_read.ReadAt)}.";
+            var line = $"{SchemaFormat.Count(governed, "tree")} of {SchemaFormat.Count(_read.TreeCount, "tree")} under schema. Read at {SchemaFormat.Time(_read.ReadAt)}.";
+            return _read.Pending > 0 ? $"{line} Still reading {SchemaFormat.Count(_read.Pending, "tree")}." : line;
         }
     }
 
@@ -162,7 +163,18 @@ public partial class SchemaDirectoryPage
         _error = null;
         try
         {
-            var read = await Directory.GetAsync(refresh, _lifetime.Token);
+            // #6701: rows are shown as each tree is read, so one slow tree does not hold
+            // every other behind the skeleton. A full listing already on screen is kept
+            // until the new one completes rather than shrunk to the rows read so far.
+            var read = await Directory.GetAsync(refresh, _lifetime.Token, partial => _ = InvokeAsync(() =>
+            {
+                if (IsCurrent(caller, generation) && (_read is null || _read.Pending > 0))
+                {
+                    _read = partial;
+                    Project();
+                    StateHasChanged();
+                }
+            }));
             if (IsCurrent(caller, generation))
             {
                 _read = read;

@@ -73,10 +73,16 @@ internal sealed class SchemaDirectory
     /// <summary>Lists the trees and their schema state.</summary>
     /// <param name="refresh">Read again even when the remembered listing is fresh.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
+    /// <param name="progress">
+    /// Told, each time a tree's row is read, the listing so far (its
+    /// <see cref="SchemaDirectoryRead.Pending"/> above zero), so one slow tree does not
+    /// hide every other. Called in order, under a lock, so it must not block. A
+    /// remembered listing is returned without calling it.
+    /// </param>
     /// <returns>The listing.</returns>
     /// <exception cref="InvalidOperationException">No cluster connection is configured.</exception>
     /// <exception cref="NotSupportedException">The head serves no schema administration.</exception>
-    public async Task<SchemaDirectoryRead> GetAsync(bool refresh, CancellationToken cancellationToken)
+    public async Task<SchemaDirectoryRead> GetAsync(bool refresh, CancellationToken cancellationToken, Action<SchemaDirectoryRead>? progress = null)
     {
         var caller = _facades.Caller;
         if (!refresh
@@ -96,31 +102,72 @@ internal sealed class SchemaDirectory
             .Where(tree => ShellAssertedTenant.Lists(listing, tree))
             .Select(tree => ShellAssertedTenant.LocalName(listing, tree))
             .ToArray();
-        var declarations = await GetDeclarationsAsync(refresh, cancellationToken).ConfigureAwait(false);
+        // #6701: the apps' declarations are read beside the rows, not before them, and
+        // each row is published as it is read, so a slow apps catalogue or one slow tree
+        // delays only itself rather than holding the whole listing behind a skeleton.
+        var declarationsRead = GetDeclarationsAsync(refresh, cancellationToken);
         var inspected = trees.Count > MaximumInspected ? trees.Take(MaximumInspected).ToArray() : trees;
-        var rows = new SchemaTreeRow[inspected.Count];
+        var truncated = inspected.Count < trees.Count || _catalog.Truncated;
+        var rows = new SchemaTreeRow?[inspected.Count];
+        var gate = new object();
+        var read = 0;
 
         await Parallel.ForEachAsync(
             Enumerable.Range(0, inspected.Count),
             new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = cancellationToken },
-            async (index, token) => rows[index] = await ReadRowAsync(schema, inspected[index], declarations, token).ConfigureAwait(false))
+            async (index, token) =>
+            {
+                var row = await ReadRowAsync(schema, inspected[index], declaration: null, token).ConfigureAwait(false);
+                lock (gate)
+                {
+                    rows[index] = row;
+                    read++;
+                    if (progress is not null && read < rows.Length)
+                    {
+                        progress(Snapshot(rows, Declarations(declarationsRead), trees.Count, truncated, rows.Length - read));
+                    }
+                }
+            })
             .ConfigureAwait(false);
 
-        var read = new SchemaDirectoryRead(
-            rows,
-            trees.Count,
-            inspected.Count < trees.Count || _catalog.Truncated,
-            _time.GetUtcNow());
+        var declarations = await declarationsRead.ConfigureAwait(false);
+        var result = Snapshot(rows, declarations, trees.Count, truncated, pending: 0);
         // A listing holding a row that failed is not remembered: the next look reads it
         // again rather than offering nothing for that tree until the listing goes stale.
-        var failed = rows.Any(row => row.PolicyState == SchemaReadState.Failed || row.VersionState == SchemaReadState.Failed);
+        var failed = result.Rows.Any(row => row.PolicyState == SchemaReadState.Failed || row.VersionState == SchemaReadState.Failed);
         if (_facades.Caller == caller && !failed)
         {
-            _read = read;
+            _read = result;
             _readCaller = caller;
         }
 
-        return read;
+        return result;
+    }
+
+    private static IReadOnlyDictionary<string, SchemaAppDeclaration>? Declarations(Task<IReadOnlyDictionary<string, SchemaAppDeclaration>> read) =>
+        read.IsCompletedSuccessfully ? read.Result : null;
+
+    private SchemaDirectoryRead Snapshot(
+        SchemaTreeRow?[] rows,
+        IReadOnlyDictionary<string, SchemaAppDeclaration>? declarations,
+        int treeCount,
+        bool truncated,
+        int pending)
+    {
+        var listed = new List<SchemaTreeRow>(rows.Length);
+        foreach (var row in rows)
+        {
+            if (row is null)
+            {
+                continue;
+            }
+
+            listed.Add(declarations is not null && declarations.TryGetValue(row.TreeId, out var declaration)
+                ? row with { Declaration = declaration }
+                : row);
+        }
+
+        return new SchemaDirectoryRead(listed, treeCount, truncated, _time.GetUtcNow()) { Pending = pending };
     }
 
     /// <summary>Reads one tree's schema state afresh, and updates the remembered listing with it.</summary>
@@ -134,7 +181,8 @@ internal sealed class SchemaDirectory
         var caller = _facades.Caller;
         var schema = _facades.RequireSchema();
         var declarations = await GetDeclarationsAsync(refresh: false, cancellationToken).ConfigureAwait(false);
-        var row = await ReadRowAsync(schema, treeId, declarations, cancellationToken).ConfigureAwait(false);
+        declarations.TryGetValue(treeId, out var declaration);
+        var row = await ReadRowAsync(schema, treeId, declaration, cancellationToken).ConfigureAwait(false);
         if (_facades.Caller != caller)
         {
             throw new OperationCanceledException("The schema caller changed while reading the tree.");
@@ -225,11 +273,9 @@ internal sealed class SchemaDirectory
     private async Task<SchemaTreeRow> ReadRowAsync(
         ILatticeSchemaControl schema,
         string treeId,
-        IReadOnlyDictionary<string, SchemaAppDeclaration> declarations,
+        SchemaAppDeclaration? declaration,
         CancellationToken cancellationToken)
     {
-        declarations.TryGetValue(treeId, out var declaration);
-
         // #6480: every call a row makes is bounded, so a tree whose grains do not answer
         // (a silo still replaying after a restart) yields a failed row that offers nothing,
         // rather than holding the whole listing - and the scan picker - open indefinitely.
