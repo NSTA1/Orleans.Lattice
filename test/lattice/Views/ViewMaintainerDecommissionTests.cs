@@ -478,8 +478,93 @@ public class ViewMaintainerDecommissionTests
         await h.Grain.DecommissionAsync();
         await h.Grain.DecommissionAsync();
 
-        // The second pass tears down the generation the first pass advanced to.
-        await h.Trees[TreeIdFor(0)].Received(2).DeleteTreeAsync(Arg.Any<CancellationToken>());
-        Assert.That(h.State.State.ActiveGeneration, Is.EqualTo(4));
+        // The releases are re-issued; the completed tree deletes are not (#6710).
+        await cursors.Received(2).UnregisterAsync(SourceTreeId, ConsumerId, Arg.Any<CancellationToken>());
+        await h.Trees[TreeIdFor(0)].Received(1).DeleteTreeAsync(Arg.Any<CancellationToken>());
+        Assert.That(h.State.State.Decommissioned, Is.True);
+    }
+
+    [Test]
+    public async Task A_reissued_decommission_does_not_delete_any_backing_tree_again()
+    {
+        // Regression for #6710: a decommission whose response expired is re-issued
+        // by LatticeViewFactory onto a fresh activation. Re-deleting every torn-down
+        // generation took a full call timeout per tree under back-pressure, so the
+        // retries expired too and the drop never completed.
+        var h = Create(activeGeneration: 2);
+        await h.Grain.DecommissionAsync();
+        var afterFirst = h.Trees.Keys.ToArray();
+        foreach (var tree in h.Trees.Values)
+        {
+            tree.ClearReceivedCalls();
+        }
+
+        await h.Grain.DecommissionAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterFirst, Is.EquivalentTo(new[] { TreeIdFor(0), TreeIdFor(1), TreeIdFor(2), TreeIdFor(3) }));
+            foreach (var (treeId, tree) in h.Trees)
+            {
+                Assert.That(tree.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ILattice.DeleteTreeAsync)),
+                    Is.Zero, $"{treeId} was already deleted and must not be deleted again.");
+            }
+            Assert.That(h.State.State.ActiveGeneration, Is.EqualTo(4));
+            Assert.That(h.State.State.ReclaimedGenerationFloor, Is.EqualTo(4));
+        });
+    }
+
+    [Test]
+    public async Task A_failed_generation_delete_leaves_the_view_eligible_for_a_retry_from_that_generation()
+    {
+        var failing = true;
+        var h = Create(activeGeneration: 2, treeFactory: treeId =>
+        {
+            var tree = Substitute.For<ILattice>();
+            if (treeId == TreeIdFor(1))
+            {
+                tree.DeleteTreeAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+                    failing ? Task.FromException(new InvalidOperationException("shard unavailable")) : Task.CompletedTask);
+            }
+            return tree;
+        });
+
+        await h.Grain.DecommissionAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.State.State.Decommissioned, Is.False);
+            Assert.That(h.State.State.ReclaimedGenerationFloor, Is.EqualTo(1));
+        });
+
+        foreach (var tree in h.Trees.Values)
+        {
+            tree.ClearReceivedCalls();
+        }
+        failing = false;
+        await h.Grain.DecommissionAsync();
+
+        await h.Trees[TreeIdFor(0)].DidNotReceive().DeleteTreeAsync(Arg.Any<CancellationToken>());
+        await h.Trees[TreeIdFor(1)].Received(1).DeleteTreeAsync(Arg.Any<CancellationToken>());
+        Assert.That(h.State.State.Decommissioned, Is.True);
+    }
+
+    [Test]
+    public async Task A_recreated_view_is_torn_down_again_from_the_reclaimed_floor()
+    {
+        var h = Create(activeGeneration: 1);
+        await h.Grain.DecommissionAsync();
+
+        // Re-activation clears the marker; the view then lives on generation 3.
+        h.State.State.Decommissioned = false;
+        foreach (var tree in h.Trees.Values)
+        {
+            tree.ClearReceivedCalls();
+        }
+
+        await h.Grain.DecommissionAsync();
+
+        await h.Trees[TreeIdFor(0)].DidNotReceive().DeleteTreeAsync(Arg.Any<CancellationToken>());
+        await h.Trees[TreeIdFor(3)].Received(1).DeleteTreeAsync(Arg.Any<CancellationToken>());
+        await h.Trees[TreeIdFor(4)].Received(1).DeleteTreeAsync(Arg.Any<CancellationToken>());
     }
 }

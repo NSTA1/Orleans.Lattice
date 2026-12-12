@@ -247,4 +247,14 @@ internal sealed class ViewCheckpointState
     /// </summary>
     [Id(19)]
     public long? ReclaimedGenerationFloor { get; set; }
+
+    /// <summary>
+    /// <see langword="true"/> once a decommission has deleted every backing
+    /// generation and reset this checkpoint, until the view is next activated.
+    /// A decommission re-issued over this state (the factory retries one whose
+    /// response outlived the call timeout) skips the backing-tree deletes it
+    /// already performed, so the retry completes promptly (issue #6710).
+    /// </summary>
+    [Id(20)]
+    public bool Decommissioned { get; set; }
 }

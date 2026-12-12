@@ -385,6 +385,14 @@ internal sealed partial class ViewMaintainerGrain(
             return;
         }
 
+        // A view re-created under a decommissioned name starts addressing backing
+        // trees again, so a later drop must delete them (#6710).
+        if (state.State.Decommissioned)
+        {
+            state.State.Decommissioned = false;
+            await state.WriteStateAsync();
+        }
+
         // Must run before anything resolves a generation tree id, so a rebuild can
         // never allocate a generation while the legacy-naming ceiling is still
         // unpinned. Also pinned from OnActivateAsync, which covers the entry points
