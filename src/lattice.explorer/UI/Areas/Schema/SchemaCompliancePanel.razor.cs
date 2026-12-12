@@ -43,8 +43,19 @@ public partial class SchemaCompliancePanel : IDisposable
     private LatticeOperationStatus? Running =>
         _follower?.Status is { IsTerminal: false } status ? status : null;
 
-    /// <summary>Whether a scan is being started or is running.</summary>
-    private bool IsScanning => _starting || Running is not null;
+    /// <summary>
+    /// Whether the cluster accepted a scan whose first status read has not answered
+    /// yet. The handle alone makes the scan stoppable: the status read queues behind
+    /// the scan's own first progress writes, so under load it can lag the start by
+    /// seconds (#6698).
+    /// </summary>
+    private bool Accepted => _follower is { Status: null, NotFound: false } && _operationId is not null;
+
+    /// <summary>Whether a scan is being started, has been accepted, or is running.</summary>
+    private bool IsScanning => _starting || Accepted || Running is not null;
+
+    /// <summary>Whether the scan can be stopped: its operation id is known and it has not finished.</summary>
+    private bool CanStop => Accepted || Running is not null;
 
     /// <inheritdoc />
     public void Dispose()
@@ -160,6 +171,8 @@ public partial class SchemaCompliancePanel : IDisposable
         _follower = follower;
         _operationId = operationId;
         follower.Changed += OnFollowedChanged;
+        // Draw the accepted scan, stoppable, before its first status read answers.
+        StateHasChanged();
         await follower.StartAsync(ct => operations.GetOperationStatusAsync(operationId, ct), _lifetime.Token);
         if (ReferenceEquals(_follower, follower) && follower.Status is { IsTerminal: true } status)
         {
