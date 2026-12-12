@@ -19,7 +19,7 @@ public partial class BPlusLeafGrainTests
         await leaf.ActivateAndParkAsync();
         var replay = leaf.Grain.ReplayBarrierForTest;
 
-        await Task.Delay(budget);
+        await WaitPastThresholdAsync(budget);
 
         var sw = Stopwatch.StartNew();
         var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
@@ -55,7 +55,7 @@ public partial class BPlusLeafGrainTests
         await leaf.ActivateAndParkAsync();
         var original = leaf.Grain.ReplayBarrierForTest;
 
-        await Task.Delay(WaitBudgetForTest * BPlusLeafGrain.ReplayBarrierAbandonMultiple);
+        await WaitPastThresholdAsync(WaitBudgetForTest * BPlusLeafGrain.ReplayBarrierAbandonMultiple);
         var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
         Assert.That(refusal!.Message, Does.Contain("abandoned"));
 
@@ -69,6 +69,22 @@ public partial class BPlusLeafGrainTests
     // range otherwise waited a whole budget at each cold leaf and outlived the
     // caller's response timeout.
 
+    // The grain compares Stopwatch time since arming against its thresholds, and
+    // Task.Delay can return a hair before the requested span on that clock (run
+    // 49028406862 measured 799.6 ms after an 800 ms delay). Wait on the Stopwatch
+    // itself, plus a margin, so a wait meant to cross a threshold always does.
+    // The replay was armed before the wait starts, so this is a lower bound.
+    private static readonly TimeSpan BoundaryMargin = TimeSpan.FromMilliseconds(50);
+
+    private static async Task WaitPastThresholdAsync(TimeSpan threshold)
+    {
+        var target = threshold + BoundaryMargin;
+        var sw = Stopwatch.StartNew();
+        await Task.Delay(target);
+        while (sw.Elapsed < target)
+            await Task.Delay(TimeSpan.FromMilliseconds(5));
+    }
+
     [Test]
     public async Task Range_count_on_an_admitted_replay_stalled_past_the_budget_is_refused_fast()
     {
@@ -76,7 +92,7 @@ public partial class BPlusLeafGrainTests
         using var leaf = new WedgedReplayLeaf(configureOptions: o => o.LeafReplayBarrierWaitBudget = budget);
         await leaf.ActivateAndParkAsync();
 
-        await Task.Delay(budget);
+        await WaitPastThresholdAsync(budget);
 
         var sw = Stopwatch.StartNew();
         var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.CountAsync("a", "z"));
@@ -116,7 +132,7 @@ public partial class BPlusLeafGrainTests
         await leaf.ActivateAndParkAsync();
         var original = leaf.Grain.ReplayBarrierForTest;
 
-        await Task.Delay(budget);
+        await WaitPastThresholdAsync(budget);
 
         var first = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
         Assert.That(first!.Message, Does.Contain("still running"));
@@ -148,7 +164,7 @@ public partial class BPlusLeafGrainTests
         await leaf.ActivateAndParkAsync();
         var original = leaf.Grain.ReplayBarrierForTest;
 
-        await Task.Delay(budget);
+        await WaitPastThresholdAsync(budget);
         Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
         var abandon = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
         Assert.That(abandon!.Message, Does.Contain("abandoned"));
@@ -174,7 +190,7 @@ public partial class BPlusLeafGrainTests
         using var leaf = new WedgedReplayLeaf(configureOptions: o => o.LeafReplayBarrierWaitBudget = budget);
         await leaf.ActivateAndParkAsync();
 
-        await Task.Delay(budget);
+        await WaitPastThresholdAsync(budget);
         Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
         Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
 
