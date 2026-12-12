@@ -32,6 +32,7 @@ internal sealed class WalShardOverlapGuard
     private readonly List<(long Start, long EndInclusive)> _inMotion = new();
     private bool _bounded;
     private long _writtenUpperBound = -1L;
+    private TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
     /// Outcome of <see cref="Claim"/>.
@@ -88,11 +89,25 @@ internal sealed class WalShardOverlapGuard
     /// <see cref="ClaimOutcome.Conflict"/> leaves the batch claimed, and
     /// the caller must <see cref="Release"/> it.
     /// </summary>
-    internal ClaimOutcome Claim(long start, long endInclusive, out long conflictingStart)
+    internal ClaimOutcome Claim(long start, long endInclusive, out long conflictingStart) =>
+        Claim(start, endInclusive, out conflictingStart, out _);
+
+    /// <summary>
+    /// As <see cref="Claim(long, long, out long)"/>, and on
+    /// <see cref="ClaimOutcome.Conflict"/> also returns a task that completes
+    /// the next time any claim is released. It is taken under the same lock
+    /// as the conflict decision, so a release racing the conflict still
+    /// completes it. A writer that reissues offsets after abandoning an append
+    /// on its deadline, or after an unknown outcome, can find the abandoned
+    /// append's claim still held; it waits on this signal and claims again
+    /// instead of failing the shard (issue #6677).
+    /// </summary>
+    internal ClaimOutcome Claim(long start, long endInclusive, out long conflictingStart, out Task? releaseSignal)
     {
         lock (_gate)
         {
             conflictingStart = -1L;
+            releaseSignal = null;
             if (_bounded && start > _writtenUpperBound)
             {
                 _inMotion.Add((start, endInclusive));
@@ -105,6 +120,7 @@ internal sealed class WalShardOverlapGuard
                 if (otherStart != start && otherStart <= endInclusive && otherEnd >= start)
                 {
                     conflictingStart = otherStart;
+                    releaseSignal = _released.Task;
                     return ClaimOutcome.Conflict;
                 }
             }
@@ -123,18 +139,24 @@ internal sealed class WalShardOverlapGuard
     /// Releases a claim once the append's entry rows have landed or the
     /// append has failed. The upper bound is left raised: a failed append
     /// can still have written rows, so keeping it only routes a later
-    /// append over the same offsets through the storage check.
+    /// append over the same offsets through the storage check. Wakes every
+    /// append waiting on a conflict with a claim.
     /// </summary>
     internal void Release(long start, long endInclusive)
     {
+        TaskCompletionSource? released = null;
         lock (_gate)
         {
             var index = _inMotion.IndexOf((start, endInclusive));
             if (index >= 0)
             {
                 _inMotion.RemoveAt(index);
+                released = _released;
+                _released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             }
         }
+
+        released?.TrySetResult();
     }
 
     /// <summary>

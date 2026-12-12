@@ -47,6 +47,64 @@ public sealed class WalShardOverlapGuardTests
     }
 
     [Test]
+    public void Claim_conflict_returns_a_signal_completed_when_the_in_motion_batch_releases()
+    {
+        var guard = new WalShardOverlapGuard();
+        guard.RaiseBound(-1L);
+        Assert.That(guard.TryClaimAboveWritten(25L, 27L), Is.True);
+
+        var outcome = guard.Claim(24L, 25L, out _, out var releaseSignal);
+        Assert.That(outcome, Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.Conflict));
+        Assert.That(releaseSignal, Is.Not.Null);
+        Assert.That(releaseSignal!.IsCompleted, Is.False, "The in-motion batch is still claimed.");
+
+        guard.Release(25L, 27L);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(releaseSignal.IsCompletedSuccessfully, Is.True);
+            Assert.That(
+                guard.Claim(24L, 25L, out _, out var retrySignal),
+                Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.NeedsStorageCheck),
+                "The reissue claims once the abandoned append unwinds (#6677).");
+            Assert.That(retrySignal, Is.Null);
+        });
+    }
+
+    [Test]
+    public void Claim_outcomes_other_than_conflict_carry_no_release_signal()
+    {
+        var guard = new WalShardOverlapGuard();
+        guard.RaiseBound(4L);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(guard.Claim(5L, 6L, out _, out var aboveSignal), Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.AboveWritten));
+            Assert.That(aboveSignal, Is.Null);
+            Assert.That(guard.Claim(1L, 2L, out _, out var storageSignal), Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.NeedsStorageCheck));
+            Assert.That(storageSignal, Is.Null);
+        });
+    }
+
+    [Test]
+    public void Any_release_wakes_conflict_waiters_which_recheck_their_own_conflict()
+    {
+        var guard = new WalShardOverlapGuard();
+        guard.RaiseBound(-1L);
+        Assert.That(guard.TryClaimAboveWritten(0L, 1L), Is.True);
+        Assert.That(guard.TryClaimAboveWritten(2L, 3L), Is.True);
+
+        Assert.That(guard.Claim(3L, 4L, out _, out var releaseSignal), Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.Conflict));
+        guard.Release(0L, 1L);
+
+        Assert.That(
+            guard.Claim(3L, 4L, out _, out _),
+            Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.Conflict),
+            "A woken waiter re-claims and waits again while its own conflict is still in motion.");
+        Assert.That(releaseSignal!.IsCompleted, Is.True, "Any release wakes waiters so they re-check.");
+    }
+
+    [Test]
     public void Claim_leaves_a_same_start_re_append_to_the_storage_check()
     {
         var guard = new WalShardOverlapGuard();

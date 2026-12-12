@@ -1191,6 +1191,36 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             return false;
         }
 
+        var lastOffset = actions[^1].Entity is AzureTableWalEntity last ? last.Offset : -1L;
+        return await TryReclaimRecordedFailedBatchAsync(table, treeId, shardIndex, first.Offset, lastOffset, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Deletes the entry rows of the batch starting at
+    /// <paramref name="occupantStart"/> when it is provably this instance's own,
+    /// uncommitted, failed batch: recorded in the shard's failed-batch set, with
+    /// no manifest row, no accepted local phase-2 commit over its offsets, and
+    /// no abandoned submit in flight on the shard. Shared by the same-start
+    /// reissue path (<see cref="TryReclaimUncommittedOccupantAsync"/>, #6537) and
+    /// the different-start overlap path (#6677). The caller must hold an
+    /// overlap claim overlapping the occupant's offsets.
+    /// </summary>
+    /// <param name="table">The WAL table.</param>
+    /// <param name="treeId">The tree id.</param>
+    /// <param name="shardIndex">The shard index.</param>
+    /// <param name="occupantStart">The start offset of the occupying batch.</param>
+    /// <param name="occupantEndHint">A known lower bound on the occupant's end offset, or <c>-1</c>.</param>
+    /// <param name="cancellationToken">Cancels the reads and deletes.</param>
+    /// <returns><see langword="true"/> when the occupant's rows were deleted.</returns>
+    internal async Task<bool> TryReclaimRecordedFailedBatchAsync(
+        TableClient table,
+        string treeId,
+        int shardIndex,
+        long occupantStart,
+        long occupantEndHint,
+        CancellationToken cancellationToken)
+    {
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
         _phaseTwoWorkers.TryGetValue(manifestPartitionKey, out var worker);
         if (worker is not null && worker.AbandonedSubmits.Active != 0)
@@ -1203,7 +1233,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // reclaimable. Any other uncommitted occupant may be a batch another
         // writer still has in motion, so it is refused (issue #5799).
         var failedBatches = GetShardActivity(manifestPartitionKey).FailedBatches;
-        if (!failedBatches.TryRemove(first.Offset, out var recordedEnd))
+        if (!failedBatches.TryRemove(occupantStart, out var recordedEnd))
         {
             return false;
         }
@@ -1211,12 +1241,10 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // Only a local commit over the occupant's own offsets could still record
         // it. Commits for unrelated offsets are always in flight under pipelined
         // phase 2, so refusing on any of them refused every reissue (#6543).
-        var occupantEnd = actions[^1].Entity is AzureTableWalEntity last
-            ? Math.Max(recordedEnd, last.Offset)
-            : recordedEnd;
-        if (worker is not null && worker.HasAcceptedRangeOverlapping(first.Offset, occupantEnd))
+        var occupantEnd = Math.Max(recordedEnd, occupantEndHint);
+        if (worker is not null && worker.HasAcceptedRangeOverlapping(occupantStart, occupantEnd))
         {
-            failedBatches.Add(first.Offset, recordedEnd);
+            failedBatches.Add(occupantStart, recordedEnd);
             return false;
         }
 
@@ -1225,7 +1253,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             var manifest = await TryReadEntityAsync(
                 table,
                 manifestPartitionKey,
-                BuildManifestRowKey(first.Offset),
+                BuildManifestRowKey(occupantStart),
                 cancellationToken).ConfigureAwait(false);
             if (manifest is not null)
             {
@@ -1235,13 +1263,13 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             }
 
             var filter =
-                $"PartitionKey eq '{Escape(first.PartitionKey)}' and RowKey ge '{EntryRowKeyPrefix}' and RowKey lt 'F'";
+                $"PartitionKey eq '{Escape(BuildBatchPartitionKey(treeId, shardIndex, occupantStart))}' and RowKey ge '{EntryRowKeyPrefix}' and RowKey lt 'F'";
             await DeletePartitionInChunksAsync(table, filter, cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (RequestFailedException)
         {
-            failedBatches.Add(first.Offset, recordedEnd);
+            failedBatches.Add(occupantStart, recordedEnd);
             return false;
         }
     }
