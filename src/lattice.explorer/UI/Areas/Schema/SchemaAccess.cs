@@ -26,6 +26,12 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Schema;
 /// changes, so a new caller or a tenant switch asks again. A fault is not
 /// remembered, so the next navigation asks again.
 /// </para>
+/// <para>
+/// The sentinel probe outlives the directory's time-boxed check (#6703): a check
+/// that stops waiting leaves it running, and the next check for the same caller
+/// joins it rather than restarting it, so a slow cluster is answered eventually
+/// instead of never.
+/// </para>
 /// </remarks>
 internal sealed class SchemaAccess : IDisposable
 {
@@ -49,6 +55,7 @@ internal sealed class SchemaAccess : IDisposable
     private readonly SchemaTreeCatalog? _catalog;
     private readonly ConcurrentDictionary<string, (SchemaGrants Grants, DateTimeOffset ReadAt, ShellCallerKey Caller)> _trees = new(StringComparer.Ordinal);
     private readonly DetachedGrantScan _grantScan = new();
+    private readonly DetachedProbe<SentinelAnswer> _sentinelProbe = new();
     private Tuple<AreaAvailability, ShellCallerKey, DateTimeOffset>? _availability;
     private long _generation;
 
@@ -96,31 +103,29 @@ internal sealed class SchemaAccess : IDisposable
             return AreaAvailability.Hidden;
         }
 
-        SchemaGrants grants;
-        try
+        // The probe outlives this check: a directory that stops waiting leaves it
+        // running, and the next check joins it rather than starting over, so a
+        // cluster slower than the directory waits is still answered (#6703).
+        var sentinel = await _sentinelProbe
+            .JoinAsync(caller, token => ProbeSentinelAsync(schema, token), cancellationToken)
+            .ConfigureAwait(false);
+        if (_facades.Caller != caller || Volatile.Read(ref _generation) != generation)
         {
-            grants = SchemaGrants.From(await schema.ProbeCapabilitiesAsync(ProbeTreeId, cancellationToken).ConfigureAwait(false));
-        }
-        catch (LatticeAuthorizationDeniedException)
-        {
-            grants = SchemaGrants.None;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception) when (AreaProbeFaults.IsTransient(exception))
-        {
-            // The cluster did not answer: not checked, and not remembered.
-            return AreaAvailability.Unchecked;
-        }
-        catch (Exception)
-        {
-            // Unserved, unconfigured or anything else: hidden, and asked again next time.
+            // Asked for a caller that is no longer this circuit's: answer nothing.
             return AreaAvailability.Hidden;
         }
 
-        var answer = grants.HasAny
+        switch (sentinel)
+        {
+            case SentinelAnswer.Unanswered:
+                // The cluster did not answer: not checked, and not remembered.
+                return AreaAvailability.Unchecked;
+            case SentinelAnswer.Unserved:
+                // Unserved, unconfigured or anything else: hidden, and asked again next time.
+                return AreaAvailability.Hidden;
+        }
+
+        var answer = sentinel == SentinelAnswer.Granted
             ? AreaAvailability.Visible
             : _facades.Auth is { IsAuthenticated: false }
                 ? AreaAvailability.Unavailable(SignInReason)
@@ -281,6 +286,7 @@ internal sealed class SchemaAccess : IDisposable
         Volatile.Write(ref _availability, null);
         _trees.Clear();
         _grantScan.Reset();
+        _sentinelProbe.Reset();
     }
 
     /// <inheritdoc />
@@ -297,5 +303,45 @@ internal sealed class SchemaAccess : IDisposable
         }
 
         _grantScan.Dispose();
+        _sentinelProbe.Dispose();
+    }
+
+    /// <summary>
+    /// Asks the sentinel tree what the caller may do cluster-wide. A refusal grants
+    /// nothing; a transient fault (or the probe's own cancellation) is unanswered.
+    /// </summary>
+    private static async Task<SentinelAnswer> ProbeSentinelAsync(ILatticeSchemaControl schema, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return SchemaGrants.From(await schema.ProbeCapabilitiesAsync(ProbeTreeId, cancellationToken).ConfigureAwait(false)).HasAny
+                ? SentinelAnswer.Granted
+                : SentinelAnswer.Refused;
+        }
+        catch (LatticeAuthorizationDeniedException)
+        {
+            return SentinelAnswer.Refused;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (AreaProbeFaults.IsTransient(exception))
+        {
+            return SentinelAnswer.Unanswered;
+        }
+        catch (Exception)
+        {
+            return SentinelAnswer.Unserved;
+        }
+    }
+
+    /// <summary>The sentinel probe's answer; the default reads as unanswered.</summary>
+    private enum SentinelAnswer
+    {
+        Unanswered,
+        Unserved,
+        Refused,
+        Granted,
     }
 }

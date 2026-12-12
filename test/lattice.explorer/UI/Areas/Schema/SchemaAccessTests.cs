@@ -26,6 +26,27 @@ public sealed class SchemaAccessTests : SchemaTestContext
     }
 
     [Test]
+    public async Task Availability_probe_outlives_a_check_that_stops_waiting_and_answers_the_next_check()
+    {
+        // #6703: the directory time-boxes each check; a sentinel probe cancelled with
+        // the check restarted on every recheck and was never answered on a busy cluster.
+        var access = Services.GetRequiredService<SchemaAccess>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Schema.CapabilityGate = gate;
+        using (var timeBox = new CancellationTokenSource())
+        {
+            var first = access.GetAvailabilityAsync(timeBox.Token).AsTask();
+            timeBox.Cancel();
+            Assert.That(async () => await first, Throws.InstanceOf<OperationCanceledException>());
+        }
+
+        gate.SetResult();
+
+        Assert.That(await access.GetAvailabilityAsync(CancellationToken.None), Is.EqualTo(AreaAvailability.Visible));
+        Assert.That(Schema.CountOf("ProbeCapabilities"), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task Grants_reply_from_a_previous_identity_is_not_returned_or_cached()
     {
         var access = Services.GetRequiredService<SchemaAccess>();
