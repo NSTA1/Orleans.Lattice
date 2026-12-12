@@ -209,9 +209,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
     }
 
     [Test]
@@ -230,9 +229,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
     }
 
     [Test]
@@ -372,9 +370,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
     }
 
     [Test]
@@ -417,7 +414,7 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
         using var metrics = new ProviderCounterRecorder();
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>());
+            Throws.TypeOf<TimeoutException>().With.InnerException.TypeOf<RequestFailedException>());
 
         Assert.Multiple(() =>
         {
@@ -601,9 +598,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
         {
             Assert.That(
                 async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-                Throws.TypeOf<RequestFailedException>()
-                    .With.Property(nameof(RequestFailedException.Status))
-                    .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+                Throws.TypeOf<TimeoutException>().With.InnerException
+                    .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
         }
         finally
         {
@@ -701,9 +697,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
 
         var failedBatches = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex)).FailedBatches;
         Assert.Multiple(() =>
@@ -778,9 +773,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
         Assert.That(
             submitted.SelectMany(b => b).Any(a => a.ActionType == TableTransactionActionType.Delete),
             Is.False);
@@ -799,9 +793,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
         Assert.That(
             submitted.SelectMany(b => b).Any(a => a.ActionType == TableTransactionActionType.Delete),
             Is.False);
@@ -820,9 +813,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
         Assert.That(
             submitted.Count(b => b.All(a => a.ActionType == TableTransactionActionType.Delete)),
             Is.EqualTo(1));
@@ -865,9 +857,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
 
         // Divergence was proven without reading every entry row.
         table.Received(1).GetEntityAsync<AzureTableWalEntity>(
@@ -887,9 +878,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
     }
 
     [Test]
@@ -1104,9 +1094,8 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
         using var metrics = new ProviderCounterRecorder();
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
 
         Assert.Multiple(() =>
         {

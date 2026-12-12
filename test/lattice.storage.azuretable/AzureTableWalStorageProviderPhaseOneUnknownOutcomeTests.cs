@@ -190,7 +190,36 @@ public class AzureTableWalStorageProviderPhaseOneUnknownOutcomeTests
         {
             Assert.That(WalAppendOutcomeUnknown.Find(refused), Is.Null, "a non-transient refusal wrote nothing");
             Assert.That(WalAppendOutcomeUnknown.Find(conflict), Is.Null, "rows already at those keys mean the batch can never land");
+
+            // Issue #6689: the unproven, unreclaimed conflict is a retryable refusal
+            // carrying the store's 409, not a terminal error the shard latches.
+            Assert.That(conflict, Is.InstanceOf<TimeoutException>());
+            Assert.That(
+                conflict.InnerException,
+                Is.InstanceOf<RequestFailedException>().With.Property(nameof(RequestFailedException.Status)).EqualTo(409));
         });
+        await conflicting.DidNotReceive().DeleteEntityAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ETag>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task A_refused_phase_one_conflict_is_not_recorded_by_the_pre_enqueue_guard()
+    {
+        // Issue #6689: the refusal is a TimeoutException, which otherwise reads as
+        // "may have landed". Recording it would let a later reclaim delete the
+        // occupant's rows, which may be another writer's batch (#5799).
+        await using var sut = CreateProvider();
+        var activity = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex));
+        var refusal = AzureTableWalStorageProvider.PhaseOneConflictRefusal(
+            new RequestFailedException(409, "exists", "EntityAlreadyExists", innerException: null), TreeId, ShardIndex);
+
+        Assert.That(
+            async () => await AzureTableWalStorageProvider.AwaitPhaseZeroAndOneAsync(
+                activity, Task.CompletedTask, Task.FromException(refusal), 14, 14),
+            Throws.Exception.SameAs(refusal));
+
+        Assert.That(activity.FailedBatches.TakeAll(), Is.Null.Or.Empty,
+            "a refused transaction wrote nothing, and the occupant is not this batch");
     }
 
     [Test]

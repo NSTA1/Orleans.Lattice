@@ -769,6 +769,14 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
 
         foreach (var fault in aggregate.InnerExceptions)
         {
+            if (IsPhaseOneConflictRefusal(fault))
+            {
+                // The transaction was refused outright: the rows at its offsets are
+                // not this batch's, so recording them as its failed batch would let a
+                // reclaim delete rows this instance never wrote (#5799, #6689).
+                continue;
+            }
+
             if (fault is OperationCanceledException or TimeoutException
                 || MayHaveLanded(fault)
                 || WalAppendOutcomeUnknown.Find(fault) is not null)
@@ -847,8 +855,10 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// and that never committed (no manifest row) reclaims those rows and
     /// resubmits once (<see cref="TryReclaimUncommittedOccupantAsync"/>,
     /// #6537); any other 409 - including one against an uncommitted batch
-    /// another writer may still have in motion (#5799) - still surfaces as a
-    /// hard failure.
+    /// another writer may still have in motion (#5799) - is never touched and
+    /// surfaces as a retryable <see cref="TimeoutException"/> carrying the 409
+    /// (<see cref="PhaseOneConflictRefusal"/>, issue #6689), so the shard's
+    /// resync from storage decides the occupant's fate.
     /// </para>
     /// Internal (callers in <see cref="AppendBatchAsync"/> and
     /// <see cref="AppendEncodedBatchAsync"/> share a single timed
@@ -931,7 +941,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
                         // The verification read-back itself failed transiently, so we
                         // cannot prove the 409 was an idempotent replay. Fall through
                         // as "not a replay" and surface the original conflict as a
-                        // hard failure rather than masking it.
+                        // refusal rather than masking it.
                         isReplay = false;
                     }
 
@@ -957,7 +967,14 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
                                 new KeyValuePair<string, object?>(LatticeMetrics.TagStatus, ResolveProviderStatusTag(rfe)),
                                 tenantTag,
                             });
-                        throw;
+
+                        // Rows this batch did not write occupy its offsets: a batch an
+                        // earlier attempt of the shard left behind, or one another writer
+                        // still has in motion. They are never touched (#5799), and the
+                        // shard's resync from storage decides the occupant's fate, so the
+                        // collision is a retryable refusal rather than a terminal 409
+                        // that every waiting append on the shard inherits (issue #6689).
+                        throw PhaseOneConflictRefusal(rfe, treeId, shardIndex);
                     }
 
                     // Proven idempotent replay: the write is already durable.
@@ -1143,6 +1160,27 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// batch (or single-entity insert) whose target row already exists.
     /// </summary>
     internal const int EntityAlreadyExistsStatusCode = 409;
+
+    /// <summary>
+    /// The retryable refusal surfaced when a phase-1 transaction collides with rows
+    /// that are neither a proven replay of this batch nor a reclaimable failed batch
+    /// of this instance (issue #6689). The transaction is atomic, so nothing was
+    /// written and the occupant is untouched (#5799); the shard's resync decides the
+    /// occupant's fate. The original <c>409</c> is the inner exception.
+    /// </summary>
+    internal static TimeoutException PhaseOneConflictRefusal(RequestFailedException conflict, string treeId, int shardIndex) =>
+        new(
+            $"Phase-1 append for tree '{treeId}' shard {shardIndex} collided with resident rows that are neither a "
+            + "replay of this batch nor this instance's reclaimable failed batch, so nothing was written. The shard "
+            + "resyncs from storage, which decides the occupant's outcome; the write may be retried (issue #6689).",
+            conflict);
+
+    /// <summary>
+    /// Whether <paramref name="fault"/> is a <see cref="PhaseOneConflictRefusal"/>: a
+    /// refused phase-1 transaction that wrote nothing.
+    /// </summary>
+    internal static bool IsPhaseOneConflictRefusal(Exception fault) =>
+        fault is TimeoutException { InnerException: RequestFailedException { Status: EntityAlreadyExistsStatusCode } };
 
     /// <summary>
     /// HTTP status code Azure Table Storage returns when a point-read
@@ -1334,11 +1372,12 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// </para>
     /// A first row that is absent, a hash/count mismatch, a payload
     /// mismatch, or an action of an unexpected shape all yield
-    /// <see langword="false"/> so the caller surfaces the conflict as a hard
-    /// failure. A transient read fault propagates as a
+    /// <see langword="false"/> so the caller treats the conflict as unproven
+    /// (reclaiming it only if it is this instance's recorded failed batch,
+    /// otherwise refusing it). A transient read fault propagates as a
     /// <see cref="RequestFailedException"/> to the caller, which cannot then
-    /// prove the 409 was an idempotent replay and so surfaces the original
-    /// conflict as a hard failure rather than masking it.
+    /// prove the 409 was an idempotent replay and so treats it the same way
+    /// rather than masking it.
     /// Internal so the regression test can drive it against a substituted
     /// <see cref="TableClient"/> without standing up Azurite.
     /// </summary>
