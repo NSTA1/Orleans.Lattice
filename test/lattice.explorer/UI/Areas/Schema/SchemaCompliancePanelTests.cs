@@ -169,6 +169,41 @@ public sealed class SchemaCompliancePanelTests : SchemaTestContext
     }
 
     [Test]
+    public void A_started_scan_can_be_stopped_before_its_first_progress_read_answers()
+    {
+        UseEstate();
+        var cut = Open();
+        cut.WaitUntil(() => Assert.That(HasButton(cut, "Scan compliance"), Is.True));
+        var progressRead = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Scans.StatusGate = progressRead.Task;
+
+        Button(cut, "Scan compliance").Click();
+
+        // The cluster accepted the scan and returned its handle; a status read held up
+        // by a busy cluster must not keep the scan from being stopped (#6698).
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Scans.CountOf(nameof(ILatticeOperations.GetOperationStatusAsync)), Is.EqualTo(1));
+            Assert.That(HasButton(cut, "Stop scanning"), Is.True);
+            Assert.That(Button(cut, "Stop scanning").HasAttribute("disabled"), Is.False);
+            Assert.That(cut.Find("[role=tabpanel] .lt-schema-status").TextContent, Is.EqualTo("Scanning every value of orders..."));
+        });
+        var id = Scans.Latest!;
+
+        Button(cut, "Stop scanning").Click();
+
+        cut.WaitUntil(() => Assert.That(Scans.Calls, Does.Contain((nameof(ILatticeOperations.CancelOperationAsync), (object?)id))));
+        Scans.Cancel(id);
+        progressRead.SetResult(true);
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("[role=tabpanel] .lt-schema-error").TextContent, Is.EqualTo(SchemaCompliancePanel.StoppedText));
+            Assert.That(HasButton(cut, "Scan compliance"), Is.True);
+        });
+    }
+
+    [Test]
     public void A_stop_the_cluster_refuses_says_why_while_the_scan_runs_on()
     {
         UseEstate();
