@@ -25,6 +25,13 @@ internal sealed partial class LatticeGrain
     /// </summary>
     internal static readonly TimeSpan DurableHistoryViewMissTtl = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long the first page of a history-view read waits for the view to apply
+    /// every source write committed before the read (#6705). Best effort: when it
+    /// elapses the read serves what the view already holds.
+    /// </summary>
+    internal static readonly TimeSpan HistoryViewCatchUpTimeout = TimeSpan.FromSeconds(2);
+
     private long _durableHistoryViewMissUntil;
 
     // The durable record last resolved to this tree's history view, and what it
@@ -208,6 +215,11 @@ internal sealed partial class LatticeGrain
         var codec = services.GetRequiredService<HistoryRowCodec>();
         var maintainer = grainFactory.GetGrain<IViewMaintainerGrain>(registration.ViewName);
 
+        if (continuation is null)
+        {
+            await CatchUpHistoryViewAsync(maintainer, registration.ViewName, cancellationToken);
+        }
+
         var (startInclusive, endExclusive) = reverse
             ? EntryHistoryReader.ResolveReverseViewScanWindow(key, fromHlc, toHlc, continuation)
             : EntryHistoryReader.ResolveViewScanWindow(key, fromHlc, continuation);
@@ -277,6 +289,39 @@ internal sealed partial class LatticeGrain
             EarliestAvailable = HybridLogicalClock.Zero,
             Source = EntryHistorySource.View,
         };
+    }
+
+    /// <summary>
+    /// Drives the history view's maintainer to apply every source write committed
+    /// before this read, bounded by <see cref="HistoryViewCatchUpTimeout"/> (#6705).
+    /// </summary>
+    /// <remarks>
+    /// The maintainer's own timer drain runs in the <see cref="LatticeReplayAdmissionClass.Bulk"/>
+    /// replay admission class (#6596), which yields to foreground replays and can be
+    /// refused outright while they hold the gate. A reader relying on that drain alone
+    /// could then see an empty timeline for writes it had just made, for as long as the
+    /// foreground load lasted. The barrier drains on the caller's own request context,
+    /// so a foreground read is admitted as foreground work. Only the first page waits:
+    /// a continuation page resumes a timeline the first page already caught up.
+    /// A barrier that times out, is refused (<see cref="LatticeSaturatedException"/> is an
+    /// <see cref="InvalidOperationException"/>), or does not apply (a ShipView consumer,
+    /// which never drains locally) leaves the read to serve what the view holds.
+    /// </remarks>
+    private async Task CatchUpHistoryViewAsync(
+        IViewMaintainerGrain maintainer,
+        string viewName,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await maintainer.WaitForSourceHeadAsync(HistoryViewCatchUpTimeout, cancellationToken);
+        }
+        catch (Exception ex) when (
+            ex is TimeoutException or InvalidOperationException
+            && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogDebug(ex, "History view '{ViewName}' did not catch up before the read; serving its current rows.", viewName);
+        }
     }
 
     /// <summary>
