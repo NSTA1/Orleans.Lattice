@@ -368,6 +368,26 @@ internal sealed partial class BPlusLeafGrain
         if (refuseWhileParkedForPermit && _replayParkedForPermit)
             throw CreateParkedForPermitRefusal();
 
+        // Issue #6691. The same holds for an ADMITTED replay that is stalled - a
+        // WAL slice read failing at its deadline under storage back-pressure. A
+        // replay already pending for a whole wait budget has had a caller wait it
+        // out; another inline wait would only repeat that, once per cold leaf and
+        // once per retry of the walk, so a range read is refused at once.
+        if (refuseWhileParkedForPermit && !barrier.IsCompleted
+            && Stopwatch.GetElapsedTime(_replayBarrierArmedAt) is var stalledFor && stalledFor >= budget)
+        {
+            // Keep the abandon rule a waiting request would have applied, so a
+            // range-only workload still re-arms a replay parked for good.
+            var abandonStalled = stalledFor >= budget * ReplayBarrierAbandonMultiple;
+            if (abandonStalled)
+            {
+                _replayBarrier = null;
+                CancelReplayBarrier();
+            }
+
+            throw CreateStalledReplayRefusal(stalledFor, abandonStalled);
+        }
+
         // Wait on the barrier's OWN cancellation token rather than on the replay
         // task alone. Awaiting the task by itself makes acceptance criterion 3 -
         // "a cancelled wait fails the request and leaves the activation usable" -
@@ -436,6 +456,12 @@ internal sealed partial class BPlusLeafGrain
                 _replayBarrier = null;
                 CancelReplayBarrier();
             }
+
+            // Issue #6691. A range read surfaces the expiry as retryable
+            // saturation: the read is side-effect free, so the refusal is safe to
+            // retry, whereas a timeout reaches the client as an unknown outcome.
+            if (refuseWhileParkedForPermit)
+                throw CreateStalledReplayRefusal(pending, abandoned);
 
             throw new TimeoutException(
                 $"Leaf '{context.GrainId}' of tree '{state.State.TreeId}' waited longer than {budget} " +
@@ -536,6 +562,20 @@ internal sealed partial class BPlusLeafGrain
         => new(
             $"Leaf {context.GrainId} is cold and its WAL replay is queued for a replay permit; " +
             "refusing rather than holding the leaf turn until it is admitted. Retry with backoff.",
+            state.State.TreeId ?? string.Empty,
+            LatticeSaturationSource.ReplayPermitAdmission);
+
+    /// <summary>
+    /// The retryable refusal a range read receives when this activation's
+    /// admitted replay has been pending for at least one
+    /// <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> (issue #6691).
+    /// </summary>
+    private LatticeSaturatedException CreateStalledReplayRefusal(TimeSpan pending, bool abandoned)
+        => new(
+            $"Leaf {context.GrainId} is cold and its WAL replay has been pending for {pending} " +
+            "(LeafReplayBarrierWaitBudget exceeded)" +
+            (abandoned ? "; the replay was abandoned and the next request re-arms it. " : "; the replay is still running. ") +
+            "Refusing the range read rather than holding the leaf turn. Retry with backoff.",
             state.State.TreeId ?? string.Empty,
             LatticeSaturationSource.ReplayPermitAdmission);
 
