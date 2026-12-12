@@ -33,6 +33,12 @@ internal sealed class SchemaDirectory
     public const int Concurrency = 8;
 
     /// <summary>
+    /// How many listing-so-far snapshots, beyond the first few, one listing publishes
+    /// as its rows are read, so publishing stays linear in the trees inspected.
+    /// </summary>
+    public const int ProgressSteps = 16;
+
+    /// <summary>
     /// The longest one call for one tree's row (its grants probe, policy read or version
     /// read) is waited for; a call that does not answer in time fails that row closed.
     /// </summary>
@@ -74,10 +80,13 @@ internal sealed class SchemaDirectory
     /// <param name="refresh">Read again even when the remembered listing is fresh.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <param name="progress">
-    /// Told, each time a tree's row is read, the listing so far (its
+    /// Told, as trees' rows are read, the listing so far (its
     /// <see cref="SchemaDirectoryRead.Pending"/> above zero), so one slow tree does not
-    /// hide every other. Called in order, under a lock, so it must not block. A
-    /// remembered listing is returned without calling it.
+    /// hide every other. It is called a bounded number of times rather than once per
+    /// row: as the rows read so far double, at most <see cref="ProgressSteps"/> times
+    /// more across the listing, and after each row once only the reads in flight remain.
+    /// Called in order, under a lock, so it must not block. A remembered listing is
+    /// returned without calling it.
     /// </param>
     /// <returns>The listing.</returns>
     /// <exception cref="InvalidOperationException">No cluster connection is configured.</exception>
@@ -111,6 +120,15 @@ internal sealed class SchemaDirectory
         var rows = new SchemaTreeRow?[inspected.Count];
         var gate = new object();
         var read = 0;
+        // #6713: each snapshot copies every row read so far, so publishing after every
+        // row cost O(N^2) over a listing. A snapshot is published when the rows read
+        // since the last one at least match the rows it already showed (capped at a
+        // fixed fraction of the listing), and after every row once no more than the
+        // in-flight reads remain, so the rows behind one held tree still appear. That is
+        // at most about log2(N / ProgressSteps) + ProgressSteps + Concurrency snapshots,
+        // and O(N) row copies over the listing.
+        var stride = Math.Max(1, (inspected.Count + ProgressSteps - 1) / ProgressSteps);
+        var publishAt = 1;
 
         await Parallel.ForEachAsync(
             Enumerable.Range(0, inspected.Count),
@@ -122,9 +140,11 @@ internal sealed class SchemaDirectory
                 {
                     rows[index] = row;
                     read++;
-                    if (progress is not null && read < rows.Length)
+                    var pending = rows.Length - read;
+                    if (progress is not null && pending > 0 && (read >= publishAt || pending <= Concurrency))
                     {
-                        progress(Snapshot(rows, Declarations(declarationsRead), trees.Count, truncated, rows.Length - read));
+                        publishAt = read + Math.Clamp(read, 1, stride);
+                        progress(Snapshot(rows, Declarations(declarationsRead), trees.Count, truncated, pending));
                     }
                 }
             })

@@ -166,15 +166,28 @@ public partial class SchemaDirectoryPage
             // #6701: rows are shown as each tree is read, so one slow tree does not hold
             // every other behind the skeleton. A full listing already on screen is kept
             // until the new one completes rather than shrunk to the rows read so far.
-            var read = await Directory.GetAsync(refresh, _lifetime.Token, partial => _ = InvokeAsync(() =>
+            // #6713: at most one render is queued per load; a snapshot published while
+            // one is queued replaces the one it would have shown.
+            SchemaDirectoryRead? latest = null;
+            var queued = 0;
+            var read = await Directory.GetAsync(refresh, _lifetime.Token, partial =>
             {
-                if (IsCurrent(caller, generation) && (_read is null || _read.Pending > 0))
+                Volatile.Write(ref latest, partial);
+                if (Interlocked.Exchange(ref queued, 1) == 0)
                 {
-                    _read = partial;
-                    Project();
-                    StateHasChanged();
+                    _ = InvokeAsync(() =>
+                    {
+                        Volatile.Write(ref queued, 0);
+                        var shown = Volatile.Read(ref latest);
+                        if (shown is not null && IsCurrent(caller, generation) && (_read is null || _read.Pending > 0))
+                        {
+                            _read = shown;
+                            Project();
+                            StateHasChanged();
+                        }
+                    });
                 }
-            }));
+            });
             if (IsCurrent(caller, generation))
             {
                 _read = read;
