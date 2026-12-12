@@ -96,4 +96,54 @@ public partial class BPlusLeafGrainTests
         Assert.That(leaf.Grain.ReplayBarrierForTest, Is.Not.Null.And.Not.SameAs(original),
             "the range read after the abandonment must arm a new replay");
     }
+
+    // Issue #6691 recurrence (Explorer Journeys run 49019818981): the read that
+    // re-armed an abandoned replay waited a whole fresh budget on it, and each
+    // ShardActivationRetry attempt of the walk repeated that, so the cursor call
+    // outlived its 30 s grain timeout with no page.
+    [Test]
+    public async Task Range_read_that_rearms_an_abandoned_replay_is_refused_fast_rather_than_waiting_a_fresh_budget()
+    {
+        var budget = TimeSpan.FromSeconds(3);
+        using var leaf = new WedgedReplayLeaf(configureOptions: o => o.LeafReplayBarrierWaitBudget = budget);
+        await leaf.ActivateAndParkAsync();
+        var original = leaf.Grain.ReplayBarrierForTest;
+
+        await Task.Delay(budget);
+        Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
+        var abandon = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
+        Assert.That(abandon!.Message, Does.Contain("abandoned"));
+
+        var sw = Stopwatch.StartNew();
+        var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
+        sw.Stop();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sw.Elapsed, Is.LessThan(budget / 2),
+                "a re-armed replay must not be waited out for another whole budget by a range read");
+            Assert.That(ShardActivationRetry.IsRetryableSaturation(refusal!), Is.True);
+            Assert.That(leaf.Grain.ReplayBarrierForTest, Is.Not.Null.And.Not.SameAs(original),
+                "the refusal must still re-arm the replay so it can complete in the background");
+        });
+    }
+
+    [Test]
+    public async Task Point_read_still_waits_on_a_rearmed_replay()
+    {
+        var budget = TimeSpan.FromSeconds(3);
+        using var leaf = new WedgedReplayLeaf(configureOptions: o => o.LeafReplayBarrierWaitBudget = budget);
+        await leaf.ActivateAndParkAsync();
+
+        await Task.Delay(budget);
+        Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
+        Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
+
+        var sw = Stopwatch.StartNew();
+        Assert.ThrowsAsync<TimeoutException>(async () => await leaf.Grain.GetAsync("k"));
+        sw.Stop();
+
+        Assert.That(sw.Elapsed, Is.GreaterThanOrEqualTo(budget - TimeSpan.FromMilliseconds(200)),
+            "only range reads refuse a re-armed replay fast; a point read keeps its single bounded wait");
+    }
 }
