@@ -172,6 +172,50 @@ public sealed partial class SchemaReadsTests : SchemaTestContext
     }
 
     [Test]
+    public async Task A_large_listing_publishes_a_bounded_number_of_snapshots_of_linear_total_size()
+    {
+        // #6713: a snapshot after every row copied O(N^2) rows over one listing.
+        UseTrees([.. Enumerable.Range(0, SchemaDirectory.MaximumInspected).Select(index => $"t{index:0000}")]);
+        var snapshots = 0;
+        var copied = 0L;
+
+        var read = await Directory.GetAsync(refresh: true, CancellationToken.None, partial =>
+        {
+            snapshots++;
+            copied += partial.Rows.Count;
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.Rows, Has.Count.EqualTo(SchemaDirectory.MaximumInspected));
+            Assert.That(read.Pending, Is.Zero);
+            Assert.That(snapshots, Is.InRange(1, 40), "far fewer snapshots than rows");
+            Assert.That(
+                copied,
+                Is.LessThanOrEqualTo((long)(SchemaDirectory.ProgressSteps + SchemaDirectory.Concurrency + 2) * SchemaDirectory.MaximumInspected),
+                "the rows copied into snapshots stay linear in the trees read");
+        });
+    }
+
+    [Test]
+    public async Task The_rows_read_behind_a_held_tree_are_published_while_it_is_held()
+    {
+        UseTrees([.. Enumerable.Range(0, SchemaDirectory.MaximumInspected).Select(index => $"t{index:0000}")]);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Schema.PolicyReadGates["t0000"] = held;
+        SchemaDirectoryRead? latest = null;
+
+        var pending = Directory.GetAsync(refresh: true, CancellationToken.None, partial => Volatile.Write(ref latest, partial));
+
+        await Orleans.Lattice.Testing.TestPoll.UntilAsync(
+            () => Volatile.Read(ref latest)?.Pending == 1,
+            "every tree but the held one is published");
+        Assert.That(latest!.Rows, Has.Count.EqualTo(SchemaDirectory.MaximumInspected - 1));
+        held.SetResult();
+        Assert.That((await pending).Rows, Has.Count.EqualTo(SchemaDirectory.MaximumInspected));
+    }
+
+    [Test]
     public async Task The_directory_is_remembered_until_it_goes_stale_or_is_invalidated()
     {
         UseEstate();
