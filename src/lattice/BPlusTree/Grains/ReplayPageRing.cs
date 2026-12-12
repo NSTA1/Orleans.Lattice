@@ -42,7 +42,7 @@ internal sealed class ReplayPageRing
     internal const int MaxDemandEntries = 4096;
 
     private readonly ReplayPageLedger _ledger;
-    private readonly Dictionary<long, (Task<ReplayPage?> Fill, long StartedAt)> _fills = [];
+    private readonly Dictionary<long, Fill> _fills = [];
     private readonly Dictionary<string, (long Next, long ExpiresAt)> _demand = new(StringComparer.Ordinal);
     private readonly object _demandGate = new();
     private Slot[] _slots = [];
@@ -170,28 +170,86 @@ internal sealed class ReplayPageRing
     }
 
     /// <summary>
-    /// A fill already reading from <paramref name="fromExclusive"/> that a new
-    /// request may join, unless it has been in flight longer than
-    /// <paramref name="agingBoundTicks"/> (condition A-e), in which case the
-    /// caller issues its own.
+    /// Joins the fill already reading from <paramref name="fromExclusive"/>,
+    /// counting the caller as one of its waiters, unless it has been in flight
+    /// longer than <paramref name="agingBoundTicks"/> (condition A-e); then, or
+    /// when there is none, returns <see langword="null"/> and the caller issues
+    /// its own. A caller that joins must <see cref="LeaveFill"/> once its wait ends.
     /// </summary>
-    public Task<ReplayPage?>? JoinableFill(long fromExclusive, long now, long agingBoundTicks) =>
-        _fills.TryGetValue(fromExclusive, out var fill) && now - fill.StartedAt <= agingBoundTicks
-            ? fill.Fill
-            : null;
-
-    /// <summary>Registers a fill so later requests from the same offset join it.</summary>
-    public void RegisterFill(long fromExclusive, Task<ReplayPage?> fill, long now)
+    public Fill? JoinFill(long fromExclusive, long now, long agingBoundTicks)
     {
-        if (!fill.IsCompleted)
-            _fills[fromExclusive] = (fill, now);
+        if (!_fills.TryGetValue(fromExclusive, out var fill) || now - fill.StartedAt > agingBoundTicks)
+            return null;
+        fill.Waiters++;
+        return fill;
     }
 
-    /// <summary>Forgets a finished fill, unless a newer one has taken its offset.</summary>
-    public void CompleteFill(long fromExclusive, Task<ReplayPage?> fill)
+    /// <summary>
+    /// Starts a fill from <paramref name="fromExclusive"/> on a token the fill
+    /// owns, with the caller as its only waiter, and registers it so later
+    /// requests from the same offset join it. The caller must
+    /// <see cref="LeaveFill"/> once its wait ends.
+    /// </summary>
+    public Fill StartFill(long fromExclusive, Func<CancellationToken, Task<ReplayPage?>> read, long now)
     {
-        if (_fills.TryGetValue(fromExclusive, out var current) && ReferenceEquals(current.Fill, fill))
+        ArgumentNullException.ThrowIfNull(read);
+        var fill = new Fill(now);
+        fill.Task = read(fill.Cancellation.Token);
+        if (!fill.Task.IsCompleted)
+            _fills[fromExclusive] = fill;
+        return fill;
+    }
+
+    /// <summary>
+    /// Ends one waiter's wait on <paramref name="fill"/>. A finished fill is
+    /// forgotten. A waiter that <paramref name="abandoned"/> its wait - its own
+    /// token was cancelled - and was the last one left cancels the fill and
+    /// forgets it, so no later request joins a read nobody is waiting on and that
+    /// may never end (issue #6695).
+    /// </summary>
+    public void LeaveFill(long fromExclusive, Fill fill, bool abandoned)
+    {
+        ArgumentNullException.ThrowIfNull(fill);
+        fill.Waiters--;
+        if (fill.Task.IsCompleted)
+        {
+            Forget(fromExclusive, fill);
+            return;
+        }
+
+        if (abandoned && fill.Waiters <= 0)
+        {
+            Forget(fromExclusive, fill);
+            fill.Cancellation.Cancel();
+        }
+    }
+
+    private void Forget(long fromExclusive, Fill fill)
+    {
+        if (_fills.TryGetValue(fromExclusive, out var current) && ReferenceEquals(current, fill))
             _fills.Remove(fromExclusive);
+    }
+
+    /// <summary>
+    /// A fill in flight: its read, when it started, the token that cancels it,
+    /// and how many requests are waiting on it. Touched only on the owning
+    /// coordinator's turns, so the count needs no synchronisation.
+    /// </summary>
+    internal sealed class Fill
+    {
+        internal Fill(long startedAt) => StartedAt = startedAt;
+
+        /// <summary>The read; it completes with the page, or <see langword="null"/>.</summary>
+        public Task<ReplayPage?> Task { get; internal set; } = null!;
+
+        /// <summary>The <see cref="Stopwatch"/> timestamp the fill started at.</summary>
+        public long StartedAt { get; }
+
+        /// <summary>Cancels the read once every waiter has abandoned it.</summary>
+        internal CancellationTokenSource Cancellation { get; } = new();
+
+        /// <summary>The requests still waiting on the read.</summary>
+        internal int Waiters { get; set; } = 1;
     }
 
     /// <summary>
@@ -416,7 +474,8 @@ internal sealed class ReplayPageRing
     /// two reads of the partition incarnation: a reset that lands while the
     /// page is read changes it, and the page is then discarded and the ring
     /// reset (condition I2). Runs on no caller's token, because several
-    /// requests may be waiting on it.
+    /// requests may be waiting on it, but on one the fill owns: it is cancelled
+    /// once every request waiting on the fill has abandoned it (issue #6695).
     /// </summary>
     /// <param name="readIncarnation">
     /// Reads the partition incarnation in place of <paramref name="reader"/>, so the
@@ -426,14 +485,14 @@ internal sealed class ReplayPageRing
     /// <returns>The page read, or <see langword="null"/> when the window held nothing or a reset landed during the read.</returns>
     public async Task<ReplayPage?> FillAsync(
         ICommitLogReader reader, string treeId, int partition, long fromExclusive, long toInclusive, int budget,
-        Func<ValueTask<long>>? readIncarnation = null)
+        Func<ValueTask<long>>? readIncarnation = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reader);
         var fillStarted = AwaitDiagnostics.StartedAt();
         var epoch = Epoch;
-        var incarnation = Incarnation ?? await (readIncarnation?.Invoke() ?? reader.GetIncarnationAsync(treeId, partition, CancellationToken.None));
+        var incarnation = Incarnation ?? await WaitAsync(readIncarnation?.Invoke() ?? reader.GetIncarnationAsync(treeId, partition, cancellationToken), cancellationToken);
         var entries = new List<CommitLogSliceEntry>(Math.Min(budget, 1024));
-        await foreach (var (offset, mutation) in reader.ReadAsync(treeId, partition, fromExclusive, CancellationToken.None))
+        await foreach (var (offset, mutation) in reader.ReadAsync(treeId, partition, fromExclusive, cancellationToken))
         {
             if (offset > toInclusive)
                 break;
@@ -442,7 +501,7 @@ internal sealed class ReplayPageRing
                 break;
         }
 
-        var after = await (readIncarnation?.Invoke() ?? reader.GetIncarnationAsync(treeId, partition, CancellationToken.None));
+        var after = await WaitAsync(readIncarnation?.Invoke() ?? reader.GetIncarnationAsync(treeId, partition, cancellationToken), cancellationToken);
         AwaitDiagnostics.Elapsed("leaf.replay.ring.fill", "leaf.replay.ring.fill.us", fillStarted, "leaf.replay.ring.fill.over-1s");
         AwaitDiagnostics.Add("leaf.replay.ring.fill.entries", entries.Count);
         if (after != incarnation)
@@ -460,10 +519,19 @@ internal sealed class ReplayPageRing
         return page;
     }
 
+    private static async ValueTask<long> WaitAsync(ValueTask<long> read, CancellationToken cancellationToken) =>
+        read.IsCompleted || !cancellationToken.CanBeCanceled
+            ? await read
+            : await read.AsTask().WaitAsync(cancellationToken);
+
     /// <summary>Drops every page and detaches from the ledger: the coordinator is deactivating.</summary>
     public void Clear()
     {
         _ledger.Detach(this);
+
+        // Nothing will wait on a fill still in flight once the coordinator is gone.
+        foreach (var fill in _fills.Values)
+            fill.Cancellation.Cancel();
         _fills.Clear();
 
         // A fill still in flight - one joined past its aging bound, say - finishes
