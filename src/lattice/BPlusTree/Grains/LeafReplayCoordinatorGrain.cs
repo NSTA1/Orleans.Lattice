@@ -698,23 +698,26 @@ internal sealed class LeafReplayCoordinatorGrain(
     {
         var now = Stopwatch.GetTimestamp();
         var agingTicks = (long)(ReplayPageFillAgingBound.TotalSeconds * Stopwatch.Frequency);
-        var fill = ring.JoinableFill(fromExclusive, now, agingTicks);
-        if (fill is null)
-        {
-            fill = FillAsync(ring, fromExclusive, toInclusive, budget);
-            ring.RegisterFill(fromExclusive, fill, now);
-        }
+        var fill = ring.JoinFill(fromExclusive, now, agingTicks)
+            ?? ring.StartFill(fromExclusive, token => FillAsync(ring, fromExclusive, toInclusive, budget, token), now);
 
         var epoch = ring.Epoch;
         ReplayPage? page;
+        var abandoned = false;
         try
         {
-            page = await fill.WaitAsync(cancellationToken);
+            page = await fill.Task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Issue #6695: a fill nobody waits on is cancelled rather than left
+            // for the next request to join until its aging bound.
+            abandoned = true;
+            throw;
         }
         finally
         {
-            if (fill.IsCompleted)
-                ring.CompleteFill(fromExclusive, fill);
+            ring.LeaveFill(fromExclusive, fill, abandoned);
         }
 
         if (ring.Epoch != epoch)
@@ -732,13 +735,13 @@ internal sealed class LeafReplayCoordinatorGrain(
     }
 
     /// <summary>Reads one page through <see cref="ReplayPageRing.FillAsync"/>, logging a failed read.</summary>
-    private async Task<ReplayPage?> FillAsync(ReplayPageRing ring, long fromExclusive, long toInclusive, int budget)
+    private async Task<ReplayPage?> FillAsync(ReplayPageRing ring, long fromExclusive, long toInclusive, int budget, CancellationToken cancellationToken)
     {
         try
         {
-            return await ring.FillAsync(_reader!, _treeId!, _shardIndex, fromExclusive, toInclusive, budget, _readIncarnation ??= ReadIncarnationAsync);
+            return await ring.FillAsync(_reader!, _treeId!, _shardIndex, fromExclusive, toInclusive, budget, _readIncarnation ??= ReadIncarnationAsync, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(
                 ex,

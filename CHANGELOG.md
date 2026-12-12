@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - Failover replay no longer stalls on a hung read.** A shared replay page read that every waiting caller has given up on is now cancelled, so the next request reads afresh instead of rejoining it. ([#6695](https://github.com/NSTA1/Orleans.Lattice/issues/6695)) (`Orleans.Lattice`)
 - **Core - Range reads fail fast on a stalled replay.** A range read on a leaf whose replay is stalled by storage back-pressure is now refused at once as retryable saturation, instead of waiting out the barrier budget per leaf. ([#6691](https://github.com/NSTA1/Orleans.Lattice/issues/6691)) (`Orleans.Lattice`)
 - **Azure Table WAL - Write collisions no longer wedge shards.** A pipelined append that hits an unprovable existing row is now retried after a resync instead of failing the shard permanently, and never overwrites another batch. ([#6689](https://github.com/NSTA1/Orleans.Lattice/issues/6689)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Views - Dropping a view survives a busy maintainer.** Dropping a view whose maintainer is stuck in a storage-throttled drain or heal now re-issues the idempotent decommission after a timeout instead of failing. ([#6687](https://github.com/NSTA1/Orleans.Lattice/issues/6687)) (`Orleans.Lattice`)
