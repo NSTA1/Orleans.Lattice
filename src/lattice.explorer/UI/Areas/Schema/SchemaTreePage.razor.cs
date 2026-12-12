@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Components;
+using Orleans.Lattice.Explorer.Core.Connection;
+using Orleans.Lattice.Explorer.UI.Navigation;
 using Orleans.Lattice.Explorer.UI.Navigation.Address;
 using Orleans.Lattice.Explorer.UI.Design.Components;
 using Orleans.Lattice.Explorer.UI.Transport;
@@ -21,9 +23,18 @@ public partial class SchemaTreePage : IDisposable
     private SchemaWorkspace? _workspace;
     private bool _missing;
     private string? _error;
+    private bool _errorIsTransient;
+    private bool _loading;
 
     [Inject]
     internal SchemaDirectory Directory { get; set; } = default!;
+
+    /// <summary>
+    /// The chrome's area directory, whose rechecks say when the cluster may be
+    /// answering again, so a load the cluster did not answer is tried again.
+    /// </summary>
+    [Inject]
+    internal ExplorerAreaDirectory Areas { get; set; } = default!;
 
     [Inject]
     internal SchemaAccess Access { get; set; } = default!;
@@ -53,6 +64,8 @@ public partial class SchemaTreePage : IDisposable
             session.ConfigurationChanged -= OnCallerChanged;
         }
 
+        Areas.Changed -= OnClusterMayAnswer;
+        Areas.RecheckStateChanged -= OnClusterMayAnswer;
         _lifetime.Leave();
         GC.SuppressFinalize(this);
     }
@@ -69,6 +82,9 @@ public partial class SchemaTreePage : IDisposable
         {
             session.ConfigurationChanged += OnCallerChanged;
         }
+
+        Areas.Changed += OnClusterMayAnswer;
+        Areas.RecheckStateChanged += OnClusterMayAnswer;
     }
 
     /// <inheritdoc />
@@ -94,6 +110,7 @@ public partial class SchemaTreePage : IDisposable
         _workspace = null;
         _missing = false;
         _error = null;
+        _errorIsTransient = false;
         if (tree.Length == 0)
         {
             _missing = true;
@@ -101,6 +118,7 @@ public partial class SchemaTreePage : IDisposable
             return;
         }
 
+        _loading = true;
         try
         {
             var exists = await Directory.ExistsAsync(tree, _lifetime.Token);
@@ -145,7 +163,46 @@ public partial class SchemaTreePage : IDisposable
                 InvalidOperationException => exception.Message,
                 _ => SchemaFailure.Describe(exception, "read this tree's schema"),
             };
+            _errorIsTransient = IsTransient(exception);
         }
+        finally
+        {
+            if (generation == _generation)
+            {
+                _loading = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a load failed only because the cluster did not answer, so the
+    /// question is still open: a fault the probes read as transient, or a call the
+    /// transport itself marks transient, such as one cancelled by the server while
+    /// a silo was lost (#6470). A denial never is.
+    /// </summary>
+    private static bool IsTransient(Exception exception) =>
+        AreaProbeFaults.IsTransient(exception)
+        || exception is LatticeStateApiException { IsTransient: true, RequiresAuthentication: false, IsPermissionDenied: false }
+        || exception is ShellTransportException { IsTransient: true };
+
+    /// <summary>
+    /// The directory checked the cluster again. A load the cluster did not answer is
+    /// not a verdict, so it is tried again rather than left on screen until someone
+    /// presses Try again (#6470); a definite failure stays as it is.
+    /// </summary>
+    private void OnClusterMayAnswer()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (_lifetime.IsLeft || _loading || _error is null || !_errorIsTransient)
+            {
+                return;
+            }
+
+            _loadedTree = null;
+            await OnParametersSetAsync();
+            StateHasChanged();
+        });
     }
 
     private void Build() =>
