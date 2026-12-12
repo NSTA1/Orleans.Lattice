@@ -67,6 +67,12 @@ internal sealed class FakeArea : IExplorerArea
     /// <inheritdoc />
     public bool IsStandaloneAt(Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress address) => Standalone(address);
 
+    /// <summary>Whether a page in the area opens while the area is unchecked; never, unless the test says so.</summary>
+    public Func<Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress, bool> OpensWhileUnchecked { get; set; } = _ => false;
+
+    /// <inheritdoc />
+    public bool OpensWhileUncheckedAt(Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress address) => OpensWhileUnchecked(address);
+
     /// <summary>How many times availability was asked.</summary>
     public int AvailabilityCalls { get; private set; }
 

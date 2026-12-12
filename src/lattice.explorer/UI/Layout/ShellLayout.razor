@@ -180,6 +180,12 @@
             {
                 <NotFoundPage />
             }
+            else if (entry.IsUnchecked && area.OpensWhileUncheckedAt(_location.Address))
+            {
+                @* A page that gates itself on its own object opens while the area-wide probe is unanswered (#6708). *@
+                <AreaRecheckNotice />
+                @TenantBody
+            }
             else if (entry.IsUnchecked)
             {
                 <h1 class="lt-shell-page-title">@area.DisplayName</h1>
