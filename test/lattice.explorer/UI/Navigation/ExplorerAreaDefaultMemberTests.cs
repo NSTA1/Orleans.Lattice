@@ -69,6 +69,14 @@ public sealed class ExplorerAreaDefaultMemberTests
     }
 
     [Test]
+    public void An_area_that_says_nothing_keeps_its_pages_closed_while_unchecked()
+    {
+        IExplorerArea area = new SilentArea();
+
+        Assert.That(area.OpensWhileUncheckedAt(Address), Is.False, "an unanswered probe admits nothing unless the page gates itself");
+    }
+
+    [Test]
     public void An_area_that_says_nothing_offers_no_completions()
     {
         IExplorerArea area = new SilentArea();

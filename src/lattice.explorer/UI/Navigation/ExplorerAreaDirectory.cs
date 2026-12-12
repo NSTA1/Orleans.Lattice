@@ -28,7 +28,7 @@ namespace Orleans.Lattice.Explorer.UI.Navigation;
 /// caller (issue #5420). The directory shows the last answer this caller was given
 /// for the area, marked stale, when that answer showed it; it keeps a hidden area
 /// hidden; and with no earlier answer it shows the area as
-/// <see cref="AreaAvailabilityKind.Unchecked"/>, which cannot be opened. It then
+/// <see cref="AreaAvailabilityKind.Unchecked"/>, which cannot be opened (except a page that gates itself, <see cref="IExplorerArea.OpensWhileUncheckedAt"/>). It then
 /// checks again on its own after each of <see cref="ExplorerChromeOptions.RecheckDelays"/>,
 /// and <see cref="Recheck"/> checks again at once. Every other fault is a definite
 /// answer and hides the area, as before. What it remembers belongs to the caller

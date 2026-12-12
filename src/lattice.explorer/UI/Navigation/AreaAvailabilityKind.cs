@@ -15,7 +15,7 @@ internal enum AreaAvailabilityKind
     /// <summary>
     /// The area is shown, demoted, and cannot be opened, because the cluster did
     /// not answer whether this caller may see it (a transient fault or no answer in
-    /// time). It is checked again; it is never an answer that admits the caller.
+    /// time). It is checked again; it is never an answer that admits the caller. A page that gates itself on its own object may still open (<see cref="IExplorerArea.OpensWhileUncheckedAt"/>).
     /// </summary>
     Unchecked = 3,
 }

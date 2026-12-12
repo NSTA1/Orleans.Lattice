@@ -74,6 +74,18 @@ internal sealed class SchemaArea : IExplorerArea
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A tree's page opens while the area-wide probe is unanswered (#6708): it
+    /// probes the caller's grants on its own tree, admits no action until that
+    /// answers, and admits none when it faults. The directory stays closed.
+    /// </remarks>
+    public bool OpensWhileUncheckedAt(Navigation.Address.ExplorerAddress address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        return address.Path.Count > 0;
+    }
+
+    /// <inheritdoc />
     public ValueTask<AreaAvailability> GetAvailabilityAsync(CancellationToken cancellationToken) =>
         _access.GetAvailabilityAsync(cancellationToken);
 

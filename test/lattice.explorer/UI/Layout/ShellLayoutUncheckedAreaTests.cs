@@ -95,11 +95,44 @@ public sealed class ShellLayoutUncheckedAreaTests : ShellLayoutTestContext
         });
     }
 
-    private void AddFaultingArea() =>
+    [Test]
+    public void A_page_that_gates_itself_opens_beneath_the_notice_while_its_area_is_unchecked()
+    {
+        AddFaultingArea(opensWhileUnchecked: address => address.Path.Count > 0);
+        Navigation.NavigateTo("access/orders");
+
+        var cut = RenderLayout();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("main #page-body"), Has.Count.EqualTo(1), "the page renders its own heading while the probe is unanswered (#6708)");
+            Assert.That(cut.FindAll("main .lt-empty"), Is.Empty, "no area-wide placeholder stands in for the page");
+            Assert.That(cut.Find("main [data-lt-area-recheck]").GetAttribute("data-lt-area-recheck"), Is.EqualTo("scheduled"));
+            Assert.That(cut.Find("#lt-shell-directory li[data-lt-area-state]").GetAttribute("data-lt-area-state"), Is.EqualTo("unchecked"));
+        });
+    }
+
+    [Test]
+    public void An_address_the_area_does_not_open_while_unchecked_stays_closed()
+    {
+        AddFaultingArea(opensWhileUnchecked: address => address.Path.Count > 0);
+        Navigation.NavigateTo("access");
+
+        var cut = RenderLayout();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("#page-body"), Is.Empty);
+            Assert.That(cut.Find("main .lt-empty h2").TextContent, Is.EqualTo("Could not be checked"));
+        });
+    }
+
+    private void AddFaultingArea(Func<Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress, bool>? opensWhileUnchecked = null) =>
         AddArea(new FakeArea("access", "Access", 1)
         {
             Availability = _ => _fault is { } fault
                 ? ValueTask.FromException<AreaAvailability>(fault)
                 : ValueTask.FromResult(AreaAvailability.Visible),
+            OpensWhileUnchecked = opensWhileUnchecked ?? (_ => false),
         });
 }
