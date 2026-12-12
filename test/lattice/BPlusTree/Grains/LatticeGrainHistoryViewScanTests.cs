@@ -71,7 +71,8 @@ public sealed class LatticeGrainHistoryViewScanTests
     /// </summary>
     private LatticeGrain CreateGrainWithHistoryView(
         ILatticeRegistry registry,
-        IEnumerable<KeyValuePair<string, byte[]>> viewRows)
+        IEnumerable<KeyValuePair<string, byte[]>> viewRows,
+        IViewMaintainerGrain? maintainer = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("lattice", TreeId));
@@ -79,7 +80,7 @@ public sealed class LatticeGrainHistoryViewScanTests
         var grainFactory = Substitute.For<IGrainFactory>();
         grainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
 
-        var maintainer = Substitute.For<IViewMaintainerGrain>();
+        maintainer ??= Substitute.For<IViewMaintainerGrain>();
         maintainer.GetActiveTreeIdAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(ActiveViewTreeId));
         grainFactory.GetGrain<IViewMaintainerGrain>(ViewName).Returns(maintainer);
 
@@ -192,6 +193,98 @@ public sealed class LatticeGrainHistoryViewScanTests
             Assert.That(page.Revisions.Select(r => r.Hlc.WallClockTicks), Is.EqualTo(new long[] { 10, 20 }));
             Assert.That(page.Continuation, Is.EqualTo("k/0002"), "the limit-reached row's view key resumes paging");
         });
+    }
+
+    [Test]
+    public async Task ScanEntryHistoryAsync_first_page_waits_for_the_view_to_catch_up_before_scanning()
+    {
+        // The view holds the key's rows only once a drain has applied them: the
+        // maintainer's own drain is starved (#6705), so the read must drive one.
+        var drained = false;
+        var maintainer = Substitute.For<IViewMaintainerGrain>();
+        maintainer.WaitForSourceHeadAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                drained = true;
+                return Task.CompletedTask;
+            });
+        var rows = new[] { new KeyValuePair<string, byte[]>("k/0001", Row("k", 10)) };
+        var grain = CreateGrainWithHistoryView(
+            RegistryReturning(new TreeRegistryEntry()),
+            DeferredRows(() => drained ? rows : Array.Empty<KeyValuePair<string, byte[]>>()),
+            maintainer);
+
+        var page = await grain.ScanEntryHistoryAsync("k", null, null, 100, null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(page.Revisions, Has.Count.EqualTo(1), "the read sees the write the barrier drained");
+            Assert.That(page.Source, Is.EqualTo(EntryHistorySource.View));
+        });
+        await maintainer.Received(1).WaitForSourceHeadAsync(
+            LatticeGrain.HistoryViewCatchUpTimeout, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task ScanEntryHistoryAsync_continuation_page_does_not_wait_for_the_view()
+    {
+        var maintainer = Substitute.For<IViewMaintainerGrain>();
+        var grain = CreateGrainWithHistoryView(
+            RegistryReturning(new TreeRegistryEntry()),
+            new[] { new KeyValuePair<string, byte[]>("k/0003", Row("k", 30)) },
+            maintainer);
+
+        var page = await grain.ScanEntryHistoryAsync("k", null, null, 100, "k/0002");
+
+        Assert.That(page.Revisions, Has.Count.EqualTo(1));
+        await maintainer.DidNotReceive().WaitForSourceHeadAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
+    [TestCase(typeof(TimeoutException))]
+    [TestCase(typeof(InvalidOperationException))]
+    public async Task ScanEntryHistoryAsync_failed_catch_up_still_serves_the_views_rows(Type faultType)
+    {
+        var maintainer = Substitute.For<IViewMaintainerGrain>();
+        maintainer.WaitForSourceHeadAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException((Exception)Activator.CreateInstance(faultType)!));
+        var grain = CreateGrainWithHistoryView(
+            RegistryReturning(new TreeRegistryEntry()),
+            new[] { new KeyValuePair<string, byte[]>("k/0001", Row("k", 10)) },
+            maintainer);
+
+        var page = await grain.ScanEntryHistoryAsync("k", null, null, 100, null);
+
+        Assert.That(page.Revisions, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public void ScanEntryHistoryAsync_cancelled_catch_up_propagates()
+    {
+        using var cts = new CancellationTokenSource();
+        var maintainer = Substitute.For<IViewMaintainerGrain>();
+        maintainer.WaitForSourceHeadAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                cts.Cancel();
+                return Task.FromException(new TimeoutException());
+            });
+        var grain = CreateGrainWithHistoryView(
+            RegistryReturning(new TreeRegistryEntry()),
+            Array.Empty<KeyValuePair<string, byte[]>>(),
+            maintainer);
+
+        Assert.That(
+            async () => await grain.ScanEntryHistoryAsync("k", null, null, 100, null, cts.Token),
+            Throws.InstanceOf<TimeoutException>());
+    }
+
+    private static IEnumerable<KeyValuePair<string, byte[]>> DeferredRows(
+        Func<IEnumerable<KeyValuePair<string, byte[]>>> rows)
+    {
+        foreach (var row in rows())
+        {
+            yield return row;
+        }
     }
 
     [Test]
