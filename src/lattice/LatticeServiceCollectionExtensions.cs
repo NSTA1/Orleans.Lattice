@@ -119,6 +119,7 @@ public static class LatticeServiceCollectionExtensions
         builder.Services.TryAddSingleton<Operations.ILatticeOperationSiloLiveness, Operations.ClusterMembershipOperationSiloLiveness>();
         builder.Services.TryAddSingleton<Operations.LatticeOperationRunner>();
         builder.Services.AddSingleton<BPlusTree.Grains.TxRegistryReadCoalescer>();
+        builder.Services.AddSingleton<BPlusTree.Grains.HistoryViewCatchUpCoalescer>();
         builder.Services.AddSingleton<MutationObserverDispatcher>();
         builder.Services.AddSingleton<TreeAliasObserverDispatcher>();
         builder.Services.AddSingleton<TreeLineageObserverDispatcher>();

@@ -300,12 +300,17 @@ internal sealed partial class LatticeGrain
     /// replay admission class (#6596), which yields to foreground replays and can be
     /// refused outright while they hold the gate. A reader relying on that drain alone
     /// could then see an empty timeline for writes it had just made, for as long as the
-    /// foreground load lasted. The barrier drains on the caller's own request context,
+    /// foreground load lasted. The barrier drains under the caller's admission class,
     /// so a foreground read is admitted as foreground work. Only the first page waits:
     /// a continuation page resumes a timeline the first page already caught up.
     /// A barrier that times out, is refused (<see cref="LatticeSaturatedException"/> is an
     /// <see cref="InvalidOperationException"/>), or does not apply (a ShipView consumer,
     /// which never drains locally) leaves the read to serve what the view holds.
+    /// The barrier is a non-interleaved maintainer turn, so concurrent readers each
+    /// issuing their own would queue behind one another (#6714); where the silo
+    /// registers a <see cref="HistoryViewCatchUpCoalescer"/> they share barriers
+    /// issued after they arrived instead, partitioned by admission class, each still
+    /// bounded by <see cref="HistoryViewCatchUpTimeout"/>.
     /// </remarks>
     private async Task CatchUpHistoryViewAsync(
         IViewMaintainerGrain maintainer,
@@ -314,7 +319,14 @@ internal sealed partial class LatticeGrain
     {
         try
         {
-            await maintainer.WaitForSourceHeadAsync(HistoryViewCatchUpTimeout, cancellationToken);
+            if (HistoryViewCatchUpCoalescer is { } coalescer)
+            {
+                await coalescer.WaitForSourceHeadAsync(viewName, HistoryViewCatchUpTimeout, cancellationToken);
+            }
+            else
+            {
+                await maintainer.WaitForSourceHeadAsync(HistoryViewCatchUpTimeout, cancellationToken);
+            }
         }
         catch (Exception ex) when (
             ex is TimeoutException or InvalidOperationException

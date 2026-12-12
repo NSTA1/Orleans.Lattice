@@ -169,6 +169,26 @@ internal sealed partial class LatticeGrain(
         }
     }
 
+    // Per-silo history-view catch-up coalescer (issue #6714). Resolved lazily so
+    // a directly-constructed grain in a unit test, with no registration, falls
+    // back to an uncoalesced barrier.
+    private HistoryViewCatchUpCoalescer? _historyViewCatchUpCoalescer;
+    private bool _historyViewCatchUpCoalescerResolved;
+
+    private HistoryViewCatchUpCoalescer? HistoryViewCatchUpCoalescer
+    {
+        get
+        {
+            if (!_historyViewCatchUpCoalescerResolved)
+            {
+                _historyViewCatchUpCoalescer = services.GetService(typeof(HistoryViewCatchUpCoalescer)) as HistoryViewCatchUpCoalescer;
+                _historyViewCatchUpCoalescerResolved = true;
+            }
+
+            return _historyViewCatchUpCoalescer;
+        }
+    }
+
     // Lazily-resolved, activation-cached replication merge-mode resolver used
     // by the single-shape-per-replicated-tree write guards. The default core
     // registration returns null for every tree, so single-cluster hosts pay a

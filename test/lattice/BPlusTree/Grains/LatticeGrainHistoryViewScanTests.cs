@@ -72,7 +72,8 @@ public sealed class LatticeGrainHistoryViewScanTests
     private LatticeGrain CreateGrainWithHistoryView(
         ILatticeRegistry registry,
         IEnumerable<KeyValuePair<string, byte[]>> viewRows,
-        IViewMaintainerGrain? maintainer = null)
+        IViewMaintainerGrain? maintainer = null,
+        HistoryViewCatchUpCoalescer? coalescer = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("lattice", TreeId));
@@ -99,6 +100,7 @@ public sealed class LatticeGrainHistoryViewScanTests
         var services = Substitute.For<IServiceProvider>();
         services.GetService(typeof(IViewCatalog)).Returns(catalog);
         services.GetService(typeof(HistoryRowCodec)).Returns(_codec);
+        services.GetService(typeof(HistoryViewCatchUpCoalescer)).Returns(coalescer);
 
         var optionsMonitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
         optionsMonitor.Get(Arg.Any<string>()).Returns(new LatticeOptions { WalPartitions = 1 });
@@ -194,6 +196,39 @@ public sealed class LatticeGrainHistoryViewScanTests
             Assert.That(page.Continuation, Is.EqualTo("k/0002"), "the limit-reached row's view key resumes paging");
         });
     }
+
+    [Test]
+    public async Task ScanEntryHistoryAsync_concurrent_first_pages_share_one_barrier_through_the_coalescer()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var maintainer = Substitute.For<IViewMaintainerGrain>();
+        maintainer.WaitForSourceHeadAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>()).Returns(_ => gate.Task);
+        var coalescerFactory = Substitute.For<IGrainFactory>();
+        coalescerFactory.GetGrain<IViewMaintainerGrain>(ViewName).Returns(maintainer);
+        var coalescer = new HistoryViewCatchUpCoalescer(coalescerFactory);
+        var grains = Enumerable.Range(0, 8).Select(_ => CreateGrainWithHistoryView(
+            RegistryReturning(new TreeRegistryEntry()),
+            new[] { new KeyValuePair<string, byte[]>("k/0001", Row("k", 10)) },
+            maintainer,
+            coalescer)).ToArray();
+
+        var pages = grains.Select(g => g.ScanEntryHistoryAsync("k", null, null, 100, null)).ToArray();
+        Assert.That(() => BarrierCalls(maintainer), Is.EqualTo(1).After(5000, 10));
+        gate.SetResult();
+        var results = await Task.WhenAll(pages).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(results.All(p => p.Revisions.Count == 1), Is.True);
+            Assert.That(
+                BarrierCalls(maintainer),
+                Is.LessThanOrEqualTo(2),
+                "eight concurrent readers cost at most the in-flight barrier plus one queued behind it");
+        });
+    }
+
+    private static int BarrierCalls(IViewMaintainerGrain maintainer) => maintainer.ReceivedCalls()
+        .Count(c => c.GetMethodInfo().Name == nameof(IViewMaintainerGrain.WaitForSourceHeadAsync));
 
     [Test]
     public async Task ScanEntryHistoryAsync_first_page_waits_for_the_view_to_catch_up_before_scanning()
