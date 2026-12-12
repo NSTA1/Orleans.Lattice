@@ -123,7 +123,7 @@ public partial class BPlusLeafGrainTests
     }
 
     private static async Task<(BPlusLeafGrain Grain, FakePersistentState<LeafNodeState> State, IBPlusLeafGrain Sibling, LiveAdvanceRig Rig)>
-        PreArmSplitAsync(WalSplitCut cut, long frontier, Action<LiveAdvanceRig>? configure = null, Action<FakePersistentState<LeafNodeState>, LiveAdvanceRig>? onState = null, Action<FakePersistentState<LeafNodeState>>? beforeLastWrite = null)
+        PreArmSplitAsync(WalSplitCut cut, long frontier, Action<LiveAdvanceRig>? configure = null, Action<FakePersistentState<LeafNodeState>, LiveAdvanceRig>? onState = null, Action<FakePersistentState<LeafNodeState>>? beforeLastWrite = null, Func<BPlusLeafGrain, LiveAdvanceRig, Task>? afterFirstWrite = null)
     {
         var rig = PreArmRig();
         rig.Shard.GetSplitCutAsync(Arg.Any<WalAppendStamp>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(cut));
@@ -162,6 +162,10 @@ public partial class BPlusLeafGrainTests
             }
 
             await SetStampedAsync(grain, $"k{i}", "v");
+            if (i == 0 && afterFirstWrite is not null)
+            {
+                await afterFirstWrite(grain, rig);
+            }
         }
 
         return (grain, state, sibling, rig);
