@@ -619,6 +619,130 @@ public class AzureTableWalStorageProviderIdempotentReplayTests
         });
     }
 
+    [Test]
+    public async Task SubmitPhaseOneAsync_reclaims_its_own_failed_occupant_once_an_abandoned_submit_settles()
+    {
+        // #6683: a phase-2 submit abandoned on its deadline was still in motion
+        // when the reissue collided with the recorded failed batch's rows. The
+        // reclaim used to refuse outright, so the 409 latched the shard. It now
+        // waits for the abandoned submit to settle, reads the manifest, and
+        // reclaims the rows.
+        await using var sut = CreateProvider();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = InstallStalledWorker(sut, gate);
+        worker.AbandonedSubmits.Enter();
+        var actions = BuildBatchActions(firstOffset: 373, count: 2);
+        RecordOwnFailedBatch(sut, actions);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
+
+        Task submit;
+        try
+        {
+            submit = sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None);
+            await Task.Delay(100);
+            Assert.Multiple(() =>
+            {
+                Assert.That(submit.IsCompleted, Is.False, "the reclaim waits for the abandoned submit");
+                Assert.That(submitted.SelectMany(b => b).Any(a => a.ActionType == TableTransactionActionType.Delete), Is.False);
+            });
+
+            worker.AbandonedSubmits.Exit();
+            await submit.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            await ReleaseStalledWorkerAsync(sut, worker, gate, Task.CompletedTask);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(submitted, Has.Count.EqualTo(3), "409 submit, reclaim delete, resubmit");
+            Assert.That(submitted[1].Select(a => a.ActionType), Is.All.EqualTo(TableTransactionActionType.Delete));
+            Assert.That(submitted[2].Select(a => a.ActionType), Is.All.EqualTo(TableTransactionActionType.Add));
+        });
+    }
+
+    [Test]
+    public async Task SubmitPhaseOneAsync_reclaims_its_own_failed_occupant_after_a_transient_manifest_read_fault()
+    {
+        // #6683: under storage brownout the reclaim's manifest read answered 503.
+        // A transient fault proves nothing either way, so the idempotent read is
+        // retried instead of surfacing the 409 as a sticky failure.
+        await using var sut = CreateProvider();
+        var actions = BuildBatchActions(firstOffset: 374, count: 2);
+        RecordOwnFailedBatch(sut, actions);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
+        var manifestReads = FailManifestReads(table, actions, transientFaults: 1);
+
+        await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(manifestReads(), Is.EqualTo(2), "one transient fault, one clean read");
+            Assert.That(submitted, Has.Count.EqualTo(3), "409 submit, reclaim delete, resubmit");
+            Assert.That(submitted[2].Select(a => a.ActionType), Is.All.EqualTo(TableTransactionActionType.Add));
+        });
+    }
+
+    [Test]
+    public void SubmitPhaseOneAsync_keeps_the_failed_batch_record_when_the_manifest_read_keeps_faulting()
+    {
+        // #6683: the retry is bounded. A fault that persists past it still proves
+        // nothing, so the 409 surfaces, nothing is deleted, and the record is
+        // kept for the reconciliation.
+        var sut = CreateProvider();
+        var actions = BuildBatchActions(firstOffset: 375, count: 2);
+        RecordOwnFailedBatch(sut, actions);
+        var submitted = new List<List<TableTransactionAction>>();
+        var table = CreateDivergentOccupantTable(actions, manifestPresent: false, conflictingSubmits: 1, submitted);
+        var manifestReads = FailManifestReads(table, actions, transientFaults: int.MaxValue);
+
+        Assert.That(
+            async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
+            Throws.TypeOf<RequestFailedException>()
+                .With.Property(nameof(RequestFailedException.Status))
+                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+
+        var failedBatches = sut.GetShardActivity(AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, ShardIndex)).FailedBatches;
+        Assert.Multiple(() =>
+        {
+            Assert.That(manifestReads(), Is.EqualTo(AzureTableWalStorageProvider.MaxReclaimAttempts));
+            Assert.That(submitted.SelectMany(b => b).Any(a => a.ActionType == TableTransactionActionType.Delete), Is.False);
+            Assert.That(failedBatches.TryRemove(375, out _), Is.True, "record kept for a later reclaim");
+        });
+    }
+
+    /// <summary>
+    /// Makes the first <paramref name="transientFaults"/> reads of the manifest row
+    /// for the batch's start answer 503 and later reads answer 404. Returns a
+    /// function reporting how many manifest reads were made.
+    /// </summary>
+    private static Func<int> FailManifestReads(
+        TableClient table,
+        IReadOnlyList<TableTransactionAction> actions,
+        int transientFaults)
+    {
+        var manifestRowKey = AzureTableWalStorageProvider.BuildManifestRowKey(((AzureTableWalEntity)actions[0].Entity).Offset);
+        var reads = 0;
+        table.GetEntityAsync<AzureTableWalEntity>(
+                Arg.Any<string>(),
+                manifestRowKey,
+                Arg.Any<IEnumerable<string>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns<Task<Response<AzureTableWalEntity>>>(_ =>
+            {
+                if (reads++ < transientFaults)
+                {
+                    throw new RequestFailedException(503, "Server busy", "ServerBusy", innerException: null);
+                }
+
+                throw new RequestFailedException(404, "Not found", "ResourceNotFound", innerException: null);
+            });
+        return () => reads;
+    }
+
     private static PhaseTwoWorker InstallStalledWorker(
         AzureTableWalStorageProvider sut,
         TaskCompletionSource gate)

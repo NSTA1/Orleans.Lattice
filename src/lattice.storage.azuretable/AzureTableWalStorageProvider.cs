@@ -1165,14 +1165,16 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// set (an unrecorded occupant may be another writer's batch still in
     /// motion, which must be refused, #5799), the manifest row for its start
     /// is absent, no phase-2 commit this instance has accepted and not yet
-    /// settled covers the occupant's offsets, and no abandoned submit is in
-    /// flight on the shard that could still record it. Commits for other
+    /// settled covers the occupant's offsets, and any abandoned submit in
+    /// flight on the shard, which could still record it, has settled first.
+    /// Commits for other
     /// offsets do not block the reclaim: under pipelined phase 2 one is almost
     /// always in flight, and blocking on them left every reissue to 409 (#6543).
     /// The caller holds the exclusive overlap claim on the
     /// range, so no other append on this instance targets the same start.
-    /// A read fault is not proof, so it yields <see langword="false"/> and
-    /// the caller surfaces the original conflict.
+    /// A transient read or delete fault is retried a bounded number of times
+    /// (#6683); a persistent fault is not proof, so it yields
+    /// <see langword="false"/> and the caller surfaces the original conflict.
     /// </para>
     /// Internal so the regression test can drive it against a substituted
     /// <see cref="TableClient"/> without standing up Azurite.
@@ -1200,8 +1202,10 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// Deletes the entry rows of the batch starting at
     /// <paramref name="occupantStart"/> when it is provably this instance's own,
     /// uncommitted, failed batch: recorded in the shard's failed-batch set, with
-    /// no manifest row, no accepted local phase-2 commit over its offsets, and
-    /// no abandoned submit in flight on the shard. Shared by the same-start
+    /// no manifest row and no accepted local phase-2 commit over its offsets.
+    /// It first waits for any abandoned submit on the shard to settle, and
+    /// retries a transient read or delete fault up to
+    /// <see cref="MaxReclaimAttempts"/> times (#6683). Shared by the same-start
     /// reissue path (<see cref="TryReclaimUncommittedOccupantAsync"/>, #6537) and
     /// the different-start overlap path (#6677). The caller must hold an
     /// overlap claim overlapping the occupant's offsets.
@@ -1225,8 +1229,11 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         _phaseTwoWorkers.TryGetValue(manifestPartitionKey, out var worker);
         if (worker is not null && worker.AbandonedSubmits.Active != 0)
         {
-            // An abandoned submit carries no range and can still land M-rows.
-            return false;
+            // An abandoned submit carries no range and can still land M-rows, so
+            // wait for it to settle, as the reconciliation does, and let the
+            // manifest read below decide. Refusing instead left the reissue
+            // latched on a 409 under storage brownout (issue #6683).
+            await worker.AbandonedSubmits.WhenIdleAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
         // Ownership: only rows this instance wrote and whose commit it saw fail are
@@ -1248,31 +1255,53 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             return false;
         }
 
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            var manifest = await TryReadEntityAsync(
-                table,
-                manifestPartitionKey,
-                BuildManifestRowKey(occupantStart),
-                cancellationToken).ConfigureAwait(false);
-            if (manifest is not null)
+            try
             {
-                // The occupant is committed: a genuine offset collision. Reconcile
-                // keeps the committed batch, so the record is simply retired.
+                var manifest = await TryReadEntityAsync(
+                    table,
+                    manifestPartitionKey,
+                    BuildManifestRowKey(occupantStart),
+                    cancellationToken).ConfigureAwait(false);
+                if (manifest is not null)
+                {
+                    // The occupant is committed: a genuine offset collision. Reconcile
+                    // keeps the committed batch, so the record is simply retired.
+                    return false;
+                }
+
+                var filter =
+                    $"PartitionKey eq '{Escape(BuildBatchPartitionKey(treeId, shardIndex, occupantStart))}' and RowKey ge '{EntryRowKeyPrefix}' and RowKey lt 'F'";
+                await DeletePartitionInChunksAsync(table, filter, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (RequestFailedException ex)
+                when (attempt < MaxReclaimAttempts && MayHaveLanded(ex) && !cancellationToken.IsCancellationRequested)
+            {
+                // A transient fault on the read or the delete proves nothing either
+                // way; both are idempotent, so retry rather than surface the 409 as
+                // a sticky failure (issue #6683).
+            }
+            catch (RequestFailedException)
+            {
+                failedBatches.Add(occupantStart, recordedEnd);
                 return false;
             }
-
-            var filter =
-                $"PartitionKey eq '{Escape(BuildBatchPartitionKey(treeId, shardIndex, occupantStart))}' and RowKey ge '{EntryRowKeyPrefix}' and RowKey lt 'F'";
-            await DeletePartitionInChunksAsync(table, filter, cancellationToken).ConfigureAwait(false);
-            return true;
-        }
-        catch (RequestFailedException)
-        {
-            failedBatches.Add(occupantStart, recordedEnd);
-            return false;
+            catch (OperationCanceledException)
+            {
+                failedBatches.Add(occupantStart, recordedEnd);
+                throw;
+            }
         }
     }
+
+    /// <summary>
+    /// Bound on the manifest-read-and-delete attempts
+    /// <see cref="TryReclaimRecordedFailedBatchAsync"/> makes when a transient
+    /// storage fault interrupts it (issue #6683).
+    /// </summary>
+    internal const int MaxReclaimAttempts = 3;
 
     /// <summary>
     /// Decides whether a <c>409 EntityAlreadyExists</c> surfaced by a
