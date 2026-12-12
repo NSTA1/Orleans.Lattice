@@ -43,10 +43,24 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
     /// </summary>
     internal const int HoldRounds = 36;
 
+    /// <summary>
+    /// How many consecutive working-set samples a working set must be held across to count
+    /// toward the working-set ceiling: two seconds at <see cref="Interval"/> (#6685). The server
+    /// collector commits allocation budget on all its heaps at once and decommits it on its own
+    /// schedule, so a single 250 ms sample can catch a transient commit (run 48928555192:
+    /// west-silo-1 sampled 651.5 MB once and settled at 508.3 MB while its live heap grew
+    /// 34.6 MB). A single-sample maximum also grows with the number of samples taken, so the
+    /// measured import's four-times-longer run was charged against a warm-up peak drawn from a
+    /// quarter as many samples. A process holding the file holds it for the whole import, far
+    /// longer than this window.
+    /// </summary>
+    internal const int HeldWindow = 8;
+
     private readonly IReadOnlyList<MeasuredProcess> _processes;
     private readonly Func<MeasuredProcess, bool, Task<JourneyMemoryReading>> _probe;
     private readonly long[] _baseline;
     private readonly long[] _peak;
+    private readonly List<long>[] _series;
     private readonly long[] _liveBaseline;
     private readonly long[] _livePeak;
     private readonly List<long>[] _liveSeries;
@@ -63,6 +77,7 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
         _probe = probe;
         _baseline = new long[processes.Count];
         _peak = new long[processes.Count];
+        _series = [.. processes.Select(_ => new List<long>())];
         _liveBaseline = new long[processes.Count];
         _livePeak = new long[processes.Count];
         _liveSeries = [.. processes.Select(_ => new List<long>())];
@@ -133,6 +148,7 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
         var drained = await HoldUntilUnderAsync(settled, settle, pause, holdAbove, HoldRounds);
         return [.. _processes.Select((process, i) => new WorkingSetGrowth(process.Name, _baseline[i], _peak[i], _samples)
         {
+            HeldPeak = HeldPeak(_baseline[i], _series[i], HeldWindow),
             LiveBaseline = _liveBaseline[i],
             LivePeak = _livePeak[i],
             LiveHeldPeak = HeldPeak(_liveBaseline[i], _liveSeries[i]),
@@ -241,7 +257,9 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
         {
             for (var i = 0; i < _processes.Count; i++)
             {
-                _peak[i] = Math.Max(_peak[i], Read(_processes[i].ProcessId));
+                var workingSet = Read(_processes[i].ProcessId);
+                _peak[i] = Math.Max(_peak[i], workingSet);
+                _series[i].Add(workingSet);
             }
 
             _samples++;
@@ -262,13 +280,32 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
     /// <param name="baseline">The settled live heap before the import, in bytes.</param>
     /// <param name="series">The live-heap readings taken while the import ran, in order, in bytes.</param>
     /// <returns>The held peak, in bytes.</returns>
-    internal static long HeldPeak(long baseline, IReadOnlyList<long> series)
+    internal static long HeldPeak(long baseline, IReadOnlyList<long> series) => HeldPeak(baseline, series, 2);
+
+    /// <summary>
+    /// The highest value <paramref name="series"/> held across <paramref name="window"/>
+    /// consecutive readings: the largest, over every run of that many adjacent readings, of the
+    /// lowest reading in the run, and never below <paramref name="baseline"/>. A shorter series
+    /// holds nothing above the baseline.
+    /// </summary>
+    /// <param name="baseline">The settled reading before the import, in bytes.</param>
+    /// <param name="series">The readings taken while the import ran, in order, in bytes.</param>
+    /// <param name="window">How many consecutive readings a value must be held across; at least one.</param>
+    /// <returns>The held peak, in bytes.</returns>
+    internal static long HeldPeak(long baseline, IReadOnlyList<long> series, int window)
     {
         ArgumentNullException.ThrowIfNull(series);
+        ArgumentOutOfRangeException.ThrowIfLessThan(window, 1);
         var held = baseline;
-        for (var i = 1; i < series.Count; i++)
+        for (var end = window - 1; end < series.Count; end++)
         {
-            held = Math.Max(held, Math.Min(series[i - 1], series[i]));
+            var lowest = series[end];
+            for (var i = end - window + 1; i < end; i++)
+            {
+                lowest = Math.Min(lowest, series[i]);
+            }
+
+            held = Math.Max(held, lowest);
         }
 
         return held;

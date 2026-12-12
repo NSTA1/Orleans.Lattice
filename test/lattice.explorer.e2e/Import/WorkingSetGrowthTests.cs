@@ -46,6 +46,46 @@ public sealed class WorkingSetGrowthTests
     }
 
     /// <summary>
+    /// Explorer Journeys run 48928555192, second attempt, west-silo-1 during the 200 MB upsert
+    /// (#6685): one sample caught 651.5 MB, 112.6 MB above the 538.9 MB warm-up peak, while the
+    /// live heap grew 34.6 MB and the working set settled at 508.3 MB. A commit the collector
+    /// holds for fewer samples than the window is reported but not charged.
+    /// </summary>
+    [Test]
+    public void A_transient_working_set_spike_is_not_charged_against_the_ceiling()
+    {
+        long[] series = [520 * Mb, 545 * Mb, 6515 * Mb / 10, 6400 * Mb / 10, 590 * Mb, 560 * Mb, 552 * Mb, 548 * Mb, 551 * Mb, 549 * Mb, 546 * Mb, 509 * Mb];
+        var reading = new WorkingSetGrowth("west-silo-1", Baseline: 4965 * Mb / 10, Peak: series.Max(), Samples: series.Length)
+        {
+            HeldPeak = WorkingSetSampler.HeldPeak(4965 * Mb / 10, series, WorkingSetSampler.HeldWindow),
+            WarmUpPeak = 5389 * Mb / 10,
+        };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reading.Peak - reading.WarmUpPeak, Is.GreaterThan(ImportMemoryTests.WorkingSetCeilingBytes));
+            Assert.That(reading.Growth, Is.LessThan(ImportMemoryTests.WorkingSetCeilingBytes));
+        });
+    }
+
+    /// <summary>
+    /// A process whose working set grows with the file holds that growth for the rest of the
+    /// import, so its held peak carries it and the ceiling still trips.
+    /// </summary>
+    [Test]
+    public void A_working_set_that_grows_with_the_file_still_trips_the_ceiling()
+    {
+        long[] series = [.. Enumerable.Range(0, 40).Select(i => 540 * Mb + (i * 5 * Mb))];
+        var reading = new WorkingSetGrowth("west-silo-1", Baseline: 4965 * Mb / 10, Peak: series.Max(), Samples: series.Length)
+        {
+            HeldPeak = WorkingSetSampler.HeldPeak(4965 * Mb / 10, series, WorkingSetSampler.HeldWindow),
+            WarmUpPeak = 5389 * Mb / 10,
+        };
+
+        Assert.That(reading.Growth, Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+    }
+
+    /// <summary>
     /// The live heap the proof gates on is charged with the largest forced-collection reading
     /// taken while the import ran or once it settled, so memory the import left behind counts
     /// as much as memory it held in flight.

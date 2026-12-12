@@ -44,9 +44,15 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// to a 399.9 MB baseline and then peaked at 516.4 MB, and was charged with 116.5 MB.
 /// </para>
 /// <para>
-/// The working set is still bounded, as a sanity bound: its peak may not rise more than
-/// <see cref="WorkingSetCeilingBytes"/> - half the file - above the larger of its baseline and
-/// the peak the same process reached during the warm-up's quarter-size file. A process holding
+/// The working set is still bounded, as a sanity bound: its held peak - the highest working
+/// set it kept across <see cref="WorkingSetSampler.HeldWindow"/> consecutive samples, two
+/// seconds - may not rise more than <see cref="WorkingSetCeilingBytes"/> - half the file -
+/// above the larger of its baseline and the held peak the same process reached during the
+/// warm-up's quarter-size file. Both sides are held peaks because a single sample can catch
+/// the server collector committing allocation budget on every heap at once, and a
+/// single-sample maximum grows with the number of samples taken, which the measured import
+/// takes four times as many of: run 48928555192 charged a silo with a 651.5 MB sample whose
+/// working set settled at 508.3 MB while its live heap grew 34.6 MB (#6685). A process holding
 /// the file would add at least the 150 MB the two files differ by; over fourteen CI readings
 /// before #5475 the largest rise of a silo above its warm-up peak was 72 MB, the collector's
 /// budgets rather than the file.
@@ -276,7 +282,7 @@ public sealed class ImportMemoryTests
     private static List<WorkingSetGrowth> WithWarmUp(IReadOnlyList<WorkingSetGrowth> growth, IReadOnlyList<WorkingSetGrowth> warmUp) =>
         [.. growth.Select((reading, i) => reading with
         {
-            WarmUpPeak = warmUp[i].Peak,
+            WarmUpPeak = warmUp[i].HeldPeak ?? warmUp[i].Peak,
             WarmUpLiveGrowth = warmUp[i].LiveGrowth,
             WarmUpLiveBaseline = warmUp[i].LiveBaseline,
             WarmUpLiveInFlight = warmUp[i].LiveInFlight,
@@ -384,12 +390,12 @@ public sealed class ImportMemoryTests
     {
         foreach (var reading in growth)
         {
-            Assert.That(reading.Samples, Is.GreaterThan(4), $"{reading.Process}'s working set was sampled while the import ran");
+            Assert.That(reading.Samples, Is.GreaterThanOrEqualTo(WorkingSetSampler.HeldWindow), $"{reading.Process}'s working set was sampled for a held peak while the import ran");
             Assert.That(reading.LiveSamples, Is.GreaterThan(2), $"{reading.Process}'s live heap was read while the import ran");
             Assert.That(ImportMemoryBudget.Violations(reading, mode, FileBytes), Is.Empty,
                 $"{reading.Process}'s live heap stays within the import's memory budget during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
             Assert.That(reading.Growth, Is.LessThan(WorkingSetCeilingBytes),
-                $"{reading.Process}'s working set rose {WorkingSetGrowth.Mb(reading.Growth)} above the larger of its {WorkingSetGrowth.Mb(reading.Baseline)} baseline and its {WorkingSetGrowth.Mb(reading.WarmUpPeak ?? 0)} warm-up peak during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
+                $"{reading.Process}'s working set held {WorkingSetGrowth.Mb(reading.Growth)} above the larger of its {WorkingSetGrowth.Mb(reading.Baseline)} baseline and its {WorkingSetGrowth.Mb(reading.WarmUpPeak ?? 0)} warm-up held peak (single-sample peak {WorkingSetGrowth.Mb(reading.Peak)}) during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
         }
     }
 }

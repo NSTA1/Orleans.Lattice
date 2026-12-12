@@ -86,6 +86,30 @@ public sealed class WorkingSetSamplerTests
     }
 
     [Test]
+    public void The_working_set_held_peak_ignores_a_collector_commit_shorter_than_the_window()
+    {
+        long[] series = [520 * Mb, 540 * Mb, 651 * Mb, 648 * Mb, 600 * Mb, 560 * Mb, 545 * Mb, 538 * Mb, 552 * Mb, 549 * Mb, 547 * Mb];
+
+        Assert.That(WorkingSetSampler.HeldPeak(496 * Mb, series, WorkingSetSampler.HeldWindow), Is.EqualTo(538 * Mb));
+    }
+
+    [Test]
+    public void The_working_set_held_peak_counts_a_working_set_held_across_the_window()
+    {
+        long[] series = [.. Enumerable.Repeat(500 * Mb, 3), .. Enumerable.Repeat(700 * Mb, WorkingSetSampler.HeldWindow), 690 * Mb];
+
+        Assert.That(WorkingSetSampler.HeldPeak(496 * Mb, series, WorkingSetSampler.HeldWindow), Is.EqualTo(700 * Mb));
+    }
+
+    [Test]
+    public void The_working_set_held_peak_of_a_series_shorter_than_the_window_is_the_baseline()
+    {
+        long[] series = [.. Enumerable.Repeat(700 * Mb, WorkingSetSampler.HeldWindow - 1)];
+
+        Assert.That(WorkingSetSampler.HeldPeak(496 * Mb, series, WorkingSetSampler.HeldWindow), Is.EqualTo(496 * Mb));
+    }
+
+    [Test]
     public void The_held_peak_is_never_below_the_baseline()
     {
         Assert.Multiple(() =>
