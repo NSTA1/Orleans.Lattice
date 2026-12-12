@@ -64,6 +64,45 @@ public partial class BPlusLeafGrainTests
             "the range read after an abandonment must arm a new replay");
     }
 
+    // Issue #6718: a ranged count walks cold leaves exactly as a scan does, so it
+    // takes the same fast, retryable refusal. A count of the empty dead-letter
+    // range otherwise waited a whole budget at each cold leaf and outlived the
+    // caller's response timeout.
+
+    [Test]
+    public async Task Range_count_on_an_admitted_replay_stalled_past_the_budget_is_refused_fast()
+    {
+        var budget = TimeSpan.FromSeconds(3);
+        using var leaf = new WedgedReplayLeaf(configureOptions: o => o.LeafReplayBarrierWaitBudget = budget);
+        await leaf.ActivateAndParkAsync();
+
+        await Task.Delay(budget);
+
+        var sw = Stopwatch.StartNew();
+        var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.CountAsync("a", "z"));
+        sw.Stop();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refusal!.SaturationSource, Is.EqualTo(LatticeSaturationSource.ReplayPermitAdmission));
+            Assert.That(sw.Elapsed, Is.LessThan(budget / 2),
+                "a count must not wait out a replay already pending for a whole budget");
+        });
+    }
+
+    [Test]
+    public async Task Range_count_whose_wait_budget_expires_is_refused_as_retryable_saturation()
+    {
+        using var leaf = new WedgedReplayLeaf(configureOptions: o => o.LeafReplayBarrierWaitBudget = WaitBudgetForTest);
+        await leaf.ActivateAndParkAsync();
+
+        var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.CountAndNextSiblingAsync(null, null));
+
+        Assert.That(ShardActivationRetry.IsRetryableSaturation(refusal), Is.True,
+            "the shard count fan-out retries only this refusal; a timeout fails the whole count");
+        Assert.That(leaf.Grain.IsReplayPending, Is.True);
+    }
+
     // Issue #6695: after a silo loss a replay admitted against activations on the
     // dead silo stays pending, and the membership edges leaf refused every
     // authorized request's group walk until the abandon multiple. The replay is
