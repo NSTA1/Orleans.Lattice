@@ -90,6 +90,14 @@ internal sealed partial class BPlusLeafGrain
     internal const int ReplayBarrierAbandonMultiple = 4;
 
     /// <summary>
+    /// The admitted replay a range read has already refused once as stalled (issue
+    /// #6695). A second stalled refusal of the same replay abandons it, so a replay
+    /// wedged on a dependency lost with a silo is re-armed against the surviving
+    /// activations instead of refusing every range read until the abandon multiple.
+    /// </summary>
+    private Task? _replayStallRefusedBarrier;
+
+    /// <summary>
     /// Set when the replay has been deliberately retired for the remainder of this
     /// activation, because the state it would rebuild has been discarded. Distinct
     /// from <see cref="_replayBarrierSatisfied"/>: nothing replayed, and nothing
@@ -377,12 +385,24 @@ internal sealed partial class BPlusLeafGrain
             && Stopwatch.GetElapsedTime(_replayBarrierArmedAt) is var stalledFor && stalledFor >= budget)
         {
             // Keep the abandon rule a waiting request would have applied, so a
-            // range-only workload still re-arms a replay parked for good.
-            var abandonStalled = stalledFor >= budget * ReplayBarrierAbandonMultiple;
+            // range-only workload still re-arms a replay parked for good. Issue
+            // #6695: an admitted replay already refused once as stalled is
+            // abandoned on the next refusal too. Its dependency calls may be
+            // routed to a silo that died, and range reads - every authorized
+            // request's membership walk among them - must not be refused for
+            // several budgets while it waits that out. Only admitted replays
+            // reach here, so a replay queued for a permit keeps its position.
+            var abandonStalled = stalledFor >= budget * ReplayBarrierAbandonMultiple
+                || ReferenceEquals(_replayStallRefusedBarrier, barrier);
             if (abandonStalled)
             {
+                _replayStallRefusedBarrier = null;
                 _replayBarrier = null;
                 CancelReplayBarrier();
+            }
+            else
+            {
+                _replayStallRefusedBarrier = barrier;
             }
 
             throw CreateStalledReplayRefusal(stalledFor, abandonStalled);
@@ -461,7 +481,14 @@ internal sealed partial class BPlusLeafGrain
             // saturation: the read is side-effect free, so the refusal is safe to
             // retry, whereas a timeout reaches the client as an unknown outcome.
             if (refuseWhileParkedForPermit)
+            {
+                // Issue #6695: this refusal counts as the replay's first stalled
+                // refusal, so the next range read abandons it if it is still pending.
+                if (!abandoned && ReferenceEquals(_replayBarrier, barrier))
+                    _replayStallRefusedBarrier = barrier;
+
                 throw CreateStalledReplayRefusal(pending, abandoned);
+            }
 
             throw new TimeoutException(
                 $"Leaf '{context.GrainId}' of tree '{state.State.TreeId}' waited longer than {budget} " +

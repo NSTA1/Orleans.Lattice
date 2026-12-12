@@ -63,4 +63,37 @@ public partial class BPlusLeafGrainTests
         Assert.That(leaf.Grain.ReplayBarrierForTest, Is.Not.Null.And.Not.SameAs(original),
             "the range read after an abandonment must arm a new replay");
     }
+
+    // Issue #6695: after a silo loss a replay admitted against activations on the
+    // dead silo stays pending, and the membership edges leaf refused every
+    // authorized request's group walk until the abandon multiple. The replay is
+    // abandoned at its second stalled refusal instead, so the next read re-arms it
+    // against the surviving activations.
+    [Test]
+    public async Task Second_stalled_range_refusal_of_the_same_replay_abandons_it_below_the_abandon_multiple()
+    {
+        var budget = TimeSpan.FromSeconds(3);
+        using var leaf = new WedgedReplayLeaf(configureOptions: o => o.LeafReplayBarrierWaitBudget = budget);
+        await leaf.ActivateAndParkAsync();
+        var original = leaf.Grain.ReplayBarrierForTest;
+
+        await Task.Delay(budget);
+
+        var first = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
+        Assert.That(first!.Message, Does.Contain("still running"));
+        Assert.That(leaf.Grain.ReplayBarrierForTest, Is.SameAs(original));
+
+        var second = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
+        Assert.Multiple(() =>
+        {
+            Assert.That(second!.Message, Does.Contain("abandoned"),
+                "a replay already refused once as stalled must not keep refusing range reads");
+            Assert.That(ShardActivationRetry.IsRetryableSaturation(second), Is.True);
+            Assert.That(leaf.Grain.ReplayBarrierForTest, Is.Null);
+        });
+
+        Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
+        Assert.That(leaf.Grain.ReplayBarrierForTest, Is.Not.Null.And.Not.SameAs(original),
+            "the range read after the abandonment must arm a new replay");
+    }
 }
