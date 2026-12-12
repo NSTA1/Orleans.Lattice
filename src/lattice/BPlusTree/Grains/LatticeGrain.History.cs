@@ -457,15 +457,29 @@ internal sealed partial class LatticeGrain
         return HybridLogicalClock.Zero;
     }
 
+    /// <summary>First backward window a reverse history page reads, in WAL offsets.</summary>
+    internal const int ReverseHistoryInitialWindow = 256;
+
+    /// <summary>Largest backward window a reverse history page reads in one step.</summary>
+    internal const int ReverseHistoryMaxWindow = 65_536;
+
     /// <summary>
     /// Newest-first counterpart of <see cref="ScanWalWindowAsync"/>. The continuation
     /// is the exclusive upper offset bound: the oldest offset an earlier reverse page
-    /// returned. The log is only readable forwards, so the page makes the same single
-    /// pass from the trim point, applying the same first-record collapse, and keeps
-    /// only the newest <paramref name="effectiveLimit"/> eligible revisions below the
-    /// bound in a bounded buffer, so memory stays proportional to the page and not to
-    /// the key's history.
+    /// returned. The page reads bounded windows backwards from the head (or the
+    /// bound), doubling each window, and stops as soon as it holds one eligible
+    /// revision more than <paramref name="effectiveLimit"/> or reaches the trim
+    /// point. It applies the same clock collapse as the forward scan, placing each
+    /// revision at the lowest offset read. Reading every page from the trim point
+    /// cost the whole retained partition per page, which outgrew the grain call
+    /// timeout while trimming lagged under load (issue #6681).
     /// </summary>
+    /// <remarks>
+    /// A revision is placed at its first record among the windows read, so a page
+    /// that stops early places a revision whose only read record is a replay at
+    /// that replay. This is the price of not reading the whole retained window; the
+    /// forward scan remains exact.
+    /// </remarks>
     private async Task<EntryHistoryPage> ScanWalWindowReverseAsync(
         string key,
         HybridLogicalClock? fromHlc,
@@ -504,64 +518,66 @@ internal sealed partial class LatticeGrain
             toOffsetExclusive = parsed;
         }
 
-        // Oldest-first window of the newest eligible revisions met so far; once full,
-        // each newer one evicts the oldest.
-        var window = new Queue<(long Offset, LatticeMutation Mutation)>(Math.Min(effectiveLimit, 16));
-        var eligible = 0;
         var earliest = truncated
             ? await ReadEarliestRetainedAsync(reader, physicalTreeId, partition, cancellationToken)
             : HybridLogicalClock.Zero;
-        var reported = new HashSet<HybridLogicalClock>();
 
-        await foreach (var (offset, mutation) in ReadKeyRecordsAsync(
-            reader,
-            physicalTreeId,
-            partition,
-            key,
-            toOffsetExclusive == long.MaxValue ? long.MaxValue : toOffsetExclusive - 1,
-            cancellationToken))
+        // Each revision's lowest-offset record seen so far, keyed by its clock.
+        // Windows are read newest first, so a later (older) window can only lower
+        // a revision's offset, never raise it.
+        var firstRecords = new Dictionary<HybridLogicalClock, (long Offset, LatticeMutation Mutation)>();
+        var head = await reader.GetHeadOffsetAsync(physicalTreeId, partition, cancellationToken);
+        var hi = Math.Min(head, toOffsetExclusive) - 1;
+        var window = (long)ReverseHistoryInitialWindow;
+        var filter = new WalKeyFilter(key, key + "\0");
+
+        while (hi >= tail)
         {
-            if (offset >= toOffsetExclusive)
+            var lo = Math.Max(tail, hi - window + 1);
+            await foreach (var (offset, mutation) in reader.ReadFilteredAsync(
+                physicalTreeId, partition, lo - 1, hi, int.MaxValue, filter, cancellationToken))
             {
-                // Every revision at or above the bound was reported by an earlier
-                // page, and a revision's first record precedes its replays.
+                if (offset < lo || offset > hi
+                    || !EntryHistoryReader.WalMutationMatchesKey(mutation, key)
+                    || !EntryHistoryReader.WithinBounds(mutation.Timestamp, fromHlc, toHlc))
+                {
+                    continue;
+                }
+
+                if (!firstRecords.TryGetValue(mutation.Timestamp, out var seen) || offset < seen.Offset)
+                {
+                    firstRecords[mutation.Timestamp] = (offset, mutation);
+                }
+            }
+
+            // One revision beyond the page proves a continuation is owed, so the
+            // rest of the retained window down to the trim point is not read.
+            if (lo <= tail || firstRecords.Count > effectiveLimit)
+            {
                 break;
             }
 
-            if (!EntryHistoryReader.WalMutationMatchesKey(mutation, key)
-                || !reported.Add(mutation.Timestamp)
-                || !EntryHistoryReader.WithinBounds(mutation.Timestamp, fromHlc, toHlc))
-            {
-                continue;
-            }
-
-            eligible++;
-            if (window.Count == effectiveLimit)
-            {
-                window.Dequeue();
-            }
-
-            window.Enqueue((offset, mutation));
+            hi = lo - 1;
+            window = Math.Min(window * 2, ReverseHistoryMaxWindow);
         }
 
-        var revisions = new EntryRevision[window.Count];
-        var oldestOffset = 0L;
-        var i = revisions.Length;
-        foreach (var (offset, mutation) in window)
-        {
-            if (i == revisions.Length)
-            {
-                oldestOffset = offset;
-            }
+        var ordered = new (long Offset, LatticeMutation Mutation)[firstRecords.Count];
+        firstRecords.Values.CopyTo(ordered, 0);
+        Array.Sort(ordered, static (x, y) => y.Offset.CompareTo(x.Offset));
 
-            revisions[--i] = EntryHistoryReader.MapWalMutation(
-                mutation, EntryHistoryReader.DefaultValuePreviewBudget, retention, nowTicks);
+        var revisions = new EntryRevision[Math.Min(effectiveLimit, ordered.Length)];
+        var oldestOffset = 0L;
+        for (var i = 0; i < revisions.Length; i++)
+        {
+            oldestOffset = ordered[i].Offset;
+            revisions[i] = EntryHistoryReader.MapWalMutation(
+                ordered[i].Mutation, EntryHistoryReader.DefaultValuePreviewBudget, retention, nowTicks);
         }
 
         return new EntryHistoryPage
         {
             Revisions = revisions,
-            Continuation = eligible > revisions.Length
+            Continuation = ordered.Length > revisions.Length
                 ? oldestOffset.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : null,
             Truncated = truncated,
