@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Views - Dropping a view survives a busy maintainer.** Dropping a view whose maintainer is stuck in a storage-throttled drain or heal now re-issues the idempotent decommission after a timeout instead of failing. ([#6687](https://github.com/NSTA1/Orleans.Lattice/issues/6687)) (`Orleans.Lattice`)
 - **Azure Table WAL - Reissued batch no longer fails on a busy store.** A write reissued after a refused commit now replaces its own leftover rows even when an earlier submit is still settling or storage briefly faults, instead of failing with EntityAlreadyExists. ([#6683](https://github.com/NSTA1/Orleans.Lattice/issues/6683)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Explorer - Stop always ends an import.** Stopping a data import now ends it as stopped within a short grace, even before its first write lands or when an in-flight write never answers, and a pending retry is abandoned at once. ([#6650](https://github.com/NSTA1/Orleans.Lattice/issues/6650), [#6671](https://github.com/NSTA1/Orleans.Lattice/issues/6671)) (`Orleans.Lattice.Explorer`)
 - **History - Entry history loads on a busy WAL.** A key's history read from the write-ahead log now reads only that key's records instead of the whole retained log, and a newest-first page reads back only as far as it needs, so it no longer times out when the log is large. ([#6623](https://github.com/NSTA1/Orleans.Lattice/issues/6623), [#6681](https://github.com/NSTA1/Orleans.Lattice/issues/6681)) (`Orleans.Lattice`)
