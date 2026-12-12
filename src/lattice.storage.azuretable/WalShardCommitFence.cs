@@ -19,10 +19,13 @@ namespace Orleans.Lattice.Storage.AzureTable;
 /// Every phase-2 transaction therefore writes <c>TAIL</c> conditionally on the ETag
 /// held here, never lowering it, so commits on the shard are totally ordered: a
 /// commit lands only if no other writer moved <c>TAIL</c> since this instance last
-/// observed or wrote it. A refused commit, or any failed one, invalidates the fence:
-/// the generation advances, so every batch claimed under the old one is refused
-/// without being submitted, and the ETag is forgotten until the next read of
-/// <c>TAIL</c> fills it again. No claim is admitted while the ETag is unknown.
+/// observed or wrote it. A commit refused by the store, or any failed one, invalidates
+/// the fence: the generation advances, so every batch claimed under the old one is
+/// refused without being submitted, and the ETag is forgotten until the next read of
+/// <c>TAIL</c> fills it again. No claim is admitted while the ETag is unknown. A batch
+/// refused locally for carrying a superseded generation submits nothing, so it leaves
+/// the fence, and the batches claimed under its current generation, as they are
+/// (issue #6694).
 /// </para>
 /// <para>
 /// Nothing here costs a round trip: the ETag is filled by reads the provider already
@@ -154,7 +157,9 @@ internal sealed class WalShardCommitFence
 
     /// <summary>
     /// Fences every claim made so far: the generation advances and the ETag is
-    /// forgotten. Called on any failed or abandoned commit, a refusal included.
+    /// forgotten. Called on any failed or abandoned commit, a refusal by the store
+    /// included, but never on a local refusal of a superseded generation, which
+    /// submitted nothing.
     /// </summary>
     internal void Invalidate()
     {
