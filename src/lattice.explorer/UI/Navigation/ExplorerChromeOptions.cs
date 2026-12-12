@@ -22,6 +22,13 @@ internal sealed class ExplorerChromeOptions
     public TimeSpan CompletionTimeout { get; init; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
+    /// How long the Backups Schedules page waits for a tree's capability probe and
+    /// schedule status before it reports a retryable alert instead of loading
+    /// forever (#6413). Defaults to twenty seconds.
+    /// </summary>
+    public TimeSpan BackupsReadTimeout { get; init; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>
     /// How long an area trusts its memoized probe of the caller's rights and apps
     /// before the next read re-reads it in the background (issue #5517). A grant, a
     /// role binding or a group membership changed elsewhere therefore reaches an open

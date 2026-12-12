@@ -173,26 +173,51 @@ internal sealed class ExplorerAreaDirectory : IDisposable
     /// <see cref="AreaAvailabilityKind.Unchecked"/>. All areas are asked in parallel.
     /// </summary>
     /// <param name="cancellationToken">Cancels the whole request.</param>
-    public async Task<IReadOnlyList<ExplorerAreaEntry>> GetEntriesAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<ExplorerAreaEntry>> GetEntriesAsync(CancellationToken cancellationToken = default) =>
+        Collect(await Task.WhenAll(ProbeEntries(cancellationToken)).ConfigureAwait(false));
+
+    /// <summary>
+    /// Asks every area in parallel, as <see cref="GetEntriesAsync"/> does, but hands
+    /// back one probe per area in <see cref="Areas"/> order, so a caller can act on
+    /// one area's answer without waiting for the slowest of the others. Each probe
+    /// completes with the area's shown entry, or <see langword="null"/> when it is hidden.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels every probe.</param>
+    /// <returns>One probe per area, in <see cref="Areas"/> order.</returns>
+    public Task<ExplorerAreaEntry?>[] ProbeEntries(CancellationToken cancellationToken = default)
     {
-        var probes = new Task<(AreaAvailability Availability, string? Badge, bool IsStale)>[_areas.Length];
+        var probes = new Task<ExplorerAreaEntry?>[_areas.Length];
         for (var i = 0; i < _areas.Length; i++)
         {
-            probes[i] = CheckAsync(_areas[i], cancellationToken);
+            probes[i] = ProbeEntryAsync(_areas[i], cancellationToken);
         }
 
-        var answers = await Task.WhenAll(probes).ConfigureAwait(false);
+        return probes;
+    }
 
-        var entries = new List<ExplorerAreaEntry>(_areas.Length);
-        for (var i = 0; i < _areas.Length; i++)
+    /// <summary>The shown stops among <paramref name="answers"/>, in order.</summary>
+    /// <param name="answers">The completed probes' answers, as <see cref="ProbeEntries"/> returned them.</param>
+    /// <returns>The shown entries.</returns>
+    public static IReadOnlyList<ExplorerAreaEntry> Collect(IReadOnlyList<ExplorerAreaEntry?> answers)
+    {
+        ArgumentNullException.ThrowIfNull(answers);
+
+        var entries = new List<ExplorerAreaEntry>(answers.Count);
+        foreach (var answer in answers)
         {
-            if (answers[i].Availability.IsShown)
+            if (answer is not null)
             {
-                entries.Add(new ExplorerAreaEntry(_areas[i], answers[i].Availability, answers[i].Badge) { IsStale = answers[i].IsStale });
+                entries.Add(answer);
             }
         }
 
         return entries;
+    }
+
+    private async Task<ExplorerAreaEntry?> ProbeEntryAsync(IExplorerArea area, CancellationToken cancellationToken)
+    {
+        var (availability, badge, isStale) = await CheckAsync(area, cancellationToken).ConfigureAwait(false);
+        return availability.IsShown ? new ExplorerAreaEntry(area, availability, badge) { IsStale = isStale } : null;
     }
 
     /// <summary>
@@ -353,11 +378,17 @@ internal sealed class ExplorerAreaDirectory : IDisposable
                 ScheduleRecheck();
 
                 // A hidden answer stays hidden: a fault never reveals an area this
-                // caller was refused.
+                // caller was refused. A remembered refusal is not re-served either:
+                // it may have been read in a window that no longer holds (mid sign-in,
+                // say), and a stale refusal reads as a current one, so the recheck that
+                // could not answer leaves the area not checked until one does (#6492).
                 answer = _knownAvailability.TryGetValue(area.Key, out var known)
-                    ? known.Availability.IsShown
-                        ? (known.Availability, known.Badge, true)
-                        : (AreaAvailability.Hidden, null, false)
+                    ? known.Availability.Kind switch
+                    {
+                        AreaAvailabilityKind.Visible => (known.Availability, known.Badge, true),
+                        AreaAvailabilityKind.Unavailable => (AreaAvailability.Unchecked, null, false),
+                        _ => (AreaAvailability.Hidden, null, false),
+                    }
                     : (AreaAvailability.Unchecked, null, false);
             }
         }

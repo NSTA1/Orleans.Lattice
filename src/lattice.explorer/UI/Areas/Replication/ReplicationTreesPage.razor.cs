@@ -63,7 +63,8 @@ public partial class ReplicationTreesPage
 
     /// <summary>
     /// Whether to offer enabling replication for a tree the caller names (issue #5478):
-    /// the facade's probe says the caller holds the Replication capability, or the
+    /// the facade's probe says the caller holds the Replication capability - over any
+    /// tree, or over one of the trees it can list (issue #6380) - or the
     /// report lists a tree, which it does only for a tree the caller may manage. The
     /// report alone proves nothing, because every caller may read it. Presentation
     /// only; the facade authorizes every enable on attempt.
@@ -191,7 +192,7 @@ public partial class ReplicationTreesPage
     }
 
     private string? TreeHref(string treeId) =>
-        ReplicationAddresses.ForTree(treeId) is { } address ? Navigator.Canonicalize(address).ToHref() : null;
+        ReplicationAddresses.ForTree(Data.DisplayNameOf(treeId)) is { } address ? Navigator.Canonicalize(address).ToHref() : null;
 
     private string AppHref(string slug) => Navigator.Canonicalize(ReplicationTreeOwnership.AppReplicationAddress(slug)).ToHref();
 
@@ -211,7 +212,7 @@ public partial class ReplicationTreesPage
 
     private void OpenEnableFor(ReplicationTreeRow row)
     {
-        _enableTree = row.TreeId;
+        _enableTree = Data.DisplayNameOf(row.TreeId);
         _enableTreeFixed = true;
         _enableModeFixed = row.Entry.Mode is not null;
         _enableMode = (row.Entry.Mode ?? LatticeMergeMode.LwwRegister).ToString();
@@ -267,12 +268,12 @@ public partial class ReplicationTreesPage
             if (result.AlreadyEnabled)
             {
                 // An already-enrolled tree still honours a named bootstrap source (#5594).
-                Toasts.Show($"Replication was already enabled for {result.TreeId} ({ReplicationFormat.MergeMode(result.Mode)})." + bootstrap, LtToastTone.Info);
+                Toasts.Show($"Replication was already enabled for {Data.DisplayNameOf(result.TreeId)} ({ReplicationFormat.MergeMode(result.Mode)})." + bootstrap, LtToastTone.Info);
             }
             else
             {
                 Toasts.Show(
-                    $"Replication enabled for {result.TreeId} ({ReplicationFormat.MergeMode(result.Mode)})." + bootstrap,
+                    $"Replication enabled for {Data.DisplayNameOf(result.TreeId)} ({ReplicationFormat.MergeMode(result.Mode)})." + bootstrap,
                     LtToastTone.Success);
             }
         }
@@ -335,8 +336,8 @@ public partial class ReplicationTreesPage
 
             Toasts.Show(
                 result.AlreadyDisabled
-                    ? $"Replication was already disabled for {result.TreeId}."
-                    : $"Replication disabled for {result.TreeId}.",
+                    ? $"Replication was already disabled for {Data.DisplayNameOf(result.TreeId)}."
+                    : $"Replication disabled for {Data.DisplayNameOf(result.TreeId)}.",
                 result.AlreadyDisabled ? LtToastTone.Info : LtToastTone.Success);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -347,7 +348,7 @@ public partial class ReplicationTreesPage
         {
             if (!token.IsCancellationRequested)
             {
-                Toasts.Show(ChangeFailure(ex, "disable", row.TreeId), LtToastTone.Danger);
+                Toasts.Show(ChangeFailure(ex, "disable", Data.DisplayNameOf(row.TreeId)), LtToastTone.Danger);
             }
         }
         finally

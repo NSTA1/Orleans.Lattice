@@ -35,6 +35,10 @@ public sealed class ShellLayoutUncheckedAreaTests : ShellLayoutTestContext
             Assert.That(cut.Find("main [data-lt-area-recheck]").GetAttribute("data-lt-area-recheck"), Is.EqualTo("scheduled"));
             var stop = cut.Find("#lt-shell-directory li[data-lt-area-state]");
             Assert.That(stop.GetAttribute("data-lt-area-state"), Is.EqualTo("unchecked"));
+            Assert.That(
+                stop.QuerySelector("a")!.ClassList,
+                Does.Contain("lt-shell-directory__link--unchecked").And.Not.Contain("lt-shell-directory__link--unavailable"),
+                "not checked is not refused (#6469)");
             Assert.That(stop.TextContent, Does.Contain("Access").And.Contain(AreaAvailability.UncheckedReason));
             Assert.That(cut.FindAll("#lt-shell-directory [data-lt-area-recheck]"), Is.Empty, "the page carries the one notice");
         });

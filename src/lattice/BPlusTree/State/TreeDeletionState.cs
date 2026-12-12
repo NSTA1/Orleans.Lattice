@@ -161,5 +161,24 @@ internal sealed class TreeDeletionState
     /// tree that a write or a create registered under the id since.
     /// </summary>
     [Id(25)] public Guid? LogicalPurgedRegistryLineage { get; set; }
+
+    /// <summary>
+    /// Whether an accepted recovery is in progress (issue #6441): the recovery
+    /// was durably recorded and its shard walk is driven by a grain timer
+    /// anchored by the keepalive reminder, so it is not bounded by any caller's
+    /// response timeout and resumes after a deactivation. Cleared in the same
+    /// write that clears <see cref="IsDeleted"/>. A purge is refused while set.
+    /// </summary>
+    [Id(26)] public bool RecoverInProgress { get; set; }
+
+    /// <summary>
+    /// Whether a recorded soft delete still owes its teardown (issue #6517):
+    /// marking every shard deleted, stopping the tree's compaction and autonomic
+    /// loops, and publishing the deletion event. Set in the same write that
+    /// records the deletion, so the delete returns without waiting on that
+    /// fan-out; a grain timer anchored by the keepalive reminder finishes it and
+    /// clears the flag. Every step is idempotent, so a resume re-runs it whole.
+    /// </summary>
+    [Id(27)] public bool SoftDeleteTeardownPending { get; set; }
 }
 

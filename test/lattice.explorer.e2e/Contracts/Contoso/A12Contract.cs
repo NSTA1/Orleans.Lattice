@@ -41,6 +41,13 @@ public sealed class A12Contract() : ChapterContract("A12")
 
     private static readonly TimeSpan StructuralPatience = TimeSpan.FromMinutes(6);
 
+    // A reshard commits one split or fold at a time, each moving the shard map, so its length
+    // scales with the shard count and the estate's load (#6437). It is judged by whether the
+    // map keeps moving; the ceiling only guards a reshard that advances forever.
+    private static readonly TimeSpan ReshardStall = TimeSpan.FromMinutes(3);
+
+    private static readonly TimeSpan ReshardCeiling = TimeSpan.FromMinutes(10);
+
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -95,12 +102,38 @@ public sealed class A12Contract() : ChapterContract("A12")
 
     private static async Task ReshardAsync(LatticeTreeAdminApiGrpcClient admin, int target)
     {
-        await admin.ReshardTreeAsync(Names.Trees.FactoryLinesRestored, target);
-        await ContractWait.UntilAsync($"factory-lines-restored to reach {target} shards", async () =>
+        // A start that reports DeadlineExceeded has an unknown outcome, so each retry first reads the
+        // status and starts the reshard only when it is neither done nor under way toward the target.
+        await ContractWait.UntilAsync($"the factory-lines-restored reshard to {target} start", async () =>
         {
             var status = await admin.GetReshardStatusAsync(Names.Trees.FactoryLinesRestored);
-            return !status.InProgress && status.CurrentPhysicalShardCount == target;
+            if (status.InProgress)
+            {
+                return status.TargetShardCount == target;
+            }
+
+            if (status.CurrentPhysicalShardCount == target)
+            {
+                return true;
+            }
+
+            await admin.ReshardTreeAsync(Names.Trees.FactoryLinesRestored, target);
+            return true;
         }, StructuralPatience);
+        TreeReshardStatus? status = null;
+        await ContractWait.UntilAdvancingAsync(
+            $"factory-lines-restored to reach {target} shards",
+            async () =>
+            {
+                status = await admin.GetReshardStatusAsync(Names.Trees.FactoryLinesRestored);
+                return !status.InProgress && status.CurrentPhysicalShardCount == target;
+            },
+            () => status is null ? -1 : HashCode.Combine(status.MapVersion, status.CurrentPhysicalShardCount, status.InProgress),
+            ReshardStall,
+            ReshardCeiling,
+            () => status is null
+                ? "no status read"
+                : $"in progress {status.InProgress}, {status.CurrentPhysicalShardCount} physical shards (started at {status.StartPhysicalShardCount}, target {status.TargetShardCount}, requested {status.RequestedShardCount}), map version {status.MapVersion}, {status.VirtualShardCount} virtual shards");
     }
 
     private static async Task SnapshotAsync(LatticeTreeAdminApiGrpcClient admin, string source, string destination, TreeSnapshotMode mode, int? maxLeafKeys, int? maxInternalChildren)
@@ -110,7 +143,19 @@ public sealed class A12Contract() : ChapterContract("A12")
             return;
         }
 
-        await admin.SnapshotTreeAsync(source, destination, mode, maxLeafKeys, maxInternalChildren);
+        // A snapshot start that reports DeadlineExceeded has an unknown outcome, so each retry first
+        // reads the status and starts the snapshot only when none is under way or done.
+        await ContractWait.UntilAsync($"the snapshot {destination} start", async () =>
+        {
+            if ((await admin.GetSnapshotStatusAsync(source)).InProgress
+                || (await admin.CheckTreeExistsAsync(destination)).Exists)
+            {
+                return true;
+            }
+
+            await admin.SnapshotTreeAsync(source, destination, mode, maxLeafKeys, maxInternalChildren);
+            return true;
+        }, StructuralPatience);
         TreeSnapshotStatus? status = null;
         var exists = false;
         try

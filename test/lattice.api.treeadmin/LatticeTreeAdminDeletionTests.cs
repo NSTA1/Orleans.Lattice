@@ -135,6 +135,23 @@ public sealed class LatticeTreeAdminDeletionTests
     }
 
     [Test]
+    public async Task RecoverTreeAsync_accepted_but_still_running_projects_the_recover_progress()
+    {
+        var factory = Substitute.For<IGrainFactory>();
+        var (_, deletion) = Wire(factory);
+        deletion.GetDeletionStatusAsync().Returns(new TreeDeletionSnapshot { IsDeleted = true, RecoverInProgress = true });
+        var facade = Create(factory);
+
+        var status = await facade.RecoverTreeAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(status.IsDeleted, Is.True);
+            Assert.That(status.RecoverInProgress, Is.True);
+        });
+    }
+
+    [Test]
     public void RecoverTreeAsync_denied_by_lifecycle_gate_throws_and_does_not_dial_lattice()
     {
         var factory = Substitute.For<IGrainFactory>();

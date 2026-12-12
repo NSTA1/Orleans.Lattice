@@ -22,6 +22,11 @@ public partial class DataImportDialog : IDisposable
 
     private IBrowserFile? _file;
     private string? _fileName;
+
+    // Keys the file input: the browser keeps a chosen file in the input across a run, so
+    // choosing the same file again after Reset would raise no change event. A new key renders
+    // a fresh, empty input.
+    private int _fileInputGeneration;
     private DataImportFormat _format = DataImportFormat.Ndjson;
     private DataImportMode _mode = DataImportMode.Upsert;
     private string? _keyTemplate = "/id";
@@ -212,6 +217,7 @@ public partial class DataImportDialog : IDisposable
                 ? $"Seeded {written}. The tree holds {Count(keys, "live key", "live keys")}."
                 : $"Imported {written}. Every line was written.",
             DataImportPhase.Succeeded => $"Imported {written}. {Count(refused, "line was", "lines were")} refused; each is listed below.",
+            DataImportPhase.Stopped when run.WriteOutcomeUnknown => $"Stopped. {written} were confirmed before the stop. The cluster did not answer for the write in flight, so some of it may still reach the tree.",
             DataImportPhase.Stopped => $"Stopped. {written} were written before the stop, and nothing after it.",
             DataImportPhase.Cancelled => $"Cancelled when the session ended. {written} were written.",
             _ => (run.Failure ?? "The import stopped.") + (run.EntriesCommitted > 0 ? $" {written} were written before it stopped." : string.Empty),
@@ -352,6 +358,7 @@ public partial class DataImportDialog : IDisposable
         _file = null;
         _fileName = null;
         _error = null;
+        _fileInputGeneration++;
     }
 
     private void PrepareRejections()
@@ -460,7 +467,7 @@ public partial class DataImportDialog : IDisposable
         _ = InvokeAsync(async () =>
         {
             StateHasChanged();
-            if (run.IsFinished && run.EntriesCommitted > 0 && !_announced)
+            if (run.IsFinished && (run.EntriesCommitted > 0 || run.WriteOutcomeUnknown) && !_announced)
             {
                 _announced = true;
                 await Imported.InvokeAsync();

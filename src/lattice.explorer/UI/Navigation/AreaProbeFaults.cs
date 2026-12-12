@@ -24,6 +24,7 @@ namespace Orleans.Lattice.Explorer.UI.Navigation;
 ///   <item><term>A denial anywhere in the chain</term><description>Definite, whatever else the chain holds: <see cref="UnauthorizedAccessException"/> (so <see cref="LatticeAuthorizationDeniedException"/>), a state-API refusal, an HTTP 401 or 403, gRPC <c>PermissionDenied</c> or <c>Unauthenticated</c>.</description></item>
 ///   <item><term><see cref="NotSupportedException"/></term><description>Definite: the cluster does not serve the facade.</description></item>
 ///   <item><term>gRPC <c>Unavailable</c>, <c>Internal</c>, <c>DeadlineExceeded</c>, <c>Aborted</c></term><description>Transient.</description></item>
+///   <item><term>gRPC <c>ResourceExhausted</c></term><description>Transient: the facades refuse with it under storage back-pressure ("the store is busy ... retry after a short backoff"), which is not an answer. Read as definite, a probe refused while a silo is lost hid an open area and left its page Not Found (issue #6470).</description></item>
 ///   <item><term>Any other gRPC status</term><description>Definite.</description></item>
 ///   <item><term><see cref="TimeoutException"/>, <see cref="HttpRequestException"/>, <see cref="IOException"/>, <see cref="SocketException"/></term><description>Transient: the transport failed.</description></item>
 ///   <item><term>A wrapper marked transient with no status beneath it</term><description>Transient.</description></item>
@@ -54,7 +55,8 @@ internal static class AreaProbeFaults
 
         if (FindStatus(exception, 0) is { } status)
         {
-            return status is StatusCode.Unavailable or StatusCode.Internal or StatusCode.DeadlineExceeded or StatusCode.Aborted;
+            return status is StatusCode.Unavailable or StatusCode.Internal or StatusCode.DeadlineExceeded or StatusCode.Aborted
+                or StatusCode.ResourceExhausted;
         }
 
         return IsTransportOrMarkedTransient(exception, 0);

@@ -10,7 +10,7 @@ namespace Orleans.Lattice.Api.TreeAdmin.Grpc;
 /// <see cref="LatticeTreeAdminApiGrpcClient.BulkLoadStreamAsync"/>: it cuts the entry
 /// stream into chunks, keeps at most
 /// <see cref="TreeBulkLoadStreamOptions.MaxUnacknowledgedChunks"/> of them in flight, and
-/// when a transient transport fault breaks the call it reopens the stream as a resume
+/// when a transient fault breaks the call it reopens the stream, after a bounded backoff, as a resume
 /// and re-sends every chunk not yet acknowledged, so no entry is lost or written twice.
 /// </summary>
 /// <remarks>
@@ -49,14 +49,37 @@ internal sealed class TreeAdminBulkLoadStreamCall
         _opened = options.FirstChunkIndex > 0;
     }
 
+    /// <summary>The pause before the first resume; each later resume doubles it.</summary>
+    internal static readonly TimeSpan InitialResumeBackoff = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>The longest pause between two resumes.</summary>
+    internal static readonly TimeSpan MaxResumeBackoff = TimeSpan.FromSeconds(5);
+
     /// <summary>Whether a fault on the call is one a resumed stream may recover from.</summary>
     /// <param name="exception">The fault.</param>
-    internal static bool IsResumable(RpcException exception) => exception.StatusCode switch
+    /// <param name="callerCancelled">Whether the caller's own token has been cancelled.</param>
+    /// <remarks>
+    /// <c>DeadlineExceeded</c> is resumable only while the caller is still waiting. The call
+    /// carries no deadline of its own, so with the caller's token alive that status was raised
+    /// by the server: a chunk's write timed out inside the cluster under load (#6338), its
+    /// outcome unknown, and a resume re-sends it as an idempotent no-op if it had landed. Once
+    /// the caller has given up, no fault is resumed.
+    /// </remarks>
+    internal static bool IsResumable(RpcException exception, bool callerCancelled) => !callerCancelled && exception.StatusCode switch
     {
-        StatusCode.Unavailable or StatusCode.Aborted or StatusCode.Unknown => true,
+        StatusCode.Unavailable or StatusCode.Aborted or StatusCode.Unknown or StatusCode.DeadlineExceeded => true,
         StatusCode.Internal => exception.Status.DebugException is IOException or HttpRequestException,
         _ => false,
     };
+
+    /// <summary>The pause before the given resume: exponential from <see cref="InitialResumeBackoff"/>, capped at <see cref="MaxResumeBackoff"/>.</summary>
+    /// <param name="resume">The 1-based number of the resume about to start.</param>
+    internal static TimeSpan ResumeBackoff(int resume)
+    {
+        var shift = Math.Clamp(resume - 1, 0, 16);
+        var delay = TimeSpan.FromTicks(InitialResumeBackoff.Ticks << shift);
+        return delay < MaxResumeBackoff ? delay : MaxResumeBackoff;
+    }
 
     /// <summary>Runs the load to its result, resuming a broken stream up to the configured limit.</summary>
     /// <param name="invoker">The call invoker.</param>
@@ -80,11 +103,13 @@ internal sealed class TreeAdminBulkLoadStreamCall
                 {
                     return await RunAttemptAsync(invoker, method, source, cancellationToken).ConfigureAwait(false);
                 }
-                catch (RpcException exception) when (IsResumable(exception)
-                    && resumes < _options.MaxResumeAttempts
-                    && !cancellationToken.IsCancellationRequested)
+                catch (RpcException exception) when (IsResumable(exception, cancellationToken.IsCancellationRequested)
+                    && resumes < _options.MaxResumeAttempts)
                 {
                     resumes++;
+
+                    // Bounded so a server shedding load is not hammered by an immediate reopen.
+                    await Task.Delay(ResumeBackoff(resumes), cancellationToken).ConfigureAwait(false);
                 }
             }
         }

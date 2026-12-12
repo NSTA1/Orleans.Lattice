@@ -112,6 +112,12 @@ internal interface ILatticeSchemaRemediationGrain : IGrainWithStringKey
     /// phase's progress before returning, and banks the progress a faulted slice had
     /// made before rethrowing. A no-op when nothing is in flight.
     /// </summary>
+    /// <remarks>
+    /// The slice runs in flight, decoupled from the call (issue #6519): the call waits a
+    /// short bounded window for it and, when a destination write is slow, returns the
+    /// still-in-progress status instead of holding the grain turn. The next call observes
+    /// that same slice rather than starting another, so a caller simply calls again.
+    /// </remarks>
     /// <returns>The status after the slice, and the current phase's total when known.</returns>
     Task<SchemaRemediationSlice> RunSliceAsync();
 

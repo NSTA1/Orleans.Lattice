@@ -67,5 +67,29 @@ internal interface ISystemLattice : IGrainWithStringKey
     /// Prefer <c>SystemLatticeScanExtensions.ScanEntriesAsync</c>.
     /// </remarks>
     IAsyncEnumerable<KeyValuePair<string, byte[]>> EntriesAsync(string? startInclusive = null, string? endExclusive = null, bool reverse = false, bool? prefetch = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// (#6446) Builds the frozen <see cref="LatticeSnapshotCoordinate"/> a
+    /// snapshot cursor serves from: refreshes routing, captures every shard's
+    /// gated baseline, applies the replay-budget gate and anchors the registry
+    /// snapshot. Called only by a cursor grain's deferred snapshot open, in the
+    /// background, so the caller's open never waits on this unbounded work.
+    /// </summary>
+    /// <param name="gateToken">
+    /// The saga decision gate the opener already held (a backup set's), or
+    /// <see langword="null"/> to acquire and release one for this capture.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the capture.</param>
+    /// <returns>The coordinate the cursor pins.</returns>
+    [ResponseTimeout(SnapshotPrepareResponseTimeout)]
+    Task<LatticeSnapshotCoordinate> PrepareSnapshotCoordinateAsync(Guid? gateToken, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The response timeout of <see cref="PrepareSnapshotCoordinateAsync"/>. The
+    /// capture's duration scales with the tree's width and its shard roots'
+    /// load, so it is a hang guard rather than an expected duration; a lost
+    /// silo fails the call through cluster membership long before it.
+    /// </summary>
+    internal const string SnapshotPrepareResponseTimeout = "00:10:00";
 }
 

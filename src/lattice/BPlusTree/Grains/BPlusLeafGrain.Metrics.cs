@@ -541,6 +541,15 @@ internal sealed partial class BPlusLeafGrain
     private readonly SemaphoreSlim _splitGate = new(1, 1);
 
     /// <summary>
+    /// Issue #6570: the sibling of a split-link acknowledgement that arrived
+    /// while <see cref="_splitGate"/> was held, awaiting its re-drive turn.
+    /// </summary>
+    private GrainId? _pendingSplitAcknowledgement;
+
+    /// <summary>The one-shot interleaving turn re-driving <see cref="_pendingSplitAcknowledgement"/>.</summary>
+    private IGrainTimer? _splitAcknowledgementRedrive;
+
+    /// <summary>
     /// Serialises the storage write inside <see cref="PersistAsync"/> so that no
     /// two turns ever have a state write in flight against this leaf's row at
     /// once. Most persists already run under <see cref="_splitGate"/> or inside a

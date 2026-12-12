@@ -219,7 +219,8 @@ public sealed class BootstrapReadFenceIntegrationTests
         GatedSnapshotSource.Arm(treeName, failFirstAttempts: int.MaxValue, gate: false);
 
         await Coordinator.BootstrapAsync(treeName, SourceCluster);
-        await WaitForPhaseAsync(Coordinator, treeName, s => s.Phase == LatticeBootstrapState.Failed, TimeSpan.FromSeconds(30));
+        // The abort is confirmed on a later discard-pending tick (#6444), so wait for the discard itself.
+        await WaitForPhaseAsync(Coordinator, treeName, s => s.Phase == LatticeBootstrapState.Failed && s.SourceClusterId is null, TimeSpan.FromSeconds(30));
 
         var admin = Admin();
         var lifted = await admin.ForceLiftBootstrapReadFenceAsync(treeName, "integration test: exercising the override");

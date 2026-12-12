@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Orleans.Lattice;
 using Orleans.Lattice.Tenancy;
 
@@ -38,6 +40,7 @@ internal sealed class LatticeTenantSelfService : ILatticeTenantSelfService
     private readonly ITenantPolicyEngine _policyEngine;
     private readonly ITenantRegistry _registry;
     private readonly ILatticeMembershipContext? _membership;
+    private readonly ILogger _logger;
 
     /// <summary>
     /// Initializes a new <see cref="LatticeTenantSelfService"/>.
@@ -50,12 +53,14 @@ internal sealed class LatticeTenantSelfService : ILatticeTenantSelfService
     /// when none is registered (every caller then resolves to
     /// <see cref="LatticeSubject.Anonymous"/>, which administers no tenant).
     /// </param>
+    /// <param name="logger">The logger that records the specific cause of a denied standing read at debug level, or <c>null</c> for none.</param>
     /// <exception cref="ArgumentNullException"><paramref name="resolver"/>, <paramref name="policyEngine"/>, or <paramref name="registry"/> is <c>null</c>.</exception>
     public LatticeTenantSelfService(
         ITenantContextResolver resolver,
         ITenantPolicyEngine policyEngine,
         ITenantRegistry registry,
-        ILatticeMembershipContext? membership = null)
+        ILatticeMembershipContext? membership = null,
+        ILogger<LatticeTenantSelfService>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(policyEngine);
@@ -64,13 +69,22 @@ internal sealed class LatticeTenantSelfService : ILatticeTenantSelfService
         _policyEngine = policyEngine;
         _registry = registry;
         _membership = membership;
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
     }
 
     /// <inheritdoc />
     public async Task<TenantDescriptor> GetCurrentTenantAsync(CancellationToken cancellationToken = default)
     {
         var tenant = await _resolver.ResolveCurrentAsync(cancellationToken).ConfigureAwait(false);
-        ThrowIfDenied(tenant);
+        if (tenant.Value is null)
+        {
+            // The resolver refused the assertion. Its fence admits only an active
+            // tenant, so a suspended tenant's own admins land here too; they may
+            // still read that tenant's standing (issue #6414). Every other denial -
+            // an unregistered tenant, a non-member, an anonymous caller - throws
+            // the same generic denial, so nothing distinguishes them.
+            return await GetSuspendedStandingAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         var status = await ReadStatusAsync(tenant, cancellationToken).ConfigureAwait(false);
         return new TenantDescriptor
@@ -79,6 +93,65 @@ internal sealed class LatticeTenantSelfService : ILatticeTenantSelfService
             Status = status,
             IsDefault = tenant.IsDefault,
         };
+    }
+
+    /// <summary>
+    /// Answers <see cref="GetCurrentTenantAsync"/> for an asserted tenant the
+    /// resolver refused, through the policy engine's separate standing-read rule:
+    /// the subject's admission is decided first, exactly as the active-tenant fence
+    /// would decide it were the tenant active, and only an admitted subject is told
+    /// the tenant's status. Fails closed with the generic denial otherwise; the
+    /// specific cause is logged at debug level only.
+    /// </summary>
+    private async Task<TenantDescriptor> GetSuspendedStandingAsync(CancellationToken cancellationToken)
+    {
+        if (LatticeActiveTenantContext.Current is not { Value: not null } asserted || asserted.IsDefault)
+        {
+            throw new LatticeTenantAccessDeniedException();
+        }
+
+        var subject = await ResolveSubjectAsync(cancellationToken).ConfigureAwait(false);
+        if (subject.IsAnonymous || string.IsNullOrEmpty(subject.SubjectId))
+        {
+            LogStandingDenied(asserted, "the caller subject is anonymous");
+            throw new LatticeTenantAccessDeniedException();
+        }
+
+        var decision = _policyEngine.ValidateTenantStandingRead(
+            subject.SubjectId, subject.GroupIds ?? Array.Empty<string>(), asserted);
+        if (!decision.Allowed)
+        {
+            LogStandingDenied(asserted, decision.Reason);
+            throw new LatticeTenantAccessDeniedException();
+        }
+
+        // Admitted under the tenant id it was read for only, and only while it is
+        // not active: an active tenant the resolver still refused (a stale
+        // snapshot, say) is not this exception's to report.
+        var record = await _registry.GetAsync(asserted, cancellationToken).ConfigureAwait(false);
+        if (record is null || !record.Id.Equals(asserted) || record.Status == TenantStatus.Active)
+        {
+            LogStandingDenied(asserted, "the registry record is absent, misdirected, or active");
+            throw new LatticeTenantAccessDeniedException();
+        }
+
+        return new TenantDescriptor
+        {
+            TenantId = asserted.Value,
+            Status = TenantLifecycleMapping.ToLifecycleStatus(record.Status),
+            IsDefault = false,
+        };
+    }
+
+    private void LogStandingDenied(TenantId tenant, string? reason)
+    {
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(
+                "Tenant standing read for asserted tenant '{Tenant}' was denied: {Reason}",
+                tenant.Value,
+                reason);
+        }
     }
 
     /// <inheritdoc />

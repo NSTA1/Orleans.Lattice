@@ -25,6 +25,12 @@ public partial class LeafReplayCoordinatorGrainTests
 
         public TaskCompletionSource? Gate { get; set; }
 
+        /// <summary>How many further storage reads hang until their token is cancelled, as a read stuck behind a lost silo does.</summary>
+        public int HangingReads;
+
+        /// <summary>How many hanging reads observed their token cancelled.</summary>
+        public int CancelledReads;
+
         /// <summary>Whether the log plans skips over runs a filter excludes, as read zones would.</summary>
         public bool Planning { get; set; }
 
@@ -45,7 +51,7 @@ public partial class LeafReplayCoordinatorGrainTests
             }
 
             reader.ReadAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<CancellationToken>())
-                .Returns(call => Feed(call.ArgAt<long>(2)));
+                .Returns(call => Feed(call.ArgAt<long>(2), call.ArgAt<CancellationToken>(3)));
             reader.GetIncarnationAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
                 .Returns(_ =>
                 {
@@ -61,9 +67,22 @@ public partial class LeafReplayCoordinatorGrainTests
             return reader;
         }
 
-        private async IAsyncEnumerable<(long, LatticeMutation)> Feed(long fromExclusive)
+        private async IAsyncEnumerable<(long, LatticeMutation)> Feed(long fromExclusive, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref Reads);
+            if (Interlocked.Decrement(ref HangingReads) >= 0)
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    Interlocked.Increment(ref CancelledReads);
+                    throw;
+                }
+            }
+
             if (Gate is { } gate)
                 await gate.Task;
             foreach (var entry in Entries.Where(e => e.Offset > fromExclusive).ToList())
@@ -274,11 +293,11 @@ public partial class LeafReplayCoordinatorGrainTests
         ring.Reset(0);
 
         var stuck = new TaskCompletionSource<ReplayPage?>();
-        ring.RegisterFill(-1, stuck.Task, now: 0);
+        var started = ring.StartFill(-1, _ => stuck.Task, now: 0);
         var aging = (long)(LeafReplayCoordinatorGrain.ReplayPageFillAgingBound.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
 
-        Assert.That(ring.JoinableFill(-1, aging, aging), Is.SameAs(stuck.Task), "inside the bound a request joins");
-        Assert.That(ring.JoinableFill(-1, aging + 1, aging), Is.Null, "past the bound it issues its own fill");
+        Assert.That(ring.JoinFill(-1, aging, aging), Is.SameAs(started), "inside the bound a request joins");
+        Assert.That(ring.JoinFill(-1, aging + 1, aging), Is.Null, "past the bound it issues its own fill");
         stuck.SetResult(null);
         await Task.CompletedTask;
         _ = grain;

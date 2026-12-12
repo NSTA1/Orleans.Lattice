@@ -99,4 +99,14 @@ public sealed record TreeResizeStatus
     /// without a percentage.
     /// </summary>
     [Id(9)] public int? TotalUnits { get; init; }
+
+    /// <summary>
+    /// For a resize that is a replication bootstrap copy, the snapshot entries the
+    /// bootstrap has applied to the copy so far, or <see langword="null"/> when
+    /// none have been reported or the resize is not a bootstrap copy. A bootstrap
+    /// copy holds at its last copy unit while the snapshot is applied, so this is
+    /// the measure that moves during that hold. Held in memory by the resize
+    /// coordinator, so it can drop back after a failover or a restarted drain.
+    /// </summary>
+    [Id(10)] public long? BootstrapEntriesApplied { get; init; }
 }

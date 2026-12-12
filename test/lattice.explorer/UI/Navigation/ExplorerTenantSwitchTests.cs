@@ -139,6 +139,23 @@ public sealed class ExplorerTenantSwitchTests
     }
 
     [Test]
+    public async Task An_unchanged_offer_read_under_a_new_caller_keeps_its_instance_so_an_open_list_is_not_emptied()
+    {
+        var tenantSwitch = Switch();
+        var first = await tenantSwitch.RefreshAsync();
+
+        _auth.SignIn("erin");
+        var second = await tenantSwitch.RefreshAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Offered, Is.True);
+            Assert.That(second, Is.SameAs(first), "a new instance is a new combobox source, which detaches the open options");
+            Assert.That(tenantSwitch.Current, Is.SameAs(first), "and the offer is current for the new caller");
+        });
+    }
+
+    [Test]
     public async Task The_current_offer_is_withdrawn_when_the_caller_signs_out_or_the_identity_changes()
     {
         var tenantSwitch = Switch();
@@ -169,10 +186,11 @@ public sealed class ExplorerTenantSwitchTests
     public async Task An_offer_read_while_the_identity_changed_is_neither_kept_nor_shown()
     {
         var tenantSwitch = Switch();
+        var reads = 0;
         _source.GetAccessibleTenantsAsync(Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
-                _auth.SignIn("erin");
+                _auth.SignIn($"caller-{++reads}");
                 return new ValueTask<IReadOnlyList<ExplorerTenantId>>([new("acme"), new("globex")]);
             });
 
@@ -180,6 +198,64 @@ public sealed class ExplorerTenantSwitchTests
 
         Assert.That(choices.Offered, Is.False);
         Assert.That(tenantSwitch.Current.Offered, Is.False);
+    }
+
+    [Test]
+    public async Task An_offer_read_while_the_identity_changed_is_read_again_for_the_caller_now_here()
+    {
+        var tenantSwitch = Switch();
+        var reads = 0;
+        _source.GetAccessibleTenantsAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (++reads == 1)
+                {
+                    _auth.SignIn("erin");
+                    return new ValueTask<IReadOnlyList<ExplorerTenantId>>([new("acme"), new("globex")]);
+                }
+
+                return new ValueTask<IReadOnlyList<ExplorerTenantId>>([new("acme"), new("initech")]);
+            });
+
+        var choices = await tenantSwitch.RefreshAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reads, Is.EqualTo(2));
+            Assert.That(choices.Tenants.Select(t => t.ToString()), Does.Contain("initech").And.Not.Contain("globex"),
+                "only the read made for the caller now here is shown");
+            Assert.That(tenantSwitch.Current, Is.SameAs(choices));
+        });
+    }
+
+    [Test]
+    public async Task A_fault_after_an_offer_was_read_keeps_that_offer_so_an_open_list_is_not_emptied()
+    {
+        var tenantSwitch = Switch();
+        var first = await tenantSwitch.RefreshAsync();
+
+        _source.GetAccessibleTenantsAsync(Arg.Any<CancellationToken>()).ThrowsAsync(new TimeoutException());
+        var second = await tenantSwitch.RefreshAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Offered, Is.True);
+            Assert.That(second, Is.SameAs(first), "a transient fault must not swap the combobox source (#6450)");
+            Assert.That(tenantSwitch.Current, Is.SameAs(first));
+        });
+    }
+
+    [Test]
+    public async Task A_fault_after_the_identity_changed_offers_nothing()
+    {
+        var tenantSwitch = Switch();
+        await tenantSwitch.RefreshAsync();
+
+        _auth.SignIn("erin");
+        _source.GetAccessibleTenantsAsync(Arg.Any<CancellationToken>()).ThrowsAsync(new TimeoutException());
+        var choices = await tenantSwitch.RefreshAsync();
+
+        Assert.That(choices.Offered, Is.False, "the previous caller's offer is never kept for a new identity");
     }
 
     [Test]
@@ -194,6 +270,33 @@ public sealed class ExplorerTenantSwitchTests
             Assert.That(_toasts.Toasts, Is.Empty, "the layout resolves and announces the switch, as for a typed address");
         });
         await _switcher.DidNotReceive().SwitchTenantAsync(Arg.Any<ExplorerTenantId>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Switching_to_default_at_a_workspace_root_switches_in_place_and_moves_to_the_directory()
+    {
+        var tenancyArea = new FakeArea("tenancy", "Tenancy", 3)
+        {
+            ScopedAt = address => address.Tenant is { } tenant && (address.HasPath || tenant != "default"),
+        };
+        var tenancy = Tenancy();
+        var navigator = new ExplorerNavigator(
+            _navigation,
+            new ExplorerAreaDirectory([_data, _cluster, tenancyArea], new ExplorerChromeOptions(), new ManualTimeProvider()),
+            tenancy);
+        _navigation.NavigateTo("t/acme/tenancy");
+        _navigation.Navigations.Clear();
+
+        var outcome = await new ExplorerTenantSwitch(tenancy, navigator, _toasts, _auth, new ShellAssertedTenant(new AssertedFromView(_view)))
+            .SwitchAsync("default");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome, Is.EqualTo(TenantSwitchOutcome.Switched), "a re-root the address drops would never switch (#6421)");
+            Assert.That(_view.ActiveTenant, Is.EqualTo(new ExplorerTenantId("default")));
+            Assert.That(_navigation.Navigations.Single(), Is.EqualTo(("tenancy", false)));
+            Assert.That(_toasts.Announcement?.Message, Is.EqualTo(ExplorerNavigator.SwitchedNotice("default")));
+        });
     }
 
     [Test]

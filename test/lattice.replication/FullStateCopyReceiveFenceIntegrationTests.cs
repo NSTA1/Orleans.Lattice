@@ -213,6 +213,7 @@ public sealed class FullStateCopyReceiveFenceIntegrationTests
             "during a bootstrap hold a committed replicated write lands on the original tree, which mirrors it to the held copy, so an aborted copy cannot lose it (#5694)");
 
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
         var cutOver = await lattice.GetAsync(Key);
         Assert.That(cutOver, Is.Not.Null, "the held copy, published by the cutover, holds the replayed row");
         return cutOver!;

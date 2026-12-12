@@ -150,6 +150,7 @@ internal sealed partial class BPlusLeafGrain
         // terminal has not yet replayed.
         _pendingTx = null;
         _unmarkedPrepares = null;
+        _unmarkedSupersededByMarkedDrain = null;
         _pendingTxOffsets = null;
         _pendingTxBatches = null;
         _recentlyTerminal = null;

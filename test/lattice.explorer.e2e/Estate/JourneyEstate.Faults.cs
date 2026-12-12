@@ -254,6 +254,122 @@ public sealed partial class JourneyEstate
     }
 
     /// <summary>
+    /// Holds the next compliance scan of <paramref name="tree"/> on every running silo of
+    /// <paramref name="region"/>: the scan waits, Running in its first phase (Counting, total
+    /// not yet known), until <paramref name="delay"/> from now before it reads a value. The
+    /// hold is spent by the first scan of the tree on each silo, lapses at its deadline, ends
+    /// at once when the scan is cancelled, and is withdrawn by
+    /// <see cref="ClearComplianceScanDelayAsync"/>. Every silo is armed because the scan runs
+    /// on whichever silo accepted its start.
+    /// </summary>
+    /// <param name="tree">
+    /// The tree as the cluster scans it: a tenant-scoped tree in its effective form
+    /// (<c>t/{tenant}/{tree}</c>).
+    /// </param>
+    /// <param name="delay">How long from now the hold lasts: more than 0 and at most 3 minutes.</param>
+    /// <param name="region">The region.</param>
+    public async Task DelayComplianceScanAsync(string tree, TimeSpan delay, string region = West)
+    {
+        RequireFaults();
+        ArgumentException.ThrowIfNullOrEmpty(tree);
+        foreach (var silo in RegionOf(region).Silos.Where(candidate => candidate.IsRunning))
+        {
+            using var response = await _probe.PostAsync(new Uri(
+                $"http://127.0.0.1:{silo.HttpPort}/e2e/compliance-delay?tree={Uri.EscapeDataString(tree)}&seconds={delay.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}"), null);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(
+                    $"Holding '{tree}''s compliance scan on {region} silo {silo.Index} failed: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Withdraws any hold <see cref="DelayComplianceScanAsync"/> armed on <paramref name="tree"/> on every running silo of <paramref name="region"/>.
+    /// A silo that does not answer is asked again until <see cref="ComplianceDelayClearBound"/> has passed: a
+    /// survivor can stall for longer than one probe timeout while it reacts to a peer it just lost (#6423).
+    /// </summary>
+    /// <param name="tree">The tree, as it was armed.</param>
+    /// <param name="region">The region.</param>
+    public async Task ClearComplianceScanDelayAsync(string tree, string region = West)
+    {
+        RequireFaults();
+        ArgumentException.ThrowIfNullOrEmpty(tree);
+        var deadline = DateTime.UtcNow + ComplianceDelayClearBound;
+        foreach (var silo in RegionOf(region).Silos.Where(candidate => candidate.IsRunning))
+        {
+            var uri = new Uri($"http://127.0.0.1:{silo.HttpPort}/e2e/compliance-delay?tree={Uri.EscapeDataString(tree)}");
+            while (true)
+            {
+                HttpResponseMessage response;
+                try
+                {
+                    response = await _probe.DeleteAsync(uri);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && silo.IsRunning && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1));
+                    continue;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !silo.IsRunning)
+                {
+                    break;
+                }
+
+                using (response)
+                {
+                    response.EnsureSuccessStatusCode();
+                }
+
+                break;
+            }
+        }
+    }
+
+    /// <summary>How long <see cref="ClearComplianceScanDelayAsync"/> keeps asking a silo that does not answer.</summary>
+    private static readonly TimeSpan ComplianceDelayClearBound = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Holds <paramref name="tenant"/>'s receiver bootstrap on every running silo of
+    /// <paramref name="region"/>, as a slow source would: the tenant's backfill into the region
+    /// stays Running with its stall shown until it is overridden, the hold is released by
+    /// <see cref="ReleaseTenantBackfillAsync"/>, or <paramref name="lapse"/> passes.
+    /// </summary>
+    /// <param name="tenant">The tenant id.</param>
+    /// <param name="lapse">How long the hold lasts unless released: more than 0 and at most 15 minutes.</param>
+    /// <param name="region">The region being backfilled.</param>
+    public async Task HoldTenantBackfillAsync(string tenant, TimeSpan lapse, string region = West)
+    {
+        RequireFaults();
+        ArgumentException.ThrowIfNullOrEmpty(tenant);
+        foreach (var silo in RegionOf(region).Silos.Where(candidate => candidate.IsRunning))
+        {
+            using var response = await _probe.PostAsync(new Uri(
+                $"http://127.0.0.1:{silo.HttpPort}/e2e/backfill-hold?tenant={Uri.EscapeDataString(tenant)}&seconds={lapse.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}"), null);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(
+                    $"Holding tenant '{tenant}''s backfill on {region} silo {silo.Index} failed: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+            }
+        }
+    }
+
+    /// <summary>Releases any hold <see cref="HoldTenantBackfillAsync"/> armed for <paramref name="tenant"/> on every running silo of <paramref name="region"/>.</summary>
+    /// <param name="tenant">The tenant id, as it was held.</param>
+    /// <param name="region">The region.</param>
+    public async Task ReleaseTenantBackfillAsync(string tenant, string region = West)
+    {
+        RequireFaults();
+        ArgumentException.ThrowIfNullOrEmpty(tenant);
+        foreach (var silo in RegionOf(region).Silos.Where(candidate => candidate.IsRunning))
+        {
+            using var response = await _probe.DeleteAsync(new Uri(
+                $"http://127.0.0.1:{silo.HttpPort}/e2e/backfill-hold?tenant={Uri.EscapeDataString(tenant)}"));
+            response.EnsureSuccessStatusCode();
+        }
+    }
+
+    /// <summary>
     /// Deletes one blob of a backup behind the backup catalogue's back, as a storage-side
     /// deletion would, so the catalogue holds a genuine orphan row.
     /// </summary>

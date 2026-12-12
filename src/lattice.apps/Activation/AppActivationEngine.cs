@@ -100,7 +100,7 @@ internal sealed class AppActivationEngine
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "App activation {Operation} of {Tenant}/{Slug} faulted.", operation, tenant.Value, slug.Value);
-                result = Step.Fail(null, AppActivationFailure.Faulted, "faulted", "$", Describe(ex), status?.AppliedManifest);
+                result = Step.Fail(null, Classify(ex, AppActivationFailure.Faulted), "faulted", "$", Describe(ex), status?.AppliedManifest);
             }
 
             var outcome = new AppActivationOutcome
@@ -155,6 +155,26 @@ internal sealed class AppActivationEngine
     }
 
     private static string Describe(Exception ex) => string.Concat(ex.GetType().Name, ": ", ex.Message);
+
+    // Storage back-pressure and in-cluster timeouts are transient, so they are reported as Saturated or
+    // TimedOut rather than as the step's own failure; the caller then surfaces them as retryable or
+    // outcome-unknown instead of as a failed precondition. Saturation wins when both are in the chain,
+    // because it states that nothing was applied.
+    internal static AppActivationFailure Classify(Exception ex, AppActivationFailure fallback)
+    {
+        var timedOut = false;
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is LatticeSaturatedException)
+            {
+                return AppActivationFailure.Saturated;
+            }
+
+            timedOut |= current is TimeoutException;
+        }
+
+        return timedOut ? AppActivationFailure.TimedOut : fallback;
+    }
 
     private static AppActivationFailure MapRegistryError(AppRegistryTransitionError error) => error switch
     {
@@ -474,7 +494,7 @@ internal sealed class AppActivationEngine
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                     {
-                        return Step.Fail(record, AppActivationFailure.TreeProvisioningFailed, "tree-delete",
+                        return Step.Fail(record, Classify(ex, AppActivationFailure.TreeProvisioningFailed), "tree-delete",
                             $"$.trees[{tree.Name}]", $"Soft-deleting tree '{treeId}' failed: {Describe(ex)}", applied);
                     }
                 }
@@ -576,7 +596,7 @@ internal sealed class AppActivationEngine
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
-                    return Step.Fail(record, AppActivationFailure.TreeProvisioningFailed, "tree-create",
+                    return Step.Fail(record, Classify(ex, AppActivationFailure.TreeProvisioningFailed), "tree-create",
                         $"$.trees[{tree.Name}]", $"Provisioning tree '{treeId}' failed: {Describe(ex)}", applied);
                 }
             }
@@ -604,7 +624,7 @@ internal sealed class AppActivationEngine
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                     {
-                        return Step.Fail(record, AppActivationFailure.TreeProvisioningFailed, "tree-delete",
+                        return Step.Fail(record, Classify(ex, AppActivationFailure.TreeProvisioningFailed), "tree-delete",
                             $"$.trees[{dropped.Name}]", $"Soft-deleting dropped tree '{treeId}' failed: {Describe(ex)}", manifest);
                     }
                 }
@@ -637,7 +657,8 @@ internal sealed class AppActivationEngine
         {
             if (failed.Failure is AppActivationFailure.TreeProvisioningFailed or AppActivationFailure.RulePersistenceFailed
                 or AppActivationFailure.ReplicationModeChangeRejected or AppActivationFailure.ReplicationPreconditionFailed
-                or AppActivationFailure.ReplicationEnrolmentFailed)
+                or AppActivationFailure.ReplicationEnrolmentFailed or AppActivationFailure.Saturated
+                or AppActivationFailure.TimedOut)
             {
                 return failed;
             }
@@ -698,7 +719,7 @@ internal sealed class AppActivationEngine
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                return Step.Fail(null, AppActivationFailure.RulePersistenceFailed, "rules", "$.roles",
+                return Step.Fail(null, Classify(ex, AppActivationFailure.RulePersistenceFailed), "rules", "$.roles",
                     $"Persisting the app's owned rules failed: {Describe(ex)}", applied);
             }
         }

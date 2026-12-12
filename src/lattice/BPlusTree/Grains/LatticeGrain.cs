@@ -478,6 +478,7 @@ internal sealed partial class LatticeGrain(
     }
 
     private bool _compactionEnsured;
+    private bool _compactionEnsureInFlight;
     private bool _monitorEnsured;
     private bool _healingEnsured;
 
@@ -722,20 +723,39 @@ internal sealed partial class LatticeGrain(
         // trees. The active tenant is an assertion already re-validated against
         // the caller's membership by the tenancy layer's resolver before it can
         // compose anything, and the tenant gate independently authorizes the
-        // crossing, so this admits nothing the caller could not already reach.
+        // access, so this admits nothing the caller could not already reach.
         // With tenancy off there is never an ambient active tenant, so this is a
-        // no-op and the namespace stays wholly uncreatable. Mirrors the identical
-        // ownership exit in LatticeTreeAdmin.ThrowIfReserved, so administration
-        // and the data plane agree on which composed ids are legitimate.
+        // no-op and the namespace stays wholly uncreatable.
+        //
+        // A well-formed id owned by ANOTHER tenant than the active one is a
+        // cross-tenant crossing, not a namespace misuse (issue #6386): the tenant
+        // gate admits it exactly when the owner issued an Active delegated grant
+        // carrying Write to the active tenant. It is therefore handed to the
+        // access gate that runs after this guard, but only when that gate will
+        // actually decide it (tenancy marker registered, real gate, not bypassed);
+        // otherwise nothing downstream would refuse it, so it is denied here,
+        // fail-closed, as an authorization failure. The same rule is applied by
+        // LatticeTreeAdmin.ThrowIfReserved, so administration and the data plane
+        // agree on which t/ ids reach the gate.
         if (LatticeTenantTrees.IsTenantScoped(TreeId)
             && !LatticeAccessGateContext.IsSystemOrigin
             && !IsOwnedByActiveTenant(TreeId))
-            throw new LatticeReservedTreeNamespaceException(
-                TreeId,
-                $"Tree ID '{TreeId}' is reserved: names starting with '{LatticeTenantTrees.SegmentPrefix}' " +
-                "are reserved for the structural tenant namespace and are composed internally by the Lattice " +
-                "tenancy layer; they cannot be created via the public ILattice surface. Address a tenant tree " +
-                "by its unqualified name instead.");
+        {
+            if (LatticeTenantCrossingGuard.IsCrossing(TreeId))
+            {
+                if (!AccessGateDecidesTenantCrossing)
+                    throw LatticeTenantCrossingGuard.CreateUndecidableCrossingDenial(TreeId, LatticeOperation.Write);
+            }
+            else
+            {
+                throw new LatticeReservedTreeNamespaceException(
+                    TreeId,
+                    $"Tree ID '{TreeId}' is reserved: names starting with '{LatticeTenantTrees.SegmentPrefix}' " +
+                    "are reserved for the structural tenant namespace and are composed internally by the Lattice " +
+                    "tenancy layer; they cannot be created via the public ILattice surface. Address a tenant tree " +
+                    "by its unqualified name instead.");
+            }
+        }
 
         // Reserve the all-trees authorization sentinel ("*") as a non-creatable
         // tree id. The authorization decision engine promotes "*" into a
@@ -756,9 +776,10 @@ internal sealed partial class LatticeGrain(
         // Reserve the tenant-wide authorization sentinel (t/{tenant}/*) the same
         // way. A tenant-wide rule is keyed by that id and stands for every tree the
         // tenant owns, so a real tenant tree whose id ends in "/*" must never
-        // exist. Only an active tenant's own composed id can reach here (the t/
-        // guard above refuses every other t/ id), so with tenancy off this is a
-        // no-op. The literal mirrors Orleans.Lattice.Auth LatticeScope.TenantWide.
+        // exist. Only an active tenant's own composed id, or a crossing the tenant
+        // gate decides, can reach here (the t/ guard above refuses every other t/
+        // id), so with tenancy off this is a no-op. The literal mirrors
+        // Orleans.Lattice.Auth LatticeScope.TenantWide.
         if (TreeId.EndsWith(TenantWideAuthSentinelSuffix, StringComparison.Ordinal)
             && LatticeTenantTrees.IsTenantScoped(TreeId)
             && !LatticeAccessGateContext.IsSystemOrigin)
@@ -2051,7 +2072,7 @@ internal sealed partial class LatticeGrain(
             var gateStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                await EnsureCompactionReminderAsync();
+                StartCompactionReminderEnsure();
                 await EnsureMonitorAsync();
             }
             finally
@@ -2229,7 +2250,7 @@ internal sealed partial class LatticeGrain(
         }
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -2303,7 +2324,7 @@ internal sealed partial class LatticeGrain(
         }
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
         var applied = LatticeIdempotencyContext.IsActive
@@ -2371,7 +2392,7 @@ internal sealed partial class LatticeGrain(
         }
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
         var version = LatticeIdempotencyContext.IsActive
@@ -2440,7 +2461,7 @@ internal sealed partial class LatticeGrain(
 
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -2544,7 +2565,7 @@ internal sealed partial class LatticeGrain(
         }
         cancellationToken.ThrowIfCancellationRequested();
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         await EnsureMonitorAsync();
         cancellationToken.ThrowIfCancellationRequested();
         var existing = LatticeIdempotencyContext.IsActive
@@ -2617,7 +2638,7 @@ internal sealed partial class LatticeGrain(
             var gateStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                await EnsureCompactionReminderAsync();
+                StartCompactionReminderEnsure();
                 await EnsureMonitorAsync();
             }
             finally
@@ -3159,7 +3180,7 @@ internal sealed partial class LatticeGrain(
         var startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
-            await EnsureCompactionReminderAsync();
+            StartCompactionReminderEnsure();
             await EnsureMonitorAsync();
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -3610,7 +3631,7 @@ internal sealed partial class LatticeGrain(
         cancellationToken.ThrowIfCancellationRequested();
 
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         cancellationToken.ThrowIfCancellationRequested();
         var existed = await RetryOnStaleRoutingAsync(
             (self: this, key),
@@ -3646,7 +3667,7 @@ internal sealed partial class LatticeGrain(
         }
 
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         cancellationToken.ThrowIfCancellationRequested();
         var deleted = LatticeIdempotencyContext.IsActive
             ? await RunMutationAsync(ct => DeleteRangeAsyncOuter(startInclusive, endExclusive, null, ct), cancellationToken)
@@ -3669,7 +3690,7 @@ internal sealed partial class LatticeGrain(
         await EnforceRangeDeleteAsync(startInclusive, endExclusive, cancellationToken);
         await ThrowIfWriteNotAdmittedAsync(cancellationToken);
         LatticeTransactionContext.EnsureCurrent();
-        await EnsureCompactionReminderAsync();
+        StartCompactionReminderEnsure();
         cancellationToken.ThrowIfCancellationRequested();
         var deleted = LatticeIdempotencyContext.IsActive
             ? await RunMutationAsync(ct => DeleteRangeAsyncOuter(startInclusive, endExclusive, predicate, ct), cancellationToken)
@@ -4798,32 +4819,64 @@ internal sealed partial class LatticeGrain(
     /// activation, so every new stateless worker asks once; that is safe because
     /// the compaction grain registers only when the reminder is absent and never
     /// moves an existing schedule (issue #3592).
+    /// <para>
+    /// The attempt is started, not awaited (#6562). Arming the reminder is a
+    /// best-effort background-GC bootstrap the write itself never needs, yet it
+    /// is a grain call that activates the compaction grain and reads (and may
+    /// write) the reminder table. Awaited inline, a stalled compaction-grain
+    /// activation or a slow reminder table under load held the caller's write
+    /// for the full response timeout and failed it - a
+    /// <c>ClearPolicy</c> on <c>sys-schema-policy</c> timed out after 30 s
+    /// while the delete it carried was never reached. At most one attempt is in
+    /// flight per activation; a failed attempt leaves the latch clear, so a
+    /// later write re-attempts.
+    /// </para>
+    /// </summary>
+    private void StartCompactionReminderEnsure()
+    {
+        if (_compactionEnsured || _compactionEnsureInFlight) return;
+        if (Options.TombstoneGracePeriod == Timeout.InfiniteTimeSpan) return;
+
+        // Set before the attempt starts, and cleared by the attempt itself, so a
+        // synchronously-completing attempt leaves no stale in-flight latch.
+        _compactionEnsureInFlight = true;
+        _ = EnsureCompactionReminderAsync();
+    }
+
+    /// <summary>
+    /// One compaction-reminder arming attempt, started by
+    /// <see cref="StartCompactionReminderEnsure"/>. Never faults: every failure
+    /// is logged and leaves <see cref="_compactionEnsured"/> clear for a later
+    /// write to retry, so the un-awaited task is never an unobserved exception.
     /// </summary>
     private async Task EnsureCompactionReminderAsync()
     {
-        if (_compactionEnsured) return;
-        if (Options.TombstoneGracePeriod == Timeout.InfiniteTimeSpan) return;
-
-        var compaction = grainFactory.GetGrain<ITombstoneCompactionGrain>(TreeId);
         try
         {
-            await compaction.EnsureReminderAsync();
+            await grainFactory.GetGrain<ITombstoneCompactionGrain>(TreeId).EnsureReminderAsync();
+            _compactionEnsured = true;
         }
         catch (Exception ex) when (ReminderServiceReadiness.IsStillInitializing(ex))
         {
-            // Registering the tombstone-compaction keepalive reminder is a
-            // best-effort background-GC bootstrap that runs on the first write to
-            // a tree. The Orleans reminder service initialises asynchronously
-            // after the silo reaches Active, so a write in that startup window
-            // throws a transient "still initializing" - which must never fail the
-            // user's write. Defer: leave _compactionEnsured false so a later write
-            // (once the service is up, within seconds of silo start) registers it.
+            // The Orleans reminder service initialises asynchronously after the
+            // silo reaches Active, so an attempt in that startup window throws a
+            // transient "still initializing". A later write (once the service is
+            // up, within seconds of silo start) registers it.
             logger.LogDebug(
                 "Deferred tombstone-compaction reminder registration for tree {TreeId}: reminder service still initializing; will retry on a subsequent write.",
                 TreeId);
-            return;
         }
-        _compactionEnsured = true;
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Tombstone-compaction reminder registration for tree {TreeId} failed; the write was not affected and a subsequent write will retry.",
+                TreeId);
+        }
+        finally
+        {
+            _compactionEnsureInFlight = false;
+        }
     }
 
     /// <summary>

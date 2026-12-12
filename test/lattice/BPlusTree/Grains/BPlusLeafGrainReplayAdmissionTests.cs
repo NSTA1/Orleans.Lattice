@@ -267,4 +267,53 @@ public sealed class BPlusLeafGrainReplayAdmissionTests
                 "the scheduler must read the same share the sweep admission enforces.");
         });
     }
+
+    /// <summary>
+    /// A permit freed while a Bulk waiter is ahead of an Interactive one in the
+    /// gate's FIFO goes to the Interactive waiter; the Bulk waiter takes the next
+    /// one (issue #6596). Without the yield, background replays queued at a
+    /// failover were served first and the foreground read was refused as busy.
+    /// </summary>
+    [Test]
+    public async Task WaitReplayPermitByClass_hands_a_freed_permit_to_a_queued_interactive_waiter_before_an_earlier_bulk_one()
+    {
+        using var gate = new SemaphoreSlim(0);
+        var bulk = BPlusLeafGrain.WaitReplayPermitByClassAsync(gate, LatticeReplayAdmissionClass.Bulk, CancellationToken.None);
+        var interactive = BPlusLeafGrain.WaitReplayPermitByClassAsync(gate, LatticeReplayAdmissionClass.Interactive, CancellationToken.None);
+
+        gate.Release();
+
+        var first = await Task.WhenAny(interactive, Task.Delay(TimeSpan.FromSeconds(10)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.SameAs(interactive), "the freed permit must reach the interactive waiter.");
+            Assert.That(bulk.IsCompleted, Is.False, "the bulk waiter must still be queued, holding no permit.");
+            Assert.That(gate.CurrentCount, Is.Zero, "the yield must neither mint nor leak a permit.");
+        });
+
+        gate.Release();
+        var second = await Task.WhenAny(bulk, Task.Delay(TimeSpan.FromSeconds(10)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(second, Is.SameAs(bulk), "with no interactive waiter queued, the bulk waiter keeps the next permit.");
+            Assert.That(gate.CurrentCount, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// A Bulk wait does not feed the wait-mean saturation arm, so a background
+    /// backlog that waits long by design cannot refuse interactive activations
+    /// as busy (issue #6596). An Interactive wait still does.
+    /// </summary>
+    [Test]
+    public void NoteReplayPermitQueueWaitByClass_keeps_excluded_waits_out_of_the_wait_mean()
+    {
+        BPlusLeafGrain.NoteReplayPermitQueueWaitByClass(TimeSpan.FromSeconds(30), acquired: true, excludeFromWaitMean: true);
+        Assert.That(BPlusLeafGrain.ReplayPermitWaitMeanForTest, Is.EqualTo(TimeSpan.Zero),
+            "an excluded wait must not move the saturation mean.");
+
+        BPlusLeafGrain.NoteReplayPermitQueueWaitByClass(TimeSpan.FromSeconds(30), acquired: true, excludeFromWaitMean: false);
+        Assert.That(BPlusLeafGrain.ReplayPermitWaitMeanForTest, Is.GreaterThan(TimeSpan.Zero),
+            "an interactive wait must still feed the saturation mean.");
+    }
 }

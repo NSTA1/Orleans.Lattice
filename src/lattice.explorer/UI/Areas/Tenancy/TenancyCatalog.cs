@@ -114,7 +114,8 @@ internal sealed class TenancyCatalog
             ?? throw new InvalidOperationException("The cluster did not report the caller's tenant.");
         var isOperator = await operatorRead.ConfigureAwait(true);
         var workspace = active ?? current.TenantId;
-        var isAdmin = !isOperator && await AdministersAsync(workspace, cancellationToken).ConfigureAwait(true);
+        var isAdmin = !isOperator && (AdmittedToSuspendedStanding(current, workspace)
+            || await AdministersAsync(workspace, cancellationToken).ConfigureAwait(true));
 
         var standing = new TenancyStanding(isOperator, current.TenantId, active, isAdmin);
         if (Key() == key)
@@ -260,6 +261,33 @@ internal sealed class TenancyCatalog
     public void InvalidateStanding() => _standing = null;
 
     /// <summary>
+    /// Forgets the proven standing and proves it again at once, so what reads
+    /// <see cref="LastStanding"/> synchronously - the area's palette commands,
+    /// home status and directory badge - keeps a standing after an admin-subject
+    /// change rather than losing it until something else re-proves it. Best
+    /// effort: a fault or a cancellation leaves the standing forgotten, for the
+    /// next reader that needs one to prove again, and never throws.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the reads.</param>
+    public async Task RefreshStandingAsync(CancellationToken cancellationToken)
+    {
+        InvalidateStanding();
+        if (SelfService is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await GetStandingAsync(cancellationToken).ConfigureAwait(true);
+        }
+        catch (Exception)
+        {
+            // Nothing is remembered from a failed proof, so the standing stays forgotten.
+        }
+    }
+
+    /// <summary>
     /// Whether the caller has platform-operator standing, through the
     /// operator-gated tenant switcher. Every fault, and a head without tenancy,
     /// reads as "not an operator".
@@ -284,6 +312,20 @@ internal sealed class TenancyCatalog
     }
 
     private MemoKey Key() => new(Caller.Current, ActiveTenant);
+
+    /// <summary>
+    /// Whether the cluster reported the workspace as the caller's own suspended
+    /// tenant. Core answers a suspended tenant's standing only to the subjects its
+    /// active-tenant fence would admit were the tenant active (#6414), while every
+    /// admin read - and so <see cref="AdministersAsync"/> - refuses a suspended
+    /// tenant for everyone; that admission is therefore the only proof available,
+    /// and it is enough to show the read-only workspace that explains the
+    /// suspension. The cluster still authorizes every call the page makes.
+    /// </summary>
+    private static bool AdmittedToSuspendedStanding(TenantDescriptor current, string workspace) =>
+        current.Status == TenantLifecycleStatus.Suspended
+        && !current.IsDefault
+        && string.Equals(current.TenantId, workspace, StringComparison.Ordinal);
 
     private async Task<bool> AdministersAsync(string tenantId, CancellationToken cancellationToken)
     {

@@ -109,6 +109,9 @@ public partial class SchemaPolicyPanel : IDisposable
             _editing = false;
             Ledger.Forget(workspace.TreeId);
             Toasts.Show($"The policy of {workspace.TreeId} is saved.", LtToastTone.Success);
+
+            // Close the editor now rather than after the reload's cluster round trip (#6487).
+            StateHasChanged();
             await ReloadAsync();
             await workspace.RefreshAsync();
         }

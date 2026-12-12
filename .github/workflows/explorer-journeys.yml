@@ -145,13 +145,20 @@ on:
   # On demand: every leg and every conformance shard on the chosen ref.
   # `hosted_budget` overrides HOSTED_RUNNER_BUDGET for this run only: 0 sends
   # every leg to the self-hosted pool (when RUNNER_POOL is set), which is how
-  # a change to the pool image or the pool path of a leg is proven.
+  # a change to the pool image or the pool path of a leg is proven. `narrow`
+  # also adds story-contoso-narrow, so a narrow-only fix is provable off the
+  # nightly run.
   workflow_dispatch:
     inputs:
       hosted_budget:
         description: 'Hosted jobs in flight before legs overflow to the pool (empty: the HOSTED_RUNNER_BUDGET variable)'
         required: false
         default: ''
+      narrow:
+        description: 'Also run story-contoso-narrow (the Contoso story at 390x844)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -293,13 +300,16 @@ jobs:
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           BASE_REF: ${{ github.base_ref }}
+          NARROW: ${{ inputs.narrow && 'true' || '' }}
         run: |
           labels=$(cat "$RUNNER_TEMP/labels.json" 2>/dev/null || true)
           label=$(cat "$RUNNER_TEMP/label.txt" 2>/dev/null || true)
           head=$(cat "$RUNNER_TEMP/head.txt" 2>/dev/null || true)
+          narrow=()
+          if [ "$NARROW" = "true" ]; then narrow=(--narrow); fi
           python3 .github/workflows/explorer-journeys-plan.py plan \
             --event "$EVENT" --action "$ACTION" --base-ref "$BASE_REF" \
-            --labels "$labels" --label "$label" --head-ref "$head" \
+            --labels "$labels" --label "$label" --head-ref "$head" "${narrow[@]}" \
             --changed-files "$RUNNER_TEMP/changed.txt" --legs-file "$RUNNER_TEMP/legs.json"
 
       # Runner routing, as ci.yml's legs are routed (runner-overflow.py): hosted
@@ -780,6 +790,9 @@ jobs:
       # tla-toolchain: not-required - the filter selects TestCategory=EndToEnd
       # inside test/lattice.explorer.e2e, which contains no `Tlc`-category
       # fixture. See spec/README.md and CiTlaToolchainProvisioningTests.
+      # Each chapter is one test, and the blame hang guard times a whole test: it must
+      # exceed the longest chapter's establish budget (C1Contract.EstablishBudget, 52 minutes,
+      # #6626, #6630), which C1EstablishBudgetSelfTests reads from this line.
       - name: Run the ${{ matrix.storyline }} contract conformance self-test
         run: |
           dotnet test "$E2E_PROJECT" --no-build --configuration Release \
@@ -787,7 +800,7 @@ jobs:
             --results-directory "$RESULTS" \
             --logger "trx;LogFileName=contract-conformance.trx" \
             --logger "console;verbosity=normal" \
-            --blame-hang-timeout 30m --blame-hang-dump-type none
+            --blame-hang-timeout 60m --blame-hang-dump-type none
 
       # Every process's log and every screenshot and trace, kept on success too:
       # member PRs take their journey screenshots from this artifact.

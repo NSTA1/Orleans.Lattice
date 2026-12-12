@@ -270,6 +270,7 @@ The following inventory includes directly declared public members and overloads,
 - `public Task<TenantQuotasUpdateResult> SetTenantQuotasAsync(string tenantId, TenantQuotasDescriptor quotas, CancellationToken cancellationToken = default)`
 - `public Task<TenantRegionAuthorizationResult> AuthorizeAllowedRegionsAsync(string tenantId, IReadOnlyCollection<string> allowedRegions, CancellationToken cancellationToken = default)`
 - `public Task<TenantResidencyChangeResult> SetTenantResidencyAsync(string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default)`
+- `public Task<TenantResidencyChangeResult> SetTenantResidencyAsync(string tenantId, IReadOnlyCollection<string> residencyRegions, bool allowStrandingUnenrolledTrees, CancellationToken cancellationToken = default)`
 - `public Task<TenantRegionStatusReport> GetTenantRegionStatusAsync(string tenantId, CancellationToken cancellationToken = default)`
 - `public Task<TenantRegionStatusReport> AdvanceTenantRegionAsync(string tenantId, string regionId, bool acknowledgeDataInPlace, CancellationToken cancellationToken = default)`
 - `public Task<TenantQuotaUsageReport> GetTenantQuotaUsageAsync(string tenantId, CancellationToken cancellationToken = default)`
@@ -496,6 +497,7 @@ The following inventory includes directly declared public members and overloads,
 - `public IReadOnlyList<string> Regions { get; init; }`
 - `public string? RegionId { get; init; }`
 - `public bool AcknowledgeDataInPlace { get; init; }`
+- `public bool AllowStrandingUnenrolledTrees { get; init; }`
 
 ### `Orleans.Lattice.Api.TenantAdmin.Grpc.TenantAdminRuleLookup`
 

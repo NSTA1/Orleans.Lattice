@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Views;
@@ -28,6 +29,85 @@ internal sealed partial class ViewMaintainerGrain
     // epoch bump (explicit rebuild / reconcile / decommission or its cancel), a
     // generation change, or a further source swap.
     private ShadowBuildProgress? _shadowHeal;
+
+    // The source-identity transition last warned about (#6580), so the warning is
+    // logged once per transition rather than on every drain until the heal swaps.
+    private string? _warnedIdentityChangeFrom;
+    private string? _warnedIdentityChangeTo;
+
+    /// <summary>First retry delay after a transient heal-step failure.</summary>
+    internal static readonly TimeSpan HealTransientBackoffInitial = TimeSpan.FromSeconds(2);
+
+    /// <summary>Ceiling on the doubling retry delay after repeated transient heal-step failures.</summary>
+    internal static readonly TimeSpan HealTransientBackoffMax = TimeSpan.FromSeconds(60);
+
+    // Transient-failure backoff for the heal (#6478): consecutive transient
+    // failures, the heal epoch they were counted under, and the earliest instant
+    // the next step may run.
+    private int _healTransientFailures;
+    private long _healBackoffEpoch;
+    private DateTime _healRetryNotBeforeUtc;
+
+    /// <summary>
+    /// Runs one <see cref="AdvanceSourceHealAsync"/> step unless a transient failure
+    /// put the heal into backoff, in which case the step is skipped and
+    /// <see langword="false"/> (heal still pending) is returned.
+    /// </summary>
+    /// <remarks>
+    /// Without the backoff a heal whose step timed out under WAL replay saturation
+    /// retried on the very next drain, re-issuing the same full-window replay reads
+    /// that had just timed out. Each attempt held replay permits for the whole 30 s
+    /// call timeout, so the heal kept the estate-wide replay gate saturated and
+    /// unrelated writers (an app uninstall's policy writes) were refused for as long
+    /// as the heal kept failing (#6478). An epoch bump (explicit rebuild, reconcile,
+    /// decommission) clears the backoff, as does any step that completes.
+    /// </remarks>
+    private async Task<bool> AdvanceSourceHealWithBackoffAsync(
+        ViewRegistration registration,
+        string physical,
+        CancellationToken cancellationToken)
+    {
+        if (_healTransientFailures > 0)
+        {
+            if (_healBackoffEpoch != _healEpoch)
+            {
+                _healTransientFailures = 0;
+            }
+            else if (_sourceIdentityClock.GetUtcNow().UtcDateTime < _healRetryNotBeforeUtc)
+            {
+                return false;
+            }
+        }
+
+        var maintenanceToken = MaintenanceToken;
+        try
+        {
+            var completed = await AdvanceSourceHealAsync(registration, physical, cancellationToken);
+            _healTransientFailures = 0;
+            return completed;
+        }
+        catch (Exception ex) when (IsTransientHealFailure(ex, cancellationToken, maintenanceToken))
+        {
+            _healTransientFailures = Math.Min(_healTransientFailures + 1, 16);
+            _healBackoffEpoch = _healEpoch;
+            var delay = HealTransientBackoffDelay(_healTransientFailures);
+            _healRetryNotBeforeUtc = _sourceIdentityClock.GetUtcNow().UtcDateTime + delay;
+            logger.LogWarning(
+                ex,
+                "View '{ViewName}' source heal step failed transiently ({Failures} consecutive); retrying in {Delay}.",
+                ViewName, _healTransientFailures, delay);
+            throw;
+        }
+    }
+
+    /// <summary>The backoff before the next heal step after <paramref name="failures"/> consecutive transient failures.</summary>
+    internal static TimeSpan HealTransientBackoffDelay(int failures)
+    {
+        var ticks = HealTransientBackoffInitial.Ticks << Math.Clamp(failures - 1, 0, 16);
+        return ticks <= 0 || ticks > HealTransientBackoffMax.Ticks
+            ? HealTransientBackoffMax
+            : TimeSpan.FromTicks(ticks);
+    }
 
     /// <summary>
     /// Advances the source-identity heal by one bounded step. Returns
@@ -70,6 +150,9 @@ internal sealed partial class ViewMaintainerGrain
 
         await GuardJointMaintenanceAdmissionAsync(cancellationToken);
 
+        var callerToken = cancellationToken;
+        var maintenanceToken = MaintenanceToken;
+
         // A heal step is maintenance work an imminent decommission cancels (#5729).
         using var maintenanceLink = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, MaintenanceToken);
         cancellationToken = maintenanceLink.Token;
@@ -87,6 +170,7 @@ internal sealed partial class ViewMaintainerGrain
             options,
             state.State.ActiveGeneration);
 
+        var projecting = false;
         try
         {
             var heal = _shadowHeal;
@@ -102,28 +186,73 @@ internal sealed partial class ViewMaintainerGrain
                 _shadowHeal = heal;
             }
 
+            // Retained before the clear (#6580): a clear of a large partial shadow
+            // that times out under load resumes here on the next step instead of
+            // re-capturing the floors and re-running the replay scan.
+            if (!heal.ShadowCleared)
+            {
+                await ClearShadowAsync(heal, cancellationToken);
+            }
+
             if (heal.Keys is null)
             {
                 await ScanShadowKeysAsync(heal, cancellationToken);
             }
 
+            projecting = true;
             if (!await ProjectShadowSliceAsync(heal, HealSliceKeyBudget, cancellationToken))
             {
                 return false;
             }
 
+            projecting = false;
             _shadowHeal = null;
             await ReportMaintenanceProgressAsync(Operations.LatticeMaintenanceProgress.Swapping);
             await SwapToShadowAsync(registration, heal.ToResult(), cancellationToken);
             return true;
         }
+        catch (Exception ex) when (
+            _shadowHeal is { } retained
+            && IsTransientHealFailure(ex, callerToken, maintenanceToken)
+            && !(projecting && retained.AggregationApplier is not null))
+        {
+            // A transient fault (a WAL read or grain-call timeout, a saturated
+            // admission gate) leaves the begun build valid: its captured floors,
+            // cleared shadow and scanned key set still describe the same source,
+            // generation and epoch, which IsShadowHealCurrent re-checks on the next
+            // step. Restarting it re-ran the full-window replay scan under the very
+            // saturation that failed it, so the heal never completed and kept the
+            // replay permits busy (#6478). Projection resumes at NextIndex, which
+            // only ever advances past fully-applied keys, and re-projecting a
+            // partly-written key is an idempotent upsert. An aggregation build is
+            // the exception: re-applying a partly-applied key's contributions
+            // would double-count, so a fault mid-projection still restarts it.
+            throw;
+        }
         catch
         {
-            // A failed step restarts the heal from the beginning on the next drain.
+            // Any other failed step restarts the heal from the beginning on the next drain.
             _shadowHeal = null;
             throw;
         }
     }
+
+    /// <summary>
+    /// Whether a heal-step fault is transient load (a timeout or saturation) rather
+    /// than a cancellation the caller or a decommission asked for, or a real fault.
+    /// </summary>
+    internal static bool IsTransientHealFailure(
+        Exception exception,
+        CancellationToken callerToken,
+        CancellationToken maintenanceToken) =>
+        exception switch
+        {
+            TimeoutException => true,
+            LatticeSaturatedException => true,
+            OperationCanceledException => !callerToken.IsCancellationRequested
+                && !maintenanceToken.IsCancellationRequested,
+            _ => false,
+        };
 
     /// <summary>
     /// Whether an in-progress heal still targets the current source, generation
@@ -167,6 +296,9 @@ internal sealed partial class ViewMaintainerGrain
         public HistoryRetentionPolicy HistoryPolicy { get; } = historyPolicy;
 
         public long HistoryNowTicks { get; } = historyNowTicks;
+
+        /// <summary>Whether the shadow generation tree has been cleared for this build.</summary>
+        public bool ShadowCleared { get; set; }
 
         /// <summary>The scanned source keys; <see langword="null"/> until the scan step has run.</summary>
         public string[]? Keys { get; set; }

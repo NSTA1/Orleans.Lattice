@@ -36,6 +36,10 @@ internal sealed class LineFeedOrderIndexGrain(ILatticeTagIndexFactory tagIndexes
     public async Task<int> TickAsync()
     {
         using var origin = LatticeSystemOrigin.Enter();
+
+        // A full walk of the orders tree is background work (#6596): its replays
+        // yield the permit gate to the line feed's own writes.
+        using var admission = LatticeReplayAdmissionContext.BeginBulkScope();
         var orders = GrainFactory.GetGrain<ILattice>(OrdersTree);
         if (!await orders.TreeExistsAsync())
         {
@@ -96,7 +100,11 @@ internal sealed class LineFeedOrderIndexer(IGrainFactory grains, IConfiguration 
             {
                 await grains.GetGrain<ILineFeedOrderIndexGrain>(LineFeedOrderIndexGrain.IndexName).TickAsync();
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            // Only the host's own shutdown ends the loop. Orleans also raises
+            // OperationCanceledException when a call expires mid-failover ("Message expired
+            // before placement"); letting that escape stops this silo's host (StopHost),
+            // taking down a survivor when a peer dies.
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogWarning(ex, "The line feed's order-status indexer tick failed; it retries on the next tick.");
             }

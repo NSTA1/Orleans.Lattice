@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Orleans.Lattice.Api.Operations;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Operations;
 
 namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
@@ -52,6 +54,59 @@ public static class ContractWait
             }
 
             await Task.Delay(Poll, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Waits until <paramref name="condition"/> holds on every running silo of
+    /// <paramref name="region"/>, each asked directly rather than through the gateway. State
+    /// that converges per silo - the authorization policy snapshot each silo rebuilds from the
+    /// cluster's policy epoch - is settled only once every silo agrees: one agreeing answer
+    /// through the gateway proves nothing about the silo the next call lands on.
+    /// </summary>
+    /// <param name="what">What is awaited, for the timeout's message.</param>
+    /// <param name="estate">The estate.</param>
+    /// <param name="user">The subject id each silo is asked as.</param>
+    /// <param name="condition">The condition, asked of one silo through its invoker.</param>
+    /// <param name="region">The region; <see cref="JourneyEstate.West"/> by default.</param>
+    /// <param name="timeout">The deadline; <see cref="DefaultTimeout"/> by default.</param>
+    /// <exception cref="TimeoutException">Some silo did not agree in time; the message names those that had not.</exception>
+    public static async Task UntilEverySiloAsync(
+        string what,
+        JourneyEstate estate,
+        string user,
+        Func<CallInvoker, Task<bool>> condition,
+        string region = JourneyEstate.West,
+        TimeSpan? timeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(estate);
+        ArgumentNullException.ThrowIfNull(condition);
+        var pending = new List<int>();
+        try
+        {
+            await UntilAsync(what + " on every silo", async () =>
+            {
+                var silos = estate.SiloInvokers(user, region);
+                if (silos.Count == 0)
+                {
+                    throw new InvalidOperationException($"No silo of region '{region}' is running to ask about {what}.");
+                }
+
+                pending.Clear();
+                foreach (var (silo, invoker) in silos)
+                {
+                    if (!await condition(invoker.Intercept(TransientReadRetryInterceptor.Instance)))
+                    {
+                        pending.Add(silo.Index);
+                    }
+                }
+
+                return pending.Count == 0;
+            }, timeout);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException($"{ex.Message} Silos not yet agreeing: {string.Join(", ", pending)}.", ex);
         }
     }
 
@@ -131,6 +186,96 @@ public static class ContractWait
 
             await Task.Delay(Poll);
         }
+    }
+
+    /// <summary>
+    /// Retries a read that ends in a failure state until it succeeds, while the cluster keeps
+    /// answering (#6638): after each failed <paramref name="attempt"/>, <paramref name="recover"/>
+    /// returns the reader to where it can try again and reports whether the cluster answered it.
+    /// The wait fails when nothing (neither an attempt nor a recovery) has been answered for
+    /// <paramref name="stall"/>, or when <paramref name="ceiling"/> has elapsed in all. Every
+    /// failed attempt is recorded in <see cref="ContractRetries"/>.
+    /// </summary>
+    /// <param name="what">What is read, for the timeout's message.</param>
+    /// <param name="attempt">One attempt: <see langword="null"/> on success, else the failure as the reader states it.</param>
+    /// <param name="recover">Readies the next attempt; whether the cluster answered it.</param>
+    /// <param name="stall">How long the cluster may go without answering.</param>
+    /// <param name="ceiling">The absolute deadline, however often the cluster answers.</param>
+    /// <exception cref="TimeoutException">The cluster stopped answering, or the ceiling passed.</exception>
+    public static Task UntilAnsweredAsync(
+        string what,
+        Func<Task<string?>> attempt,
+        Func<Task<bool>> recover,
+        TimeSpan stall,
+        TimeSpan ceiling)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        ArgumentNullException.ThrowIfNull(recover);
+        long answered = 0;
+        var attempts = 0;
+        string? failure = null;
+        return UntilAdvancingAsync(
+            what,
+            async () =>
+            {
+                attempts++;
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                failure = await attempt();
+                if (failure is null)
+                {
+                    return true;
+                }
+
+                ContractRetries.Record(what, timer.Elapsed, failure);
+                if (await recover())
+                {
+                    answered++;
+                }
+
+                return false;
+            },
+            () => answered,
+            stall,
+            ceiling,
+            () => $"{attempts} attempts, {answered} recoveries answered; the last failure: {failure}");
+    }
+
+    /// <summary>
+    /// Runs idempotent work that is a sequence of calls, again from its start on a transient
+    /// failure, while the cluster keeps answering its calls (#6642): <paramref name="pass"/>
+    /// re-reads state and makes the next call, reporting each call the cluster answered through
+    /// the callback it is given, and returns once the work is done. A transient failure in a pass
+    /// is recorded in <see cref="ContractRetries"/> and the pass is run again; a non-transient
+    /// failure propagates at once. The work fails when no call has been answered for
+    /// <paramref name="stall"/>, or when <paramref name="ceiling"/> has elapsed in all.
+    /// </summary>
+    /// <param name="what">The work, for the timeout's message.</param>
+    /// <param name="pass">One pass over the work; it calls its argument after each answered call.</param>
+    /// <param name="stall">How long the cluster may go without answering a call.</param>
+    /// <param name="ceiling">The absolute deadline, however often the cluster answers.</param>
+    /// <exception cref="TimeoutException">The cluster stopped answering, or the ceiling passed.</exception>
+    public static Task WhileAnsweringAsync(
+        string what,
+        Func<Action, Task> pass,
+        TimeSpan stall,
+        TimeSpan ceiling)
+    {
+        ArgumentNullException.ThrowIfNull(pass);
+        long answered = 0;
+        var passes = 0;
+        void Answered() => answered++;
+        return UntilAdvancingAsync(
+            what,
+            async () =>
+            {
+                passes++;
+                await pass(Answered);
+                return true;
+            },
+            () => answered,
+            stall,
+            ceiling,
+            () => $"{passes} passes, {answered} calls answered");
     }
 
     /// <summary>Polls a tracked operation until it is terminal, and requires it to have succeeded.</summary>
@@ -257,9 +402,29 @@ public static class ContractWait
     /// <param name="Ceiling">How long one continuous wait in <paramref name="Phase"/> may last.</param>
     /// <param name="Holder">
     /// Names the work being waited on, or returns <see langword="null"/> when it cannot be
-    /// identified; a transient gRPC failure counts as unidentified.
+    /// identified; a transient gRPC failure counts as unidentified. The name is the holder's
+    /// identity: a change in it starts a new wait, so it must not carry state that changes
+    /// while the same holder runs.
     /// </param>
-    public sealed record ExternalWait(string Phase, TimeSpan Ceiling, Func<Task<string?>> Holder);
+    /// <param name="Progress">
+    /// The holder's own progress, when the harness can observe it (#6593). Naming a holder
+    /// pauses the operation's stall check, so without this a holder that is itself stuck - a
+    /// resize retrying a failing phase forever - is waited on until <paramref name="Ceiling"/>,
+    /// and every restart of the wait restarts that clock. With it, a holder whose progress
+    /// signature has not changed for <see cref="HolderProgress.Stall"/> fails the wait at once,
+    /// naming the holder and the signature it is stuck at. <see langword="null"/> when the
+    /// holder's progress cannot be observed.
+    /// </param>
+    public sealed record ExternalWait(string Phase, TimeSpan Ceiling, Func<Task<string?>> Holder, HolderProgress? Progress = null);
+
+    /// <summary>The observable progress of an <see cref="ExternalWait"/>'s holder.</summary>
+    /// <param name="Signature">
+    /// The holder's progress as a comparable signature (its phase, completed units, and so on);
+    /// any change counts as the holder advancing. <see langword="null"/> when it cannot be read
+    /// this poll, which is neither an advance nor a regression.
+    /// </param>
+    /// <param name="Stall">How long the holder's signature may stay unchanged while the operation waits on it.</param>
+    public sealed record HolderProgress(Func<Task<string?>> Signature, TimeSpan Stall);
 
     /// <summary>Tracks one continuous <see cref="ExternalWait"/> and its holder.</summary>
     private sealed class ExternalWaitTracker(ExternalWait? wait)
@@ -267,6 +432,8 @@ public static class ContractWait
         private TimeSpan? _since;
         private string? _holder;
         private string? _lastHolder;
+        private string? _signature;
+        private TimeSpan _signatureAt;
 
         /// <summary>Whether the stall check is paused: the operation waits on a holder the harness has named.</summary>
         public bool Holding { get; private set; }
@@ -288,7 +455,9 @@ public static class ContractWait
             }
             catch (RpcException ex) when (IsTransient(ex.StatusCode))
             {
-                holder = null;
+                // An unreadable poll is not a change of holder: restarting the wait on it would
+                // restart the ceiling every time the estate is slow to answer (#6593).
+                holder = _since is null ? null : _holder;
             }
 
             _lastHolder = holder ?? _lastHolder;
@@ -297,6 +466,8 @@ public static class ContractWait
                 // A new wait, or one now on a different (or no longer named) holder, starts over.
                 _since = now;
                 _holder = holder;
+                _signature = null;
+                _signatureAt = now;
             }
 
             Holding = holder is not null;
@@ -305,11 +476,42 @@ public static class ContractWait
                 throw new TimeoutException(
                     $"Timed out after {now.TotalSeconds:0} seconds: {what} waited in {wait.Phase} for "
                     + $"{wait.Ceiling.TotalSeconds:0} seconds on {holder ?? "a holder the harness cannot name"}. "
-                    + $"Progress: {string.Join(", ", trajectory)}.");
+                    + $"Progress: {string.Join(", ", trajectory)}.{DescribeSignature()}");
+            }
+
+            if (holder is not null && wait.Progress is { } progress)
+            {
+                string? signature;
+                try
+                {
+                    signature = await progress.Signature();
+                }
+                catch (RpcException ex) when (IsTransient(ex.StatusCode))
+                {
+                    signature = null;
+                }
+
+                if (signature is not null && signature != _signature)
+                {
+                    _signature = signature;
+                    _signatureAt = now;
+                }
+
+                if (now - _signatureAt > progress.Stall)
+                {
+                    throw new TimeoutException(
+                        $"Timed out after {now.TotalSeconds:0} seconds: {what} waited in {wait.Phase} on {holder}, "
+                        + $"whose progress has not moved from {_signature ?? "an unreadable state"} for "
+                        + $"{(now - _signatureAt).TotalSeconds:0} seconds (stall window {progress.Stall.TotalSeconds:0} s), "
+                        + $"so the holder itself is stuck. Progress: {string.Join(", ", trajectory)}.");
+                }
             }
         }
 
-        public string Describe() => _lastHolder is null ? string.Empty : $"; last {wait!.Phase} holder: {_lastHolder}";
+        public string Describe() =>
+            (_lastHolder is null ? string.Empty : $"; last {wait!.Phase} holder: {_lastHolder}") + DescribeSignature();
+
+        private string DescribeSignature() => _signature is null ? string.Empty : $"; holder progress: {_signature}";
     }
 
     /// <summary>
@@ -370,6 +572,67 @@ public static class ContractWait
         }, timeout);
         return result;
     }
+
+    /// <summary>How long a <see cref="ReadWhileAnsweringAsync{T}"/> read may go without the cluster answering it.</summary>
+    public static readonly TimeSpan ReadStall = TimeSpan.FromMinutes(3);
+
+    /// <summary>The absolute deadline of a <see cref="ReadWhileAnsweringAsync{T}"/> read, however often the cluster answers.</summary>
+    public static readonly TimeSpan ReadCeiling = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Reads one idempotent value, again on a transient failure, while the cluster keeps answering
+    /// the read (#6667). Under a brownout the backup store refuses reads with storage
+    /// back-pressure (<c>ResourceExhausted</c>, "the backup store is busy") for longer than the
+    /// read interceptor's fixed retry budget, although it answers every one. Such an answered
+    /// refusal restarts the stall clock; a read cut off by a deadline, or one that never reaches
+    /// the store (<c>Unavailable</c>), is retried but is no answer and leaves the stall clock
+    /// where it was. A non-transient failure propagates at once. The read fails when it has not
+    /// been answered for <paramref name="stall"/>, or when <paramref name="ceiling"/> has elapsed.
+    /// </summary>
+    /// <typeparam name="T">The value read.</typeparam>
+    /// <param name="what">What is read, for retries and the timeout's message.</param>
+    /// <param name="read">The read; it must be side-effect free.</param>
+    /// <param name="stall">How long the read may go unanswered; <see cref="ReadStall"/> by default.</param>
+    /// <param name="ceiling">The absolute deadline; <see cref="ReadCeiling"/> by default.</param>
+    /// <returns>The value the read returned.</returns>
+    /// <exception cref="TimeoutException">The read went unanswered for the stall window, or ran past the ceiling.</exception>
+    public static async Task<T> ReadWhileAnsweringAsync<T>(string what, Func<Task<T>> read, TimeSpan? stall = null, TimeSpan? ceiling = null)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        T result = default!;
+        long refusals = 0;
+        var attempts = 0;
+        await UntilAdvancingAsync(
+            what,
+            async () =>
+            {
+                attempts++;
+                try
+                {
+                    result = await read();
+                    return true;
+                }
+                catch (RpcException ex) when (IsAnsweredRefusal(ex.StatusCode))
+                {
+                    refusals++;
+                    throw;
+                }
+            },
+            () => refusals,
+            stall ?? ReadStall,
+            ceiling ?? ReadCeiling,
+            () => $"{attempts} attempts, {refusals} answered with a transient refusal");
+        return result;
+    }
+
+    /// <summary>
+    /// Whether a transient failure is the cluster's answer, a refusal it chose to make (storage
+    /// back-pressure, an aborted conflict), rather than a call that never reached it or was cut
+    /// off by a deadline.
+    /// </summary>
+    /// <param name="code">The status code.</param>
+    public static bool IsAnsweredRefusal(StatusCode code) =>
+        code is StatusCode.ResourceExhausted or StatusCode.Aborted;
 
     /// <summary>Whether a gRPC status is one a retry may clear: the estate settling, not a refusal.</summary>
     /// <param name="code">The status code.</param>

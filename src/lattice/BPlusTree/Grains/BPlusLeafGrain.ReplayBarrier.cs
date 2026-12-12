@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -73,6 +74,20 @@ internal sealed partial class BPlusLeafGrain
     /// (<see cref="ClearGrainStateAsync"/>, <see cref="RebuildProjectionFromWalAsync"/>).
     /// </summary>
     private CancellationTokenSource? _replayBarrierCts;
+
+    /// <summary>
+    /// <see cref="Stopwatch.GetTimestamp"/> when the current replay was armed, so a
+    /// request whose wait budget fires can tell a replay merely queued behind a busy
+    /// permit gate from one parked for many budgets (issue #6447).
+    /// </summary>
+    private long _replayBarrierArmedAt;
+
+    /// <summary>
+    /// How many <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> periods a
+    /// replay may stay pending before a request whose budget fires abandons it and
+    /// lets the next request re-arm it (issue #6447).
+    /// </summary>
+    internal const int ReplayBarrierAbandonMultiple = 4;
 
     /// <summary>
     /// Set when the replay has been deliberately retired for the remainder of this
@@ -266,6 +281,7 @@ internal sealed partial class BPlusLeafGrain
         var cts = new CancellationTokenSource();
         _replayBarrierCts = cts;
         _replayRetainedSignal = null;
+        _replayBarrierArmedAt = Stopwatch.GetTimestamp();
 
         // Until this replay's start decision anchors the cache - a snapshot
         // rehydrate, a pre-populated cache, or a converged cold rebuild - the
@@ -298,7 +314,13 @@ internal sealed partial class BPlusLeafGrain
     /// A <see cref="ValueTask"/> rather than a <see cref="Task"/> so the satisfied
     /// path - which is every call after the first replay - allocates nothing.
     /// </remarks>
-    private ValueTask AwaitReplayBarrierAsync()
+    /// <param name="refuseWhileParkedForPermit">
+    /// True for a range read (issue #6523): a scan walks cold leaves one after
+    /// another, so waiting inline at each for a replay parked in the permit queue
+    /// compounds into a non-retryable caller timeout. Such a read is refused fast
+    /// instead. Every other entry point keeps the single bounded wait.
+    /// </param>
+    private ValueTask AwaitReplayBarrierAsync(bool refuseWhileParkedForPermit = false)
     {
         // A leaf with no state row that was not reached through a path creating
         // it may be one whose row was lost, and has nothing to serve but an empty
@@ -312,7 +334,7 @@ internal sealed partial class BPlusLeafGrain
         if (_replayBarrierSatisfied || _replayBarrierRetired || !_replayBarrierArmed)
             return ValueTask.CompletedTask;
 
-        return new ValueTask(JoinReplayBarrierAsync());
+        return new ValueTask(JoinReplayBarrierAsync(refuseWhileParkedForPermit));
     }
 
     /// <summary>
@@ -320,8 +342,12 @@ internal sealed partial class BPlusLeafGrain
     /// is not armed, waits for it, and - on a failure - disarms it so the next
     /// request re-attempts rather than inheriting a dead barrier.
     /// </summary>
-    private async Task JoinReplayBarrierAsync()
+    private async Task JoinReplayBarrierAsync(bool refuseWhileParkedForPermit)
     {
+        // Read before the barrier is captured, so no await separates the
+        // capture from the wait (issue #6447).
+        var budget = (await GetOptionsAsync()).LeafReplayBarrierWaitBudget;
+
         EnsureReplayStarted();
 
         var barrier = _replayBarrier;
@@ -333,6 +359,34 @@ internal sealed partial class BPlusLeafGrain
         // and the barrier stays armed so the replay keeps its place.
         if (_replayRetention is { } retained)
             throw retained.Create();
+
+        // Issue #6523. A range read refuses an ordinary replay parked in the
+        // permit queue too: waiting for it inline holds this non-reentrant turn,
+        // and a range walk visiting several such leaves in sequence outlives
+        // its caller's deadline and fails as a non-retryable timeout. A point
+        // read waits once, within its budget, as before.
+        if (refuseWhileParkedForPermit && _replayParkedForPermit)
+            throw CreateParkedForPermitRefusal();
+
+        // Issue #6691. The same holds for an ADMITTED replay that is stalled - a
+        // WAL slice read failing at its deadline under storage back-pressure. A
+        // replay already pending for a whole wait budget has had a caller wait it
+        // out; another inline wait would only repeat that, once per cold leaf and
+        // once per retry of the walk, so a range read is refused at once.
+        if (refuseWhileParkedForPermit && !barrier.IsCompleted
+            && Stopwatch.GetElapsedTime(_replayBarrierArmedAt) is var stalledFor && stalledFor >= budget)
+        {
+            // Keep the abandon rule a waiting request would have applied, so a
+            // range-only workload still re-arms a replay parked for good.
+            var abandonStalled = stalledFor >= budget * ReplayBarrierAbandonMultiple;
+            if (abandonStalled)
+            {
+                _replayBarrier = null;
+                CancelReplayBarrier();
+            }
+
+            throw CreateStalledReplayRefusal(stalledFor, abandonStalled);
+        }
 
         // Wait on the barrier's OWN cancellation token rather than on the replay
         // task alone. Awaiting the task by itself makes acceptance criterion 3 -
@@ -358,20 +412,62 @@ internal sealed partial class BPlusLeafGrain
             cancellation = new CancellationToken(canceled: true);
         }
 
+        // Issue #6447. The activation-lifetime token alone leaves the wait
+        // unbounded: a replay parked in its permit wait parks this request, and,
+        // because leaf calls do not interleave, every request queued behind it,
+        // for as long as the activation lives. The budget bounds each request.
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        budgetCts.CancelAfter(budget);
+
         RetainedReplayRefusal? retainedWhileWaiting = null;
+        var parkedWhileWaiting = false;
         try
         {
             using var awaitDiag = AwaitDiagnostics.Begin("leaf.replay-wait", context.GrainId, "tree=" + state.State.TreeId);
 
-            // Woken as well when the replay becomes retained, so a caller already
-            // waiting is refused at once rather than waiting out the retention.
+            // Woken as well when the replay becomes retained, or parks in the
+            // permit queue (issue #6523), so a caller already waiting is refused
+            // at once rather than waiting out the queue.
             var retainedSignal = (_replayRetainedSignal ??= new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-            var first = await Task.WhenAny(barrier, retainedSignal).WaitAsync(cancellation);
+            var first = await Task.WhenAny(barrier, retainedSignal).WaitAsync(budgetCts.Token);
             if (!ReferenceEquals(first, barrier) && _replayRetention is { } retainedNow)
                 retainedWhileWaiting = retainedNow;
+            else if (!ReferenceEquals(first, barrier) && refuseWhileParkedForPermit && _replayParkedForPermit)
+                parkedWhileWaiting = true;
             else
-                await barrier.WaitAsync(cancellation);
+                await barrier.WaitAsync(budgetCts.Token);
+        }
+        catch (OperationCanceledException ex) when (!cancellation.IsCancellationRequested && budgetCts.IsCancellationRequested)
+        {
+            // The budget fired, not the activation-lifetime token. The request
+            // fails; the replay keeps running and keeps its gate position, because
+            // cancelling a replay that is merely queued behind a busy gate would
+            // send it to the back of the queue on every expiry and could starve it
+            // for ever. Only a replay pending for longer than
+            // ReplayBarrierAbandonMultiple budgets is treated as parked: it is
+            // cancelled and disarmed so the next request arms a fresh one. Replay
+            // application is idempotent, so the abandoned attempt costs only work.
+            var pending = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
+            var abandoned = ReferenceEquals(_replayBarrier, barrier)
+                && pending >= budget * ReplayBarrierAbandonMultiple;
+            if (abandoned)
+            {
+                _replayBarrier = null;
+                CancelReplayBarrier();
+            }
+
+            // Issue #6691. A range read surfaces the expiry as retryable
+            // saturation: the read is side-effect free, so the refusal is safe to
+            // retry, whereas a timeout reaches the client as an unknown outcome.
+            if (refuseWhileParkedForPermit)
+                throw CreateStalledReplayRefusal(pending, abandoned);
+
+            throw new TimeoutException(
+                $"Leaf '{context.GrainId}' of tree '{state.State.TreeId}' waited longer than {budget} " +
+                $"(LeafReplayBarrierWaitBudget) for its WAL replay, pending for {pending}" +
+                (abandoned ? "; the replay was abandoned and the next request re-arms it." : "; the replay is still running."),
+                ex);
         }
         catch
         {
@@ -394,6 +490,40 @@ internal sealed partial class BPlusLeafGrain
             if (ReferenceEquals(_replayBarrier, barrier))
                 _replayBarrier = null;
 
+            // Issue #6447. A slice read that outlived its per-read deadline is a
+            // transient stall of the WAL path, not a replay fault: surface it as
+            // retriable saturation. The deadline exception is internal and
+            // unserializable, so its text is folded in rather than nested.
+            if (barrier.Exception?.InnerException is ReplaySliceReadDeadlineExceededException deadlineExceeded)
+            {
+                throw new LatticeSaturatedException(
+                    $"Leaf '{context.GrainId}' could not complete its WAL replay: {deadlineExceeded.Message} " +
+                    "The next request re-arms the replay.",
+                    state.State.TreeId ?? string.Empty,
+                    LatticeSaturationSource.ReplayPermitAdmission);
+            }
+
+            // Issue #6497. After a silo loss the replay's dependency calls (the
+            // snapshot load, the coordinator reads) fail on activations cancelled
+            // or stranded on the dead silo. That is the same transient condition:
+            // the barrier is already disarmed, so surface retriable saturation and
+            // let the next request re-arm at once rather than failing as Internal.
+            // On a stopping host the cancelled surface is deliberate (the stop
+            // routing latch short-circuits the replay), so it is kept as is.
+            if (!cancellation.IsCancellationRequested
+                && ResolveStopRoutingLatch()?.IsStopping != true
+                && (barrier.IsCanceled || IsTransientReplayDependencyFault(barrier.Exception?.InnerException)))
+            {
+                var cause = barrier.Exception?.InnerException is { } fault
+                    ? DescribeTransientReplayDependencyFault(fault)
+                    : "a dependency call was cancelled";
+                throw new LatticeSaturatedException(
+                    $"Leaf '{context.GrainId}' could not complete its WAL replay: {cause}. " +
+                    "The next request re-arms the replay.",
+                    state.State.TreeId ?? string.Empty,
+                    LatticeSaturationSource.ReplayPermitAdmission);
+            }
+
             // Fails THIS REQUEST and leaves the activation usable (#2871
             // acceptance criterion 3).
             throw;
@@ -402,6 +532,82 @@ internal sealed partial class BPlusLeafGrain
         // Outside the disarming catch: a retained replay is still the live one.
         if (retainedWhileWaiting is not null)
             throw retainedWhileWaiting.Create();
+
+        // Likewise a replay that parked in the permit queue keeps its place.
+        if (parkedWhileWaiting)
+            throw CreateParkedForPermitRefusal();
+    }
+
+    /// <summary>
+    /// Records that this activation's replay is parked waiting for a gate
+    /// permit, and refuses every caller already waiting on its barrier
+    /// (issue #6523). Cleared when the permit wait ends.
+    /// </summary>
+    private void MarkReplayParkedForPermit()
+    {
+        if (_replayParkedForPermit)
+            return;
+
+        _replayParkedForPermit = true;
+        var signal = _replayRetainedSignal;
+        _replayRetainedSignal = null;
+        signal?.TrySetResult();
+    }
+
+    /// <summary>
+    /// The retryable refusal a caller receives while this activation's replay
+    /// is parked in the replay permit queue (issue #6523).
+    /// </summary>
+    private LatticeSaturatedException CreateParkedForPermitRefusal()
+        => new(
+            $"Leaf {context.GrainId} is cold and its WAL replay is queued for a replay permit; " +
+            "refusing rather than holding the leaf turn until it is admitted. Retry with backoff.",
+            state.State.TreeId ?? string.Empty,
+            LatticeSaturationSource.ReplayPermitAdmission);
+
+    /// <summary>
+    /// The retryable refusal a range read receives when this activation's
+    /// admitted replay has been pending for at least one
+    /// <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> (issue #6691).
+    /// </summary>
+    private LatticeSaturatedException CreateStalledReplayRefusal(TimeSpan pending, bool abandoned)
+        => new(
+            $"Leaf {context.GrainId} is cold and its WAL replay has been pending for {pending} " +
+            "(LeafReplayBarrierWaitBudget exceeded)" +
+            (abandoned ? "; the replay was abandoned and the next request re-arms it. " : "; the replay is still running. ") +
+            "Refusing the range read rather than holding the leaf turn. Retry with backoff.",
+            state.State.TreeId ?? string.Empty,
+            LatticeSaturationSource.ReplayPermitAdmission);
+
+    /// <summary>
+    /// True when a replay fault is a dependency call that failed because its
+    /// target activation was cancelled or stranded on a lost silo (issue #6497):
+    /// a foreign <see cref="OperationCanceledException"/>, or the Orleans
+    /// silo-churn rejections <see cref="ShardActivationRetry.IsTransientSiloChurn"/>
+    /// recognises, anywhere in the inner chain. A snapshot load wrapped in
+    /// <see cref="LeafSnapshotUnavailableException"/> qualifies through its inner
+    /// exception; the replay still fails closed, only the surface changes.
+    /// </summary>
+    internal static bool IsTransientReplayDependencyFault(Exception? fault)
+    {
+        if (fault is null)
+            return false;
+
+        for (var e = fault; e is not null; e = e.InnerException)
+        {
+            if (e is OperationCanceledException)
+                return true;
+        }
+
+        return ShardActivationRetry.IsTransientSiloChurn(fault);
+    }
+
+    private static string DescribeTransientReplayDependencyFault(Exception fault)
+    {
+        var innermost = fault;
+        while (innermost.InnerException is not null)
+            innermost = innermost.InnerException;
+        return $"a dependency call failed transiently ({innermost.GetType().Name}: {innermost.Message})";
     }
 
     /// <summary>
@@ -492,14 +698,28 @@ internal sealed partial class BPlusLeafGrain
             {
                 if (ShouldLogCursorPublishFailure())
                 {
-                    ResolveLogger()?.LogWarning(
-                        ex,
-                        "Deferred WAL replay failed for leaf {GrainId} on tree {TreeId}. The activation is still alive and "
-                        + "metadata getters continue to answer, so this failure is NOT visible as an activation failure; the "
-                        + "symptom is that data operations on this leaf fail until a replay succeeds. The barrier is re-armed on "
-                        + "the next data operation or the next WAL GC touch.",
-                        context.GrainId,
-                        treeId);
+                    if (IsTransientReplayDependencyFault(ex))
+                    {
+                        // Issue #6497: a dependency stranded on a lost silo is
+                        // expected churn, recovered by the next re-arm.
+                        ResolveLogger()?.LogInformation(
+                            "Deferred WAL replay for leaf {GrainId} on tree {TreeId} failed transiently ({Fault}); "
+                            + "the next data operation re-arms it.",
+                            context.GrainId,
+                            treeId,
+                            ex.GetBaseException().GetType().Name);
+                    }
+                    else
+                    {
+                        ResolveLogger()?.LogWarning(
+                            ex,
+                            "Deferred WAL replay failed for leaf {GrainId} on tree {TreeId}. The activation is still alive and "
+                            + "metadata getters continue to answer, so this failure is NOT visible as an activation failure; the "
+                            + "symptom is that data operations on this leaf fail until a replay succeeds. The barrier is re-armed on "
+                            + "the next data operation or the next WAL GC touch.",
+                            context.GrainId,
+                            treeId);
+                    }
                 }
             }
             catch

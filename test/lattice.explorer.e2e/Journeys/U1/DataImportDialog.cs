@@ -97,4 +97,11 @@ internal sealed class DataImportDialog(IPage page, string tree)
     /// <summary>The committed count the dialog reports.</summary>
     public async Task<long> CommittedAsync() =>
         long.Parse((await Committed.GetAttributeAsync("data-lt-import-committed"))!, System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Whether a finished run abandoned a write the cluster had not answered, so the tree may hold
+    /// more than <see cref="CommittedAsync"/> reports (#6673).
+    /// </summary>
+    public async Task<bool> OutcomeUnknownAsync() =>
+        await Result.GetAttributeAsync("data-lt-import-outcome") == "unknown";
 }

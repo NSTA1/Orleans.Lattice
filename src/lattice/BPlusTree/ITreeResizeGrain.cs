@@ -25,6 +25,8 @@ internal interface ITreeResizeGrain : IGrainWithStringKey
     /// The copy holds no alias reservation while it is filled and held, so a
     /// schema remediation or other alias operation is not blocked by it; the
     /// reservation is taken at cutover by <see cref="CompleteBootstrapCopyAsync"/>.
+    /// Throws <see cref="InvalidOperationException"/> while an abort requested by
+    /// <see cref="RequestBootstrapCopyAbortAsync"/> is still unwinding.
     /// </summary>
     Task<string> BeginBootstrapCopyAsync(string operationId);
 
@@ -36,6 +38,17 @@ internal interface ITreeResizeGrain : IGrainWithStringKey
     Task<bool> IsBootstrapCopyReadyAsync(string operationId);
 
     /// <summary>
+    /// Records how many snapshot entries the bootstrap coordinator has applied to
+    /// the bootstrap copy <paramref name="operationId"/>, so
+    /// <see cref="GetProgressAsync"/> reports the drain as progress while the copy
+    /// is held and its shard-copy count no longer moves (issue #6577). Held in
+    /// memory only and ignored unless <paramref name="operationId"/> names the
+    /// bootstrap copy in progress.
+    /// </summary>
+    [AlwaysInterleave]
+    Task ReportBootstrapProgressAsync(string operationId, long entriesApplied);
+
+    /// <summary>
     /// Returns the destination of an active bootstrap copy so replication
     /// applies arriving while the copy is held can join the staged view.
     /// </summary>
@@ -43,20 +56,63 @@ internal interface ITreeResizeGrain : IGrainWithStringKey
     Task<string?> GetBootstrapCopyTreeIdAsync();
 
     /// <summary>
-    /// Releases the bootstrap hold and performs the alias cutover. Idempotent
+    /// Returns the operation id of a bootstrap copy that is in progress and not yet
+    /// cut over - filling, draining, or held before its alias swap - otherwise
+    /// <see langword="null"/>. An alias operation that would swap the tree defers
+    /// while this is non-null, because a swap landing under the copy supersedes it
+    /// and fails the replication bootstrap handoff (issue #6490).
+    /// </summary>
+    [AlwaysInterleave]
+    Task<string?> GetHeldBootstrapCopyOperationIdAsync();
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="physicalTreeId"/> is the
+    /// tree the most recent replication bootstrap copy of this tree cut the alias
+    /// over to. The record outlives the copy's resize, so the answer holds after the
+    /// copy has fully completed. An alias operation that deferred to the
+    /// copy (issue #6490) uses this to tell the bootstrap's publication - which it
+    /// must rebuild over - from a supersession by an administrator (issue #6390).
+    /// </summary>
+    [AlwaysInterleave]
+    Task<bool> IsBootstrapCopyCutoverTreeAsync(string physicalTreeId);
+
+    /// <summary>
+    /// Releases the bootstrap hold and persists the alias cutover. Idempotent
     /// for the same operation id. Takes the tree's alias reservation first and
     /// throws <see cref="LatticeAliasOperationInProgressException"/>, leaving the
     /// copy held so the call can be retried, while another alias operation holds
     /// it. Throws <see cref="InvalidOperationException"/> when the alias was
-    /// moved during the copy, because the copy no longer reflects the live tree.
+    /// moved during the copy, because the copy no longer reflects the live tree,
+    /// or while an abort of the copy is pending. The alias swap, the old copy's
+    /// rejection and its cleanup are carried out by the resize phase loop, not on
+    /// this call (issue #6467), so a caller polls until the logical tree resolves
+    /// to the copy; <see cref="RunResizePassAsync"/> drives them to completion
+    /// synchronously instead.
     /// </summary>
     Task CompleteBootstrapCopyAsync(string operationId);
 
     /// <summary>
-    /// Discards a bootstrap copy before alias cutover, leaving the original tree
-    /// authoritative and readable.
+    /// Requests that a bootstrap copy be discarded before alias cutover, leaving
+    /// the original tree authoritative and readable. Equivalent to
+    /// <see cref="RequestBootstrapCopyAbortAsync"/> with its result ignored: the
+    /// discard is carried out by the resize phase loop, not on this call.
     /// </summary>
     Task AbortBootstrapCopyAsync(string operationId);
+
+    /// <summary>
+    /// Requests that a bootstrap copy be discarded before alias cutover. The
+    /// discard is recorded as an undo intent and carried out by the resize phase
+    /// loop, so a slow snapshot abort never holds this grain's turn (issue #6444).
+    /// Returns <see langword="true"/> once the copy is discarded and
+    /// <see langword="false"/> while the abort is accepted but still pending;
+    /// repeating the call while pending is a no-op, so a caller polls until it
+    /// returns <see langword="true"/>. While the abort is pending,
+    /// <see cref="BeginBootstrapCopyAsync"/> and <see cref="CompleteBootstrapCopyAsync"/>
+    /// throw <see cref="InvalidOperationException"/>. Throws
+    /// <see cref="InvalidOperationException"/> when the operation id does not match,
+    /// when the copy has already been cut over, or when the discard failed.
+    /// </summary>
+    Task<bool> RequestBootstrapCopyAbortAsync(string operationId);
 
     /// <summary>
     /// Initiates a resize of the tree. An offline snapshot is taken to a new

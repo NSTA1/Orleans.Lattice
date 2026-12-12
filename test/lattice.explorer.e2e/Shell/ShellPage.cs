@@ -68,6 +68,26 @@ public sealed partial class ShellPage
     /// <summary>The toast messages on screen.</summary>
     public ILocator Toasts => Page.Locator(".lt-toast .lt-toast__message");
 
+    /// <summary>
+    /// Dismisses every toast on screen. Below the compact breakpoint a toast overlays the
+    /// content and intercepts clicks on the controls beneath it.
+    /// </summary>
+    public async Task DismissToastsAsync()
+    {
+        var dismiss = Page.Locator(".lt-toasts .lt-toast").GetByRole(AriaRole.Button);
+        for (var count = await dismiss.CountAsync(); count > 0; count = await dismiss.CountAsync())
+        {
+            try
+            {
+                await dismiss.First.ClickAsync(new() { Timeout = 5_000 });
+            }
+            catch (PlaywrightException)
+            {
+                // The toast expired on its own between the count and the click.
+            }
+        }
+    }
+
     /// <summary>The live region's latest announcement: read by a screen reader, never drawn.</summary>
     public ILocator Announcement => Page.Locator(".lt-toasts > .lt-visually-hidden");
 
@@ -97,9 +117,15 @@ public sealed partial class ShellPage
     /// <param name="path">A head-relative path, such as <c>/data</c>.</param>
     public Task GotoAsync(string path) => JourneyBrowser.GotoAsync(Page, path);
 
-    /// <summary>Waits for the page's heading to read <paramref name="heading"/>.</summary>
+    /// <summary>
+    /// Waits for the page's heading to read <paramref name="heading"/>, within
+    /// <see cref="Journeys.PanelSettled.Bound"/>: a page draws its heading once the server reads
+    /// behind its first render end, which a contended estate can hold past Playwright's 5 s
+    /// assertion default even after the circuit is interactive.
+    /// </summary>
     /// <param name="heading">The heading text.</param>
-    public Task ExpectHeadingAsync(string heading) => Expect(Heading).ToHaveTextAsync(heading);
+    public Task ExpectHeadingAsync(string heading)
+        => Expect(Heading).ToHaveTextAsync(heading, new() { Timeout = Journeys.PanelSettled.BoundMs });
 
     /// <summary>
     /// Activates <paramref name="control"/>, which leaves the current document (a form post and
@@ -269,20 +295,56 @@ public sealed partial class ShellPage
     /// <c>Sign-in required</c>, <c>Disconnected</c>, ...): in the header, or in the <b>Menu</b>
     /// sheet when compact.
     /// </summary>
+    /// <remarks>
+    /// <c>Connected</c> is awaited by progress, not by one fixed deadline (#6646): while the
+    /// indicator reads <c>Connecting</c> or <c>Reconnecting</c> and the page keeps answering, the
+    /// wait goes on (see <see cref="ConnectionWait"/>), and a terminal state fails it at once.
+    /// Any other state is asserted as before.
+    /// </remarks>
     /// <param name="state">The status in words, or a pattern for it.</param>
     public async Task ExpectConnectionAsync(string state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        if (await IsCompactAsync())
+        var compact = await IsCompactAsync();
+        if (compact)
         {
             await OpenMenuAsync();
-            await Expect(MenuSheet.GetByRole(AriaRole.Region, new() { Name = "Connection" }).GetByRole(AriaRole.Status).First).ToContainTextAsync(state);
-            await CloseMenuAsync();
-            return;
         }
 
-        await Expect(Banner.GetByRole(AriaRole.Status).First).ToContainTextAsync(state);
+        var indicator = compact
+            ? MenuSheet.GetByRole(AriaRole.Region, new() { Name = "Connection" }).GetByRole(AriaRole.Status).First
+            : Banner.GetByRole(AriaRole.Status).First;
+        if (state == ConnectionWait.Connected)
+        {
+            await ConnectionWait.UntilConnectedAsync(
+                compact ? "in the Menu sheet" : "in the header",
+                async () =>
+                {
+                    try
+                    {
+                        return await indicator.TextContentAsync(new() { Timeout = IndicatorReadMs }) ?? string.Empty;
+                    }
+                    catch (PlaywrightException)
+                    {
+                        return null;
+                    }
+                },
+                ConnectionWait.Stall,
+                ConnectionWait.Ceiling);
+        }
+        else
+        {
+            await Expect(indicator).ToContainTextAsync(state);
+        }
+
+        if (compact)
+        {
+            await CloseMenuAsync();
+        }
     }
+
+    // One read of the indicator: a page that cannot answer it in this long counts as not answering.
+    private const float IndicatorReadMs = 10_000;
 
     // ----- The compact sheets -----
 

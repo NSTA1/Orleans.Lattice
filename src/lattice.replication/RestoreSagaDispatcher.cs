@@ -4,6 +4,8 @@ using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Orleans.Lattice.Backup;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Replication.Grains;
 
 namespace Orleans.Lattice.Replication;
@@ -170,7 +172,9 @@ internal sealed class RestoreSagaDispatcher(
 
         var coordinator = grainFactory.GetGrain<ICrossClusterSagaCoordinatorGrain>(sagaId);
         var outcome = await RunSagaAsync(
-            coordinator, sagaId, participants, targetTree, request.BackupId, self, setId: null, cancellationToken);
+            coordinator, sagaId, participants, targetTree, request.BackupId, self, setId: null,
+            ct => IsCutoverLiveAsync(request.BackupId, targetTree, ct),
+            cancellationToken);
 
         if (outcome != CrossClusterSagaOutcome.Committed)
         {
@@ -181,20 +185,273 @@ internal sealed class RestoreSagaDispatcher(
         }
 
         // Return the local cluster's build/commit result so the public restore
-        // surface is unchanged. If a reactivation dropped the in-memory cache,
-        // synthesize an equivalent committed shadow-cutover summary.
+        // surface is unchanged. The participant caches it only on the silo hosting
+        // its activation, so when this silo does not hold it (another silo built it,
+        // or a reactivation dropped it) the result is resolved from the registry.
         if (localParticipant.TryGetLocalResult(sagaId, out var local) && local is not null)
         {
             return local;
         }
 
+        return await ResolveCommittedResultAsync(
+            request.BackupId, targetTree, sagaId, report.ManifestChain, cancellationToken);
+    }
+
+    /// <summary>
+    /// Resolves the committed shadow-cutover result of a coordinated restore of
+    /// <paramref name="targetTree"/> from server-held state, for a silo that does
+    /// not hold the participant's in-memory result (#6368). The shadow id is
+    /// re-derived deterministically, exactly as the participant derived it, and the
+    /// copy the commit replaced is read from the revert target the commit stamped
+    /// on that shadow's registry entry. When either cannot be established - the
+    /// shadow is not registered as a restore copy of this tree, carries no revert
+    /// target, or is already final - the result fails closed: it carries no
+    /// physical ids, so it can never be reverted.
+    /// </summary>
+    private async Task<LatticeRestoreResult> ResolveCommittedResultAsync(
+        string backupId,
+        string targetTree,
+        string sagaId,
+        IReadOnlyList<string> manifestChain,
+        CancellationToken cancellationToken)
+    {
+        string? shadowId = null;
+        string? previousId = null;
+        try
+        {
+            if (await TryResolveLiveCutoverAsync(backupId, targetTree, cancellationToken) is { } live)
+            {
+                shadowId = live.ShadowId;
+                previousId = live.PreviousId;
+            }
+            else
+            {
+                logger.LogWarning(
+                    "Coordinated restore saga '{SagaId}' committed tree '{TargetTree}', but its revert target " +
+                    "could not be established on this silo; the result is reported as not revertable.",
+                    sagaId, targetTree);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex,
+                "Coordinated restore saga '{SagaId}' committed tree '{TargetTree}', but resolving its revert " +
+                "target failed; the result is reported as not revertable.",
+                sagaId, targetTree);
+        }
+
         return new LatticeRestoreResult(
-            backupId: request.BackupId,
+            backupId: backupId,
             targetTreeId: targetTree,
             mode: LatticeRestoreMode.ShadowCutover,
             operationId: sagaId,
-            manifestChain: report.ManifestChain,
-            entriesApplied: 0);
+            manifestChain: manifestChain,
+            entriesApplied: 0,
+            shadowPhysicalTreeId: shadowId,
+            previousPhysicalTreeId: previousId);
+    }
+
+    /// <summary>
+    /// Reads the registry entry of the shadow a coordinated restore of
+    /// <paramref name="backupId"/> into <paramref name="targetTree"/> builds (the id
+    /// is derived exactly as the participant derives it) and returns that shadow and
+    /// the copy its commit replaced while the cutover still stands: the shadow is
+    /// registered as a restore copy of the target, is not final, and still carries
+    /// its revert target. Returns <c>null</c> when the cutover does not stand - it
+    /// was reverted (which clears the revert target), finalized, or never happened.
+    /// </summary>
+    private async Task<(string ShadowId, string PreviousId)?> TryResolveLiveCutoverAsync(
+        string backupId, string targetTree, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var candidate = engine!.ResolveShadowTreeId(new LatticeRestoreRequest(
+            backupId: backupId,
+            targetTreeId: targetTree,
+            scope: null,
+            mode: LatticeRestoreMode.ShadowCutover));
+        TreeRegistryEntry? entry;
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            entry = await grainFactory.GetLatticeRegistry().GetEntryAsync(candidate);
+        }
+
+        if (entry is { RestoreFinal: false, RestoreRevertPhysicalTreeId: { Length: > 0 } revertTarget }
+            && string.Equals(entry.RestoreShadowOfTreeId, targetTree, StringComparison.Ordinal))
+        {
+            return (candidate, revertTarget);
+        }
+
+        return null;
+    }
+
+    private async Task<bool> IsCutoverLiveAsync(string backupId, string targetTree, CancellationToken cancellationToken) =>
+        await TryResolveLiveCutoverAsync(backupId, targetTree, cancellationToken) is not null;
+
+    /// <summary>
+    /// Retires a finished verdict that no longer describes the tree, so the saga
+    /// runs again instead of re-attaching to it (#6383). Saga ids are derived from
+    /// the backup and target, so restoring the same backup into the same tree after
+    /// a revert lands on the coordinator that recorded the first, now undone,
+    /// restore; re-attaching would report that stale commit (and a result with no
+    /// revert target) without restoring anything. A committed verdict is retired
+    /// only when <paramref name="isCutoverLive"/> confirms its cutover no longer
+    /// stands; an aborted verdict was compensated, so a new attempt is always
+    /// correct. A saga in flight, a committed one whose cutover still stands, or a
+    /// check that fails is left alone, which keeps a retried dispatch idempotent.
+    /// </summary>
+    private async Task<bool> RetireStaleVerdictAsync(
+        ICrossClusterSagaCoordinatorGrain coordinator,
+        string sagaId,
+        CrossClusterSagaStatus status,
+        Func<CancellationToken, Task<bool>> isCutoverLive,
+        CancellationToken cancellationToken)
+    {
+        if (status.Phase != CrossClusterSagaPhase.Completed)
+        {
+            return false;
+        }
+
+        if (status.Outcome == CrossClusterSagaOutcome.Committed)
+        {
+            bool live;
+            try
+            {
+                live = await isCutoverLive(cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex,
+                    "Could not establish whether committed restore saga '{SagaId}' still stands; re-attaching.",
+                    sagaId);
+                return false;
+            }
+
+            if (live)
+            {
+                return false;
+            }
+        }
+
+        if (!await RetireCompletedAsync(coordinator, sagaId, cancellationToken))
+        {
+            return false;
+        }
+
+        logger.LogInformation(
+            "Restore saga '{SagaId}' had completed ({Outcome}) but its effect no longer stands; " +
+            "starting a new run.",
+            sagaId, status.Outcome);
+        return true;
+    }
+
+    /// <summary>
+    /// Retires the coordinator's completed verdict, resuming rather than failing
+    /// when the call misses its response deadline (#6679). The retire is a
+    /// non-interleaved coordinator turn that clears persisted state and a
+    /// reminder, so under storage or silo load it can still be running when the
+    /// caller's response timeout fires; that timeout says nothing about whether
+    /// the retire landed. The retire is idempotent and its effect is visible
+    /// through the interleaved <see cref="ICrossClusterSagaCoordinatorGrain.GetStatusAsync"/>,
+    /// so after a timeout this reads the status: a phase other than
+    /// <see cref="CrossClusterSagaPhase.Completed"/> means the retire landed;
+    /// otherwise the retire is issued again, queueing behind any one still
+    /// running. Only a timeout is resumed - any other fault propagates - and
+    /// cancelling stops the wait.
+    /// </summary>
+    private async Task<bool> RetireCompletedAsync(
+        ICrossClusterSagaCoordinatorGrain coordinator,
+        string sagaId,
+        CancellationToken cancellationToken)
+    {
+        var timedOut = false;
+        while (true)
+        {
+            try
+            {
+                if (await coordinator.RetireCompletedAsync())
+                {
+                    return true;
+                }
+
+                // A no-op retire before any timeout means the verdict was never
+                // ours to retire; after one, it can mean our earlier attempt landed,
+                // which the status read below settles.
+                if (!timedOut)
+                {
+                    return false;
+                }
+            }
+            catch (TimeoutException ex)
+            {
+                timedOut = true;
+                logger.LogWarning(ex,
+                    "Retiring the completed verdict of restore saga '{SagaId}' did not answer in time; " +
+                    "checking whether it landed before retrying.",
+                    sagaId);
+            }
+
+            await Task.Delay(StatusPollInterval, cancellationToken);
+            if (await TryGetStatusAsync(coordinator, sagaId) is { } current
+                && current.Phase != CrossClusterSagaPhase.Completed)
+            {
+                return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Starts or re-attaches to the saga, re-issuing the call when it misses its
+    /// response deadline (#6679). Begin is idempotent - a repeat re-attaches to the
+    /// saga the first call recorded - so a slow answer is retried rather than
+    /// failing the restore. Cancelling stops the wait.
+    /// </summary>
+    private async Task<CrossClusterSagaStatus> BeginAsync(
+        ICrossClusterSagaCoordinatorGrain coordinator,
+        string sagaId,
+        List<string> participants,
+        string targetTree,
+        string manifestId,
+        string self,
+        string? setId,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            try
+            {
+                return await coordinator.BeginAsync(participants, targetTree, manifestId, self, setId);
+            }
+            catch (TimeoutException ex)
+            {
+                logger.LogWarning(ex,
+                    "Starting restore saga '{SagaId}' did not answer in time; starting it again.",
+                    sagaId);
+            }
+
+            await Task.Delay(StatusPollInterval, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Reads the coordinator's status, returning <c>null</c> when the read misses
+    /// its response deadline (#6679). The read is idempotent, so a caller polling
+    /// it simply reads again on its next poll rather than failing the restore on
+    /// a slow answer.
+    /// </summary>
+    private async Task<CrossClusterSagaStatus?> TryGetStatusAsync(
+        ICrossClusterSagaCoordinatorGrain coordinator, string sagaId)
+    {
+        try
+        {
+            return await coordinator.GetStatusAsync();
+        }
+        catch (TimeoutException ex)
+        {
+            logger.LogWarning(ex,
+                "Reading the status of restore saga '{SagaId}' did not answer in time; reading it again.",
+                sagaId);
+            return null;
+        }
     }
 
     /// <inheritdoc />
@@ -270,7 +527,20 @@ internal sealed class RestoreSagaDispatcher(
         // set's hosted member trees as one group.
         var coordinator = grainFactory.GetGrain<ICrossClusterSagaCoordinatorGrain>(sagaId);
         var outcome = await RunSagaAsync(
-            coordinator, sagaId, participants, setId, setId, self, setId, cancellationToken);
+            coordinator, sagaId, participants, setId, setId, self, setId,
+            async ct =>
+            {
+                foreach (var member in members)
+                {
+                    if (!await IsCutoverLiveAsync(member.BackupId, member.TreeId, ct))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            },
+            cancellationToken);
 
         if (outcome != CrossClusterSagaOutcome.Committed)
         {
@@ -281,9 +551,9 @@ internal sealed class RestoreSagaDispatcher(
         }
 
         // Return the local cluster's per-member build/commit results so the public
-        // set-restore surface reports what this cluster restored. If a reactivation
-        // dropped the in-memory cache, synthesize an equivalent committed summary
-        // for every member.
+        // set-restore surface reports what this cluster restored. When this silo
+        // does not hold the participant's in-memory group, resolve each member's
+        // result from the registry (#6368).
         if (localParticipant.TryGetLocalSetResult(sagaId, out var localResults) && localResults is not null)
         {
             return localResults;
@@ -292,13 +562,8 @@ internal sealed class RestoreSagaDispatcher(
         var synthesized = new List<LatticeRestoreResult>(members.Count);
         foreach (var member in members)
         {
-            synthesized.Add(new LatticeRestoreResult(
-                backupId: member.BackupId,
-                targetTreeId: member.TreeId,
-                mode: LatticeRestoreMode.ShadowCutover,
-                operationId: sagaId,
-                manifestChain: Array.Empty<string>(),
-                entriesApplied: 0));
+            synthesized.Add(await ResolveCommittedResultAsync(
+                member.BackupId, member.TreeId, sagaId, Array.Empty<string>(), cancellationToken));
         }
 
         return synthesized;
@@ -369,9 +634,17 @@ internal sealed class RestoreSagaDispatcher(
         string manifestId,
         string self,
         string? setId,
+        Func<CancellationToken, Task<bool>> isCutoverLive,
         CancellationToken cancellationToken)
     {
-        var status = await coordinator.BeginAsync(participants, targetTree, manifestId, self, setId);
+        var status = await BeginAsync(
+            coordinator, sagaId, participants, targetTree, manifestId, self, setId, cancellationToken);
+        if (await RetireStaleVerdictAsync(coordinator, sagaId, status, isCutoverLive, cancellationToken))
+        {
+            status = await BeginAsync(
+                coordinator, sagaId, participants, targetTree, manifestId, self, setId, cancellationToken);
+        }
+
         var driven = false;
         var lastDrive = 0L;
         while (!status.IsComplete)
@@ -397,7 +670,7 @@ internal sealed class RestoreSagaDispatcher(
             }
 
             await Task.Delay(StatusPollInterval, cancellationToken);
-            status = await coordinator.GetStatusAsync();
+            status = await TryGetStatusAsync(coordinator, sagaId) ?? status;
         }
 
         return status.Outcome ?? CrossClusterSagaOutcome.Committed;

@@ -298,10 +298,19 @@ public sealed class WalOverrideHoldTests
                 await shard.AppendTxTerminalAsync(Guid.NewGuid(), committed: false);
             }
 
-            // Shard 0's terminal routes to partition 0 % 2.
+            // Shard 0's terminal routes to partition 0 % 2. The raise is durable
+            // before the append, but the pin store skips or drops a hold whose
+            // consumer carries a real offset, which equally protects the terminal
+            // (issue #6454): the leaf's live checkpoint can land one for the seed
+            // write on either side of the raise. So the touched leaf's partition-0
+            // consumer must be held or covered, and no other partition held.
             var holds = await ReadHoldsAsync(cluster, services, treeName);
-            Assert.That(holds, Is.Not.Empty.And.All.EndsWith("_0"),
-                "the carried-stamp terminal was appended without holding the leaf it resolves");
+            Assert.That(holds, Is.All.EndsWith("_0"), "a hold was raised off the terminal partition");
+            var covered = (await ReadPinsAsync(cluster, services, treeName, partition: 0))
+                .Where(p => p.Offset >= 0)
+                .ToList();
+            Assert.That(holds.Count + covered.Count, Is.GreaterThan(0),
+                "the carried-stamp terminal was appended without holding or covering the leaf it resolves");
         }
         finally
         {

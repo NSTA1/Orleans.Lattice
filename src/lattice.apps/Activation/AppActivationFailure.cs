@@ -86,4 +86,21 @@ public enum AppActivationFailure
     /// are withdrawn.
     /// </summary>
     AppRoleBindingTenantMismatch = 20,
+
+    /// <summary>
+    /// A step of the run was refused by storage back-pressure (a <see cref="LatticeSaturatedException"/>):
+    /// the store shed the call on purpose, so the failure is transient rather than a fault of the app or
+    /// its manifest. The run fails closed like any other failure, and running the operation again after a
+    /// short backoff converges, because every activation step is idempotent.
+    /// </summary>
+    Saturated = 21,
+
+    /// <summary>
+    /// A step of the run timed out inside the cluster (a <see cref="TimeoutException"/>, typically an
+    /// Orleans response timeout to a grain the step called), so its outcome is unknown rather than a
+    /// fault of the app or its manifest. The run fails closed without withdrawing rules left from an
+    /// earlier activation, and running the operation again converges, because every activation step is
+    /// idempotent.
+    /// </summary>
+    TimedOut = 22,
 }

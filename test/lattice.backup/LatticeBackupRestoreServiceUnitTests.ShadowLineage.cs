@@ -46,6 +46,9 @@ public sealed partial class LatticeBackupRestoreServiceUnitTests
         factory.GetGrain<ILattice>("shadow").Returns(lattice);
         var shard = Substitute.For<IShardRootGrain>();
         factory.GetGrain<IShardRootGrain>("shadow/0").Returns(shard);
+        var snapshot = Substitute.For<ITreeSnapshotGrain>();
+        snapshot.IsIdleAsync().Returns(true);
+        factory.GetGrain<ITreeSnapshotGrain>("shadow").Returns(snapshot);
         var gate = Substitute.For<ILatticeAccessGate>();
         gate.AuthorizeAsync(Arg.Any<LatticeAccessRequest>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<LatticeAccessDecision>(LatticeAccessDecision.Allow()));

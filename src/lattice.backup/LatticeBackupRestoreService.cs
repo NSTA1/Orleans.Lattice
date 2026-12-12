@@ -3,6 +3,7 @@ using System.Text;
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 using Orleans.Serialization;
@@ -367,6 +368,8 @@ internal sealed partial class LatticeBackupRestoreService(
                 nameof(restore.ShadowPhysicalTreeId), cancellationToken).ConfigureAwait(false);
         }
 
+        ITreeDeletionGrain revertDeletion;
+        var revertOperationId = $"{restore.OperationId}:revert";
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
             var current = await AliasCutoverShardMaps.ValidateRevertBindingAsync(
@@ -378,21 +381,42 @@ internal sealed partial class LatticeBackupRestoreService(
             // refusal that changes nothing, and again under it, because a
             // retirement pass holds the same reservation while it retires a copy.
             await ThrowIfRevertUnreachableAsync(registry, restore, current).ConfigureAwait(false);
-            var revertDeletion = grainFactory.GetGrain<ITreeDeletionGrain>(restore.TargetTreeId);
-            var revertOperationId = $"{restore.OperationId}:revert";
+            revertDeletion = grainFactory.GetGrain<ITreeDeletionGrain>(restore.TargetTreeId);
             await BeginAliasChangeYieldingToRetirementAsync(revertDeletion, revertOperationId, cancellationToken)
                 .ConfigureAwait(false);
-            try
-            {
-                await ThrowIfRevertUnreachableAsync(
-                    registry, restore, await registry.ResolveAsync(restore.TargetTreeId).ConfigureAwait(false))
-                    .ConfigureAwait(false);
-            }
-            catch (InvalidOperationException)
+        }
+
+        // Every step from here runs under the reservation, which is released however
+        // the revert ends (issue #6547): a step failing after the alias swap used to
+        // leak it, refusing every later lifecycle operation on the tree for good.
+        try
+        {
+            await RevertUnderReservationAsync(restore, registry, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            using (LatticeAccessGateContext.EnterSystemOrigin())
             {
                 await revertDeletion.EndAliasChangeAsync(revertOperationId).ConfigureAwait(false);
-                throw;
             }
+        }
+
+        // The reverted restore's shadow is now reachable by no revert, so it is
+        // retired, gradually and in the background (issue #6103).
+        await ScheduleCopyRetirementAsync(restore.TargetTreeId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RevertUnderReservationAsync(
+        LatticeRestoreResult restore,
+        ILatticeRegistry registry,
+        CancellationToken cancellationToken)
+    {
+        var previousPhysicalTreeId = restore.PreviousPhysicalTreeId!;
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            await ThrowIfRevertUnreachableAsync(
+                registry, restore, await registry.ResolveAsync(restore.TargetTreeId).ConfigureAwait(false))
+                .ConfigureAwait(false);
 
             // Carry the previous tree's map back with the alias, in one registry
             // write (#4250, #4336): the commit moved the shadow's map onto the
@@ -412,10 +436,10 @@ internal sealed partial class LatticeBackupRestoreService(
 
             await AliasCutoverShardMaps.RevertAsync(
                 grainFactory, restore.TargetTreeId, restore.ShadowPhysicalTreeId,
-                restore.PreviousPhysicalTreeId, cancellationToken).ConfigureAwait(false);
+                previousPhysicalTreeId, cancellationToken).ConfigureAwait(false);
 
             if (!string.IsNullOrEmpty(restore.ShadowPhysicalTreeId)
-                && !string.Equals(restore.ShadowPhysicalTreeId, restore.PreviousPhysicalTreeId, StringComparison.Ordinal))
+                && !string.Equals(restore.ShadowPhysicalTreeId, previousPhysicalTreeId, StringComparison.Ordinal))
             {
                 await AliasCutoverShardMaps.CompleteRevertAsync(grainFactory, restore.ShadowPhysicalTreeId)
                     .ConfigureAwait(false);
@@ -435,10 +459,18 @@ internal sealed partial class LatticeBackupRestoreService(
         // instead of serving the restored (now-reverted-away) snapshot. Both are
         // idempotent and best-effort relative to the alias swap that already
         // made the revert authoritative.
-        if (!string.Equals(restore.PreviousPhysicalTreeId, restore.ShadowPhysicalTreeId, StringComparison.Ordinal))
+        //
+        // The previous tree's redirect is released by logical tree, not by the
+        // result's operation id (issue #6547): a coordinated restore arms it under
+        // the engine-derived operation id, while a result resolved from the saga
+        // registry carries the saga id, so a strict clear by operation id was
+        // refused after the alias had already swapped back. Once the previous tree
+        // is current again, no redirect of the target's logical traffic off it is
+        // valid, whichever operation armed it.
+        if (!string.Equals(previousPhysicalTreeId, restore.ShadowPhysicalTreeId, StringComparison.Ordinal))
         {
-            await ClearRetainedTreeRedirectAsync(
-                restore.PreviousPhysicalTreeId, restore.OperationId, cancellationToken).ConfigureAwait(false);
+            await ReleaseRetainedTreeRedirectAsync(
+                previousPhysicalTreeId, restore.TargetTreeId, cancellationToken).ConfigureAwait(false);
 
             if (!string.IsNullOrEmpty(restore.ShadowPhysicalTreeId)
                 && !await IsPhysicalCopyRetiredAsync(restore.ShadowPhysicalTreeId).ConfigureAwait(false))
@@ -451,23 +483,14 @@ internal sealed partial class LatticeBackupRestoreService(
                 }
 
                 await MarkRetainedTreeRedirectAsync(
-                    shadowRouting, restore.PreviousPhysicalTreeId, restore.TargetTreeId,
+                    shadowRouting, previousPhysicalTreeId, restore.TargetTreeId,
                     $"{restore.OperationId}:revert", cancellationToken).ConfigureAwait(false);
             }
         }
 
         logger.LogInformation(
             "Reverted shadow-cutover restore of tree {TreeId} back to physical tree {PreviousTreeId}.",
-            restore.TargetTreeId, restore.PreviousPhysicalTreeId);
-        using (LatticeAccessGateContext.EnterSystemOrigin())
-        {
-            await grainFactory.GetGrain<ITreeDeletionGrain>(restore.TargetTreeId)
-                .EndAliasChangeAsync($"{restore.OperationId}:revert").ConfigureAwait(false);
-        }
-
-        // The reverted restore's shadow is now reachable by no revert, so it is
-        // retired, gradually and in the background (issue #6103).
-        await ScheduleCopyRetirementAsync(restore.TargetTreeId, cancellationToken).ConfigureAwait(false);
+            restore.TargetTreeId, previousPhysicalTreeId);
     }
 
     // ---- In-place restore ------------------------------------------------
@@ -596,6 +619,7 @@ internal sealed partial class LatticeBackupRestoreService(
             previousPhysical = targetEntry?.PhysicalTreeId ?? targetTreeId;
             shadowRouting = await grainFactory.GetGrain<ILattice>(shadowTreeId)
                 .GetRoutingAsync(cancellationToken).ConfigureAwait(false);
+            await ClearStaleShadowForwardAsync(targetTreeId, shadowTreeId, shadowRouting).ConfigureAwait(false);
         }
 
         // The shadow tree is always fresh, but freshness alone does not license the
@@ -942,6 +966,8 @@ internal sealed partial class LatticeBackupRestoreService(
         RoutingInfo routing;
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
+            await EnsureShadowNotInUseAsync(shadowOfTreeId, shadowPhysicalTreeId).ConfigureAwait(false);
+
             // Rotate the shadow's registration lineage before any shard is purged
             // (issue #5813). The purge fan-out below leaves every purged shard still
             // registered under the lineage the build stamped onto its bulk loads
@@ -1121,30 +1147,94 @@ internal sealed partial class LatticeBackupRestoreService(
         string operationId,
         CancellationToken cancellationToken)
     {
-        var indices = retainedRouting.Map.GetPhysicalShardIndices();
-        using (LatticeAccessGateContext.EnterSystemOrigin())
+        await FanOutRetainedRedirectStepAsync(
+            retainedRouting.Map.GetPhysicalShardIndices(),
+            shardIndex => grainFactory.GetGrain<IShardRootGrain>($"{retainedRouting.PhysicalTreeId}/{shardIndex}")
+                .MarkRetainedRedirectAsync(destinationPhysicalTreeId, operationId, logicalTreeId),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Upper bound on the shard roots a retained-redirect arm or clear writes at
+    /// once. Each step is one shard-state storage write; an unbounded fan-out over
+    /// every shard of a tree saturates the storage backend and pushes the writes past
+    /// the Orleans response timeout, which failed a revert under load (issue #6381).
+    /// </summary>
+    internal const int RetainedRedirectFanOutDegree = 8;
+
+    /// <summary>
+    /// Attempts per shard for a retained-redirect step that fails with a plain
+    /// <see cref="TimeoutException"/> (an Orleans response timeout), on top of the
+    /// <see cref="ShardActivationRetry"/> envelope's own attempts.
+    /// </summary>
+    internal const int RetainedRedirectTimeoutAttempts = 3;
+
+    private static readonly TimeSpan[] RetainedRedirectTimeoutBackoff =
+    [
+        TimeSpan.FromSeconds(2),
+        TimeSpan.FromSeconds(4),
+    ];
+
+    /// <summary>
+    /// Runs one retained-redirect step per shard with bounded concurrency
+    /// (<see cref="RetainedRedirectFanOutDegree"/>), each inside
+    /// <see cref="RunRetainedRedirectStepWithRetryAsync"/> (issue #6381).
+    /// </summary>
+    internal static Task FanOutRetainedRedirectStepAsync(
+        IReadOnlyList<int> shardIndices,
+        Func<int, Task> step,
+        CancellationToken cancellationToken) =>
+        Parallel.ForEachAsync(
+            shardIndices,
+            new ParallelOptions { MaxDegreeOfParallelism = RetainedRedirectFanOutDegree, CancellationToken = cancellationToken },
+            async (shardIndex, ct) =>
+                await RunRetainedRedirectStepWithRetryAsync(() => step(shardIndex), ct).ConfigureAwait(false));
+
+    /// <summary>
+    /// Runs one shard's retained-redirect arm or clear inside the
+    /// <see cref="ShardActivationRetry"/> envelope under the system origin, and also
+    /// retries a plain <see cref="TimeoutException"/>: a saturated storage backend can
+    /// push the shard-state write past the Orleans response timeout, and both
+    /// <see cref="IShardRootGrain.MarkRetainedRedirectAsync"/> and
+    /// <see cref="IShardRootGrain.ClearRetainedRedirectAsync"/> are idempotent per
+    /// operation id, so re-sending is safe (issue #6381).
+    /// </summary>
+    internal static async Task RunRetainedRedirectStepWithRetryAsync(Func<Task> step, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
         {
-            var tasks = new List<Task>(indices.Count);
-            foreach (var shardIndex in indices)
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                tasks.Add(grainFactory.GetGrain<IShardRootGrain>($"{retainedRouting.PhysicalTreeId}/{shardIndex}")
-                    .MarkRetainedRedirectAsync(destinationPhysicalTreeId, operationId, logicalTreeId));
+                await ShardActivationRetry.RunAsync(
+                    async () =>
+                    {
+                        using (LatticeAccessGateContext.EnterSystemOrigin())
+                        {
+                            await step().ConfigureAwait(false);
+                        }
+                    },
+                    cancellationToken).ConfigureAwait(false);
+                return;
             }
-            await Task.WhenAll(tasks).ConfigureAwait(false);
+            catch (TimeoutException ex) when (
+                ex is not ShardActivationTimeoutException && attempt < RetainedRedirectTimeoutAttempts)
+            {
+                await Task.Delay(RetainedRedirectTimeoutBackoff[attempt - 1], cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
     /// <summary>
-    /// Clears the retained-redirect installed by
-    /// <see cref="MarkRetainedTreeRedirectAsync"/> on every shard of
-    /// <paramref name="retainedPhysicalTreeId"/>. Idempotent; matches on
-    /// <paramref name="operationId"/> so it never clears a newer restore's
-    /// redirect.
+    /// Releases, on every shard of <paramref name="retainedPhysicalTreeId"/>, the
+    /// retained redirect of <paramref name="logicalTreeId"/>'s traffic installed by
+    /// <see cref="MarkRetainedTreeRedirectAsync"/>, whichever operation armed it.
+    /// Used when that tree becomes current for <paramref name="logicalTreeId"/>
+    /// again, where no redirect of that logical tree off it is valid. Idempotent;
+    /// redirects of other logical trees are left in place.
     /// </summary>
-    private async Task ClearRetainedTreeRedirectAsync(
+    private async Task ReleaseRetainedTreeRedirectAsync(
         string retainedPhysicalTreeId,
-        string operationId,
+        string logicalTreeId,
         CancellationToken cancellationToken)
     {
         RoutingInfo retainedRouting;
@@ -1154,18 +1244,11 @@ internal sealed partial class LatticeBackupRestoreService(
                 .ConfigureAwait(false);
         }
 
-        var indices = retainedRouting.Map.GetPhysicalShardIndices();
-        using (LatticeAccessGateContext.EnterSystemOrigin())
-        {
-            var tasks = new List<Task>(indices.Count);
-            foreach (var shardIndex in indices)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                tasks.Add(grainFactory.GetGrain<IShardRootGrain>($"{retainedRouting.PhysicalTreeId}/{shardIndex}")
-                    .ClearRetainedRedirectAsync(operationId));
-            }
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-        }
+        await FanOutRetainedRedirectStepAsync(
+            retainedRouting.Map.GetPhysicalShardIndices(),
+            shardIndex => grainFactory.GetGrain<IShardRootGrain>($"{retainedRouting.PhysicalTreeId}/{shardIndex}")
+                .ReleaseRetainedRedirectAsync(logicalTreeId),
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1491,11 +1574,30 @@ internal sealed partial class LatticeBackupRestoreService(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shardIndex}");
-        using (LatticeAccessGateContext.EnterSystemOrigin())
-        {
-            await shard.MergeManyAsync(batch).ConfigureAwait(false);
-        }
+        await MergeShardBatchWithRetryAsync(shard, batch, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Merges one shard's restore batch inside the <see cref="ShardActivationRetry"/>
+    /// envelope, so a cold or re-placed shard root that surfaces
+    /// <see cref="ShardActivationTimeoutException"/> (or transient silo churn) is
+    /// retried rather than failing the whole restore in its Applying phase
+    /// (issue #6405). <see cref="IShardRootGrain.MergeManyAsync"/> is a
+    /// last-writer-wins CRDT merge, so re-sending the batch is idempotent.
+    /// </summary>
+    internal static Task MergeShardBatchWithRetryAsync(
+        IShardRootGrain shard,
+        Dictionary<string, LwwValue<byte[]>> batch,
+        CancellationToken cancellationToken) =>
+        ShardActivationRetry.RunAsync(
+            async () =>
+            {
+                using (LatticeAccessGateContext.EnterSystemOrigin())
+                {
+                    await shard.MergeManyAsync(batch).ConfigureAwait(false);
+                }
+            },
+            cancellationToken);
 
     /// <summary>
     /// Streams the decoded raw entries of every manifest in the chain (base-first),

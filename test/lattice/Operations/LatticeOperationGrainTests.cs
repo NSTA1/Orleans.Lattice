@@ -411,6 +411,62 @@ public sealed partial class LatticeOperationGrainTests
     }
 
     [Test]
+    public async Task A_late_heartbeat_from_the_runner_renews_rather_than_fails_the_operation()
+    {
+        var grain = CreateGrain();
+        await grain.BeginAsync(Begin());
+        _clock.Advance(_options.HeartbeatLease + TimeSpan.FromSeconds(30));
+
+        var cancel = await grain.HeartbeatAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cancel, Is.False, "A live runner is not told to stop.");
+            Assert.That(_state.State.Record!.State, Is.EqualTo(LatticeOperationState.Queued),
+                "The runner's own late heartbeat proves it alive (#6369).");
+        });
+        Assert.That((await grain.GetAsync())!.State, Is.EqualTo(LatticeOperationState.Queued));
+    }
+
+    [Test]
+    public async Task A_late_progress_report_from_the_runner_moves_the_operation_to_running()
+    {
+        var grain = CreateGrain();
+        await grain.BeginAsync(Begin());
+        _clock.Advance(_options.HeartbeatLease + TimeSpan.FromSeconds(30));
+
+        await grain.ReportAsync(new LatticeOperationProgressReport("A", 1, 4, "shards"));
+
+        Assert.That((await grain.GetAsync())!.State, Is.EqualTo(LatticeOperationState.Running));
+    }
+
+    [Test]
+    public async Task An_operation_past_its_lease_on_an_active_runner_silo_is_not_failed()
+    {
+        _liveness.IsActive(RunnerSilo).Returns(true);
+        var grain = CreateGrain();
+        await grain.BeginAsync(Begin());
+        _clock.Advance(_options.HeartbeatLease + TimeSpan.FromMinutes(1));
+
+        Assert.That((await grain.GetAsync())!.State, Is.EqualTo(LatticeOperationState.Queued));
+    }
+
+    [Test]
+    public async Task A_cancelled_operation_past_its_lease_on_an_active_runner_silo_reads_as_failed()
+    {
+        _liveness.IsActive(RunnerSilo).Returns(true);
+        var grain = CreateGrain();
+        await grain.BeginAsync(Begin());
+        await grain.RequestCancelAsync();
+        _clock.Advance(_options.HeartbeatLease + TimeSpan.FromTicks(1));
+
+        var record = await grain.GetAsync();
+
+        Assert.That(record!.State, Is.EqualTo(LatticeOperationState.Failed),
+            "A runner that never acknowledges a cancellation is still reclaimed by the lease.");
+    }
+
+    [Test]
     public async Task A_heartbeat_renews_the_lease()
     {
         var grain = CreateGrain();

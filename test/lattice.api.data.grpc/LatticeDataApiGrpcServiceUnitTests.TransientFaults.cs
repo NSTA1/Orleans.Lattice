@@ -1,4 +1,5 @@
 using Grpc.Core;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Orleans.Runtime;
 
@@ -74,5 +75,50 @@ public sealed partial class LatticeDataApiGrpcServiceUnitTests
             Assert.That(ex!.StatusCode, Is.EqualTo(StatusCode.Unavailable));
             Assert.That(ex.Status.Detail, Does.Not.Contain("secret-tree"));
         });
+    }
+
+    private static IEnumerable<TestCaseData> TransientWriteRefusals()
+    {
+        // #6576: each refuses the write without committing it and lifts on its own, so the
+        // client must see the retryable Unavailable at Warning - not Internal at Error.
+        yield return new TestCaseData(new LatticeWriteFencedException("fenced by secret-saga", "secret-tree", "secret-saga"))
+            .SetName("Set_maps_a_cross_cluster_write_fence_to_unavailable_at_warning");
+        yield return new TestCaseData(new LatticeTreePurgeSettlingException("secret-tree purge settling", "secret-tree"))
+            .SetName("Set_maps_a_settling_purge_to_unavailable_at_warning");
+        yield return new TestCaseData(new LatticeShuttingDownException("secret-silo is shutting down"))
+            .SetName("Set_maps_a_shutting_down_silo_to_unavailable_at_warning");
+    }
+
+    [TestCaseSource(nameof(TransientWriteRefusals))]
+    public void Set_maps_a_transient_write_refusal_to_unavailable_at_warning(Exception fault)
+    {
+        var logger = new RecordingLogger();
+        var service = new LatticeDataApiGrpcService(Methods(), _api, _bridge, _tenantBridge, logger);
+        _api.SetAsync("t", "k", Arg.Any<byte[]>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(fault));
+
+        var ex = Assert.ThrowsAsync<RpcException>(
+            () => service.Set(new DataSetRequest { TreeId = "t", Key = "k", Value = [1] }, Context()));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.StatusCode, Is.EqualTo(StatusCode.Unavailable));
+            Assert.That(ex.Status.Detail, Does.Contain("Retry"));
+            Assert.That(ex.Status.Detail, Does.Not.Contain("secret"));
+            Assert.That(logger.Levels, Is.EqualTo(new[] { LogLevel.Warning }));
+        });
+    }
+
+    private sealed class RecordingLogger : ILogger<LatticeDataApiGrpcService>
+    {
+        public List<LogLevel> Levels { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Levels.Add(logLevel);
     }
 }

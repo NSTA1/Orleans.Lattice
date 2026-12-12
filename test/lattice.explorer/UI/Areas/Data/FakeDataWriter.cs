@@ -68,13 +68,21 @@ internal sealed class FakeDataWriter(FakeStateClient state) : ILatticeDataApi
     }
 
     /// <inheritdoc />
-    public Task<bool> DeleteAsync(string treeId, string key, CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteAsync(string treeId, string key, CancellationToken cancellationToken = default)
     {
         Refuse(treeId, key);
         Writes.Add("delete:" + key);
         var removed = state.Entries.TryGetValue(treeId, out var entries) && entries.Remove(key);
-        return Task.FromResult(removed);
+        if (DeleteLanded is { } landed)
+        {
+            await landed(key);
+        }
+
+        return removed;
     }
+
+    /// <summary>Runs after a delete lands and before it returns, so a test can hold the delete in flight.</summary>
+    public Func<string, Task>? DeleteLanded { get; set; }
 
     /// <inheritdoc />
     public Task<DataReadResult> GetAsync(string treeId, string key, CancellationToken cancellationToken = default)

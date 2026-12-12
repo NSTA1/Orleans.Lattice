@@ -102,12 +102,12 @@ public sealed partial class AuditorsReviewChapter
         var shell = dana.Shell;
         var content = shell.Content;
         await shell.GoToAreaAsync("replication");
-        await Expect(shell.Heading).ToHaveTextAsync("Replication");
+        await shell.ExpectHeadingAsync("Replication");
         await Expect(content).ToContainTextAsync("No peer region is linked to this region", LoadsText);
         await SnapAsync(dana, "8", "estate", "Replication: no link she may see, since she holds no Replication grant");
 
         await content.Locator("[data-lt-command=\"replication.trees\"]").ClickAsync();
-        await Expect(shell.Heading).ToHaveTextAsync("Enrolled trees");
+        await shell.ExpectHeadingAsync("Enrolled trees");
         await Expect(content).ToContainTextAsync("No tree you may manage is enrolled for replication.", LoadsText);
         await Expect(content.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^(Enable|Disable) replication for ") })).ToHaveCountAsync(0);
         await Expect(content.GetByRole(AriaRole.Button, new() { Name = "Enable replication for a tree", Exact = true })).ToHaveCountAsync(0);
@@ -120,7 +120,7 @@ public sealed partial class AuditorsReviewChapter
         var shell = dana.Shell;
         var content = shell.Content;
         await shell.GoToAreaAsync("telemetry");
-        await Expect(shell.Heading).ToHaveTextAsync("Telemetry");
+        await shell.ExpectHeadingAsync("Telemetry");
         foreach (var board in new[] { "Throughput", "Latency", "Storage", "Pressure" })
         {
             await Expect(content.GetByRole(AriaRole.Link, new() { Name = board, Exact = true })).ToBeVisibleAsync(Loads);
@@ -130,7 +130,7 @@ public sealed partial class AuditorsReviewChapter
         await SnapAsync(dana, "9", "boards", "Telemetry: every board, none of its charts withheld");
 
         await content.GetByRole(AriaRole.Link, new() { Name = "Throughput", Exact = true }).ClickAsync();
-        await Expect(shell.Heading).ToHaveTextAsync("Throughput");
+        await shell.ExpectHeadingAsync("Throughput");
         await Expect(content.Locator(".lt-telemetry-board").First).ToBeVisibleAsync(Loads);
         await Expect(content.GetByRole(AriaRole.Heading, new() { Name = NothingOnThisBoard, Exact = true })).ToHaveCountAsync(0);
         await SnapAsync(dana, "9", "throughput", "The Throughput board, drawn for her");
@@ -145,13 +145,13 @@ public sealed partial class AuditorsReviewChapter
         var shell = dana.Shell;
         var content = shell.Content;
         await shell.GoToAreaAsync("cluster");
-        await Expect(shell.Heading).ToHaveTextAsync("Cluster");
+        await shell.ExpectHeadingAsync("Cluster");
         await Expect(content.GetByRole(AriaRole.Heading, new() { Name = "Estate", Exact = true })).ToBeVisibleAsync();
         await Expect(content.GetByText("Cluster id", new() { Exact = true }).First).ToBeVisibleAsync(Loads);
         await SnapAsync(dana, "10", "cluster", "Cluster: the estate, readable through her cluster-wide Telemetry grant");
 
         await shell.GotoAsync("/cluster/trees");
-        await Expect(shell.Heading).ToHaveTextAsync("Trees");
+        await shell.ExpectHeadingAsync("Trees");
         await Expect(content.GetByText(Names.Trees.FactoryOrders, new() { Exact = true }).First).ToBeVisibleAsync(Loads);
         await Expect(content.Locator("[data-lt-command=\"cluster.create-tree\"]")).ToHaveCountAsync(0);
         await Expect(content.Locator("[data-lt-command=\"cluster.reshard-tree\"]")).ToHaveCountAsync(0);
@@ -179,7 +179,7 @@ public sealed partial class AuditorsReviewChapter
         await SnapAsync(nina, "11", "signed-in", "nina's console: Data and the areas every signed-in user sees, Backups with its reason");
 
         await shell.GoToAreaAsync("data");
-        await Expect(shell.Heading).ToHaveTextAsync("Data");
+        await shell.ExpectHeadingAsync("Data");
         await Expect(content.GetByRole(AriaRole.Heading, new() { NameRegex = new Regex("^No trees") })).ToBeVisibleAsync(Loads);
         await Expect(content).ToContainTextAsync("There is no tree or view you can reach here.");
         await Expect(content).ToContainTextAsync("you hold a grant to read it");

@@ -15,16 +15,20 @@ namespace Orleans.Lattice.Operations;
 /// Resuming an interrupted operation is deliberately out of scope: the work runs
 /// in the accepting silo's <see cref="LatticeOperationRunner"/>, and when that
 /// silo is declared dead, or the runner stops heartbeating for longer than the
-/// lease, the next read records the operation as failed rather than leaving it
-/// running forever. The caller starts it again.
+/// lease while its silo is not active in membership (or after a cancel request),
+/// the next read records the operation as failed rather than leaving it running
+/// forever. The caller starts it again. A report or heartbeat from the runner
+/// always renews the lease: it is never failed as lost by the lease it proves wrong.
 /// Index bookkeeping waits at most 250 ms per polling turn. An already outstanding
 /// index request adds no wait, and a reconciliation tick shares one 250 ms remote
 /// budget. One such tick ahead of a poll therefore adds at most 500 ms total remote
 /// bookkeeping wait. Legacy-record activation additionally allows 250 ms to install
 /// recovery before migration; reminder faults are logged and retried by the timer,
-/// not propagated to polls. Begin allows five seconds to install recovery before
-/// accepting work. Storage, scheduling and unrelated queued requests are not bounded
-/// here. Listings can lag while the durable outbox is pending.
+/// not propagated to polls. Begin persists acceptance first and then allows 250 ms to
+/// install the recovery reminder; a slow or failed registration is logged and retried
+/// by the timer rather than failing the caller. Storage, scheduling and unrelated
+/// queued requests are not bounded here. Listings can lag while the durable outbox is
+/// pending.
 /// </remarks>
 internal sealed class LatticeOperationGrain(
     IGrainContext context,
@@ -37,7 +41,7 @@ internal sealed class LatticeOperationGrain(
     IReminderRegistry reminderRegistry) : IGrainBase, ILatticeOperationGrain, IRemindable
 {
     internal static readonly TimeSpan IndexWaitBudget = TimeSpan.FromMilliseconds(250);
-    internal static readonly TimeSpan ReminderRegistrationWaitBudget = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan ReminderRegistrationWaitBudget = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan ReconcileWaitBudget = TimeSpan.FromMilliseconds(250);
     private const string IndexReminderName = "operation-index";
     private static readonly TimeSpan ReconcilePeriod = TimeSpan.FromSeconds(5);
@@ -46,6 +50,8 @@ internal sealed class LatticeOperationGrain(
     private LatticeOperationRecord? _indexRecord;
     private bool _indexRemoval;
     private bool _reminderRegistered;
+    private Task<IGrainReminder>? _reminderRegistration;
+    private bool _leaseOverdueLogged;
 
     /// <summary>Timer registration seam for tests without an Orleans runtime.</summary>
     internal Func<Func<CancellationToken, Task>, IGrainTimer>? TimerFactory { get; set; }
@@ -58,10 +64,7 @@ internal sealed class LatticeOperationGrain(
             // Upgrade records written before the durable outbox existed.
             try
             {
-                await reminderRegistry.RegisterOrUpdateReminder(
-                    context.GrainId, IndexReminderName, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1))
-                    .WaitAsync(ReconcileWaitBudget);
-                _reminderRegistered = true;
+                await EnsureReminderRegisteredAsync(ReconcileWaitBudget);
             }
             catch (Exception ex)
             {
@@ -144,20 +147,24 @@ internal sealed class LatticeOperationGrain(
             Attributes = Copy(request.Attributes),
         };
 
-        // Register recovery before accepting work: a crash after the state write
-        // must not strand an unindexed operation that nobody will poll again.
-        if (!_reminderRegistered)
-        {
-            await reminderRegistry.RegisterOrUpdateReminder(
-                context.GrainId, IndexReminderName, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1))
-                .WaitAsync(ReminderRegistrationWaitBudget);
-            _reminderRegistered = true;
-        }
         state.State.PendingIndexRecord = record;
         state.State.PendingIndexRemoval = false;
         state.State.IndexOutboxInitialized = true;
         await PersistAsync(record, now);
         StartTimer();
+
+        // Recovery is installed after acceptance, within a bounded wait, so a
+        // saturated reminder service cannot fail the caller's RPC (#6373). The
+        // durable outbox and the timer retry a registration that faults or times out.
+        try
+        {
+            await EnsureReminderRegisteredAsync(ReminderRegistrationWaitBudget);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Operation {OperationId} recovery reminder registration did not complete; the timer will retry",
+                operationId);
+        }
         await FlushIndexAsync();
         return new LatticeOperationBeginResult(true, record);
     }
@@ -168,7 +175,7 @@ internal sealed class LatticeOperationGrain(
         ArgumentException.ThrowIfNullOrEmpty(report.Phase);
 
         var now = Clock.GetUtcNow();
-        var record = await LoadLiveAsync(now);
+        var record = await LoadLiveAsync(now, runnerCall: true);
         if (record is null || record.IsTerminal)
         {
             return true;
@@ -202,7 +209,7 @@ internal sealed class LatticeOperationGrain(
     public async Task<bool> HeartbeatAsync()
     {
         var now = Clock.GetUtcNow();
-        var record = await LoadLiveAsync(now);
+        var record = await LoadLiveAsync(now, runnerCall: true);
         if (record is null || record.IsTerminal)
         {
             return true;
@@ -253,7 +260,14 @@ internal sealed class LatticeOperationGrain(
     /// Returns the live record: <see langword="null"/> when absent or past its
     /// retention (which also clears it), and failed first when its runner is lost.
     /// </summary>
-    private async Task<LatticeOperationRecord?> LoadLiveAsync(DateTimeOffset now, bool flushIndex = true)
+    /// <param name="now">The current time.</param>
+    /// <param name="flushIndex">Whether a retention removal or loss flushes the index now.</param>
+    /// <param name="runnerCall">
+    /// <see langword="true"/> for a call made by the operation's own runner (a
+    /// report or heartbeat). The call itself proves the runner is alive, so it is
+    /// never judged lost by an overdue lease; it renews the lease instead.
+    /// </param>
+    private async Task<LatticeOperationRecord?> LoadLiveAsync(DateTimeOffset now, bool flushIndex = true, bool runnerCall = false)
     {
         var record = state.State.Record;
         if (record is null)
@@ -283,7 +297,7 @@ internal sealed class LatticeOperationGrain(
             return record;
         }
 
-        if (DescribeLoss(record, now) is { } reason)
+        if (DescribeLoss(record, now, runnerCall) is { } reason)
         {
             logger.LogWarning(
                 "Coordinated operation {OperationId} ({Kind}) failed as lost: {Reason}",
@@ -294,7 +308,13 @@ internal sealed class LatticeOperationGrain(
         return record;
     }
 
-    private string? DescribeLoss(LatticeOperationRecord record, DateTimeOffset now)
+    // The runner's silo being declared dead is authoritative. An overdue lease is
+    // only evidence of loss when nothing contradicts it: a call from the runner
+    // itself proves it is alive, and a runner silo membership reports Active still
+    // hosts the in-process runner, whose own calls are merely slow under load
+    // (#6369). An overdue lease on an operation already asked to cancel is still
+    // failed, so an operator can always retire one whose runner went quiet.
+    private string? DescribeLoss(LatticeOperationRecord record, DateTimeOffset now, bool runnerCall)
     {
         if (record.RunnerSilo is { } silo && liveness.IsDead(silo))
         {
@@ -302,13 +322,27 @@ internal sealed class LatticeOperationGrain(
                 + "is not supported, so it is reported as failed; start it again.";
         }
 
-        if (now - state.State.LastHeartbeatUtc > Options.HeartbeatLease)
+        if (runnerCall || now - state.State.LastHeartbeatUtc <= Options.HeartbeatLease)
         {
-            return $"The operation's runner stopped reporting for longer than {Options.HeartbeatLease}. "
-                + "Resuming an interrupted operation is not supported, so it is reported as failed; start it again.";
+            return null;
         }
 
-        return null;
+        if (!record.CancelRequested && record.RunnerSilo is { } active && liveness.IsActive(active))
+        {
+            if (!_leaseOverdueLogged)
+            {
+                _leaseOverdueLogged = true;
+                logger.LogWarning(
+                    "Coordinated operation {OperationId} ({Kind}) has not heard from its runner for longer than {Lease}; "
+                    + "its runner silo {Silo} is active, so it is not failed as lost",
+                    record.OperationId, record.Kind, Options.HeartbeatLease, active);
+            }
+
+            return null;
+        }
+
+        return $"The operation's runner stopped reporting for longer than {Options.HeartbeatLease}. "
+            + "Resuming an interrupted operation is not supported, so it is reported as failed; start it again.";
     }
 
     private async Task<LatticeOperationRecord> FinishAsync(
@@ -356,12 +390,9 @@ internal sealed class LatticeOperationGrain(
         var started = Stopwatch.GetTimestamp();
         try
         {
-            if (!_reminderRegistered && (state.State.Record is not null || state.State.PendingIndexRecord is not null))
+            if (state.State.Record is not null || state.State.PendingIndexRecord is not null)
             {
-                await reminderRegistry.RegisterOrUpdateReminder(
-                    context.GrainId, IndexReminderName, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1))
-                    .WaitAsync(RemainingWait(started));
-                _reminderRegistered = true;
+                await EnsureReminderRegisteredAsync(RemainingWait(started));
             }
             await LoadLiveAsync(Clock.GetUtcNow(), flushIndex: false);
             await FlushIndexAsync(RemainingWait(started));
@@ -379,6 +410,7 @@ internal sealed class LatticeOperationGrain(
                     await reminderRegistry.UnregisterReminder(context.GrainId, reminder).WaitAsync(RemainingWait(started));
                 }
                 _reminderRegistered = false;
+                _reminderRegistration = null;
                 _timer?.Dispose();
                 _timer = null;
             }
@@ -387,6 +419,23 @@ internal sealed class LatticeOperationGrain(
         {
             logger.LogWarning(ex, "Operation index reconciliation for {OperationGrain} will retry on its next tick", context.GrainId);
         }
+    }
+
+    // A registration that outlives its wait budget stays in flight and is reused,
+    // not reissued, so a saturated reminder service is not sent a duplicate per tick.
+    private async Task EnsureReminderRegisteredAsync(TimeSpan waitBudget)
+    {
+        if (_reminderRegistered)
+        {
+            return;
+        }
+        if (_reminderRegistration is null || _reminderRegistration.IsFaulted || _reminderRegistration.IsCanceled)
+        {
+            _reminderRegistration = reminderRegistry.RegisterOrUpdateReminder(
+                context.GrainId, IndexReminderName, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        }
+        await _reminderRegistration.WaitAsync(waitBudget);
+        _reminderRegistered = true;
     }
 
     private static TimeSpan RemainingWait(long started)

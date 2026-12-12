@@ -117,8 +117,11 @@ public class AzureTableWalPhaseTwoReplayProofTests
     }
 
     [Test]
-    public async Task PhaseTwoWorker_fails_a_409_its_replay_proof_rejects_and_counts_no_replay()
+    public async Task PhaseTwoWorker_fails_a_409_its_replay_proof_rejects_as_a_retryable_refusal_and_counts_no_replay()
     {
+        // Issue #6689: an unproven conflict surfaced as a terminal 409 that pipelining
+        // handed to every later append on the shard. It is now a retryable refusal
+        // whose outcome the shard's resync decides, with the store's 409 as its cause.
         var verified = 0;
         await using var worker = new PhaseTwoWorker(
             (_, _) => throw new RequestFailedException(409, "EntityAlreadyExists", "EntityAlreadyExists", innerException: null),
@@ -130,9 +133,11 @@ public class AzureTableWalPhaseTwoReplayProofTests
                 return Task.FromResult<PhaseTwoReplayProof>(default);
             });
 
+        var refused = Assert.ThrowsAsync<TimeoutException>(
+            async () => await worker.EnqueueAsync(0L, 2L, hasCandidateRow: false, payloadBytes: 30L));
         Assert.That(
-            async () => await worker.EnqueueAsync(0L, 2L, hasCandidateRow: false, payloadBytes: 30L),
-            Throws.InstanceOf<RequestFailedException>().With.Property(nameof(RequestFailedException.Status)).EqualTo(409));
+            refused!.InnerException,
+            Is.InstanceOf<RequestFailedException>().With.Property(nameof(RequestFailedException.Status)).EqualTo(409));
         Assert.That(verified, Is.EqualTo(1));
     }
 
@@ -204,10 +209,30 @@ public class AzureTableWalPhaseTwoReplayProofTests
                 throw new RequestFailedException(503, "ServerBusy", "ServerBusy", innerException: null);
             });
 
+        var refused = Assert.ThrowsAsync<TimeoutException>(
+            async () => await worker.EnqueueAsync(0L, 2L, hasCandidateRow: false, payloadBytes: 30L));
         Assert.That(
-            async () => await worker.EnqueueAsync(0L, 2L, hasCandidateRow: false, payloadBytes: 30L),
-            Throws.InstanceOf<RequestFailedException>().With.Property(nameof(RequestFailedException.Status)).EqualTo(409));
+            refused!.InnerException,
+            Is.InstanceOf<RequestFailedException>().With.Property(nameof(RequestFailedException.Status)).EqualTo(409));
         Assert.That(attempts, Is.EqualTo(PhaseTwoWorker.ReplayProofMaxAttempts), "a transient read fault is retried, but boundedly");
+    }
+
+    [Test]
+    public async Task PhaseTwoWorker_refuses_an_unproven_404_as_retryable()
+    {
+        // Issue #6689: a TAIL or C row in an unexpected state is the same unresolved
+        // conflict as a resident M row, decided by the shard's resync.
+        await using var worker = new PhaseTwoWorker(
+            (_, _) => throw new RequestFailedException(404, "ResourceNotFound", "ResourceNotFound", innerException: null),
+            "manifest",
+            TimeSpan.Zero,
+            verifyReplay: (_, _) => Task.FromResult<PhaseTwoReplayProof>(default));
+
+        var refused = Assert.ThrowsAsync<TimeoutException>(
+            async () => await worker.EnqueueAsync(0L, 2L, hasCandidateRow: false, payloadBytes: 30L));
+        Assert.That(
+            refused!.InnerException,
+            Is.InstanceOf<RequestFailedException>().With.Property(nameof(RequestFailedException.Status)).EqualTo(404));
     }
 }
 

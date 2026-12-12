@@ -11,4 +11,13 @@ internal interface ILatticeOperationSiloLiveness
     /// <param name="silo">The silo address.</param>
     /// <returns>Whether the silo is dead.</returns>
     bool IsDead(SiloAddress silo);
+
+    /// <summary>
+    /// Returns <see langword="true"/> when cluster membership reports
+    /// <paramref name="silo"/> active, so the in-process runner it hosts is alive
+    /// and an overdue heartbeat lease reflects slow tracking calls, not a lost runner.
+    /// </summary>
+    /// <param name="silo">The silo address.</param>
+    /// <returns>Whether the silo is active.</returns>
+    bool IsActive(SiloAddress silo);
 }

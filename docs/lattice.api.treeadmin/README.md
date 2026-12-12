@@ -209,7 +209,7 @@ operation would start from:
 
 | Status | Members | Read as |
 | --- | --- | --- |
-| `TreeResizeStatus` | `Phase` (`TreeResizePhase?`), `CompletedUnits`, `TotalUnits` (`int?`) | `CompletedUnits` of `TotalUnits`: one unit per shard the copy drains, then one for each of the three steps after it. Read `UndoRequested` before `InProgress`: while an undo unwinds, `Phase` is `Undo` and `TotalUnits` is null. |
+| `TreeResizeStatus` | `Phase` (`TreeResizePhase?`), `CompletedUnits`, `TotalUnits` (`int?`), `BootstrapEntriesApplied` (`long?`) | `CompletedUnits` of `TotalUnits`: one unit per shard the copy drains, then one for each of the three steps after it. Read `UndoRequested` before `InProgress`: while an undo unwinds, `Phase` is `Undo` and `TotalUnits` is null. While a replication re-seed applies its snapshot into a held copy the units stay put, and `BootstrapEntriesApplied` counts the entries applied so far; it is null otherwise. |
 | `TreeSnapshotStatus` | `Phase` (`TreeSnapshotPhase?`), `CopiedShardCount`, `ShardCount` (`int?`) | `CopiedShardCount` of `ShardCount` source shards. A capture that was stopped without completing reports why in `FailureReason`. |
 | `TreeReshardStatus` | `TargetShardCount`, `StartPhysicalShardCount` (both `int?`) | `CurrentPhysicalShardCount - StartPhysicalShardCount` of `TargetShardCount - StartPhysicalShardCount` (both negative for a shrink): each split of a grow adds one physical shard, and each fold of a shrink removes one, once its routing swap has durably committed. |
 
@@ -227,7 +227,7 @@ such as a reshard started before `StartPhysicalShardCount` was recorded. A calle
 then shows the phase, or the in-flight flag, without a percentage. The new members
 are appended `[Id]` members, so an older client simply ignores them. Tree purge
 follows the same pattern: `TreeDeletionStatus` reports `PurgedShardCount` of
-`PurgeShardCount` while `PurgeInProgress`.
+`PurgeShardCount` while `PurgeInProgress`, and `RecoverInProgress` while an accepted recovery still walks its shards (recovery is accept-then-poll, so `RecoverTreeAsync` can return before the walk completes).
 
 ## Public model types
 

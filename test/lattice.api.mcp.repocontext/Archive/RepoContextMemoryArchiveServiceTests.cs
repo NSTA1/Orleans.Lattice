@@ -479,10 +479,12 @@ public sealed class RepoContextMemoryArchiveServiceTests
 
         await AdvanceArmedAsync(rig, TimeSpan.FromMinutes(5), "its export cadence");
 
+        // Wait on the completion log line, not the snapshot file: the file appears
+        // part-way through the export, before the pass logs its success.
         await TestPoll.UntilAsync(
-            () => File.Exists(SnapshotPath),
-            "the periodic export to land a snapshot");
-        Assert.That(rig.Logged(LogLevel.Information, "Durable memory archived (periodic)"), Is.True);
+            () => rig.Logged(LogLevel.Information, "Durable memory archived (periodic)"),
+            "the periodic export to complete");
+        Assert.That(File.Exists(SnapshotPath), Is.True, "the completed periodic export landed a snapshot");
 
         // The loop must come back round rather than exiting after one export. The
         // snapshot file appears part-way through the export, so waiting only for it

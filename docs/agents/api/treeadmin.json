@@ -1319,6 +1319,11 @@
           "name": "PurgeShardCount",
           "type": "int",
           "required": true
+        },
+        {
+          "name": "RecoverInProgress",
+          "type": "bool",
+          "required": true
         }
       ],
       "source": "src/lattice.api.abstractions/TreeAdmin/Model/TreeDeletionStatus.cs#TreeDeletionStatus"
@@ -1539,6 +1544,11 @@
         {
           "name": "TotalUnits",
           "type": "int?",
+          "required": false
+        },
+        {
+          "name": "BootstrapEntriesApplied",
+          "type": "long?",
           "required": false
         }
       ],

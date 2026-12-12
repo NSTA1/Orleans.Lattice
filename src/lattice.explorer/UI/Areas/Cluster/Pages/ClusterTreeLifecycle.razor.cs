@@ -97,7 +97,7 @@ public partial class ClusterTreeLifecycle : IDisposable
         }
 
         _status = status;
-        if (status.Value is { PurgeInProgress: true })
+        if (status.Value is { } value && InProgress(value))
         {
             Poller.Follow(RefreshAsync);
         }
@@ -130,11 +130,21 @@ public partial class ClusterTreeLifecycle : IDisposable
                 Toasts.Show(value.PurgeComplete ? "Tree purged." : "The purge stopped before it finished.", value.PurgeComplete ? LtToastTone.Success : LtToastTone.Warning);
             }
 
+            if (!value.RecoverInProgress && _status.Value is { RecoverInProgress: true })
+            {
+                TreeChanges.Changed();
+                Toasts.Show(value.IsDeleted ? "The recovery stopped before it finished." : "Tree recovered.", value.IsDeleted ? LtToastTone.Warning : LtToastTone.Success);
+            }
+
             _status = status;
             StateHasChanged();
         });
-        return value.PurgeInProgress ? ClusterPollOutcome.Running : ClusterPollOutcome.Settled;
+        return InProgress(value) ? ClusterPollOutcome.Running : ClusterPollOutcome.Settled;
     }
+
+    // Purge and recover are both accept-then-poll: the call can return while the
+    // cluster still works, so the page follows the status until neither runs.
+    private static bool InProgress(TreeDeletionStatus status) => status.PurgeInProgress || status.RecoverInProgress;
 
     private void Close(bool open)
     {
@@ -227,7 +237,9 @@ public partial class ClusterTreeLifecycle : IDisposable
     }
 
     private Task RecoverAsync() =>
-        RunAsync(ct => Facades.RequireTreeAdmin().RecoverTreeAsync(TreeId, ct), _ => "Tree recovered.");
+        RunAsync(
+            ct => Facades.RequireTreeAdmin().RecoverTreeAsync(TreeId, ct),
+            status => status.RecoverInProgress ? "Recovery accepted. It is still running; this page follows it." : "Tree recovered.");
 
     // Purge is accept-then-poll: the call can return while the shard walk still
     // runs, so "purged" is said only once the status says the purge is complete.
@@ -287,19 +299,54 @@ public partial class ClusterTreeLifecycle : IDisposable
         if (result.Value is { } value)
         {
             Show(result);
-            Toasts.Show(done(value), value.PurgeInProgress ? LtToastTone.Info : LtToastTone.Success);
+            Toasts.Show(done(value), InProgress(value) ? LtToastTone.Info : LtToastTone.Success);
             await OperationSettled.InvokeAsync();
         }
         else
         {
             Toasts.Show(result.Error!, LtToastTone.Danger);
+            if (!result.Denied)
+            {
+                FollowAfterFailedVerb();
+            }
         }
+    }
+
+    // A verb that failed may still have been applied: a timeout or a dropped
+    // connection leaves its outcome unknown, and an accepted purge or recovery
+    // keeps running in the cluster (issue 6560). The page therefore reads the
+    // status again, backing off while reads fail, shows whatever the cluster
+    // reports, and keeps following while an operation runs.
+    private void FollowAfterFailedVerb()
+    {
+        var reconciled = false;
+        Poller.Follow(async cancellationToken =>
+        {
+            var outcome = await RefreshAsync(cancellationToken);
+            if (outcome != ClusterPollOutcome.Failed && !reconciled)
+            {
+                reconciled = true;
+                await InvokeAsync(async () =>
+                {
+                    if (_lifetime.IsLeft || cancellationToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    TreeChanges.Changed();
+                    await OperationSettled.InvokeAsync();
+                });
+            }
+
+            return outcome;
+        });
     }
 
     private static string StateText(TreeDeletionStatus status) => status switch
     {
         { PurgeComplete: true } => "Purged",
         { PurgeInProgress: true } => "Purging",
+        { RecoverInProgress: true } => "Recovering",
         { IsDeleted: true, CanRecover: true } => "Deleted, recoverable",
         { IsDeleted: true } => "Deleted",
         _ => "Live",

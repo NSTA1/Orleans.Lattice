@@ -409,7 +409,7 @@ internal sealed partial class LatticeTenantAdminGrpcService : LatticeTenantAdmin
 
     /// <inheritdoc />
     public override Task<TenantResidencyChangeResult> SetTenantResidency(TenantAdminRegionSetRequest request, ServerCallContext context)
-        => InvokeRegionAdminAsync(request, context, static (admin, req, ct) => admin.SetResidencyAsync(req.TenantId, req.Regions, ct));
+        => InvokeRegionAdminAsync(request, context, static (admin, req, ct) => admin.SetResidencyAsync(req.TenantId, req.Regions, req.AllowStrandingUnenrolledTrees, ct));
 
     /// <inheritdoc />
     public override Task<TenantRegionStatusReport> GetTenantRegionStatus(TenantAdminTenantRequest request, ServerCallContext context)
@@ -824,8 +824,9 @@ internal sealed partial class LatticeTenantAdminGrpcService : LatticeTenantAdmin
     /// <remarks>
     /// Every domain refusal this surface can raise has its own typed arm below and
     /// a deliberate status. In particular
-    /// <see cref="TenantRegionNotAllowedException"/> and
-    /// <see cref="TenantLastRegionException"/> derive directly from
+    /// <see cref="TenantRegionNotAllowedException"/>,
+    /// <see cref="TenantLastRegionException"/> and
+    /// <see cref="TenantDrainStrandsTreesException"/> derive directly from
     /// <see cref="Exception"/>, so without an explicit arm they would fall to the
     /// catch-all and reach the caller as an opaque <c>Internal</c> - the exact
     /// defect the tenant lifecycle surface already had to fix. Both are
@@ -884,6 +885,13 @@ internal sealed partial class LatticeTenantAdminGrpcService : LatticeTenantAdmin
         // The unbypassable last-resident-region guard. Also a precondition breach:
         // the caller must add a region before it can remove this one.
         catch (TenantLastRegionException ex)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+        }
+        // The stranded-tree drain guard (#6411): the drain would leave a tree that is
+        // not enrolled for replication with no resident region. The message names only
+        // the drained tenant's own trees, to a caller already authorized to drain it.
+        catch (TenantDrainStrandsTreesException ex)
         {
             throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
         }

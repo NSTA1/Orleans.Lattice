@@ -79,7 +79,7 @@ public sealed partial class AppActivationEngineTests
         Assert.That((await harness.RunAsync(AppActivationOperation.Enable)).Succeeded, Is.True);
 
         await harness.UpgradeAsync(manifest, bindings: new[] { AppRoleBinding.Create("reader", "new-group") });
-        harness.Rules.FailPut = _ => new TimeoutException("policy store unavailable");
+        harness.Rules.FailPut = _ => new InvalidOperationException("policy store unavailable");
 
         var outcome = await harness.RunAsync(AppActivationOperation.Reconcile);
 

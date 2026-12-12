@@ -1,4 +1,6 @@
 using Orleans.Lattice.Api.Schema;
+using Orleans.Lattice.Explorer.Core.Tenancy;
+using Orleans.Lattice.Explorer.UI.Navigation;
 using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Schema;
 
@@ -29,6 +31,12 @@ internal sealed class SchemaDirectory
 
     /// <summary>How many trees are asked about at once.</summary>
     public const int Concurrency = 8;
+
+    /// <summary>
+    /// The longest one call for one tree's row (its grants probe, policy read or version
+    /// read) is waited for; a call that does not answer in time fails that row closed.
+    /// </summary>
+    public static readonly TimeSpan RowReadTimeout = TimeSpan.FromSeconds(15);
 
     private readonly SchemaFacades _facades;
     private readonly SchemaTreeCatalog _catalog;
@@ -86,6 +94,7 @@ internal sealed class SchemaDirectory
         var listing = _facades.ListingTenant;
         IReadOnlyList<string> trees = (await _catalog.GetAsync(refresh, cancellationToken).ConfigureAwait(false))
             .Where(tree => ShellAssertedTenant.Lists(listing, tree))
+            .Select(tree => ShellAssertedTenant.LocalName(listing, tree))
             .ToArray();
         var declarations = await GetDeclarationsAsync(refresh, cancellationToken).ConfigureAwait(false);
         var inspected = trees.Count > MaximumInspected ? trees.Take(MaximumInspected).ToArray() : trees;
@@ -102,7 +111,10 @@ internal sealed class SchemaDirectory
             trees.Count,
             inspected.Count < trees.Count || _catalog.Truncated,
             _time.GetUtcNow());
-        if (_facades.Caller == caller)
+        // A listing holding a row that failed is not remembered: the next look reads it
+        // again rather than offering nothing for that tree until the listing goes stale.
+        var failed = rows.Any(row => row.PolicyState == SchemaReadState.Failed || row.VersionState == SchemaReadState.Failed);
+        if (_facades.Caller == caller && !failed)
         {
             _read = read;
             _readCaller = caller;
@@ -136,7 +148,10 @@ internal sealed class SchemaDirectory
         return row;
     }
 
-    /// <summary>Whether <paramref name="treeId"/> is a tree in the catalogue.</summary>
+    /// <summary>
+    /// Whether <paramref name="treeId"/> is a tree: listed in the catalogue, or, when the
+    /// catalogue misses it, registered according to the tree administration facade.
+    /// </summary>
     /// <param name="treeId">The logical tree id.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns><see langword="true"/> when the tree exists.</returns>
@@ -146,20 +161,44 @@ internal sealed class SchemaDirectory
         // The directory is tenant-scoped, so a tree it does not list does not exist
         // here: the default tenant is handed every tenant's trees, and another
         // tenant's tree must answer not found rather than be read.
-        if (!ShellAssertedTenant.Lists(_facades.ListingTenant, treeId))
+        // A tenant's own tree is named by its tenant-local name, which the cluster
+        // reads as that tenant's tree; its catalogue entry is the qualified id.
+        if (ShellAssertedTenant.ReportedId(_facades.ListingTenant, treeId) is not { } stateId)
         {
             return false;
         }
 
         var trees = await _catalog.GetAsync(refresh: false, cancellationToken).ConfigureAwait(false);
-        if (Contains(trees, treeId))
+        if (Contains(trees, stateId))
         {
             return true;
         }
 
         // A tree created since the last read: read the catalogue once more before saying no.
         trees = await _catalog.GetAsync(refresh: true, cancellationToken).ConfigureAwait(false);
-        return Contains(trees, treeId);
+        if (Contains(trees, stateId))
+        {
+            return true;
+        }
+
+        // #6412: a catalogue page can transiently omit a live tree (after a silo loss), so the
+        // registry has the final word. A fault there is not an answer: it surfaces as a
+        // retryable error rather than a permanent not found.
+        if (_facades.TreeAdmin is not { } admin)
+        {
+            return false;
+        }
+
+        try
+        {
+            var answer = await admin.CheckTreeExistsAsync(treeId, cancellationToken).ConfigureAwait(false);
+            return answer.Exists;
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or NotSupportedException or LatticeAuthorizationDeniedException)
+        {
+            // No registry answer for this caller: the catalogue's verdict stands.
+            return false;
+        }
     }
 
     /// <summary>Forgets the remembered listing and catalogue, so the next read goes to the cluster.</summary>
@@ -189,46 +228,57 @@ internal sealed class SchemaDirectory
         IReadOnlyDictionary<string, SchemaAppDeclaration> declarations,
         CancellationToken cancellationToken)
     {
-        var grants = await _access.GetGrantsAsync(treeId, refresh: false, cancellationToken).ConfigureAwait(false);
+        declarations.TryGetValue(treeId, out var declaration);
+
+        // #6480: every call a row makes is bounded, so a tree whose grains do not answer
+        // (a silo still replaying after a restart) yields a failed row that offers nothing,
+        // rather than holding the whole listing - and the scan picker - open indefinitely.
+        var probe = await TimeBoxed.RunAsync(
+            token => new ValueTask<SchemaGrants>(_access.GetGrantsAsync(treeId, refresh: false, token)),
+            RowReadTimeout,
+            _time,
+            cancellationToken).ConfigureAwait(false);
+        if (probe.Outcome != TimeBoxed.Outcome.Completed || probe.Value is not { } grants)
+        {
+            return new SchemaTreeRow(treeId, null, SchemaReadState.Failed, null, SchemaReadState.Failed, declaration);
+        }
+
         LatticeSchemaPolicy? policy = null;
         var policyState = !grants.SupportsEnforcement ? SchemaReadState.Unavailable
             : !grants.ViewPolicy ? SchemaReadState.Denied : SchemaReadState.Read;
-        try
+        if (policyState == SchemaReadState.Read)
         {
-            if (policyState == SchemaReadState.Read)
+            var read = await TimeBoxed.RunAsync(
+                token => new ValueTask<LatticeSchemaPolicy?>(schema.GetPolicyAsync(treeId, token)),
+                RowReadTimeout,
+                _time,
+                cancellationToken).ConfigureAwait(false);
+            (policy, policyState) = read.Outcome switch
             {
-                policy = await schema.GetPolicyAsync(treeId, cancellationToken).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            policyState = Classify(exception);
+                TimeBoxed.Outcome.Completed => (read.Value, SchemaReadState.Read),
+                TimeBoxed.Outcome.Faulted => (null, Classify(read.Error!)),
+                _ => (null, SchemaReadState.Failed),
+            };
         }
 
         LatticeSchemaVersionConfig? version = null;
         var versionState = !grants.SupportsVersioning ? SchemaReadState.Unavailable
             : !grants.ViewVersion ? SchemaReadState.Denied : SchemaReadState.Read;
-        try
+        if (versionState == SchemaReadState.Read)
         {
-            if (versionState == SchemaReadState.Read)
+            var read = await TimeBoxed.RunAsync(
+                token => new ValueTask<LatticeSchemaVersionConfig?>(schema.GetVersionConfigAsync(treeId, token)),
+                RowReadTimeout,
+                _time,
+                cancellationToken).ConfigureAwait(false);
+            (version, versionState) = read.Outcome switch
             {
-                version = SchemaVersioning.Effective(await schema.GetVersionConfigAsync(treeId, cancellationToken).ConfigureAwait(false));
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            versionState = Classify(exception);
+                TimeBoxed.Outcome.Completed => (SchemaVersioning.Effective(read.Value), SchemaReadState.Read),
+                TimeBoxed.Outcome.Faulted => (null, Classify(read.Error!)),
+                _ => (null, SchemaReadState.Failed),
+            };
         }
 
-        declarations.TryGetValue(treeId, out var declaration);
         return new SchemaTreeRow(treeId, policy, policyState, version, versionState, declaration)
         {
             CanScanCompliance = grants.ScanCompliance,

@@ -83,8 +83,18 @@ public sealed class ViewDecommissionOrphanShadowTests
 
         await Factory.DeleteAsync(ViewName);
 
+        // The drop records the backing-tree deletions durably and returns before
+        // they finish (#6517), so the shadow generation goes away shortly after.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        var shadow = await ReadShadowAsync(shadowTreeId, "a");
+        while (shadow is not null && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+            shadow = await ReadShadowAsync(shadowTreeId, "a");
+        }
+
         Assert.That(
-            await ReadShadowAsync(shadowTreeId, "a"),
+            shadow,
             Is.Null,
             "Decommission must delete the partial shadow generation, not leave the deleted view's rows behind.");
     }

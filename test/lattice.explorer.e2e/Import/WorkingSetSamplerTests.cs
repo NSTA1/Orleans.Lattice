@@ -70,6 +70,57 @@ public sealed class WorkingSetSamplerTests
     }
 
     [Test]
+    public void The_held_peak_ignores_a_single_transient_reading()
+    {
+        long[] series = [180 * Mb, 216 * Mb, 185 * Mb, 190 * Mb, 182 * Mb];
+
+        Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, series), Is.EqualTo(185 * Mb));
+    }
+
+    [Test]
+    public void The_held_peak_counts_a_heap_held_across_two_readings()
+    {
+        long[] series = [180 * Mb, 230 * Mb, 228 * Mb, 181 * Mb];
+
+        Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, series), Is.EqualTo(228 * Mb));
+    }
+
+    [Test]
+    public void The_working_set_held_peak_ignores_a_collector_commit_shorter_than_the_window()
+    {
+        long[] series = [520 * Mb, 540 * Mb, 651 * Mb, 648 * Mb, 600 * Mb, 560 * Mb, 545 * Mb, 538 * Mb, 552 * Mb, 549 * Mb, 547 * Mb];
+
+        Assert.That(WorkingSetSampler.HeldPeak(496 * Mb, series, WorkingSetSampler.HeldWindow), Is.EqualTo(538 * Mb));
+    }
+
+    [Test]
+    public void The_working_set_held_peak_counts_a_working_set_held_across_the_window()
+    {
+        long[] series = [.. Enumerable.Repeat(500 * Mb, 3), .. Enumerable.Repeat(700 * Mb, WorkingSetSampler.HeldWindow), 690 * Mb];
+
+        Assert.That(WorkingSetSampler.HeldPeak(496 * Mb, series, WorkingSetSampler.HeldWindow), Is.EqualTo(700 * Mb));
+    }
+
+    [Test]
+    public void The_working_set_held_peak_of_a_series_shorter_than_the_window_is_the_baseline()
+    {
+        long[] series = [.. Enumerable.Repeat(700 * Mb, WorkingSetSampler.HeldWindow - 1)];
+
+        Assert.That(WorkingSetSampler.HeldPeak(496 * Mb, series, WorkingSetSampler.HeldWindow), Is.EqualTo(496 * Mb));
+    }
+
+    [Test]
+    public void The_held_peak_is_never_below_the_baseline()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, []), Is.EqualTo(177 * Mb));
+            Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, [300 * Mb]), Is.EqualTo(177 * Mb));
+            Assert.That(WorkingSetSampler.HeldPeak(177 * Mb, [150 * Mb, 160 * Mb]), Is.EqualTo(177 * Mb));
+        });
+    }
+
+    [Test]
     public async Task A_heap_over_what_it_may_keep_is_settled_further_until_it_is_under()
     {
         var readings = new Queue<long[]>([[245 * Mb, 180 * Mb], [244 * Mb, 180 * Mb], [150 * Mb, 181 * Mb], [100 * Mb, 100 * Mb]]);

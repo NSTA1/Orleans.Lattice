@@ -295,6 +295,114 @@ public class MembershipResolutionCacheTests
     }
 
     [Test]
+    public async Task ResolveAsync_concurrent_misses_for_one_key_share_a_single_resolution()
+    {
+        var (cache, _) = CreateCache();
+        var calls = 0;
+        var gate = new TaskCompletionSource<ResolvedSubject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subject = new LatticeSubject("alice");
+        Func<CancellationToken, ValueTask<ResolvedSubject>> resolver = _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return new ValueTask<ResolvedSubject>(gate.Task);
+        };
+
+        var waiters = Enumerable.Range(0, 8)
+            .Select(_ => cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), resolver, default).AsTask())
+            .ToArray();
+        gate.SetResult(new ResolvedSubject(subject, null));
+        var results = await Task.WhenAll(waiters);
+
+        Assert.That(calls, Is.EqualTo(1), "concurrent misses must coalesce onto one resolution");
+        Assert.That(results, Is.All.EqualTo(subject));
+    }
+
+    [Test]
+    public async Task ResolveAsync_a_flight_started_before_a_flush_is_neither_joined_nor_cached()
+    {
+        var (cache, _) = CreateCache();
+        var calls = 0;
+        var stale = new TaskCompletionSource<ResolvedSubject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldSubject = new LatticeSubject("alice", new[] { "revoked-group" });
+        var newSubject = new LatticeSubject("alice");
+
+        var first = cache.ResolveAsync(
+            MembershipCacheKey.ForToken("tok"),
+            _ => { Interlocked.Increment(ref calls); return new ValueTask<ResolvedSubject>(stale.Task); },
+            default).AsTask();
+        cache.Clear();
+        var second = await cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), Resolver(newSubject, null, () => Interlocked.Increment(ref calls)), default);
+        stale.SetResult(new ResolvedSubject(oldSubject, null));
+        _ = await first;
+        var third = await cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), Resolver(oldSubject, null, () => Interlocked.Increment(ref calls)), default);
+
+        Assert.That(second, Is.EqualTo(newSubject), "a miss after the flush must not join the pre-flush flight");
+        Assert.That(third, Is.EqualTo(newSubject), "the pre-flush result must not overwrite the post-flush entry");
+        Assert.That(calls, Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task ResolveAsync_a_flight_finishing_after_a_flush_caches_nothing()
+    {
+        var (cache, _) = CreateCache();
+        var calls = 0;
+        var stale = new TaskCompletionSource<ResolvedSubject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subject = new LatticeSubject("alice", new[] { "revoked-group" });
+
+        var first = cache.ResolveAsync(
+            MembershipCacheKey.ForToken("tok"),
+            _ => { Interlocked.Increment(ref calls); return new ValueTask<ResolvedSubject>(stale.Task); },
+            default).AsTask();
+        cache.Clear();
+        stale.SetResult(new ResolvedSubject(subject, null));
+        _ = await first;
+        _ = await cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), Resolver(subject, null, () => Interlocked.Increment(ref calls)), default);
+
+        Assert.That(calls, Is.EqualTo(2), "a resolution started before the flush must not populate the cache");
+    }
+
+    [Test]
+    public async Task ResolveAsync_one_caller_cancelling_does_not_fail_the_others()
+    {
+        var (cache, _) = CreateCache();
+        var gate = new TaskCompletionSource<ResolvedSubject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subject = new LatticeSubject("alice");
+        Func<CancellationToken, ValueTask<ResolvedSubject>> resolver = _ => new ValueTask<ResolvedSubject>(gate.Task);
+        using var cts = new CancellationTokenSource();
+
+        var cancelled = cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), resolver, cts.Token).AsTask();
+        var survivor = cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), resolver, default).AsTask();
+        await cts.CancelAsync();
+        gate.SetResult(new ResolvedSubject(subject, null));
+
+        Assert.That(async () => await cancelled, Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(await survivor, Is.EqualTo(subject));
+    }
+
+    [Test]
+    public async Task ResolveAsync_a_resolver_fault_reaches_every_joiner_and_caches_nothing()
+    {
+        var (cache, _) = CreateCache();
+        var calls = 0;
+        var gate = new TaskCompletionSource<ResolvedSubject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<CancellationToken, ValueTask<ResolvedSubject>> resolver = _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return new ValueTask<ResolvedSubject>(gate.Task);
+        };
+
+        var a = cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), resolver, default).AsTask();
+        var b = cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), resolver, default).AsTask();
+        gate.SetException(new TimeoutException("directory saturated"));
+
+        Assert.That(async () => await a, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await b, Throws.InstanceOf<TimeoutException>());
+        var subject = new LatticeSubject("alice");
+        Assert.That(await cache.ResolveAsync(MembershipCacheKey.ForToken("tok"), Resolver(subject, null, () => Interlocked.Increment(ref calls)), default), Is.EqualTo(subject));
+        Assert.That(calls, Is.EqualTo(2), "a faulted resolution must not be cached or left in flight");
+    }
+
+    [Test]
     public async Task A_membership_options_change_flushes_the_cache()
     {
         var monitor = Substitute.For<IOptionsMonitor<LatticeMembershipOptions>>();

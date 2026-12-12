@@ -240,12 +240,39 @@ per shard). With the frozen-baseline store the per-shard cost is the
 memory - rather than the captured WAL head: after a GC trim the head can
 be arbitrarily large while the real projection is small. The gate is
 checked once every shard's capture has returned: if the deepest shard's
-baseline exceeds this budget, `OpenSnapshot*CursorAsync` throws
-`LatticeSnapshotReplayBudgetExceededException` and no cursor is created.
+baseline exceeds this budget, the cursor's preparation fails with
+`LatticeSnapshotReplayBudgetExceededException`, which is thrown once -
+from `OpenSnapshot*CursorAsync` if the capture finishes within its bounded
+wait, otherwise from the next page - and the cursor never serves a row.
 The budget does not bound the capture itself - by the time it is
 compared, every shard's baseline has already been built and seeded in
 memory into its snapshot leaf. Those seeds are never persisted, and
 they are released when the orphaned leaves idle-evict.
+
+## Deferred open
+
+The capture is unbounded in the tree's width and in the load on its shard
+roots, so it no longer runs inside the open call
+([#6446](https://github.com/NSTA1/Orleans.Lattice/issues/6446)).
+`OpenSnapshot*CursorAsync` admits the cursor (after the saturation shed
+below) and hands the spec to the cursor grain, which prepares the
+coordinate in the background and waits only a bounded interval for it;
+the open therefore returns well inside the response timeout however wide
+or loaded the tree is. Until the preparation completes, every page is
+empty with `HasMore == true`, so the ordinary paging loop keeps polling
+and receives the first rows as soon as the coordinate is pinned. A
+preparation fault is surfaced once, from the open or the next page, and
+the cursor can then be closed or reopened. The preparation runs on the
+silo hosting the cursor: if that silo is lost before it completes, later
+pages fail closed because the cursor was never opened, and the caller
+reopens the snapshot.
+
+A backup capture pins its cut the same way and then waits for the
+coordinate before it streams the snapshot. That wait is bounded by the
+server's preparation lifetime plus one pending-read wait, and its polls
+are spaced so that a cursor answering "pending" at once is not polled in a
+tight loop. If the coordinate is not captured within the bound, the capture
+fails closed and closes the cursor.
 
 ## Admission control under saturation
 

@@ -2768,7 +2768,7 @@
       "type": "TimeoutException",
       "grpc_status": "DeadlineExceeded",
       "retryable": false,
-      "meaning": "A grain call timed out inside the cluster, so the outcome is unknown and a write may already have applied. Retry an idempotent read; confirm state before retrying a write (#5742). The app bridge's closed failure vocabulary has no outcome-unknown code, so its RPCs send this as Unavailable.",
+      "meaning": "A grain call timed out inside the cluster, so the outcome is unknown and a write may already have applied. Retry an idempotent read; confirm state before retrying a write (#5742). This includes an install, enable, disable, upgrade or uninstall run whose activation failed with AppActivationFailure.TimedOut (#6403); every activation step is idempotent, so running the operation again converges. The app bridge's closed failure vocabulary has no outcome-unknown code, so its RPCs send this as Unavailable.",
       "source": "src/lattice.api.apps.grpc/LatticeAppsGrpcService.cs#InvokeAsync"
     },
     {
@@ -2784,7 +2784,7 @@
       "type": "LatticeSaturatedException",
       "grpc_status": "ResourceExhausted",
       "retryable": true,
-      "meaning": "Storage back-pressure: the store refused the call on purpose and nothing was applied. Retry after a short backoff (#5722, #5723).",
+      "meaning": "Storage back-pressure: the store refused the call on purpose and nothing was applied, including an install, enable, disable, upgrade or uninstall run whose activation failed with AppActivationFailure.Saturated (#6365). Retry after a short backoff (#5722, #5723).",
       "source": "src/lattice.api.apps.grpc/LatticeAppsGrpcService.cs#InvokeAsync"
     },
     {

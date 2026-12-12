@@ -3,6 +3,7 @@ using Orleans.Lattice.Api.Replication;
 using Orleans.Lattice.Api.TenantAdmin;
 using Orleans.Lattice.Explorer.Core.Authentication;
 using Orleans.Lattice.Explorer.Core.Configuration;
+using Orleans.Lattice.Explorer.UI.Areas.Data;
 using Orleans.Lattice.Explorer.UI.Transport;
 
 namespace Orleans.Lattice.Explorer.UI.Areas.Replication;
@@ -34,6 +35,12 @@ internal sealed class ReplicationDataSource : IDisposable
     /// caller may enable a tree it has not named yet. The probe has no side effects.
     /// </summary>
     public const string ProbeTreeId = "__replication_capability_probe__";
+
+    /// <summary>The most listed trees probed when the sentinel probe is refused.</summary>
+    public const int MaximumTreeProbes = 64;
+
+    /// <summary>How many listed-tree probes run at once.</summary>
+    public const int TreeProbeConcurrency = 8;
 
     private readonly IServiceProvider _services;
     private readonly TimeProvider _time;
@@ -96,6 +103,13 @@ internal sealed class ReplicationDataSource : IDisposable
 
     private ILatticeReplicationControl? Control => _services.GetShellFacade<ILatticeReplicationControl>();
 
+    /// <summary>
+    /// Replaces the Data area's catalogue as the source of trees probed when the
+    /// sentinel probe is refused; <see langword="null"/> (the default) reads the
+    /// circuit's <see cref="DataDirectory"/>. A test seam.
+    /// </summary>
+    internal Func<CancellationToken, Task<IReadOnlyList<DataTreeEntry>>>? Catalogue { get; set; }
+
     private ILatticeTenantRegionAdmin? RegionAdmin => _services.GetShellFacade<ILatticeTenantRegionAdmin>();
 
     /// <summary>Reads tenant residency and its local-region backfill progress.</summary>
@@ -142,6 +156,18 @@ internal sealed class ReplicationDataSource : IDisposable
 
         return read;
     }
+
+    /// <summary>
+    /// The id the replication reports carry for the tree this circuit addresses as
+    /// <paramref name="name"/>, or <see langword="null"/> when the asserted tenant may
+    /// not name it.
+    /// </summary>
+    /// <param name="name">The tree name from the page address.</param>
+    public string? ReportedIdOf(string name) => ShellAssertedTenant.ReportedId(_tenant.ListingTenant, name);
+
+    /// <summary>The name this circuit shows and addresses a reported tree id by.</summary>
+    /// <param name="treeId">A tree id a replication report carries.</param>
+    public string DisplayNameOf(string treeId) => ShellAssertedTenant.LocalName(_tenant.ListingTenant, treeId);
 
     /// <summary>One tree's links, always read afresh.</summary>
     /// <param name="treeId">The logical tree id.</param>
@@ -207,7 +233,10 @@ internal sealed class ReplicationDataSource : IDisposable
 
     /// <summary>
     /// Whether the caller may enable replication for a tree it has not named yet: the
-    /// enrolment facade's capability probe over <see cref="ProbeTreeId"/> (issue #5478).
+    /// enrolment facade's capability probe over <see cref="ProbeTreeId"/> (issue #5478),
+    /// or, where that is refused, the same probe over the ordinary trees the Data
+    /// area's catalogue lists for the caller, so a caller granted Replication on named
+    /// trees only is still offered Enable (issue #6380).
     /// The enrolment report cannot answer this, because it is readable by every caller
     /// and silently omits the trees they may not manage. Fails closed: no facade, a
     /// refusal and any fault read as <see langword="false"/>, and only an answer the
@@ -216,7 +245,7 @@ internal sealed class ReplicationDataSource : IDisposable
     /// </summary>
     /// <param name="refresh">Whether to probe afresh.</param>
     /// <param name="cancellationToken">Cancels the probe.</param>
-    /// <returns>Whether the caller holds the Replication capability over the probe tree.</returns>
+    /// <returns>Whether the caller holds the Replication capability over the probe tree or a listed tree.</returns>
     public async Task<bool> CanEnableAsync(bool refresh, CancellationToken cancellationToken)
     {
         long generation;
@@ -249,6 +278,19 @@ internal sealed class ReplicationDataSource : IDisposable
             return false;
         }
 
+        if (!canEnable)
+        {
+            // A caller granted Replication on named trees only is refused over the
+            // sentinel; ask the same gate about the trees it can see (issue #6380).
+            bool? granted = await GrantsAnyListedTreeAsync(control, cancellationToken).ConfigureAwait(false);
+            if (granted is not { } answer)
+            {
+                return false;
+            }
+
+            canEnable = answer;
+        }
+
         lock (_gate)
         {
             ForgetIfTheCallerChanged();
@@ -259,6 +301,101 @@ internal sealed class ReplicationDataSource : IDisposable
         }
 
         return canEnable;
+    }
+
+    /// <summary>
+    /// Whether the enrolment probe grants the caller any ordinary tree the Data
+    /// area's catalogue lists for it, probing at most <see cref="MaximumTreeProbes"/>
+    /// of them, <see cref="TreeProbeConcurrency"/> at a time. Each probe is the
+    /// same per-tree gate an enable of that name meets, so a <see langword="true"/>
+    /// never offers more than the cluster permits.
+    /// </summary>
+    /// <returns>
+    /// The answer, or <see langword="null"/> when it is not one the cluster gave:
+    /// a catalogue fault, or a probe fault with no grant found. With no catalogue to
+    /// read, the answer is a definitive <see langword="false"/>.
+    /// </returns>
+    private async Task<bool?> GrantsAnyListedTreeAsync(ILatticeReplicationControl control, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<DataTreeEntry> entries;
+        try
+        {
+            if (Catalogue is { } catalogue)
+            {
+                entries = await catalogue(cancellationToken).ConfigureAwait(false);
+            }
+            else if (_services.GetService<DataDirectory>() is { } directory)
+            {
+                entries = await directory.LoadAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                return false;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        var candidates = new List<string>();
+        foreach (var entry in entries)
+        {
+            if (candidates.Count == MaximumTreeProbes)
+            {
+                break;
+            }
+
+            if (entry.Kind == DataTreeKind.Tree && !entry.IsShared && entry.AppSlug is null)
+            {
+                candidates.Add(entry.LogicalId);
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var faulted = false;
+        for (var start = 0; start < candidates.Count; start += TreeProbeConcurrency)
+        {
+            var count = Math.Min(TreeProbeConcurrency, candidates.Count - start);
+            var probes = new Task<bool?>[count];
+            for (var i = 0; i < count; i++)
+            {
+                probes[i] = ProbeTreeAsync(control, candidates[start + i], cancellationToken);
+            }
+
+            foreach (var answer in await Task.WhenAll(probes).ConfigureAwait(false))
+            {
+                if (answer == true)
+                {
+                    return true;
+                }
+
+                faulted |= answer is null;
+            }
+        }
+
+        return faulted ? null : false;
+    }
+
+    private static async Task<bool?> ProbeTreeAsync(ILatticeReplicationControl control, string treeId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var capabilities = await control.ProbeCapabilitiesAsync(treeId, cancellationToken).ConfigureAwait(false);
+            return capabilities?.CanConfigure == true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     /// <summary>Enables replication for a tree through the enrolment facade, then forgets the cached reads.</summary>

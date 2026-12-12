@@ -78,6 +78,14 @@ internal sealed class TreeResizeState
 
     /// <summary>Whether alias cutover belongs to a receiver-bootstrap shadow copy.</summary>
     [Id(13)] public bool BootstrapCopyCutover { get; set; }
+
+    /// <summary>
+    /// The physical tree the most recent receiver-bootstrap copy cut the alias over
+    /// to. Unlike <see cref="BootstrapCopyCutover"/> it survives the reset that ends
+    /// the resize, so a schema remediation that finds its cutover superseded can tell
+    /// a bootstrap copy from an administrator's alias change (issue #6390).
+    /// </summary>
+    [Id(14)] public string? LastBootstrapCopyTreeId { get; set; }
 }
 
 /// <summary>

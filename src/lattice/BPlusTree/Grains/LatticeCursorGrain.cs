@@ -281,6 +281,11 @@ internal sealed partial class LatticeCursorGrain(
     /// <inheritdoc />
     public async Task<LatticeCursorKeysPage> NextKeysAsync(int pageSize)
     {
+        if (await AwaitPendingOpenAsync())
+        {
+            return new LatticeCursorKeysPage { Keys = Array.Empty<string>(), HasMore = true };
+        }
+
         EnsureOpenFor(LatticeCursorKind.Keys);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
 
@@ -347,6 +352,15 @@ internal sealed partial class LatticeCursorGrain(
     /// <inheritdoc />
     public async Task<LatticeCursorEntriesPage> NextEntriesAsync(int pageSize)
     {
+        if (await AwaitPendingOpenAsync())
+        {
+            return new LatticeCursorEntriesPage
+            {
+                Entries = Array.Empty<KeyValuePair<string, byte[]>>(),
+                HasMore = true,
+            };
+        }
+
         EnsureOpenFor(LatticeCursorKind.Entries);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
 
@@ -418,16 +432,17 @@ internal sealed partial class LatticeCursorGrain(
     /// <inheritdoc />
     public async Task<LatticeCursorRawEntriesPage> NextRawEntriesAsync(int pageSize)
     {
-        EnsureOpenFor(LatticeCursorKind.Entries);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
-
-        // Raw metadata is only well-defined against a pinned point-in-time cut.
-        if (!state.State.Spec.ZeroObservableWrites)
+        if (await AwaitPendingOpenAsync())
         {
-            throw new InvalidOperationException(
-                $"Cursor '{CursorKey}' is not a snapshot cursor; raw-entry drain requires "
-                + "a zero-observable-writes point-in-time cursor.");
+            return new LatticeCursorRawEntriesPage
+            {
+                Entries = Array.Empty<LwwEntry>(),
+                HasMore = true,
+            };
         }
+
+        EnsureOpenFor(LatticeCursorKind.Entries);
+        EnsureRawEntriesDrainable(pageSize);
 
         if (state.State.Phase == LatticeCursorPhase.Exhausted)
         {
@@ -442,7 +457,69 @@ internal sealed partial class LatticeCursorGrain(
     }
 
     /// <inheritdoc />
-    public Task<LatticeSnapshotCoordinate> GetSnapshotCoordinateAsync()
+    public async Task<LatticeCursorRawEntriesPage> NextRawEntriesAfterAsync(string? resumeAfterKey, int pageSize)
+    {
+        if (await AwaitPendingOpenAsync())
+        {
+            return new LatticeCursorRawEntriesPage
+            {
+                Entries = Array.Empty<LwwEntry>(),
+                HasMore = true,
+            };
+        }
+
+        EnsureOpenFor(LatticeCursorKind.Entries);
+        EnsureRawEntriesDrainable(pageSize);
+
+        // The caller's acknowledged position is authoritative: a page whose response
+        // was lost advanced (or exhausted) the persisted cursor without the caller
+        // ever seeing it, so rewind to what the caller actually received.
+        state.State.LastYieldedKey = resumeAfterKey;
+        if (state.State.Phase == LatticeCursorPhase.Exhausted)
+        {
+            state.State.Phase = LatticeCursorPhase.Open;
+        }
+
+        return await NextSnapshotRawEntriesAsync(pageSize);
+    }
+
+    private void EnsureRawEntriesDrainable(int pageSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
+
+        // Raw metadata is only well-defined against a pinned point-in-time cut.
+        if (!state.State.Spec.ZeroObservableWrites)
+        {
+            throw new InvalidOperationException(
+                $"Cursor '{CursorKey}' is not a snapshot cursor; raw-entry drain requires "
+                + "a zero-observable-writes point-in-time cursor.");
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<LatticeSnapshotCoordinate> GetSnapshotCoordinateAsync()
+    {
+        if (await AwaitPendingOpenAsync())
+        {
+            throw new InvalidOperationException(
+                $"Cursor '{CursorKey}' is still capturing its snapshot coordinate.");
+        }
+
+        return ReadSnapshotCoordinate();
+    }
+
+    /// <inheritdoc />
+    public async Task<LatticeSnapshotCoordinate?> TryGetSnapshotCoordinateAsync()
+    {
+        if (await AwaitPendingOpenAsync())
+        {
+            return null;
+        }
+
+        return ReadSnapshotCoordinate();
+    }
+
+    private LatticeSnapshotCoordinate ReadSnapshotCoordinate()
     {
         if (state.State.Phase is LatticeCursorPhase.NotStarted or LatticeCursorPhase.Closed)
         {
@@ -454,7 +531,7 @@ internal sealed partial class LatticeCursorGrain(
             throw new InvalidOperationException(
                 $"Cursor '{CursorKey}' is not a snapshot cursor; no coordinate is available.");
         }
-        return Task.FromResult(coord);
+        return coord;
     }
 
     /// <inheritdoc />
@@ -498,6 +575,44 @@ internal sealed partial class LatticeCursorGrain(
         {
             await SlideTtlAsync();
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<int> PersistSnapshotBaselineSliceAsync(int start, int maxShards)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxShards);
+
+        var coord = await GetSnapshotCoordinateAsync();
+        if (coord.SnapshotBaselineToken == Guid.Empty)
+        {
+            return 0;
+        }
+
+        var shards = ResolvePerShardPerPartitionOffsets(coord);
+        var ordered = new int[shards.Count];
+        var n = 0;
+        foreach (var shard in shards.Keys)
+        {
+            ordered[n++] = shard;
+        }
+
+        Array.Sort(ordered);
+
+        var end = (int)Math.Min((long)start + maxShards, ordered.Length);
+        if (start < end)
+        {
+            var tasks = new Task[end - start];
+            for (var i = start; i < end; i++)
+            {
+                var leaf = grainFactory.GetGrain<ISnapshotLeafGrain>(BuildSnapshotLeafKey(coord, ordered[i]));
+                tasks[i - start] = leaf.EnsurePersistedAsync(default);
+            }
+
+            await Task.WhenAll(tasks);
+        }
+
+        return ordered.Length;
     }
 
     /// <inheritdoc />
@@ -681,6 +796,10 @@ internal sealed partial class LatticeCursorGrain(
     /// <inheritdoc />
     public async Task CloseAsync()
     {
+        // A capture still in flight is abandoned: its coordinate, if it
+        // lands later, is discarded rather than opening a closed cursor.
+        AbandonPendingOpen();
+
         // Always attempt to drop the idle-TTL reminder so a closed cursor
         // never fires a redundant cleanup tick.
         await UnregisterTtlAsync();

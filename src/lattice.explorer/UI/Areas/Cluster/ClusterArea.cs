@@ -187,6 +187,12 @@ internal sealed class ClusterArea : IExplorerArea, IDisposable
         {
             answer = AreaAvailability.Unavailable("This cluster does not serve tree administration.");
         }
+        catch (Exception exception) when (AreaProbeFaults.IsTransient(exception))
+        {
+            // The cluster did not answer: not checked, and not remembered, so the
+            // directory asks again rather than settling the stop as unavailable.
+            return AreaAvailability.Unchecked;
+        }
         catch (Exception)
         {
             return AreaAvailability.Unavailable("The cluster did not answer. Try again in a moment.");
@@ -204,7 +210,8 @@ internal sealed class ClusterArea : IExplorerArea, IDisposable
                 .ConfigureAwait(false);
             if (scan is not { } administers)
             {
-                return AreaAvailability.Unavailable("The cluster did not answer. Try again in a moment.");
+                // The scan has not answered yet: the question is still open.
+                return AreaAvailability.Unchecked;
             }
 
             answer = administers ? AreaAvailability.Visible : AreaAvailability.Hidden;

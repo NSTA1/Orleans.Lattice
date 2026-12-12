@@ -3,6 +3,7 @@ using Orleans.Lattice.Api.Backup;
 using Orleans.Lattice.Backup;
 using Orleans.Lattice.Explorer.UI.Areas.Backups;
 using Orleans.Lattice.Explorer.UI.Design.Tokens;
+using Orleans.Lattice.Explorer.UI.Navigation;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
 
 namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Backups;
@@ -48,6 +49,30 @@ public sealed class BackupSchedulesPageTests : BackupsTestContext
             Assert.That(cut.Markup, Does.Contain("Last scheduled run: Failed. Chain depth: 2."));
             Assert.That(cut.Find(".lt-backups-nav__link[aria-current]").TextContent, Is.EqualTo("Schedules"));
         });
+    }
+
+    [Test]
+    public void Showing_the_shown_tree_again_reads_its_status_afresh()
+    {
+        Backups.ScopeStatuses["orders"] = new BackupScopeStatus(
+            BackupScopeSelector.WholeTree("orders"), true, false,
+            new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero), null, null,
+            BackupScopeRunOutcome.Success, 1, TimeSpan.FromHours(1));
+        var cut = RenderAt<BackupSchedulesPage>("backups/schedules?tree=orders");
+        cut.WaitUntil(() => Assert.That(cut.FindAll("tbody tr")[0].TextContent, Does.Contain("2026-09-01 00:00:00 UTC")));
+
+        Backups.ScopeStatuses["orders"] = new BackupScopeStatus(
+            BackupScopeSelector.WholeTree("orders"), true, false,
+            new DateTimeOffset(2026, 9, 2, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 9, 2, 0, 0, 0, TimeSpan.Zero), null, null,
+            BackupScopeRunOutcome.Success, 2, TimeSpan.FromHours(1));
+        cut.Find("form.lt-toolbar").Submit();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Backups.CountOf(nameof(ILatticeBackupControl.GetScopeStatusAsync)), Is.EqualTo(2));
+            Assert.That(cut.FindAll("tbody tr")[0].TextContent, Does.Contain("2026-09-02 00:00:00 UTC"));
+        });
+        Assert.That(CurrentPath, Is.EqualTo("/backups/schedules?tree=orders"));
     }
 
     [Test]
@@ -268,6 +293,41 @@ public sealed class BackupSchedulesPageTests : BackupsTestContext
         var cut = RenderAt<BackupSchedulesPage>("backups/schedules?tree=orders");
 
         cut.WaitUntil(() => Assert.That(cut.Find("[role=alert]").TextContent, Is.EqualTo("The operation could not be completed: busy")));
+    }
+
+    [Test]
+    public void A_status_read_that_never_answers_ends_in_a_retryable_alert_not_a_skeleton()
+    {
+        Backups.ScopeStatus = _ => new TaskCompletionSource<BackupScopeStatus?>().Task;
+
+        var cut = RenderAt<BackupSchedulesPage>("backups/schedules?tree=orders");
+        cut.WaitUntil(() => Assert.That(Backups.CountOf(nameof(ILatticeBackupControl.GetScopeStatusAsync)), Is.EqualTo(1)));
+        cut.InvokeAsync(() => Time.Advance(new ExplorerChromeOptions().BackupsReadTimeout));
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("[role=alert]").TextContent, Is.EqualTo(BackupsFaults.TimedOut));
+            Assert.That(cut.Markup, Does.Contain("Schedules of"));
+            Assert.That(cut.FindAll(".lt-skeleton"), Is.Empty);
+        });
+    }
+
+    [Test]
+    public void A_capability_probe_that_never_answers_ends_in_a_retryable_alert_not_a_skeleton()
+    {
+        Backups.Probe = _ => new TaskCompletionSource<BackupScopeCapabilities>().Task;
+
+        var cut = RenderAt<BackupSchedulesPage>("backups/schedules?tree=orders");
+        cut.WaitUntil(() => Assert.That(Backups.CountOf(nameof(ILatticeBackupControl.ProbeCapabilitiesAsync)), Is.EqualTo(1)));
+        cut.InvokeAsync(() => Time.Advance(new ExplorerChromeOptions().BackupsReadTimeout));
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("[role=alert]").TextContent, Does.Contain("Retry after"));
+            Assert.That(cut.FindAll(".lt-skeleton"), Is.Empty);
+            Assert.That(cut.FindAll("form.lt-backups-form"), Is.Empty);
+        });
+        Assert.That(Backups.CountOf(nameof(ILatticeBackupControl.GetScopeStatusAsync)), Is.Zero);
     }
 
     [Test]

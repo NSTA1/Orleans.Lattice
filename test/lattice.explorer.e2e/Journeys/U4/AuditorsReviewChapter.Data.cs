@@ -72,23 +72,46 @@ public sealed partial class AuditorsReviewChapter
 
         // Show as of the seed: the oldest revision is in effect, holding the order as seeded.
         var seeded = times.Min();
-        Assert.That(await tree.ShowAsOfAsync(seeded.AddSeconds(1)), Is.True, "Show as of the seed reads order/000001's history from the change-history view");
+        await tree.ShowAsOfAsync(seeded.AddSeconds(1));
         Coverage.Hit("query:shell.at");
         var oldest = times[0] <= times[^1] ? tree.Revisions.First : tree.Revisions.Last;
         await Expect(oldest).ToHaveAttributeAsync("aria-current", "true");
         await Expect(oldest).ToContainTextAsync("\"total\"");
         await Expect(oldest).ToContainTextAsync(StoryData.SeededStatus(1));
         await SnapAsync(dana, "2", "order-1-as-seeded", "Show as of the seed: order/000001 as it stood before U2's migration");
-        Assert.That(await tree.ShowLatestAsync(), Is.True, "Latest reads order/000001's history from the change-history view again");
+        await tree.ShowLatestAsync();
     }
 
     // U4.3: the telemetry, which dana reads only through the nested factory-staff group, and
     // the line feed's latest reading, whose History pages. Every History read here is of
-    // factory-telemetry's write-ahead-log window, which can time out behind a replay on a
-    // saturated WAL shard (#5675): the state client retries that failure as transient before the
-    // panel says so, so each read is waited for until it draws or the panel says it did not load,
-    // and only that failure branch is wrapped.
-    private static async Task TelemetryThroughTheNestedGroupAsync(PersonaSession dana)
+    // factory-telemetry's write-ahead-log window, and each must draw: a read the panel says did
+    // not load fails the step with the panel's words.
+    //
+    // factory-telemetry has no history view, so every History page scans the key's records
+    // from the WAL trim point. With Azure Table storage that costs every retained row in the
+    // shard's partition (the key is in the payload, so the filter cannot narrow the table
+    // query), and the line feed grows the partition by several rows a second while the
+    // never-checkpointed materialiser pins hold WAL GC back. Over U4.3's four reads the scan
+    // outgrew the 30 s grain response timeout (#6632). The line feed is therefore paused for
+    // the reads, which keeps the window still and removes the competing appends.
+    private static async Task TelemetryThroughTheNestedGroupAsync(PersonaSession dana, LineFeedControl lineFeed)
+    {
+        var wasPaused = (await lineFeed.StatusAsync()).Paused;
+        await lineFeed.PauseAsync();
+        try
+        {
+            await ReadTheLatestReadingsHistoryAsync(dana);
+        }
+        finally
+        {
+            if (!wasPaused)
+            {
+                await lineFeed.ResumeAsync();
+            }
+        }
+    }
+
+    private static async Task ReadTheLatestReadingsHistoryAsync(PersonaSession dana)
     {
         var tree = new TreeWorkspacePage(dana.Shell);
         await tree.OpenFromDirectoryAsync(Names.Trees.FactoryTelemetry);
@@ -100,11 +123,7 @@ public sealed partial class AuditorsReviewChapter
         await dana.Shell.Content.GetByRole(AriaRole.Link, new() { Name = "History of this key", Exact = true }).ClickAsync();
         await Expect(dana.Shell.Content.GetByRole(AriaRole.Heading, new() { NameRegex = new Regex("^History of ") })).ToContainTextAsync(LineFeedControl.LatestReadingKey);
 
-        if (!await tree.HistorySettledAsync(tree.Revisions.First))
-        {
-            await HistoryTimedOutAsync(dana, tree, "latest-reading-did-not-load", "The line feed's latest reading: its history read timed out behind a replay (#5675), and the panel offers Try again");
-            return;
-        }
+        await tree.ExpectHistoryDrawnAsync(tree.Revisions.First, "the line feed's latest reading's history");
 
         await Expect(tree.RevisionCount).ToHaveTextAsync(new Regex(@"^\d[\d,]* revisions?( so far)?$"));
         await tree.StopFollowingAsync();
@@ -113,47 +132,26 @@ public sealed partial class AuditorsReviewChapter
         var first = await tree.RevisionCountAsync();
         await SnapAsync(dana, "3", "latest-reading", "The line feed's latest reading: the newest page of its revisions, with older ones to load");
 
-        if (!await tree.LoadOlderAsync(first))
-        {
-            await HistoryTimedOutAsync(dana, tree, "older-revisions-did-not-load", "Load older revisions: the next page's read timed out behind a replay (#5675), and the panel offers Try again");
-            return;
-        }
+        await tree.LoadOlderAsync(first);
 
         Assert.That(await tree.RevisionCountAsync(), Is.GreaterThan(first), "Load older revisions adds the next page below the first");
         await SnapAsync(dana, "3", "older-revisions", "Load older revisions: the next page joins the timeline");
         Coverage.Hit("use-case:data/history");
 
         // Show as of: the reading as it stood a moment ago - one revision is marked in effect.
-        // factory-telemetry has no history view, so History reads the WAL window forward from
-        // its trim point: the pages drawn above are the oldest retained revisions, and WAL GC
-        // can trim past any of them before the as-of read runs. The line feed keeps writing,
-        // so "a moment ago" is the instant furthest from the trim point.
+        // History reads the WAL window forward from its trim point: the pages drawn above are
+        // the oldest retained revisions, and WAL GC can trim past any of them before the as-of
+        // read runs. The line feed is paused, so its newest reading is in effect at any recent
+        // instant, and "a moment ago" stays the instant furthest from the trim point.
         var times = await tree.RevisionTimesAsync();
         Assert.That(times, Has.Count.GreaterThan(3), "the latest reading has a page of revisions");
-        if (!await tree.ShowAsOfAsync(DateTimeOffset.UtcNow.AddSeconds(-2)))
-        {
-            await HistoryTimedOutAsync(dana, tree, "as-of-did-not-load", "Show as of: the point-in-time read timed out behind a replay (#5675), and the panel offers Try again");
-            return;
-        }
+        await tree.ShowAsOfAsync(DateTimeOffset.UtcNow.AddSeconds(-2));
 
         await SnapAsync(dana, "3", "as-of", "Show as of: the reading as it stood a moment ago, its revision then in effect marked");
         Coverage.Hit("query:shell.at");
 
-        if (!await tree.ShowLatestAsync())
-        {
-            await HistoryTimedOutAsync(dana, tree, "latest-did-not-load", "Latest: the re-read timed out behind a replay (#5675), and the panel offers Try again");
-            return;
-        }
-
+        await tree.ShowLatestAsync();
         await SnapAsync(dana, "3", "latest", "Latest: the whole timeline again");
-    }
-
-    /// <summary>U4.3's failure branch: a WAL-window History read of the line feed's latest reading ended in the panel's failure state (#5675).</summary>
-    private static async Task HistoryTimedOutAsync(PersonaSession dana, TreeWorkspacePage tree, string substep, string title)
-    {
-        await WalWindowHistoryTimesOut.ReproducesAsync(async () =>
-            await Expect(tree.HistoryDidNotLoad).ToBeVisibleAsync());
-        await SnapAsync(dana, "3", substep, title);
     }
 
     // U4.4: two streamed exports - the archive as NDJSON, and a key range of the orders as CSV.

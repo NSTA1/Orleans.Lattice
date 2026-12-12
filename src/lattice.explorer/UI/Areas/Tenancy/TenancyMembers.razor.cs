@@ -210,9 +210,9 @@ public partial class TenancyMembers : IDisposable
         }
 
         _newSubject = string.Empty;
-        Catalog.InvalidateStanding();
         TenantAccess.Invalidate();
         Toasts.Show($"{subject} can now administer tenant {TenantId}.", LtToastTone.Success);
+        await Catalog.RefreshStandingAsync(_lifetime.Token).ConfigureAwait(true);
     }
 
     private void AskRemove(string subject) => _removing = subject;
@@ -230,9 +230,9 @@ public partial class TenancyMembers : IDisposable
         {
             var result = await Catalog.Access!.RemoveAdminSubjectAsync(TenantId, subject).ConfigureAwait(true);
             Apply(result, added: null, addedKind: TenancyAdminEntryKind.Unknown);
-            Catalog.InvalidateStanding();
             TenantAccess.Invalidate();
             Toasts.Show($"{subject} can no longer administer tenant {TenantId}.", LtToastTone.Success);
+            await Catalog.RefreshStandingAsync(_lifetime.Token).ConfigureAwait(true);
         }
         catch (TenantLastAdminSubjectException refused) when (_delegated)
         {

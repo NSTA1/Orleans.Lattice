@@ -16,10 +16,13 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// The bounded-memory proof for the streaming import (#5365): on the out-of-process estate, a
 /// 200 MB NDJSON file is imported through the Explorer's own Import dialog, once as a seed and
 /// once as an upsert, while the memory of the Explorer head and of every west silo is watched.
-/// No process's live managed heap may peak more than <see cref="ImportMemoryBudget.InFlightCeilingBytes"/>
-/// above the heap it settles to before and after the import, which no process could manage if
+/// No process's live managed heap may peak, while the import streams, by a quarter of the file
+/// above the heap it settles to before and after it, nor by more than
+/// <see cref="ImportMemoryBudget.InFlightFloorBytes"/> and more than
+/// <see cref="ImportMemoryBudget.InFlightScaleFactor"/> times what it held during the
+/// quarter-size warm-up, which no process could manage if
 /// any hop - the browser upload, the Explorer's reader and channel, the gateway, or a silo's
-/// streaming handler - held the file, or any fixed fraction of it above a sixth; and none may
+/// streaming handler - held the file, or a share of it growing with the file; and none may
 /// keep more than <see cref="ImportMemoryBudget.KeptCeilingBytes"/> across the warm-up and the
 /// import together (see <see cref="ImportMemoryBudget"/>).
 /// </summary>
@@ -41,9 +44,15 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// to a 399.9 MB baseline and then peaked at 516.4 MB, and was charged with 116.5 MB.
 /// </para>
 /// <para>
-/// The working set is still bounded, as a sanity bound: its peak may not rise more than
-/// <see cref="WorkingSetCeilingBytes"/> - half the file - above the larger of its baseline and
-/// the peak the same process reached during the warm-up's quarter-size file. A process holding
+/// The working set is still bounded, as a sanity bound: its held peak - the highest working
+/// set it kept across <see cref="WorkingSetSampler.HeldWindow"/> consecutive samples, two
+/// seconds - may not rise more than <see cref="WorkingSetCeilingBytes"/> - half the file -
+/// above the larger of its baseline and the held peak the same process reached during the
+/// warm-up's quarter-size file. Both sides are held peaks because a single sample can catch
+/// the server collector committing allocation budget on every heap at once, and a
+/// single-sample maximum grows with the number of samples taken, which the measured import
+/// takes four times as many of: run 48928555192 charged a silo with a 651.5 MB sample whose
+/// working set settled at 508.3 MB while its live heap grew 34.6 MB (#6685). A process holding
 /// the file would add at least the 150 MB the two files differ by; over fourteen CI readings
 /// before #5475 the largest rise of a silo above its warm-up peak was 72 MB, the collector's
 /// budgets rather than the file.
@@ -75,15 +84,6 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 public sealed class ImportMemoryTests
 {
     /// <summary>
-    /// How far any measured process's live heap may peak above both its settled readings while
-    /// an import streams. The import's own budget is far smaller - the Explorer's channel of
-    /// 1,024 entries, and a batch of 256 upsert records (1 MB) or a chunk of 1,000 seed entries
-    /// in flight per hop - so the ceiling leaves room for a few batches queued on each hop,
-    /// while staying a sixth of the file.
-    /// </summary>
-    public const long LiveHeapCeilingBytes = ImportMemoryBudget.InFlightCeilingBytes;
-
-    /// <summary>How far any measured process's working set may rise above the larger of its baseline and its warm-up peak: half the file.</summary>
     public const long WorkingSetCeilingBytes = FileBytes / 2;
 
     private const string JourneyId = "g1-import-memory";
@@ -160,7 +160,7 @@ public sealed class ImportMemoryTests
         await olivia.SubstepAsync("file-chosen", "A 200 MB NDJSON file is chosen; the key comes from /id and the value from /n");
 
         var growth = await MeasureAsync(olivia, dialog, "Seed tree", lines, "seed-progress", "The seed streams the file: the pre-flight pass checks its order before anything is written", KeptFrom(warmUpReadings));
-        await olivia.SubstepAsync("succeeded", $"Seeded {ImportFiles.Count(lines)} entries; no process held 32 MB of the file in flight");
+        await olivia.SubstepAsync("succeeded", $"Seeded {ImportFiles.Count(lines)} entries; no process's in-flight heap grew with the file");
 
         growth = WithWarmUp(growth, warmUpReadings);
         var (found, missing) = await FindEveryKeyAsync(SeedTree, Enumerable.Range(0, lines).Select(line => $"bulk/{line:D8}"));
@@ -220,7 +220,7 @@ public sealed class ImportMemoryTests
         await olivia.SubstepAsync("file-chosen", "A 200 MB NDJSON file of whole order records is chosen for an upsert");
 
         var growth = await MeasureAsync(olivia, dialog, "Import", lines, "upsert-progress", "The upsert streams every record through the gateway to the silos, a batch at a time", KeptFrom(warmUpReadings));
-        await olivia.SubstepAsync("succeeded", $"Wrote {ImportFiles.Count(lines)} records; no process held 32 MB of the file in flight");
+        await olivia.SubstepAsync("succeeded", $"Wrote {ImportFiles.Count(lines)} records; no process's in-flight heap grew with the file");
 
         growth = WithWarmUp(growth, warmUpReadings);
         var (found, _) = await FindEveryKeyAsync(UpsertTree, Enumerable.Range(0, UpsertKeys).Select(key => $"order/{key:D6}"));
@@ -282,9 +282,10 @@ public sealed class ImportMemoryTests
     private static List<WorkingSetGrowth> WithWarmUp(IReadOnlyList<WorkingSetGrowth> growth, IReadOnlyList<WorkingSetGrowth> warmUp) =>
         [.. growth.Select((reading, i) => reading with
         {
-            WarmUpPeak = warmUp[i].Peak,
+            WarmUpPeak = warmUp[i].HeldPeak ?? warmUp[i].Peak,
             WarmUpLiveGrowth = warmUp[i].LiveGrowth,
             WarmUpLiveBaseline = warmUp[i].LiveBaseline,
+            WarmUpLiveInFlight = warmUp[i].LiveInFlight,
         })];
 
     private async Task<WorkingSetSampler> StartSamplerAsync() =>
@@ -389,12 +390,12 @@ public sealed class ImportMemoryTests
     {
         foreach (var reading in growth)
         {
-            Assert.That(reading.Samples, Is.GreaterThan(4), $"{reading.Process}'s working set was sampled while the import ran");
+            Assert.That(reading.Samples, Is.GreaterThanOrEqualTo(WorkingSetSampler.HeldWindow), $"{reading.Process}'s working set was sampled for a held peak while the import ran");
             Assert.That(reading.LiveSamples, Is.GreaterThan(2), $"{reading.Process}'s live heap was read while the import ran");
             Assert.That(ImportMemoryBudget.Violations(reading, mode, FileBytes), Is.Empty,
                 $"{reading.Process}'s live heap stays within the import's memory budget during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
             Assert.That(reading.Growth, Is.LessThan(WorkingSetCeilingBytes),
-                $"{reading.Process}'s working set rose {WorkingSetGrowth.Mb(reading.Growth)} above the larger of its {WorkingSetGrowth.Mb(reading.Baseline)} baseline and its {WorkingSetGrowth.Mb(reading.WarmUpPeak ?? 0)} warm-up peak during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
+                $"{reading.Process}'s working set held {WorkingSetGrowth.Mb(reading.Growth)} above the larger of its {WorkingSetGrowth.Mb(reading.Baseline)} baseline and its {WorkingSetGrowth.Mb(reading.WarmUpPeak ?? 0)} warm-up held peak (single-sample peak {WorkingSetGrowth.Mb(reading.Peak)}) during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
         }
     }
 }

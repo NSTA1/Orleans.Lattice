@@ -5,6 +5,7 @@ using NSubstitute;
 using Orleans.Lattice.Api.Apps;
 using Orleans.Lattice.Api.Schema;
 using Orleans.Lattice.Api.State;
+using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.Core.Authentication;
 using Orleans.Lattice.Explorer.UI.Areas.Schema;
 using Orleans.Lattice.Explorer.UI.Design.Components;
@@ -33,6 +34,13 @@ public abstract class SchemaTestContext : ShellChromeTestContext
         Services.AddKeyedSingleton<ILatticeSchemaControl>(ShellFacades.Key, Schema);
         Services.AddKeyedSingleton<ILatticeSchemaOperations>(ShellFacades.Key, Schema);
         Services.AddKeyedSingleton<ILatticeAppsControl>(ShellFacades.Key, Apps);
+
+        // The directory's registry fallback (#6412): by default the registry holds no
+        // tree the catalogue omits, and no test dials the real transport for it.
+        var treeAdmin = Substitute.For<ILatticeTreeAdmin>();
+        treeAdmin.CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(new TreeExistenceResult { TreeId = call.Arg<string>(), Exists = false }));
+        Services.AddKeyedSingleton(ShellFacades.Key, treeAdmin);
         Data = new FakeSchemaDataReader();
         Services.AddSingleton<Orleans.Lattice.Explorer.Core.Data.IDataReader>(Data);
 
@@ -40,6 +48,12 @@ public abstract class SchemaTestContext : ShellChromeTestContext
         Services.AddExplorerArea<SchemaArea>();
         UseTrees();
     }
+
+    /// <summary>
+    /// The renderer <see cref="RenderAt{TPage}"/> renders under: an interactive circuit
+    /// unless a test sets a prerender.
+    /// </summary>
+    internal RendererInfo RenderedAs { get; set; } = new("Server", isInteractive: true);
 
     internal FakeSchemaControl Schema { get; }
 
@@ -84,6 +98,7 @@ public abstract class SchemaTestContext : ShellChromeTestContext
     internal IRenderedComponent<TPage> RenderAt<TPage>(string relative, LtBreakpoint? band = null, bool tenancy = false, params IExplorerArea[] alsoShown)
         where TPage : IComponent
     {
+        SetRendererInfo(RenderedAs);
         Navigation.NavigateTo(relative);
         var address = ExplorerAddress.Parse(relative);
         var entries = alsoShown.Select(area => new ExplorerAreaEntry(area, AreaAvailability.Visible)).ToArray();

@@ -135,7 +135,10 @@ Snapshot scan modes, page-size choices from the shared paging ladder, Previous
 and Next page buttons, and optional live updates from the state API change
 feed. If a scan cursor expires, the page offers a restart from the first page.
 If a live feed is not offered, it disables live updates; if the feed moves past
-the cursor, it reports that live updates stopped and offers a restart. The key
+the cursor, it reports that live updates stopped and offers a restart. If the
+connection to the cluster degrades and the feed ends with it, the tab says live
+updates paused, offers a restart, and resumes them by itself - reading the page
+again, so the changes made meanwhile are shown - once the connection is back. The key
 table clips long keys in cells but keeps the full key in details, and selecting
 one writes `?key=` and opens the entry panel. At the expanded width the entry
 stands beside the key table as a split view, kept in view while the list
@@ -306,7 +309,10 @@ A token that is reused, expired, or presented from another tab is refused with a
 empty `204`, so the console stays put and the dialog says what happened.
 
 If the scan's cursor expires mid-export it is reopened just after the last key
-written, so no key is written twice or skipped.
+written, so no key is written twice or skipped. A page the cluster does not answer in
+time (`Unavailable` or `DeadlineExceeded`) is reopened the same way after a short,
+growing backoff. Three reopens in a row without progress stop the export, and the
+trailer says why. Any other fault stops it at once.
 
 The file format is `lattice-export/1`, written in UTF-8 without a byte-order mark:
 
@@ -597,8 +603,9 @@ static or both, app ownership and worst link health. Every listed tree is one th
 caller may manage, so a listed disabled runtime tree offers **Enable** and an
 enabled one **Disable**. **Enable replication for a tree** (a new tree) is
 offered only when the facade's capability probe says the caller holds the
-Replication grant, or the list holds a tree they manage: the report is readable
-by every caller, so an empty list proves nothing (#5478). The cluster still
+Replication grant, cluster-wide or on one of the first 64 directory trees outside
+apps and the shared tree (#6380), or the list holds a tree they manage: the report
+is readable by every caller, so an empty list proves nothing (#5478). The cluster still
 authorizes every enable and disable. Enabling asks for the logical tree id (a picker
 that accepts only a tree you can reach until a bootstrap source is named, and then
 any id, because the bootstrap brings a tree this region does not hold yet), merge

@@ -206,6 +206,44 @@ public sealed class DataEntryEditTests : DataTestContext
     }
 
     [Test]
+    public void Losing_access_while_the_editor_is_open_reports_the_refusal_not_a_deletion()
+    {
+        Client.WithTree(Tree, keys: 2);
+        Writer.TreeRights[Tree] = (true, true);
+        var cut = RenderAt("data/orders?key=key%2F0001");
+        cut.WaitUntil(() => Button(cut, "Edit"));
+        Button(cut, "Edit").Click();
+        cut.WaitUntil(() => cut.Find("textarea"));
+
+        // The state API now hides the entry from the caller, and the write grant is gone.
+        Client.Entries[Tree].Remove("key/0001");
+        Writer.TreeRights.Remove(Tree);
+        cut.Find("textarea").Input("{\"n\":2}");
+        cut.Find(".lt-data-editor").Submit();
+
+        cut.WaitUntil(() => Assert.That(cut.FindAll(".lt-data-editor__error"), Is.Not.Empty));
+        Assert.That(cut.FindAll(".lt-data-editor__conflict"), Is.Empty);
+    }
+
+    [Test]
+    public void An_entry_deleted_by_another_writer_is_still_a_conflict()
+    {
+        Client.WithTree(Tree, keys: 2);
+        Writer.TreeRights[Tree] = (true, true);
+        var cut = RenderAt("data/orders?key=key%2F0001");
+        cut.WaitUntil(() => Button(cut, "Edit"));
+        Button(cut, "Edit").Click();
+        cut.WaitUntil(() => cut.Find("textarea"));
+
+        Client.Entries[Tree].Remove("key/0001");
+        cut.Find("textarea").Input("{\"n\":2}");
+        cut.Find(".lt-data-editor").Submit();
+
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-data-editor__conflict").TextContent, Does.Contain("deleted")));
+        Assert.That(Writer.Writes, Is.Empty);
+    }
+
+    [Test]
     public void The_schema_preview_lists_every_failing_rule_and_the_refusal_is_reported()
     {
         Client.WithTree(Tree, keys: 1);
@@ -307,6 +345,32 @@ public sealed class DataEntryEditTests : DataTestContext
             Assert.That(cut.Find(".lt-data-entry").TextContent, Does.Contain("No entry at this key"));
             Assert.That(Button(cut, "Write a value"), Is.Not.Null);
         });
+    }
+
+    [Test]
+    public void Delete_reports_itself_when_its_live_change_reloads_the_entry_first()
+    {
+        // #6400: the delete's own change reaches the live feed, bumps the entry's version
+        // and reloads it while the delete call is still returning; that reload must not
+        // swallow the delete's outcome.
+        Client.WithTree(Tree, keys: 2);
+        Writer.TreeRights[Tree] = (true, true);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Writer.DeleteLanded = _ => release.Task;
+        var cut = RenderAt("data/orders?key=key%2F0001");
+        cut.WaitUntil(() => Assert.That(Client.OpenFeeds, Is.EqualTo(1)));
+        cut.WaitUntil(() => Button(cut, "Delete..."));
+        Button(cut, "Delete...").Click();
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-confirm__name").TextContent, Is.EqualTo("key/0001")));
+        Confirm(cut, "key/0001");
+        cut.WaitUntil(() => Assert.That(Writer.Writes, Does.Contain("delete:key/0001")));
+        var reads = Client.Calls.Count(call => call == "GetEntryAsync:key/0001");
+
+        Client.Feeds[^1].Writer.TryWrite(FakeStateClient.Change(Tree, "key/0001"));
+        cut.WaitUntil(() => Assert.That(Client.Calls.Count(call => call == "GetEntryAsync:key/0001"), Is.GreaterThan(reads)));
+        release.SetResult();
+
+        cut.WaitUntil(() => Assert.That(ToastService.Toasts.Select(t => t.Message), Does.Contain("Entry key/0001 deleted.")));
     }
 
     [Test]

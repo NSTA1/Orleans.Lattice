@@ -101,4 +101,57 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         await leaf.Received(1).MergeBulkSeedAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<WalRoutingStamp>());
         Assert.That(h.State.State.LastCompletedBulkOperationId, Is.EqualTo("pin-gate"));
     }
+
+    [Test]
+    public async Task BulkAppend_stops_waiting_for_a_catch_up_drive_that_outlasts_the_budget()
+    {
+        var h = CreateHarness(
+            maxLeafKeys: 3,
+            baseOptions: new LatticeOptions { BulkAppendCatchUpBudget = TimeSpan.FromMilliseconds(50) });
+        var existing = h.AddLeaf();
+        h.State.State.RootNodeId = existing;
+        h.State.State.RootIsLeaf = true;
+        var leaf = h.Leaf(existing);
+        leaf.GetAppendTailAsync().Returns((0, (string?)null));
+        var drive = new TaskCompletionSource<LeafStarvationDriveOutcome>();
+        leaf.DriveStarvedCheckpointAsync().Returns(drive.Task);
+
+        var append = h.Grain.BulkAppendAsync("slow-drive", Pairs(3));
+
+        Assert.That(await Task.WhenAny(append, Task.Delay(TimeSpan.FromSeconds(10))), Is.SameAs(append),
+            "a drive that never completes must not hold the shard root past the budget");
+        await append;
+        await leaf.Received(1).MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>());
+        Assert.That(h.State.State.LastCompletedBulkOperationId, Is.EqualTo("slow-drive"));
+
+        // The abandoned drive's later fault is observed rather than surfacing anywhere.
+        drive.SetException(new TimeoutException("drive faulted after the append moved on"));
+        await Task.Yield();
+    }
+
+    [Test]
+    public async Task BulkAppend_waits_for_the_catch_up_drive_when_it_completes_within_the_budget()
+    {
+        var h = CreateHarness(maxLeafKeys: 3);
+        var existing = h.AddLeaf();
+        h.State.State.RootNodeId = existing;
+        h.State.State.RootIsLeaf = true;
+        var leaf = h.Leaf(existing);
+        leaf.GetAppendTailAsync().Returns((0, (string?)null));
+        var drive = new TaskCompletionSource<LeafStarvationDriveOutcome>();
+        leaf.DriveStarvedCheckpointAsync().Returns(drive.Task);
+
+        var append = h.Grain.BulkAppendAsync("quick-drive", Pairs(3));
+        await Task.Delay(50);
+        Assert.That(append.IsCompleted, Is.False);
+        await leaf.DidNotReceive().GetAppendTailAsync();
+
+        drive.SetResult(default);
+        await append;
+        Received.InOrder(() =>
+        {
+            leaf.DriveStarvedCheckpointAsync();
+            leaf.GetAppendTailAsync();
+        });
+    }
 }

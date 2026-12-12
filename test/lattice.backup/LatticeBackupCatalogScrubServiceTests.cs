@@ -35,6 +35,99 @@ public sealed class LatticeBackupCatalogScrubServiceTests
     }
 
     [Test]
+    public async Task ScrubAsync_transient_replay_timeout_mid_walk_resumes_without_double_counting()
+    {
+        var catalog = new FakeCatalog { TimeoutsRemaining = 2, FailAfter = 1 };
+        await catalog.RegisterAsync(Manifest("a"));
+        await catalog.RegisterAsync(Manifest("b"));
+        await catalog.RegisterAsync(Manifest("c"));
+        var sink = new FakeSink().WithResolvable("a", "c");
+        var service = new LatticeBackupCatalogScrubService(catalog, sink, walkRetryBackoff: TimeSpan.Zero);
+
+        var report = await service.ScrubAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(catalog.Walks, Is.EqualTo(3));
+            Assert.That(report.ScannedCount, Is.EqualTo(3));
+            Assert.That(report.OrphanBackupIds, Is.EqualTo(new[] { "b" }));
+        });
+    }
+
+    [Test]
+    public void ScrubAsync_replay_timeout_on_every_walk_fails_after_bounded_attempts()
+    {
+        var catalog = new FakeCatalog { TimeoutsRemaining = int.MaxValue, FailAfter = 0 };
+        catalog.RegisterAsync(Manifest("a")).GetAwaiter().GetResult();
+        var service = new LatticeBackupCatalogScrubService(catalog, new FakeSink(), walkRetryBackoff: TimeSpan.Zero);
+
+        Assert.That(async () => await service.ScrubAsync(), Throws.TypeOf<TimeoutException>());
+        Assert.That(catalog.Walks, Is.EqualTo(LatticeBackupCatalogScrubService.MaxCatalogWalkAttempts));
+    }
+
+    [Test]
+    public async Task ScrubAsync_transient_saturation_mid_walk_resumes_without_double_counting()
+    {
+        var catalog = new FakeCatalog
+        {
+            TimeoutsRemaining = 2,
+            FailAfter = 1,
+            Fault = () => new LatticeSaturatedException("WAL read abandoned", "sys-backup-catalog", LatticeSaturationSource.Unspecified),
+        };
+        await catalog.RegisterAsync(Manifest("a"));
+        await catalog.RegisterAsync(Manifest("b"));
+        await catalog.RegisterAsync(Manifest("c"));
+        var sink = new FakeSink().WithResolvable("a", "c");
+        var service = new LatticeBackupCatalogScrubService(catalog, sink, walkRetryBackoff: TimeSpan.Zero);
+
+        var report = await service.ScrubAsync(pruneOrphans: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(catalog.Walks, Is.EqualTo(3));
+            Assert.That(report.ScannedCount, Is.EqualTo(3));
+            Assert.That(report.OrphanBackupIds, Is.EqualTo(new[] { "b" }));
+            Assert.That(report.RemovedCount, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task ScrubAsync_saturated_probe_is_re_run_rather_than_skipped()
+    {
+        var catalog = new FakeCatalog();
+        await catalog.RegisterAsync(Manifest("a"));
+        await catalog.RegisterAsync(Manifest("orphan"));
+        var sink = new FakeSink().WithResolvable("a");
+        sink.SaturatedProbesRemaining["orphan"] = 1;
+        var service = new LatticeBackupCatalogScrubService(catalog, sink, walkRetryBackoff: TimeSpan.Zero);
+
+        var report = await service.ScrubAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(catalog.Walks, Is.EqualTo(2));
+            Assert.That(report.ScannedCount, Is.EqualTo(2));
+            Assert.That(report.OrphanBackupIds, Is.EqualTo(new[] { "orphan" }));
+        });
+    }
+
+    [Test]
+    public void ScrubAsync_saturation_on_every_walk_fails_after_bounded_attempts()
+    {
+        var catalog = new FakeCatalog
+        {
+            TimeoutsRemaining = int.MaxValue,
+            FailAfter = 0,
+            Fault = () => new LatticeSaturatedException("WAL read abandoned"),
+        };
+        catalog.RegisterAsync(Manifest("a")).GetAwaiter().GetResult();
+        var service = new LatticeBackupCatalogScrubService(catalog, new FakeSink(), walkRetryBackoff: TimeSpan.Zero);
+
+        Assert.That(async () => await service.ScrubAsync(), Throws.TypeOf<LatticeSaturatedException>());
+        Assert.That(catalog.Walks, Is.EqualTo(LatticeBackupCatalogScrubService.MaxCatalogWalkAttempts));
+    }
+
+    [Test]
     public async Task ScrubAsync_empty_catalog_reports_nothing()
     {
         var service = CreateService(new FakeCatalog(), new FakeSink());
@@ -180,10 +273,21 @@ public sealed class LatticeBackupCatalogScrubServiceTests
             return this;
         }
 
-        public Task<BackupSinkResolution> ProbeAsync(string backupId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(_resolutions.TryGetValue(backupId, out var resolution)
+        /// <summary>Per-id count of probes that fail with a saturated read before answering.</summary>
+        public Dictionary<string, int> SaturatedProbesRemaining { get; } = new(StringComparer.Ordinal);
+
+        public Task<BackupSinkResolution> ProbeAsync(string backupId, CancellationToken cancellationToken = default)
+        {
+            if (SaturatedProbesRemaining.TryGetValue(backupId, out var remaining) && remaining > 0)
+            {
+                SaturatedProbesRemaining[backupId] = remaining - 1;
+                return Task.FromException<BackupSinkResolution>(new LatticeSaturatedException("WAL read abandoned"));
+            }
+
+            return Task.FromResult(_resolutions.TryGetValue(backupId, out var resolution)
                 ? resolution
                 : new BackupSinkResolution(backupId, manifestPresent: false, Array.Empty<string>()));
+        }
 
         public Task<bool> ManifestExistsAsync(string backupId, CancellationToken cancellationToken = default) =>
             Task.FromResult(_resolutions.TryGetValue(backupId, out var resolution) && resolution.ManifestPresent);
@@ -205,6 +309,16 @@ public sealed class LatticeBackupCatalogScrubServiceTests
 
         public IEnumerable<string> Ids => _rows.Keys;
 
+        /// <summary>Number of walks that throw a replay-barrier timeout after yielding <see cref="FailAfter"/> rows.</summary>
+        public int TimeoutsRemaining { get; set; }
+
+        public int FailAfter { get; set; }
+
+        /// <summary>The fault a failing walk throws; a replay-barrier timeout by default.</summary>
+        public Func<Exception> Fault { get; set; } = () => new TimeoutException("leaf replay barrier wait budget exceeded");
+
+        public int Walks { get; private set; }
+
         public Task RegisterAsync(BackupManifest manifest, CancellationToken cancellationToken = default)
         {
             _rows[manifest.Id] = manifest;
@@ -220,8 +334,17 @@ public sealed class LatticeBackupCatalogScrubServiceTests
         public async IAsyncEnumerable<BackupManifest> ListAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            Walks++;
+            var yielded = 0;
             foreach (var manifest in _rows.Values.OrderBy(m => m.Id, StringComparer.Ordinal))
             {
+                if (TimeoutsRemaining > 0 && yielded == FailAfter)
+                {
+                    TimeoutsRemaining--;
+                    throw Fault();
+                }
+
+                yielded++;
                 yield return manifest;
                 await Task.Yield();
             }

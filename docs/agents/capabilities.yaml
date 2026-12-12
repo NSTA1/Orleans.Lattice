@@ -3525,7 +3525,7 @@ capabilities:
         source: "src/lattice/Operations/LatticeOperationIndexGrain.cs#LatticeOperationIndexGrain.ListAsync"
       - statement: "Finished operations are retained for the configured retention window and each tenant index is bounded by MaxIndexedOperations."
         source: "src/lattice/Operations/LatticeOperationIndexGrain.cs#LatticeOperationIndexGrain.Prune"
-      - statement: "A live operation whose runner silo is declared dead or whose heartbeat lease lapses is recorded as Failed rather than left Running."
+      - statement: "A live operation whose runner silo is declared dead, or whose heartbeat lease lapses while its runner silo is no longer active or after cancellation was requested, is recorded as Failed rather than left Running; a late report or heartbeat from the runner itself renews the lease."
         source: "src/lattice/Operations/LatticeOperationGrain.cs#LatticeOperationGrain.DescribeLoss"
     non_guarantees:
       - statement: "The engine does not resume interrupted work after accepting-silo loss."

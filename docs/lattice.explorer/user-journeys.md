@@ -89,10 +89,10 @@ contract conformance fixtures (`Contracts/<Storyline>ContractConformanceTests.cs
 run every contract of a storyline in order, so a contract that drifts from its
 journey is caught.
 
-The Contoso contracts are in phase 1. The Fabrikam contracts are phase 2 work
-(see [Phase 2](#phase-2)). The CI planner plans a storyline's story leg only once
-the tree holds a contract for one of its chapters, so `story-fabrikam` does not
-run until they land.
+Both storylines have contracts: Contoso's came in phase 1, and Fabrikam's
+(T1 to T7) in phase 2 (see [Phase 2](#phase-2)). The CI planner plans a
+storyline's story leg only once the tree holds a contract for one of its
+chapters, so both `story-contoso` and `story-fabrikam` run.
 
 ## Running journeys locally
 
@@ -145,10 +145,10 @@ its docstring is the contract, and its self-test pins it.
 |---|---|
 | `harness` | Every end-to-end fixture that is not a journey, a story, the coverage gate or contract conformance: the estate smoke test, fault seams, parity, checkpoints, and the catalogue and outline checks. It also stops Azurite and requires the smoke fixture to fail, proving the lane fails closed. |
 | `isolated-<jid>` | One leg per folder under `Journeys/`, in isolated mode. |
-| `contract-<chapter>` | One leg per story-only chapter: a chapter with a contract but no `Journeys/<id>` folder yet (U2 and C1-C4 while their journeys are parked for phase 2). It runs that chapter's case of its storyline's conformance fixture alone on a fresh estate: the chapters it consumes are established through their contracts in story order, as isolated mode does, then the chapter's own contract is established and verified. The set is discovered from the tree, so a chapter's leg disappears when its journey lands. |
+| `contract-<chapter>` | One leg per story-only chapter: a chapter with a contract but no `Journeys/<id>` folder yet. Since phase 2 every chapter has its journey, so the set is currently empty; the leg exists for a chapter whose contract lands before its journey. It runs that chapter's case of its storyline's conformance fixture alone on a fresh estate: the chapters it consumes are established through their contracts in story order, as isolated mode does, then the chapter's own contract is established and verified. The set is discovered from the tree, so a chapter's leg disappears when its journey lands. |
 | `story-contoso`, `story-fabrikam` | Each storyline in story mode on one estate, once the tree holds a contract for one of its chapters. |
 | `contract-conformance` | One shard per storyline's conformance fixture. |
-| `story-contoso-narrow` | Nightly only: the Contoso story at a 390x844 viewport. |
+| `story-contoso-narrow` | Nightly, or a `workflow_dispatch` with the `narrow` input set: the Contoso story at a 390x844 viewport. |
 | `coverage-gate` | Runs after the legs and unions every leg's coverage hits. |
 
 Which legs run depends on the event:
@@ -170,7 +170,8 @@ Which legs run depends on the event:
 - **A landing pull request** (its head is an integration branch, `*/epic/*`,
   and its base is not), a push, and `workflow_dispatch` run every leg (every
   contract leg included) and every conformance shard. A nightly schedule adds
-  `story-contoso-narrow`.
+  `story-contoso-narrow`, as does a dispatch with the `narrow` input
+  (`gh workflow run explorer-journeys.yml --ref <branch> -f narrow=true`).
 - **A pull request labelled `journeys-full`** runs the full set, as a landing
   pull request does. Adding any other label runs no leg: the planner is skipped,
   and the run takes a concurrency group of its own, so it cannot cancel a run
@@ -243,20 +244,24 @@ linked to an open issue.
 
 ### Wrapper census at landing
 
-At the follow-ups landing (epic [#5661](https://github.com/NSTA1/Orleans.Lattice/issues/5661)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Each wraps only the failure branch it names, so a healthy run stays strict:
+At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Most wrap only the failure branch they name, so a healthy run stays strict. The T3 and T4 wrappers wrap the step itself, because the defect reproduces on every run:
 
-| Issue | Where | Step | Symptom the wrapper asserts |
-|---|---|---|---|
-| [#5675](https://github.com/NSTA1/Orleans.Lattice/issues/5675) | `Journeys/U4/AuditorsReviewChapter.cs` | U4 step 3 | The WAL-window History read of the line feed's latest reading times out behind a replay on a saturated WAL shard. |
-| [#5729](https://github.com/NSTA1/Orleans.Lattice/issues/5729) | `Contracts/Contoso/C3Contract.cs` | C3 teardown | `DropView` times out behind the view maintainer's post-swap rebuild, which holds the grain turn and cannot be cancelled. |
+| Issue | Where | Symptom the wrapper asserts |
+|---|---|---|
+| [#6343](https://github.com/NSTA1/Orleans.Lattice/issues/6343) | `Contracts/Fabrikam/T2Contract.cs` | The tenant tree-count meter counts a tree's physical `/resized/` copy as a second tree. |
+| [#6381](https://github.com/NSTA1/Orleans.Lattice/issues/6381) | `Journeys/C1/IncidentAndRecoveryStory.cs` | Reverting a restore under load times out in the per-shard redirect state-write fan-out. |
+| [#6382](https://github.com/NSTA1/Orleans.Lattice/issues/6382) | `Journeys/T3/T3Journey.cs` (two sites) | A grantee member cannot list its received grants, so the shared rows are missing. |
+| [#6384](https://github.com/NSTA1/Orleans.Lattice/issues/6384) | `Contracts/Contoso/A8Contract.cs` | A shrink reshard under load stalls because its consolidation folds time out behind shard-root purges and merges. |
+| [#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398) | `Journeys/T4/T4Journey.cs` | An operator inside a tenant cannot read the tenant's group and rule history. |
 
-That is two wrapper sites. The #5569 wrappers were removed once the superseded re-seed copy that starved C1's remediation stopped slicing (issue [#5569](https://github.com/NSTA1/Orleans.Lattice/issues/5569)). The authoritative list for any
+That is six wrapper sites across five issues. The authoritative list for any
 run is the one `PendingWrapperGateTests` publishes in that run's job summary.
 
 ## Phase 2
 
-The cross-region, migration and multi-tenant chapters - U2, C1 to C4, the
-Fabrikam chapter contracts, and T1 to T7 - continue in epic
-[#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585), which starts from
-`main` once phase 1 has landed. Until then, story mode stands those chapters in
-with their contracts where one exists.
+Phase 2 (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585))
+added the cross-region, migration and multi-tenant chapters: the U2 and C1 to C4
+journeys, the Fabrikam chapter contracts, and the T1 to T7 journeys. Every
+chapter of both storylines now has a journey and a contract, so story mode no
+longer stands any chapter in with its contract alone, and `story-fabrikam` runs
+alongside `story-contoso`.

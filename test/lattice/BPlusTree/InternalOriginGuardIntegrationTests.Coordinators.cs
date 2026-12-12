@@ -86,6 +86,17 @@ public sealed partial class InternalOriginGuardIntegrationTests
     }
 
     [Test]
+    public void TreeDeletion_BeginRecoverAsync_direct_external_call_is_refused()
+    {
+        // The accept-then-poll recovery (issue #6441) carries the same
+        // internal-origin guard as RecoverAsync.
+        var grain = _cluster.GrainFactory.GetGrain<ITreeDeletionGrain>("coord-guard-begin-recover");
+
+        Assert.ThrowsAsync<LatticeAuthorizationDeniedException>(
+            async () => await grain.BeginRecoverAsync());
+    }
+
+    [Test]
     public void TreeDeletion_PurgeNowAsync_direct_external_call_is_refused()
     {
         var grain = _cluster.GrainFactory.GetGrain<ITreeDeletionGrain>("coord-guard-purge");

@@ -91,6 +91,7 @@ public sealed class CrdtShapeDerivedCopyIntegrationTests
         await Map(lattice).SetAsync("b", "r1", Counter("r1", 2));
 
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
         var map = await Map(lattice).GetAsync();
         Assert.Multiple(() =>
         {
@@ -114,6 +115,7 @@ public sealed class CrdtShapeDerivedCopyIntegrationTests
         }
 
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
         var map = await Map(lattice).GetAsync();
         Assert.Multiple(() =>
         {

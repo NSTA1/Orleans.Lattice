@@ -246,6 +246,14 @@ internal sealed partial class BPlusLeafGrain
     private static int _retainedReplayWaiters;
 
     /// <summary>
+    /// Interactive replay gate waits currently pending on this silo, ordinary
+    /// and retained alike (issue #6596). A Bulk wait that acquires a permit
+    /// while this is positive hands the permit back and requeues behind them,
+    /// so background replays never hold the gate ahead of foreground ones.
+    /// </summary>
+    private static int _queuedInteractiveReplayWaiters;
+
+    /// <summary>
     /// Exponentially-weighted mean of the <b>observed</b> permit queue wait, in
     /// <see cref="TimeSpan"/> ticks, updated as each wait terminates by either
     /// route. Zero until the first wait terminates.
@@ -672,6 +680,7 @@ internal sealed partial class BPlusLeafGrain
             _replayProcessCpu = RealProcessCpu;
             Volatile.Write(ref _queuedReplayPermitWaiters, 0);
             Volatile.Write(ref _retainedReplayWaiters, 0);
+            Volatile.Write(ref _queuedInteractiveReplayWaiters, 0);
             Volatile.Write(ref RetainedReplayFaultForTest, null);
             Interlocked.Increment(ref _replayGateGeneration);
             RetainedReplayMaxAgeForTest = null;
@@ -1935,9 +1944,67 @@ internal sealed partial class BPlusLeafGrain
     /// by the number of registered trees and makes no registry call of its own, so it adds no
     /// unbounded load the gate exists to bound. Other system trees - the replication logs and
     /// queues among them - can be large, and stay gated.
+    /// <para>
+    /// The control-plane policy trees in <see cref="ControlPlaneReplayGateExemptTreeIds"/> are
+    /// exempt too (#6483, #6499). Every authorized request reads them - membership groups and
+    /// edges, the authorization policy, the app and tenant registries - so gated behind a
+    /// queue of user-tree and view replays they were refused admission, the refusal surfaced
+    /// as storage back-pressure on the authorization path, and the cluster's control plane was
+    /// unreachable for as long as the data plane was busy. Their replay reads its shard map
+    /// from the registry, which is itself exempt, so ungated it cannot wait on a gated holder.
+    /// The set is fixed, so the replays it admits outside the gate are bounded by those trees'
+    /// leaf counts. Their audit trees, history views, and usage ledgers grow with traffic,
+    /// and stay gated.
+    /// </para>
+    /// <para>
+    /// The backup catalog and the runtime replication configuration are control-plane reads
+    /// of the same kind (#6483): after a silo loss the catalog's leaves were refused
+    /// admission on the wait_exceeded arm hundreds of times, so backup listing failed for as
+    /// long as user-tree replays held the queue. Both are bounded: the replication
+    /// configuration is a single OR-Map key, and the catalog holds one small manifest row per
+    /// backup, so a few leaves even for a long backup history. The backup artifact store,
+    /// the catalog's history and index views, and the replication logs and queues grow with
+    /// data, and stay gated.
+    /// </para>
     /// </summary>
     internal static bool IsReplayGateExempt(string? treeId)
-        => string.Equals(treeId, LatticeConstants.RegistryTreeId, StringComparison.Ordinal);
+    {
+        if (treeId is null)
+            return false;
+
+        if (string.Equals(treeId, LatticeConstants.RegistryTreeId, StringComparison.Ordinal))
+            return true;
+
+        foreach (var exempt in ControlPlaneReplayGateExemptTreeIds)
+        {
+            // A physical tree derived from an exempt logical tree (a resize or restore
+            // target, "{logical}/resized/{id}") serves the same reads.
+            if (treeId.StartsWith(exempt, StringComparison.Ordinal)
+                && (treeId.Length == exempt.Length || treeId[exempt.Length] == '/'))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The control-plane policy trees whose leaves replay outside the per-silo replay gate
+    /// (#6483); see <see cref="IsReplayGateExempt"/>. The names are owned by the membership,
+    /// auth, apps, tenancy, backup, and replication packages and are part of their persisted
+    /// format.
+    /// </summary>
+    internal static readonly string[] ControlPlaneReplayGateExemptTreeIds =
+    [
+        "sys-membership-groups",
+        "sys-membership-edges",
+        LatticeTenantAdminScope.PlatformScopeId,
+        LatticeConstants.AppRegistryTreePrefix + "registry",
+        LatticeConstants.TenantRegistryTreePrefix + "registry",
+        "sys-backup-catalog",
+        "sys-replication-config",
+    ];
 
     /// <summary>
     /// Applies the replay admission decision (issue #3284) and throws the
@@ -2140,6 +2207,7 @@ internal sealed partial class BPlusLeafGrain
         // No-progress still needs depth: quietness alone must not refuse a new
         // burst. A disabled bound and an empty queue retain unconditional admission.
         var admissionClass = LatticeReplayAdmissionContext.Current;
+        var bulk = admissionClass == LatticeReplayAdmissionClass.Bulk;
         var retention = ThrowIfReplayAdmissionRefused(options, admissionClass, sideEffectFree: false);
         var retentionHandedOff = false;
 
@@ -2217,20 +2285,36 @@ internal sealed partial class BPlusLeafGrain
                     // Only a leaf that actually queues declares the pages it will
                     // read (issue #5877, condition DT1); one admitted at once
                     // records its position with its first read.
-                    if (gate.CurrentCount == 0)
-                        await DeclareReplayDemandAsync(options);
-
                     try
                     {
-                        await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+                        // Issue #6523. A replay that parks in the permit queue
+                        // refuses its range callers fast rather than holding them
+                        // inline in their non-reentrant leaf turns. Detection is a
+                        // read of the free count, never an extra acquire (#5992 G1):
+                        // a race that frees a permit here only forfeits the
+                        // fast refusal for this wait.
+                        if (gate.CurrentCount == 0)
+                        {
+                            MarkReplayParkedForPermit();
+                            await DeclareReplayDemandAsync(options);
+                        }
+
+                        try
+                        {
+                            await WaitReplayPermitByClassAsync(gate, admissionClass, cancellationToken).ConfigureAwait(true);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled, excludeFromWaitMean: bulk);
+                            throw;
+                        }
                     }
-                    catch (OperationCanceledException)
+                    finally
                     {
-                        RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled);
-                        throw;
+                        _replayParkedForPermit = false;
                     }
 
-                    RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitAcquired);
+                    RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitAcquired, excludeFromWaitMean: bulk);
                 }
             }
             finally
@@ -2254,6 +2338,71 @@ internal sealed partial class BPlusLeafGrain
 
         _replayAdmissionPhase = ReplayAdmissionPhase.HoldsPermit;
         return gate;
+    }
+
+    /// <summary>
+    /// Waits for a replay permit according to the caller's admission class
+    /// (issue #6596). An Interactive wait registers in
+    /// <see cref="_queuedInteractiveReplayWaiters"/> for its duration. A Bulk
+    /// wait that acquires while Interactive waits are pending returns the permit
+    /// and requeues at the tail of the gate's FIFO, so the permit rotates past
+    /// queued Bulk waits to the first Interactive one.
+    /// </summary>
+    /// <remarks>
+    /// Without this, Bulk only ever gave way at admission: once queued, a
+    /// background replay (a view maintainer, a reconciler, a remediation sweep)
+    /// held its FIFO place ahead of every foreground replay that arrived after
+    /// it, and a reactivation storm of background leaves filled the
+    /// Interactive queue bound and refused the foreground leaf outright.
+    /// Permit accounting stays exact: each pass returns exactly the permit it
+    /// took before waiting again, and a wait that ends cancelled holds none. A
+    /// re-wait that completes synchronously found nobody queued (the stale count
+    /// of an Interactive wait about to deregister, or one on a replaced gate), so
+    /// the Bulk wait keeps the permit rather than spin.
+    /// </remarks>
+    internal static async Task WaitReplayPermitByClassAsync(
+        SemaphoreSlim gate, LatticeReplayAdmissionClass admissionClass, CancellationToken cancellationToken)
+    {
+        if (admissionClass != LatticeReplayAdmissionClass.Bulk)
+        {
+            Interlocked.Increment(ref _queuedInteractiveReplayWaiters);
+            try
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _queuedInteractiveReplayWaiters);
+            }
+
+            return;
+        }
+
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        while (Volatile.Read(ref _queuedInteractiveReplayWaiters) > 0)
+        {
+            gate.Release();
+            var requeued = gate.WaitAsync(cancellationToken);
+            if (requeued.IsCompletedSuccessfully)
+                return;
+
+            await requeued.ConfigureAwait(true);
+        }
+    }
+
+    /// <summary>
+    /// Folds one finished permit wait into the saturation state. A wait excluded
+    /// from the mean - a Bulk or retained wait, which yields to Interactive ones
+    /// by design and so can wait arbitrarily long while the gate serves
+    /// foreground work - still stamps queue progress when it acquires, but never
+    /// moves the wait-mean arm that refuses Interactive activations (issue #6596).
+    /// </summary>
+    internal static void NoteReplayPermitQueueWaitByClass(TimeSpan elapsed, bool acquired, bool excludeFromWaitMean)
+    {
+        if (!excludeFromWaitMean)
+            NoteReplayPermitQueueWait(elapsed, acquired);
+        else if (acquired)
+            Volatile.Write(ref _lastReplayPermitProgress, Stopwatch.GetTimestamp());
     }
 
     /// <summary>
@@ -3798,19 +3947,17 @@ internal sealed partial class BPlusLeafGrain
     /// </remarks>
     /// <param name="queuedAt">The <see cref="Stopwatch.GetTimestamp"/> reading taken as the wait began.</param>
     /// <param name="outcome">Whether the wait ended in acquisition or cancellation.</param>
-    /// <param name="retained">
-    /// Whether the wait was retained (issue #6006). A retained wait is recorded
-    /// on the histogram but never folded into the wait-arm mean: it is the
-    /// longest wait by construction, and feeding it back would raise the mean
-    /// and refuse more.
+    /// <param name="excludeFromWaitMean">
+    /// Whether the wait is recorded on the histogram but never folded into the
+    /// wait-arm mean. True for a retained wait (issue #6006), which is the
+    /// longest wait by construction, and for a Bulk wait (issue #6596), which
+    /// yields to every Interactive one; feeding either back would raise the
+    /// mean and refuse Interactive work over waits it never experiences.
     /// </param>
-    private void RecordReplayPermitQueueWait(long queuedAt, KeyValuePair<string, object?> outcome, bool retained = false)
+    private void RecordReplayPermitQueueWait(long queuedAt, KeyValuePair<string, object?> outcome, bool excludeFromWaitMean = false)
     {
         var elapsed = Stopwatch.GetElapsedTime(queuedAt);
-        if (!retained)
-            NoteReplayPermitQueueWait(elapsed, acquired: outcome.Equals(LatticeMetrics.PermitQueueWaitAcquired));
-        else if (outcome.Equals(LatticeMetrics.PermitQueueWaitAcquired))
-            Volatile.Write(ref _lastReplayPermitProgress, Stopwatch.GetTimestamp());
+        NoteReplayPermitQueueWaitByClass(elapsed, outcome.Equals(LatticeMetrics.PermitQueueWaitAcquired), excludeFromWaitMean);
 
         // Tagged from the values cached before the wait: this runs after the
         // permit is taken, when a state read on an invalidated activation would
@@ -8311,7 +8458,10 @@ internal sealed partial class BPlusLeafGrain
             (await GetOptionsAsync()).WalReplaySliceBudget,
             replayOwnership.Filter,
             ReplayReaderId,
-            DriveSliceReadDeadline.Value ?? Timeout.InfiniteTimeSpan,
+            // Issue #6447: a request-driven replay is bounded per read too. An
+            // unbounded read parked the replay turn on one stalled slice, and
+            // every data call queued behind its barrier for the activation's life.
+            DriveSliceReadDeadline.Value ?? ResolveDriveSliceReadDeadline(),
             replayOwnership.StampedShard);
 
         // Reuse the head the sweep-order pre-pass already probed when it has

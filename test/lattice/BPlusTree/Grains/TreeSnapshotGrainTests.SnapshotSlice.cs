@@ -333,6 +333,117 @@ public partial class TreeSnapshotGrainTests
         Assert.That(rig.MergedKeys[0], Has.Count.EqualTo(2));
     }
 
+    /// <summary>
+    /// Issue #6467: a destination merge blocked behind back-pressure (a 15 s seed)
+    /// held the slice's turn past the thirty-second call deadline. The slice must
+    /// return at its bound with the merge still running, and the next slice must
+    /// adopt that merge rather than launch a second copy of the same shard.
+    /// </summary>
+    [Test]
+    public async Task A_slice_carries_a_blocked_destination_merge_and_the_next_slice_adopts_it()
+    {
+        var options = new LatticeOptions { BackgroundDrainMaxDuration = TimeSpan.FromMilliseconds(200) };
+        var rig = CreateSlicingSnapshot(1, 2, TimeSpan.Zero, options);
+        var gate = new TaskCompletionSource<SplitResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var merges = 0;
+        rig.Factory.GetGrain<IShardRootGrain>($"{DestTreeId}/0")
+            .MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
+            .Returns(_ => { Interlocked.Increment(ref merges); return gate.Task; });
+
+        var clock = Stopwatch.StartNew();
+        Assert.That(await rig.Grain.RunSnapshotSliceAsync(), Is.False);
+        clock.Stop();
+        Assert.Multiple(() =>
+        {
+            Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)), "the slice must not wait out the blocked merge");
+            Assert.That(rig.Grain.InFlightDrainCount, Is.EqualTo(1));
+            Assert.That(merges, Is.EqualTo(1));
+        });
+
+        Assert.That(await rig.Grain.RunSnapshotSliceAsync(), Is.False);
+        Assert.That(merges, Is.EqualTo(1), "the next slice adopts the running merge instead of relaunching it");
+
+        gate.SetResult(null);
+        for (var i = 0; i < 10 && !rig.State.State.Complete; i++)
+            await rig.Grain.RunSnapshotSliceAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rig.State.State.Complete, Is.True, "the adopted drain's outcome is committed and the snapshot completes");
+            Assert.That(merges, Is.EqualTo(1), "the released merge is not relaunched");
+            Assert.That(rig.Grain.InFlightDrainCount, Is.Zero);
+        });
+        await rig.SourceShards[0].Received(1).MarkDrainedAsync("op-slice");
+    }
+
+    /// <summary>
+    /// Issue #6467: the ShadowBegin fan-out and prepared-bucket sweep ran unbounded
+    /// in a slice. The slice must return at its bound, keep the phase, and the next
+    /// slice must adopt the same work; the phase flips only once it finishes.
+    /// </summary>
+    [Test]
+    public async Task A_slice_carries_a_slow_shadow_begin_and_flips_the_phase_only_once_it_finishes()
+    {
+        var seed = new TreeSnapshotState
+        {
+            InProgress = true,
+            Phase = SnapshotPhase.ShadowBegin,
+            DestinationTreeId = DestTreeId,
+            Mode = SnapshotMode.Online,
+            OperationId = "op-slice",
+            ShardCount = 1,
+        };
+        var options = new LatticeOptions { BackgroundDrainMaxDuration = TimeSpan.FromMilliseconds(200) };
+        var rig = CreateSlicingSnapshot(1, 2, TimeSpan.Zero, options, seed);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.SourceShards[0].BeginShadowForwardAsync(DestTreeId, "op-slice", SourceTreeId).Returns(gate.Task);
+
+        Assert.That(await rig.Grain.RunSnapshotSliceAsync(), Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(rig.Grain.ShadowBeginInFlight, Is.True);
+            Assert.That(rig.State.State.Phase, Is.EqualTo(SnapshotPhase.ShadowBegin));
+        });
+
+        Assert.That(await rig.Grain.RunSnapshotSliceAsync(), Is.False);
+        await rig.SourceShards[0].Received(1).BeginShadowForwardAsync(DestTreeId, "op-slice", SourceTreeId);
+
+        gate.SetResult();
+        Assert.That(await rig.Grain.RunSnapshotSliceAsync(), Is.True);
+        Assert.That(rig.Grain.ShadowBeginInFlight, Is.False);
+        await rig.SourceShards[0].Received(1).BeginShadowForwardAsync(DestTreeId, "op-slice", SourceTreeId);
+        Assert.That(rig.MergedKeys[0], Has.Count.EqualTo(2));
+    }
+
+    /// <summary>
+    /// Issue #6467: an abort must not run its cleanup while a carried merge can
+    /// still land on the destination after it.
+    /// </summary>
+    [Test]
+    public async Task Abort_waits_for_a_carried_merge_before_cleaning_up()
+    {
+        var options = new LatticeOptions { BackgroundDrainMaxDuration = TimeSpan.FromMilliseconds(200) };
+        var rig = CreateSlicingSnapshot(1, 2, TimeSpan.Zero, options);
+        var gate = new TaskCompletionSource<SplitResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Factory.GetGrain<IShardRootGrain>($"{DestTreeId}/0")
+            .MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
+            .Returns(gate.Task);
+        await rig.Grain.RunSnapshotSliceAsync();
+        Assert.That(rig.Grain.InFlightDrainCount, Is.EqualTo(1));
+
+        var abort = rig.Grain.AbortAsync("op-slice");
+        await Task.Delay(100);
+        Assert.That(abort.IsCompleted, Is.False, "the abort must wait for the carried merge");
+
+        gate.SetResult(null);
+        await abort.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Multiple(() =>
+        {
+            Assert.That(rig.Grain.InFlightDrainCount, Is.Zero);
+            Assert.That(rig.State.State.InProgress, Is.False);
+        });
+    }
+
     [TestCase(0, 10_000)]
     [TestCase(-5, 10_000)]
     [TestCase(2_000, 2_000)]
