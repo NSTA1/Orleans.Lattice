@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Azure Table WAL - Write collisions no longer wedge shards.** A pipelined append that hits an unprovable existing row is now retried after a resync instead of failing the shard permanently, and never overwrites another batch. ([#6689](https://github.com/NSTA1/Orleans.Lattice/issues/6689)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Views - Dropping a view survives a busy maintainer.** Dropping a view whose maintainer is stuck in a storage-throttled drain or heal now re-issues the idempotent decommission after a timeout instead of failing. ([#6687](https://github.com/NSTA1/Orleans.Lattice/issues/6687)) (`Orleans.Lattice`)
 - **Azure Table WAL - Reissued batch no longer fails on a busy store.** A write reissued after a refused commit now replaces its own leftover rows even when an earlier submit is still settling or storage briefly faults, instead of failing with EntityAlreadyExists. ([#6683](https://github.com/NSTA1/Orleans.Lattice/issues/6683)) (`Orleans.Lattice.Storage.AzureTable`)
 - **Explorer - Stop always ends an import.** Stopping a data import now ends it as stopped within a short grace, even before its first write lands or when an in-flight write never answers, and a pending retry is abandoned at once. ([#6650](https://github.com/NSTA1/Orleans.Lattice/issues/6650), [#6671](https://github.com/NSTA1/Orleans.Lattice/issues/6671)) (`Orleans.Lattice.Explorer`)

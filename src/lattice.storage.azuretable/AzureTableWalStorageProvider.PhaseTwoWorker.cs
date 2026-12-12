@@ -1051,6 +1051,15 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             {
                 ex = FenceRefusal(ex);
             }
+            else if (ex is RequestFailedException { Status: 409 or 404 })
+            {
+                // A manifest conflict the replay proof could not resolve: a resident M row,
+                // or a TAIL / C row in a state this commit did not expect. Nothing was
+                // written, the batches are recorded below, and the shard's resync decides
+                // their outcome, so it is a retryable refusal, never a terminal error that
+                // pipelining then hands every later commit on the shard (issue #6689).
+                ex = ConflictRefusal(ex);
+            }
 
             // The producer will resync from the persisted TAIL, so the
             // worker can no longer vouch for anything above what it
@@ -1125,6 +1134,22 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             + "another writer moved TAIL, or before this instance knew TAIL, so they may overlap a batch committed "
             + "since. The shard resyncs from storage, which decides the batches' outcome; the write may be retried "
             + "(issue #5810).",
+            cause);
+
+    /// <summary>
+    /// A phase-2 commit refused by a <c>409</c> / <c>404</c> conflict that the replay
+    /// proof could not resolve as this transaction's own landed attempt (issue #6689).
+    /// The transaction is atomic, so nothing it carried was written and nothing
+    /// resident was overwritten (#5799); its batches' entry rows are durable and
+    /// recorded as failed, and the shard's resync from storage rolls each forward or
+    /// back. As for <see cref="FenceRefusal"/>, the outcome is decided by that resync
+    /// and the write may be retried. The original conflict is the inner exception.
+    /// </summary>
+    private TimeoutException ConflictRefusal(Exception cause) =>
+        new(
+            $"Phase-2 commit for partition '{_manifestPartitionKey}' conflicted with a resident manifest or TAIL row "
+            + "that is not provably its own landed attempt, so nothing was written. The shard resyncs from storage, "
+            + "which decides the batches' outcome; the write may be retried (issue #6689).",
             cause);
 
     /// <summary>
