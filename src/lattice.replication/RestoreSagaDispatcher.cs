@@ -332,7 +332,7 @@ internal sealed class RestoreSagaDispatcher(
             }
         }
 
-        if (!await coordinator.RetireCompletedAsync())
+        if (!await RetireCompletedAsync(coordinator, sagaId, cancellationToken))
         {
             return false;
         }
@@ -342,6 +342,116 @@ internal sealed class RestoreSagaDispatcher(
             "starting a new run.",
             sagaId, status.Outcome);
         return true;
+    }
+
+    /// <summary>
+    /// Retires the coordinator's completed verdict, resuming rather than failing
+    /// when the call misses its response deadline (#6679). The retire is a
+    /// non-interleaved coordinator turn that clears persisted state and a
+    /// reminder, so under storage or silo load it can still be running when the
+    /// caller's response timeout fires; that timeout says nothing about whether
+    /// the retire landed. The retire is idempotent and its effect is visible
+    /// through the interleaved <see cref="ICrossClusterSagaCoordinatorGrain.GetStatusAsync"/>,
+    /// so after a timeout this reads the status: a phase other than
+    /// <see cref="CrossClusterSagaPhase.Completed"/> means the retire landed;
+    /// otherwise the retire is issued again, queueing behind any one still
+    /// running. Only a timeout is resumed - any other fault propagates - and
+    /// cancelling stops the wait.
+    /// </summary>
+    private async Task<bool> RetireCompletedAsync(
+        ICrossClusterSagaCoordinatorGrain coordinator,
+        string sagaId,
+        CancellationToken cancellationToken)
+    {
+        var timedOut = false;
+        while (true)
+        {
+            try
+            {
+                if (await coordinator.RetireCompletedAsync())
+                {
+                    return true;
+                }
+
+                // A no-op retire before any timeout means the verdict was never
+                // ours to retire; after one, it can mean our earlier attempt landed,
+                // which the status read below settles.
+                if (!timedOut)
+                {
+                    return false;
+                }
+            }
+            catch (TimeoutException ex)
+            {
+                timedOut = true;
+                logger.LogWarning(ex,
+                    "Retiring the completed verdict of restore saga '{SagaId}' did not answer in time; " +
+                    "checking whether it landed before retrying.",
+                    sagaId);
+            }
+
+            await Task.Delay(StatusPollInterval, cancellationToken);
+            if (await TryGetStatusAsync(coordinator, sagaId) is { } current
+                && current.Phase != CrossClusterSagaPhase.Completed)
+            {
+                return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Starts or re-attaches to the saga, re-issuing the call when it misses its
+    /// response deadline (#6679). Begin is idempotent - a repeat re-attaches to the
+    /// saga the first call recorded - so a slow answer is retried rather than
+    /// failing the restore. Cancelling stops the wait.
+    /// </summary>
+    private async Task<CrossClusterSagaStatus> BeginAsync(
+        ICrossClusterSagaCoordinatorGrain coordinator,
+        string sagaId,
+        List<string> participants,
+        string targetTree,
+        string manifestId,
+        string self,
+        string? setId,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            try
+            {
+                return await coordinator.BeginAsync(participants, targetTree, manifestId, self, setId);
+            }
+            catch (TimeoutException ex)
+            {
+                logger.LogWarning(ex,
+                    "Starting restore saga '{SagaId}' did not answer in time; starting it again.",
+                    sagaId);
+            }
+
+            await Task.Delay(StatusPollInterval, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Reads the coordinator's status, returning <c>null</c> when the read misses
+    /// its response deadline (#6679). The read is idempotent, so a caller polling
+    /// it simply reads again on its next poll rather than failing the restore on
+    /// a slow answer.
+    /// </summary>
+    private async Task<CrossClusterSagaStatus?> TryGetStatusAsync(
+        ICrossClusterSagaCoordinatorGrain coordinator, string sagaId)
+    {
+        try
+        {
+            return await coordinator.GetStatusAsync();
+        }
+        catch (TimeoutException ex)
+        {
+            logger.LogWarning(ex,
+                "Reading the status of restore saga '{SagaId}' did not answer in time; reading it again.",
+                sagaId);
+            return null;
+        }
     }
 
     /// <inheritdoc />
@@ -527,10 +637,12 @@ internal sealed class RestoreSagaDispatcher(
         Func<CancellationToken, Task<bool>> isCutoverLive,
         CancellationToken cancellationToken)
     {
-        var status = await coordinator.BeginAsync(participants, targetTree, manifestId, self, setId);
+        var status = await BeginAsync(
+            coordinator, sagaId, participants, targetTree, manifestId, self, setId, cancellationToken);
         if (await RetireStaleVerdictAsync(coordinator, sagaId, status, isCutoverLive, cancellationToken))
         {
-            status = await coordinator.BeginAsync(participants, targetTree, manifestId, self, setId);
+            status = await BeginAsync(
+                coordinator, sagaId, participants, targetTree, manifestId, self, setId, cancellationToken);
         }
 
         var driven = false;
@@ -558,7 +670,7 @@ internal sealed class RestoreSagaDispatcher(
             }
 
             await Task.Delay(StatusPollInterval, cancellationToken);
-            status = await coordinator.GetStatusAsync();
+            status = await TryGetStatusAsync(coordinator, sagaId) ?? status;
         }
 
         return status.Outcome ?? CrossClusterSagaOutcome.Committed;
