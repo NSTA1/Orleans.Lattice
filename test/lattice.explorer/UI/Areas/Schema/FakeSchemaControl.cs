@@ -117,7 +117,21 @@ internal sealed partial class FakeSchemaControl : ILatticeSchemaControl
             return HangAsync<LatticeSchemaPolicy?>(cancellationToken);
         }
 
+        if (PolicyReadGates.TryGetValue(treeId, out var gate))
+        {
+            return GatedAsync(gate.Task, () => Policies.GetValueOrDefault(treeId), cancellationToken);
+        }
+
         return Task.FromResult(Policies.GetValueOrDefault(treeId));
+    }
+
+    /// <summary>Per-tree gates a policy read of that tree waits for, as one tree held by a saturated store.</summary>
+    public Dictionary<string, TaskCompletionSource> PolicyReadGates { get; } = new(StringComparer.Ordinal);
+
+    private static async Task<T> GatedAsync<T>(Task gate, Func<T> answer, CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken);
+        return answer();
     }
 
     /// <summary>Verbs that never answer until their caller gives up, as grains that cannot activate.</summary>

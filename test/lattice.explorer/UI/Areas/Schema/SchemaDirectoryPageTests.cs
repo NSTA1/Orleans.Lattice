@@ -55,6 +55,34 @@ public sealed class SchemaDirectoryPageTests : SchemaTestContext
     }
 
     [Test]
+    public void A_tree_whose_read_is_held_does_not_hide_the_trees_already_read()
+    {
+        // #6701: one tree held by a saturated store kept every tree, including those
+        // already read, behind the skeleton until the slowest read finished.
+        UseTrees("orders", "zeta");
+        Schema.Policies["orders"] = SchemaTestData.Policy();
+        Schema.Policies["zeta"] = SchemaTestData.Policy();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Schema.PolicyReadGates["zeta"] = held;
+
+        var cut = RenderAt<SchemaDirectoryPage>("schema");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll(".lt-schema-tree-link").Select(link => link.TextContent.Trim()), Is.EqualTo(new[] { "orders" }));
+            Assert.That(cut.Find(".lt-schema-status").TextContent, Does.EndWith("Still reading 1 tree."));
+        });
+
+        held.SetResult();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll(".lt-schema-tree-link").Select(link => link.TextContent.Trim()), Is.EqualTo(new[] { "orders", "zeta" }));
+            Assert.That(cut.Find(".lt-schema-status").TextContent, Does.Not.Contain("Still reading"));
+        });
+    }
+
+    [Test]
     public void Compliance_is_drawn_as_a_state_beside_its_words()
     {
         UseEstate();
