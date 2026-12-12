@@ -74,6 +74,66 @@ public sealed partial class LeafAppendEpochFenceTests
     }
 
     [Test]
+    public async Task A_reachable_verdict_with_no_bound_pending_undoes_the_suspicions_demotion_and_gate_view_close()
+    {
+        // #6711: a proven split sibling's view read unreachable once, before its link landed;
+        // the next view read reaches it with no donor bound pending. That verdict is a proof
+        // (G2, G3), so the activation stamps - and can fence its own split close - at once,
+        // not only once the suspicion's backoff has run out.
+        var fence = new LeafAppendEpochFence(
+            Leaf,
+            new PreArmGate(),
+            new EnumerableMemoryGrainStorage(),
+            _ => { },
+            new KeyValuePair<string, object?>(LatticeMetrics.TagTree, "tree"),
+            LatticeTenantLabel.ForTree("tree"),
+            requireReachabilityProof: true);
+        fence.OnReachabilityProven();
+        var shard = Substitute.For<IWalShardGrain>();
+
+        fence.OnUnreachableVerdict();
+        var demoted = !fence.IsReachabilityProvenForTesting;
+        fence.OnReachableVerdict(boundPending: false);
+        var stamp = await fence.StampForAsync(shard, partition: 0, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(demoted, Is.True, "precondition: the suspicion demoted the proven activation");
+            Assert.That(fence.IsReachabilityProvenForTesting, Is.True, "a reachable verdict with no bound pending left the activation demoted");
+            Assert.That(fence.IsUnreachableSuspectedForTesting, Is.False);
+            Assert.That(stamp?.IsPreArm, Is.True, "the suspicion's gate-view close outlived the reachable verdict");
+        });
+    }
+
+    [Test]
+    public async Task A_reachable_verdict_with_a_bound_pending_does_not_prove_a_demoted_activation()
+    {
+        // #6711 with a5e2e2ef's G2: reachable alone - linked, its bound unwitnessed - is no
+        // proof, so the demotion and its backoff stand.
+        var fence = new LeafAppendEpochFence(
+            Leaf,
+            new PreArmGate(),
+            new EnumerableMemoryGrainStorage(),
+            _ => { },
+            new KeyValuePair<string, object?>(LatticeMetrics.TagTree, "tree"),
+            LatticeTenantLabel.ForTree("tree"),
+            requireReachabilityProof: true);
+        fence.OnReachabilityProven();
+        var shard = Substitute.For<IWalShardGrain>();
+
+        fence.OnUnreachableVerdict();
+        fence.OnReachableVerdict(boundPending: true);
+        var stamp = await fence.StampForAsync(shard, partition: 0, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fence.IsReachabilityProvenForTesting, Is.False, "a reachable verdict with a bound pending proved the activation");
+            Assert.That(fence.IsUnreachableSuspectedForTesting, Is.False);
+            Assert.That(stamp, Is.Null);
+        });
+    }
+
+    [Test]
     public async Task An_undecided_live_view_holds_off_a_proven_activations_stamps_but_not_an_unproven_ones_proof()
     {
         // #6166: a bulk-seeded leaf reads its view while the operation's graft is pending.

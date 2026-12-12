@@ -496,6 +496,14 @@ internal sealed partial class BPlusLeafGrain
                 return await TryCloseWithDeferredBoundAsync(donorFence, storage, siblingKey, token, treeId, partitions, splitHeads, openedRow);
             }
 
+            // #6711: a suspicion that demoted this activation keeps its gate view closed for
+            // the backoff, so the fence below would refuse (#5664 (c)) and the marker would
+            // stay open; a fresh reachable verdict undoes it first, an unreachable one does not.
+            if (_appendFence is { IsSuspicionDemoted: true } suspected)
+            {
+                await ReverifySuspectedReachabilityAsync(suspected, storage, treeId);
+            }
+
             // #5841, rule A: the narrowed state is durable, so fence every activation of
             // this leaf that claimed before it, whether or not this one did.
             var heads = _appendFence is { } fence
@@ -542,6 +550,39 @@ internal sealed partial class BPlusLeafGrain
                 context.GrainId,
                 siblingId);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Re-decides a suspected activation before its split close fences (#6711): reads this
+    /// leaf's marker and its shard root's live view, and a reachable, decided verdict with
+    /// no orphan repair goes to <see cref="LeafAppendEpochFence.OnReachableVerdict"/> with
+    /// whether a donor bound is pending. Any other outcome, or a failed read, leaves the
+    /// suspicion as it was, so the fence still refuses (#5664 (c)).
+    /// </summary>
+    private async Task ReverifySuspectedReachabilityAsync(LeafAppendEpochFence fence, IGrainStorage storage, string treeId)
+    {
+        if (state.State.ShardIndex is not { } shardIndex)
+        {
+            return;
+        }
+
+        try
+        {
+            var leafMarker = (await HandOffMarkerRows.ReadLeafAsync(storage, context.GrainId.GetGuidKey())).State;
+            var view = await LiveAdvanceShardRoot(treeId, shardIndex)
+                .GetLiveAdvanceViewAsync(context.GrainId, state.State.LowKeyInclusive, state.State.HighKeyExclusive);
+            if (view.Reachable && !view.ReachabilityUndecided && !view.OrphanRepairInProgress)
+            {
+                fence.OnReachableVerdict(HoldsPendingDonorBound(leafMarker));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ResolveLogger()?.LogDebug(
+                ex,
+                "Leaf {LeafId}: could not re-verify its reachability before closing its split marker; the fence decides on the suspicion (#6711).",
+                context.GrainId);
         }
     }
 
