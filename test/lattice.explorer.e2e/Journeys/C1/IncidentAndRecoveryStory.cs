@@ -253,6 +253,11 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await _steps.CaptureAsync(sam, "remediated", "The remediation finished: the restored negative totals are 0 again");
         await remediation.ClearResultAsync();
 
+        // The remediation's cutover re-mints the tree's lineage, so west re-seeds it through a
+        // bootstrap copy that starts on a later shipping tick and runs for minutes under load.
+        // The migration defers every slice to that copy, so start it only once the copy is over.
+        await C1Contract.AwaitRemediationReseedAsync(Estate);
+
         var schema = new SchemaTreePage(sam);
         await schema.OpenAsync(Orders, "versions", "Versions");
         await _steps.CaptureAsync(sam, "versions", "sam opens factory-orders' Versions: the target is still version 2");

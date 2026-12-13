@@ -434,6 +434,16 @@ public sealed class C1Contract() : ChapterContract("C1")
     }
 
     /// <summary>
+    /// Waits out the re-seed of <c>factory-orders</c> that a remediation's cutover induces in the
+    /// peer, so the migration that follows does not spend its ceiling deferring to that re-seed's
+    /// bootstrap copy (#6545). The storyline's C1.8 re-runs the remediation from the Explorer and
+    /// starts the migration straight after; without this the migration waited on a nine-minute
+    /// bootstrap copy and ran past its ceiling.
+    /// </summary>
+    /// <param name="estate">The Contoso estate.</param>
+    internal static Task AwaitRemediationReseedAsync(JourneyEstate estate) => AwaitCutoverReseedAsync(estate, "the remediation");
+
+    /// <summary>
     /// Waits out the re-seed of <c>factory-orders</c> that <paramref name="cause"/>'s cutover
     /// induces in the peer (#6545, #6617): each of C1's restore, remediation, and re-migration
     /// moves the tree's lineage, and the peer re-seeds through a bootstrap copy that starts only

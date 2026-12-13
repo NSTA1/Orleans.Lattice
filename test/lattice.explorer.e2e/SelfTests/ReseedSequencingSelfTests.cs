@@ -50,6 +50,26 @@ public sealed class ReseedSequencingSelfTests
         Assert.That(settled, Is.True);
     }
 
+    [Test]
+    public void The_storyline_remigration_starts_after_the_remediation_reseed()
+    {
+        // Issue: the storyline's C1.8 started the migration straight after the Explorer-run
+        // remediation, so the migration deferred to the re-seed bootstrap copy the remediation's
+        // cutover induced and ran past its ceiling (run 49056640850).
+        var source = File.ReadAllText(Path.Combine(
+            Estate.JourneyPaths.RepositoryRoot, "test", "lattice.explorer.e2e", "Journeys", "C1", "IncidentAndRecoveryStory.cs"));
+        var body = source[source.IndexOf("private async Task MigrateAsync()", StringComparison.Ordinal)..];
+        body = body[..body.IndexOf("private async Task DeadLettersAsync()", StringComparison.Ordinal)];
+
+        var remediated = body.IndexOf("AwaitStartedRemediationAsync(", StringComparison.Ordinal);
+        var reseed = body.IndexOf("C1Contract.AwaitRemediationReseedAsync(", StringComparison.Ordinal);
+        var migration = body.IndexOf("StartMigrationAsync(", StringComparison.Ordinal);
+
+        Assert.That(remediated, Is.GreaterThanOrEqualTo(0), "the story awaits the remediation");
+        Assert.That(reseed, Is.GreaterThan(remediated), "the story awaits the remediation's re-seed after the remediation");
+        Assert.That(migration, Is.GreaterThan(reseed), "the story starts the migration after the remediation's re-seed");
+    }
+
     [TestCase("idle", true)]
     [TestCase("RejectOldShards:65/67", false)]
     [TestCase("Snapshot:0/?:bootstrap=120", false)]
