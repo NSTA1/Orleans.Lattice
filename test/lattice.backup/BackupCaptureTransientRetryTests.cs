@@ -95,6 +95,88 @@ public sealed class BackupCaptureTransientRetryTests
     }
 
     [Test]
+    public async Task RunAsync_retries_a_replay_permit_refusal_on_its_own_budget()
+    {
+        var calls = 0;
+
+        var result = await BackupCaptureTransientRetry.RunAsync(
+            () => ++calls <= 2
+                ? Task.FromException<int>(Refusal(LatticeSaturationSource.ReplayPermitAdmission))
+                : Task.FromResult(7),
+            backoffBetweenAttempts: [],
+            replayPermitBackoff: TwoRetries,
+            logger: null, "op", CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(7));
+            Assert.That(calls, Is.EqualTo(3));
+        });
+    }
+
+    [Test]
+    public void RunAsync_rethrows_the_last_replay_permit_refusal_once_its_budget_is_spent()
+    {
+        var calls = 0;
+
+        var actual = Assert.ThrowsAsync<LatticeSaturatedException>(() => BackupCaptureTransientRetry.RunAsync<int>(
+            () =>
+            {
+                calls++;
+                return Task.FromException<int>(Refusal(LatticeSaturationSource.ReplayPermitAdmission));
+            },
+            backoffBetweenAttempts: TwoRetries,
+            replayPermitBackoff: TwoRetries,
+            logger: null, "op", CancellationToken.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(calls, Is.EqualTo(TwoRetries.Length + 1));
+            Assert.That(actual!.SaturationSource, Is.EqualTo(LatticeSaturationSource.ReplayPermitAdmission));
+        });
+    }
+
+    [TestCase(LatticeSaturationSource.Unspecified)]
+    [TestCase(LatticeSaturationSource.WalAdmission)]
+    [TestCase(LatticeSaturationSource.SnapshotCursorOpen)]
+    public void RunAsync_does_not_retry_a_load_shedding_saturation(LatticeSaturationSource source)
+    {
+        var calls = 0;
+
+        Assert.ThrowsAsync<LatticeSaturatedException>(() => BackupCaptureTransientRetry.RunAsync<int>(
+            () =>
+            {
+                calls++;
+                return Task.FromException<int>(Refusal(source));
+            },
+            TwoRetries, TwoRetries, logger: null, "op", CancellationToken.None));
+
+        Assert.That(calls, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void IsReplayPermitRefusal_reads_the_outermost_saturation_in_the_chain()
+    {
+        var permit = Refusal(LatticeSaturationSource.ReplayPermitAdmission);
+        var shedOverPermit = new LatticeSaturatedException(
+            "shed", "tree", LatticeSaturationSource.WalAdmission, permit);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(BackupCaptureTransientRetry.IsReplayPermitRefusal(permit), Is.True);
+            Assert.That(
+                BackupCaptureTransientRetry.IsReplayPermitRefusal(new AggregateException(permit)),
+                Is.True);
+            Assert.That(BackupCaptureTransientRetry.IsReplayPermitRefusal(shedOverPermit), Is.False);
+            Assert.That(BackupCaptureTransientRetry.IsReplayPermitRefusal(new TimeoutException()), Is.False);
+            Assert.That(BackupCaptureTransientRetry.IsReplayPermitRefusal(null), Is.False);
+        });
+    }
+
+    private static LatticeSaturatedException Refusal(LatticeSaturationSource source)
+        => new("refused", "tree", source);
+
+    [Test]
     public void IsTransient_classifies_timeouts_wrapped_timeouts_and_cancellation()
     {
         Assert.Multiple(() =>
