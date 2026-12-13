@@ -2243,6 +2243,17 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// Reports whether this shard's receiver bootstrap read fence is armed
     /// (issue #4526).
     /// </summary>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>: a single in-memory field read that a
+    /// resize undo fans out across every shard. Serial, it queued behind the
+    /// point-write quiesce drain of a busy shard and timed out, stalling the undo
+    /// (issue #6727). An interleaved read during
+    /// <see cref="SetBootstrapReadFenceAsync"/> sees the new value before it is
+    /// persisted; an arm is visible early, which only refuses an undo (fail
+    /// closed), and a lift is visible only once the drain has finished.
+    /// </remarks>
+    [AlwaysInterleave]
+    [ReadOnly]
     Task<bool> IsBootstrapReadFencedAsync();
 
     /// <summary>

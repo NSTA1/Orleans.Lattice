@@ -1257,20 +1257,12 @@ internal sealed class TreeResizeGrain(
             // published above before the fence is read, so a bootstrap that arms
             // after this read sees the undo and waits; one that armed before it is
             // seen here. Fails closed: a fence that cannot be read refuses the undo.
-            // Raised as InvalidOperationException, which a requested undo's phase
-            // loop treats as unrecoverable and withdraws with this reason.
-            // Domain failures from the read keep their classification and leave
-            // an accepted undo pending; an unreadable fence never permits it.
-            int? fenced;
-            try
-            {
-                fenced = await FindBootstrapFencedShardAsync();
-            }
-            catch (Exception ex) when (ex is not ILatticeDomainFault)
-            {
-                throw new InvalidOperationException(
-                    $"Could not establish whether a snapshot bootstrap is draining into tree '{TreeId}'; the resize cannot be undone until it can.", ex);
-            }
+            // Only a fence confirmed armed is unrecoverable (withdrawn below). A
+            // read that fails - a timeout behind a busy shard root, a transport
+            // fault - is transient and propagates unwrapped, so an accepted undo
+            // stays pending for the next tick rather than being withdrawn on one
+            // slow probe (issue #6727); an unreadable fence never permits it.
+            int? fenced = await FindBootstrapFencedShardAsync();
 
             if (fenced is { } shard)
                 throw new InvalidOperationException(
