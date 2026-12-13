@@ -1831,7 +1831,7 @@ internal sealed class TreeResizeGrain(
         catch (Exception ex)
         {
             _sliceFailureKey = sliceKey;
-            _consecutiveSliceFailures++;
+            await CountSliceFailureAsync(sliceKey.Source);
             if (_consecutiveSliceFailures >= MaxConsecutiveSliceFailures && !UndoPending)
             {
                 // Retrying a slice that keeps faulting holds the tree's alias
@@ -2314,12 +2314,51 @@ internal sealed class TreeResizeGrain(
     /// </summary>
     internal const int MaxConsecutiveSliceFailures = 5;
 
+    // The snapshot's durable progress as read at the last counted slice fault.
+    // A faulted slice still banks every shard it finished before the fault, so
+    // a fault after the copy has advanced past this mark starts a new run of
+    // no-progress faults rather than extending the old one.
+    private (SnapshotPhase Phase, int Copied)? _sliceFailureProgressMark;
+
     private void ResetSliceFailureTracking()
     {
         _consecutiveSliceFailures = 0;
         _sliceBackoffTicksRemaining = 0;
         _sliceFailureKey = null;
         _terminalSliceFault = null;
+        _sliceFailureProgressMark = null;
+    }
+
+    /// <summary>
+    /// Counts a faulted slice towards <see cref="MaxConsecutiveSliceFailures"/>
+    /// only when the copy has not advanced since the previous counted fault. Under
+    /// load a slice can bank several shards and still fault on a single timed-out
+    /// RPC; treating those as "cannot make progress" unwound a copy that was
+    /// converging and restarted it from shard zero, indefinitely. The progress
+    /// read is the snapshot's always-interleaved durable progress; when it cannot
+    /// be read, no advance is assumed, so the cap still applies.
+    /// </summary>
+    private async Task CountSliceFailureAsync(string sourcePhysicalTreeId)
+    {
+        (SnapshotPhase Phase, int Copied)? observed;
+        try
+        {
+            var progress = await grainFactory.GetGrain<ITreeSnapshotGrain>(sourcePhysicalTreeId).GetProgressAsync();
+            observed = (progress.Phase, progress.CopiedShardCount);
+        }
+        catch (Exception)
+        {
+            observed = null;
+        }
+
+        var advanced = observed is { } now
+            && _sliceFailureProgressMark is { } mark
+            && (now.Phase != mark.Phase || now.Copied > mark.Copied);
+        _consecutiveSliceFailures = advanced ? 1 : _consecutiveSliceFailures + 1;
+        if (observed is not null)
+        {
+            _sliceFailureProgressMark = observed;
+        }
     }
 
     /// <summary>

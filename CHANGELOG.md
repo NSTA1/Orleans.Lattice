@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Resize - A copy that is still advancing is no longer undone under load.** Only snapshot slice faults that made no copy progress count toward the failure cap, so timeouts on a busy cluster no longer restart a resize copy from zero. ([#6743](https://github.com/NSTA1/Orleans.Lattice/issues/6743)) (`Orleans.Lattice`)
 - **State API - Concurrent catalog requests no longer flood the tree registry.** Identical concurrent tree and tag-index listings now share one registry scan, so Explorer probes cannot starve tree registration on a busy cluster. ([#6740](https://github.com/NSTA1/Orleans.Lattice/issues/6740)) (`Orleans.Lattice.Api.State`)
 - **Explorer - Turning off schema versioning shows the result at once.** The confirmation stays pending until the tree is unversioned, then shows Unversioned straight away instead of waiting on a slow re-read on a busy cluster. ([#6737](https://github.com/NSTA1/Orleans.Lattice/issues/6737)) (`Orleans.Lattice.Explorer`)
 - **Explorer - The Data directory opens on a slow cluster.** A degraded connection no longer shows "Connect to a cluster" on `/data`; the directory loads, or shows its own retryable error, while the cluster is slow to answer. ([#6738](https://github.com/NSTA1/Orleans.Lattice/issues/6738)) (`Orleans.Lattice.Explorer`)
