@@ -51,6 +51,45 @@ public sealed class ShellLayoutRoutedAreaTests : ShellLayoutTestContext
         });
     }
 
-    private void AddSlowArea() =>
-        AddArea(new FakeArea("access", "Access", 1) { Availability = _ => new ValueTask<AreaAvailability>(_slow.Task) });
+    [Test]
+    public void A_page_that_gates_itself_opens_while_its_own_areas_probe_is_still_pending()
+    {
+        AddSlowArea(opensWhileUnchecked: address => address.Path.Count > 0);
+        Navigation.NavigateTo("access/orders");
+
+        var cut = RenderLayout();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("main #page-body"), Has.Count.EqualTo(1), "a self-gating page does not wait out its area's probe (#6735)");
+            Assert.That(cut.FindAll("main .lt-skeleton"), Is.Empty);
+        });
+
+        _slow.SetResult(AreaAvailability.Hidden);
+
+        cut.WaitUntil(() => Assert.That(cut.FindAll("main #page-body"), Is.Empty, "a definite refusal still closes the page"));
+    }
+
+    [Test]
+    public void A_page_that_does_not_gate_itself_waits_for_its_own_areas_probe()
+    {
+        AddSlowArea(opensWhileUnchecked: address => address.Path.Count > 0);
+        Navigation.NavigateTo("access");
+
+        var cut = RenderLayout();
+
+        cut.WaitUntil(() => Assert.That(cut.FindAll("main .lt-skeleton"), Has.Count.EqualTo(1)));
+        Assert.That(cut.FindAll("main #page-body"), Is.Empty);
+
+        _slow.SetResult(AreaAvailability.Visible);
+
+        cut.WaitUntil(() => Assert.That(cut.FindAll("main #page-body"), Has.Count.EqualTo(1)));
+    }
+
+    private void AddSlowArea(Func<Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress, bool>? opensWhileUnchecked = null) =>
+        AddArea(new FakeArea("access", "Access", 1)
+        {
+            Availability = _ => new ValueTask<AreaAvailability>(_slow.Task),
+            OpensWhileUnchecked = opensWhileUnchecked ?? (_ => false),
+        });
 }

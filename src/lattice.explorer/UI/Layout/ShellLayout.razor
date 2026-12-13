@@ -172,7 +172,12 @@
         }
         else if (GatedArea is { } area)
         {
-            @if (!_location.CurrentLoaded)
+            @if (!_location.CurrentLoaded && area.OpensWhileUncheckedAt(_location.Address))
+            {
+                @* A page that gates itself does not wait for the area-wide probe to answer either: on a busy cluster that wait is the probe's whole time box (#6735). *@
+                @TenantBody
+            }
+            else if (!_location.CurrentLoaded)
             {
                 <LtSkeleton Lines="6" Label="Loading" />
             }
