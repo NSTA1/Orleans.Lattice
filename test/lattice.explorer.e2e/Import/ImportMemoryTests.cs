@@ -388,11 +388,13 @@ public sealed class ImportMemoryTests
 
     private static void AssertUnderCeiling(string mode, IReadOnlyList<WorkingSetGrowth> growth)
     {
+        // MeasuredProcesses lists the Explorer head first, then every silo of the region.
+        var silos = growth.Skip(1).ToList();
         foreach (var reading in growth)
         {
             Assert.That(reading.Samples, Is.GreaterThanOrEqualTo(WorkingSetSampler.HeldWindow), $"{reading.Process}'s working set was sampled for a held peak while the import ran");
             Assert.That(reading.LiveSamples, Is.GreaterThan(2), $"{reading.Process}'s live heap was read while the import ran");
-            Assert.That(ImportMemoryBudget.Violations(reading, mode, FileBytes), Is.Empty,
+            Assert.That(ImportMemoryBudget.Violations(reading, mode, FileBytes, silos), Is.Empty,
                 $"{reading.Process}'s live heap stays within the import's memory budget during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
             Assert.That(reading.Growth, Is.LessThan(WorkingSetCeilingBytes),
                 $"{reading.Process}'s working set held {WorkingSetGrowth.Mb(reading.Growth)} above the larger of its {WorkingSetGrowth.Mb(reading.Baseline)} baseline and its {WorkingSetGrowth.Mb(reading.WarmUpPeak ?? 0)} warm-up held peak (single-sample peak {WorkingSetGrowth.Mb(reading.Peak)}) during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
