@@ -87,7 +87,9 @@ internal interface IExplorerArea
     /// Whether the page at <paramref name="address"/>, an address in this area,
     /// opens while the area is <see cref="AreaAvailabilityKind.Unchecked"/>: the
     /// layout renders the page, beneath the notice that the area could not be
-    /// checked, instead of closing it. Defaults to <see langword="false"/>.
+    /// checked, instead of closing it. The page also opens while the area's probe
+    /// has not answered yet, rather than waiting it out (#6735). Defaults to
+    /// <see langword="false"/>.
     /// </summary>
     /// <remarks>
     /// Answer <see langword="true"/> only for a page that gates itself: one that
