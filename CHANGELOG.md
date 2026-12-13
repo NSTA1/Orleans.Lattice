@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Views - Rebuilds survive slow view writes.** A view rebuild or reconcile now splits a write batch that times out and retries the halves, instead of failing outright on a busy cluster. ([#6733](https://github.com/NSTA1/Orleans.Lattice/issues/6733)) (`Orleans.Lattice`)
 - **Core - Resize undo survives a slow shard on a busy cluster.** Undoing a resize no longer gives up for good when one shard is slow to answer its snapshot-fence check; the undo retries on the next pass and completes. ([#6727](https://github.com/NSTA1/Orleans.Lattice/issues/6727)) (`Orleans.Lattice`)
 - **Views - Dropping a view completes on a busy cluster.** A retried drop no longer deletes the view's already-removed backing trees again, so it finishes instead of timing out while storage is under back-pressure. ([#6710](https://github.com/NSTA1/Orleans.Lattice/issues/6710)) (`Orleans.Lattice`)
 - **Core - History reads see just-made writes.** The first page of an entry history read now briefly waits for the history view to catch up, so a write made just before it is no longer missing while view upkeep is held back; concurrent reads share that wait. ([#6705](https://github.com/NSTA1/Orleans.Lattice/issues/6705), [#6714](https://github.com/NSTA1/Orleans.Lattice/issues/6714)) (`Orleans.Lattice`)
