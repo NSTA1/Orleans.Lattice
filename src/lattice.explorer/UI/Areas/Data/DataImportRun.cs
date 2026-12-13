@@ -403,13 +403,13 @@ internal sealed class DataImportRun : IDisposable
 
             try
             {
-                var result = await _admin!.BulkLoadStreamAsync(
+                var result = await WithinStopGrace(_admin!.BulkLoadStreamAsync(
                     _treeId,
                     _seedOperationId,
                     UntilStopped(channel.Reader, cancellationToken),
                     progress,
                     new TreeBulkLoadStreamOptions { ChunkSize = SeedChunkSize },
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken)).ConfigureAwait(false);
 
                 // The commit answered, so every entry handed to the load is durable.
                 _treeKeys = result.TotalLiveKeys;
@@ -486,12 +486,12 @@ internal sealed class DataImportRun : IDisposable
 
             try
             {
-                await _data!.SetManyStreamAsync(
+                await WithinStopGrace(_data!.SetManyStreamAsync(
                     _treeId,
                     UntilStopped(channel.Reader, cancellationToken),
                     progress,
                     new DataSetManyStreamOptions { BatchSize = UpsertBatchSize },
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken)).ConfigureAwait(false);
             }
             finally
             {
@@ -600,8 +600,44 @@ internal sealed class DataImportRun : IDisposable
         {
         }
 
-        await producer.ConfigureAwait(false);
+        await WithinStopGrace(producer).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// <paramref name="task"/>, abandoned once a stop's <see cref="StopGrace"/> runs out (#6723).
+    /// A transport that does not honour cancellation - a gRPC request-stream write stalled by
+    /// flow control against a distressed silo, say - would otherwise hold the import open
+    /// after a stop, leaving the upload unread until the framework ends the circuit.
+    /// </summary>
+    private Task WithinStopGrace(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            return task;
+        }
+
+        ObserveIfAbandoned(task);
+        return task.WaitAsync(_stopGrace.Token);
+    }
+
+    /// <inheritdoc cref="WithinStopGrace(Task)"/>
+    private Task<T> WithinStopGrace<T>(Task<T> task)
+    {
+        if (task.IsCompleted)
+        {
+            return task;
+        }
+
+        ObserveIfAbandoned(task);
+        return task.WaitAsync(_stopGrace.Token);
+    }
+
+    // An abandoned task may fault later; observe it so the fault is not reported as unobserved.
+    private static void ObserveIfAbandoned(Task task) => task.ContinueWith(
+        static t => _ = t.Exception,
+        CancellationToken.None,
+        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+        TaskScheduler.Default);
 
     /// <summary>Makes <paramref name="reading"/> the one <see cref="Stop"/> cancels.</summary>
     private CancellationToken Track(CancellationTokenSource reading)
