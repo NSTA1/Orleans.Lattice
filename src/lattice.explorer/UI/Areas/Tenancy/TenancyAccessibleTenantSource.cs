@@ -61,6 +61,13 @@ internal sealed class TenancyAccessibleTenantSource(TenancyCatalog catalog, IExp
             reachable.Add(active);
         }
 
+        // The operator read runs alongside the list rather than after it, so a slow
+        // cluster costs the shell's first render the slower of the two reads, not their
+        // sum. It is never needed when the caller is already scoped to the default tenant.
+        var operatorRead = established == ExplorerTenantId.Default
+            ? null
+            : _catalog.IsOperatorAsync(cancellationToken);
+
         try
         {
             var tenants = await _catalog.GetTenantsAsync(cancellationToken).ConfigureAwait(true);
@@ -110,8 +117,10 @@ internal sealed class TenancyAccessibleTenantSource(TenancyCatalog catalog, IExp
         // includes the reserved default tenant, so without this an operator who
         // administers any tenant could never reach it. Only proven operator
         // standing adds it: a non-operator's list is exactly what the cluster said.
-        if (!reachable.Contains(ExplorerTenantId.Default)
-            && await _catalog.IsOperatorAsync(cancellationToken).ConfigureAwait(true))
+        // IsOperatorAsync faults only by cancellation, so awaiting it here adds no
+        // failure mode the sequential read did not already have.
+        var isOperator = operatorRead is not null && await operatorRead.ConfigureAwait(true);
+        if (!reachable.Contains(ExplorerTenantId.Default) && isOperator)
         {
             reachable.Insert(DefaultTenantPosition(reachable, established is not null), ExplorerTenantId.Default);
         }
