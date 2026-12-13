@@ -78,6 +78,21 @@ public sealed partial class ShardRootGrainOptimisticReadTests
     }
 
     [Test]
+    public void ClassifyIncomingTurn_admits_the_bootstrap_fence_probe_past_the_point_write_drain()
+    {
+        // A resize undo polls this on every shard; queued serially behind a busy
+        // shard's drain it timed out and stalled the undo (issue #6727).
+        const string methodName = nameof(IShardRootGrain.IsBootstrapReadFencedAsync);
+        var method = typeof(IShardRootGrain).GetMethods().First(m => m.Name == methodName);
+        var request = Substitute.For<IInvokable>();
+        request.GetInterfaceType().Returns(typeof(IShardRootGrain));
+        request.GetMethodName().Returns(methodName);
+        request.GetMethod().Returns(method);
+
+        Assert.That(ShardRootGrain.ClassifyIncomingTurn(request), Is.EqualTo(ShardRootGrain.IncomingTurnKind.Interleaved));
+    }
+
+    [Test]
     public void ClassifyIncomingTurn_treats_a_foreign_interface_without_the_attribute_as_serial()
     {
         var method = typeof(IRemindable).GetMethod(
