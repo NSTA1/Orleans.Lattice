@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **State API - Concurrent catalog requests no longer flood the tree registry.** Identical concurrent tree and tag-index listings now share one registry scan, so Explorer probes cannot starve tree registration on a busy cluster. ([#6740](https://github.com/NSTA1/Orleans.Lattice/issues/6740)) (`Orleans.Lattice.Api.State`)
 - **Explorer - Turning off schema versioning shows the result at once.** The confirmation stays pending until the tree is unversioned, then shows Unversioned straight away instead of waiting on a slow re-read on a busy cluster. ([#6737](https://github.com/NSTA1/Orleans.Lattice/issues/6737)) (`Orleans.Lattice.Explorer`)
 - **Views - Rebuilds survive slow view writes.** A view rebuild or reconcile now splits a write batch that times out and retries the halves, instead of failing outright on a busy cluster. ([#6733](https://github.com/NSTA1/Orleans.Lattice/issues/6733)) (`Orleans.Lattice`)
 - **Core - Resize undo survives a slow shard on a busy cluster.** Undoing a resize no longer gives up for good when one shard is slow to answer its snapshot-fence check; the undo retries on the next pass and completes. ([#6727](https://github.com/NSTA1/Orleans.Lattice/issues/6727)) (`Orleans.Lattice`)
