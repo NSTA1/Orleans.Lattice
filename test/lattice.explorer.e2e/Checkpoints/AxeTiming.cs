@@ -172,7 +172,10 @@ internal static class AxeTiming
         var threshold = slowThreshold ?? SlowThreshold;
 
         var clock = Stopwatch.StartNew();
-        var run = page.RunAxe(options);
+        // In-page: RunAxe's partial path finishes each run on a new page in a new context of
+        // the shared browser, which stalls behind the persona contexts' tracing for up to a
+        // minute and charges that stall to the page's bound (#6759).
+        var run = page.RunAxeLegacy(options: options);
         var finished = await Task.WhenAny(run, Task.Delay(bound)).ConfigureAwait(false) == run;
         AxeResult? result = null;
         if (finished)
