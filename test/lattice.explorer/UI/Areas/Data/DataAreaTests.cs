@@ -111,7 +111,7 @@ public sealed class DataAreaTests : DataTestContext
 
         Assert.Multiple(() =>
         {
-            Assert.That(first.Kind, Is.EqualTo(AreaAvailabilityKind.Unavailable));
+            Assert.That(first, Is.EqualTo(AreaAvailability.Unchecked), "a transient fault leaves the question open");
             Assert.That(second, Is.EqualTo(AreaAvailability.Visible));
             Assert.That(third, Is.EqualTo(AreaAvailability.Visible));
             Assert.That(Client.Calls, Has.Count.EqualTo(calls), "a visible verdict is memoised for the circuit");
