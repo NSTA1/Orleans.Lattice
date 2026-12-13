@@ -1,3 +1,4 @@
+using Orleans.Concurrency;
 
 namespace Orleans.Lattice.BPlusTree;
 
@@ -49,16 +50,23 @@ internal interface ITreeReshardGrain : IGrainWithStringKey
     /// <summary>
     /// Returns <c>true</c> when the coordinator is idle - either no reshard
     /// has ever been initiated, or the last one has run to completion.
-    /// Returns <c>false</c> while a reshard is in flight.
+    /// Returns <c>false</c> while a reshard is in flight. Reports the state as last
+    /// persisted. Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/>
+    /// so a status read is not held behind an in-flight phase, such as a shrink's
+    /// serial consolidation calls. A pure read.
     /// </summary>
+    [AlwaysInterleave]
     Task<bool> IsIdleAsync();
 
     /// <summary>
     /// Reports the reshard's durable intent: whether one is in flight, the
     /// physical shard count it grows the tree to, and the count the tree had when
-    /// it started. The progress itself is read from the tree's shard map. Not
-    /// interleaved, so it answers between turns, when the in-memory state is
-    /// exactly what was last persisted. A pure read.
+    /// it started. The progress itself is read from the tree's shard map. Reports
+    /// the intent as last persisted, never a mutation a failed write would roll
+    /// back. Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> so
+    /// a status read is not held behind an in-flight phase, such as a shrink's
+    /// serial consolidation calls. A pure read.
     /// </summary>
+    [AlwaysInterleave]
     Task<ReshardProgress> GetProgressAsync();
 }
