@@ -112,6 +112,25 @@ public sealed class C1Contract() : ChapterContract("C1")
             () => recovering);
     }
 
+    /// <summary>
+    /// Recovers the archive, then reads all of it at once (#6731). A recovered tree's leaves
+    /// hold an undrained WAL that each leaf replays only when it is next activated, and nothing
+    /// else touches the archive during establish. Left cold, the replay first runs at verify,
+    /// after three factory-orders cutovers have each restarted a full re-seed and full view
+    /// rebuilds, while aggregate WAL saturation refuses replay admission and slice reads miss
+    /// their deadline: the verify read made no progress at all. Reading it here, while the
+    /// cluster is otherwise idle, drains the replay and advances each leaf's checkpoint, so
+    /// verify reads a drained archive. A count other than the archive's rows fails here.
+    /// </summary>
+    /// <param name="recover">Recovers the archive.</param>
+    /// <param name="countArchive">Reads every archive entry and returns how many there are.</param>
+    internal static async Task RecoverAndDrainArchiveAsync(Func<Task> recover, Func<Task<int>> countArchive)
+    {
+        await recover();
+        var count = await countArchive();
+        Assert.That(count, Is.EqualTo(Names.Files.ArchiveRows), "C1 produces: the recovered archive holds every entry before the cutovers begin");
+    }
+
     /// <summary>How long the archive's delete may go without the cluster answering a call.</summary>
     internal static readonly TimeSpan DeleteStall = TimeSpan.FromMinutes(3);
 
@@ -189,7 +208,9 @@ public sealed class C1Contract() : ChapterContract("C1")
                 DeleteStall,
                 DeleteCeiling);
 
-            await RecoverArchiveAsync(admin);
+            await RecoverAndDrainArchiveAsync(
+                () => RecoverArchiveAsync(admin),
+                () => ContractCalls.CountPrefixWhileAdvancingAsync(olivia.Data, Names.Trees.FactoryOrdersArchive, "order/"));
         });
 
         var feed = context.Estate.LineFeed;
@@ -252,8 +273,8 @@ public sealed class C1Contract() : ChapterContract("C1")
     {
         var west = ContractFacades.Of(context);
         Require(await ContractCalls.TreeIsLiveAsync(west.TreeAdmin, Names.Trees.FactoryOrdersArchive), "the archive is recovered");
-        // The recovered archive's leaves still hold an undrained WAL, so a cold page waits on
-        // replay admission back-pressure; the reads are judged by progress, not a retry budget (#6636).
+        // Establish drained the recovered archive's WAL replay before the cutovers (#6731); the
+        // reads are still judged by progress, not a retry budget (#6636).
         RequireEqual(await ContractCalls.CountPrefixWhileAdvancingAsync(west.Data, Names.Trees.FactoryOrdersArchive, "order/"), Names.Files.ArchiveRows, "the recovered archive holds 5,000 entries");
 
         var wrongInWest = await WrongPricesAsync(west.Data, whileAdvancing: true);
