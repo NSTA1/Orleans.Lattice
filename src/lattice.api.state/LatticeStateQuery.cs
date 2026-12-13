@@ -54,6 +54,8 @@ internal sealed class LatticeStateQuery(
     private readonly LatticeStateVisibilityFilter _visibility =
         new(services, (apiOptions ?? throw new ArgumentNullException(nameof(apiOptions))).Value);
 
+    private readonly RegistryEnumerationCoalescer _registryScans = new();
+
     /// <summary>
     /// Resolves the effective, tenant-scoped tree id a caller-supplied tree name
     /// addresses. This is the single composition seam of the read surface: every
@@ -483,7 +485,7 @@ internal sealed class LatticeStateQuery(
         IReadOnlyList<string> allIds;
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
-            allIds = await registry.GetAllTreeIdsAsync(ResolveCatalogPrefix(request)).ConfigureAwait(false);
+            allIds = await _registryScans.GetAllTreeIdsAsync(registry, ResolveCatalogPrefix(request)).ConfigureAwait(false);
         }
 
         // Scope the catalog to the ambient active tenant's trees. When tenancy is
@@ -839,8 +841,8 @@ internal sealed class LatticeStateQuery(
         IReadOnlyList<string> allIds;
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
-            allIds = await registry
-                .GetAllTreeIdsAsync(LatticeConstants.TagIndexTreePrefix)
+            allIds = await _registryScans
+                .GetAllTreeIdsAsync(registry, LatticeConstants.TagIndexTreePrefix)
                 .ConfigureAwait(false);
         }
 
