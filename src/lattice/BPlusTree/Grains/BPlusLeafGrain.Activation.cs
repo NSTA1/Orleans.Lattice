@@ -3291,10 +3291,9 @@ internal sealed partial class BPlusLeafGrain
     /// Hands a coverage-lag starvation drive to a one-shot interleaving grain
     /// timer and returns without awaiting it.
     /// <para>
-    /// The coverage-lag timer is registered without <c>Interleave</c>, so every
-    /// tick holds the activation's turn for as long as it runs. That is right
-    /// for the bank-pin and stall-check arms, which are short and mutate
-    /// persisted state, and wrong for the drive: the drive replays the readable
+    /// The coverage-lag timer interleaves (issue #6745), but a tick still runs
+    /// to completion before the next one fires, and the drive must not hold the
+    /// tick open: the drive replays the readable
     /// WAL window and can run for minutes, which is exactly why
     /// <see cref="IBPlusLeafGrain.DriveStarvedCheckpointAsync"/> is
     /// <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/>. Awaited on
