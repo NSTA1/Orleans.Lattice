@@ -144,6 +144,49 @@ public partial class TreeResizeGrainTests
     }
 
     [Test]
+    public async Task Slice_faults_that_still_advance_the_copy_never_fail_the_resize()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedSnapshotWithReservation(state);
+        SetupOldTreeDeletion(grainFactory, isDeleted: false);
+        var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(TreeId);
+        snapshot.RunSnapshotSliceAsync().ThrowsAsync(SeedTimeout());
+        var copied = 0;
+        snapshot.GetProgressAsync().Returns(_ => Task.FromResult(new SnapshotProgress(
+            true, false, UndoSnapshotSuffix, SnapshotPhase.Copy, ++copied, 67)));
+        var slices = 3 * TreeResizeGrain.MaxConsecutiveSliceFailures;
+
+        await DriveSnapshotTicksAsync(grain, state, snapshot, slices);
+
+        await snapshot.Received(slices).RunSnapshotSliceAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.State.InProgress, Is.True,
+                "a copy that banks shards on every faulted slice is converging, not stuck");
+            Assert.That(state.State.AliasReservationId, Is.EqualTo(HeldReservation));
+        });
+        await snapshot.DidNotReceive().AbortAsync(Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task Slice_faults_after_the_copy_stops_advancing_still_fail_the_resize_at_the_cap()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedSnapshotWithReservation(state);
+        SetupOldTreeDeletion(grainFactory, isDeleted: false);
+        var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(TreeId);
+        snapshot.RunSnapshotSliceAsync().ThrowsAsync(SeedTimeout());
+        var reads = 0;
+        snapshot.GetProgressAsync().Returns(_ => Task.FromResult(new SnapshotProgress(
+            true, false, UndoSnapshotSuffix, SnapshotPhase.Copy, Math.Min(++reads, 3), 67)));
+
+        await DriveSnapshotTicksAsync(grain, state, snapshot, 3 + TreeResizeGrain.MaxConsecutiveSliceFailures);
+
+        Assert.That(state.State.InProgress, Is.False, "once the copy stalls the #6599 cap applies again");
+        await snapshot.Received(1).AbortAsync(UndoSnapshotSuffix);
+    }
+
+    [Test]
     public async Task A_faulted_terminal_unwind_is_retried_without_starting_another_slice()
     {
         var (grain, state, _, grainFactory, _) = CreateGrain();
