@@ -317,15 +317,24 @@ public partial class SchemaVersionsPanel : IDisposable
             return;
         }
 
-        _confirm = Confirm.None;
+        // The confirmation stays open, pending, until the clear returns; it closes
+        // together with the unversioned state rendering (#6737).
         _busy = true;
         try
         {
             var removed = await Facades.RequireSchema().ClearVersionConfigAsync(workspace.TreeId, _lifetime.Token);
+
+            // Either way the tree now has no config, so show it from the result rather
+            // than re-reading it: a saturated estate can hold that read for seconds.
+            _config = null;
+            _error = null;
+            _loaded = true;
+            _editor = Editor.None;
+            _confirm = Confirm.None;
             Toasts.Show(
                 removed ? $"{workspace.TreeId} is no longer versioned." : $"{workspace.TreeId} was not versioned.",
                 removed ? LtToastTone.Success : LtToastTone.Info);
-            await ReloadAsync();
+            StateHasChanged();
             await workspace.RefreshAsync();
         }
         catch (OperationCanceledException) when (_lifetime.IsLeft)
@@ -333,6 +342,7 @@ public partial class SchemaVersionsPanel : IDisposable
         }
         catch (Exception exception)
         {
+            _confirm = Confirm.None;
             Toasts.Show(SchemaFailure.Describe(exception, "turn off versioning"), LtToastTone.Danger);
         }
         finally

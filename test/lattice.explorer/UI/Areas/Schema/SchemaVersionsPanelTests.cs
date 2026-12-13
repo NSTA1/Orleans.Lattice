@@ -283,6 +283,32 @@ public sealed class SchemaVersionsPanelTests : SchemaTestContext
     }
 
     [Test]
+    public void Turning_versioning_off_shows_unversioned_without_waiting_for_a_slow_reread()
+    {
+        // A saturated estate holds a version-config read for seconds; the cleared state comes from the clear itself.
+        UseEstate();
+        var cut = Open();
+        ClickWhenShown(cut, "Turn off versioning");
+        var gate = new TaskCompletionSource();
+        Schema.VersionReadGate = gate;
+
+        try
+        {
+            ConfirmNaming(cut, "orders");
+
+            cut.WaitUntil(() =>
+            {
+                Assert.That(cut.FindAll("[role=alertdialog]"), Is.Empty);
+                Assert.That(cut.Find("[role=tabpanel] .lt-empty__title").TextContent, Is.EqualTo("Unversioned"));
+            });
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+    }
+
+    [Test]
     public void A_cluster_without_versioning_says_so()
     {
         UseEstate();
