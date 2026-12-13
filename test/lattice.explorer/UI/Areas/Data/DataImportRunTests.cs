@@ -427,6 +427,59 @@ public sealed class DataImportRunTests
     }
 
     [Test]
+    public async Task Stop_ends_a_seed_whose_transport_ignores_cancellation_and_reads_out_the_upload()
+    {
+        var admin = FakeStreamingAdmin.Create();
+        var fake = FakeStreamingAdmin.Of(admin);
+        DataImportRun? run = null;
+        fake.HangAfterFirstChunk = () => run!.Stop();
+        fake.HangIgnoresCancellation = true;
+        var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 5_000).Select(i => $"{{\"id\":\"k{i:D5}\"}}\n")));
+        DisposalTrackingStream file = null!;
+
+        // A seed opens the upload twice: once to check it, once to write it.
+        run = new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id", Mode = DataImportMode.Seed }, () => file = new DisposalTrackingStream(bytes), bytes.Length, data: null, admin)
+        {
+            StopGrace = TimeSpan.FromMilliseconds(100),
+        };
+
+        await Task.WhenAny(run.RunAsync(CancellationToken.None), Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped), "a transport that ignores its token must not hold the import open past the grace (#6723)");
+            Assert.That(run.EntriesCommitted, Is.EqualTo(DataImportRun.SeedChunkSize));
+            Assert.That(run.WriteOutcomeUnknown, Is.True);
+            Assert.That(SpinWait.SpinUntil(() => file.Disposed, TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(file.ReadToEndBeforeDispose, Is.True, "an upload left unread stalls the browser until the circuit is ended (#6671)");
+        });
+        run.Dispose();
+    }
+
+    [Test]
+    public async Task Stop_ends_an_upsert_whose_transport_ignores_cancellation()
+    {
+        var data = FakeStreamingData.Create();
+        DataImportRun? run = null;
+        FakeStreamingData.Of(data).HangAfterFirstBatch = () => run!.Stop();
+        var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 2 * DataImportRun.UpsertBatchSize).Select(i => $"{{\"id\":\"k{i}\"}}\n")));
+        run = new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id" }, () => new MemoryStream(bytes), bytes.Length, data, admin: null, channelCapacity: 16)
+        {
+            StopGrace = TimeSpan.FromMilliseconds(100),
+        };
+
+        await Task.WhenAny(run.RunAsync(CancellationToken.None), Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped), "a transport that ignores its token must not hold the import open past the grace (#6723)");
+            Assert.That(run.EntriesCommitted, Is.EqualTo(DataImportRun.UpsertBatchSize));
+            Assert.That(run.WriteOutcomeUnknown, Is.True);
+        });
+        run.Dispose();
+    }
+
+    [Test]
     public async Task Ending_the_circuit_cancels_a_seed_whose_in_flight_chunk_never_answers()
     {
         var admin = FakeStreamingAdmin.Create();
@@ -593,6 +646,9 @@ public sealed class DataImportRunTests
 
         internal Action? OnStreamFault { get; set; }
 
+        /// <summary>Runs after the first batch is reported; the stream then never answers, ignoring its token.</summary>
+        internal Action? HangAfterFirstBatch { get; set; }
+
         internal static ILatticeDataApi Create() => Create<ILatticeDataApi, FakeStreamingData>();
 
         internal static FakeStreamingData Of(ILatticeDataApi api) => (FakeStreamingData)(object)api;
@@ -615,6 +671,11 @@ public sealed class DataImportRunTests
                 if (batch.Count == size)
                 {
                     Write(batch, ref ordinal, ref index);
+                    if (HangAfterFirstBatch is { } hang)
+                    {
+                        hang();
+                        await new TaskCompletionSource().Task;
+                    }
                 }
             }
 
@@ -680,6 +741,9 @@ public sealed class DataImportRunTests
         /// <summary>Runs after the first chunk is acknowledged; the load then never answers until its token is cancelled.</summary>
         internal Action? HangAfterFirstChunk { get; set; }
 
+        /// <summary>Whether the hang after the first chunk ignores the load's token, as a stalled transport write does.</summary>
+        internal bool HangIgnoresCancellation { get; set; }
+
         internal static ILatticeTreeAdmin Create() => Create<ILatticeTreeAdmin, FakeStreamingAdmin>();
 
         internal static FakeStreamingAdmin Of(ILatticeTreeAdmin admin) => (FakeStreamingAdmin)(object)admin;
@@ -710,7 +774,7 @@ public sealed class DataImportRunTests
                     if (HangAfterFirstChunk is { } hang)
                     {
                         hang();
-                        await Task.Delay(Timeout.Infinite, cancellationToken);
+                        await (HangIgnoresCancellation ? new TaskCompletionSource().Task : Task.Delay(Timeout.Infinite, cancellationToken));
                     }
                 }
             }
