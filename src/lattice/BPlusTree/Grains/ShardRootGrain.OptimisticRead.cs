@@ -180,6 +180,7 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
         nameof(IShardRootGrain.ExistsAsync) => true,
         nameof(IShardRootGrain.GetManyAsync) => true,
         nameof(IShardRootGrain.PublishLeafByteFootprintAsync) => true,
+        nameof(IShardRootGrain.GetStorageUsageAsync) => true,
         // Both Set overloads change values, not ownership, unless they split.
         // LinkSplitAsync brackets every non-null split; leaf stamps cover the
         // earlier donor transfer and divisions absorbed below the shard root.

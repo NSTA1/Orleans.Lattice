@@ -93,6 +93,38 @@ public sealed partial class ShardRootGrainOptimisticReadTests
     }
 
     [Test]
+    public async Task Storage_usage_poll_does_not_hold_back_point_writes_behind_a_slow_one()
+    {
+        // The storage-usage aggregator polls this on every shard. Classified serial,
+        // one poll arriving while a slow point write was in flight held back every
+        // new write on the shard until that write drained (issue #6751).
+        var (grain, _, _, _) = CreateGrain();
+        var filter = (IIncomingGrainCallFilter)grain;
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pollInvoked = false;
+        var nextWriteInvoked = false;
+        var method = typeof(IShardRootGrain).GetMethod(nameof(IShardRootGrain.GetStorageUsageAsync))!;
+
+        var slowWrite = filter.Invoke(QuiesceCallContext(nameof(IShardRootGrain.SetAsync), () => slow.Task));
+        var poll = filter.Invoke(QuiesceCallContext(nameof(IShardRootGrain.GetStorageUsageAsync), () =>
+        {
+            pollInvoked = true;
+            return Task.CompletedTask;
+        }, method));
+        var nextWrite = filter.Invoke(QuiesceCallContext(nameof(IShardRootGrain.SetAsync), () =>
+        {
+            nextWriteInvoked = true;
+            return Task.CompletedTask;
+        }));
+
+        Assert.That(pollInvoked, Is.True, "The poll must not wait for the in-flight point write.");
+        Assert.That(nextWriteInvoked, Is.True, "A new point write must not queue behind the poll.");
+
+        slow.SetResult();
+        await Task.WhenAll(slowWrite, poll, nextWrite);
+    }
+
+    [Test]
     public void ClassifyIncomingTurn_treats_a_foreign_interface_without_the_attribute_as_serial()
     {
         var method = typeof(IRemindable).GetMethod(

@@ -1221,6 +1221,17 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// dashboard scrape never pins an idle leaf into memory.
     /// </summary>
     /// <param name="cancellationToken">Cancels the read before it touches state.</param>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>: an O(1) read of activation-scoped
+    /// totals that the storage-usage aggregator polls on every shard. Serial, it was
+    /// a point-write quiesce barrier: each poll held back every new point write on
+    /// the shard until the in-flight ones drained, so one slow write after a silo
+    /// loss turned every poll into a write outage on that shard (issue #6751). The
+    /// totals are only mutated by the already-interleaved
+    /// <see cref="PublishLeafByteFootprintAsync"/>, so the read needs no exclusion.
+    /// </remarks>
+    [AlwaysInterleave]
+    [ReadOnly]
     Task<ShardStorageUsage> GetStorageUsageAsync(CancellationToken cancellationToken);
 
     /// <summary>
