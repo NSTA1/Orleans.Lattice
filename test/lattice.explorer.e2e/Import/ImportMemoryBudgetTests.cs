@@ -193,6 +193,50 @@ public sealed class ImportMemoryBudgetTests
         Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Is.Empty);
     }
 
+    /// <summary>
+    /// Explorer Journeys run 49053827756 (job 150889685674), the 200 MB upsert: west-silo-0
+    /// held 40.6 MB in flight against an 11.2 MB warm-up rise, while west-silo-1 held 7.8 MB
+    /// against 28.4 MB. The write-ahead log buffering of the one tree both imports write had
+    /// moved between the silos; across the region the import held 48.4 MB against the
+    /// warm-up's 39.6 MB, 1.2x, so neither silo is growing with the file.
+    /// </summary>
+    [Test]
+    public void A_silo_carrying_buffering_its_region_moved_onto_it_is_within_budget()
+    {
+        var (silo0, silo1) = RecordedRegion();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ImportMemoryBudget.Violations(silo0, "upsert", FileBytes), Has.Count.EqualTo(1), "judged on its own");
+            Assert.That(ImportMemoryBudget.Violations(silo0, "upsert", FileBytes, [silo0, silo1]), Is.Empty);
+            Assert.That(ImportMemoryBudget.Violations(silo1, "upsert", FileBytes, [silo0, silo1]), Is.Empty);
+        });
+    }
+
+    /// <summary>
+    /// The same region with a write path whose buffering grows with the file: every silo holds
+    /// four times its warm-up's rise in flight, so the region's total does too and the silo
+    /// over its own ratio still fails.
+    /// </summary>
+    [Test]
+    public void A_region_whose_in_flight_heap_grows_with_the_file_still_fails()
+    {
+        var (silo0, silo1) = RecordedRegion();
+        silo1 = silo1 with { LiveHeldPeak = silo1.LiveBaseline + (4 * 284 * Mb / 10) };
+
+        Assert.That(ImportMemoryBudget.Violations(silo0, "upsert", FileBytes, [silo0, silo1]), Has.Count.EqualTo(1));
+    }
+
+    /// <summary>A region whose other silo's warm-up was never read does not excuse a silo over its own ratio.</summary>
+    [Test]
+    public void A_region_with_an_unread_silo_does_not_excuse_a_silo_over_its_ratio()
+    {
+        var (silo0, silo1) = RecordedRegion();
+        silo1 = silo1 with { WarmUpLiveGrowth = null, WarmUpLiveInFlight = null };
+
+        Assert.That(ImportMemoryBudget.Violations(silo0, "upsert", FileBytes, [silo0, silo1]), Has.Count.EqualTo(1));
+    }
+
     /// <summary>A process above the floor whose warm-up was never read fails rather than passing unjudged.</summary>
     [Test]
     public void A_process_above_the_floor_without_a_warm_up_reading_fails()
@@ -227,6 +271,20 @@ public sealed class ImportMemoryBudgetTests
             WarmUpLiveGrowth = warmUpGrowth * Mb / 10,
             WarmUpLiveBaseline = (baseline - warmUpGrowth) * Mb / 10,
         };
+
+    private static (WorkingSetGrowth Silo0, WorkingSetGrowth Silo1) RecordedRegion() =>
+    (
+        Reading(warmUpBaseline: 1456 * Mb / 10, baseline: 1590 * Mb / 10, peak: 2059 * Mb / 10, settled: 1653 * Mb / 10, warmUpInFlight: 0) with
+        {
+            LiveHeldPeak = 2059 * Mb / 10,
+            WarmUpLiveGrowth = 112 * Mb / 10,
+        },
+        Reading(warmUpBaseline: 1488 * Mb / 10, baseline: 1859 * Mb / 10, peak: 1937 * Mb / 10, settled: 1592 * Mb / 10, warmUpInFlight: 0) with
+        {
+            Process = "west-silo-1",
+            LiveHeldPeak = 1937 * Mb / 10,
+            WarmUpLiveGrowth = 284 * Mb / 10,
+        });
 
     private static WorkingSetGrowth Reading(long warmUpBaseline, long baseline, long peak, long settled, long? warmUpInFlight = null) =>
         new("west-silo-0", Baseline: 400 * Mb, Peak: 420 * Mb, Samples: 200)

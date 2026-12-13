@@ -72,6 +72,19 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// almost nothing in flight though its heap rose by the whole buffer. The warm-up's rise is
 /// reported beside the import's so that comparison is visible on every run.
 /// </para>
+/// <para>
+/// <b>A silo's scale is also judged with its region's silos (#6725).</b> The warm-up and the
+/// import write the same tree, but which silo hosts the grains whose write-ahead log buffers
+/// fill is not fixed between them, so a silo can carry little of the warm-up's buffering and
+/// most of the import's. On run 49053827756 west-silo-0 held 40.6 MB in flight against an
+/// 11.2 MB warm-up rise (3.6x) while west-silo-1 held 7.8 MB against 28.4 MB: the buffering
+/// had moved, and across both silos the import held 48.4 MB against the warm-up's 39.6 MB,
+/// 1.2x. So a silo over its own ratio passes when the silos of its region together hold at
+/// most <see cref="InFlightScaleFactor"/> times what they rose together during the warm-up. A
+/// write path whose buffering grows with the file grows on every silo it runs through, so the
+/// region's total grows four times as well and still fails; and the outright quarter-of-the-file
+/// bound stays per process. The Explorer head is not a silo and is judged on its own.
+/// </para>
 /// </remarks>
 internal static class ImportMemoryBudget
 {
@@ -101,8 +114,13 @@ internal static class ImportMemoryBudget
     /// <param name="reading">One process's readings across the import.</param>
     /// <param name="mode">The import's mode, for the messages.</param>
     /// <param name="fileBytes">The size of the imported file, in bytes.</param>
+    /// <param name="regionSilos">
+    /// When <paramref name="reading"/> is a silo's, the readings of every silo in its region,
+    /// itself included: a silo over its own scale ratio passes when they together stay within it.
+    /// Null, or a list not containing the reading, judges the process on its own.
+    /// </param>
     /// <returns>The violations.</returns>
-    public static IReadOnlyList<string> Violations(WorkingSetGrowth reading, string mode, long fileBytes)
+    public static IReadOnlyList<string> Violations(WorkingSetGrowth reading, string mode, long fileBytes, IReadOnlyList<WorkingSetGrowth>? regionSilos = null)
     {
         ArgumentNullException.ThrowIfNull(reading);
         var violations = new List<string>();
@@ -116,10 +134,19 @@ internal static class ImportMemoryBudget
         var warmUpRise = WarmUpRise(reading);
         var grewWithFile = inFlight >= InFlightFloorBytes
             && (warmUpRise is not { } rise || inFlight > rise * InFlightScaleFactor);
+        var region = grewWithFile && !heldFile ? RegionScale(reading, regionSilos) : null;
+        if (region is { } r && r.InFlight <= r.WarmUpRise * InFlightScaleFactor)
+        {
+            grewWithFile = false;
+        }
+
         if (heldFile || grewWithFile)
         {
             var warmUp = warmUpRise is { } w ? WorkingSetGrowth.Mb(w) : "unread";
-            violations.Add($"{reading.Process}'s live heap peaked {WorkingSetGrowth.Mb(inFlight)} above both its {WorkingSetGrowth.Mb(reading.LiveBaseline ?? 0)} settled baseline and its {WorkingSetGrowth.Mb(reading.LiveAfter ?? 0)} settled heap afterwards while a {mode} of a {WorkingSetGrowth.Mb(fileBytes)} file streamed, against {warmUp} during the quarter-size warm-up (a quarter of the file is {WorkingSetGrowth.Mb(fileBytes / 4)}; at or above {WorkingSetGrowth.Mb(InFlightFloorBytes)} it may not exceed {InFlightScaleFactor}x the warm-up's)");
+            var regionNote = region is { } judged
+                ? $"; its region's {regionSilos!.Count} silos together held {WorkingSetGrowth.Mb(judged.InFlight)} against {WorkingSetGrowth.Mb(judged.WarmUpRise)}"
+                : string.Empty;
+            violations.Add($"{reading.Process}'s live heap peaked {WorkingSetGrowth.Mb(inFlight)} above both its {WorkingSetGrowth.Mb(reading.LiveBaseline ?? 0)} settled baseline and its {WorkingSetGrowth.Mb(reading.LiveAfter ?? 0)} settled heap afterwards while a {mode} of a {WorkingSetGrowth.Mb(fileBytes)} file streamed, against {warmUp} during the quarter-size warm-up (a quarter of the file is {WorkingSetGrowth.Mb(fileBytes / 4)}; at or above {WorkingSetGrowth.Mb(InFlightFloorBytes)} it may not exceed {InFlightScaleFactor}x the warm-up's{regionNote})");
         }
 
         if (kept >= KeptCeilingBytes)
@@ -128,6 +155,32 @@ internal static class ImportMemoryBudget
         }
 
         return violations;
+    }
+
+    /// <summary>
+    /// The in-flight rise and warm-up rise of <paramref name="regionSilos"/> summed, or null when
+    /// the reading is not one of them or any silo's import or warm-up was not read.
+    /// </summary>
+    private static (long InFlight, long WarmUpRise)? RegionScale(WorkingSetGrowth reading, IReadOnlyList<WorkingSetGrowth>? regionSilos)
+    {
+        if (regionSilos is null || !regionSilos.Contains(reading))
+        {
+            return null;
+        }
+
+        long inFlight = 0, warmUpRise = 0;
+        foreach (var silo in regionSilos)
+        {
+            if (silo.LiveInFlight is not { } siloInFlight || WarmUpRise(silo) is not { } siloRise)
+            {
+                return null;
+            }
+
+            inFlight += siloInFlight;
+            warmUpRise += siloRise;
+        }
+
+        return (inFlight, warmUpRise);
     }
 
     /// <summary>
