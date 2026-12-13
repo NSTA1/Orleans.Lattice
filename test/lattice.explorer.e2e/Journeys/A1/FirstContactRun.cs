@@ -46,7 +46,7 @@ internal sealed partial class FirstContactRun
     private AppearancePage Appearance { get; }
 
     /// <summary>The <c>host:port</c> of the west gateway, the endpoint Contoso's west Explorer is configured with.</summary>
-    private string WestGateway => _context.Estate.WestRegion.GatewayAddress.Authority;
+    private string WestGateway => _context.Estate.WestRegion.ExplorerEndpointAuthority;
 
     private static async Task StepAsync(string step, Func<Task> body)
     {
