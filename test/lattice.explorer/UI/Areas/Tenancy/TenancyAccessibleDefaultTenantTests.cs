@@ -1,3 +1,4 @@
+using NSubstitute;
 using Orleans.Lattice.Api.TenantAdmin;
 using Orleans.Lattice.Explorer.Core.Tenancy;
 using Orleans.Lattice.Explorer.UI.Areas.Tenancy;
@@ -70,6 +71,25 @@ public sealed class TenancyAccessibleDefaultTenantTests : TenancyTestContext
         await resolver.ResolveAsync();
 
         Assert.That(context.ActiveTenant, Is.EqualTo(ExplorerTenantId.Default));
+    }
+
+    [Test]
+    public async Task The_operator_standing_is_asked_while_the_tenant_list_is_still_being_read()
+    {
+        UseTenancyAs(isOperator: true);
+        var hold = Cluster.Hold(nameof(FakeTenancyCluster.ListAccessibleTenantsAsync));
+        var source = new TenancyAccessibleTenantSource(Catalog, new ExplorerTenantContext { ActiveTenant = new ExplorerTenantId("acme") });
+
+        var pending = source.GetAccessibleTenantsAsync().AsTask();
+
+        Assert.That(pending.IsCompleted, Is.False, "the tenant list is held");
+        _ = Switcher!.Received(1).IsOperatorAsync(Arg.Any<CancellationToken>());
+
+        hold.SetResult();
+        var tenants = await pending;
+
+        Assert.That(tenants.Select(tenant => tenant.Value), Is.EqualTo(new[] { "acme", TenantId.DefaultId }),
+            "a slow list must cost the shell the slower of the two reads, not their sum");
     }
 
     [Test]
