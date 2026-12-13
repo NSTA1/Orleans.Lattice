@@ -67,6 +67,13 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     private readonly WalShardFailedBatches? _failedBatches;
 
     /// <summary>
+    /// The shard's cached retained payload total (issue #6762), carried forward by
+    /// each commit that lands and dropped by one that fails or is abandoned, or
+    /// <see langword="null"/> for a test worker that does not track it.
+    /// </summary>
+    private readonly WalShardRetainedBytes? _retained;
+
+    /// <summary>
     /// Proves a manifest transaction that failed with 409 / 404 already committed
     /// (see <see cref="AzureTableWalStorageProvider.IsIdempotentPhaseTwoReplayAsync"/>),
     /// or <see langword="null"/> when a failed submit is never re-examined.
@@ -229,7 +236,8 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         TimeSpan? commitTimeout = null,
         TimeSpan? abandonedSubmitSettleCap = null,
         WalShardCommitFence? fence = null,
-        WalShardFailedBatches? failedBatches = null)
+        WalShardFailedBatches? failedBatches = null,
+        WalShardRetainedBytes? retained = null)
         : this(
             async (actions, cancellationToken) =>
             {
@@ -252,7 +260,8 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                     .ConfigureAwait(false);
             },
             fence,
-            failedBatches)
+            failedBatches,
+            retained)
     {
     }
 
@@ -339,11 +348,13 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         TimeSpan? abandonedSubmitSettleCap = null,
         Func<IReadOnlyList<TableTransactionAction>, CancellationToken, Task<PhaseTwoReplayProof>>? verifyReplay = null,
         WalShardCommitFence? fence = null,
-        WalShardFailedBatches? failedBatches = null)
+        WalShardFailedBatches? failedBatches = null,
+        WalShardRetainedBytes? retained = null)
     {
         _submit = submit;
         _fence = fence;
         _failedBatches = failedBatches;
+        _retained = retained;
         _verifyReplay = verifyReplay;
         _manifestPartitionKey = manifestPartitionKey;
         _treeTag = new KeyValuePair<string, object?>(LatticeMetrics.TagTree, treeId);
@@ -962,6 +973,10 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                     }));
             }
 
+            // A retained-size measurement that overlaps this submit cannot tell whether it
+            // summed these manifest rows, so the cached total is only carried forward by
+            // the commit's own payload (issue #6762).
+            var retainedToken = _retained?.BeginCommit() ?? 0L;
             var phaseTwoStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             ETag? landedETag = null;
             try
@@ -1049,6 +1064,16 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             // not carry it (a proven replay, whose landed ETag is unknown) invalidates
             // the fence instead, so the next commit cannot be conditioned on a stale one.
             _fence?.Advance(generation, landedETag, tailToPersist);
+            if (_retained is not null)
+            {
+                var landedBytes = 0L;
+                for (var i = 0; i < commits.Count; i++)
+                {
+                    landedBytes += commits[i].PayloadBytes;
+                }
+
+                _retained.EndCommit(retainedToken, landedBytes);
+            }
             RaiseHighestCommittedEndOffset(tailToPersist);
             PruneAcceptedRanges(tailToPersist);
             for (var i = 0; i < commits.Count; i++)
@@ -1084,6 +1109,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             }
 
             _fence?.Invalidate();
+            _retained?.Invalidate();
 
             // A fenced TAIL write refused with 412 is the commit fence refusing at the
             // store: another writer moved TAIL (issue #5810). Surfaced as the fence's
@@ -1447,6 +1473,8 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             (t, state) =>
             {
                 _ = t.Exception;
+                // A late landing adds rows no cached retained total accounts for.
+                _retained?.Invalidate();
                 if (t.IsCompletedSuccessfully && landedTail >= 0L)
                 {
                     RaiseHighestCommittedEndOffset(landedTail);

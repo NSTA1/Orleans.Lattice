@@ -37,4 +37,9 @@ internal sealed class WalShardActivity
     /// Batches whose phase-2 commit failed, for the next reconciliation to reclaim.
     /// </summary>
     internal WalShardFailedBatches FailedBatches { get; } = new();
+
+    /// <summary>
+    /// The shard's retained payload total, cached between manifest scans (issue #6762).
+    /// </summary>
+    internal WalShardRetainedBytes Retained { get; } = new();
 }

@@ -2517,6 +2517,17 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
 
+        // The figure is served from the shard's cached total while it is
+        // fresh, as the contract recommends: the GC's occupancy sample and the
+        // shard's own retained read each ask for it on every pass, and a full
+        // manifest scan per call put the WAL table's request rate on the
+        // critical path of every other read under load (issue #6762).
+        var retained = GetShardActivity(manifestPartitionKey).Retained;
+        if (retained.TryGet(WalShardRetainedBytes.MaxAge, out var cached))
+        {
+            return cached;
+        }
+
         // Sum the PayloadBytes column across the shard's live manifest
         // M-rows. Trim deletes a fully-covered batch's M-row together
         // with its entry rows, so a summed M-row total tracks the
@@ -2529,9 +2540,13 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var manifestFilter =
             $"PartitionKey eq '{Escape(manifestPartitionKey)}' and RowKey ge '{ManifestRowKeyPrefix}' and RowKey lt '{TailRowKey}'";
 
+        var version = retained.BeginMeasure();
+        var measureStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
-            return await SumManifestPayloadBytesAsync(table, manifestFilter, cancellationToken).ConfigureAwait(false);
+            var total = await SumManifestPayloadBytesAsync(table, manifestFilter, cancellationToken).ConfigureAwait(false);
+            retained.TryStore(version, total, measureStartedAt);
+            return total;
         }
         catch (RequestFailedException ex) when (SaturationAwareRetryPolicy.IsShortCircuit(ex))
         {
@@ -2583,7 +2598,27 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
 
         var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
+        try
+        {
+            await TrimShardRowsAsync(table, treeId, shardIndex, manifestPartitionKey, throughOffsetInclusive, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            // Rows may have been deleted even when the trim faulted part-way, so the
+            // cached retained total is dropped either way (issue #6762).
+            GetShardActivity(manifestPartitionKey).Retained.Invalidate();
+        }
+    }
 
+    private async Task TrimShardRowsAsync(
+        TableClient table,
+        string treeId,
+        int shardIndex,
+        string manifestPartitionKey,
+        long throughOffsetInclusive,
+        CancellationToken cancellationToken)
+    {
         // The watermark is durable before anything is deleted (issue #4621), so a
         // crash part-way through leaves it above entries that still exist, never
         // a deleted range below a stale watermark.
@@ -3076,7 +3111,8 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             _options.PhaseTwoCoalescingWindow,
             _options.PhaseTwoCommitTimeout,
             fence: GetShardActivity(manifestPartitionKey).Fence,
-            failedBatches: GetShardActivity(manifestPartitionKey).FailedBatches);
+            failedBatches: GetShardActivity(manifestPartitionKey).FailedBatches,
+            retained: GetShardActivity(manifestPartitionKey).Retained);
         if (_phaseTwoWorkers.TryAdd(manifestPartitionKey, created))
         {
             return created;

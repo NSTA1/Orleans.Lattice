@@ -140,6 +140,9 @@ public sealed partial class AzureTableWalStorageProvider
         }
         finally
         {
+            // A roll-forward adds manifest rows the cached retained total never saw
+            // (issue #6762).
+            activity.Retained.Invalidate();
             activity.ReconcileGate.Release();
         }
     }
