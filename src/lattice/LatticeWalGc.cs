@@ -314,7 +314,7 @@ public sealed class LatticeWalGc(
         //      lands its consumer's first real offset, so a hold missing at (2)
         //      for that reason is always matched by a real offset at (3), and the
         //      offset-floor stop protects everything above it.
-        var trimHeadBounds = await ReadTrimHeadBoundsAsync(
+        var (trimHeadBounds, walEmptySeed) = await ReadTrimHeadBoundsAsync(
             treeName, partitions, ResolvePartitionProvider, cancellationToken).ConfigureAwait(false);
         var overrideHolds = await ReadOverrideHoldsAsync(treeName).ConfigureAwait(false);
         var offsetCoverage = await ComputeMaterialiserOffsetFloorAsync(treeName).ConfigureAwait(false);
@@ -330,7 +330,7 @@ public sealed class LatticeWalGc(
         var floorResult = await ApplyDurableMaterialiserFloorAsync(
             treeName, minCursor, partitions, offsetCoverage.CoveredConsumerIds,
             offsetCoverage.AbstainedConsumerIds, cancellationToken,
-            ResolvePartitionProvider, overrideHolds).ConfigureAwait(false);
+            ResolvePartitionProvider, overrideHolds, walEmptySeed).ConfigureAwait(false);
         // Fail closed when either durable census could not be read (issue
         // #3576). The two reads are the ONLY evidence of the retention holders
         // the in-memory registry cannot see - dormant leaves after a restart,
@@ -924,7 +924,8 @@ public sealed class LatticeWalGc(
         IReadOnlySet<string>? abstainedConsumerIds,
         CancellationToken cancellationToken,
         Func<int, IWalStorageProvider?>? resolvePartitionProvider,
-        IReadOnlySet<string>? overrideHolds = null)
+        IReadOnlySet<string>? overrideHolds = null,
+        sbyte[]? walEmptySeed = null)
     {
         var factory = GrainFactory;
         if (factory is null)
@@ -1121,7 +1122,7 @@ public sealed class LatticeWalGc(
         var blockedCount = 0;
         string? blockingConsumerId = null;
         List<string>? blockingConsumerIds = null;
-        sbyte[]? walEmptyByPartition = null;
+        sbyte[]? walEmptyByPartition = walEmptySeed is { } seed && seed.Length == Math.Max(1, partitions) ? seed : null;
 
         foreach (var (consumerId, storedPin) in pins)
         {
@@ -1694,14 +1695,23 @@ public sealed class LatticeWalGc(
     /// whose provider is unresolvable or whose head read fails gets <c>-1</c>,
     /// so nothing in it is trimmed this pass: a bound that cannot be established
     /// fails closed.
+    /// <para>
+    /// Also returns the same reads as the per-pass proven-empty memo
+    /// <see cref="IsPartitionWalProvenEmptyAsync"/> consumes (<c>1</c> empty,
+    /// <c>-1</c> not empty, <c>0</c> unread), so the pass reads each head once
+    /// rather than once here and again for the empty-WAL rule. A failed or
+    /// unresolvable read seeds <c>0</c>, never <c>1</c>: its <c>-1</c> bound is
+    /// a fail-closed stand-in, not evidence of an empty partition.
+    /// </para>
     /// </summary>
-    private async Task<long[]> ReadTrimHeadBoundsAsync(
+    private async Task<(long[] Bounds, sbyte[] EmptySeed)> ReadTrimHeadBoundsAsync(
         string treeName,
         int partitions,
         Func<int, IWalStorageProvider?> resolvePartitionProvider,
         CancellationToken cancellationToken)
     {
         var bounds = new long[Math.Max(1, partitions)];
+        var emptySeed = new sbyte[bounds.Length];
         for (var partition = 0; partition < bounds.Length; partition++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1716,6 +1726,7 @@ public sealed class LatticeWalGc(
                 bounds[partition] = await provider
                     .GetHighestOffsetAsync(treeName, partition, cancellationToken)
                     .ConfigureAwait(false);
+                emptySeed[partition] = bounds[partition] < 0 ? (sbyte)1 : (sbyte)-1;
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -1728,7 +1739,7 @@ public sealed class LatticeWalGc(
             }
         }
 
-        return bounds;
+        return (bounds, emptySeed);
     }
 
     /// <summary>
@@ -3102,15 +3113,16 @@ public sealed class LatticeWalGc(
         // floor this scan stopped at is holding. Zero when the scan did not
         // stop on a retained entry - it released everything it was offered, or
         // the shard was empty - because nothing then lies between its floor and
-        // the head. Read only on a stopped scan, so an exhausted or empty shard
-        // costs no extra provider call. The head is a monotonic high-water mark
-        // and so is never below an entry the scan has just read; the clamp only
-        // defends against a provider that breaks that contract.
+        // the head. Measured against the head this pass read before scanning
+        // (scanHeadBound), not re-read: the scan never reads past that bound,
+        // so a retained entry lies at or below it, and a write appended since
+        // is outside this pass's account anyway. Re-reading it cost one extra
+        // provider call per stopped shard on every pass, for a diagnostic. The
+        // clamp only defends against a bound below an entry the scan read.
         long floorHeadDistance = 0;
         if (retainedFromOffset >= 0)
         {
-            var head = await provider.GetHighestOffsetAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
-            floorHeadDistance = Math.Max(head, retainedFromOffset) - retainedFromOffset + 1;
+            floorHeadDistance = Math.Max(scanHeadBound, retainedFromOffset) - retainedFromOffset + 1;
         }
 
         if (lastEligibleOffset < 0)
