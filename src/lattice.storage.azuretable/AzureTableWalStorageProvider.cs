@@ -2443,40 +2443,25 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
         var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
 
-        // One Top(1) ascending scan of the manifest's M-rows. The row
-        // key's D19 suffix sorts in numeric start-offset order so the
-        // first match is the lowest committed batch start offset; that
-        // batch's entry rows may have been partially trimmed, so the
-        // live-low offset is the lowest extant entry-row offset inside
-        // that batch partition - read it with a second Top(1).
-        var manifestFilter =
-            $"PartitionKey eq '{Escape(manifestPartitionKey)}' and RowKey ge '{ManifestRowKeyPrefix}' and RowKey lt '{TailRowKey}'";
-        long batchStartOffset = -1L;
-        await foreach (var page in table
-            .QueryAsync<AzureTableWalEntity>(manifestFilter, maxPerPage: 1, cancellationToken: cancellationToken)
-            .AsPages(pageSizeHint: 1)
-            .ConfigureAwait(false))
-        {
-            if (page.Values.Count > 0)
-            {
-                batchStartOffset = long.Parse(
-                    page.Values[0].RowKey.AsSpan(ManifestRowKeyPrefix.Length),
-                    NumberStyles.None,
-                    CultureInfo.InvariantCulture);
-            }
-            break;
-        }
-
-        if (batchStartOffset < 0L)
+        // Everything at or below the durable trim watermark is trimmed: the row is
+        // raised before a trim deletes anything, so manifest rows a crashed or
+        // partial trim left behind all end at or below it. The walk starts at the
+        // first batch that can hold an offset above it instead of issuing an entry
+        // query per leftover batch (issue #6794). The stored row is read, never this
+        // instance's cache, which can sit above the stored trim point (#6036).
+        var watermark = await ReadTrimWatermarkAsync(table, manifestPartitionKey, cancellationToken).ConfigureAwait(false);
+        if (watermark == long.MaxValue)
         {
             return -1L;
         }
 
+        var firstLiveOffset = Math.Max(0L, watermark + 1L);
+        var manifestFilter = BuildManifestReadFilter(manifestPartitionKey, firstLiveOffset);
+        var firstEntryRowKey = BuildEntryRowKey(firstLiveOffset);
+
         // Walk forward through manifest rows until we find one whose
-        // batch partition still has entries (TrimAsync may have
-        // deleted every entry in earlier batches but left the
-        // manifest rows intact; the live-low offset must be sourced
-        // from a non-empty batch).
+        // batch partition still has entries above the watermark; the
+        // boundary batch may have been partially trimmed.
         await foreach (var manifestRow in table
             .QueryAsync<AzureTableWalEntity>(manifestFilter, cancellationToken: cancellationToken)
             .ConfigureAwait(false))
@@ -2488,7 +2473,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
 
             var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, startOffset);
             var entryFilter =
-                $"PartitionKey eq '{Escape(batchPartitionKey)}' and RowKey ge '{EntryRowKeyPrefix}' and RowKey lt 'F'";
+                $"PartitionKey eq '{Escape(batchPartitionKey)}' and RowKey ge '{firstEntryRowKey}' and RowKey lt 'F'";
             await foreach (var entryPage in table
                 .QueryAsync<AzureTableWalEntity>(entryFilter, maxPerPage: 1, cancellationToken: cancellationToken)
                 .AsPages(pageSizeHint: 1)
@@ -2536,14 +2521,21 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // full PayloadBytes until it is itself fully trimmed). This is
         // the bounded over-report the interface contract permits for the
         // advisory uses of the figure, and it costs one ascending
-        // manifest scan rather than reading any entry payload.
-        var manifestFilter =
-            $"PartitionKey eq '{Escape(manifestPartitionKey)}' and RowKey ge '{ManifestRowKeyPrefix}' and RowKey lt '{TailRowKey}'";
-
+        // manifest scan rather than reading any entry payload. The scan starts
+        // above the durable trim watermark, so M-rows an interrupted trim left
+        // behind are neither read nor counted (issue #6794).
         var measurement = retained.BeginMeasure();
         var measureStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
+            var watermark = await ReadTrimWatermarkAsync(table, manifestPartitionKey, cancellationToken).ConfigureAwait(false);
+            if (watermark == long.MaxValue)
+            {
+                retained.TryStore(measurement, 0L, measureStartedAt);
+                return 0L;
+            }
+
+            var manifestFilter = BuildManifestReadFilter(manifestPartitionKey, Math.Max(0L, watermark + 1L));
             var total = await SumManifestPayloadBytesAsync(table, manifestFilter, cancellationToken).ConfigureAwait(false);
             retained.TryStore(measurement, total, measureStartedAt);
             return total;

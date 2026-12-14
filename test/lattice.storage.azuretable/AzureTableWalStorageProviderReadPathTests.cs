@@ -442,6 +442,81 @@ public class AzureTableWalStorageProviderReadPathTests
             Is.EqualTo(-1L));
     }
 
+    private static async Task<IReadOnlyList<AzureTableWalEntity>> AppendTrimAndLeaveManifestRowsAsync(
+        AzureTableWalStorageProvider provider,
+        InMemoryWalTable table)
+    {
+        // Eight three-entry batches (offsets 0..23), then a trim through 20 that
+        // wholly covers the first seven. Their manifest rows are re-seeded, which
+        // is the state a trim interrupted between its entry and manifest deletes
+        // leaves behind: manifest rows at or below the watermark over empty batches.
+        for (var batch = 0; batch < 8; batch++)
+        {
+            await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(batch * 3, 3), CancellationToken.None);
+        }
+
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+        var manifestRows = table.Snapshot()
+            .Where(r => r.RowKey.StartsWith("M", StringComparison.Ordinal))
+            .ToList();
+        await provider.TrimAsync(TreeId, ShardIndex, 20L, CancellationToken.None);
+
+        var leftovers = manifestRows.Where(r => r.Offset <= 20L).ToList();
+        Assert.That(leftovers, Has.Count.EqualTo(7), "the trim should have covered seven whole batches");
+        foreach (var row in leftovers)
+        {
+            table.Seed(row);
+        }
+
+        // The in-memory table does not model AddEntityAsync, so the watermark row
+        // the trim raises on Azure is seeded as storage would hold it.
+        table.Seed(new AzureTableWalEntity
+        {
+            PartitionKey = leftovers[0].PartitionKey,
+            RowKey = AzureTableWalStorageProvider.TrimWatermarkRowKey,
+            Offset = 20L,
+        });
+
+        return manifestRows;
+    }
+
+    [Test]
+    public async Task GetLowestOffsetAsync_does_not_probe_empty_batches_at_or_below_the_trim_watermark()
+    {
+        var (provider, table) = CreateProvider();
+        await using var _ = provider;
+        await AppendTrimAndLeaveManifestRowsAsync(provider, table);
+
+        var queries = 0;
+        table.BeforeQuery = _ => Interlocked.Increment(ref queries);
+        var lowest = await provider.GetLowestOffsetAsync(TreeId, ShardIndex, CancellationToken.None);
+        table.BeforeQuery = null;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lowest, Is.EqualTo(21L));
+            // One manifest query and one entry query for the first live batch;
+            // before the watermark bound every leftover manifest row cost an
+            // entry query of its own.
+            Assert.That(queries, Is.EqualTo(2));
+        });
+    }
+
+    [Test]
+    public async Task GetRetainedByteSizeAsync_excludes_manifest_rows_at_or_below_the_trim_watermark()
+    {
+        var (provider, table) = CreateProvider();
+        await using var _ = provider;
+        var manifestRows = await AppendTrimAndLeaveManifestRowsAsync(provider, table);
+
+        var expected = manifestRows.Where(r => r.Offset > 20L).Sum(r => r.PayloadBytes);
+
+        Assert.That(expected, Is.GreaterThan(0L));
+        Assert.That(
+            await provider.GetRetainedByteSizeAsync(TreeId, ShardIndex, CancellationToken.None),
+            Is.EqualTo(expected));
+    }
+
     [Test]
     public async Task GetRetainedByteSizeAsync_is_zero_for_an_absent_shard()
     {
@@ -549,13 +624,13 @@ public class AzureTableWalStorageProviderReadPathTests
         await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None);
         await provider.FlushPhaseTwoAsync(CancellationToken.None);
 
-        var fullScan = $"RowKey ge '{AzureTableWalStorageProvider.ManifestRowKeyPrefix}' and RowKey lt '{AzureTableWalStorageProvider.TailRowKey}'";
+        var fullScan = $"RowKey lt '{AzureTableWalStorageProvider.TailRowKey}' and Offset ge ";
         using var scanEntered = new ManualResetEventSlim();
         using var releaseScan = new ManualResetEventSlim();
         var armed = 1;
         table.BeforeQuery = filter =>
         {
-            if (filter.EndsWith(fullScan, StringComparison.Ordinal) && Interlocked.Exchange(ref armed, 0) == 1)
+            if (filter.Contains(fullScan, StringComparison.Ordinal) && Interlocked.Exchange(ref armed, 0) == 1)
             {
                 scanEntered.Set();
                 releaseScan.Wait(TimeSpan.FromSeconds(30));
@@ -587,10 +662,10 @@ public class AzureTableWalStorageProviderReadPathTests
     private static Func<int> CountFullManifestScans(InMemoryWalTable table)
     {
         var count = 0;
-        var fullScan = $"RowKey ge '{AzureTableWalStorageProvider.ManifestRowKeyPrefix}' and RowKey lt '{AzureTableWalStorageProvider.TailRowKey}'";
+        var fullScan = $"RowKey lt '{AzureTableWalStorageProvider.TailRowKey}' and Offset ge ";
         table.BeforeQuery = filter =>
         {
-            if (filter.EndsWith(fullScan, StringComparison.Ordinal))
+            if (filter.Contains(fullScan, StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref count);
             }
