@@ -363,6 +363,7 @@ builder.Host.UseOrleans(silo =>
     if (JourneyHostEnvironment.FaultsEnabled)
     {
         JourneyDelayedComplianceAdmin.Register(silo.Services);
+        JourneyStorageUsageHoldFilter.Register(silo.Services);
     }
 
     if (config.GetValue("Schema:EnableVersioning", false))

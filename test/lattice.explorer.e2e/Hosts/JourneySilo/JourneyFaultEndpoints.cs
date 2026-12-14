@@ -150,6 +150,22 @@ internal static class JourneyFaultEndpoints
         app.MapDelete(Prefix + "/compliance-delay", (string tree, JourneyComplianceScanDelay delay) =>
             Results.Ok(new { tree, disarmed = delay.Disarm(tree) }));
 
+        // A8: a bounded hold on every forced storage-usage measurement this silo serves, so a
+        // re-measure is still walking when the journey presses Stop. The harness arms every
+        // silo of a region, because each tree's measurement runs where its grain lives.
+        app.MapPost(Prefix + "/storage-usage-hold", (double seconds, JourneyStorageUsageRefreshHold hold) =>
+        {
+            if (!double.IsFinite(seconds) || seconds <= 0 || seconds > JourneyStorageUsageRefreshHold.MaximumHold.TotalSeconds)
+            {
+                return Results.BadRequest(new { reason = $"Ask for a hold of more than 0 and at most {JourneyStorageUsageRefreshHold.MaximumHold.TotalSeconds:0} seconds." });
+            }
+
+            return Results.Ok(new { until = hold.Arm(TimeSpan.FromSeconds(seconds)) });
+        });
+
+        app.MapDelete(Prefix + "/storage-usage-hold", (JourneyStorageUsageRefreshHold hold) =>
+            Results.Ok(new { released = hold.Release() }));
+
         // T6: hold, or release, one tenant's receiver bootstrap on this silo, so its backfill
         // into the region stalls until a journey overrides it. The harness calls every silo
         // of the region, because the backfill step runs on whichever silo hosts it.

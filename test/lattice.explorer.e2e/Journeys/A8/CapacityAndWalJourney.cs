@@ -2,6 +2,7 @@ using Orleans.Lattice.Explorer.EndToEnd.HostContract;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Checkpoints;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Contoso;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Sessions;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
@@ -34,6 +35,9 @@ public sealed class CapacityAndWalJourney : JourneyChapter
     private const float ExpectTimeoutMs = 30_000;
     private const float PlaywrightDefaultExpectTimeoutMs = 5_000;
 
+    // Long enough to cover the overview enabling Stop, never so long a lost clear stalls the story.
+    private static readonly TimeSpan MeasureHold = TimeSpan.FromMinutes(2);
+
     /// <inheritdoc />
     public override async Task RunAsync(ChapterContext context)
     {
@@ -52,7 +56,7 @@ public sealed class CapacityAndWalJourney : JourneyChapter
         try
         {
             await StepAsync("1", () => ReadTheWritesBoardAsync(olivia, Capture));
-            await StepAsync("2", () => MeasureAndFindTheHotShardAsync(olivia, Capture));
+            await StepAsync("2", () => MeasureAndFindTheHotShardAsync(estate, olivia, Capture));
             await StepAsync("3", () => ReshardTheTelemetryAsync(olivia, Capture));
             await StepAsync("4", () => ResizeUndoAndResizeAgainAsync(olivia, Capture));
             await StepAsync("5", () => SnapshotTheOrdersAsync(olivia, Capture));
@@ -88,7 +92,7 @@ public sealed class CapacityAndWalJourney : JourneyChapter
         await capture("1", "refreshed", "Refresh re-reads every chart, and the line feed's writes are still drawn");
     }
 
-    private static async Task MeasureAndFindTheHotShardAsync(PersonaSession olivia, Func<string, string, string, Task> capture)
+    private static async Task MeasureAndFindTheHotShardAsync(JourneyEstate estate, PersonaSession olivia, Func<string, string, string, Task> capture)
     {
         var overview = new ClusterOverviewPage(olivia.Shell);
         await overview.OpenAsync();
@@ -110,19 +114,23 @@ public sealed class CapacityAndWalJourney : JourneyChapter
             ? $"factory-telemetry's shards sorted by writes: shard {shard.Shard} is the hot one, under the line feed"
             : "factory-telemetry's shards, each with its live keys and its rate under the line feed");
 
+        // The leaf walk of a quiet estate can finish before the overview offers Stop, so the
+        // estate holds every forced measurement until it is stopped or the hold lapses: the
+        // re-measure is deterministically still walking when olivia presses Stop.
         await overview.OpenAsync();
-        var stopped = false;
-        for (var attempt = 1; attempt <= 3 && !stopped; attempt++)
+        await estate.HoldStorageUsageRefreshAsync(MeasureHold);
+        bool stopped;
+        try
         {
             measure = await overview.AskToMeasureAsync();
             stopped = await overview.MeasureAndStopAsync(measure);
-            if (!stopped)
-            {
-                TestContext.Out.WriteLine($"A8.2: re-measure attempt {attempt} finished its leaf walk before Stop re-measuring could be pressed; measuring again.");
-            }
+        }
+        finally
+        {
+            await estate.ClearStorageUsageRefreshHoldAsync();
         }
 
-        Assert.That(stopped, Is.True, "Three re-measures in a row finished before the overview offered Stop re-measuring.");
+        Assert.That(stopped, Is.True, "The held re-measure did not offer Stop re-measuring, or did not report that it stopped.");
         await overview.ExpectStoppedAsync();
         await capture("2", "stopped", "Stop re-measuring: the walk is cancelled on the cluster, and the overview says it stopped before it finished");
     }

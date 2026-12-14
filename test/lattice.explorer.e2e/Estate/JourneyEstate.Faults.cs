@@ -330,6 +330,43 @@ public sealed partial class JourneyEstate
     private static readonly TimeSpan ComplianceDelayClearBound = TimeSpan.FromSeconds(60);
 
     /// <summary>
+    /// Holds every forced storage-usage measurement on every running silo of
+    /// <paramref name="region"/> until <paramref name="hold"/> from now, so a re-measure is still
+    /// walking when a journey presses Stop (A8). A held measurement ends at once when its call
+    /// is cancelled; the hold lapses at its deadline and is withdrawn by
+    /// <see cref="ClearStorageUsageRefreshHoldAsync"/>. Every silo is armed because each tree's
+    /// measurement runs wherever its grain lives.
+    /// </summary>
+    /// <param name="hold">How long from now the hold lasts: more than 0 and at most 3 minutes.</param>
+    /// <param name="region">The region.</param>
+    public async Task HoldStorageUsageRefreshAsync(TimeSpan hold, string region = West)
+    {
+        RequireFaults();
+        foreach (var silo in RegionOf(region).Silos.Where(candidate => candidate.IsRunning))
+        {
+            using var response = await _probe.PostAsync(new Uri(
+                $"http://127.0.0.1:{silo.HttpPort}/e2e/storage-usage-hold?seconds={hold.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}"), null);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(
+                    $"Holding storage-usage measurements on {region} silo {silo.Index} failed: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+            }
+        }
+    }
+
+    /// <summary>Withdraws any hold <see cref="HoldStorageUsageRefreshAsync"/> armed on every running silo of <paramref name="region"/>.</summary>
+    /// <param name="region">The region.</param>
+    public async Task ClearStorageUsageRefreshHoldAsync(string region = West)
+    {
+        RequireFaults();
+        foreach (var silo in RegionOf(region).Silos.Where(candidate => candidate.IsRunning))
+        {
+            using var response = await _probe.DeleteAsync(new Uri($"http://127.0.0.1:{silo.HttpPort}/e2e/storage-usage-hold"));
+            response.EnsureSuccessStatusCode();
+        }
+    }
+
+    /// <summary>
     /// Holds <paramref name="tenant"/>'s receiver bootstrap on every running silo of
     /// <paramref name="region"/>, as a slow source would: the tenant's backfill into the region
     /// stays Running with its stall shown until it is overridden, the hold is released by
