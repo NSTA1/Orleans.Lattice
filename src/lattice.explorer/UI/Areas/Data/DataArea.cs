@@ -104,12 +104,16 @@ internal sealed class DataArea : IExplorerArea
     /// from the caller's own catalogue read, shows its loading skeleton until that
     /// read answers and its error state when it faults, and draws New tree from
     /// file only for a caller its own fail-closed probe admits. A tree's workspace
-    /// stays closed.
+    /// opens too, as a schema tree's page does (#6708): it resolves its tree
+    /// through the caller's own catalogue read, shows its error or not-found state
+    /// when that read faults or misses, and offers view, export, import and
+    /// lifecycle actions only behind their own fail-closed probes. Keeping it
+    /// closed stranded an addressed tree behind a slow area-wide probe.
     /// </remarks>
     public bool OpensWhileUncheckedAt(ExplorerAddress address)
     {
         ArgumentNullException.ThrowIfNull(address);
-        return address.Path.Count == 0;
+        return true;
     }
 
     /// <summary>
