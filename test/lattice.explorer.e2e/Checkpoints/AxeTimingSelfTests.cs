@@ -184,6 +184,53 @@ public sealed class AxeTimingSelfTests
         Assert.That(steps.Select(step => step.Selector), Is.EqualTo(new[] { "body", "body > main" }), "a spent budget times neither another level nor a single target");
     }
 
+    /// <summary>
+    /// A second pass on the same document reuses the axe already in it rather than evaluating
+    /// the 1 MB source again, the per-pass cost behind journey A6's stall.
+    /// </summary>
+    [Test]
+    public async Task A_second_run_on_the_same_document_reuses_its_axe()
+    {
+        await _page.SetContentAsync(Page("Reuse", string.Empty));
+        await AxeTiming.RunAsync(_page, "the reuse page", AxeConformance.RunOptions);
+        await _page.EvaluateAsync("() => { window.axe.__selfTestSentinel = 1; }");
+
+        var run = await AxeTiming.RunAsync(_page, "the reuse page", AxeConformance.RunOptions);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Result, Is.Not.Null);
+            Assert.That(run.WithinBound, Is.True);
+        });
+        Assert.That(await _page.EvaluateAsync<int?>("() => window.axe.__selfTestSentinel ?? null"), Is.EqualTo(1), "the second run did not re-evaluate the axe source");
+    }
+
+    /// <summary>
+    /// The in-page run reports what Deque's <c>RunAxe</c> reports, including a violation inside a
+    /// child frame.
+    /// </summary>
+    [Test]
+    public async Task The_in_page_run_reports_what_RunAxe_reports_including_child_frames()
+    {
+        const string Frame = "<!doctype html><html lang=en><head><title>Inner</title></head><body><main><img src=x.png></main></body></html>";
+        await _page.SetContentAsync(Page("Frames", $"<iframe title=\"inner\" srcdoc=\"{System.Net.WebUtility.HtmlEncode(Frame)}\"></iframe><img src=\"y.png\">"));
+        await _page.WaitForFunctionAsync("() => document.querySelector('iframe').contentDocument?.readyState === 'complete'");
+
+        var ours = await AxeTiming.RunInPageAsync(_page, AxeConformance.RunOptions);
+        var deques = await Deque.AxeCore.Playwright.PageExtensions.RunAxe(_page, AxeConformance.RunOptions);
+
+        static string[] Targets(Deque.AxeCore.Commons.AxeResult result) => result.Violations
+            .SelectMany(violation => violation.Nodes.Select(node => $"{violation.Id}@{node.Target}"))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        Assert.Multiple(() =>
+        {
+            Assert.That(Targets(ours), Is.EqualTo(Targets(deques)));
+            Assert.That(ours.Violations.Select(violation => violation.Id), Does.Contain("image-alt"));
+            Assert.That(ours.Violations.Single(violation => violation.Id == "image-alt").Nodes, Has.Length.EqualTo(2), "the image in the child frame is reported beside the page's own");
+        });
+    }
+
     private const int CrowdedTargets = 40;
 
     private static string CrowdedPage =>
