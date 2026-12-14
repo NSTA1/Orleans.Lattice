@@ -83,7 +83,7 @@ internal sealed partial class BPlusLeafGrain
             census?.Lap(ActivationReplayCensus.Phase.Cut);
             return new PreparedActivationReplay(sweep, advanced, census);
         }
-        catch (OperationCanceledException)
+        catch (Exception interruption) when (IsBankableReplayInterruption(interruption))
         {
             // As the replay's own cancellation: the cut's stamps are a pending advance,
             // banked here because Orleans runs no deactivation for a failed activation.
