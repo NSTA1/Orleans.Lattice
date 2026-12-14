@@ -86,6 +86,7 @@ internal sealed class LineFeedService : BackgroundService
     private bool _ordersAttached;
     private bool _invalidArmed;
     private bool _pauseAfterOpen;
+    private int? _pauseBeforeOrder;
     private long _telemetry;
     private long _orders;
     private long _invalid;
@@ -168,6 +169,27 @@ internal sealed class LineFeedService : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Pauses, until <see cref="Resume"/>, at the tick it would otherwise write order
+    /// <paramref name="number"/>: every order before it is written (and shipped), none from it on.
+    /// The hold is the feed's own, so it does not depend on how quickly a caller sees the orders.
+    /// </summary>
+    /// <param name="number">The first order number not to write.</param>
+    /// <returns><see langword="false"/> when the feed has already reached <paramref name="number"/>.</returns>
+    public bool PauseBeforeOrder(int number)
+    {
+        lock (_gate)
+        {
+            if (_nextOrder >= number)
+            {
+                return false;
+            }
+
+            _pauseBeforeOrder = number;
+            return true;
+        }
+    }
+
     /// <summary>Stops writing until <see cref="Resume"/>.</summary>
     public void Pause()
     {
@@ -177,12 +199,13 @@ internal sealed class LineFeedService : BackgroundService
         }
     }
 
-    /// <summary>Writes again after <see cref="Pause"/>.</summary>
+    /// <summary>Writes again after <see cref="Pause"/>, and drops a <see cref="PauseBeforeOrder"/> hold not yet reached.</summary>
     public void Resume()
     {
         lock (_gate)
         {
             _paused = false;
+            _pauseBeforeOrder = null;
         }
     }
 
@@ -237,11 +260,30 @@ internal sealed class LineFeedService : BackgroundService
                 _sequence++;
             }
 
-            if (orders)
+            if (orders && !HoldBeforeNextOrder())
             {
                 await WriteWrongPriceBurstAsync(stoppingToken);
                 await WriteNextOrderAsync(stoppingToken);
             }
+        }
+    }
+
+    /// <summary>
+    /// Applies a <see cref="PauseBeforeOrder"/> hold once the last order before it has shipped:
+    /// the feed is then paused before it writes the held order.
+    /// </summary>
+    private bool HoldBeforeNextOrder()
+    {
+        lock (_gate)
+        {
+            if (_pauseBeforeOrder is not { } hold || _openOrder is not null || _nextOrder < hold)
+            {
+                return false;
+            }
+
+            _pauseBeforeOrder = null;
+            _paused = true;
+            return true;
         }
     }
 
