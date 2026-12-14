@@ -560,6 +560,37 @@ public sealed class DataImportRunTests
         run.Dispose();
     }
 
+    [Test]
+    public async Task A_stalled_upsert_still_reads_the_whole_upload_so_a_stop_reaches_it()
+    {
+        var data = FakeStreamingData.Create();
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeStreamingData.Of(data).HangAfterFirstBatch = () => stalled.TrySetResult();
+        var bytes = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 20_000).Select(i => $"{{\"id\":\"k{i}\"}}\n")));
+        var file = new DisposalTrackingStream(bytes);
+        using var run = new DataImportRun("orders", new DataImportSettings { KeyTemplate = "/id" }, () => file, bytes.Length, data, admin: null, channelCapacity: 16)
+        {
+            StopGrace = TimeSpan.FromMilliseconds(100),
+        };
+
+        var running = run.RunAsync(CancellationToken.None);
+        await stalled.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // A Blazor upload chunk holds the circuit until the server reads it, so an upload read at
+        // the stalled cluster's pace would keep the Stop click from ever arriving (#6765).
+        Assert.That(SpinWait.SpinUntil(() => file.Disposed && file.ReadToEndBeforeDispose, TimeSpan.FromSeconds(10)), Is.True, "the upload must be read at the browser's pace, not the cluster's");
+
+        run.Stop();
+        await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Phase, Is.EqualTo(DataImportPhase.Stopped));
+            Assert.That(run.EntriesCommitted, Is.EqualTo(DataImportRun.UpsertBatchSize));
+            Assert.That(SpinWait.SpinUntil(() => file.Disposed, TimeSpan.FromSeconds(10)), Is.True, "the upload is released once the import ends");
+        });
+    }
+
     private static DataImportRun Upsert(ILatticeDataApi data, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
