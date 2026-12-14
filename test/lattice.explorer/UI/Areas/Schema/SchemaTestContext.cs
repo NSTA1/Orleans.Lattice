@@ -35,12 +35,13 @@ public abstract class SchemaTestContext : ShellChromeTestContext
         Services.AddKeyedSingleton<ILatticeSchemaOperations>(ShellFacades.Key, Schema);
         Services.AddKeyedSingleton<ILatticeAppsControl>(ShellFacades.Key, Apps);
 
-        // The directory's registry fallback (#6412): by default the registry holds no
-        // tree the catalogue omits, and no test dials the real transport for it.
-        var treeAdmin = Substitute.For<ILatticeTreeAdmin>();
-        treeAdmin.CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(call => Task.FromResult(new TreeExistenceResult { TreeId = call.Arg<string>(), Exists = false }));
-        Services.AddKeyedSingleton(ShellFacades.Key, treeAdmin);
+        // The directory's registry point read (#6412, #6798): by default the registry
+        // gives no answer, so existence is the scripted catalogue's, and no test dials
+        // the real transport for it. A test that scripts the registry registers its own.
+        TreeAdmin = Substitute.For<ILatticeTreeAdmin>();
+        TreeAdmin.CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task<TreeExistenceResult>>(_ => throw new NotSupportedException("no registry in this test"));
+        Services.AddKeyedSingleton(ShellFacades.Key, TreeAdmin);
         Data = new FakeSchemaDataReader();
         Services.AddSingleton<Orleans.Lattice.Explorer.Core.Data.IDataReader>(Data);
 
@@ -60,6 +61,8 @@ public abstract class SchemaTestContext : ShellChromeTestContext
     internal FakeSchemaAppsControl Apps { get; }
 
     internal FakeSchemaDataReader Data { get; }
+
+    internal ILatticeTreeAdmin TreeAdmin { get; }
 
     internal FakeAuthSession Auth => (FakeAuthSession)Services.GetRequiredService<IExplorerAuthSession>();
 

@@ -5,6 +5,7 @@ using NSubstitute;
 using Orleans.Lattice.Api.Operations;
 using Orleans.Lattice.Api.Schema;
 using Orleans.Lattice.Api.State;
+using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.UI.Areas.Schema;
 using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Schema;
@@ -250,6 +251,43 @@ public sealed partial class SchemaReadsTests : SchemaTestContext
             Assert.That(row.IsGoverned, Is.True);
             Assert.That(Directory.Last!.Find("scratch")!.IsGoverned, Is.True);
         });
+    }
+
+    [Test]
+    public async Task Existence_is_answered_by_the_registry_point_read_without_scanning_the_catalogue()
+    {
+        UseTrees("orders");
+        TreeAdmin.CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(new TreeExistenceResult { TreeId = call.Arg<string>(), Exists = call.Arg<string>() == "orders" }));
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await Directory.ExistsAsync("orders", CancellationToken.None), Is.True);
+            Assert.That(await Directory.ExistsAsync("never", CancellationToken.None), Is.False);
+        });
+        await Explorer.Connection.DidNotReceive().ListTreesAsync(Arg.Any<CatalogRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task A_tree_in_the_remembered_catalogue_exists_without_asking_the_registry_or_the_cluster()
+    {
+        UseTrees("orders");
+        _ = await Directory.GetAsync(refresh: false, CancellationToken.None);
+        Explorer.Connection.ClearReceivedCalls();
+
+        Assert.That(await Directory.ExistsAsync("orders", CancellationToken.None), Is.True);
+        await TreeAdmin.DidNotReceive().CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await Explorer.Connection.DidNotReceive().ListTreesAsync(Arg.Any<CatalogRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task A_caller_the_registry_denies_is_answered_by_the_catalogue()
+    {
+        UseTrees("orders");
+        TreeAdmin.CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task<TreeExistenceResult>>(_ => throw new LatticeAuthorizationDeniedException("no read"));
+
+        Assert.That(await Directory.ExistsAsync("orders", CancellationToken.None), Is.True);
     }
 
     [Test]
