@@ -232,6 +232,46 @@ public class AzureTableWalStorageProviderBatchFetchTests
     }
 
     /// <summary>
+    /// Issue #6779: a read that stops on its first entry pays for the one batch
+    /// it read, not for a full look-ahead of batches it never reached. The WAL GC
+    /// trim scan stops on the first entry it must retain, so on a caught-up or
+    /// held partition every pass did exactly this.
+    /// </summary>
+    [Test]
+    public async Task A_read_stopped_on_its_first_entry_queries_one_batch()
+    {
+        var (provider, table, _) = CreateProvider(concurrency: 8);
+        await using var owned = provider;
+        await AppendBatchesAsync(provider, Enumerable.Repeat(2, 24).ToList());
+        var before = table.Queries;
+
+        await foreach (var _ in provider.ReadAsync(TreeId, ShardIndex, -1, 256, CancellationToken.None))
+        {
+            break;
+        }
+
+        Assert.That(table.Queries - before, Is.EqualTo(2), "one manifest query and one batch query");
+    }
+
+    /// <summary>
+    /// The look-ahead ramp still reaches full overlap for a read that keeps
+    /// consuming, and reads every entry.
+    /// </summary>
+    [Test]
+    public async Task A_read_that_keeps_consuming_ramps_to_the_configured_concurrency()
+    {
+        var (provider, table, _) = CreateProvider(concurrency: 8);
+        await using var owned = provider;
+        await AppendBatchesAsync(provider, Enumerable.Repeat(2, 64).ToList());
+        table.QueryLatency = TimeSpan.FromMilliseconds(20);
+
+        var read = await ReadAllAsync(provider, -1, 128);
+
+        Assert.That(read, Has.Count.EqualTo(128));
+        Assert.That(table.MaxConcurrentQueries, Is.GreaterThanOrEqualTo(8));
+    }
+
+    /// <summary>
     /// Detector 4: when manifest extents over-state the rows present, the
     /// read fills its window in later rounds, and queries no batch the serial
     /// read would not have queried.
