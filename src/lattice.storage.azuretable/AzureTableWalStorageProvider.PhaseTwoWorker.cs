@@ -973,10 +973,6 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                     }));
             }
 
-            // A retained-size measurement that overlaps this submit cannot tell whether it
-            // summed these manifest rows, so the cached total is only carried forward by
-            // the commit's own payload (issue #6762).
-            var retainedToken = _retained?.BeginCommit() ?? 0L;
             var phaseTwoStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             ETag? landedETag = null;
             try
@@ -1072,7 +1068,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                     landedBytes += commits[i].PayloadBytes;
                 }
 
-                _retained.EndCommit(retainedToken, landedBytes);
+                _retained.EndCommit(landedBytes);
             }
             RaiseHighestCommittedEndOffset(tailToPersist);
             PruneAcceptedRanges(tailToPersist);

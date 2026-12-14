@@ -2540,12 +2540,12 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var manifestFilter =
             $"PartitionKey eq '{Escape(manifestPartitionKey)}' and RowKey ge '{ManifestRowKeyPrefix}' and RowKey lt '{TailRowKey}'";
 
-        var version = retained.BeginMeasure();
+        var measurement = retained.BeginMeasure();
         var measureStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             var total = await SumManifestPayloadBytesAsync(table, manifestFilter, cancellationToken).ConfigureAwait(false);
-            retained.TryStore(version, total, measureStartedAt);
+            retained.TryStore(measurement, total, measureStartedAt);
             return total;
         }
         catch (RequestFailedException ex) when (SaturationAwareRetryPolicy.IsShortCircuit(ex))
