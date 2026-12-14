@@ -1966,6 +1966,15 @@ internal sealed partial class BPlusLeafGrain
     /// the catalog's history and index views, and the replication logs and queues grow with
     /// data, and stay gated.
     /// </para>
+    /// <para>
+    /// The schema policy and version-config trees are read on the write path of every
+    /// governed tree whenever a silo's policy cache misses, and a membership change drops
+    /// that cache cluster-wide. After a silo loss, gated policy leaves were refused admission
+    /// behind the data-plane replays, so every governed write waited on its policy read until
+    /// the response timeout and was never acknowledged. Both trees hold one small row per
+    /// governed tree. The schema dead-letter queue and the policy history view grow with
+    /// traffic, and stay gated.
+    /// </para>
     /// </summary>
     internal static bool IsReplayGateExempt(string? treeId)
     {
@@ -2004,6 +2013,8 @@ internal sealed partial class BPlusLeafGrain
         LatticeConstants.TenantRegistryTreePrefix + "registry",
         "sys-backup-catalog",
         "sys-replication-config",
+        "sys-schema-policy",
+        "sys-schema-version",
     ];
 
     /// <summary>
