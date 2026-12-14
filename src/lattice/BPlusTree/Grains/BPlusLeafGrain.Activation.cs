@@ -5909,10 +5909,38 @@ internal sealed partial class BPlusLeafGrain
             // tree shares, so asking it here queued every first-touch activation after
             // a seed behind one such read per leaf per partition. The SnapshotPending
             // advisory it could still raise needs a checkpoint near the tail, which a
-            // checkpoint at the head is not. A starvation drive still asks: it is the
-            // path that latches a stale verdict and attempts the warm rescue, and the
-            // per-silo drive cap already bounds how many ask at once.
-            if (detector is not null && !(windowEmpty && checkpointOverride is null && activationCut != ActivationCut.None))
+            // checkpoint at the head is not.
+            //
+            // A drive (starvation, coverage-lag, cut-backlog) skips on the same terms
+            // once the UNCAPPED probed head is at or below the checkpoint. The
+            // detector's only fatal verdict is tail > checkpoint + 1, and the tail
+            // never passes the head, so with head - 1 <= checkpoint it cannot latch a
+            // stale verdict, and the warm rescue it would lead to declines on that
+            // same bound anyway. Asking cost one tail read per partition while the
+            // drive held a replay permit: after a silo loss, owed-nothing drives held
+            // the surviving silo's permits for tens of seconds on these reads, the
+            // permit queue saturated, and foreground writes were refused (#6787). The
+            // capped head is not enough for a drive: a read cap can hide a head the
+            // detector still sees. Activation passes keep their own rule above: their
+            // classification also arms the SnapshotPending advisory. A single-partition
+            // sweep probes no head, so a drive probes it here instead and hands it to
+            // ReplayPartitionAsync, which would otherwise probe it itself: the call
+            // moves, it is not added.
+            var isDrive = activationCut == ActivationCut.None;
+            var partitionHead = probedHead;
+            if (partitionHead is null && isDrive && detector is not null && checkpointOverride is null)
+            {
+                ThrowIfReplayCoordinatorWithdrawn();
+                partitionHead = await ReplaySliceReader.AwaitProviderReadAsync(
+                    grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{partition}")
+                        .GetHeadOffsetAsync(cancellationToken),
+                    cancellationToken);
+            }
+
+            var headAtCheckpoint = isDrive && partitionHead is { } rawHead && rawHead - 1 <= checkpoint;
+            if (detector is not null
+                && !(checkpointOverride is null
+                    && ((windowEmpty && activationCut != ActivationCut.None) || headAtCheckpoint)))
             {
                 var classifyStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 var decision = await detector.ClassifyAsync(
@@ -5999,7 +6027,7 @@ internal sealed partial class BPlusLeafGrain
             }
 
             var partitionCallStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-            var (advanced, maxScanned) = await ReplayPartitionAsync(treeId, partition, checkpoint, projection, deferredTerminals, deferredOffsets, partitionsAbsorbed == partitionCount - 1, replayOwnership ?? default, resolvedOptions.WalReplayMaxRecordsPerTurn, resolvedOptions.MaxDurableUnresolvedReplayWork, probedHead, resolvedOptions.MaxLeafReplayEntries, cancellationToken);
+            var (advanced, maxScanned) = await ReplayPartitionAsync(treeId, partition, checkpoint, projection, deferredTerminals, deferredOffsets, partitionsAbsorbed == partitionCount - 1, replayOwnership ?? default, resolvedOptions.WalReplayMaxRecordsPerTurn,             resolvedOptions.MaxDurableUnresolvedReplayWork, partitionHead, resolvedOptions.MaxLeafReplayEntries, cancellationToken);
             census?.AddStep(ActivationReplayCensus.Step.PartitionCall, partitionCallStarted);
             partitionsAbsorbed++;
             if (advanced)

@@ -39,6 +39,7 @@ public partial class BPlusLeafGrainTests
         wal.GrowTo(3);
         await ActivateAsync(grain);
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         var probes = 0;
         wal.Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(_ =>
             Task.FromResult(++probes == 2 && scenario == "second-partition-gap" ? 5L : 3L));
@@ -88,6 +89,7 @@ public partial class BPlusLeafGrainTests
         wal.GrowTo(3);
         await ActivateAsync(grain);
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<LeafSnapshotSaveOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         store.SaveAsync(Arg.Any<LeafSnapshotBlob>(), Arg.Any<CancellationToken>()).Returns(_ =>
@@ -130,6 +132,7 @@ public partial class BPlusLeafGrainTests
         wal.GrowTo(3);
         await ActivateAsync(grain);
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         writes.Clear();
         published.Clear();
         state.ThrowOnWrite = new IOException("checkpoint unavailable");
@@ -163,6 +166,7 @@ public partial class BPlusLeafGrainTests
         await ActivateAsync(grain);
         WarmRescueField("_durableFrontierBarriered").SetValue(grain, true);
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         var drive = grain.DriveStarvedCheckpointAsync();
         try
         {
@@ -229,6 +233,7 @@ public partial class BPlusLeafGrainTests
         var checkpoint = state.State.ProjectionCheckpointOffset;
         var coverage = grain.DurableSnapshotCoverageForPartition(0);
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         writes.Clear();
         published.Clear();
         store.ClearReceivedCalls();
@@ -268,6 +273,7 @@ public partial class BPlusLeafGrainTests
         await ActivateAsync(grain);
         Assert.That(grain.GetCurrentCheckpointForPartition(0), Is.EqualTo(3));
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         writes.Clear();
         published.Clear();
         store.ClearReceivedCalls();

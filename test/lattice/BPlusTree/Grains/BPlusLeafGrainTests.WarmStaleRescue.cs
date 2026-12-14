@@ -32,6 +32,7 @@ public partial class BPlusLeafGrainTests
         wal.GrowTo(3);
         await ActivateAsync(grain);
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         var saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<LeafSnapshotSaveOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         store.SaveAsync(Arg.Any<LeafSnapshotBlob>(), Arg.Any<CancellationToken>())
@@ -93,6 +94,7 @@ public partial class BPlusLeafGrainTests
         wal.GrowTo(3);
         await ActivateAsync(grain);
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         wal.Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(3L));
         SemaphoreSlim? heldGate = null;
@@ -119,6 +121,7 @@ public partial class BPlusLeafGrainTests
                 break;
             case WarmRescueDeclineReason.CheckpointUnproven:
                 await ((ILeafProjection)grain).SetCheckpointOffsetAsync(4L, CancellationToken.None);
+                wal.GrowTo(5); // Still owed past the moved checkpoint, so the drive classifies (#6787).
                 break;
             case WarmRescueDeclineReason.ActivationAnchorAhead:
                 WarmRescueField("_warmCacheOriginOffsets").SetValue(grain, new[] { 1L });
@@ -217,6 +220,7 @@ public partial class BPlusLeafGrainTests
         published.Clear();
         writes.Clear();
         stale = true;
+        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
         wal.Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(3L));
 

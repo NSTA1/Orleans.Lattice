@@ -156,6 +156,12 @@ public partial class BPlusLeafGrainTests
     /// discard it, or <see langword="null"/> for an auto-substitute that does not
     /// name the copy (issue #6226).
     /// </param>
+    /// <param name="walHead">
+    /// The WAL head the fake replay coordinator reports, read per call, or
+    /// <see langword="null"/> for the persisted checkpoint. A stale verdict
+    /// needs a WAL that runs past the checkpoint, because a drive that owes
+    /// nothing skips fall-off classification (#6787).
+    /// </param>
     private static (BPlusLeafGrain Grain,
         FakePersistentState<LeafNodeState> State,
         ILeafSnapshotStorageGrain SnapshotStub,
@@ -180,7 +186,8 @@ public partial class BPlusLeafGrainTests
             ILeafSnapshotStorageGrain? reactivateSnapshot = null,
             ITreeDeletionGrain? treeDeletion = null,
             Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null,
-            ITreeResizeGrain? treeResize = null)
+            ITreeResizeGrain? treeResize = null,
+            Func<long>? walHead = null)
     {
         var saved = new List<LeafSnapshotBlob>();
 
@@ -232,7 +239,8 @@ public partial class BPlusLeafGrainTests
         if (replayCoordinator is null)
         {
             coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult(persistedCheckpoint < 0 ? 0L : persistedCheckpoint));
+                .Returns(_ => Task.FromResult(
+                    walHead?.Invoke() ?? (persistedCheckpoint < 0 ? 0L : persistedCheckpoint)));
             coord.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
             coord.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<IReadOnlyList<CommitLogSliceEntry>>(Array.Empty<CommitLogSliceEntry>()));
