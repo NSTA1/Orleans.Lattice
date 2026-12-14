@@ -174,6 +174,8 @@ public sealed class A8Contract() : ChapterContract("A8")
                 return true;
             }, StructuralPatience);
         }
+
+        await SpreadTelemetryWalAsync(admin);
     }
 
     /// <inheritdoc />
@@ -188,6 +190,7 @@ public sealed class A8Contract() : ChapterContract("A8")
         }
 
         RequireEqual(await PartitionKeyAsync(admin), JourneyHostEnvironment.SecondaryWalProviderKey, $"factory-telemetry's WAL partition {MovedPartition} is on the secondary provider");
+        Require(await SpreadAsync(admin), "factory-telemetry's other WAL partitions are spread across the region's WAL accounts");
     }
 
     private static async Task<bool> ResizedAsync(Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin)
@@ -225,5 +228,49 @@ public sealed class A8Contract() : ChapterContract("A8")
         return placement.Partitions.IsDefaultOrEmpty || !placement.Partitions.Any(partition => partition.Partition == MovedPartition)
             ? placement.DefaultProviderKey
             : placement.Partitions.First(partition => partition.Partition == MovedPartition).ProviderKey;
+    }
+
+    /// <summary>
+    /// The provider key <see cref="SpreadTelemetryWalAsync"/> places telemetry WAL
+    /// <paramref name="partition"/> on: partitions round-robin across the region's spread providers.
+    /// </summary>
+    public static string SpreadProviderKey(int partition) =>
+        JourneyHostEnvironment.SpreadWalProviderKey(partition % JourneyHostEnvironment.SpreadWalProviderCount);
+
+    /// <summary>
+    /// Provisions <c>factory-telemetry</c>'s WAL across the region's WAL accounts, as a deployment
+    /// places a hot tree: every partition except <see cref="MovedPartition"/> is moved through the
+    /// documented per-partition placement to <see cref="SpreadProviderKey"/>. Runs after the
+    /// resize, which starts the resized copy with no placement, and is idempotent: a partition
+    /// already on its spread provider is left alone.
+    /// </summary>
+    public static async Task SpreadTelemetryWalAsync(Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin)
+    {
+        ArgumentNullException.ThrowIfNull(admin);
+        var telemetry = Names.Trees.FactoryTelemetry;
+        var placement = await admin.GetWalPlacementAsync(telemetry);
+        foreach (var partition in placement.Partitions)
+        {
+            var target = SpreadProviderKey(partition.Partition);
+            if (partition.Partition == MovedPartition || partition.ProviderKey == target)
+            {
+                continue;
+            }
+
+            // One idempotency id across re-issued starts makes them resolve to the same operation.
+            var operationId = $"a8-telemetry-wal-spread-{partition.Partition}-{Guid.NewGuid():N}";
+            await ContractWait.UntilAsync($"the telemetry WAL partition {partition.Partition} spread start", async () =>
+            {
+                await admin.StartWalMoveAsync(telemetry, partition.Partition, target, operationId: operationId);
+                return true;
+            }, StructuralPatience);
+            await ContractWait.SucceededAsync($"the telemetry WAL partition {partition.Partition} spread", () => admin.GetTreeAdminOperationStatusAsync(operationId), StructuralPatience);
+        }
+    }
+
+    private static async Task<bool> SpreadAsync(Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient admin)
+    {
+        var placement = await admin.GetWalPlacementAsync(Names.Trees.FactoryTelemetry);
+        return placement.Partitions.All(partition => partition.Partition == MovedPartition || partition.ProviderKey == SpreadProviderKey(partition.Partition));
     }
 }

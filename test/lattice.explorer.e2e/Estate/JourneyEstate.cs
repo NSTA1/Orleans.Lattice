@@ -415,6 +415,12 @@ public sealed partial class JourneyEstate : IAsyncDisposable
             ["Logging__LogLevel__Orleans"] = "Warning",
             ["Logging__LogLevel__Microsoft.AspNetCore"] = "Warning",
         };
+        var walAccounts = _storage.WalConnectionStringsOf(region);
+        for (var i = 0; i < walAccounts.Count; i++)
+        {
+            environment[$"Wal__Accounts__{i}"] = walAccounts[i];
+        }
+
         if (_options.Faults)
         {
             environment[JourneyHostEnvironment.Faults] = JourneyHostEnvironment.Enabled;
