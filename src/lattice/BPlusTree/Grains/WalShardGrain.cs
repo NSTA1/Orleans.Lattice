@@ -451,6 +451,7 @@ internal sealed partial class WalShardGrain(
         ResetUnstampedKeys(_nextOffset);
         ResetLeafAuthors(_nextOffset);
         ResetReadZonesLocked();
+        ResetReadCacheLocked();
         _highestStored = highest;
         InitializeClockFloor();
         // Construct the per-activation drain cancellation source up-front
@@ -1704,6 +1705,11 @@ internal sealed partial class WalShardGrain(
             };
         }
 
+        if (TryReadFromCache(fromSequence, maxEntries, durableTail, out var cachedPage))
+        {
+            return cachedPage;
+        }
+
         var collected = new List<WalShardSequencedEntry>(Math.Min(maxEntries, 64));
         var fromOffsetExclusive = fromSequence - 1;
         await foreach (var walEntry in _provider
@@ -1780,6 +1786,11 @@ internal sealed partial class WalShardGrain(
         if (fromSequence > upperInclusive)
         {
             return WalShardPage.Empty(fromSequence);
+        }
+
+        if (TryReadFilteredFromCache(fromSequence, upperInclusive, maxEntries, filter, out var cachedPage))
+        {
+            return cachedPage;
         }
 
         // Pooled rather than a List sized to the window: on a partition shared
@@ -1985,6 +1996,17 @@ internal sealed partial class WalShardGrain(
             };
         }
 
+        if (TryReadShippingFromCache(fromSequence, maxEntries, durableTail, out var cachedEntries))
+        {
+            return new WalShardShippingPage
+            {
+                Entries = cachedEntries,
+                NextSequence = cachedEntries[^1].Sequence + 1,
+                ClockFloor = publication.Floor,
+                ClockFloorOffset = publication.Offset,
+            };
+        }
+
         // Drain the bytes-shaped read seam so providers that natively
         // store encoded payloads (Azure Table Storage) hand the rows
         // through verbatim. Third-party providers fall back to the
@@ -2143,7 +2165,9 @@ internal sealed partial class WalShardGrain(
             return null;
         }
 
-        return await CoalescedTrimWatermarkReadAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
+        var watermark = await CoalescedTrimWatermarkReadAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
+        RaiseReadCacheTrimFloor(watermark);
+        return watermark;
     }
 
     /// <summary>
@@ -2199,7 +2223,18 @@ internal sealed partial class WalShardGrain(
             return null;
         }
 
-        return await _provider.RefreshTrimWatermarkAsync(_treeId, _shardIndex, cancellationToken).ConfigureAwait(true);
+        var refreshed = await _provider.RefreshTrimWatermarkAsync(_treeId, _shardIndex, cancellationToken).ConfigureAwait(true);
+        RaiseReadCacheTrimFloor(refreshed);
+        return refreshed;
+    }
+
+    /// <inheritdoc />
+    public Task NoteTrimPendingAsync(long trimmedThrough, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureInternalOrigin(LatticeOperation.Write);
+        RaiseReadCacheTrimFloor(trimmedThrough);
+        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -2678,6 +2713,11 @@ internal sealed partial class WalShardGrain(
             // failure in the meantime. Keying off the global latch here
             // would strand those predecessor acks (nobody results or
             // faults them) and wedge their callers forever.
+            // Decoded outside the lock and before the segments go back to the
+            // pool; published only with the acks, so the cache holds nothing
+            // that was not acknowledged durable.
+            byte[][] readCacheBytes = Array.Empty<byte[]>();
+            var readCacheBatch = slot.FaultedByFailure ? null : DecodeForReadCache(encodedArray, offsetsArray, out readCacheBytes);
             bool faultedByFailure;
             lock (_stateGate)
             {
@@ -2690,6 +2730,10 @@ internal sealed partial class WalShardGrain(
                     }
 
                     _highestStored = Math.Max(_highestStored, slot.EndOffsetExclusive - 1);
+                    if (readCacheBatch is not null)
+                    {
+                        PublishToReadCacheLocked(readCacheBatch, readCacheBytes);
+                    }
                 }
             }
             if (!faultedByFailure)
@@ -2943,6 +2987,7 @@ internal sealed partial class WalShardGrain(
                 _nextOffset = RecoveredNextOffsetPastAbandoned(highest, abandonedEndBeforeRead);
                 _highestStored = highest;
                 ResetReadZonesLocked();
+                ResetReadCacheLocked();
                 _stickyFailure = null;
             }
         }
@@ -3428,6 +3473,7 @@ internal sealed partial class WalShardGrain(
         ResetUnstampedKeys(_nextOffset);
         ResetLeafAuthors(_nextOffset);
         ResetReadZonesLocked();
+        ResetReadCacheLocked();
         _highestStored = highest;
         InitializeClockFloor();
         // Mirror OnActivateAsync's drain-CTS construction so unit tests
