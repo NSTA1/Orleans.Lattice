@@ -12,10 +12,11 @@ PERTURBS: Resync, LateLand
 
 --- FIND
     /\ resyncing = "resync"
-    /\ inflight = {}
-    /\ next' = ReseedNext
+    /\ WithCrossSiloMove => inflight = {}
+    /\ next' = Max({ReseedNext} \cup {o + 1 : o \in inflight})
 --- REPLACE
     /\ resyncing = "resync"
+\* MUTATION: the pre-#6342 re-seed waits for every in-flight flush.
     /\ inflight = {}
 \* MUTATION: re-seed from the store alone.
     /\ next' = RecoveredNext

@@ -1,0 +1,16 @@
+# Pairs with OffsetContiguity. The issue #6342 defect: the post-failure resync
+# does not wait for a predecessor of the failed batch still in flight, and
+# re-seeds the allocator from the store and the abandoned calls alone, so it
+# hands the predecessor's offset out again while that flush is still writing.
+MODULE: OffsetContiguityResyncBeneathPredecessorInMotion
+TARGET: OffsetContiguity
+CLASS: Invariant
+SUMMARY: the post-failure resync re-seeds beneath a flush still in flight
+PERTURBS: Resync
+
+--- FIND
+    /\ next' = Max({ReseedNext} \cup {o + 1 : o \in inflight})
+--- REPLACE
+\* MUTATION: the re-seed ignores the flushes still in flight.
+    /\ next' = ReseedNext
+--- END

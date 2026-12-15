@@ -6,12 +6,12 @@
     "invariants": 15,
     "properties": 6,
     "actions": 30,
-    "mutations": 52,
+    "mutations": 53,
     "behaviourRows": 48,
-    "distinctStates": 420229
+    "distinctStates": 420733
   },
   "variants": {
-    "TwoFaults": { "distinctStates": 3237411 },
+    "TwoFaults": { "distinctStates": 3240231 },
     "SnapshotLoss": { "distinctStates": 5070839 },
     "WarmLeaf": { "distinctStates": 17041 },
     "CrossSilo": { "distinctStates": 1954533 }
