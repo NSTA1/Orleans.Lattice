@@ -157,6 +157,42 @@ public sealed partial class BackupSetSchedulesSectionTests
     }
 
     [Test]
+    public void A_set_revert_the_cluster_does_not_answer_is_retried_for_that_tree_and_succeeds()
+    {
+        UseTreeAdmin();
+        var failures = 2;
+        Backups.Revert = restore => restore.TargetTreeId == "photos" && failures-- > 0
+            ? Task.FromException(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "silo timed out")))
+            : Task.CompletedTask;
+        var cut = RestoreTheSet();
+
+        Button(cut, "Revert this restore").Click();
+
+        // Each re-attempt waits on the component's clock, so advance it until both trees settle.
+        Assert.That(
+            SpinWait.SpinUntil(
+                () =>
+                {
+                    Time.Advance(TimeSpan.FromSeconds(2));
+                    return cut.FindAll("[data-lt-set-revert=reverted], [data-lt-set-revert=failed]").Count >= 2;
+                },
+                TimeSpan.FromSeconds(10)),
+            Is.True,
+            "both trees settle");
+
+        cut.WaitUntil(() => Assert.That(Status(cut), Is.EqualTo("Reverted the restore of set pics-nightly-0901: every tree holds the copy it held before.")));
+        var trees = Backups.Calls
+            .Where(call => call.Verb == nameof(ILatticeBackupControl.RevertRestoreAsync))
+            .Select(call => ((LatticeRestoreResult)call.Argument!).TargetTreeId);
+        Assert.Multiple(() =>
+        {
+            Assert.That(trees, Is.EqualTo(new[] { "albums", "photos", "photos", "photos" }));
+            Assert.That(cut.FindAll("[data-lt-set-revert=reverted]"), Has.Count.EqualTo(2));
+            Assert.That(cut.FindAll("[data-lt-set-revert=failed]"), Is.Empty);
+        });
+    }
+
+    [Test]
     public void Without_tree_administration_the_restore_set_action_is_hidden()
     {
         Services.RemoveAllKeyed<ILatticeTreeAdmin>(ShellFacades.Key);
