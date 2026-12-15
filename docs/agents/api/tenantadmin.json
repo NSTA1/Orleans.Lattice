@@ -3774,6 +3774,30 @@
       "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
     },
     {
+      "id": "write-fenced",
+      "type": "LatticeWriteFencedException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "A cross-cluster operation (for example a restore) holds the tree's write fence: the write was refused without being applied, and the fence lifts at the operation's decision or its cutover deadline. Retry after a short backoff (#6611).",
+      "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+    },
+    {
+      "id": "purge-settling",
+      "type": "LatticeTreePurgeSettlingException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "A purge still holds the tree id: the write was refused without being applied. Retry after about a minute (#6611).",
+      "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+    },
+    {
+      "id": "shutting-down",
+      "type": "LatticeShuttingDownException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "The serving silo is draining for shutdown and refused the operation without applying it. Retry, which reaches another silo or the restarted one (#6611).",
+      "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+    },
+    {
       "id": "failed-precondition",
       "type": "ReservedTenantOperationException, TenantAccessAdministrationDisabledException, TenantLastAdminSubjectException, TenantLastRegionException, TenantDrainStrandsTreesException, TenantGrantTransitionException, TenantRegionNotAllowedException, InvalidOperationException",
       "grpc_status": "FailedPrecondition",
