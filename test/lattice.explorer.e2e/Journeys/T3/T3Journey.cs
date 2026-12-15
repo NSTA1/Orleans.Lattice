@@ -164,7 +164,7 @@ public sealed class T3Journey : JourneyChapter
 
             if (!revoked)
             {
-                await gia.Shell.GoToAreaAsync("data");
+                await gia.Shell.GotoAsync($"/t/{globex}/data");
                 await gia.Shell.ExpectHeadingAsync("Data");
                 await Expect(gia.Shell.Content.Locator(".lt-skeleton")).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
                 await Expect(new U1.DataDirectoryPage(gia).Row(Names.Trees.AcmeInventory)).ToHaveCountAsync(1);
@@ -190,7 +190,7 @@ public sealed class T3Journey : JourneyChapter
         {
             if (!revoked)
             {
-                await gia.Shell.GoToAreaAsync("data");
+                await gia.Shell.GotoAsync($"/t/{globex}/data");
                 await gia.Shell.ExpectHeadingAsync("Data");
                 var directory = new U1.DataDirectoryPage(gia);
                 await directory.ShowAsync("Shared with this tenant");
