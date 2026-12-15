@@ -5421,7 +5421,7 @@ internal sealed partial class BPlusLeafGrain
             census?.Report(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks);
             return advanced;
         }
-        catch (OperationCanceledException)
+        catch (Exception interruption) when (IsBankableReplayInterruption(interruption))
         {
             _warmCacheReplayFailed = true;
             // Bank whatever this replay absorbed before it was cut short. This
@@ -5448,6 +5448,12 @@ internal sealed partial class BPlusLeafGrain
             // the very writes that make the cancellation survivable. A failure
             // to bank must not mask the cancellation, so every fault is
             // swallowed explicitly and the original cancellation is rethrown.
+            //
+            // A slice-read deadline or a transient dependency fault is the same
+            // interruption under a different exception (issue #6767). Before it
+            // banked here, a cold rebuild on a silo saturated by a failover lost
+            // every slice it had read each time a read hit the deadline, so the
+            // re-armed retry restarted from -1 and never converged.
             if (_cacheRebuiltFromWalStartThisActivation)
             {
                 try
@@ -5489,6 +5495,16 @@ internal sealed partial class BPlusLeafGrain
             }
         }
     }
+
+    /// <summary>
+    /// True when a replay fault interrupted the replay rather than invalidating
+    /// what it absorbed, so the absorbed prefix is banked before the fault is
+    /// rethrown: a cancellation, a slice-read deadline, or a transient
+    /// dependency fault (issue #6767).
+    /// </summary>
+    private static bool IsBankableReplayInterruption(Exception fault)
+        => fault is OperationCanceledException or ReplaySliceReadDeadlineExceededException
+            || IsTransientReplayDependencyFault(fault);
 
     /// <summary>What the activation's consistent cut may do in one replay pass (#6166).</summary>
     private enum ActivationCut
