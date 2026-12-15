@@ -135,4 +135,35 @@ public partial class BPlusLeafGrainTests
         });
         await sibling.Received(1).SetCheckpointOffsetHintsAsync(Arg.Is<long[]>(h => h.Length == 1 && h[0] == 30L));
     }
+
+    [Test]
+    public async Task A_split_by_a_claimed_leaf_demoted_by_a_transient_unreachable_verdict_closes_its_marker_once_reachable_again()
+    {
+        // #6711: a leaf that claimed, then read its view unreachable once (the root's link had
+        // not landed), is demoted with its gate view closed for the backoff. Its split's eager
+        // close must re-verify reachability rather than refuse its fence (#5664 (c)) and leave
+        // the sibling's marker open with nothing to re-prove the leaf.
+        var demoted = false;
+        var (grain, state, _, rig) = await PreArmSplitAsync(
+            new WalSplitCut(Head: 42, ForeignHigh: -1, UnstampedWatermark: -1),
+            frontier: -1,
+            configure: r => r.FenceGate.IsPreArmOpen = false,
+            afterFirstWrite: async (g, r) =>
+            {
+                r.Reachable = false;
+                await g.TryAdvanceLiveCheckpointAsync();
+                demoted = g.AppendFenceForTesting!.IsSuspicionDemoted;
+                r.Reachable = true;
+            });
+
+        Assert.That(state.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: the donor split");
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State;
+        Assert.Multiple(() =>
+        {
+            Assert.That(demoted, Is.True, "precondition: one unreachable verdict demoted the claimed leaf");
+            Assert.That(rig.Writer.Stamps[0], Is.Not.Null, "precondition: the leaf claimed before the verdict");
+            Assert.That(marker.Open, Is.Empty, "the split marker stayed open after the leaf was reachable again");
+            Assert.That(grain.AppendFenceForTesting!.IsUnreachable, Is.False);
+        });
+    }
 }

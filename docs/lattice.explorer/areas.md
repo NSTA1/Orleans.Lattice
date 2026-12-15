@@ -103,7 +103,7 @@ The complete route inventory below contains the 71 unique `@page` route patterns
 
 | Area | Key and root address | Facades read or driven | Scope | Visibility probe |
 | --- | --- | --- | --- | --- |
-| Data | `data`, `/data` | State API, including `ILatticeStateClient`; `ILatticeTreeAdmin` for tag-index and view actions, tree delete and recover, and seeding an empty tree from a file; `ILatticeDataApi`: its range read for **Export...**, its writes and write-capability probe to create, edit and delete entries, and its streamed upsert for **Import...**; `ILatticeSchemaControl` for the value editor's schema preview | Tenant-scoped | No state reader makes the area Hidden. Before a catalogue is loaded for the current caller and endpoint, a disconnected connection is Unavailable with a sign-in or connect reason; a denied catalogue probe is Hidden, and other read failures are Unavailable with a fixed, action-specific reason. A loaded catalogue keeps the area Visible until its caller-scoped memo is invalidated or refreshed. |
+| Data | `data`, `/data` | State API, including `ILatticeStateClient`; `ILatticeTreeAdmin` for tag-index and view actions, tree delete and recover, and seeding an empty tree from a file; `ILatticeDataApi`: its range read for **Export...**, its writes and write-capability probe to create, edit and delete entries, and its streamed upsert for **Import...**; `ILatticeSchemaControl` for the value editor's schema preview | Tenant-scoped | No state reader makes the area Hidden. Before a catalogue is loaded for the current caller and endpoint, a disconnected connection is Unavailable with a sign-in or connect reason; a denied catalogue probe is Hidden; a catalogue read the cluster did not answer is not checked and is not remembered; other read failures are Unavailable with a fixed, action-specific reason. A loaded catalogue keeps the area Visible until its caller-scoped memo is invalidated or refreshed. |
 | Apps | `apps`, `/apps` | `ILatticeAppWorkspace`, `ILatticeAppsControl`, `ILatticeAppCatalog`, and `ILatticeAuthAdmin` for role binding | Tenant-scoped | Probes workspace apps, catalogue capabilities and control capabilities. It is Visible when the caller has a workspace answer, can browse the catalogue, or can list installed apps. Probe faults and missing facades deny the relevant flags, so a head serving none of them is Hidden; a capability probe the cluster did not answer leaves an area that shows nothing not checked, and is not remembered. The answer is held for the circuit for ten seconds at most: the first navigation or completion after that re-reads it in the background, so an app installed, bound or granted elsewhere reaches the spine badge, Home, `a/` completions and the open Apps page without a reload. |
 | Access | `access`, `/access` and `/t/{tenant}/access` | `ILatticeAuthAdmin`; delegated tenant policy and directory facades | Mixed: `/access` is cluster-wide; `/t/{tenant}/access` is tenant-rooted and filters rules/groups for that tenant, with delegated groups, members and rules available when enabled | The smallest cluster group-catalogue page admits cluster access administrators. A Hidden or not-checked cluster result falls through to delegated access: a valid non-default asserted tenant with delegated access enabled can admit its administrator. Missing both surfaces or a denied/faulted tenant posture hides the area; an anonymous cluster-wide denial is Unavailable with "Sign in to administer access on this cluster."; a cluster probe the cluster did not answer is not checked and not remembered. |
 | Schema | `schema`, `/schema` | `ILatticeSchemaControl` | Tenant-scoped | Probes schema capabilities against a reserved, side-effect-free tree id. Any schema grant makes the area Visible. When that probe grants nothing, a signed-in caller is also admitted by a schema grant on one of the first 64 trees its catalogue lists, probed eight at a time, so a reader of named trees sees their schema. A refused anonymous caller sees Unavailable with "Sign in to manage schema on this cluster."; a signed-in refusal, missing facade, unserved cluster or definite fault is Hidden; a probe the cluster did not answer is not checked. |
@@ -111,7 +111,7 @@ The complete route inventory below contains the 71 unique `@page` route patterns
 | Replication | `replication`, `/replication` | `ILatticeReplicationStatus`, `ILatticeReplicationControl` | Tenant-scoped addresses, over the caller's admitted replication view | Reads the peer-status report, or falls back to the enrolment report. Status success makes the area Visible. If status fails but enrolment names at least one manageable tree, it is Visible. Missing facades, denied reads and other definite faults are Hidden; when neither read admits and either one met no answer, the area is not checked and that read is not reused. |
 | Backups | `backups`, `/backups` | `ILatticeBackupControl` | Tenant-scoped | Probes backup capabilities against a reserved scope. `CanList` makes the area Visible. A denied or grantless caller sees Unavailable with "You do not hold a backup grant on this cluster. Ask an administrator for one."; an unserved, unconfigured or definitely faulted control facade is Hidden; a probe the cluster did not answer is not checked. |
 | Telemetry | `telemetry`, `/telemetry` | `ILatticeTelemetry` | Tenant-scoped while tenancy is on | Reads the telemetry catalogue once. Any successful catalogue read, including an empty catalogue, makes the area Visible. A refused caller, a cluster with no telemetry facade, or a definite catalogue fault is Hidden; a catalogue read the cluster did not answer is not checked and is read again. |
-| Cluster | `cluster`, `/cluster` and `/t/{tenant}/cluster` | `ILatticeTreeAdmin`, `ILatticeReplicationStatus`, and the state connection for cluster identity and tree catalogue | Mixed: `/cluster` is cluster-wide; the tenant-rooted form shows only that tenant's trees and storage | Requires a tree-admin facade and a configured cluster connection. A side-effect-free capability probe of a reserved tree id that reports the cluster-wide Telemetry capability makes it Visible without reading the estate; the shallow storage usage Home shows is read afterwards. Otherwise it probes shallow storage usage, which needs that same capability. Success makes it Visible. A caller refused that probe is Visible only when the capability probe of one of the first 64 trees its catalogue lists, probed eight at a time, reports a tree-lifecycle or tree-admin grant; a read, diagnostics, bulk-load or restore grant does not admit it, so it is Hidden. Such a caller sees no estate-wide figures, Home status or badge, and the overview says the figures need Telemetry. No connection is Unavailable with "Connect to a cluster to see its estate."; an unserved tree-admin operation is Unavailable; transient faults are Unavailable and are not remembered. |
+| Cluster | `cluster`, `/cluster` and `/t/{tenant}/cluster` | `ILatticeTreeAdmin`, `ILatticeReplicationStatus`, and the state connection for cluster identity and tree catalogue | Mixed: `/cluster` is cluster-wide; the tenant-rooted form shows only that tenant's trees and storage | Requires a tree-admin facade and a configured cluster connection. A side-effect-free capability probe of a reserved tree id that reports the cluster-wide Telemetry capability makes it Visible without reading the estate; the shallow storage usage Home shows is read afterwards. Otherwise it probes shallow storage usage, which needs that same capability. Success makes it Visible. A caller refused that probe is Visible only when the capability probe of one of the first 64 trees its catalogue lists, probed eight at a time, reports a tree-lifecycle or tree-admin grant; a read, diagnostics, bulk-load or restore grant does not admit it, so it is Hidden. Such a caller sees no estate-wide figures, Home status or badge, and the overview says the figures need Telemetry. No connection is Unavailable with "Connect to a cluster to see its estate."; an unserved tree-admin operation is Unavailable; a probe the cluster did not answer, or a tree-grant check that has not answered yet, is not checked and is not remembered; any other fault is Unavailable with "The cluster did not answer. Try again in a moment." and is not remembered. |
 
 ## Data
 
@@ -135,7 +135,10 @@ Snapshot scan modes, page-size choices from the shared paging ladder, Previous
 and Next page buttons, and optional live updates from the state API change
 feed. If a scan cursor expires, the page offers a restart from the first page.
 If a live feed is not offered, it disables live updates; if the feed moves past
-the cursor, it reports that live updates stopped and offers a restart. The key
+the cursor, it reports that live updates stopped and offers a restart. If the
+connection to the cluster degrades and the feed ends with it, the tab says live
+updates paused, offers a restart, and resumes them by itself - reading the page
+again, so the changes made meanwhile are shown - once the connection is back. The key
 table clips long keys in cells but keeps the full key in details, and selecting
 one writes `?key=` and opens the entry panel. At the expanded width the entry
 stands beside the key table as a split view, kept in view while the list
@@ -306,7 +309,10 @@ A token that is reused, expired, or presented from another tab is refused with a
 empty `204`, so the console stays put and the dialog says what happened.
 
 If the scan's cursor expires mid-export it is reopened just after the last key
-written, so no key is written twice or skipped.
+written, so no key is written twice or skipped. A page the cluster does not answer in
+time (`Unavailable` or `DeadlineExceeded`) is reopened the same way after a short,
+growing backoff. Three reopens in a row without progress stop the export, and the
+trailer says why. Any other fault stops it at once.
 
 The file format is `lattice-export/1`, written in UTF-8 without a byte-order mark:
 
@@ -397,7 +403,10 @@ file, lines read, entries written, the rate and the refused lines - with **Stop
 import**. Stop ends the import after the batch or chunk in flight, and the result
 reports exactly what was written before it. The browser reads the file through the
 dialog's file input, so the dialog stays open while the file is read; leaving the
-tree page ends the read, and the import reports what it wrote. Closing the browser
+tree page ends the read, and the import reports what it wrote. The upload is copied
+at the browser's pace to a temporary file on the server, deleted when the import
+ends, and every pass reads that copy, so a slow cluster never holds the browser's
+connection and **Stop import** always reaches the import. Closing the browser
 tab ends the circuit, which cancels the import and records it as cancelled. An
 import belongs to the caller who started it: a sign-in, a sign-out, a new endpoint
 or another tenant cancels it, since its calls would otherwise go on as the new
@@ -431,7 +440,10 @@ is addressed under the tenant's own root, as in `/t/globex/data/t/acme/orders`; 
 page carries "Shared by acme" and access pills and offers no administration. Tree
 pickers and address completions offer shared trees with their owner and access,
 and Home's Data line counts them ("..., and 2 shared with this tenant."). When the
-tenant's grants cannot be listed, the directory shows its own trees with a note.
+tenant's grants cannot be listed, the directory shows its own trees with a note,
+and another tenant's tree can still be opened by its full id: its page names the
+owning tenant, says that what a grant allows is not shown, offers no
+administration, and leaves every read and write to the cluster to decide.
 
 The Data palette commands are:
 
@@ -597,8 +609,10 @@ static or both, app ownership and worst link health. Every listed tree is one th
 caller may manage, so a listed disabled runtime tree offers **Enable** and an
 enabled one **Disable**. **Enable replication for a tree** (a new tree) is
 offered only when the facade's capability probe says the caller holds the
-Replication grant, or the list holds a tree they manage: the report is readable
-by every caller, so an empty list proves nothing (#5478). The cluster still
+Replication grant, cluster-wide or on one of the first 64 ordinary trees in the
+directory (not app-owned trees, views, or trees and prefixes another tenant shares)
+(#6380), or the list holds a tree they manage: the report
+is readable by every caller, so an empty list proves nothing (#5478). The cluster still
 authorizes every enable and disable. Enabling asks for the logical tree id (a picker
 that accepts only a tree you can reach until a bootstrap source is named, and then
 any id, because the bootstrap brings a tree this region does not hold yet), merge
@@ -845,7 +859,13 @@ which needs a grant of its own (see the set-alias verb in
 still be recovered. Purge is accept-then-poll: the call can return while the shard
 walk is still running, so the tab says the purge was accepted, follows it with a
 "N of M shards purged" bar, and says the tree is purged only once the status
-reports the purge complete (or warns if it stopped before finishing). The
+reports the purge complete (or warns if it stopped before finishing). Recover is
+accept-then-poll too: the tab says the recovery was accepted, notes that it is
+still running and follows it until the tree serves again. While a recovery runs,
+**Recover tree...** and **Purge now...** are hidden (as **Purge now...** is while a
+purge runs). When a delete, recover or
+purge fails other than by a refusal, the outcome may still have been applied,
+so the tab reads the status again and shows what the cluster reports. The
 Shards tab lists one row per physical shard the live shard map routes to; the
 diagnostics and hotness reads only fill in those rows, so a shard a shrink has
 retired, which a cached read can still name, never gains a row. Without the map,

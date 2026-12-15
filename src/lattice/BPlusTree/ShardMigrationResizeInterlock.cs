@@ -62,6 +62,22 @@ namespace Orleans.Lattice.BPlusTree;
 internal static class ShardMigrationResizeInterlock
 {
     /// <summary>
+    /// Leading text of the refusal a resize (or a receiver bootstrap copy) raises
+    /// when a shard migration is in flight. The refusal is transient - the
+    /// migration completes on its own - so callers that can wait match on it
+    /// through <see cref="IsMigrationInProgressRefusal"/> (issue #6340).
+    /// </summary>
+    internal const string MigrationInProgressRefusalPrefix = "A shard split or consolidation is in progress";
+
+    /// <summary>
+    /// Whether <paramref name="exception"/> is the transient refusal raised when
+    /// a resize meets a shard migration in flight.
+    /// </summary>
+    internal static bool IsMigrationInProgressRefusal(Exception exception) =>
+        exception is InvalidOperationException
+        && exception.Message.StartsWith(MigrationInProgressRefusalPrefix, StringComparison.Ordinal);
+
+    /// <summary>
     /// Whether a resize of <paramref name="treeId"/>, or of the tree it was
     /// derived from when it is a resized physical copy (a migration coordinator
     /// can be addressed by either id), holds shard migrations (see

@@ -555,6 +555,7 @@ The following inventory includes directly declared public members and overloads,
 - `public bool CanRecover { get; init; }`
 - `public int PurgedShardCount { get; init; }`
 - `public int PurgeShardCount { get; init; }`
+- `public bool RecoverInProgress { get; init; }`
 
 ### `Orleans.Lattice.Api.TreeAdmin.TreeExistenceResult`
 
@@ -732,6 +733,7 @@ The following inventory includes directly declared public members and overloads,
 - `public TreeResizePhase? Phase { get; init; }`
 - `public int CompletedUnits { get; init; }`
 - `public int? TotalUnits { get; init; }`
+- `public long? BootstrapEntriesApplied { get; init; }`
 
 ### `Orleans.Lattice.Api.TreeAdmin.TreeRestoreMode`
 

@@ -70,8 +70,9 @@ public partial class ReplicationTreePage
         _refreshFault = null;
         _entry = null;
         _appSlug = ReplicationTreeOwnership.TryGetAppSlug(tree, out var slug) ? slug : null;
-        if (tree.Length == 0)
+        if (tree.Length == 0 || Data.ReportedIdOf(tree) is not { } reported)
         {
+            // A tree the asserted tenant may not name does not resolve here.
             Navigation.NotFound();
             return;
         }
@@ -91,7 +92,7 @@ public partial class ReplicationTreePage
             return;
         }
 
-        _entry = config.Value?.Trees.FirstOrDefault(entry => string.Equals(entry.TreeId, tree, StringComparison.Ordinal));
+        _entry = config.Value?.Trees.FirstOrDefault(entry => string.Equals(entry.TreeId, reported, StringComparison.Ordinal));
         await ReadAsync();
         if (cancellationToken.IsCancellationRequested)
         {
@@ -137,7 +138,7 @@ public partial class ReplicationTreePage
     {
         var tree = TreeId;
         var cancellationToken = _cancellation.Token;
-        if (tree.Length == 0)
+        if (tree.Length == 0 || Data.ReportedIdOf(tree) is not { } reported)
         {
             return;
         }
@@ -145,7 +146,7 @@ public partial class ReplicationTreePage
         var version = ++_readVersion;
         try
         {
-            var read = await Data.GetTreeLinksAsync(tree, cancellationToken);
+            var read = await Data.GetTreeLinksAsync(reported, cancellationToken);
             if (cancellationToken.IsCancellationRequested || version != _readVersion
                 || !string.Equals(tree, TreeId, StringComparison.Ordinal))
             {
@@ -154,7 +155,7 @@ public partial class ReplicationTreePage
 
             if (read.Value is { } estate)
             {
-                _links = ReplicationEstate.WorstFirst(estate.Links.Where(link => string.Equals(link.TreeId, tree, StringComparison.Ordinal)));
+                _links = ReplicationEstate.WorstFirst(estate.Links.Where(link => string.Equals(link.TreeId, reported, StringComparison.Ordinal)));
                 _readAt = estate.ReadAt;
                 _fault = null;
                 _refreshFault = null;

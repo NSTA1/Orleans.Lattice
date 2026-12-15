@@ -165,18 +165,34 @@ public sealed partial class DataStewardJourney
         await _tree.WaitForKeysAsync();
 
         // A decade of order numbers the line feed is about to reach: empty now, filled live.
-        var prefix = await UpcomingOrdersPrefixAsync();
+        var (prefix, decade) = await UpcomingOrdersAsync();
         await _tree.SetPrefixAsync(prefix, expectKeys: false);
         await _tree.SetLiveUpdatesAsync(true);
         await CheckpointAsync("3", "awaiting-orders", $"Live updates on, under {prefix}: no order there yet");
 
-        await Expect(_tree.KeyLinks.Nth(1)).ToBeVisibleAsync(new() { Timeout = 90_000 });
-        await Expect(_tree.KeysTable).ToContainTextAsync("shipped", new() { Timeout = 30_000 });
-        await CheckpointAsync("3", "orders-arrive", "The line feed's orders arrive and move from open to shipped as she watches");
+        // The line feed fills a decade in about ten seconds - less than the checkpoint and a
+        // pause requested from here can take under load. So the feed itself holds before the
+        // decade's fourth number: its first three (the first sent invalid and refused when
+        // invalid orders are armed) are written and shipped, and the rest remain to be written
+        // once the table is paused.
+        await _context.Estate.LineFeed.PauseBeforeOrderAsync(decade + 3);
+        IReadOnlyList<string> shown;
+        try
+        {
+            await KeysWrittenSinceAsync(prefix, [], TimeSpan.FromSeconds(90), atLeast: 2);
+            await Expect(_tree.KeyLinks.Nth(1)).ToBeVisibleAsync(new() { Timeout = 90_000 });
+            await Expect(_tree.KeysTable).ToContainTextAsync("shipped", new() { Timeout = 30_000 });
+            await CheckpointAsync("3", "orders-arrive", "The line feed's orders arrive and move from open to shipped as she watches");
 
-        await _tree.SetLiveUpdatesAsync(false);
-        await Task.Delay(TimeSpan.FromSeconds(1));
-        var shown = await _tree.KeysAsync();
+            await _tree.SetLiveUpdatesAsync(false);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            shown = await _tree.KeysAsync();
+        }
+        finally
+        {
+            await _context.Estate.LineFeed.ResumeAsync();
+        }
+
         var paused = shown.Count;
         // The line feed opens the decade's remaining orders while the table is paused: wait
         // until the Data API holds keys under the prefix that the table does not show.
@@ -290,7 +306,11 @@ public sealed partial class DataStewardJourney
     /// <paramref name="shown"/>, and returns them. It reads the cluster as the administrator,
     /// so it is the ground truth the paused table is compared with.
     /// </summary>
-    private async Task<IReadOnlyList<string>> KeysWrittenSinceAsync(string prefix, IReadOnlyList<string> shown, TimeSpan timeout)
+    /// <param name="prefix">The key prefix.</param>
+    /// <param name="shown">The keys already shown.</param>
+    /// <param name="timeout">How long to wait.</param>
+    /// <param name="atLeast">How many keys beyond <paramref name="shown"/> to wait for.</param>
+    private async Task<IReadOnlyList<string>> KeysWrittenSinceAsync(string prefix, IReadOnlyList<string> shown, TimeSpan timeout, int atLeast = 1)
     {
         var data = LatticeDataApiGrpcClient.Create(_context.Estate.Invoker(), JourneyEstate.Serialization);
         var end = prefix[..^1] + (char)(prefix[^1] + 1);
@@ -299,14 +319,14 @@ public sealed partial class DataStewardJourney
         {
             var page = await data.ReadRangeAsync(new DataRangeRequest { TreeId = Names.Trees.FactoryOrders, StartInclusive = prefix, EndExclusive = end, PageSize = 100 });
             var added = page.Entries.Select(entry => entry.Key).Where(key => !shown.Contains(key, StringComparer.Ordinal)).ToList();
-            if (added.Count > 0)
+            if (added.Count >= atLeast)
             {
                 return added;
             }
 
             if (DateTime.UtcNow >= deadline)
             {
-                Assert.Fail($"U1.3: the line feed wrote no order under {prefix} in {timeout.TotalSeconds:0} s beyond the {shown.Count} the table showed: {await _context.Estate.LineFeed.StatusAsync()}");
+                Assert.Fail($"U1.3: the line feed wrote {added.Count} of {atLeast} orders under {prefix} in {timeout.TotalSeconds:0} s beyond the {shown.Count} the table showed: {await _context.Estate.LineFeed.StatusAsync()}");
             }
 
             await Task.Delay(500);
@@ -315,15 +335,15 @@ public sealed partial class DataStewardJourney
 
     /// <summary>
     /// A prefix covering ten order numbers the line feed will open within the next few
-    /// seconds. Each order it opens takes two writes (open, then shipped), and every invalid
-    /// order it sends is refused but still takes a number.
+    /// seconds, and the first of them. Each order it opens takes two writes (open, then
+    /// shipped), and every invalid order it sends is refused but still takes a number.
     /// </summary>
-    private async Task<string> UpcomingOrdersPrefixAsync()
+    private async Task<(string Prefix, int Decade)> UpcomingOrdersAsync()
     {
         var status = await _context.Estate.LineFeed.StatusAsync();
         Assert.That(status.OrdersAttached, Is.True, $"the line feed writes orders: {status}");
         var next = Names.Orders.LineFeedFirstOrder + (int)((status.OrdersWritten + 1) / 2) + (int)status.InvalidOrdersWritten;
         var decade = ((next + 15) / 10) * 10;
-        return "order/" + decade.ToString("D6", System.Globalization.CultureInfo.InvariantCulture)[..5];
+        return ("order/" + decade.ToString("D6", System.Globalization.CultureInfo.InvariantCulture)[..5], decade);
     }
 }

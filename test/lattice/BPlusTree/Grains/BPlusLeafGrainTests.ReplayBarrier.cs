@@ -230,7 +230,10 @@ public partial class BPlusLeafGrainTests
         /// structurally or only by the goodwill of every await on the replay path.
         /// </param>
         /// <param name="onHeadRead">Runs in the replay's own flow at each WAL head read.</param>
-        internal WedgedReplayLeaf(bool honoursCancellation = true, Action? onHeadRead = null)
+        internal WedgedReplayLeaf(
+            bool honoursCancellation = true,
+            Action? onHeadRead = null,
+            Action<LatticeOptions>? configureOptions = null)
         {
             var coord = Substitute.For<ILeafReplayCoordinatorGrain>();
             coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(call =>
@@ -255,7 +258,8 @@ public partial class BPlusLeafGrainTests
             State = new FakePersistentState<LeafNodeState>();
             State.State.TreeId = BarrierTreeId;
 
-            (Grain, _) = BuildResumableLeaf(State, coord, snapshots, reclassifyEveryN: 1);
+            (Grain, _) = BuildResumableLeaf(
+                State, coord, snapshots, reclassifyEveryN: 1, configureOptions: configureOptions);
         }
 
         internal BPlusLeafGrain Grain { get; }

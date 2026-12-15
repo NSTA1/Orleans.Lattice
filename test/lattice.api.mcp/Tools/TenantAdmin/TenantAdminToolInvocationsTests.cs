@@ -225,7 +225,7 @@ public sealed class TenantAdminToolInvocationsTests
                 async () => await TenantAdminToolInvocations.AuthorizeAllowedRegionsAsync(null!, "acme", [], CancellationToken.None),
                 Throws.ArgumentNullException);
             Assert.That(
-                async () => await TenantAdminToolInvocations.SetResidencyAsync(null!, "acme", [], CancellationToken.None),
+                async () => await TenantAdminToolInvocations.SetResidencyAsync(null!, "acme", [], false, CancellationToken.None),
                 Throws.ArgumentNullException);
             Assert.That(
                 async () => await TenantAdminToolInvocations.GetTenantRegionStatusAsync(null!, "acme", CancellationToken.None),
@@ -259,10 +259,10 @@ public sealed class TenantAdminToolInvocationsTests
     }
 
     [Test]
-    public async Task Set_residency_delegates_to_the_region_facade_and_stringifies_the_row_status()
+    public async Task Set_residency_delegates_to_the_region_facade_with_the_stranding_override_and_stringifies_the_row_status()
     {
         var regionAdmin = Substitute.For<ILatticeTenantRegionAdmin>();
-        regionAdmin.SetResidencyAsync("acme", Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+        regionAdmin.SetResidencyAsync("acme", Arg.Any<IReadOnlyCollection<string>>(), true, Arg.Any<CancellationToken>())
             .Returns(new TenantResidencyChangeResult
             {
                 TenantId = "acme",
@@ -280,7 +280,7 @@ public sealed class TenantAdminToolInvocationsTests
             });
 
         var result = await TenantAdminToolInvocations.SetResidencyAsync(
-            regionAdmin, "acme", ["ap-south"], CancellationToken.None);
+            regionAdmin, "acme", ["ap-south"], true, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -328,7 +328,7 @@ public sealed class TenantAdminToolInvocationsTests
         var regionAdmin = Substitute.For<ILatticeTenantRegionAdmin>();
         regionAdmin.AuthorizeAllowedRegionsAsync(Arg.Any<string>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
             .Returns<Task<TenantRegionAuthorizationResult>>(_ => throw new LatticeAuthorizationDeniedException());
-        regionAdmin.SetResidencyAsync(Arg.Any<string>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+        regionAdmin.SetResidencyAsync(Arg.Any<string>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns<Task<TenantResidencyChangeResult>>(_ => throw new LatticeAuthorizationDeniedException());
         regionAdmin.GetTenantRegionStatusAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns<Task<TenantRegionStatusReport>>(_ => throw new LatticeAuthorizationDeniedException());
@@ -339,7 +339,7 @@ public sealed class TenantAdminToolInvocationsTests
                 async () => await TenantAdminToolInvocations.AuthorizeAllowedRegionsAsync(regionAdmin, "acme", [], CancellationToken.None),
                 Throws.TypeOf<LatticeAuthorizationDeniedException>());
             Assert.That(
-                async () => await TenantAdminToolInvocations.SetResidencyAsync(regionAdmin, "acme", [], CancellationToken.None),
+                async () => await TenantAdminToolInvocations.SetResidencyAsync(regionAdmin, "acme", [], false, CancellationToken.None),
                 Throws.TypeOf<LatticeAuthorizationDeniedException>());
             Assert.That(
                 async () => await TenantAdminToolInvocations.GetTenantRegionStatusAsync(regionAdmin, "acme", CancellationToken.None),

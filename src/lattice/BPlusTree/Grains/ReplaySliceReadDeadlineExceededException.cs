@@ -3,13 +3,17 @@ using System;
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
-/// A starvation drive's slice read did not answer within its per-read deadline
-/// (issue #6007), so the drive gives it up before the cluster response timeout
-/// would surface it as a raw <see cref="TimeoutException"/>.
+/// A replay slice read did not answer within its per-read deadline, so the
+/// replay gives it up before the cluster response timeout would surface it as a
+/// raw <see cref="TimeoutException"/>. Raised by a starvation drive (issue
+/// #6007) and by a request-driven replay behind the leaf's replay barrier
+/// (issue #6447).
 /// </summary>
 /// <remarks>
-/// Internal and never serialized: it is raised and caught inside one drive and
-/// must never escape a grain method. It derives directly from
+/// Internal and never serialized: a starvation drive catches it inside the
+/// drive, and the replay barrier translates it into a retriable
+/// <see cref="LatticeSaturatedException"/> for every waiting request, so it must
+/// never escape a grain method. It derives directly from
 /// <see cref="Exception"/>, not from <see cref="OperationCanceledException"/>
 /// or <see cref="TimeoutException"/>, so no catch filter written for those can
 /// absorb it on the way out of the replay.

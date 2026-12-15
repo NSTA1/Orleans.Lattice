@@ -222,10 +222,18 @@ public sealed class HostedClientProvenanceGapIntegrationTests
             return null;
         }
 
+        // Only the probe call itself, ApplyCrdtDeltaAsync, is recorded. Issue #6452:
+        // other calls into the same shard-root activation (activation readiness,
+        // leaf live-checkpoint, metrics and split callbacks, maintenance) are
+        // grain-sourced, and recording them let one overwrite, or precede, the
+        // probe's observation with a null SourceKey and no seeded capability.
         public async Task Invoke(IIncomingGrainCallContext context)
         {
             var key = context.TargetId.Key.ToString();
-            if (context.Grain is not IShardRootGrain || key is null || !key.StartsWith(KeyPrefix, StringComparison.Ordinal))
+            if (context.Grain is not IShardRootGrain
+                || key is null
+                || !key.StartsWith(KeyPrefix, StringComparison.Ordinal)
+                || context.InterfaceMethod?.Name != nameof(IShardRootGrain.ApplyCrdtDeltaAsync))
             {
                 await context.Invoke();
                 return;

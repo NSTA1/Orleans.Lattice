@@ -137,9 +137,17 @@ siloBuilder.ConfigureLatticeTenancy(options =>
   `t/{tenantId}/{name}`, and the gate enforces ownership with a cheap ordinal
   prefix check - the same shape as the existing `_lattice_` / `sys-` reserved
   namespaces. The tenant prefix is a third reserved namespace with its own
-  user-write guard on the `ILattice` mutation surface: a user-origin write there
-  may name a `t/` id only when the id's structural owner is the caller's own active
-  tenant - which is exactly what the facades compose. Reads are not guarded: a read
+  user-write guard on the `ILattice` mutation surface (tree administration applies
+  the same rule): a user-origin write there may name a `t/` id whose structural owner
+  is the caller's own active tenant - which is exactly what the facades compose. A
+  well-formed id owned by another tenant is a cross-tenant write, not a namespace
+  misuse: it is passed on to the access gate, which admits it only when the owning
+  tenant has issued the active tenant an Active delegated grant carrying the
+  requested operation. A crossing no tenant gate can decide (tenancy not registered,
+  no real access gate, or the gate bypassed) is refused fail-closed with
+  `LatticeAuthorizationDeniedException`. A malformed `t/` id, or a `t/` id named
+  with no active tenant, is still rejected as a reserved-namespace misuse. Reads
+  are not guarded: a read
   naming another tenant's `t/` id reaches the access gate, which refuses the
   crossing unless a cross-tenant grant (or a platform-operator scope) authorizes
   it. A grant's scope is matched against that full `t/{owner}/...` id, so a grant
@@ -785,6 +793,13 @@ Enforced by `ILatticeTenantRegionAdmin` and never bypassed by a transport bindin
   the allowed set is refused with `TenantRegionNotAllowedException`.
 - **The last resident region can never be removed.** Narrowing residency to the empty
   set is refused with `TenantLastRegionException`.
+- **A drain never silently strands a tree.** Removing an `Online` region while the
+  tenant owns trees not enrolled for replication is refused with
+  `TenantDrainStrandsTreesException`, which names those trees, unless the caller passes
+  the explicit `allowStrandingUnenrolledTrees` override. Backfill copies only enrolled
+  trees, so an unenrolled tree has no other region to serve it. The check runs
+  where the region backfill service is registered, which `AddLatticeTenantAdminApi`
+  does.
 - **A region a tenant is still resident in cannot be revoked.** Drain it with
   `SetResidencyAsync` first, then revoke it with `AuthorizeAllowedRegionsAsync`.
 - **An unknown tenant fails closed** on every operation: with

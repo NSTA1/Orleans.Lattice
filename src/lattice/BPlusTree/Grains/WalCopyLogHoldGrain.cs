@@ -37,13 +37,11 @@ internal sealed class WalCopyLogHoldGrain(
 
         if (!state.State.Holding)
         {
+            // Held even when nothing reads the source yet (#6583): a consumer that
+            // starts while the copy is built - a replication shipper activated after
+            // a concurrent bootstrap - binds straight to the copy and reads its log
+            // from the start, so a trim before it registers forces a peer re-seed.
             var consumers = await ReadLiveConsumersAsync(sourcePhysicalTreeId);
-            if (consumers.Count == 0)
-            {
-                // Nothing reads the source by offset, so nothing will re-read the copy's
-                // log from its start: no hold.
-                return false;
-            }
 
             // Registered before the state that answers for it is written, so a GC
             // pass that sees the registration and finds the state not yet holding
@@ -126,10 +124,14 @@ internal sealed class WalCopyLogHoldGrain(
         return true;
     }
 
-    /// <summary>Whether the hold lapsed, or the copy is published and every recorded consumer registered on it.</summary>
+    /// <summary>
+    /// Whether the hold lapsed, or the copy is published and the consumers it
+    /// waits for registered on it: every recorded consumer, or, when none was
+    /// recorded, any consumer other than this hold.
+    /// </summary>
     private async Task<bool> HasEndedAsync() =>
         NowTicks >= state.State.ExpiresAtUtcTicks
-        || (state.State.Published && await AllConsumersRegisteredOnCopyAsync());
+        || (state.State.Published && await ConsumersRegisteredOnCopyAsync());
 
     /// <summary>
     /// The offset consumers of <paramref name="sourcePhysicalTreeId"/> that still
@@ -169,9 +171,22 @@ internal sealed class WalCopyLogHoldGrain(
         return live;
     }
 
-    private async Task<bool> AllConsumersRegisteredOnCopyAsync()
+    private async Task<bool> ConsumersRegisteredOnCopyAsync()
     {
         var registered = await grainFactory.GetGrain<IWalOffsetConsumerRegistryGrain>(CopyTreeId).GetConsumersAsync();
+        if (state.State.Consumers.Count == 0)
+        {
+            foreach (var consumer in registered)
+            {
+                if (consumer != context.GrainId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         foreach (var consumer in state.State.Consumers)
         {
             if (!registered.Contains(consumer))

@@ -85,6 +85,60 @@ public sealed class MyTenantPageTests : TenancyTestContext
     }
 
     [Test]
+    public void A_suspended_tenants_own_admin_is_shown_the_suspension_although_the_admin_listing_refuses_it()
+    {
+        // Issue #6414: the cluster refuses the admin-subject listing for a suspended
+        // tenant, so the only proof of standing is the self-service read of the
+        // caller's own tenant, which core now answers for its admins.
+        UseTenancyAs(isOperator: false);
+        Cluster.Tenants["acme"].Status = TenantLifecycleStatus.Suspended;
+        Cluster.Fail(nameof(FakeTenancyCluster.ListAdminSubjectsAsync), FakeTenancyCluster.Denied());
+
+        var cut = RenderAt<MyTenantPage>("t/acme/tenancy");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("h1").TextContent, Is.EqualTo("acme"));
+            Assert.That(cut.FindAll("p.lt-tenancy-note").Select(note => note.TextContent), Has.Some.Contains("This tenant is suspended"));
+        });
+    }
+
+    [Test]
+    public async Task The_cluster_answering_a_suspended_own_tenant_is_proof_of_standing()
+    {
+        UseTenancyAs(isOperator: false);
+        Cluster.Tenants["acme"].Status = TenantLifecycleStatus.Suspended;
+        Cluster.Fail(nameof(FakeTenancyCluster.ListAdminSubjectsAsync), FakeTenancyCluster.Denied());
+
+        var standing = await Catalog.GetStandingAsync(CancellationToken.None);
+
+        Assert.That(standing.MaySee, Is.True);
+    }
+
+    [Test]
+    public async Task A_suspended_tenant_that_is_not_the_callers_own_gives_no_standing()
+    {
+        UseTenancyAs("globex", isOperator: false);
+        Cluster.WithTenant("globex", TenantLifecycleStatus.Suspended, admins: ["someone@else"]);
+        Cluster.Fail(nameof(FakeTenancyCluster.ListAdminSubjectsAsync), FakeTenancyCluster.Denied());
+
+        var standing = await Catalog.GetStandingAsync(CancellationToken.None);
+
+        Assert.That(standing.MaySee, Is.False);
+    }
+
+    [Test]
+    public async Task Without_the_listing_an_active_own_tenant_gives_no_standing()
+    {
+        UseTenancyAs(isOperator: false);
+        Cluster.Fail(nameof(FakeTenancyCluster.ListAdminSubjectsAsync), FakeTenancyCluster.Denied());
+
+        var standing = await Catalog.GetStandingAsync(CancellationToken.None);
+
+        Assert.That(standing.MaySee, Is.False);
+    }
+
+    [Test]
     [TestCase("members", "Members", "Admin subjects")]
     [TestCase("quota", "Quota", "Quota")]
     [TestCase("regions", "Regions", "Regions")]

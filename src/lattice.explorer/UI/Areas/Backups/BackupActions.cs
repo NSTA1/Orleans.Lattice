@@ -3,6 +3,7 @@ using Orleans.Lattice.Api.Backup;
 using Orleans.Lattice.Backup;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.Explorer.UI.Areas.Cluster;
+using Orleans.Lattice.Explorer.UI.Navigation;
 using Orleans.Lattice.Explorer.UI.Transport;
 
 namespace Orleans.Lattice.Explorer.UI.Areas.Backups;
@@ -184,13 +185,42 @@ internal sealed class BackupActions
             {
                 await RequireAsync(scope, static capabilities => capabilities.CanRestore, cancellationToken).ConfigureAwait(false);
                 operation.Advance(1);
-                await _control.RevertRestoreAsync(result, cancellationToken).ConfigureAwait(false);
+                await RevertWithRetryAsync(result, cancellationToken).ConfigureAwait(false);
                 _treeChanges?.Changed();
                 operation.Report(links: [new BackupOperationLink("The reverted restore", BackupsAddresses.Operation(restoreOperationId))]);
                 operation.Succeed("Reverted " + target.Name + " to the tree it held before the restore.");
             },
             reverts: restoreOperationId);
     }
+
+    /// <summary>How many times a revert is attempted when the cluster does not answer.</summary>
+    internal const int RevertAttempts = 3;
+
+    /// <summary>The pause before re-attempting a revert the cluster did not answer; tests shorten it.</summary>
+    internal TimeSpan RevertRetryDelay { get; init; } = TimeSpan.FromSeconds(2);
+
+    // A revert is idempotent server-side (it re-enters its own alias reservation and
+    // skips steps already applied), so a transient fault - a silo timing out a
+    // per-shard step under load - is retried a bounded number of times rather than
+    // failing the operation and leaving the reservation held until a manual retry.
+    private async Task RevertWithRetryAsync(LatticeRestoreResult result, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await _control.RevertRestoreAsync(result, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception exception) when (attempt < RevertAttempts
+                && !cancellationToken.IsCancellationRequested
+                && AreaProbeFaults.IsTransient(exception))
+            {
+                await Task.Delay(RevertRetryDelay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
     /// <summary>
     /// Starts rebuilding the catalogue from the backup store on the cluster (#4125),
     /// handing off to the cluster's operation. The server authorizes it with the

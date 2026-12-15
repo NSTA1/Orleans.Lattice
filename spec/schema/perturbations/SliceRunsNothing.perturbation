@@ -6,13 +6,11 @@ DETECTORS: LatticeSchemaRemediationGrainTests.RunSliceAsync_processes_one_bounde
 SUMMARY: a slice call runs no slice
 
 --- FIND
-    public async Task<SchemaRemediationSlice> RunSliceAsync()
-    {
-        EnsureControlPlaneOrigin();
-        await RunSliceCoreAsync();
+        if (_sliceInFlight is null)
+        {
+            var slice = RunSliceCoreAsync();
 --- REPLACE
-    public async Task<SchemaRemediationSlice> RunSliceAsync()
-    {
-        EnsureControlPlaneOrigin();
-        await Task.CompletedTask;
+        if (_sliceInFlight is null)
+        {
+            var slice = Task.CompletedTask;
 --- END

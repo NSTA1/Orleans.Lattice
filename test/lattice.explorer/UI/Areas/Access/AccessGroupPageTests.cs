@@ -335,6 +335,46 @@ public sealed class AccessGroupPageTests : AccessTestContext
         Assert.That(Members(cut), Is.EqualTo(new[] { "alice" }));
     }
 
+    // #6574: under cluster load the effective-permissions read stalled and then timed out,
+    // and the whole page waited on it and then failed, so the members never showed.
+    [Test]
+    public void The_members_show_while_the_related_reads_are_still_answering()
+    {
+        Admin.WithGroup("ops", "Operations", "alice", "bob");
+        var permissions = Admin.Hold(nameof(FakeAuthAdmin.EffectivePermissionsAsync));
+
+        var cut = RenderAt<AccessGroupPage>("access/groups/ops");
+
+        cut.WaitUntil(() => Assert.That(Members(cut), Is.EqualTo(new[] { "alice", "bob" })));
+        Assert.That(cut.Markup, Does.Contain("Loading the rules that apply to this group"));
+
+        permissions.SetResult();
+        cut.WaitUntil(() => Assert.That(cut.Markup, Does.Not.Contain("Loading the rules that apply to this group")));
+    }
+
+    [TestCase(nameof(FakeAuthAdmin.EffectivePermissionsAsync))]
+    [TestCase(nameof(FakeAuthAdmin.ListSubjectGroupsAsync))]
+    public void A_failed_related_read_keeps_the_members_and_can_be_read_again(string method)
+    {
+        Admin.WithGroup("ops", "Operations", "alice").WithGroup("staff", "Staff", "ops");
+        Admin.Fail(method, new TimeoutException("timed out"));
+
+        var cut = RenderAt<AccessGroupPage>("access/groups/ops");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Members(cut), Is.EqualTo(new[] { "alice" }));
+            Assert.That(cut.Markup, Does.Contain("could not be read."));
+        });
+        Assert.That(cut.Markup, Does.Not.Contain("The group could not be read"));
+
+        Admin.Heal(method);
+        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Read again").Click();
+
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-access-links a").GetAttribute("href"), Is.EqualTo("access/groups/staff")));
+        Assert.That(Members(cut), Is.EqualTo(new[] { "alice" }));
+    }
+
     /// <summary>
     /// Whether <paramref name="stale"/> holds within a second of the previous group's read
     /// answering. That load resumes on a later turn of the renderer, which no single barrier

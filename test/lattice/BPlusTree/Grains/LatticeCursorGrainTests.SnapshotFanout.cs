@@ -486,6 +486,67 @@ public partial class LatticeCursorGrainTests
         }, "Raw metadata is only well-defined against a pinned point-in-time cut.");
     }
 
+    // --- Resumable raw-entry drain (issues #6352, #6357) ---
+
+    [Test]
+    public async Task NextRawEntriesAfterAsync_rereads_from_the_callers_key_after_a_lost_page()
+    {
+        // The grain persists its position before replying, so a page whose response
+        // was lost has already advanced the cursor. Re-asking from the key the
+        // caller actually received must re-read that page, not skip it.
+        var token = Guid.NewGuid();
+        var (grain, state, factory) = CreateSnapshotGrain();
+        var leaf = WireRawShard(factory, token, 0, [RawEntry("a"), RawEntry("b"), RawEntry("c")]);
+
+        await grain.OpenSnapshotAsync(
+            TreeId, SnapshotSpec(LatticeCursorKind.Entries), MakeTokenCoordinate(token, (0, 0)));
+        await grain.NextRawEntriesAfterAsync(null, 2);
+        await grain.NextRawEntriesAfterAsync("b", 2);
+        Assert.That(state.State.LastYieldedKey, Is.EqualTo("b"));
+
+        var replay = await grain.NextRawEntriesAfterAsync("a", 2);
+
+        Assert.That(replay.ContinuationKey, Is.Not.Null);
+        await leaf.Received(1).GetRawEntriesAsync(
+            "a\0", Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<string?>(),
+            Arg.Any<int>(), Arg.Any<LatticePredicateNode?>(), Arg.Any<bool>());
+    }
+
+    [Test]
+    public async Task NextRawEntriesAfterAsync_reopens_a_cursor_exhausted_by_a_lost_final_page()
+    {
+        var token = Guid.NewGuid();
+        var (grain, state, factory) = CreateSnapshotGrain();
+        WireRawShard(factory, token, 0, [RawEntry("a")]);
+
+        await grain.OpenSnapshotAsync(
+            TreeId, SnapshotSpec(LatticeCursorKind.Entries), MakeTokenCoordinate(token, (0, 0)));
+        var lost = await grain.NextRawEntriesAfterAsync(null, 10);
+        Assert.That(state.State.Phase, Is.EqualTo(LatticeCursorPhase.Exhausted));
+
+        var replay = await grain.NextRawEntriesAfterAsync(null, 10);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lost.ContinuationKey, Is.EqualTo("a"));
+            Assert.That(replay.Entries.Select(e => e.Key), Is.EqualTo(new[] { "a" }).AsCollection,
+                "A retry of the final page must re-yield it rather than report an empty exhausted cursor.");
+            Assert.That(replay.HasMore, Is.False);
+        });
+    }
+
+    [Test]
+    public void NextRawEntriesAfterAsync_rejects_a_non_snapshot_cursor()
+    {
+        var (grain, _, _) = CreateSnapshotGrain();
+
+        Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await grain.OpenAsync(TreeId, new LatticeCursorSpec { Kind = LatticeCursorKind.Entries });
+            await grain.NextRawEntriesAfterAsync(null, 10);
+        });
+    }
+
     // --- Legacy from-zero coordinate: coordinate-hash snapshot-leaf key ---
 
     /// <summary>

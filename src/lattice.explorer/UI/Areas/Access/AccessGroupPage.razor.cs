@@ -26,6 +26,8 @@ public partial class AccessGroupPage : IDisposable
     private IReadOnlyList<LatticeAuthorizationRule> _rules = [];
     private HashSet<string> _knownGroups = new(StringComparer.Ordinal);
     private AccessFailure? _failure;
+    private AccessFailure? _relatedFailure;
+    private bool _relatedLoading;
     private AccessModelDescriptor? _model;
     private string _displayName = string.Empty;
     private string? _displayNameError;
@@ -117,9 +119,6 @@ public partial class AccessGroupPage : IDisposable
             }
 
             var members = await Catalog.Admin.ListGroupMembersAsync(groupId, load).ConfigureAwait(true);
-            var parents = await Catalog.Admin.ListSubjectGroupsAsync(groupId, load).ConfigureAwait(true);
-            var permissions = await Catalog.Admin.EffectivePermissionsAsync(groupId, LatticeSubjectSelectorKind.Group, load).ConfigureAwait(true);
-            var known = await Catalog.GetGroupsAsync(CancellationToken.None).ConfigureAwait(true);
             if (load.IsCancellationRequested)
             {
                 return;
@@ -128,9 +127,49 @@ public partial class AccessGroupPage : IDisposable
             _group = group;
             _displayName = group.DisplayName ?? string.Empty;
             _members = [.. members];
-            _parents = parents;
-            _rules = AccessRuleFormat.InPrecedenceOrder(permissions.Rules);
-            _knownGroups = known.Select(entry => entry.GroupId).ToHashSet(StringComparer.Ordinal);
+        }
+        catch (Exception) when (load.IsCancellationRequested)
+        {
+            // Superseded by the next address's load, or the page was left.
+            return;
+        }
+        catch (Exception exception) when (AccessFailure.From(exception) is { } failure)
+        {
+            _failure = failure;
+            return;
+        }
+
+        // The group and its members are what the page is for: they are shown now,
+        // and the related reads below (the slowest of them resolves effective
+        // permissions) fill in their own sections, or say there that they could
+        // not be read, without taking the members away.
+        StateHasChanged();
+        await LoadRelatedAsync(groupId, load).ConfigureAwait(true);
+    }
+
+    private Task RetryRelatedAsync() =>
+        GroupId is { Length: > 0 } groupId ? LoadRelatedAsync(groupId, _load.Renew()) : Task.CompletedTask;
+
+    private async Task LoadRelatedAsync(string groupId, CancellationToken load)
+    {
+        _relatedFailure = null;
+        _parents = null;
+        _rules = [];
+        _relatedLoading = true;
+        try
+        {
+            var parents = Catalog.Admin.ListSubjectGroupsAsync(groupId, load);
+            var permissions = Catalog.Admin.EffectivePermissionsAsync(groupId, LatticeSubjectSelectorKind.Group, load);
+            var known = Catalog.GetGroupsAsync(CancellationToken.None);
+            await Task.WhenAll(parents, permissions, known).ConfigureAwait(true);
+            if (load.IsCancellationRequested)
+            {
+                return;
+            }
+
+            _parents = parents.Result;
+            _rules = AccessRuleFormat.InPrecedenceOrder(permissions.Result.Rules);
+            _knownGroups = known.Result.Select(entry => entry.GroupId).ToHashSet(StringComparer.Ordinal);
         }
         catch (Exception) when (load.IsCancellationRequested)
         {
@@ -138,7 +177,14 @@ public partial class AccessGroupPage : IDisposable
         }
         catch (Exception exception) when (AccessFailure.From(exception) is { } failure)
         {
-            _failure = failure;
+            _relatedFailure = failure;
+        }
+        finally
+        {
+            if (!load.IsCancellationRequested)
+            {
+                _relatedLoading = false;
+            }
         }
     }
 

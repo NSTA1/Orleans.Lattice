@@ -31,6 +31,13 @@ public sealed partial class AzureTableWalStorageProvider
     /// by later rounds.
     /// </para>
     /// <para>
+    /// The look-ahead starts at one batch and doubles, up to the configured
+    /// concurrency, each time a batch is consumed in full (issue #6779). A reader
+    /// that stops on its first rows - a watermark probe, or a trim scan that breaks
+    /// on its first retained entry - therefore pays for one batch query rather than
+    /// for every batch the window could have fetched ahead.
+    /// </para>
+    /// <para>
     /// A fault or cancellation in one batch surfaces when that batch is reached, and
     /// nothing from a later batch is yielded. Batches still in flight are cancelled
     /// and observed when the enumeration ends, whether by completion, fault or
@@ -66,6 +73,10 @@ public sealed partial class AzureTableWalStorageProvider
         var consumed = 0;
         var plannedExtent = 0L;
 
+        // Issue #6779: the look-ahead ramps from one batch, so a read its caller
+        // stops early does not pay for batches it never consumes.
+        var window = 1;
+
         try
         {
             while (true)
@@ -73,7 +84,7 @@ public sealed partial class AzureTableWalStorageProvider
                 while (!manifestDone
                     && consumed < maxEntries
                     && (inFlight.Count == 0
-                        || (inFlight.Count < concurrency && consumed + plannedExtent < maxEntries)))
+                        || (inFlight.Count < window && consumed + plannedExtent < maxEntries)))
                 {
                     if (!await manifest.MoveNextAsync().ConfigureAwait(false))
                     {
@@ -139,6 +150,8 @@ public sealed partial class AzureTableWalStorageProvider
                 {
                     yield break;
                 }
+
+                window = Math.Min(concurrency, window * 2);
             }
         }
         finally

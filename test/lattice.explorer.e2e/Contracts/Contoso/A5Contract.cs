@@ -49,7 +49,7 @@ public sealed class A5Contract() : ChapterContract("A5")
         var installed = await InstalledAsync(apps);
         if (installed is null)
         {
-            await apps.InstallAsync(new AppInstallRequest
+            await InstallConfirmedAsync(apps, new AppInstallRequest
             {
                 Slug = Apps.TaskBoard,
                 Version = Apps.TaskBoardVersion,
@@ -68,7 +68,7 @@ public sealed class A5Contract() : ChapterContract("A5")
             // vNext appears: the samples source's publisher releases 1.1.0, the version
             // samples-next also offers, so the install upgrades within its own source.
             await context.Estate.PublishAppNextVersionAsync(Apps.SamplesSource);
-            await apps.InstallAsync(new AppInstallRequest
+            await InstallConfirmedAsync(apps, new AppInstallRequest
             {
                 Slug = Apps.TaskBoard,
                 Version = Apps.TaskBoardNextVersion,
@@ -122,6 +122,31 @@ public sealed class A5Contract() : ChapterContract("A5")
     public static async Task<AppSummary?> InstalledAsync(Orleans.Lattice.Api.Apps.Grpc.LatticeAppsApiGrpcClient apps) =>
         (await apps.ListAsync()).Apps.FirstOrDefault(app =>
             app.Slug == Apps.TaskBoard && app.State is not (AppLifecycleState.NotInstalled or AppLifecycleState.Uninstalled));
+
+    /// <summary>
+    /// Installs <paramref name="request"/>, confirming the outcome after a transient failure.
+    /// A DeadlineExceeded leaves the install's outcome unknown, so each retry first waits out a
+    /// run still in flight and checks whether the requested version already landed, rather than
+    /// blindly installing again.
+    /// </summary>
+    private static Task InstallConfirmedAsync(Orleans.Lattice.Api.Apps.Grpc.LatticeAppsApiGrpcClient apps, AppInstallRequest request) =>
+        ContractWait.UntilAsync($"the {request.Slug} {request.Version} install", async () =>
+        {
+            var installed = (await apps.ListAsync()).Apps.FirstOrDefault(app => app.Slug == request.Slug);
+            if (installed?.PendingState is not null)
+            {
+                return false;
+            }
+
+            if (installed is { State: not (AppLifecycleState.NotInstalled or AppLifecycleState.Uninstalled or AppLifecycleState.Failed) }
+                && installed.Version == request.Version)
+            {
+                return true;
+            }
+
+            await apps.InstallAsync(request);
+            return true;
+        });
 
     private static bool SameBindings(ImmutableArray<AppRoleBindingDescriptor> bindings) =>
         bindings.Length == Bindings.Length

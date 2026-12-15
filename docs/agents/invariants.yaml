@@ -1822,6 +1822,7 @@ invariants:
       - "The last resident region is removed."
       - "An allowed region is revoked before the tenant is drained from it."
       - "A non-operator distinguishes unknown tenant from denied tenant."
+      - "A drain leaves a tenant tree that is not enrolled for replication with no resident region serving it, without the explicit override."
     detection_signals:
       - type: exception
         name: "TenantRegionNotAllowedException"
@@ -1829,6 +1830,9 @@ invariants:
       - type: exception
         name: "TenantLastRegionException"
         source: "src/lattice.api.abstractions/TenantAdmin/Model/TenantLastRegionException.cs"
+      - type: exception
+        name: "TenantDrainStrandsTreesException"
+        source: "src/lattice.api.abstractions/TenantAdmin/Model/TenantDrainStrandsTreesException.cs"
       - type: exception
         name: "TenantNotFoundException"
         source: "src/lattice.api.abstractions/TenantAdmin/Model/TenantNotFoundException.cs"
@@ -1842,6 +1846,8 @@ invariants:
         source: "docs/lattice.tenancy/README.md"
       - step: "Keep at least one resident region for every tenant."
         source: "docs/lattice.tenancy/README.md"
+      - step: "Enrol every tenant tree for replication before draining a region; only acknowledge stranding with allowStrandingUnenrolledTrees when losing the named trees is intended."
+        source: "docs/lattice.api.tenantadmin/README.md"
       - step: "Return the generic authorization-denied shape to non-operator callers for unknown tenants."
         source: "docs/lattice.tenancy/README.md"
     sources:
@@ -1965,7 +1971,8 @@ invariants:
       - "A terminal Succeeded, Failed or Cancelled operation later returns Running."
       - "A duplicate start with the same tenant and operation id starts a second runner for the same kind."
       - "A stale completion overwrites a previously recorded terminal outcome."
-      - "A lost runner remains Running after the runner silo is dead or the heartbeat lease lapses."
+      - "A lost runner remains Running after the runner silo is dead, or after the heartbeat lease lapses with the runner silo no longer active."
+      - "An operation whose runner is alive and still reporting is recorded as Failed because a heartbeat arrived after the lease."
     detection_signals:
       - type: status
         name: "LatticeOperationStatus.State"

@@ -280,6 +280,14 @@ check the tree's policy after a superseded remediation. The report ends `DidAbor
 tracked operation records `Failed` with `outcome` = `aborted` and that reason, and
 no `offendingKey`.
 
+A move to the copy a replication bootstrap re-seed published is the exception: the
+re-seed holds the same logical data, so instead of refusing, the remediation
+discards the destination it had built and restarts over that copy, keeping its
+operation id and alias reservation. A dry run or build notices the move at its next
+slice rather than waiting for cutover. A restart during the dry run repeats the dry
+run; a restart once the dry run has passed goes straight back to the build, which
+rewrites and revalidates every value it copies.
+
 The build copies at the logical level and does not shadow-forward writes that land
 on the source while it runs, so run a remediation while the tree is
 write-quiescent: a write accepted after the dry-run scan but before cutover is not
@@ -309,15 +317,28 @@ nothing further.
 
 `RemediateAsync` drives the remediation to a terminal state before it returns its
 `LatticeSchemaRemediationReport`, one slice per call into the cluster, so no single
-call runs for the whole remediation. A slice reads and writes in chunks of 32 values:
+call runs for the whole remediation. A slice reads and writes in chunks of up to 32
+values:
 it point-reads a chunk, rewrites and revalidates each value, and writes the chunk to
 the copy in one batched call, so it reads no further than it writes and each value is
 read once per phase however slow the copy is to write. A slice is bounded by time as
 well as by value count: once it has run for 10 seconds it stops after the chunk in hand
-and returns, well inside Orleans' default 30-second grain call timeout. A slice call that still times out on a
+and returns, well inside Orleans' default 30-second grain call timeout. A build
+whose batched write to the copy times out on a saturated log halves its chunk, down
+to a single value, and each batch that lands doubles it back towards 32. The call
+into the cluster waits at most 5 seconds on its slice and then returns the progress
+recorded so far, leaving the slice running for the next call to pick up, and
+discarding a partial destination is started without being awaited, so neither a
+slow write nor a slow discard holds the remediation's coordinator. A slice call that still times out on a
 loaded cluster is retried from the slice's recorded cursor rather than failing the
-run, so a value is never written twice; only five timeouts in a row fail it, with the
-last timeout as the cause. To start one without waiting, and to follow
+run, so a value is never written twice; only five timeouts in a row with no progress
+between them fail it, with the last timeout as the cause, and a cancellation the
+caller did not request counts as a timeout. A slice that storage refuses under
+saturation is retried from its cursor after a backoff (1, 2, 5, then every 10
+seconds), and eight such refusals in a row fail the run with the refusal. A slice
+that finds a replication bootstrap copy holding the tree waits for that copy on the
+same backoff, counted against neither budget; a tracked operation reports the phase
+`WaitingForAliasOperation` while it waits. To start one without waiting, and to follow
 its phase and values processed or cancel it before cutover, use the
 [schema operations](../lattice.api.schema/operations.md) of the control facade.
 Poll a running or last-known remediation with

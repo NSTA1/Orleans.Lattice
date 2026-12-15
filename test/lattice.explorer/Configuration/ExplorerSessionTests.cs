@@ -90,6 +90,26 @@ public class ExplorerSessionTests
     }
 
     [Test]
+    public async Task InitializeAsync_does_not_wait_for_the_endpoint_to_answer()
+    {
+        // Issue #6594: initialisation awaited the connection's first probe, which
+        // has no deadline, so a busy cluster held the shell on its loading skeleton.
+        var store = Substitute.For<IExplorerConfigStore>();
+        store.LoadAsync(Arg.Any<CancellationToken>()).Returns(ValidConfig());
+        var connection = Substitute.For<ILatticeStateConnection>();
+        var probe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ConfigureAsync(Arg.Any<LatticeConnectionSettings>(), Arg.Any<CancellationToken>()).Returns(probe.Task);
+        var session = new ExplorerSession(store, connection);
+
+        var initialize = session.InitializeAsync();
+
+        Assert.That(initialize.IsCompletedSuccessfully, Is.True, "initialisation waited for the endpoint's first answer");
+        Assert.That(await initialize, Is.True);
+        await connection.Received(1).ConfigureAsync(Arg.Any<LatticeConnectionSettings>(), Arg.Any<CancellationToken>());
+        probe.SetResult();
+    }
+
+    [Test]
     public async Task InitializeAsync_IsIdempotent()
     {
         var store = Substitute.For<IExplorerConfigStore>();

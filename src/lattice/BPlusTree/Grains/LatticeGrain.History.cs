@@ -25,6 +25,13 @@ internal sealed partial class LatticeGrain
     /// </summary>
     internal static readonly TimeSpan DurableHistoryViewMissTtl = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long the first page of a history-view read waits for the view to apply
+    /// every source write committed before the read (#6705). Best effort: when it
+    /// elapses the read serves what the view already holds.
+    /// </summary>
+    internal static readonly TimeSpan HistoryViewCatchUpTimeout = TimeSpan.FromSeconds(2);
+
     private long _durableHistoryViewMissUntil;
 
     // The durable record last resolved to this tree's history view, and what it
@@ -208,6 +215,11 @@ internal sealed partial class LatticeGrain
         var codec = services.GetRequiredService<HistoryRowCodec>();
         var maintainer = grainFactory.GetGrain<IViewMaintainerGrain>(registration.ViewName);
 
+        if (continuation is null)
+        {
+            await CatchUpHistoryViewAsync(maintainer, registration.ViewName, cancellationToken);
+        }
+
         var (startInclusive, endExclusive) = reverse
             ? EntryHistoryReader.ResolveReverseViewScanWindow(key, fromHlc, toHlc, continuation)
             : EntryHistoryReader.ResolveViewScanWindow(key, fromHlc, continuation);
@@ -277,6 +289,51 @@ internal sealed partial class LatticeGrain
             EarliestAvailable = HybridLogicalClock.Zero,
             Source = EntryHistorySource.View,
         };
+    }
+
+    /// <summary>
+    /// Drives the history view's maintainer to apply every source write committed
+    /// before this read, bounded by <see cref="HistoryViewCatchUpTimeout"/> (#6705).
+    /// </summary>
+    /// <remarks>
+    /// The maintainer's own timer drain runs in the <see cref="LatticeReplayAdmissionClass.Bulk"/>
+    /// replay admission class (#6596), which yields to foreground replays and can be
+    /// refused outright while they hold the gate. A reader relying on that drain alone
+    /// could then see an empty timeline for writes it had just made, for as long as the
+    /// foreground load lasted. The barrier drains under the caller's admission class,
+    /// so a foreground read is admitted as foreground work. Only the first page waits:
+    /// a continuation page resumes a timeline the first page already caught up.
+    /// A barrier that times out, is refused (<see cref="LatticeSaturatedException"/> is an
+    /// <see cref="InvalidOperationException"/>), or does not apply (a ShipView consumer,
+    /// which never drains locally) leaves the read to serve what the view holds.
+    /// The barrier is a non-interleaved maintainer turn, so concurrent readers each
+    /// issuing their own would queue behind one another (#6714); where the silo
+    /// registers a <see cref="HistoryViewCatchUpCoalescer"/> they share barriers
+    /// issued after they arrived instead, partitioned by admission class, each still
+    /// bounded by <see cref="HistoryViewCatchUpTimeout"/>.
+    /// </remarks>
+    private async Task CatchUpHistoryViewAsync(
+        IViewMaintainerGrain maintainer,
+        string viewName,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (HistoryViewCatchUpCoalescer is { } coalescer)
+            {
+                await coalescer.WaitForSourceHeadAsync(viewName, HistoryViewCatchUpTimeout, cancellationToken);
+            }
+            else
+            {
+                await maintainer.WaitForSourceHeadAsync(HistoryViewCatchUpTimeout, cancellationToken);
+            }
+        }
+        catch (Exception ex) when (
+            ex is TimeoutException or InvalidOperationException
+            && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogDebug(ex, "History view '{ViewName}' did not catch up before the read; serving its current rows.", viewName);
+        }
     }
 
     /// <summary>
@@ -362,22 +419,17 @@ internal sealed partial class LatticeGrain
 
         var revisions = new List<EntryRevision>(Math.Min(effectiveLimit, 16));
         string? continuationOut = null;
-        var earliest = HybridLogicalClock.Zero;
-        var earliestResolved = false;
+        var earliest = truncated
+            ? await ReadEarliestRetainedAsync(reader, physicalTreeId, partition, cancellationToken)
+            : HybridLogicalClock.Zero;
         var reported = new HashSet<HybridLogicalClock>();
 
-        // Every page reads from the trim point, so its first readable entry is
-        // the oldest one on the partition, and the records an earlier page
-        // covered are seen again to collapse their replays (see remarks).
-        await foreach (var (offset, mutation) in reader
-            .ReadAsync(physicalTreeId, partition, -1, cancellationToken))
+        // Every page reads the key's records from the trim point, so the records
+        // an earlier page covered are seen again to collapse their replays (see
+        // remarks).
+        await foreach (var (offset, mutation) in ReadKeyRecordsAsync(
+            reader, physicalTreeId, partition, key, long.MaxValue, cancellationToken))
         {
-            if (!earliestResolved)
-            {
-                earliest = mutation.Timestamp;
-                earliestResolved = true;
-            }
-
             if (!EntryHistoryReader.WalMutationMatchesKey(mutation, key))
             {
                 continue;
@@ -415,14 +467,76 @@ internal sealed partial class LatticeGrain
     }
 
     /// <summary>
+    /// Reads the records of the retained window up to
+    /// <paramref name="toOffsetInclusive"/> that can be revisions of
+    /// <paramref name="key"/>, from the trim point. The exact-key filter is pushed
+    /// down to storage, so the point writes of every other key on the partition are
+    /// neither decoded nor shipped to this activation; range deletes and other
+    /// records whose ownership is not a single key still arrive, as does one
+    /// routing-only marker for a trailing excluded record, and the caller's
+    /// <see cref="EntryHistoryReader.WalMutationMatchesKey"/> check rejects the
+    /// ones that are not revisions of the key. An unfiltered read here cost the
+    /// whole retained partition on every page, which on a partition shared with a
+    /// high-rate writer outgrew the grain call timeout (issue #6623).
+    /// </summary>
+    private static IAsyncEnumerable<(long Offset, LatticeMutation Mutation)> ReadKeyRecordsAsync(
+        ICommitLogReader reader,
+        string physicalTreeId,
+        int partition,
+        string key,
+        long toOffsetInclusive,
+        CancellationToken cancellationToken) =>
+        reader.ReadFilteredAsync(
+            physicalTreeId,
+            partition,
+            -1,
+            toOffsetInclusive,
+            int.MaxValue,
+            new WalKeyFilter(key, key + "\0"),
+            cancellationToken);
+
+    /// <summary>
+    /// The clock of the oldest still-readable record on the partition, whatever its
+    /// key: the point history was trimmed at. Examines a single record.
+    /// </summary>
+    private static async Task<HybridLogicalClock> ReadEarliestRetainedAsync(
+        ICommitLogReader reader,
+        string physicalTreeId,
+        int partition,
+        CancellationToken cancellationToken)
+    {
+        await foreach (var (_, mutation) in reader.ReadFilteredAsync(
+            physicalTreeId, partition, -1, long.MaxValue, 1, default, cancellationToken))
+        {
+            return mutation.Timestamp;
+        }
+
+        return HybridLogicalClock.Zero;
+    }
+
+    /// <summary>First backward window a reverse history page reads, in WAL offsets.</summary>
+    internal const int ReverseHistoryInitialWindow = 256;
+
+    /// <summary>Largest backward window a reverse history page reads in one step.</summary>
+    internal const int ReverseHistoryMaxWindow = 65_536;
+
+    /// <summary>
     /// Newest-first counterpart of <see cref="ScanWalWindowAsync"/>. The continuation
     /// is the exclusive upper offset bound: the oldest offset an earlier reverse page
-    /// returned. The log is only readable forwards, so the page makes the same single
-    /// pass from the trim point, applying the same first-record collapse, and keeps
-    /// only the newest <paramref name="effectiveLimit"/> eligible revisions below the
-    /// bound in a bounded buffer, so memory stays proportional to the page and not to
-    /// the key's history.
+    /// returned. The page reads bounded windows backwards from the head (or the
+    /// bound), doubling each window, and stops as soon as it holds one eligible
+    /// revision more than <paramref name="effectiveLimit"/> or reaches the trim
+    /// point. It applies the same clock collapse as the forward scan, placing each
+    /// revision at the lowest offset read. Reading every page from the trim point
+    /// cost the whole retained partition per page, which outgrew the grain call
+    /// timeout while trimming lagged under load (issue #6681).
     /// </summary>
+    /// <remarks>
+    /// A revision is placed at its first record among the windows read, so a page
+    /// that stops early places a revision whose only read record is a replay at
+    /// that replay. This is the price of not reading the whole retained window; the
+    /// forward scan remains exact.
+    /// </remarks>
     private async Task<EntryHistoryPage> ScanWalWindowReverseAsync(
         string key,
         HybridLogicalClock? fromHlc,
@@ -461,64 +575,66 @@ internal sealed partial class LatticeGrain
             toOffsetExclusive = parsed;
         }
 
-        // Oldest-first window of the newest eligible revisions met so far; once full,
-        // each newer one evicts the oldest.
-        var window = new Queue<(long Offset, LatticeMutation Mutation)>(Math.Min(effectiveLimit, 16));
-        var eligible = 0;
-        var earliest = HybridLogicalClock.Zero;
-        var earliestResolved = false;
-        var reported = new HashSet<HybridLogicalClock>();
+        var earliest = truncated
+            ? await ReadEarliestRetainedAsync(reader, physicalTreeId, partition, cancellationToken)
+            : HybridLogicalClock.Zero;
 
-        await foreach (var (offset, mutation) in reader
-            .ReadAsync(physicalTreeId, partition, -1, cancellationToken))
+        // Each revision's lowest-offset record seen so far, keyed by its clock.
+        // Windows are read newest first, so a later (older) window can only lower
+        // a revision's offset, never raise it.
+        var firstRecords = new Dictionary<HybridLogicalClock, (long Offset, LatticeMutation Mutation)>();
+        var head = await reader.GetHeadOffsetAsync(physicalTreeId, partition, cancellationToken);
+        var hi = Math.Min(head, toOffsetExclusive) - 1;
+        var window = (long)ReverseHistoryInitialWindow;
+        var filter = new WalKeyFilter(key, key + "\0");
+
+        while (hi >= tail)
         {
-            if (!earliestResolved)
+            var lo = Math.Max(tail, hi - window + 1);
+            await foreach (var (offset, mutation) in reader.ReadFilteredAsync(
+                physicalTreeId, partition, lo - 1, hi, int.MaxValue, filter, cancellationToken))
             {
-                earliest = mutation.Timestamp;
-                earliestResolved = true;
+                if (offset < lo || offset > hi
+                    || !EntryHistoryReader.WalMutationMatchesKey(mutation, key)
+                    || !EntryHistoryReader.WithinBounds(mutation.Timestamp, fromHlc, toHlc))
+                {
+                    continue;
+                }
+
+                if (!firstRecords.TryGetValue(mutation.Timestamp, out var seen) || offset < seen.Offset)
+                {
+                    firstRecords[mutation.Timestamp] = (offset, mutation);
+                }
             }
 
-            if (offset >= toOffsetExclusive)
+            // One revision beyond the page proves a continuation is owed, so the
+            // rest of the retained window down to the trim point is not read.
+            if (lo <= tail || firstRecords.Count > effectiveLimit)
             {
-                // Every revision at or above the bound was reported by an earlier
-                // page, and a revision's first record precedes its replays.
                 break;
             }
 
-            if (!EntryHistoryReader.WalMutationMatchesKey(mutation, key)
-                || !reported.Add(mutation.Timestamp)
-                || !EntryHistoryReader.WithinBounds(mutation.Timestamp, fromHlc, toHlc))
-            {
-                continue;
-            }
-
-            eligible++;
-            if (window.Count == effectiveLimit)
-            {
-                window.Dequeue();
-            }
-
-            window.Enqueue((offset, mutation));
+            hi = lo - 1;
+            window = Math.Min(window * 2, ReverseHistoryMaxWindow);
         }
 
-        var revisions = new EntryRevision[window.Count];
-        var oldestOffset = 0L;
-        var i = revisions.Length;
-        foreach (var (offset, mutation) in window)
-        {
-            if (i == revisions.Length)
-            {
-                oldestOffset = offset;
-            }
+        var ordered = new (long Offset, LatticeMutation Mutation)[firstRecords.Count];
+        firstRecords.Values.CopyTo(ordered, 0);
+        Array.Sort(ordered, static (x, y) => y.Offset.CompareTo(x.Offset));
 
-            revisions[--i] = EntryHistoryReader.MapWalMutation(
-                mutation, EntryHistoryReader.DefaultValuePreviewBudget, retention, nowTicks);
+        var revisions = new EntryRevision[Math.Min(effectiveLimit, ordered.Length)];
+        var oldestOffset = 0L;
+        for (var i = 0; i < revisions.Length; i++)
+        {
+            oldestOffset = ordered[i].Offset;
+            revisions[i] = EntryHistoryReader.MapWalMutation(
+                ordered[i].Mutation, EntryHistoryReader.DefaultValuePreviewBudget, retention, nowTicks);
         }
 
         return new EntryHistoryPage
         {
             Revisions = revisions,
-            Continuation = eligible > revisions.Length
+            Continuation = ordered.Length > revisions.Length
                 ? oldestOffset.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : null,
             Truncated = truncated,

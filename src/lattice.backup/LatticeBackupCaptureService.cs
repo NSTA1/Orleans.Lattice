@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Orleans.Lattice.BPlusTree;
@@ -39,6 +40,10 @@ internal sealed class LatticeBackupCaptureService(
     IBackupPublicationGate? publicationGate = null)
     : ILatticeBackupCaptureService, ILatticeBackupIncrementalCaptureService
 {
+    // Shards whose baselines one spill call flushes (issue #6378): small
+    // enough that one call stays well inside the grain response timeout.
+    internal const int SpillSliceShards = 8;
+
     // Every publish passes through the scope's per-id hold (issue #5418); built
     // outside a silo, the service publishes directly.
     private readonly IBackupPublicationGate _publicationGate =
@@ -363,7 +368,7 @@ internal sealed class LatticeBackupCaptureService(
             // publish below republishes it in place.
             var backupId = BackupIdentity.Increment(request.BaseBackupId, collector.ContentHash);
             var lattice = grainFactory.GetGrain<ILattice>(treeId);
-            var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken)
+            var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken, logger)
                 .ConfigureAwait(false);
             var consistencyCut = BuildIncrementalCut(
                 baseManifest.ConsistencyCut,
@@ -1035,9 +1040,13 @@ internal sealed class LatticeBackupCaptureService(
             // shard-root push-up aggregate and reject up front - before a snapshot
             // is opened - when the scope would exceed the per-shard replay budget, so
             // a doomed capture never pins a baseline.
-            var inScopeCount = await lattice
-                .CountAsync(startInclusive, endExclusive, cancellationToken)
-                .ConfigureAwait(false);
+            // The count is a read of the settled shard-root aggregate, so a transient
+            // timeout is retried rather than ending the capture (#6374).
+            var inScopeCount = await BackupCaptureTransientRetry.RunAsync(
+                () => lattice.CountAsync(startInclusive, endExclusive, cancellationToken),
+                logger,
+                nameof(ILattice.CountAsync),
+                cancellationToken).ConfigureAwait(false);
             if (inScopeCount > options.MaxSnapshotReplayEntries)
             {
                 throw new LatticeSnapshotReplayBudgetExceededException(
@@ -1091,14 +1100,15 @@ internal sealed class LatticeBackupCaptureService(
             var cursor = grainFactory.GetGrain<ILatticeCursorGrain>($"{treeId}/{cursorId}");
             try
             {
-                var coordinate = await cursor.GetSnapshotCoordinateAsync().ConfigureAwait(false);
+                var coordinate = await AwaitSnapshotCoordinateAsync(cursor, cursorId, cancellationToken)
+                    .ConfigureAwait(false);
                 return new PinnedTree(
                     scope, lattice, cursorId, cursor, coordinate, prepared.WalPartitionOffsets,
                     prepared.InScopeCount, prepared.PrepareElapsed + stopwatch.Elapsed);
             }
             catch
             {
-                await lattice.CloseCursorAsync(cursorId, CancellationToken.None).ConfigureAwait(false);
+                await TryCloseCursorAsync(lattice, cursorId, treeId).ConfigureAwait(false);
                 throw;
             }
         }
@@ -1110,6 +1120,62 @@ internal sealed class LatticeBackupCaptureService(
             throw;
         }
     }
+
+    /// <summary>
+    /// Polls the cursor until its deferred snapshot open (#6446) captures the
+    /// coordinate. Each poll is bounded server-side; the loop as a whole is bounded
+    /// by the server's own prepare lifetime plus one read wait, and a poll that
+    /// answers "pending" without consuming its server-side wait is backed off
+    /// rather than re-issued immediately. Exceeding the bound fails closed with a
+    /// <see cref="TimeoutException"/>, which the caller turns into a closed cursor.
+    /// </summary>
+    internal static async Task<LatticeSnapshotCoordinate> AwaitSnapshotCoordinateAsync(
+        ILatticeCursorGrain cursor,
+        string cursorId,
+        CancellationToken cancellationToken,
+        TimeSpan? ceiling = null,
+        TimeSpan? minimumPollInterval = null)
+    {
+        var limit = ceiling ?? SnapshotCoordinateCeiling;
+        var minimum = minimumPollInterval ?? SnapshotCoordinateMinimumPollInterval;
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            var pollStarted = stopwatch.Elapsed;
+            var captured = await cursor.TryGetSnapshotCoordinateAsync().ConfigureAwait(false);
+            if (captured is { } coordinate)
+            {
+                return coordinate;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stopwatch.Elapsed >= limit)
+            {
+                throw new TimeoutException(
+                    $"The snapshot coordinate for cursor '{cursorId}' was not captured within {limit}.");
+            }
+
+            var pollElapsed = stopwatch.Elapsed - pollStarted;
+            if (pollElapsed < minimum)
+            {
+                await Task.Delay(minimum - pollElapsed, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The longest a capture waits for a deferred snapshot open: the server-side
+    /// prepare lifetime plus one pending-read wait.
+    /// </summary>
+    internal static readonly TimeSpan SnapshotCoordinateCeiling =
+        TimeSpan.Parse(ISystemLattice.SnapshotPrepareResponseTimeout, CultureInfo.InvariantCulture)
+        + LatticeCursorGrain.DefaultPendingOpenReadWait;
+
+    /// <summary>
+    /// The minimum spacing between coordinate polls, so a "pending" answer that
+    /// returns immediately does not become a hot spin.
+    /// </summary>
+    internal static readonly TimeSpan SnapshotCoordinateMinimumPollInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
     /// The second half of a full capture: streams the pinned snapshot to the sink,
@@ -1156,7 +1222,7 @@ internal sealed class LatticeBackupCaptureService(
                 // per-key descriptors, the content digest, the byte length, and the
                 // chunk count. WriteArtifactAsync fully drains the enumerable, so the
                 // collector is complete once it returns.
-                var collector = new RawEntryCollector(serializer, ResolveTreeMergeMode(treeId));
+                var collector = new RawEntryCollector(serializer, ResolveTreeMergeMode(treeId), logger);
                 var stream = collector.StreamAsync(cursor, pageSize, cancellationToken);
                 if (progress is not null)
                 {
@@ -1174,7 +1240,7 @@ internal sealed class LatticeBackupCaptureService(
                 // one belongs to a backup of another scope (issue #5620).
                 var backupId = BackupIdentity.Full(collector.ContentHash);
 
-                var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken)
+                var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken, logger)
                     .ConfigureAwait(false);
                 var consistencyCut = BuildConsistencyCut(
                     coordinate, collector.HighestHlc, collector.PerOriginHighWater, pinned.WalPartitionOffsets);
@@ -1260,7 +1326,10 @@ internal sealed class LatticeBackupCaptureService(
     /// Releases a pinned snapshot: evicts its in-memory snapshot leaves (best
     /// effort - they would otherwise linger until the runtime collects them) and
     /// closes the cursor, which deletes any durable baseline the pin spilled.
-    /// Never throws for a failed eviction; the close is what releases the pin.
+    /// Never throws: it runs in the capture's <c>finally</c>, after a publish may
+    /// already have succeeded, so a failed close must not turn a published backup
+    /// into a reported failure (#6356). A cursor the close could not reach is
+    /// reclaimed by its idle TTL, which also releases its pin.
     /// </summary>
     private async Task ReleasePinAsync(PinnedTree pinned)
     {
@@ -1276,7 +1345,28 @@ internal sealed class LatticeBackupCaptureService(
                 pinned.Scope.TreeId);
         }
 
-        await pinned.Lattice.CloseCursorAsync(pinned.CursorId, CancellationToken.None).ConfigureAwait(false);
+        await TryCloseCursorAsync(pinned.Lattice, pinned.CursorId, pinned.Scope.TreeId).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Best-effort cursor close used on every capture cleanup path. A failure is
+    /// logged and swallowed so it can neither mask the capture's own outcome nor
+    /// replace the exception already propagating; the cursor's idle TTL reclaims a
+    /// cursor (and its snapshot pin) the close could not reach.
+    /// </summary>
+    private async Task TryCloseCursorAsync(ILattice lattice, string cursorId, string treeId)
+    {
+        try
+        {
+            await lattice.CloseCursorAsync(cursorId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Backup capture of tree {TreeId}: closing snapshot cursor {CursorId} failed; its idle TTL reclaims it.",
+                treeId, cursorId);
+        }
     }
 
     /// <summary>
@@ -1516,10 +1606,23 @@ internal sealed class LatticeBackupCaptureService(
     /// <summary>
     /// Spills one pin: persists its frozen baselines to the durable store and
     /// evicts its snapshot leaves, so it holds no memory and survives idle
-    /// collection until it is drained.
+    /// collection until it is drained. The baselines are flushed in slices of
+    /// <see cref="SpillSliceShards"/> shards, one bounded call each, so a wide
+    /// tree never needs a single call that outlasts the grain response timeout
+    /// (issue #6378); the evict call then finds every leaf already durable and
+    /// records the cursor's persisted marker as before.
     /// </summary>
     private async Task SpillPinAsync(PinnedTree pin)
     {
+        var start = 0;
+        int total;
+        do
+        {
+            total = await pin.Cursor.PersistSnapshotBaselineSliceAsync(start, SpillSliceShards).ConfigureAwait(false);
+            start += SpillSliceShards;
+        }
+        while (start < total);
+
         await pin.Cursor.EvictSnapshotLeavesAsync(persist: true).ConfigureAwait(false);
         pin.Spilled = true;
         logger.LogDebug(
@@ -1917,7 +2020,9 @@ internal sealed class LatticeBackupCaptureService(
         ILattice lattice,
         string? startInclusive,
         string? endExclusive,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ILogger? logger = null,
+        IReadOnlyList<TimeSpan>? retryBackoff = null)
     {
         // Force a refresh: the tree grain is a stateless worker that caches its
         // routing per activation, and a fold or split that landed after that cache
@@ -1935,7 +2040,9 @@ internal sealed class LatticeBackupCaptureService(
         var digests = await BoundedFanOut.RunAsync(
             physicalShards.Count,
             BoundedFanOut.DefaultWidth,
-            i => ResolveShardDigestAsync(lattice, physicalShards[i], startInclusive, endExclusive, cancellationToken),
+            i => ResolveShardDigestAsync(
+                lattice, physicalShards[i], startInclusive, endExclusive,
+                retryBackoff ?? BackupCaptureTransientRetry.DefaultBackoff, logger, cancellationToken),
             cancellationToken).ConfigureAwait(false);
 
         return new BackupTopologySnapshot(physicalShards.Count, routing.Map.VirtualShardCount, digests);
@@ -1946,13 +2053,20 @@ internal sealed class LatticeBackupCaptureService(
         int shardIndex,
         string? startInclusive,
         string? endExclusive,
+        IReadOnlyList<TimeSpan> retryBackoff,
+        ILogger? logger,
         CancellationToken cancellationToken)
     {
         try
         {
-            var digest = await lattice
-                .GetLeafProjectionDigestForRangeAsync(shardIndex, startInclusive, endExclusive, cancellationToken)
-                .ConfigureAwait(false);
+            // An idempotent read of the shard's maintained digest: a transient
+            // timeout is retried rather than ending the capture (#6359).
+            var digest = await BackupCaptureTransientRetry.RunAsync(
+                () => lattice.GetLeafProjectionDigestForRangeAsync(shardIndex, startInclusive, endExclusive, cancellationToken),
+                retryBackoff,
+                logger,
+                nameof(ILattice.GetLeafProjectionDigestForRangeAsync),
+                cancellationToken).ConfigureAwait(false);
             return Convert.ToHexStringLower(digest.Hash);
         }
         catch (InvalidOperationException ex) when (ex is not ILatticeDomainFault)

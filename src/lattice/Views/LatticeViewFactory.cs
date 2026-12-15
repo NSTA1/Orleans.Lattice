@@ -347,11 +347,7 @@ internal sealed class LatticeViewFactory(
         }
 
         var maintainer = grainFactory.GetGrain<IViewMaintainerGrain>(viewName);
-
-        // Interleaved: cancel any in-flight rebuild or drain first so the
-        // non-reentrant decommission turn is not queued behind it (#5729).
-        await maintainer.CancelMaintenanceForDecommissionAsync();
-        await maintainer.DecommissionAsync(cancellationToken);
+        await DecommissionMaintainerAsync(maintainer, viewName, cancellationToken);
 
         await RegistryGrain.UnregisterAsync(viewName);
         catalog.Remove(viewName);
@@ -361,6 +357,41 @@ internal sealed class LatticeViewFactory(
 
     private IViewRegistryGrain RegistryGrain =>
         grainFactory.GetGrain<IViewRegistryGrain>(IViewRegistryGrain.SingletonKey);
+
+    /// <summary>
+    /// How many times <see cref="DeleteAsync"/> issues the cancel-and-decommission
+    /// pair before it gives up on a maintainer that keeps timing out (#6687).
+    /// </summary>
+    internal const int DecommissionAttempts = 3;
+
+    private async Task DecommissionMaintainerAsync(
+        IViewMaintainerGrain maintainer, string viewName, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                // Interleaved: cancel any in-flight rebuild or drain first so the
+                // non-reentrant decommission turn is not queued behind it (#5729).
+                await maintainer.CancelMaintenanceForDecommissionAsync();
+                await maintainer.DecommissionAsync(cancellationToken);
+                return;
+            }
+            catch (TimeoutException ex) when (attempt < DecommissionAttempts && !cancellationToken.IsCancellationRequested)
+            {
+                // A drain or heal turn already blocked in a back-pressured storage
+                // read does not abort on the maintenance cancel, so the decommission
+                // can queue behind it past the call timeout and expire unexecuted
+                // (#6687). Decommission is idempotent and the cancel re-arms the
+                // hold that keeps new drains from starting, so re-issue the pair:
+                // once the stuck turn ends, the next attempt runs.
+                logger.LogWarning(
+                    ex,
+                    "Decommission of view '{ViewName}' timed out on attempt {Attempt} of {Attempts}; re-issuing.",
+                    viewName, attempt, DecommissionAttempts);
+            }
+        }
+    }
 
     private bool IsStartupDeclared(string viewName)
     {

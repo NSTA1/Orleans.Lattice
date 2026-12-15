@@ -138,6 +138,32 @@ public sealed partial class ExplorerAreaDirectoryTests
     }
 
     [Test]
+    public async Task A_remembered_refusal_is_not_served_stale_when_the_next_check_meets_no_answer()
+    {
+        Exception? fault = null;
+        var refusal = AreaAvailability.Unavailable("Sign in to manage schema");
+        var area = new FakeArea("schema", "Schema")
+        {
+            Availability = _ => fault is null ? ValueTask.FromResult(refusal) : ValueTask.FromException<AreaAvailability>(fault),
+        };
+        var directory = Create(area);
+
+        var refused = (await directory.GetEntriesAsync()).Single();
+        fault = new RpcException(new Status(StatusCode.DeadlineExceeded, "slow"));
+        var during = (await directory.GetEntriesAsync()).Single();
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(refused.Availability, Is.EqualTo(refusal));
+            Assert.That(during.IsUnchecked, Is.True, "a refusal that could not be rechecked is not presented as current (#6492)");
+            Assert.That(during.IsStale, Is.False);
+            Assert.That(during.IsVisible, Is.False, "a fault never admits the caller");
+            Assert.That(directory.IsRecheckScheduled, Is.True);
+            Assert.That(await directory.GetAvailabilityAsync(area), Is.EqualTo(AreaAvailability.Unchecked));
+        });
+    }
+
+    [Test]
     public async Task What_was_read_for_one_caller_is_never_shown_to_the_next()
     {
         var auth = new FakeAuthSession();

@@ -383,6 +383,21 @@ public sealed class TenancyModelTests
     }
 
     [Test]
+    public void A_drain_stranding_refusal_is_recognised_typed_or_carried_over_grpc_and_offers_the_override()
+    {
+        var typed = new TenantDrainStrandsTreesException("acme", ["us-west"], ["t/acme/acme-inventory"]);
+        var overGrpc = new InvalidOperationException(typed.Message);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(TenancyFailure.From(typed), Is.EqualTo(new TenancyFailure(TenancyFailureKind.Refused, typed.Message) { StrandsUnenrolledTrees = true }));
+            Assert.That(TenancyFailure.From(overGrpc), Is.EqualTo(new TenancyFailure(TenancyFailureKind.Refused, typed.Message) { StrandsUnenrolledTrees = true }));
+            Assert.That(TenancyFailure.From(new InvalidOperationException("the cluster said no"))!.StrandsUnenrolledTrees, Is.False,
+                "only the stranding refusal is offered the override");
+        });
+    }
+
+    [Test]
     public void A_standing_names_its_workspace_and_whether_the_area_is_seen()
     {
         Assert.Multiple(() =>

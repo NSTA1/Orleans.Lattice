@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -76,8 +77,9 @@ public sealed class AppRegistryEpochSubscriptionTests
     [Test]
     public async Task A_write_committed_after_a_false_declaration_is_picked_up_within_one_interval()
     {
+        var timers = new HoldableTimeProvider(_time);
         await _registry.InstallAsync(AppRegistryTestData.Request());
-        await StartLeasedAsync();
+        await StartLeasedAsync(timers);
         await _membership.PublishAsync(Member(1, SiloStatus.Active), Member(2, SiloStatus.Active));
         await _membership.PublishAsync(Member(1, SiloStatus.Active), Member(2, SiloStatus.Dead));
         await _maintainer.BackgroundRebuild;
@@ -85,8 +87,17 @@ public sealed class AppRegistryEpochSubscriptionTests
 
         // Silo 2 was alive: it commits after its declaration, fails to publish, then stops.
         await _registry.EnableAsync(TenantId.Default, AppRegistryTestData.Slug);
+
+        // A loaded scheduler runs neither the lease renewals nor the re-invalidation by the time the
+        // interval has passed, so the lease has lapsed before anything re-invalidated the snapshot (#6533).
+        // A lapsed lease is not the signal: only the re-invalidation's rebuild picks the write up.
+        var before = _maintainer.CurrentEpoch;
+        timers.Hold();
         _time.Advance(Interval);
-        await WaitForAsync(() => !_maintainer.IsLeasedCurrent || _maintainer.Current.GetEnabledTenantApps(TenantId.Default).Count == 1);
+        Assert.That(_maintainer.IsLeasedCurrent, Is.False, "precondition: the lease lapsed before the re-invalidation ran");
+        var rebuilt = WaitForAsync(() => _maintainer.CurrentEpoch > before);
+        timers.Release();
+        await rebuilt;
         await _maintainer.BackgroundRebuild;
         await _maintainer.EnsureCurrentAsync();
 
@@ -136,7 +147,7 @@ public sealed class AppRegistryEpochSubscriptionTests
     private static ClusterMembershipOptions Membership(TimeSpan refresh, TimeSpan probe) =>
         new() { TableRefreshTimeout = refresh, ProbeTimeout = probe };
 
-    private async Task StartLeasedAsync()
+    private async Task StartLeasedAsync(TimeProvider? time = null)
     {
         var localSilo = Substitute.For<ILocalSiloDetails>();
         localSilo.SiloAddress.Returns(SiloAddress.New(new IPEndPoint(IPAddress.Loopback, 11111), 7));
@@ -144,7 +155,7 @@ public sealed class AppRegistryEpochSubscriptionTests
             _grainFactory,
             localSilo,
             _maintainer,
-            _time,
+            time ?? _time,
             NullLogger<AppRegistryEpochSubscription>.Instance,
             _membership.Service,
             Options.Create(Membership(TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(5))));
@@ -168,6 +179,52 @@ public sealed class AppRegistryEpochSubscriptionTests
 
     private static ClusterMember Member(int port, SiloStatus status) =>
         new(SiloAddress.New(new IPEndPoint(IPAddress.Loopback, port), 1), status, $"silo-{port}");
+
+    /// <summary>
+    /// A <see cref="TimeProvider"/> over a <see cref="FakeTimeProvider"/> whose timer callbacks can be held
+    /// back while time advances and released later, as a loaded scheduler would run them.
+    /// </summary>
+    private sealed class HoldableTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private readonly ConcurrentQueue<Action> _held = new();
+        private volatile bool _holding;
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            inner.CreateTimer(
+                s =>
+                {
+                    if (_holding)
+                    {
+                        _held.Enqueue(() => callback(s));
+                    }
+                    else
+                    {
+                        callback(s);
+                    }
+                },
+                state,
+                dueTime,
+                period);
+
+        public void Hold() => _holding = true;
+
+        public void Release()
+        {
+            _holding = false;
+            while (_held.TryDequeue(out var callback))
+            {
+                callback();
+            }
+        }
+    }
 
     /// <summary>
     /// An <see cref="IClusterMembershipService"/> whose updates are published one at a time;

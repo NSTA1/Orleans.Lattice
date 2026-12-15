@@ -58,9 +58,9 @@ public sealed class SchemaTenantCacheTests : SchemaTestContext
 
         Assert.Multiple(() =>
         {
-            Assert.That(acme.Rows.Select(row => row.TreeId), Is.EqualTo(new[] { "t/acme/orders" }));
+            Assert.That(acme.Rows.Select(row => row.TreeId), Is.EqualTo(new[] { "orders" }), "rows carry the tenant-local name");
             Assert.That(last, Is.Null, "acme's listing is not the last listing under globex");
-            Assert.That(globex.Rows.Select(row => row.TreeId), Is.EqualTo(new[] { "t/globex/orders" }));
+            Assert.That(globex.Rows.Select(row => row.TreeId), Is.EqualTo(new[] { "orders" }));
             Assert.That(Directory.Last, Is.SameAs(globex));
         });
     }
@@ -83,6 +83,39 @@ public sealed class SchemaTenantCacheTests : SchemaTestContext
             Assert.That(acmeGrants.HasAny, Is.True);
             Assert.That(globexArea.Kind, Is.Not.EqualTo(AreaAvailabilityKind.Visible));
             Assert.That(globexGrants.HasAny, Is.False);
+        });
+    }
+
+    [Test]
+    public async Task Under_a_tenant_the_directory_names_trees_by_their_tenant_local_name()
+    {
+        Explorer.Connection
+            .ListTreesAsync(Arg.Any<CatalogRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new TreeCatalogPage
+            {
+                Entries =
+                [
+                    SchemaTestData.Entry("t/acme/acme-inventory"),
+                    SchemaTestData.Entry("t/globex/orders"),
+                    SchemaTestData.Entry("sys-replication-config"),
+                ],
+            });
+
+        var listing = await Directory.GetAsync(refresh: false, CancellationToken.None);
+        var local = await Directory.ExistsAsync("acme-inventory", CancellationToken.None);
+        var qualified = await Directory.ExistsAsync("t/acme/acme-inventory", CancellationToken.None);
+        var foreign = await Directory.ExistsAsync("t/globex/orders", CancellationToken.None);
+        var foreignLocal = await Directory.ExistsAsync("orders", CancellationToken.None);
+        var system = await Directory.ExistsAsync("sys-replication-config", CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(listing.Rows.Select(row => row.TreeId), Is.EqualTo(new[] { "acme-inventory" }), "the physical tenant prefix never reaches the page (#5395)");
+            Assert.That(local, Is.True, "the tenant-local name addresses the tenant's own tree");
+            Assert.That(qualified, Is.True, "the qualified id of the tenant's own tree still resolves");
+            Assert.That(foreign, Is.False, "another tenant's tree is not found");
+            Assert.That(foreignLocal, Is.False, "a bare name the tenant does not own is not found");
+            Assert.That(system, Is.False, "a system tree is not found");
         });
     }
 

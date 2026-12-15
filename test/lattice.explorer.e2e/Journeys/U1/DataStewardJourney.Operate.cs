@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Microsoft.Playwright;
+using Orleans.Lattice.Api.TreeAdmin.Grpc;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
 using static Microsoft.Playwright.Assertions;
@@ -14,27 +15,78 @@ public sealed partial class DataStewardJourney
     private const string ShippedTag = "shipped";
 
     /// <summary>
-    /// Waits for priya's newest tree-administration operation of <paramref name="kind"/> (one
-    /// she has just started from the panel) to succeed, while it advances: it fails when the
-    /// operation stalls for three minutes, ends other than Succeeded, or runs past fifteen
-    /// minutes. The panel reports the outcome once the operation ends.
+    /// Starts a tree-administration operation of <paramref name="kind"/> from the panel with
+    /// <paramref name="start"/> and waits for the operation it created (one not listed before) to
+    /// succeed, while it advances: it fails when the operation stalls for three minutes, ends other
+    /// than Succeeded, or runs past fifteen minutes. A start the panel reports timed out under load
+    /// is retried. The panel reports the outcome once the operation ends.
     /// </summary>
-    private async Task WaitForOperationAsync(string kind, string what)
+    private async Task StartAndWaitForOperationAsync(string kind, string what, Func<Task> start)
     {
         var admin = ContractFacades.Of(_context, Cast.Personas.Priya.Id).TreeAdmin;
+        HashSet<string>? before = null;
+        await ContractWait.UntilAsync($"priya's earlier {what} operations to be listed", async () => (before = await ListOperationIdsAsync(admin, kind)) is not null, PanelSettled.Bound);
+        var timedOut = _priya.Shell.Toasts.Filter(new() { HasText = "did not answer in time" });
         string? operationId = null;
-        await ContractWait.UntilAsync($"priya's {what} to be listed", async () =>
+        const int attempts = 3;
+        for (var attempt = 1; operationId is null; attempt++)
         {
-            var page = await admin.ListTreeAdminOperationsAsync(new Api.Operations.LatticeOperationListRequest { PageSize = 20 });
-            operationId = page.Operations.FirstOrDefault(operation => operation.Kind == kind)?.OperationId;
-            return operationId is not null;
-        }, PanelSettled.Bound);
+            await start();
+
+            // Under story load the start request itself can time out: the panel then toasts
+            // "The cluster did not answer in time ... Try again" and no operation is listed. The
+            // start may still have landed, so a newly listed operation is accepted either way.
+            var deadline = DateTime.UtcNow + PanelSettled.Bound;
+            var refused = false;
+            while (operationId is null && DateTime.UtcNow < deadline)
+            {
+                operationId = (await ListOperationIdsAsync(admin, kind))?.FirstOrDefault(id => !before!.Contains(id));
+                if (operationId is not null)
+                {
+                    break;
+                }
+
+                if (await timedOut.CountAsync() > 0)
+                {
+                    refused = true;
+                    var text = (await timedOut.First.InnerTextAsync()).ReplaceLineEndings(" ");
+                    TestContext.Progress.WriteLine($"[U1] Starting {what} timed out (attempt {attempt}): {text}");
+                    await timedOut.First.GetByRole(AriaRole.Button, new() { Name = "Dismiss", Exact = true }).ClickAsync();
+                    await Task.Delay(TimeSpan.FromSeconds(5));
+                    operationId = (await ListOperationIdsAsync(admin, kind))?.FirstOrDefault(id => !before!.Contains(id));
+                    break;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(2));
+            }
+
+            if (operationId is null && (!refused || attempt >= attempts))
+            {
+                Assert.Fail(refused
+                    ? $"Starting {what} timed out {attempts} times and no operation was listed."
+                    : $"No {kind} operation was listed within {PanelSettled.Bound} of starting {what}, and the panel reported no failure.");
+            }
+        }
 
         await ContractWait.SucceededWhileAdvancingAsync(
             what,
             () => admin.GetTreeAdminOperationStatusAsync(operationId!),
             stall: TimeSpan.FromMinutes(3),
             ceiling: TimeSpan.FromMinutes(15));
+    }
+
+    private static async Task<HashSet<string>?> ListOperationIdsAsync(LatticeTreeAdminApiGrpcClient admin, string kind)
+    {
+        try
+        {
+            var page = await admin.ListTreeAdminOperationsAsync(new Api.Operations.LatticeOperationListRequest { PageSize = 100 });
+            return page.Operations.Where(operation => operation.Kind == kind).Select(operation => operation.OperationId).ToHashSet(StringComparer.Ordinal);
+        }
+        catch (Exception exception) when (exception is not AssertionException)
+        {
+            TestContext.Progress.WriteLine($"[U1] Listing operations failed, retrying: {exception.Message}");
+            return null;
+        }
     }
 
     /// <summary>
@@ -82,15 +134,18 @@ public sealed partial class DataStewardJourney
         await CheckpointAsync("12", "view-reflects-fixes", "orders-by-status reflects her edits, and not the refused one");
 
         await _priya.Shell.GotoAsync($"/data/{orders}?tab=views");
-        await Expect(_tree.Tab("Views")).ToHaveAttributeAsync("aria-selected", "true");
+        // A full navigation draws the tabs only once the tree's read ends, which a loaded estate holds past 5 s.
+        await Expect(_tree.Tab("Views")).ToHaveAttributeAsync("aria-selected", "true", new() { Timeout = PanelSettled.BoundMs });
         var row = content.Locator("tbody tr.lt-table__row").Filter(new() { HasText = view });
-        await row.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
-        var confirm = await _tree.TypeConfirmationAsync("Reconcile this view?", view);
-        await confirm.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
 
         // The reconcile runs on the cluster; the panel toasts once it ends. It can run for minutes,
         // so the wait follows the operation itself while it advances.
-        await WaitForOperationAsync(Api.TreeAdmin.TreeAdminOperationKinds.ViewReconcile, $"the reconcile of {view}");
+        await StartAndWaitForOperationAsync(Api.TreeAdmin.TreeAdminOperationKinds.ViewReconcile, $"the reconcile of {view}", async () =>
+        {
+            await row.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
+            var confirm = await _tree.TypeConfirmationAsync("Reconcile this view?", view);
+            await confirm.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
+        });
         await Expect(_priya.Shell.Toasts.Filter(new() { HasTextRegex = new Regex("^\\s*Reconciled " + Regex.Escape(view)) }))
             .Not.ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         Coverage.Hit("tab:data/views");
@@ -115,13 +170,14 @@ public sealed partial class DataStewardJourney
         Coverage.Hit("use-case:data/tag-index-keys");
         await CheckpointAsync("12", "tag-members", "order-status: the shipped orders, and Load more keys");
 
-        await content.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
-        confirm = await _tree.TypeConfirmationAsync("Reconcile this tag index?", Names.TagIndexes.OrderStatus);
-        await confirm.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
-
         // Admin on the index tree admits the reconcile end to end: its repairs are index
         // maintenance under system origin, whatever repair work the estate presents (#5613).
-        await WaitForOperationAsync(Api.TreeAdmin.TreeAdminOperationKinds.TagIndexReconcile, $"the reconcile of {Names.TagIndexes.OrderStatus}");
+        await StartAndWaitForOperationAsync(Api.TreeAdmin.TreeAdminOperationKinds.TagIndexReconcile, $"the reconcile of {Names.TagIndexes.OrderStatus}", async () =>
+        {
+            await content.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
+            var confirm = await _tree.TypeConfirmationAsync("Reconcile this tag index?", Names.TagIndexes.OrderStatus);
+            await confirm.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
+        });
         var reconciled = _priya.Shell.Toasts.Filter(new() { HasTextRegex = new Regex("^Reconciled " + Regex.Escape(Names.TagIndexes.OrderStatus) + ": scanned ") });
         // The panel follows the operation on its own reads, which back off to 30 s while the
         // saturated estate refuses them, so its toast can trail the server's Succeeded.

@@ -297,6 +297,42 @@ public sealed class LatticeOperationRunnerTests
         });
     }
 
+    [Test]
+    public async Task An_unrecorded_outcome_is_retried_until_the_tracking_grain_accepts_it()
+    {
+        GrainFor("op-1").CompleteFailures = 1;
+
+        var launch = await _runner.StartAsync(
+            Start("op-1", "Working"),
+            static (_, _) => Task.FromResult(7),
+            static _ => LatticeOperationCompletion.Succeeded("7"));
+
+        Assert.That(await launch.Completion!, Is.EqualTo(7), "The caller still receives the real outcome.");
+        Assert.That(GrainFor("op-1").Completion, Is.Null);
+
+        await TestPoll.UntilAsync(() => _clock.PendingTimerCount > 0, "the record retry is scheduled", TimeSpan.FromSeconds(10));
+        _clock.Advance(TimeSpan.FromSeconds(10));
+        await TestPoll.UntilAsync(() => GrainFor("op-1").Completion is not null, "the retried outcome is recorded", TimeSpan.FromSeconds(10));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(GrainFor("op-1").Completion!.State, Is.EqualTo(LatticeOperationState.Succeeded));
+            Assert.That(GrainFor("op-1").CompleteAttempts, Is.EqualTo(2));
+        });
+    }
+
+    [Test]
+    public void Record_retries_span_the_heartbeat_lease()
+    {
+        var options = new LatticeOperationOptions
+        {
+            HeartbeatInterval = TimeSpan.FromSeconds(10),
+            HeartbeatLease = TimeSpan.FromMinutes(2),
+        };
+
+        Assert.That(LatticeOperationRunner.RecordRetryAttempts(options), Is.EqualTo(13));
+    }
+
     private static LatticeOperationRecord Record(string id) => new()
     {
         OperationId = id,
@@ -318,6 +354,10 @@ public sealed class LatticeOperationRunnerTests
         public List<LatticeOperationProgressReport> Reports { get; } = [];
 
         public LatticeOperationCompletion? Completion { get; private set; }
+
+        public int CompleteFailures { get; set; }
+
+        public int CompleteAttempts { get; private set; }
 
         public LatticeOperationRecord? Record { get; set; }
 
@@ -350,6 +390,13 @@ public sealed class LatticeOperationRunnerTests
 
         public Task<LatticeOperationRecord?> CompleteAsync(LatticeOperationCompletion completion)
         {
+            CompleteAttempts++;
+            if (CompleteFailures > 0)
+            {
+                CompleteFailures--;
+                throw new TimeoutException("tracking grain is slow");
+            }
+
             Completion = completion;
             return Task.FromResult(Record);
         }

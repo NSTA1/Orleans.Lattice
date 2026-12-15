@@ -20,7 +20,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// real per-shard WAL.
 /// </summary>
 [TestFixture]
-public sealed class LatticeGrainHistoryWalFallbackTests
+public sealed partial class LatticeGrainHistoryWalFallbackTests
 {
     private const string TreeId = "hist-wal-fallback";
 

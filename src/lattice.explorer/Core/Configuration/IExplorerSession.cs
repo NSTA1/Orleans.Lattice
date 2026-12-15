@@ -22,7 +22,9 @@ public interface IExplorerSession
     event Action? ConfigurationChanged;
 
     /// <summary>
-    /// Loads any persisted configuration and, when present and valid, connects.
+    /// Loads any persisted configuration and, when present and valid, starts
+    /// connecting without waiting for the endpoint's first answer; the outcome is
+    /// reported through <see cref="ILatticeStateConnection.Status"/>.
     /// Idempotent after a successful call; failed or cancelled work can be retried.
     /// Returns <see langword="true"/> when configured.
     /// </summary>

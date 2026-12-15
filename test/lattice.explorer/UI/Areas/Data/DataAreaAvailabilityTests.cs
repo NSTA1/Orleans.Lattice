@@ -4,6 +4,7 @@ using NSubstitute;
 using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.UI.Areas.Data;
 using Orleans.Lattice.Explorer.UI.Navigation;
+using Orleans.Lattice.Explorer.UI.Navigation.Address;
 
 namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Data;
 
@@ -13,7 +14,6 @@ namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Data;
 public sealed class DataAreaAvailabilityTests : DataTestContext
 {
     [TestCase(LatticeConnectionState.Disconnected, false, "Connect to a cluster to browse its data.")]
-    [TestCase(LatticeConnectionState.Faulted, false, "Connect to a cluster to browse its data.")]
     [TestCase(LatticeConnectionState.Faulted, true, "Sign in to browse this cluster's data.")]
     public async Task GetAvailability_disconnected_before_load_explains_the_required_action(
         LatticeConnectionState state, bool requiresAuthentication, string reason)
@@ -29,6 +29,45 @@ public sealed class DataAreaAvailabilityTests : DataTestContext
             Assert.That(result.Reason, Is.EqualTo(reason));
             Assert.That(Client.Calls, Is.Empty, "an unconfigured or refused connection must not trigger a probe");
             Assert.That(Services.GetRequiredService<DataDirectory>().Loaded, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task GetAvailability_degraded_connection_before_load_probes_the_catalogue()
+    {
+        RegisterConnection(LatticeConnectionState.Faulted);
+        Client.WithTree("orders");
+
+        var result = await Area.GetAvailabilityAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(AreaAvailability.Visible), "a slow cluster is not an unconnected one");
+            Assert.That(Client.Calls, Does.Contain(nameof(ILatticeStateClient.ListTreesAsync)));
+        });
+    }
+
+    [Test]
+    public async Task GetAvailability_degraded_connection_whose_probe_times_out_is_unchecked()
+    {
+        RegisterConnection(LatticeConnectionState.Faulted);
+        Client.Fault = call => call == nameof(ILatticeStateClient.ListTreesAsync)
+            ? new TimeoutException("The state API did not respond in time.")
+            : null;
+
+        var result = await Area.GetAvailabilityAsync(CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo(AreaAvailability.Unchecked));
+    }
+
+    [Test]
+    public void OpensWhileUncheckedAt_opens_the_directory_and_a_tree_workspace()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(Area.OpensWhileUncheckedAt(ExplorerAddress.ForArea(DataArea.AreaKey)), Is.True);
+            Assert.That(Area.OpensWhileUncheckedAt(ExplorerAddress.ForTree(DataArea.AreaKey, "orders")), Is.True);
+            Assert.That(() => Area.OpensWhileUncheckedAt(null!), Throws.ArgumentNullException);
         });
     }
 

@@ -93,6 +93,11 @@ public class WalShardGrainReadInterleaveTests
             await grain.AppendAsync(MakeEntry(tree, $"seed{i}"), CancellationToken.None);
         }
 
+        // Recycle the activation so the seeds leave the in-memory read cache;
+        // otherwise the read below is answered without entering the provider.
+        await _cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
+        await grain.GetNextSequenceAsync(CancellationToken.None);
+
         GatingWalStorageProvider.Arm(tree);
         try
         {

@@ -385,6 +385,14 @@ internal sealed partial class ViewMaintainerGrain(
             return;
         }
 
+        // A view re-created under a decommissioned name starts addressing backing
+        // trees again, so a later drop must delete them (#6710).
+        if (state.State.Decommissioned)
+        {
+            state.State.Decommissioned = false;
+            await state.WriteStateAsync();
+        }
+
         // Must run before anything resolves a generation tree id, so a rebuild can
         // never allocate a generation while the legacy-naming ceiling is still
         // unpinned. Also pinned from OnActivateAsync, which covers the entry points
@@ -1325,6 +1333,10 @@ internal sealed partial class ViewMaintainerGrain(
     {
         using var viewWriteScope = ViewWriteContext.BeginScope();
 
+        // Background drain (#6596): its replays yield the permit gate to
+        // foreground ones rather than queue ahead of them.
+        using var admissionScope = LatticeReplayAdmissionContext.BeginBulkScope();
+
         // A decommission is imminent (#5729): do not start a drain that the
         // decommission turn would have to queue behind.
         if (IsDecommissionHoldActive)
@@ -1526,7 +1538,7 @@ internal sealed partial class ViewMaintainerGrain(
             {
                 // Sliced (#5546): each drain advances one bounded step, and the
                 // gate stays open until the swap completes.
-                if (await AdvanceSourceHealAsync(registration, physical, cancellationToken))
+                if (await AdvanceSourceHealWithBackoffAsync(registration, physical, cancellationToken))
                 {
                     MarkConverged();
                 }
@@ -1551,8 +1563,13 @@ internal sealed partial class ViewMaintainerGrain(
 
         // Retain the old binding and pin until the captured new generation and
         // its source-specific offsets are durably published.
-        if (_shadowHeal is null)
+        // Warned once per transition (#6580): a heal held in backoff, or restarted
+        // after a failed begin step, otherwise re-logged this on every drain tick.
+        if (!string.Equals(_warnedIdentityChangeFrom, bound, StringComparison.Ordinal)
+            || !string.Equals(_warnedIdentityChangeTo, physical, StringComparison.Ordinal))
         {
+            _warnedIdentityChangeFrom = bound;
+            _warnedIdentityChangeTo = physical;
             logger.LogWarning(
                 "View '{ViewName}' source '{Source}' physical identity changed from '{OldPhysical}' to '{NewPhysical}'; rebuilding before retiring the old WAL pin.",
                 ViewName, logical, bound, physical);
@@ -1568,7 +1585,7 @@ internal sealed partial class ViewMaintainerGrain(
         // a failed rebuild's old binding intact so the next drain retries the heal.
         // The heal is sliced across drains (#5546) so the grain stays responsive;
         // the swap at its final step owns tuple publication and old-log retirement.
-        if (await AdvanceSourceHealAsync(registration, physical, cancellationToken))
+        if (await AdvanceSourceHealWithBackoffAsync(registration, physical, cancellationToken))
         {
             MarkConverged();
         }
@@ -1738,6 +1755,10 @@ internal sealed partial class ViewMaintainerGrain(
     private async Task OnTimerTickAsync(CancellationToken cancellationToken)
     {
         using var viewWriteScope = ViewWriteContext.BeginScope();
+
+        // Background drain (#6596): its replays yield the permit gate to
+        // foreground ones rather than queue ahead of them.
+        using var admissionScope = LatticeReplayAdmissionContext.BeginBulkScope();
 
         // Source back-pressure deferral: while the source tree is throttled or
         // saturated the maintainer skips background drain ticks so it stops piling

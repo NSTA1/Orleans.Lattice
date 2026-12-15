@@ -16,6 +16,16 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 /// the estate creates carries the run-unique <see cref="Prefix"/>.
 /// </summary>
 /// <remarks>
+/// <b>WAL fan-out.</b> One Azurite process serves a region's whole table load on one
+/// core, which the Contoso story saturates (#6800). So each region also has
+/// <see cref="WalAccountsPerRegion"/> table-only accounts, named by
+/// <see cref="WalStorageVariable"/> and <see cref="EastWalStorageVariable"/> or started
+/// beside the region's own container, across which the journey silo spreads its trees' WAL
+/// through <c>LatticeOptions.WalStorageProvider</c>, as a deployment spreads WAL load
+/// across storage accounts. Storage named by <see cref="StorageVariable"/> without a WAL
+/// list has no extra accounts.
+/// </remarks>
+/// <remarks>
 /// <b>Fail closed, never inconclusive.</b> With <see cref="RequiredVariable"/> set to
 /// <c>1</c> (as the CI lane sets it) storage that cannot be reached fails the fixture.
 /// Only without it may a workstation with no Docker skip the fixture as inconclusive -
@@ -32,6 +42,15 @@ internal sealed class JourneyStorage : IAsyncDisposable
     /// <summary>A connection string to an existing east-region account (Table, Blob, Queue), separate from the primary.</summary>
     public const string EastStorageVariable = "LATTICE_E2E_EAST_STORAGE";
 
+    /// <summary>The primary region's extra WAL accounts (Table): connection strings separated by <c>|</c>.</summary>
+    public const string WalStorageVariable = "LATTICE_E2E_WAL_STORAGE";
+
+    /// <summary>The east region's extra WAL accounts (Table): connection strings separated by <c>|</c>.</summary>
+    public const string EastWalStorageVariable = "LATTICE_E2E_EAST_WAL_STORAGE";
+
+    /// <summary>How many extra WAL accounts the harness starts for a region when it starts the region's storage.</summary>
+    public const int WalAccountsPerRegion = 2;
+
     /// <summary>Set to <c>1</c> to make unreachable storage a failure rather than an inconclusive skip.</summary>
     public const string RequiredVariable = "LATTICE_E2E_REQUIRED";
 
@@ -46,14 +65,34 @@ internal sealed class JourneyStorage : IAsyncDisposable
     private readonly List<string> _containers;
     private bool _reached;
 
-    private JourneyStorage(string prefix, string connectionString, string backupConnectionString, string? eastConnectionString, List<string> containers)
+    private JourneyStorage(
+        string prefix,
+        string connectionString,
+        string backupConnectionString,
+        string? eastConnectionString,
+        IReadOnlyList<string> walConnectionStrings,
+        IReadOnlyList<string> eastWalConnectionStrings,
+        List<string> containers)
     {
         Prefix = prefix;
         ConnectionString = connectionString;
         BackupConnectionString = backupConnectionString;
         EastConnectionString = eastConnectionString;
+        WalConnectionStrings = walConnectionStrings;
+        EastWalConnectionStrings = eastWalConnectionStrings;
         _containers = containers;
     }
+
+    /// <summary>The primary region's extra WAL accounts (Table only); empty when it has none.</summary>
+    public IReadOnlyList<string> WalConnectionStrings { get; }
+
+    /// <summary>The east region's extra WAL accounts (Table only); empty when it has none.</summary>
+    public IReadOnlyList<string> EastWalConnectionStrings { get; }
+
+    /// <summary>The extra WAL accounts of <paramref name="region"/>, matching <see cref="ConnectionStringOf"/>.</summary>
+    /// <param name="region">The region.</param>
+    public IReadOnlyList<string> WalConnectionStringsOf(string region) =>
+        region == JourneyEstate.East && EastConnectionString is not null ? EastWalConnectionStrings : WalConnectionStrings;
 
     /// <summary>The run-unique prefix of every table and container the estate uses: letters and digits only.</summary>
     public string Prefix { get; }
@@ -153,7 +192,13 @@ internal sealed class JourneyStorage : IAsyncDisposable
             }
         }
 
-        var storage = new JourneyStorage(prefix, primary, backup, eastAccount, containers);
+        var startedPrimary = containers.Count > 0;
+        var wal = await WalAccountsAsync(WalStorageVariable, startedPrimary, $"lattice-e2e-{prefix}-wal", containers, cancellationToken);
+        var eastWal = east
+            ? await WalAccountsAsync(EastWalStorageVariable, containers.Contains($"lattice-e2e-{prefix}-east"), $"lattice-e2e-{prefix}-east-wal", containers, cancellationToken)
+            : [];
+
+        var storage = new JourneyStorage(prefix, primary, backup, eastAccount, wal, eastWal, containers);
         try
         {
             await storage.WaitUntilReachableAsync(readyTimeout ?? DefaultReadyTimeout, cancellationToken);
@@ -165,6 +210,44 @@ internal sealed class JourneyStorage : IAsyncDisposable
         }
 
         return storage;
+    }
+
+    // A region's extra WAL accounts: those named by the variable, or - when the harness
+    // started the region's own account - WalAccountsPerRegion table-only containers.
+    private static async Task<IReadOnlyList<string>> WalAccountsAsync(
+        string variable, bool start, string namePrefix, List<string> containers, CancellationToken cancellationToken)
+    {
+        var named = Environment.GetEnvironmentVariable(variable);
+        if (!string.IsNullOrWhiteSpace(named))
+        {
+            return named.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+
+        if (!start)
+        {
+            return [];
+        }
+
+        var accounts = new List<string>(WalAccountsPerRegion);
+        for (var i = 1; i <= WalAccountsPerRegion; i++)
+        {
+            var tablePort = LoopbackPorts.Next();
+            var name = $"{namePrefix}{i}";
+            try
+            {
+                await StartAzuriteAsync(name, $"-p 127.0.0.1:{tablePort}:10002", cancellationToken);
+                containers.Add(name);
+            }
+            catch
+            {
+                await RemoveContainersAsync(containers);
+                throw;
+            }
+
+            accounts.Add(TableConnectionString(tablePort));
+        }
+
+        return accounts;
     }
 
     /// <summary>The estate's backup container, for reaching behind the backup catalogue.</summary>
@@ -204,6 +287,15 @@ internal sealed class JourneyStorage : IAsyncDisposable
                 }
             }
 
+            foreach (var account in WalConnectionStrings.Concat(EastWalConnectionStrings))
+            {
+                var tables = new TableServiceClient(account);
+                await foreach (var table in tables.QueryAsync($"TableName ge '{Prefix}' and TableName lt '{Prefix}~'"))
+                {
+                    await tables.DeleteTableAsync(table.Name);
+                }
+            }
+
             await new BlobServiceClient(BackupConnectionString).GetBlobContainerClient(BackupContainer).DeleteIfExistsAsync();
         }
         catch (Exception ex) when (ex is Azure.RequestFailedException or HttpRequestException or AggregateException)
@@ -214,6 +306,9 @@ internal sealed class JourneyStorage : IAsyncDisposable
 
     private IEnumerable<string> Accounts() =>
         EastConnectionString is { } east ? [ConnectionString, east] : [ConnectionString];
+
+    private static string TableConnectionString(int tablePort) =>
+        $"DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey={EmulatorKey};TableEndpoint=http://127.0.0.1:{tablePort}/devstoreaccount1;";
 
     private static string EmulatorConnectionString(int blobPort, int? queuePort, int? tablePort)
     {
@@ -248,6 +343,11 @@ internal sealed class JourneyStorage : IAsyncDisposable
                 {
                     await new TableServiceClient(east).GetPropertiesAsync(attempt.Token);
                     await new BlobServiceClient(east).GetPropertiesAsync(attempt.Token);
+                }
+
+                foreach (var wal in WalConnectionStrings.Concat(EastWalConnectionStrings))
+                {
+                    await new TableServiceClient(wal).GetPropertiesAsync(attempt.Token);
                 }
 
                 _reached = true;

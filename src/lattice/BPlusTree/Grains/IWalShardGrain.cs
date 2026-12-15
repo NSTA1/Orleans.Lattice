@@ -492,6 +492,23 @@ internal interface IWalShardGrain : IGrainWithStringKey
     Task<long?> RefreshTrimWatermarkAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// Tells the activation that a trim through <paramref name="trimmedThrough"/> is
+    /// about to be applied to its storage provider, so it stops serving entries at or
+    /// below that offset from its tail read cache. A trimmer calls it before
+    /// <see cref="IWalStorageProvider.TrimAsync"/>, so no read can be answered from
+    /// memory with an entry storage no longer holds and fall-off stays observable
+    /// (issue #6777).
+    /// </summary>
+    /// <param name="trimmedThrough">The highest offset the trim removes.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <remarks>
+    /// Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/>: it only raises
+    /// an in-memory floor under the state gate, so it must not queue behind a flush.
+    /// </remarks>
+    [AlwaysInterleave]
+    Task NoteTrimPendingAsync(long trimmedThrough, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Returns the retention tail for fall-off detection in one grain call.
     /// Uses the trusted trim watermark, clamped to the next sequence; without
     /// watermark support, uses the first readable entry or the next sequence

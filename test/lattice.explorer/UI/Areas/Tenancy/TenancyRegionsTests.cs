@@ -83,6 +83,57 @@ public sealed partial class TenancyRegionsTests : TenancyTestContext
     }
 
     [Test]
+    public void A_drain_that_would_strand_unenrolled_trees_is_refused_until_the_operator_drains_anyway()
+    {
+        Cluster.StrandedTrees = ["orders"];
+        var cut = RenderRegions(resident: ["eu-west", "us-east"]);
+        cut.WaitUntil(() => Checkbox(cut, "us-east"));
+
+        Checkbox(cut, "us-east").Change(false);
+        TenancyForms.Button(cut, "Apply residency").Click();
+        TenancyForms.Button(cut, "Drain and apply").Click();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("[role=alertdialog] .lt-dialog__title").TextContent, Is.EqualTo("Drain would strand trees"));
+            Assert.That(cut.Find(".lt-tenancy-stranding").TextContent, Does.Contain("not enrolled for replication").And.Contain("orders"));
+            Assert.That(Cluster.Tenants["acme"].Regions.Single(region => region.RegionId == "us-east").Status, Is.EqualTo(TenantRegionLifecycleStatus.Online), "a refused drain changes nothing");
+            Assert.That(Cluster.AcknowledgedStranding, Is.False);
+        });
+
+        TenancyForms.Button(cut, "Drain anyway and strand these trees").Click();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Cluster.AcknowledgedStranding, Is.True);
+            Assert.That(Cluster.Tenants["acme"].Regions.Single(region => region.RegionId == "us-east").Status, Is.EqualTo(TenantRegionLifecycleStatus.Draining));
+            Assert.That(cut.FindAll("[role=alertdialog]"), Is.Empty);
+        });
+    }
+
+    [Test]
+    public void Keeping_the_residency_after_a_stranding_refusal_changes_nothing()
+    {
+        Cluster.StrandedTrees = ["orders"];
+        var cut = RenderRegions(resident: ["eu-west", "us-east"]);
+        cut.WaitUntil(() => Checkbox(cut, "us-east"));
+
+        Checkbox(cut, "us-east").Change(false);
+        TenancyForms.Button(cut, "Apply residency").Click();
+        TenancyForms.Button(cut, "Drain and apply").Click();
+        cut.WaitUntil(() => cut.Find(".lt-tenancy-stranding"));
+
+        TenancyForms.Button(cut, "Keep the residency").Click();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("[role=alertdialog]"), Is.Empty);
+            Assert.That(Cluster.AcknowledgedStranding, Is.False);
+            Assert.That(Cluster.Tenants["acme"].Regions.Single(region => region.RegionId == "us-east").Status, Is.EqualTo(TenantRegionLifecycleStatus.Online));
+        });
+    }
+
+    [Test]
     public void Reset_discards_the_plan()
     {
         var cut = RenderRegions();

@@ -104,6 +104,95 @@ public sealed class LatticeWalGc(
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
+    /// <summary>
+    /// How long a cached trim stop may substitute for a real shard scan before
+    /// the next pass re-reads the shard regardless (issue #6790).
+    /// </summary>
+    internal static readonly TimeSpan TrimStopCacheMaxAge = TimeSpan.FromMinutes(5);
+
+    // Per-shard first retained entry from the last pass whose scan stopped
+    // (issue #6790). After a stopped scan the shard's first entry is the one the
+    // scan stopped on: everything before it was eligible and has just been
+    // trimmed. While that entry is still refused under the current pass's
+    // inputs, a fresh scan would read the same page and stop on the same entry,
+    // so the pass re-classifies the cached entry alone and skips the page read
+    // and the second head read, and the pass's head-bound read reuses the head
+    // cached with the entry instead of reading it again. On a storage provider
+    // whose reads are table queries that is three round trips per partition per
+    // pass, on partitions that by construction release nothing. The skip path
+    // never trims, so a stale entry can delay a release but never cause one.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Tree, int Shard), TrimStopCacheEntry> _trimStops = new();
+
+    /// <summary>
+    /// A shard's first retained entry as of the last stopped scan, the provider
+    /// it was read from, the shard head read on that pass, and when it was
+    /// cached (issue #6790).
+    /// </summary>
+    private sealed record TrimStopCacheEntry(
+        IWalStorageProvider Provider,
+        LatticeMutation Mutation,
+        long Offset,
+        long Head,
+        DateTimeOffset CachedAtUtc);
+
+    /// <summary>
+    /// The cached trim stop of <paramref name="key"/> when it was read from
+    /// <paramref name="provider"/> and is still young enough to substitute for
+    /// a scan (issue #6790).
+    /// </summary>
+    private bool TryGetLiveTrimStop((string Tree, int Shard) key, IWalStorageProvider provider, out TrimStopCacheEntry entry)
+    {
+        if (_trimStops.TryGetValue(key, out var cached)
+            && ReferenceEquals(cached.Provider, provider)
+            && _time.GetUtcNow() - cached.CachedAtUtc < TrimStopCacheMaxAge)
+        {
+            entry = cached;
+            return true;
+        }
+
+        entry = null!;
+        return false;
+    }
+
+    // Per-shard WAL head read by an earlier pass, for shards that hold no live
+    // trim stop (issue #6790): drained, idle, empty, and those of deleted,
+    // remediated or resized trees the scheduler still collects. Their head GET
+    // was otherwise repeated on every pass of every tree and dominated the GC's
+    // table reads. A head is reused only once two consecutive reads agreed, so a
+    // shard that is being written keeps reading its head fresh on every pass and
+    // its trims are never deferred; a quiescent one keeps the confirmed head
+    // until it expires, or until a scan bounded by it meets an entry past it.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Tree, int Shard), HeadBoundCacheEntry> _headBounds = new();
+
+    /// <summary>
+    /// A shard's WAL head as read by an earlier pass, the provider it was read
+    /// from, when it was read, and whether the read before it returned the same
+    /// head (issue #6790).
+    /// </summary>
+    private sealed record HeadBoundCacheEntry(IWalStorageProvider Provider, long Head, DateTimeOffset CachedAtUtc, bool Confirmed);
+
+    /// <summary>
+    /// The cached head of <paramref name="key"/> when it was read from
+    /// <paramref name="provider"/>, is younger than
+    /// <see cref="TrimStopCacheMaxAge"/>, and - when
+    /// <paramref name="requireConfirmed"/> - was confirmed by a second read
+    /// that returned the same head (issue #6790).
+    /// </summary>
+    private bool TryGetLiveHeadBound((string Tree, int Shard) key, IWalStorageProvider provider, bool requireConfirmed, out long head)
+    {
+        if (_headBounds.TryGetValue(key, out var cached)
+            && ReferenceEquals(cached.Provider, provider)
+            && (cached.Confirmed || !requireConfirmed)
+            && _time.GetUtcNow() - cached.CachedAtUtc < TrimStopCacheMaxAge)
+        {
+            head = cached.Head;
+            return true;
+        }
+
+        head = -1;
+        return false;
+    }
+
     // Per-tree byte-pressure latch for the advisory policy's hysteresis band.
     // A tree is "armed" (in pressure) once its WAL occupancy crosses the full
     // ceiling (high-water), and stays armed - re-triggering a trim on each
@@ -314,7 +403,7 @@ public sealed class LatticeWalGc(
         //      lands its consumer's first real offset, so a hold missing at (2)
         //      for that reason is always matched by a real offset at (3), and the
         //      offset-floor stop protects everything above it.
-        var trimHeadBounds = await ReadTrimHeadBoundsAsync(
+        var (trimHeadBounds, walEmptySeed) = await ReadTrimHeadBoundsAsync(
             treeName, partitions, ResolvePartitionProvider, cancellationToken).ConfigureAwait(false);
         var overrideHolds = await ReadOverrideHoldsAsync(treeName).ConfigureAwait(false);
         var offsetCoverage = await ComputeMaterialiserOffsetFloorAsync(treeName).ConfigureAwait(false);
@@ -330,7 +419,7 @@ public sealed class LatticeWalGc(
         var floorResult = await ApplyDurableMaterialiserFloorAsync(
             treeName, minCursor, partitions, offsetCoverage.CoveredConsumerIds,
             offsetCoverage.AbstainedConsumerIds, cancellationToken,
-            ResolvePartitionProvider, overrideHolds).ConfigureAwait(false);
+            ResolvePartitionProvider, overrideHolds, walEmptySeed).ConfigureAwait(false);
         // Fail closed when either durable census could not be read (issue
         // #3576). The two reads are the ONLY evidence of the retention holders
         // the in-memory registry cannot see - dormant leaves after a restart,
@@ -648,6 +737,28 @@ public sealed class LatticeWalGc(
         Func<long, Task>? ForcedTrimHold(int partition)
             => consumerOffsetFloors is null ? null : lastEligible => RecordForcedTrimHoldsAsync(treeName, partitions, partition, lastEligible, consumerRead);
 
+        // The WAL shard grain's tail read cache must stop serving an offset
+        // before storage drops it, or a cached read would hide the fall-off
+        // every offset consumer relies on to detect a trimmed gap (#6777).
+        Func<long, Task>? BeforeTrim(int partition)
+        {
+            var forced = ForcedTrimHold(partition);
+            if (GrainFactory is not { } factory)
+            {
+                return forced;
+            }
+
+            return async lastEligible =>
+            {
+                await factory.GetGrain<IWalShardGrain>($"{treeName}/{partition}")
+                    .NoteTrimPendingAsync(lastEligible, cancellationToken).ConfigureAwait(false);
+                if (forced is not null)
+                {
+                    await forced(lastEligible).ConfigureAwait(false);
+                }
+            };
+        }
+
         // Durability hold budget (issue #3300), decided once per pass against
         // the pre-trim footprint sampled above, exactly as the byte-pressure
         // trigger is.
@@ -754,7 +865,7 @@ public sealed class LatticeWalGc(
                     tenantTag);
             }
 
-            var shardScan = await TrimShardAsync(partitionProvider, treeName, partition, PartitionCursor(partition), PartitionTtlCeiling(partition), causalStable, blockedFloor, partitionOffsetFloor, PartitionOffsetAdmission(partition), ConsumerOffsetFloor(partition), holdHasBudget, trimHeadBounds[partition], cancellationToken, ForcedTrimHold(partition)).ConfigureAwait(false);
+            var shardScan = await TrimShardAsync(partitionProvider, treeName, partition, PartitionCursor(partition), PartitionTtlCeiling(partition), causalStable, blockedFloor, partitionOffsetFloor, PartitionOffsetAdmission(partition), ConsumerOffsetFloor(partition), holdHasBudget, trimHeadBounds[partition], cancellationToken, BeforeTrim(partition)).ConfigureAwait(false);
             totalTrimmed += shardScan.EligibleCount;
             retainedBacklog |= IsRetentionStop(shardScan.StopReason);
             RecordTrimStop(treeName, partition, shardScan.StopReason);
@@ -924,7 +1035,8 @@ public sealed class LatticeWalGc(
         IReadOnlySet<string>? abstainedConsumerIds,
         CancellationToken cancellationToken,
         Func<int, IWalStorageProvider?>? resolvePartitionProvider,
-        IReadOnlySet<string>? overrideHolds = null)
+        IReadOnlySet<string>? overrideHolds = null,
+        sbyte[]? walEmptySeed = null)
     {
         var factory = GrainFactory;
         if (factory is null)
@@ -1121,7 +1233,7 @@ public sealed class LatticeWalGc(
         var blockedCount = 0;
         string? blockingConsumerId = null;
         List<string>? blockingConsumerIds = null;
-        sbyte[]? walEmptyByPartition = null;
+        sbyte[]? walEmptyByPartition = walEmptySeed is { } seed && seed.Length == Math.Max(1, partitions) ? seed : null;
 
         foreach (var (consumerId, storedPin) in pins)
         {
@@ -1412,9 +1524,20 @@ public sealed class LatticeWalGc(
     /// partition read empty) - memoised per pass in
     /// <paramref name="cache"/> (<c>0</c> unprobed, <c>1</c> empty,
     /// <c>-1</c> not proven empty). Fails closed: an unresolvable provider or a
-    /// probe that throws reads as not empty (issue #3453).
+    /// probe that throws reads as not empty (issue #3453). A live cached trim
+    /// stop for the partition answers without a read: it is an entry the
+    /// provider durably held, and the high-water mark never falls back below
+    /// it, so the partition is not empty (issue #6790). So does a live cached
+    /// head at or above zero, for the same reason. A cached negative head proves
+    /// the partition empty only once two consecutive reads agreed on it; an
+    /// unconfirmed one is read afresh. The verdict decides only whether a pin is
+    /// reported as blocking, never what is trimmed - the pin still holds the
+    /// partition's trim - so a confirmed "empty" that an append has since made
+    /// stale can at worst leave a pin unreported until the cached head expires
+    /// (<see cref="TrimStopCacheMaxAge"/>), sooner if a trim scan meets the new
+    /// entry past the cached bound and drops it.
     /// </summary>
-    private static async ValueTask<bool> IsPartitionWalProvenEmptyAsync(
+    private async ValueTask<bool> IsPartitionWalProvenEmptyAsync(
         string treeName,
         int partition,
         Func<int, IWalStorageProvider?> resolvePartitionProvider,
@@ -1434,7 +1557,20 @@ public sealed class LatticeWalGc(
         var empty = false;
         try
         {
-            if (resolvePartitionProvider(partition) is { } provider)
+            if (resolvePartitionProvider(partition) is not { } provider
+                || TryGetLiveTrimStop((treeName, partition), provider, out _))
+            {
+                empty = false;
+            }
+            else if (TryGetLiveHeadBound((treeName, partition), provider, requireConfirmed: false, out var cachedHead) && cachedHead >= 0)
+            {
+                empty = false;
+            }
+            else if (TryGetLiveHeadBound((treeName, partition), provider, requireConfirmed: true, out cachedHead))
+            {
+                empty = cachedHead < 0;
+            }
+            else
             {
                 var highest = await provider
                     .GetHighestOffsetAsync(treeName, partition, cancellationToken)
@@ -1694,14 +1830,37 @@ public sealed class LatticeWalGc(
     /// whose provider is unresolvable or whose head read fails gets <c>-1</c>,
     /// so nothing in it is trimmed this pass: a bound that cannot be established
     /// fails closed.
+    /// <para>
+    /// Also returns the same reads as the per-pass proven-empty memo
+    /// <see cref="IsPartitionWalProvenEmptyAsync"/> consumes (<c>1</c> empty,
+    /// <c>-1</c> not empty, <c>0</c> unread), so the pass reads each head once
+    /// rather than once here and again for the empty-WAL rule. A failed or
+    /// unresolvable read seeds <c>0</c>, never <c>1</c>: its <c>-1</c> bound is
+    /// a fail-closed stand-in, not evidence of an empty partition.
+    /// </para>
     /// </summary>
-    private async Task<long[]> ReadTrimHeadBoundsAsync(
+    /// <remarks>
+    /// A partition with a live cached trim stop reuses the head cached with it
+    /// instead of reading the head again (issue #6790), because on a partition
+    /// that stays trim-blocked that read is the whole remaining cost of the
+    /// pass. Any other partition reuses the head earlier passes read once two
+    /// consecutive reads agreed on it, unless a scan bounded by that head has
+    /// since met an entry past it, so a partition being written is never
+    /// deferred by the reuse. The reuse keeps
+    /// the ordering proof: the cached head was read on an earlier pass, so it
+    /// too was read before this pass reads the holds, and a write appended after
+    /// it is past it. Heads are monotonic, so an older head is only a lower
+    /// bound - it can defer a release to a later pass, never admit one the
+    /// fresh head would refuse.
+    /// </remarks>
+    private async Task<(long[] Bounds, sbyte[] EmptySeed)> ReadTrimHeadBoundsAsync(
         string treeName,
         int partitions,
         Func<int, IWalStorageProvider?> resolvePartitionProvider,
         CancellationToken cancellationToken)
     {
         var bounds = new long[Math.Max(1, partitions)];
+        var emptySeed = new sbyte[bounds.Length];
         for (var partition = 0; partition < bounds.Length; partition++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1711,11 +1870,28 @@ public sealed class LatticeWalGc(
                 continue;
             }
 
+            if (TryGetLiveTrimStop((treeName, partition), provider, out var cachedStop))
+            {
+                bounds[partition] = cachedStop.Head;
+                continue;
+            }
+
+            if (TryGetLiveHeadBound((treeName, partition), provider, requireConfirmed: true, out var cachedHead))
+            {
+                bounds[partition] = cachedHead;
+                continue;
+            }
+
             try
             {
-                bounds[partition] = await provider
+                var head = await provider
                     .GetHighestOffsetAsync(treeName, partition, cancellationToken)
                     .ConfigureAwait(false);
+                bounds[partition] = head;
+                emptySeed[partition] = head < 0 ? (sbyte)1 : (sbyte)-1;
+                var confirmed = TryGetLiveHeadBound((treeName, partition), provider, requireConfirmed: false, out var previousHead)
+                    && previousHead == head;
+                _headBounds[(treeName, partition)] = new HeadBoundCacheEntry(provider, head, _time.GetUtcNow(), confirmed);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -1728,7 +1904,7 @@ public sealed class LatticeWalGc(
             }
         }
 
-        return bounds;
+        return (bounds, emptySeed);
     }
 
     /// <summary>
@@ -2904,7 +3080,7 @@ public sealed class LatticeWalGc(
         => _durableFloorProgress.TryGetValue(treeName, out var progress)
             && progress.HighWaterFloor is not null;
 
-    private static async Task<(long EligibleCount, WalGcTrimStopReason StopReason, long FloorHeadDistance)> TrimShardAsync(
+    private async Task<(long EligibleCount, WalGcTrimStopReason StopReason, long FloorHeadDistance)> TrimShardAsync(
         IWalStorageProvider provider,
         string treeId,
         int shardIndex,
@@ -2920,11 +3096,32 @@ public sealed class LatticeWalGc(
         CancellationToken cancellationToken,
         Func<long, Task>? beforeTrim = null)
     {
+        var cacheKey = (treeId, shardIndex);
+        if (_trimStops.TryRemove(cacheKey, out var cached)
+            && ReferenceEquals(cached.Provider, provider)
+            && scanHeadBound >= cached.Offset
+            && _time.GetUtcNow() - cached.CachedAtUtc < TrimStopCacheMaxAge
+            && ClassifyFirstEntryStop(cached.Mutation, cached.Offset, minCursor, ttlCeiling, causalStable, blockedFloor, offsetFloor, offsetAdmission, consumerOffsetFloor, durabilityHold) is { } cachedStop)
+        {
+            // The shard's first entry is still the one the last stopped scan
+            // retained, and it is still refused under this pass's inputs, so a
+            // scan would read it, stop on it, and release nothing (issue #6790).
+            // The distance is measured against the pass's head bound, which
+            // the head bound already requires to be at or past the entry. When
+            // that bound is the head cached with this entry it can trail the
+            // live head by up to TrimStopCacheMaxAge, so the reported distance
+            // is a lower bound until the entry expires and the head is re-read.
+            _trimStops[cacheKey] = cached;
+            await provider.EvaluateCompactionAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+            return (0, cachedStop, scanHeadBound - cached.Offset + 1);
+        }
+
         long lastEligibleOffset = -1;
         long fromOffsetExclusive = -1;
         long eligibleCount = 0;
         long entriesSeen = 0;
         long retainedFromOffset = -1;
+        LatticeMutation? retainedMutation = null;
         var stopReason = WalGcTrimStopReason.Exhausted;
         var stop = false;
 
@@ -2948,6 +3145,10 @@ public sealed class LatticeWalGc(
                 // the bound is retained on this pass's account.
                 if (walEntry.Offset > scanHeadBound)
                 {
+                    // The bound may be a head cached by an earlier pass; an
+                    // entry past it means the shard is being written, so the
+                    // next pass reads the head afresh (issue #6790).
+                    _headBounds.TryRemove(cacheKey, out _);
                     boundReached = true;
                     break;
                 }
@@ -2955,6 +3156,7 @@ public sealed class LatticeWalGc(
                 pageEntries++;
                 entriesSeen++;
                 lastSeenOffset = walEntry.Offset;
+                retainedMutation = walEntry.Mutation;
 
                 // Durability hold (issue #3300). No durable materialiser offset
                 // floor exists for this tree, so there is no evidence that any
@@ -3102,15 +3304,18 @@ public sealed class LatticeWalGc(
         // floor this scan stopped at is holding. Zero when the scan did not
         // stop on a retained entry - it released everything it was offered, or
         // the shard was empty - because nothing then lies between its floor and
-        // the head. Read only on a stopped scan, so an exhausted or empty shard
-        // costs no extra provider call. The head is a monotonic high-water mark
-        // and so is never below an entry the scan has just read; the clamp only
-        // defends against a provider that breaks that contract.
+        // the head. Measured against the head this pass read before scanning
+        // (scanHeadBound), not re-read: the scan never reads past that bound,
+        // so a retained entry lies at or below it, and a write appended since
+        // is outside this pass's account anyway. Re-reading it cost one extra
+        // provider call per stopped shard on every pass, for a diagnostic. The
+        // clamp only defends against a bound below an entry the scan read.
         long floorHeadDistance = 0;
+        long stopHead = -1;
         if (retainedFromOffset >= 0)
         {
-            var head = await provider.GetHighestOffsetAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
-            floorHeadDistance = Math.Max(head, retainedFromOffset) - retainedFromOffset + 1;
+            stopHead = Math.Max(scanHeadBound, retainedFromOffset);
+            floorHeadDistance = stopHead - retainedFromOffset + 1;
         }
 
         if (lastEligibleOffset < 0)
@@ -3155,6 +3360,7 @@ public sealed class LatticeWalGc(
             // here, because every dead-byte arm reads a quantity this stop
             // prevents from ever being written.
             await provider.EvaluateCompactionAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+            CacheTrimStop(cacheKey, provider, retainedMutation, retainedFromOffset, stopHead);
             return (0, stopReason, floorHeadDistance);
         }
 
@@ -3167,7 +3373,52 @@ public sealed class LatticeWalGc(
         }
 
         await provider.TrimAsync(treeId, shardIndex, lastEligibleOffset, cancellationToken).ConfigureAwait(false);
+
+        // Cached only once the trim has landed: the retained entry is then the
+        // shard's first, which is what the next pass's cached check assumes.
+        CacheTrimStop(cacheKey, provider, retainedMutation, retainedFromOffset, stopHead);
         return (eligibleCount, stopReason, floorHeadDistance);
+    }
+
+    private void CacheTrimStop((string Tree, int Shard) key, IWalStorageProvider provider, LatticeMutation? mutation, long retainedFromOffset, long head)
+    {
+        if (retainedFromOffset >= 0 && mutation is { } retained)
+        {
+            _trimStops[key] = new TrimStopCacheEntry(provider, retained, retainedFromOffset, head, _time.GetUtcNow());
+        }
+    }
+
+    /// <summary>
+    /// Re-applies the per-entry checks of <see cref="TrimShardAsync"/> to a
+    /// shard's first entry alone, in the scan's order, and returns the stop the
+    /// scan would record on it, or <see langword="null"/> when the entry is now
+    /// eligible and the shard must be scanned (issue #6790).
+    /// </summary>
+    private static WalGcTrimStopReason? ClassifyFirstEntryStop(
+        LatticeMutation mutation,
+        long offset,
+        HybridLogicalClock? minCursor,
+        HybridLogicalClock? ttlCeiling,
+        VersionVector? causalStable,
+        HybridLogicalClock? blockedFloor,
+        long? offsetFloor,
+        WalGcOffsetAdmission? offsetAdmission,
+        long? consumerOffsetFloor,
+        bool durabilityHold)
+    {
+        if (durabilityHold && offsetFloor is null)
+        {
+            return WalGcTrimStopReason.DurabilityHold;
+        }
+
+        if (offsetFloor is { } floor && offset > floor)
+        {
+            return WalGcTrimStopReason.OffsetFloor;
+        }
+
+        var eligibility = ClassifyEligibility(
+            mutation, offset, minCursor, ttlCeiling, causalStable, blockedFloor, offsetAdmission, consumerOffsetFloor);
+        return eligibility == WalGcTrimEligibility.Eligible ? null : ClassifyIneligibility(eligibility);
     }
 
     /// <summary>

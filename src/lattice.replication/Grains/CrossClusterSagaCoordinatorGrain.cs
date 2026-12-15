@@ -311,6 +311,24 @@ internal sealed class CrossClusterSagaCoordinatorGrain(
     public Task<bool> IsCompleteAsync() =>
         Task.FromResult(state.State.Phase is CrossClusterSagaPhase.Completed or CrossClusterSagaPhase.NotStarted);
 
+    /// <inheritdoc />
+    public async Task<bool> RetireCompletedAsync()
+    {
+        if (state.State.Phase != CrossClusterSagaPhase.Completed)
+        {
+            return false;
+        }
+
+        Logger.LogInformation(
+            "Cross-cluster saga {SagaId}: retiring completed verdict ({Outcome}) so the next begin starts a new run.",
+            SagaId, state.State.Outcome);
+        await state.ClearStateAsync();
+        await UnregisterTtlAsync();
+        _driveFault = null;
+        _requiresRepair = false;
+        return true;
+    }
+
     /// <summary>
     /// Runs <see cref="RunCoordinatorAsync"/> as this turn's drive, publishing
     /// that a drive is running and recording its fault for
@@ -561,6 +579,9 @@ internal sealed class CrossClusterSagaCoordinatorGrain(
         ManifestId = state.State.ManifestId,
         CoordinatorClusterId = state.State.CoordinatorClusterId,
         SetId = state.State.SetId,
+        // Stamped afresh by every submit that starts a run (state is cleared on
+        // retirement), so a re-run under the same saga id carries a later epoch.
+        RunEpoch = state.State.StartedAtTicks,
     };
 
     /// <summary>

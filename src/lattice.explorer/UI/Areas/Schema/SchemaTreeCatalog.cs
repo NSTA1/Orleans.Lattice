@@ -84,6 +84,26 @@ internal sealed class SchemaTreeCatalog(SchemaFacades facades, TimeProvider time
         return trees;
     }
 
+    /// <summary>
+    /// The list remembered for the caller now while it is still fresh, without reading
+    /// the cluster: a miss reads nothing, so asking costs no catalogue scan.
+    /// </summary>
+    /// <param name="trees">The remembered logical tree ids, when fresh.</param>
+    /// <returns><see langword="true"/> when a fresh list is remembered for the caller.</returns>
+    public bool TryGetRemembered([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<string>? trees)
+    {
+        if (_remembered is { } remembered
+            && remembered.Caller == facades.Caller
+            && time.GetUtcNow() - remembered.ReadAt < Freshness)
+        {
+            trees = remembered.Trees;
+            return true;
+        }
+
+        trees = null;
+        return false;
+    }
+
     /// <summary>Forgets the remembered list, so the next read goes to the cluster.</summary>
     public void Invalidate() => _remembered = null;
 

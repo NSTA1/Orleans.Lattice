@@ -20,6 +20,9 @@ public partial class CrossClusterAtomicVisibilityTests
 {
     private sealed class FrontierTransport(ReplicationShipperGrainTests.StubWalRecordEncoder encoder)
     {
+        /// <summary>The encoder the feeds stash records into; a reactivated shipper must reuse it to decode them.</summary>
+        public ReplicationShipperGrainTests.StubWalRecordEncoder Encoder => encoder;
+
         public List<ReplicationBatch> Batches { get; } = new();
         public List<WalRecord> Shipped { get; } = new();
         public Guid? Lineage { get; set; }
@@ -83,16 +86,17 @@ public partial class CrossClusterAtomicVisibilityTests
             ILatticeMergeModeResolver? modeResolver = null,
             ReplicationSourceFrontierAggregateGrain? aggregate = null,
             Action<LatticeReplicationOptions>? configureOptions = null,
-            ReplicationShipperGrainTests.StubWalRecordEncoder? walEncoder = null)
+            ReplicationShipperGrainTests.StubWalRecordEncoder? walEncoder = null,
+            (ReplicationShipperGrainTests.StubReplogShardGrain[] Feeds, FrontierTransport Transport, FakePersistentState<ReplicationShipperState> State)? reactivate = null)
     {
-        walEncoder ??= new ReplicationShipperGrainTests.StubWalRecordEncoder();
-        var feeds = new[]
+        walEncoder ??= reactivate?.Transport.Encoder ?? new ReplicationShipperGrainTests.StubWalRecordEncoder();
+        var feeds = reactivate?.Feeds ?? new[]
         {
             new ReplicationShipperGrainTests.StubReplogShardGrain(walEncoder) { ClockFloor = floor },
             new ReplicationShipperGrainTests.StubReplogShardGrain(walEncoder) { ClockFloor = floor },
         };
-        var transport = new FrontierTransport(walEncoder);
-        var state = new FakePersistentState<ReplicationShipperState>();
+        var transport = reactivate?.Transport ?? new FrontierTransport(walEncoder);
+        var state = reactivate?.State ?? new FakePersistentState<ReplicationShipperState>();
         aggregate ??= FrontierAggregate(tree);
         var shipper = CreateShipper(tree, feeds, walEncoder, transport.Build(), state: state, modeResolver: modeResolver,
             configureOptions: configureOptions,

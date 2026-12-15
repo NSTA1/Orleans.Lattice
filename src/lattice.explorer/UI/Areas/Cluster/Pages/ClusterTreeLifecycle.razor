@@ -24,6 +24,10 @@
         {
             <p class="lt-cluster-note">The purge runs in the cluster and survives silo restarts. This page asks again every few seconds; you can leave and come back.</p>
         }
+        @if (status.RecoverInProgress)
+        {
+            <p class="lt-cluster-note">The recovery runs in the cluster. This page asks again every few seconds until the tree serves again.</p>
+        }
     }
     else
     {
@@ -37,11 +41,11 @@
             {
                 <LtButton Variant="LtButtonVariant.Destructive" data-lt-cluster="delete" OnClick="() => _confirm = Verb.Delete" Disabled="@_busy">Delete tree...</LtButton>
             }
-            @if (current.IsDeleted && current.CanRecover)
+            @if (current.IsDeleted && current.CanRecover && !current.RecoverInProgress)
             {
                 <LtButton data-lt-cluster="recover" OnClick="() => _confirm = Verb.Recover" Disabled="@_busy">Recover tree...</LtButton>
             }
-            @if (current.IsDeleted && !current.PurgeComplete && !current.PurgeInProgress)
+            @if (current.IsDeleted && !current.PurgeComplete && !current.PurgeInProgress && !current.RecoverInProgress)
             {
                 <LtButton Variant="LtButtonVariant.Destructive" data-lt-cluster="purge" OnClick="() => _confirm = Verb.Purge" Disabled="@_busy">Purge now...</LtButton>
             }

@@ -2609,7 +2609,11 @@ internal sealed partial class BPlusLeafGrain(
 
     public async Task<int> CountAsync(string? startInclusive, string? endExclusive)
     {
-        await AwaitReplayBarrierAsync();
+        // Issue #6718: a count is a range read and walks cold leaves in sequence
+        // exactly as a key or entry scan does, so it takes the same fast refusal
+        // (issues #6523, #6691). Waiting a whole budget inline at each cold leaf
+        // outlived the caller's response timeout on an empty range.
+        await AwaitReplayBarrierAsync(refuseWhileParkedForPermit: true);
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
@@ -4424,7 +4428,7 @@ internal sealed partial class BPlusLeafGrain(
         // here rather than let each row re-walk the whole tree to rediscover it.
         var predicateFastPath = predicate is not null && LatticePredicateEvaluator.IsFastPathEligible(predicate.Value);
 
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseWhileParkedForPermit: true);
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var startTicks = Stopwatch.GetTimestamp();
@@ -4577,7 +4581,7 @@ internal sealed partial class BPlusLeafGrain(
         // here rather than let each row re-walk the whole tree to rediscover it.
         var predicateFastPath = predicate is not null && LatticePredicateEvaluator.IsFastPathEligible(predicate.Value);
 
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseWhileParkedForPermit: true);
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var startTicks = Stopwatch.GetTimestamp();

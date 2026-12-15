@@ -80,6 +80,15 @@ public sealed class LatticeBackupCaptureAdmissionTests
         bool gateAllows = true)
     {
         var grainFactory = Substitute.For<IGrainFactory>();
+
+        // The substituted cluster cannot open a snapshot; fail the coordinate poll
+        // explicitly so the capture fails past the charge instead of polling a
+        // substitute that answers "pending" forever.
+        var cursor = Substitute.For<ILatticeCursorGrain>();
+        cursor.TryGetSnapshotCoordinateAsync()
+            .Returns<Task<LatticeSnapshotCoordinate?>>(_ => throw new InvalidOperationException("substituted cluster"));
+        grainFactory.GetGrain<ILatticeCursorGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(cursor);
+
         var optionsMonitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
         optionsMonitor.Get(Arg.Any<string>()).Returns(new LatticeOptions());
 

@@ -35,6 +35,10 @@ public sealed class ShellLayoutUncheckedAreaTests : ShellLayoutTestContext
             Assert.That(cut.Find("main [data-lt-area-recheck]").GetAttribute("data-lt-area-recheck"), Is.EqualTo("scheduled"));
             var stop = cut.Find("#lt-shell-directory li[data-lt-area-state]");
             Assert.That(stop.GetAttribute("data-lt-area-state"), Is.EqualTo("unchecked"));
+            Assert.That(
+                stop.QuerySelector("a")!.ClassList,
+                Does.Contain("lt-shell-directory__link--unchecked").And.Not.Contain("lt-shell-directory__link--unavailable"),
+                "not checked is not refused (#6469)");
             Assert.That(stop.TextContent, Does.Contain("Access").And.Contain(AreaAvailability.UncheckedReason));
             Assert.That(cut.FindAll("#lt-shell-directory [data-lt-area-recheck]"), Is.Empty, "the page carries the one notice");
         });
@@ -91,11 +95,93 @@ public sealed class ShellLayoutUncheckedAreaTests : ShellLayoutTestContext
         });
     }
 
-    private void AddFaultingArea() =>
+    [Test]
+    public void A_page_that_gates_itself_opens_beneath_the_notice_while_its_area_is_unchecked()
+    {
+        AddFaultingArea(opensWhileUnchecked: address => address.Path.Count > 0);
+        Navigation.NavigateTo("access/orders");
+
+        var cut = RenderLayout();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("main #page-body"), Has.Count.EqualTo(1), "the page renders its own heading while the probe is unanswered (#6708)");
+            Assert.That(cut.FindAll("main .lt-empty"), Is.Empty, "no area-wide placeholder stands in for the page");
+            Assert.That(cut.Find("main [data-lt-area-recheck]").GetAttribute("data-lt-area-recheck"), Is.EqualTo("scheduled"));
+            Assert.That(cut.Find("#lt-shell-directory li[data-lt-area-state]").GetAttribute("data-lt-area-state"), Is.EqualTo("unchecked"));
+        });
+    }
+
+    [Test]
+    public void An_address_the_area_does_not_open_while_unchecked_stays_closed()
+    {
+        AddFaultingArea(opensWhileUnchecked: address => address.Path.Count > 0);
+        Navigation.NavigateTo("access");
+
+        var cut = RenderLayout();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("#page-body"), Is.Empty);
+            Assert.That(cut.Find("main .lt-empty h2").TextContent, Is.EqualTo("Could not be checked"));
+        });
+    }
+
+    [Test]
+    public void A_page_open_beneath_the_notice_is_kept_when_the_probe_answers()
+    {
+        AddFaultingArea(opensWhileUnchecked: address => address.Path.Count > 0);
+        Navigation.NavigateTo("access/orders");
+
+        var cut = Render<ShellLayout>(parameters => parameters.Add(
+            layout => layout.Body,
+            builder =>
+            {
+                builder.OpenComponent<StatefulPage>(0);
+                builder.CloseComponent();
+            }));
+
+        string? instance = null;
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("main [data-lt-area-recheck]"), Has.Count.EqualTo(1));
+            instance = cut.Find("main #page-body").GetAttribute("data-instance");
+        });
+
+        _fault = null;
+        cut.Find("main [data-lt-area-recheck] button").Click();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("[data-lt-area-recheck]"), Is.Empty);
+            Assert.That(
+                cut.Find("main #page-body").GetAttribute("data-instance"),
+                Is.EqualTo(instance),
+                "the probe answering does not rebuild the page and lose what it holds (#6784)");
+        });
+    }
+
+    /// <summary>A page that marks which instance of it rendered.</summary>
+    public sealed class StatefulPage : Microsoft.AspNetCore.Components.ComponentBase
+    {
+        private readonly string _instance = Guid.NewGuid().ToString("N");
+
+        /// <inheritdoc />
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+        {
+            builder.OpenElement(0, "p");
+            builder.AddAttribute(1, "id", "page-body");
+            builder.AddAttribute(2, "data-instance", _instance);
+            builder.CloseElement();
+        }
+    }
+
+    private void AddFaultingArea(Func<Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress, bool>? opensWhileUnchecked = null) =>
         AddArea(new FakeArea("access", "Access", 1)
         {
             Availability = _ => _fault is { } fault
                 ? ValueTask.FromException<AreaAvailability>(fault)
                 : ValueTask.FromResult(AreaAvailability.Visible),
+            OpensWhileUnchecked = opensWhileUnchecked ?? (_ => false),
         });
 }

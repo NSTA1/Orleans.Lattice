@@ -34,6 +34,12 @@ public partial class CrossTreeSiblingBoundaryIntegrationTests
         var trace = services.GetRequiredService<NaturalObservationTrace>();
         // Natural passes over the sibling are deferred until the explicit trim below; see HoldNaturalCollection.
         using var naturalHold = trace.HoldNaturalCollection(sibling);
+        // The origin's own natural passes over the sibling are deferred until its outbound shipper
+        // has registered too (#6568, as #6226 row 6). Unheld, a site-a pass that lands first trims the
+        // seed row nothing yet holds, so the forward shipper starts below the first retained sequence
+        // and takes a forced-gap re-seed of site b, moving the binding this case asserts on.
+        using var originNaturalHold = NaturalServices(_siteA).GetRequiredService<NaturalObservationTrace>()
+            .HoldNaturalCollection(sibling);
         using var warnings = new MissingPrefixWarnings($"shipper {sibling}/{SiteAClusterId}");
         services.GetRequiredService<ILoggerFactory>().AddProvider(warnings);
         RequireMissingPrefixEligible(services.GetRequiredService<IOptionsMonitor<LatticeOptions>>()
@@ -86,6 +92,13 @@ public partial class CrossTreeSiblingBoundaryIntegrationTests
         RequireMissingPrefixEligible(beforeBinding is not null && beforeBinding.PhysicalTreeId == physical
                 && beforeBinding.Lineage == binding.Lineage, "binding changed during materialisation");
 
+        // The published copy's log hold keeps this prefix until the reverse reader registers or its
+        // publish grace lapses (#6583); the trim this case drives is only reachable once it lapses,
+        // so the lapse is modelled by withdrawing the hold, after proving it was in force.
+        var copyHold = _siteB.Client.GetGrain<IWalCopyLogHoldGrain>(physical);
+        RequireMissingPrefixEligible(await copyHold.GetDurableReadPositionsAsync(physical) is { Length: 0 },
+            "the published copy's log hold must still protect the prefix before the reverse reader registers");
+        await copyHold.ReleaseAsync();
         LatticeWalGcReport report;
         using (ObservedNaturalGc.Explicit())
         {
@@ -132,6 +145,9 @@ public partial class CrossTreeSiblingBoundaryIntegrationTests
                 _siteB.Client.GetGrain<IReplicationShipperGrain>($"{treeName}/{SiteAClusterId}")
                     .EnsureActiveAsync(CancellationToken.None));
         }
+        RequireMissingPrefixEligible(await WaitForOriginSiblingShipperRegisteredAsync(sibling, TimeSpan.FromSeconds(30)),
+            "the origin's outbound sibling shipper never registered as a consumer of its log");
+        originNaturalHold.Dispose();
         await _siteA.Client.GetGrain<ILattice>(tree).SetAsync("tenant-status", System.Text.Encoding.UTF8.GetBytes("Draining"));
         await SignalShipperAsync(_siteA.Client, tree, SiteBClusterId);
         var drainingArrived = await WaitForValueAsync(_siteB.Client, tree, "tenant-status", "Draining", TimeSpan.FromSeconds(40));

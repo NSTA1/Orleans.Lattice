@@ -2990,7 +2990,7 @@ internal sealed partial class BPlusLeafGrain
         {
             _coverageLagTimer = this.RegisterGrainTimer(
                 OnCoverageLagTimerFireAsync,
-                new GrainTimerCreationOptions(dueTime: dueTime, period: period));
+                CreateCoverageLagTimerOptions(dueTime, period));
         }
         catch
         {
@@ -2999,6 +2999,26 @@ internal sealed partial class BPlusLeafGrain
             _coverageLagTimer = null;
         }
     }
+
+    /// <summary>
+    /// The coverage-lag timer's registration options (issue #6745). The timer
+    /// INTERLEAVES: a tick's arms await grain calls (the live-advance hand-off
+    /// and report fetch, the coordinator stall probe, the pin publish) and
+    /// storage writes, and under a silo failover each of those can take most of
+    /// the 30-second response timeout. On a non-interleaving turn every read
+    /// queued behind that wait - a membership edge scan, a shard root's serial
+    /// fan-out - timed out, so one stuck tick made the leaf unreadable.
+    /// Interleaving adds no new overlap: the leaf's writes and the starvation
+    /// drive are already <c>[AlwaysInterleave]</c> and run the same advance,
+    /// recheck and bank tail; the live advance keeps its own single-flight
+    /// latch, the bank step declines under an in-flight drive or rescue, and
+    /// every storage write is serialised by the persist write gate. Orleans
+    /// never overlaps a timer's own callbacks, so ticks still run one at a time.
+    /// </summary>
+    /// <param name="dueTime">The jittered first-tick delay.</param>
+    /// <param name="period">The timer period.</param>
+    internal static GrainTimerCreationOptions CreateCoverageLagTimerOptions(TimeSpan dueTime, TimeSpan period)
+        => new(dueTime: dueTime, period: period) { Interleave = true };
 
     /// <summary>
     /// Deterministic per-leaf first-tick phase in <c>[0, period)</c>, derived

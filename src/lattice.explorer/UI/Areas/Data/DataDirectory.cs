@@ -49,6 +49,7 @@ internal sealed class DataDirectory : IDisposable
     private IReadOnlyList<DataTreeEntry>? _entries;
     private Dictionary<string, DataTreeEntry>? _byStateId;
     private string? _sharingNote;
+    private bool _grantsUnlisted;
     private int _generation;
     private (ShellCallerKey Caller, string? Active) _caller;
 
@@ -178,7 +179,9 @@ internal sealed class DataDirectory : IDisposable
     /// <summary>
     /// Resolves the tree an address names, or <see langword="null"/> when the caller
     /// cannot reach one there. With tenancy on, only the address's tenant (or the
-    /// active tenant) is matched.
+    /// active tenant) is matched. When the caller is refused its tenant's grant
+    /// listing, another tenant's tree named by full id resolves to an unconfirmed
+    /// shared entry; the cluster still decides every read and write.
     /// </summary>
     /// <param name="address">A Data area address.</param>
     /// <param name="cancellationToken">Stops waiting.</param>
@@ -205,9 +208,30 @@ internal sealed class DataDirectory : IDisposable
         // A tree under a shared prefix (or below a shared tree) is not listed,
         // because another tenant's trees cannot be enumerated, but the grant makes
         // it readable: resolve it against the grant that covers it.
-        return tenant is null
-            ? null
-            : DataSharedTrees.Cover(entries.Where(entry => string.Equals(entry.Tenant, tenant, StringComparison.Ordinal)), logical);
+        if (tenant is null)
+        {
+            return null;
+        }
+
+        var covered = DataSharedTrees.Cover(entries.Where(entry => string.Equals(entry.Tenant, tenant, StringComparison.Ordinal)), logical);
+        if (covered is not null)
+        {
+            return covered;
+        }
+
+        // When the caller could not list its tenant's grants, another tenant's tree
+        // is still opened by its full id: nothing is widened here, because every
+        // read and write goes to the cluster, whose tenant gate decides and whose
+        // refusal the tree page shows as it does any other.
+        return GrantsUnlistedFor(tenant) ? DataSharedTrees.ForAddress(tenant, logical) : null;
+    }
+
+    private bool GrantsUnlistedFor(string tenant)
+    {
+        lock (_gate)
+        {
+            return _grantsUnlisted && string.Equals(_caller.Active, tenant, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>Finds a loaded entry by the id the state API answered with.</summary>
@@ -265,6 +289,7 @@ internal sealed class DataDirectory : IDisposable
             _entries = null;
             _byStateId = null;
             _sharingNote = null;
+            _grantsUnlisted = false;
         }
     }
 
@@ -278,6 +303,7 @@ internal sealed class DataDirectory : IDisposable
             _entries = null;
             _byStateId = null;
             _sharingNote = null;
+            _grantsUnlisted = false;
         }
     }
 
@@ -330,7 +356,7 @@ internal sealed class DataDirectory : IDisposable
             var trees = await ReadAllAsync(reader, CatalogKind.Trees).ConfigureAwait(false);
             var views = await ReadViewsAsync(reader).ConfigureAwait(false);
             var owned = Build(trees, views);
-            var (shared, note) = await ReadSharedAsync(caller.Active, owned).ConfigureAwait(false);
+            var (shared, note, unlisted) = await ReadSharedAsync(caller.Active, owned).ConfigureAwait(false);
             DataTreeEntry[] entries = shared.Count == 0 ? owned : [.. owned, .. shared];
             lock (_gate)
             {
@@ -341,6 +367,7 @@ internal sealed class DataDirectory : IDisposable
                 {
                     _entries = entries;
                     _sharingNote = note;
+                    _grantsUnlisted = unlisted;
                     _byStateId = entries.ToDictionary(entry => entry.StateId, StringComparer.Ordinal);
                 }
             }
@@ -372,13 +399,13 @@ internal sealed class DataDirectory : IDisposable
     /// facade, a refusal, a fault - fails closed to the owned trees alone and says
     /// so in the note; it never fails the directory.
     /// </summary>
-    private async Task<(IReadOnlyList<DataTreeEntry> Shared, string? Note)> ReadSharedAsync(string? tenant, DataTreeEntry[] owned)
+    private async Task<(IReadOnlyList<DataTreeEntry> Shared, string? Note, bool Unlisted)> ReadSharedAsync(string? tenant, DataTreeEntry[] owned)
     {
         // Grants are tenant to tenant, and the reserved default tenant takes no
         // part in them: without tenancy, or at the default tenant, nothing is shared.
         if (!SharingAppliesTo(_tenancy.IsActive, tenant))
         {
-            return ([], null);
+            return ([], null, false);
         }
 
         ILatticeTenantGrantAdmin? grants;
@@ -393,7 +420,7 @@ internal sealed class DataDirectory : IDisposable
 
         if (grants is null)
         {
-            return ([], DataSharedTrees.NotOfferedNote(tenant));
+            return ([], DataSharedTrees.NotOfferedNote(tenant), true);
         }
 
         TenantGrantReport report;
@@ -407,7 +434,7 @@ internal sealed class DataDirectory : IDisposable
         }
         catch (Exception exception)
         {
-            return ([], DataSharedTrees.NoteFor(exception, tenant));
+            return ([], DataSharedTrees.NoteFor(exception, tenant), true);
         }
 
         var ownedIds = new HashSet<string>(owned.Length, StringComparer.Ordinal);
@@ -417,7 +444,7 @@ internal sealed class DataDirectory : IDisposable
         }
 
         var result = DataSharedTrees.Build(report, tenant, ownedIds);
-        return (result.Entries, result.Unreadable == 0 ? null : DataSharedTrees.UnreadableNote(result.Unreadable));
+        return (result.Entries, result.Unreadable == 0 ? null : DataSharedTrees.UnreadableNote(result.Unreadable), false);
     }
 
     private async Task<IReadOnlyList<CatalogItem>> ReadViewsAsync(ICatalogReader reader)

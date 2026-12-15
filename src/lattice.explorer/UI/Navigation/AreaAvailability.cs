@@ -30,7 +30,7 @@ internal readonly record struct AreaAvailability
     /// The area could not be checked: the probe met a transient fault, so the
     /// question is still open. An area answers this only for a fault
     /// <see cref="AreaProbeFaults.IsTransient"/> recognises; it is shown, demoted,
-    /// and cannot be opened.
+    /// and cannot be opened, except at a page that gates itself (<see cref="IExplorerArea.OpensWhileUncheckedAt"/>).
     /// </summary>
     public static AreaAvailability Unchecked { get; } = new(AreaAvailabilityKind.Unchecked, UncheckedReason);
 

@@ -71,6 +71,40 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
         return chain;
     }
 
+    /// <summary>
+    /// Walks the chain once every split it shows has closed its marker (#6436). A split the
+    /// write path could not take (its gate was busy) runs later from the leaf's capture seam,
+    /// which links the sibling into the chain before it closes the sibling's marker, so a walk
+    /// taken straight after the seed can observe that split mid-flight. Bounded: a marker that
+    /// never closes still reaches the assertions and fails them.
+    /// </summary>
+    private async Task<List<GrainId>> WalkSettledChainAsync(IShardRootGrain shard)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (true)
+        {
+            var chain = await WalkChainAsync(shard);
+            var settled = true;
+            foreach (var sibling in chain.Skip(1))
+            {
+                var marker = await MarkerAsync(sibling);
+                if (marker.Open.Count > 0
+                    || !marker.Closes.Any(c => c.Token.StartsWith("split:", StringComparison.Ordinal)))
+                {
+                    settled = false;
+                    break;
+                }
+            }
+
+            if (settled || DateTime.UtcNow >= deadline)
+            {
+                return chain;
+            }
+
+            await Task.Delay(100);
+        }
+    }
+
     private Task<LeafHandOffState> MarkerAsync(GrainId leaf) =>
         HandOffMarkerRows.ReadLeafAsync(Storage, leaf.GetGuidKey()).ContinueWith(t => t.Result.State, TaskScheduler.Default);
 
@@ -84,7 +118,7 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
         // claims nothing.
         const string Name = "handoff-split";
         var (tree, shard) = await NewTreeAsync(Name);
-        var chain = await WalkChainAsync(shard);
+        var chain = await WalkSettledChainAsync(shard);
         Assert.That(chain, Has.Count.GreaterThan(4), "precondition: the seed split the tree");
         var partitions = await SiloServices.GetRequiredService<LatticeOptionsResolver>().GetWalPartitionsAsync(Name);
         var physical = (await tree.GetRoutingAsync()).PhysicalTreeId;

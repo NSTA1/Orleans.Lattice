@@ -70,7 +70,16 @@ The following inventory includes directly declared public members and overloads,
 - `TenantAccessDecision ValidateActiveTenant(string subjectId, TenantId activeTenant)`
 - `IReadOnlyList<TenantId> ResolveAllowedTenants(string subjectId, IReadOnlyCollection<string> groupIds)`
 - `TenantAccessDecision ValidateActiveTenant(string subjectId, IReadOnlyCollection<string> groupIds, TenantId activeTenant)`
+- `TenantAccessDecision ValidateTenantStandingRead(string subjectId, IReadOnlyCollection<string> groupIds, TenantId tenant)`
 - `TenantAccessDecision ResolveCrossTenantGrant( TenantId sourceTenant, TenantId targetTenant, string scope, TenantGrantOperations operation)`
+
+`ValidateTenantStandingRead` admits exactly the subjects `ValidateActiveTenant` would
+admit if the tenant were active - the admin by exact id, and a member or group only
+while delegated access is on and the tenant is group-aware - but ignores the
+lifecycle status. It exists only so a suspended tenant's own admins can read that
+tenant's standing through `GetCurrentTenantAsync`; it never admits data access,
+which still requires `ValidateActiveTenant`. The default interface implementation
+denies, so a custom engine fails closed.
 
 ### `Orleans.Lattice.Tenancy.ITenantRateLimiter`
 

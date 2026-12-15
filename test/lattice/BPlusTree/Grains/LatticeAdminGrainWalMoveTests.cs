@@ -235,7 +235,8 @@ public sealed partial class LatticeAdminGrainWalMoveTests
         bool registerSecondary = true,
         bool deactivateThrows = false,
         bool targetTrimRaisesHighWaterMark = false,
-        int targetMaxAppendBatchEntries = int.MaxValue)
+        int targetMaxAppendBatchEntries = int.MaxValue,
+        IWalStorageProvider? legacyDefaultProvider = null)
     {
         pin ??= WalPlacementPin.Create();
 
@@ -289,7 +290,11 @@ public sealed partial class LatticeAdminGrainWalMoveTests
         factory.GetGrain<IWalShardGrain>(Arg.Any<string>()).Returns(wal);
 
         var optionsMonitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
-        optionsMonitor.Get(Arg.Any<string>()).Returns(new LatticeOptions { WalPartitions = walPartitions });
+        optionsMonitor.Get(Arg.Any<string>()).Returns(new LatticeOptions
+        {
+            WalPartitions = walPartitions,
+            WalStorageProvider = legacyDefaultProvider is null ? null : _ => legacyDefaultProvider,
+        });
 
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("lattice-admin", LatticeConstants.AdminGrainKey));
@@ -745,6 +750,25 @@ public sealed partial class LatticeAdminGrainWalMoveTests
             Assert.That(receipt.Outcome, Is.EqualTo(WalMoveOutcome.SourceReclaimed));
             Assert.That(harness.Source.Trims, Is.EqualTo(new[] { 3L }));
             Assert.That(receipt.ToProviderKey, Is.EqualTo(SecondaryKey));
+        });
+    }
+
+    [Test]
+    public async Task ReclaimMovedWalSourceAsync_reclaims_the_legacy_delegate_provider_on_the_default_key()
+    {
+        var pin = WalPlacementPin.Create().WithPartition(0, SecondaryKey, 2);
+        var legacy = new ScriptedWalProvider();
+        legacy.Seed(0, 1, 2, 3);
+        var harness = CreateHarness(pin, legacyDefaultProvider: legacy);
+
+        var receipt = await Admin(harness).ReclaimMovedWalSourceAsync(
+            TreeId, 0, IWalStorageProviderCatalog.DefaultProviderKey);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Outcome, Is.EqualTo(WalMoveOutcome.SourceReclaimed));
+            Assert.That(legacy.Trims, Is.EqualTo(new[] { 3L }));
+            Assert.That(harness.Source.Trims, Is.Empty);
         });
     }
 

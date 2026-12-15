@@ -155,6 +155,7 @@ public sealed class StrictIngestPlainReplicatedWriteIntegrationTests
 
         await _applier.ApplyBatchAsync([PlainSet(tree, "refused", Pending, 1_000), PlainSet(tree, "valid", Open, 1_001)]);
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
 
         Assert.Multiple(async () =>
         {

@@ -20,6 +20,12 @@ internal sealed class FakeDataExportSource : IDataExportSource
     /// <summary>How many of the next continuation reads to fail as expired.</summary>
     public int ExpireNextContinuations { get; set; }
 
+    /// <summary>How many of the next continuation reads to fail with <see cref="ContinuationFault"/>.</summary>
+    public int FailNextContinuations { get; set; }
+
+    /// <summary>The fault a continuation read counted by <see cref="FailNextContinuations"/> raises.</summary>
+    public Exception? ContinuationFault { get; set; }
+
     /// <summary>Fails every read with this exception, when set.</summary>
     public Exception? Fault { get; set; }
 
@@ -55,6 +61,12 @@ internal sealed class FakeDataExportSource : IDataExportSource
             {
                 ExpireNextContinuations--;
                 throw new DataExportCursorExpiredException();
+            }
+
+            if (FailNextContinuations > 0 && ContinuationFault is { } continuationFault)
+            {
+                FailNextContinuations--;
+                throw continuationFault;
             }
 
             var cursor = _cursors[request.ContinuationToken];

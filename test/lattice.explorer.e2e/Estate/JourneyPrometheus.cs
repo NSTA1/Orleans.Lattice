@@ -278,8 +278,6 @@ internal sealed class JourneyPrometheus : IAsyncDisposable
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
         _log ??= new StreamWriter(new FileStream(LogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
         var log = _log;
-        process.OutputDataReceived += (_, line) => Write(log, line.Data);
-        process.ErrorDataReceived += (_, line) => Write(log, line.Data);
 
         try
         {
@@ -291,8 +289,7 @@ internal sealed class JourneyPrometheus : IAsyncDisposable
             throw JourneyStorage.Unavailable($"the Prometheus binary '{_binary}' did not start ({ex.Message})", JourneyStorage.Required);
         }
 
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        JourneyOutputPump.Start(process, "prometheus", line => Write(log, line), line => Write(log, line));
         _process?.Dispose();
         _process = process;
 
@@ -351,7 +348,22 @@ internal sealed class JourneyPrometheus : IAsyncDisposable
         var path = Path.Combine(_directory, "targets.json");
         var staging = path + ".tmp";
         File.WriteAllText(staging, JsonSerializer.Serialize(_targets));
-        File.Move(staging, path, overwrite: true);
+
+        // On Windows the rename is refused while Prometheus's file watcher holds the target
+        // open for a read; that sharing violation is transient, so retry it within a bound.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (true)
+        {
+            try
+            {
+                File.Move(staging, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private async Task WaitUntilReadyAsync(CancellationToken cancellationToken)

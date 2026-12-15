@@ -18,11 +18,11 @@
             <LtColumn TItem="ReplicationPeerStatusEntry" Title="Tree" RowHeader="true" Mono="true" SortBy="@(link => link.TreeId)">
                 @if (TreeHref(context.TreeId) is { } href)
                 {
-                    <a href="@href">@context.TreeId</a>
+                    <a href="@href">@NameOf(context.TreeId)</a>
                 }
                 else
                 {
-                    @context.TreeId
+                    @NameOf(context.TreeId)
                 }
             </LtColumn>
         }
@@ -40,14 +40,14 @@
     </ChildContent>
     <CompactRow>
         <LtCompactRow Mono="true">
-            <Primary>@(ShowTree ? context.TreeId : context.PeerRegionId)</Primary>
+            <Primary>@(ShowTree ? NameOf(context.TreeId) : context.PeerRegionId)</Primary>
             <State><LtStatusPill State="@ReplicationHealth.Role(context.Health)" Text="@ReplicationHealth.Label(context.Health)" /></State>
             <Secondary>@CompactSummary(context)</Secondary>
         </LtCompactRow>
     </CompactRow>
     <Detail>
         <LtDefinitionList>
-            <LtDefinition Term="Tree" Mono="true">@context.TreeId</LtDefinition>
+            <LtDefinition Term="Tree" Mono="true">@NameOf(context.TreeId)</LtDefinition>
             <LtDefinition Term="Peer region" Mono="true">@context.PeerRegionId</LtDefinition>
             <LtDefinition Term="Direction">@ReplicationFormat.Direction(context.Direction)</LtDefinition>
             <LtDefinition Term="Health"><LtStatusPill State="@ReplicationHealth.Role(context.Health)" Text="@ReplicationHealth.Label(context.Health)" /></LtDefinition>

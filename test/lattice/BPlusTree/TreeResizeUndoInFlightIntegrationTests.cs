@@ -8,22 +8,23 @@ using Orleans.TestingHost;
 namespace Orleans.Lattice.Tests.BPlusTree;
 
 /// <summary>
-/// Issue 3923, end to end on a real silo scheduler: an undo must be admitted and
-/// acknowledged while a resize phase holds the coordinator's turn, and the resize
-/// must then unwind to its pre-resize state.
+/// Issues 3923 and 6466, end to end on a real silo scheduler: an undo issued while
+/// a snapshot slice is in flight must be admitted, and the resize must unwind to
+/// its pre-resize state without waiting for that slice.
 /// <para>
-/// The phase is pinned deterministically: an outgoing-call filter holds the
+/// The slice is pinned deterministically: an outgoing-call filter holds the
 /// coordinator's call to the snapshot slice its phase timer drives, before the
-/// call is sent, so no response timeout ends the turn and the non-reentrant resize
-/// coordinator sits inside <c>WaitForSnapshotAsync</c> for as long as the test
-/// chooses - the exact shape of the incident, where a slow snapshot pass held the
-/// turn and every undo timed out behind it. Before the fix the undo, and every
-/// status read, queued behind that turn.
+/// call is sent, so the slice stays in flight for as long as the test chooses -
+/// the shape of the incidents, where a slow snapshot pass starved every undo and
+/// coordinator call. Since issue #6466 the phase turn leaves the slice in flight
+/// rather than awaiting it, so the undo, the status reads, and the whole
+/// before-swap unwind complete while the slice is still held; the late slice
+/// completion is then shown not to disturb the unwound state.
 /// </para>
 /// <para>
 /// Each answer is proven with <see cref="InterleaveProbe"/>: the slice is released
-/// only after the undo and the status reads have answered, so the claim is never
-/// decided by elapsed time (issue #4142).
+/// only after the undo has unwound, so the claim is never decided by elapsed time
+/// (issue #4142).
 /// </para>
 /// </summary>
 [TestFixture]
@@ -50,7 +51,7 @@ public sealed class TreeResizeUndoInFlightIntegrationTests
     }
 
     [Test]
-    public async Task An_undo_issued_while_a_snapshot_slice_holds_the_coordinator_is_accepted_while_held_and_unwinds()
+    public async Task An_undo_issued_while_a_snapshot_slice_is_in_flight_unwinds_without_waiting_for_the_slice()
     {
         var treeId = $"undo-in-flight-{Guid.NewGuid():N}";
         var tree = _cluster.Client.GetGrain<ILattice>(treeId);
@@ -71,36 +72,40 @@ public sealed class TreeResizeUndoInFlightIntegrationTests
             await tree.ResizeAsync(64, 64);
             await hold.Entered.Task.WaitAsync(InterleaveProbe.HangBound);
 
-            // The phase loop is now inside a snapshot slice it cannot leave, and it
-            // stays there until the finally below. The undo accepts the intent and
-            // then waits out its own budget for an unwind that cannot start while
-            // the slice is held, so it returns - still unwinding - only if both the
-            // accept and its progress reads are admitted past the held turn.
+            // A snapshot slice is now in flight and stays held until the finally
+            // below. Since issue #6466 the phase turn does not await the slice, so
+            // the coordinator's turn is free: the undo is admitted, and the
+            // before-swap unwind (which aborts the snapshot through the snapshot
+            // grain, not through the held call) runs to completion while the
+            // slice is still held.
             await InterleaveProbe.AnswersWhileHeldAsync(tree.UndoResizeAsync(), hold.Release.Task,
                 "the undo");
 
-            var accepted = await InterleaveProbe.AnswersWhileHeldAsync(tree.IsResizeUndoPendingAsync(),
-                hold.Release.Task, "the undo-requested status read");
-            var complete = await InterleaveProbe.AnswersWhileHeldAsync(tree.IsResizeCompleteAsync(),
-                hold.Release.Task, "the resize status read");
-            Assert.Multiple(() =>
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            var unwound = false;
+            while (!unwound && DateTime.UtcNow < deadline)
             {
-                Assert.That(accepted, Is.True,
-                    "the undo must be admitted and recorded while the phase still holds the coordinator's turn");
-                Assert.That(complete, Is.False, "an accepted, unwinding undo is not a finished resize");
-            });
+                var pending = await InterleaveProbe.AnswersWhileHeldAsync(tree.IsResizeUndoPendingAsync(),
+                    hold.Release.Task, "the undo-requested status read");
+                var complete = await InterleaveProbe.AnswersWhileHeldAsync(tree.IsResizeCompleteAsync(),
+                    hold.Release.Task, "the resize status read");
+                unwound = complete && !pending;
+                if (!unwound) await Task.Delay(100);
+            }
+
+            Assert.That(unwound, Is.True,
+                "the accepted undo must finish unwinding while the snapshot slice is still in flight");
         }
         finally
         {
             hold.Release.TrySetResult();
         }
 
-        // Once the slice returns, the loop observes the intent at the slice
-        // boundary and runs the phase-aware unwind.
-        await TestPoll.UntilAsync(
-            async () => await tree.IsResizeCompleteAsync() && !await tree.IsResizeUndoPendingAsync(),
-            "the accepted undo to finish unwinding",
-            timeout: TimeSpan.FromSeconds(30));
+        // The late slice, released after the unwind, must not resurrect the
+        // resize or move the alias.
+        await hold.Completed.Task.WaitAsync(InterleaveProbe.HangBound);
+        Assert.That(await tree.IsResizeUndoPendingAsync(), Is.False);
+        Assert.That(await tree.IsResizeCompleteAsync(), Is.True);
 
         var sizingAfter = await registry.GetEntryAsync(treeId);
         var resolved = await registry.ResolveAsync(treeId);
@@ -127,8 +132,8 @@ public sealed class TreeResizeUndoInFlightIntegrationTests
 
     /// <summary>
     /// Holds <see cref="ITreeSnapshotGrain.RunSnapshotSliceAsync"/> for an armed
-    /// tree until the test releases it, keeping the resize coordinator inside the
-    /// phase turn that awaits the slice.
+    /// tree until the test releases it, keeping the slice in flight, and signals
+    /// when the released call has completed.
     /// </summary>
     private sealed class SliceGate : IOutgoingGrainCallFilter
     {
@@ -148,6 +153,16 @@ public sealed class TreeResizeUndoInFlightIntegrationTests
             {
                 hold.Entered.TrySetResult();
                 await hold.Release.Task;
+                try
+                {
+                    await context.Invoke();
+                }
+                finally
+                {
+                    hold.Completed.TrySetResult();
+                }
+
+                return;
             }
 
             await context.Invoke();
@@ -159,6 +174,8 @@ public sealed class TreeResizeUndoInFlightIntegrationTests
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Completed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private sealed class SiloConfigurator : ISiloConfigurator

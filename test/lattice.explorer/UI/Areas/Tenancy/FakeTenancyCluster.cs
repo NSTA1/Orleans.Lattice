@@ -54,6 +54,15 @@ internal sealed class FakeTenancyCluster :
     /// </summary>
     public bool CreatesTenantsWithoutRegions { get; set; }
 
+    /// <summary>
+    /// The unenrolled trees a drain of a resident region would strand; when non-empty,
+    /// such a drain is refused unless the caller acknowledges the stranding (#6411).
+    /// </summary>
+    public IReadOnlyList<string> StrandedTrees { get; set; } = [];
+
+    /// <summary>Whether a residency change acknowledged stranding unenrolled trees.</summary>
+    public bool AcknowledgedStranding { get; private set; }
+
     /// <summary>Every call made, by method name.</summary>
     /// <remarks>
     /// A page's follower records its reads on its own continuation rather than on
@@ -327,13 +336,31 @@ internal sealed class FakeTenancyCluster :
     }
 
     /// <inheritdoc />
-    public async Task<TenantResidencyChangeResult> SetResidencyAsync(string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default)
+    public Task<TenantResidencyChangeResult> SetResidencyAsync(string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default) =>
+        SetResidencyAsync(tenantId, residencyRegions, allowStrandingUnenrolledTrees: false, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<TenantResidencyChangeResult> SetResidencyAsync(string tenantId, IReadOnlyCollection<string> residencyRegions, bool allowStrandingUnenrolledTrees, CancellationToken cancellationToken = default)
     {
         await EnterAsync(nameof(SetResidencyAsync));
         var tenant = Find(tenantId);
         if (residencyRegions.Count == 0)
         {
             throw new TenantLastRegionException(tenantId);
+        }
+
+        var drained = tenant.Regions
+            .Where(region => region.Status == TenantRegionLifecycleStatus.Online && !residencyRegions.Contains(region.RegionId))
+            .Select(region => region.RegionId)
+            .ToList();
+        if (drained.Count > 0 && StrandedTrees.Count > 0 && !allowStrandingUnenrolledTrees)
+        {
+            throw new TenantDrainStrandsTreesException(tenantId, drained, StrandedTrees);
+        }
+
+        if (allowStrandingUnenrolledTrees)
+        {
+            AcknowledgedStranding = true;
         }
 
         foreach (var requested in residencyRegions)

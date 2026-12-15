@@ -41,7 +41,7 @@ Legs:
                     the tree (F6 lands Contoso's contracts before Fabrikam's).
                     LATTICE_E2E_MODE=story. On a pull request they run on its
                     merge commit, so a broken hand-off is caught before it lands.
-  story-contoso-narrow  nightly only: the Contoso story at 390x844.
+  story-contoso-narrow  nightly, or a dispatch with `narrow`: the Contoso story at 390x844.
 
 Contract conformance shards (the `conformance` output, one storyline each):
 one per Contracts/<Storyline>ContractConformanceTests.cs, discovered from the
@@ -89,6 +89,7 @@ advisory and run at landing, nightly and on demand):
   workflow_dispatch or `journeys-full` run the stories, so one open story
   defect cannot redden every pull request that touches the Explorer.
   schedule: every leg and conformance shard, plus story-contoso-narrow.
+  workflow_dispatch with `narrow`: the same as schedule.
   A member pull request whose changed files could not be listed runs every
   isolated and every contract leg (still no story and no conformance shard).
 """
@@ -151,7 +152,7 @@ OUTLINE_CHAPTER = re.compile(r'\bChapter\(\s*"([A-Za-z]\d+)"\s*,\s*\d+\s*,\s*"(?
 JOURNEY_FOLDER = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 # The harness leg carries the east-region and Fabrikam estate fixtures (#5362). A contract
 # leg establishes up to its whole storyline on one estate, as a conformance shard does.
-TIMEOUTS = {"harness": 60, "isolated": 60, "contract": 60, "story": 150}
+TIMEOUTS = {"harness": 60, "isolated": 110, "contract": 110, "story": 150}
 # Each leg's `estimate` is its measured job wall time in minutes, from ESTIMATES, falling
 # back to its timeout. runner-overflow.py reads it only to send the longest legs to the
 # self-hosted pool first. When every leg carried its timeout as its estimate the order was
@@ -179,9 +180,13 @@ def estimate(name, kind):
 # case establishes every chapter before its own (C3 consumes the whole Contoso storyline), and
 # so does an isolated case: U4 consumes A2 to U6, whose establishment alone can take 18 minutes
 # on a loaded runner (#5735). A contract case for C3 or C4 establishes the whole storyline
-# first and has taken 28 minutes or more under replay-permit starvation (#5569), so both
-# carry 50 minutes, inside their 60-minute job timeouts.
-HANGS = {"harness": 20, "isolated": 50, "contract": 50, "story": 20}
+# first and has taken 28 minutes or more under replay-permit starvation (#5569). C1 alone
+# now waits out three cutover-induced re-seeds in turn under a 52-minute establish budget
+# (C1Contract.EstablishBudget, #6626, #6630), so a C3 or C4 case needs that budget plus about
+# 12 minutes of chapters before C1 (isolated-c4 took 11.7) and about 10 after it: both carry
+# 95 minutes, inside 110-minute job timeouts. C1EstablishBudgetSelfTests reads the contract
+# figure from this line.
+HANGS = {"harness": 20, "isolated": 95, "contract": 95, "story": 20}
 # Contract legs pinned to the self-hosted pool (runner-overflow.py's `needsPool`). C4
 # establishes the whole Contoso storyline across both regions against one co-located
 # Azurite, and on a GitHub-hosted ubuntu-24.04 runner its WAL reads time out at 30 s
@@ -509,7 +514,7 @@ def harness_leg():
     }
 
 
-def plan(root, event, action="", base_ref="", changed=None, labels=(), label="", head_ref=""):
+def plan(root, event, action="", base_ref="", changed=None, labels=(), label="", head_ref="", narrow=False):
     """The legs, conformance shards and provenance journeys for one run, plus the reasons, as a dict."""
     journeys = discover_journeys(root)
     stories = story_fixtures(root)
@@ -567,11 +572,12 @@ def plan(root, event, action="", base_ref="", changed=None, labels=(), label="",
             legs = []
             conformance = []
             notes.append(f"Label '{label or 'n/a'}' added: nothing runs (only `{FULL_LABEL}` runs the full set).")
-    elif event == "schedule":
+    elif event == "schedule" or (event == "workflow_dispatch" and narrow):
         legs = every_leg()
         legs += [story_leg(storyline, fixture, narrow=True) for storyline, fixture in stories
                  if storyline == "contoso"]
-        notes.append("Nightly: every leg and conformance shard, and the Contoso story at 390x844.")
+        when = "Nightly" if event == "schedule" else "Dispatched with `narrow`"
+        notes.append(f"{when}: every leg and conformance shard, and the Contoso story at 390x844.")
     elif not member:
         legs = every_leg()
         if is_landing(event, base_ref, head_ref):
@@ -831,6 +837,7 @@ def main(argv=None):
     p.add_argument("--label", default="", help="the label a `labeled` event added")
     p.add_argument("--head-ref", default="", help="the pull request's head branch (empty off a pull request)")
     p.add_argument("--legs-file", help="also write the legs (a JSON array) here, for runner-overflow.py")
+    p.add_argument("--narrow", action="store_true", help="workflow_dispatch: also run story-contoso-narrow")
     s = sub.add_parser("leg-summary")
     s.add_argument("--leg", required=True)
     s.add_argument("--trx", required=True)
@@ -849,7 +856,7 @@ def main(argv=None):
         try:
             labels = parse_labels(args.labels)
             result = plan(args.root, args.event, args.action, args.base_ref, changed, labels, args.label,
-                          args.head_ref)
+                          args.head_ref, args.narrow)
         except PlanError as error:
             print(f"::error::{error}")
             return 1

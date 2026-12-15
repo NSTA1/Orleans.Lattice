@@ -137,6 +137,12 @@ public sealed class BackupsHelperTests
     }
 
     [Test]
+    public void A_transient_transport_fault_reads_as_retryable_like_a_timeout() =>
+        Assert.That(
+            BackupsFaults.Describe(new ShellTransportException("down", isTransient: true, new IOException())),
+            Does.Contain("Retry after a short backoff."));
+
+    [Test]
     public void Only_the_callers_own_cancellation_counts_as_cancellation()
     {
         using var cancelled = new CancellationTokenSource();

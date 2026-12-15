@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Orleans.Lattice.Api.Backup;
 using Orleans.Lattice.Backup;
 using Orleans.Lattice.Explorer.UI.Design.Components;
+using Orleans.Lattice.Explorer.UI.Navigation;
 using Orleans.Lattice.Explorer.UI.Navigation.Address;
 using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Explorer.UI.Suggestions;
@@ -52,6 +53,12 @@ public partial class BackupSchedulesPage : IDisposable
 
     [Inject]
     internal BackupsAccess Access { get; set; } = default!;
+
+    [Inject]
+    internal ExplorerChromeOptions ChromeOptions { get; set; } = default!;
+
+    [Inject]
+    internal TimeProvider Time { get; set; } = default!;
 
     private string? Tree => Address.GetQuery(BackupsAddresses.TreeQuery) is { } tree && !string.IsNullOrWhiteSpace(tree)
         ? tree.Trim()
@@ -123,6 +130,17 @@ public partial class BackupSchedulesPage : IDisposable
             return;
         }
 
+        if (string.Equals(tree, Tree, StringComparison.Ordinal))
+        {
+            // Navigating to the address already shown changes no parameter, so the page would
+            // keep the status it read when it opened; showing the same tree again reads it afresh.
+            _scheduleMessage = null;
+            _scheduleError = null;
+            _confirmCancel = false;
+            await LoadAsync();
+            return;
+        }
+
         Navigator.NavigateTo(BackupsAddresses.SchedulesOf(tree));
     }
 
@@ -147,9 +165,23 @@ public partial class BackupSchedulesPage : IDisposable
             return;
         }
 
+        // #6413: the probe and the status read share one deadline, so a backup store that holds the
+        // call pending (back-pressure after an outage) ends in a retryable alert, never an endless skeleton.
+        // WaitAsync bounds the wait by the deadline alone, even when a facade ignores its token; a reply
+        // that a newer load replaced still arrives and is discarded below, as before.
+        using var deadline = new CancellationTokenSource(ChromeOptions.BackupsReadTimeout, Time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        var readToken = linked.Token;
         try
         {
-            var capabilities = await Access.ProbeAsync(scope, cancellationToken);
+            var capabilities = await Access.ProbeAsync(scope, readToken).WaitAsync(deadline.Token);
+            if (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                // The probe swallows its own faults, so a timed-out probe reads as "no rights".
+                _statusError = BackupsFaults.TimedOut;
+                return;
+            }
+
             if (cancellationToken.IsCancellationRequested)
             {
                 return;
@@ -158,7 +190,7 @@ public partial class BackupSchedulesPage : IDisposable
             _capabilities = capabilities;
             if (capabilities.CanList)
             {
-                var status = await Control.GetScopeStatusAsync(scope, cancellationToken);
+                var status = await Control.GetScopeStatusAsync(scope, readToken).WaitAsync(deadline.Token);
                 if (cancellationToken.IsCancellationRequested)
                 {
                     return;
@@ -171,6 +203,11 @@ public partial class BackupSchedulesPage : IDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // A newer load replaced this one.
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            _capabilities = null;
+            _statusError = BackupsFaults.TimedOut;
         }
         catch (Exception exception)
         {

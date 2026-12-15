@@ -985,7 +985,9 @@ internal sealed partial class BPlusLeafGrain
                 return null;
             }
 
-            _appendFence?.OnReachableVerdict();
+            // #6711: with the marker read and no donor bound pending, the verdict is a proof
+            // (G2, G3), so it undoes a suspicion's demotion.
+            _appendFence?.OnReachableVerdict(HoldsPendingDonorBound(leafMarker));
 
             if (!leafMarker.Initialised
                 && view.Initialised

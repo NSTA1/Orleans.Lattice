@@ -25,6 +25,7 @@ public sealed class AppsFailureMessagesTests
     [TestCase("The enable of app 'x' failed (ReplicationModeChangeRejected).", "replication mode")]
     [TestCase("The enable of app 'x' failed (ReplicationPreconditionFailed).", "not configured for")]
     [TestCase("The enable of app 'x' failed (ReplicationEnrolmentFailed).", "enrolled for replication")]
+    [TestCase("The uninstall of app 'x' failed (Saturated): " + Secret, "cluster is busy")]
     [TestCase("The enable of app 'x' failed (MembershipNotRegistered).", "no membership service")]
     [TestCase("The enable of app 'x' failed (AuthorizationNotRegistered).", "no authorization policy store")]
     [TestCase("The install of app 'x' failed (Ambiguous): " + Secret, "more than one source")]

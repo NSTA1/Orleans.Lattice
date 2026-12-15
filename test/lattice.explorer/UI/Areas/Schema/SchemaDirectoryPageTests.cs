@@ -55,6 +55,46 @@ public sealed class SchemaDirectoryPageTests : SchemaTestContext
     }
 
     [Test]
+    public void A_tree_whose_read_is_held_does_not_hide_the_trees_already_read()
+    {
+        // #6701: one tree held by a saturated store kept every tree, including those
+        // already read, behind the skeleton until the slowest read finished.
+        UseTrees("orders", "zeta");
+        Schema.Policies["orders"] = SchemaTestData.Policy();
+        Schema.Policies["zeta"] = SchemaTestData.Policy();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Schema.PolicyReadGates["zeta"] = held;
+
+        var cut = RenderAt<SchemaDirectoryPage>("schema");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll(".lt-schema-tree-link").Select(link => link.TextContent.Trim()), Is.EqualTo(new[] { "orders" }));
+            Assert.That(cut.Find(".lt-schema-status").TextContent, Does.EndWith("Still reading 1 tree."));
+        });
+
+        held.SetResult();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll(".lt-schema-tree-link").Select(link => link.TextContent.Trim()), Is.EqualTo(new[] { "orders", "zeta" }));
+            Assert.That(cut.Find(".lt-schema-status").TextContent, Does.Not.Contain("Still reading"));
+        });
+    }
+
+    [Test]
+    public void A_large_listing_renders_far_fewer_times_than_it_has_rows()
+    {
+        // #6713: every row read queued its own re-render of the whole page.
+        UseTrees([.. Enumerable.Range(0, SchemaDirectory.MaximumInspected).Select(index => $"t{index:0000}")]);
+
+        var cut = RenderAt<SchemaDirectoryPage>("schema");
+
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-schema-status").TextContent, Does.Contain("of 500 trees").And.Not.Contain("Still reading")));
+        Assert.That(cut.RenderCount, Is.LessThan(50));
+    }
+
+    [Test]
     public void Compliance_is_drawn_as_a_state_beside_its_words()
     {
         UseEstate();

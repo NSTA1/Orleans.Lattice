@@ -138,4 +138,38 @@ public sealed class LatticeBackupCaptureServiceTopologyTests
 
         Assert.That(topology.ShardRootDigests, Is.EqualTo(new[] { "00", "02", "nodigest-3" }));
     }
+
+    [Test]
+    public async Task BuildTopologyAsync_retries_a_transient_digest_timeout_instead_of_failing_the_capture()
+    {
+        // #6359: one shard digest read timing out under load used to end the whole
+        // capture terminally. The read is idempotent, so it is retried.
+        var lattice = LatticeOver(FoldedMap());
+        lattice.GetLeafProjectionDigestForRangeAsync(
+                2, Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(
+                _ => Task.FromException<LeafProjectionDigest>(new TimeoutException("response timed out")),
+                _ => Task.FromResult(new LeafProjectionDigest { Hash = [2], Version = LeafProjectionDigest.CurrentVersion }));
+
+        var topology = await LatticeBackupCaptureService.BuildTopologyAsync(
+            lattice, null, null, CancellationToken.None,
+            retryBackoff: [TimeSpan.Zero, TimeSpan.Zero]);
+
+        Assert.That(topology.ShardRootDigests, Is.EqualTo(new[] { "00", "02", "03" }));
+        await lattice.Received(2).GetLeafProjectionDigestForRangeAsync(
+            2, Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void BuildTopologyAsync_surfaces_a_digest_timeout_that_outlasts_the_retry_budget()
+    {
+        var lattice = LatticeOver(FoldedMap());
+        lattice.GetLeafProjectionDigestForRangeAsync(
+                2, Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new TimeoutException("response timed out"));
+
+        Assert.ThrowsAsync<TimeoutException>(async () => await LatticeBackupCaptureService.BuildTopologyAsync(
+            lattice, null, null, CancellationToken.None,
+            retryBackoff: [TimeSpan.Zero]));
+    }
 }

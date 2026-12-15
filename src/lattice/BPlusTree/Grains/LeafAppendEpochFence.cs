@@ -162,6 +162,16 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
     /// </summary>
     private long _unreachableSuspectedUntilTicks;
 
+    /// <summary>
+    /// Whether the pending unreachable suspicion demoted a proven or deferred activation,
+    /// and the gate-view deadline its close set (#6711). A reachable verdict that is also a
+    /// proof - the marker read, no donor bound pending - undoes both, rather than leaving
+    /// the activation unable to fence a split close until the backoff ends.
+    /// </summary>
+    private bool _suspicionDemoted;
+
+    private long _suspicionGateClosedUntilTicks;
+
     /// <summary>Creates the fence for one leaf activation.</summary>
     /// <param name="leafId">The leaf's grain key.</param>
     /// <param name="gate">The silo's view of the fence gate.</param>
@@ -1522,27 +1532,70 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
 
             // a5e2e2ef's S1 on #5884: a deferred activation is demoted too, so it never
             // stamps pre-arm once its backoff ends; only a fresh proof re-decides it.
-            if (_reachability is ReachabilityProven or ReachabilityDeferred)
+            _suspicionDemoted = _reachability is ReachabilityProven or ReachabilityDeferred;
+            if (_suspicionDemoted)
             {
                 _reachability = ReachabilityUnproven;
                 _markerChecked = false;
             }
 
             CloseGateViewLocked(ClaimFailureBackoffForTesting, "leaf.gate-view.close.unreachable-suspected");
+            _suspicionGateClosedUntilTicks = _gateClosedUntilTicks;
             return false;
         }
     }
 
     /// <summary>
     /// A verdict that descent reaches the activation (#5872, R3): a pending unreachable
-    /// suspicion is dropped. The activation proves again, with B2, G2 and G3, on its own
-    /// proof path.
+    /// suspicion is dropped. When the caller read the leaf's marker and found no donor bound
+    /// pending, the verdict is a proof with the marker checked (a5e2e2ef's G2 and G3): an
+    /// activation the suspicion demoted is proven again and the suspicion's gate-view close
+    /// is lifted (#6711). Otherwise the activation proves again, with B2, G2 and G3, on its
+    /// own proof path.
     /// </summary>
-    internal void OnReachableVerdict()
+    /// <param name="boundPending">Whether the leaf's marker, read with the verdict, holds a donor bound still pending.</param>
+    internal void OnReachableVerdict(bool boundPending = true)
     {
         lock (_sync)
         {
+            var suspected = _unreachableSuspectedUntilTicks != 0;
             _unreachableSuspectedUntilTicks = 0;
+            if (!suspected || !_suspicionDemoted)
+            {
+                return;
+            }
+
+            _suspicionDemoted = false;
+            if (boundPending || _stale || _reachability != ReachabilityUnproven)
+            {
+                return;
+            }
+
+            // #6711: the demotion and its closed gate view outlived the suspicion. A split
+            // close the activation runs meanwhile must fence (#5664 (c)) and cannot while
+            // the view is closed, and no proof re-runs until the backoff ends, so the
+            // split's hand-off would stay open for the whole backoff.
+            _reachability = ReachabilityProven;
+            _markerChecked = true;
+            if (_gateClosedUntilTicks == _suspicionGateClosedUntilTicks)
+            {
+                _gateClosedUntilTicks = 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a pending unreachable suspicion demoted this activation and no verdict has
+    /// re-decided it since (#6711): a reachable verdict now would undo the demotion.
+    /// </summary>
+    internal bool IsSuspicionDemoted
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _suspicionDemoted && _unreachableSuspectedUntilTicks != 0;
+            }
         }
     }
 

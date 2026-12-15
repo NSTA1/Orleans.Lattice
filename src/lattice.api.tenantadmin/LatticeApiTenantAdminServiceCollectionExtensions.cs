@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Orleans.Configuration;
 using Orleans.Lattice;
@@ -173,7 +174,8 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
             sp.GetRequiredService<ITenantContextResolver>(),
             sp.GetRequiredService<ITenantPolicyEngine>(),
             sp.GetRequiredService<ITenantRegistry>(),
-            sp.GetService<ILatticeMembershipContext>()));
+            sp.GetService<ILatticeMembershipContext>(),
+            sp.GetService<ILogger<LatticeTenantSelfService>>()));
 
         // N3 tenant usage against quota. The read-only counterpart to
         // SetTenantQuotasAsync: it projects the tenancy engine's warm per-tenant

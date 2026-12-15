@@ -6,6 +6,7 @@ using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.UI.Areas.Cluster;
 using Orleans.Lattice.Explorer.UI.Areas.Cluster.Pages;
 using Orleans.Lattice.Explorer.UI.Design.Tokens;
+using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
 
 namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Cluster;
@@ -276,6 +277,89 @@ public sealed class ClusterOperationProgressPagesTests : ClusterTestContext
             Assert.That(ProgressValue(cut), Is.EqualTo("100"));
             Assert.That(cut.Find(".lt-progress__phase").TextContent, Is.EqualTo("Purged"));
             Assert.That(cut.Markup, Does.Not.Contain("Recoverable until"), "a purged tree cannot be recovered");
+            Assert.That(Time.ArmedTimers, Is.Zero);
+        });
+    }
+
+    private const string OutcomeUnknown =
+        "The request did not complete in time inside the cluster, so its outcome is unknown.";
+
+    [Test]
+    public void A_purge_whose_outcome_is_unknown_is_followed_once_the_status_shows_it_running()
+    {
+        Admin.GetTreeDeletionStatusAsync(TreeId, Arg.Any<CancellationToken>())
+            .Returns(Deleted(), Purging(1, 4), Purged(4));
+        Admin.PurgeTreeAsync(TreeId, true, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new ShellTransportException(OutcomeUnknown, isTransient: true, new TimeoutException()));
+        var cut = RenderTab<ClusterTreeLifecycle>();
+        cut.WaitUntil(() => Assert.That(HasButton(cut, "Purge now..."), Is.True));
+
+        Button(cut, "Purge now...").Click();
+        ConfirmTyping(cut, TreeId);
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Toasts, Does.Contain(OutcomeUnknown));
+            Assert.That(Time.ArmedTimers, Is.EqualTo(1), "the page reads the status again rather than giving up");
+        });
+
+        cut.InvokeAsync(() => Time.Advance(ClusterStatusPoller.Interval));
+        cut.WaitUntil(() =>
+        {
+            Assert.That(ProgressValue(cut), Is.EqualTo("25"));
+            Assert.That(HasButton(cut, "Purge now..."), Is.False);
+        });
+        Assert.That(SpinWait.SpinUntil(() => Time.ArmedTimers == 1, TimeSpan.FromSeconds(10)), Is.True);
+        cut.InvokeAsync(() => Time.Advance(ClusterStatusPoller.Interval));
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Toasts, Does.Contain("Tree purged."));
+            Assert.That(ProgressValue(cut), Is.EqualTo("100"));
+            Assert.That(Time.ArmedTimers, Is.Zero);
+        });
+    }
+
+    [Test]
+    public void A_purge_whose_outcome_is_unknown_keeps_reading_the_status_while_reads_fail()
+    {
+        Admin.GetTreeDeletionStatusAsync(TreeId, Arg.Any<CancellationToken>())
+            .Returns(
+                _ => Task.FromResult(Deleted()),
+                _ => throw new ShellTransportException(OutcomeUnknown, isTransient: true, new TimeoutException()),
+                _ => Task.FromResult(Purging(2, 4)));
+        Admin.PurgeTreeAsync(TreeId, true, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new ShellTransportException(OutcomeUnknown, isTransient: true, new TimeoutException()));
+        var cut = RenderTab<ClusterTreeLifecycle>();
+        cut.WaitUntil(() => Assert.That(HasButton(cut, "Purge now..."), Is.True));
+
+        Button(cut, "Purge now...").Click();
+        ConfirmTyping(cut, TreeId);
+        cut.WaitUntil(() => Assert.That(Time.ArmedTimers, Is.EqualTo(1)));
+
+        cut.InvokeAsync(() => Time.Advance(ClusterStatusPoller.Interval));
+        Assert.That(SpinWait.SpinUntil(() => Time.ArmedTimers == 1, TimeSpan.FromSeconds(10)), Is.True);
+        Assert.That(cut.FindAll(".lt-progress"), Is.Empty);
+        cut.InvokeAsync(() => Time.Advance(ClusterStatusPoller.Delay(1)));
+
+        cut.WaitUntil(() => Assert.That(ProgressValue(cut), Is.EqualTo("50")));
+    }
+
+    [Test]
+    public void A_denied_purge_does_not_follow_the_status()
+    {
+        Admin.GetTreeDeletionStatusAsync(TreeId, Arg.Any<CancellationToken>()).Returns(Deleted());
+        Admin.PurgeTreeAsync(TreeId, true, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new UnauthorizedAccessException("denied"));
+        var cut = RenderTab<ClusterTreeLifecycle>();
+        cut.WaitUntil(() => Assert.That(HasButton(cut, "Purge now..."), Is.True));
+
+        Button(cut, "Purge now...").Click();
+        ConfirmTyping(cut, TreeId);
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Toasts, Does.Contain(ClusterFaults.Denied));
             Assert.That(Time.ArmedTimers, Is.Zero);
         });
     }

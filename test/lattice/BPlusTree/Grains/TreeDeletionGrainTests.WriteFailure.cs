@@ -30,11 +30,7 @@ public partial class TreeDeletionGrainTests
         Assume.That(state.State.IsDeleted, Is.False);
         Assume.That(state.State.DeletedAtUtc, Is.Null);
 
-        factory.GetGrain<IShardRootGrain>($"{TreeId}/0").MarkDeletedAsync().Returns(_ =>
-        {
-            state.ThrowOnWrite = new InvalidOperationException("simulated storage failure");
-            return Task.CompletedTask;
-        });
+        FailTheWriteThatRecordsTheDeletion(state);
 
         Assert.ThrowsAsync<InvalidOperationException>(async () => await grain.DeleteTreeAsync());
 
@@ -47,7 +43,26 @@ public partial class TreeDeletionGrainTests
         {
             Assert.That(state.State.IsDeleted, Is.False);
             Assert.That(state.State.DeletedAtUtc, Is.Null);
+            Assert.That(state.State.SoftDeleteTeardownPending, Is.False);
         });
+    }
+
+    /// <summary>
+    /// Fails the single write that records a soft deletion (and the teardown it
+    /// owes), leaving every earlier fence write in the call to succeed.
+    /// </summary>
+    private static void FailTheWriteThatRecordsTheDeletion(FakePersistentState<TreeDeletionState> state)
+    {
+        var fired = false;
+        state.BeforeWrite = () =>
+        {
+            if (!fired && state.State.IsDeleted)
+            {
+                fired = true;
+                state.ThrowOnWrite = new InvalidOperationException("simulated storage failure");
+            }
+            return Task.CompletedTask;
+        };
     }
 
     [Test]

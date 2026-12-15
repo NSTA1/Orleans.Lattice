@@ -52,6 +52,13 @@ internal readonly record struct TreeDeletionSnapshot
     [Id(7)] public long DeletionEpoch { get; init; }
 
     /// <summary>
+    /// Whether an accepted recovery is still running (issue #6441). The tree
+    /// stays <see cref="IsDeleted"/> until the recovery's shard walk completes,
+    /// then both flags clear together. Reported only as durably recorded.
+    /// </summary>
+    [Id(8)] public bool RecoverInProgress { get; init; }
+
+    /// <summary>
     /// Whether the tree can still be recovered: it is soft-deleted, no purge has
     /// completed, and no purge is currently in progress.
     /// </summary>

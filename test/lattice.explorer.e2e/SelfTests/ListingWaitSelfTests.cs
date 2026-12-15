@@ -71,17 +71,23 @@ public sealed class ListingWaitSelfTests
         });
     }
 
-    /// <summary>A listing whose every read fails transiently is unreadable, not empty, and names the failures.</summary>
+    /// <summary>
+    /// A listing whose every read is refused transiently is unreadable, not empty, and names the
+    /// failures; the refusals are answers, so the wait runs past the stall window to the ceiling (#6659).
+    /// </summary>
     [Test]
-    public async Task A_listing_that_only_fails_transiently_is_unreadable()
+    public async Task A_listing_that_only_fails_transiently_is_unreadable_at_the_ceiling()
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var ceiling = Stall * 2;
+
         var result = await ListingWait.UntilListedAsync<string>(
             "the self-test listing",
             _ => throw new RpcException(new Status(StatusCode.ResourceExhausted, "The backup store is busy.")),
             rows => rows.Count,
             9,
             Stall,
-            Ceiling,
+            ceiling,
             Describe);
 
         Assert.Multiple(() =>
@@ -90,7 +96,36 @@ public sealed class ListingWaitSelfTests
             Assert.That(result.Unreadable, Is.True);
             Assert.That(result.SuccessfulReads, Is.Zero);
             Assert.That(result.FailedReads, Is.GreaterThan(0));
-            Assert.That(result.Failure, Does.Contain("no read succeeded").And.Contain("ResourceExhausted"));
+            Assert.That(result.Failure, Does.Contain("no read succeeded").And.Contain("ResourceExhausted").And.Contain("transient refusal"));
+            Assert.That(clock.Elapsed, Is.GreaterThanOrEqualTo(ceiling - TimeSpan.FromMilliseconds(100)));
+        });
+    }
+
+    /// <summary>
+    /// Reads refused with back-pressure for longer than the stall window do not end the wait, so
+    /// a store that answers busy and then serves the listing before the ceiling completes (#6659).
+    /// </summary>
+    [Test]
+    public async Task Refusals_past_the_stall_window_then_a_full_listing_completes()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var result = await ListingWait.UntilListedAsync(
+            "the self-test listing",
+            _ => clock.Elapsed < Stall * 2
+                ? throw new RpcException(new Status(StatusCode.ResourceExhausted, "The backup store is busy."))
+                : Rows(9),
+            rows => rows.Count,
+            9,
+            Stall,
+            Ceiling,
+            Describe);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Complete, Is.True);
+            Assert.That(result.FailedReads, Is.GreaterThan(0));
+            Assert.That(clock.Elapsed, Is.GreaterThan(Stall * 2));
         });
     }
 

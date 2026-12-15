@@ -131,16 +131,65 @@ public sealed class LatticeTreeAdminGrpcStreamBulkLoadE2ETests
     }
 
     [Test]
+    public async Task a_stream_the_server_times_out_mid_load_resumes_and_completes_without_loss()
+    {
+        const string tree = "stream-bulk-deadline-e2e";
+        const int total = 650;
+        await _host.Client.CreateTreeAsync(tree, shardCount: 2);
+        var fault = new BreakFirstStreamAfterAcks(acks: 2, StatusCode.DeadlineExceeded);
+        var client = LatticeTreeAdminApiGrpcClient.Create(_host.Channel.Intercept(fault), _host.Services);
+
+        var result = await client.BulkLoadStreamAsync(
+            tree,
+            "stream-5",
+            Keys(total),
+            options: new TreeBulkLoadStreamOptions { ChunkSize = 100, MaxUnacknowledgedChunks = 4, MaxResumeAttempts = 2 });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fault.Calls, Is.EqualTo(2), "a server-raised deadline reopens the stream once");
+            Assert.That(result.TotalLiveKeys, Is.EqualTo(total));
+        });
+        Assert.That(await _fixture.GrainFactory.GetGrain<ILattice>(tree).CountAsync(), Is.EqualTo(total));
+    }
+
+    [Test]
     public void IsResumable_admits_only_transient_transport_faults()
     {
         Assert.Multiple(() =>
         {
-            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Unavailable, "down"))), Is.True);
-            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Aborted, "reset"))), Is.True);
-            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Internal, "reset", new IOException()))), Is.True);
-            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Internal, "server fault"))), Is.False);
-            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.PermissionDenied, "no"))), Is.False);
-            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Cancelled, "stop"))), Is.False);
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Unavailable, "down")), callerCancelled: false), Is.True);
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Aborted, "reset")), callerCancelled: false), Is.True);
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Internal, "reset", new IOException())), callerCancelled: false), Is.True);
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Internal, "server fault")), callerCancelled: false), Is.False);
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.PermissionDenied, "no")), callerCancelled: false), Is.False);
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Cancelled, "stop")), callerCancelled: false), Is.False);
+        });
+    }
+
+    [Test]
+    public void IsResumable_admits_a_server_raised_deadline_only_while_the_caller_is_waiting()
+    {
+        var deadline = new RpcException(new Status(StatusCode.DeadlineExceeded, "outcome is unknown"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(deadline, callerCancelled: false), Is.True);
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(deadline, callerCancelled: true), Is.False);
+            Assert.That(TreeAdminBulkLoadStreamCall.IsResumable(new RpcException(new Status(StatusCode.Unavailable, "down")), callerCancelled: true), Is.False,
+                "once the caller has given up no fault is resumed");
+        });
+    }
+
+    [Test]
+    public void ResumeBackoff_doubles_from_the_initial_pause_and_is_capped()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(TreeAdminBulkLoadStreamCall.ResumeBackoff(1), Is.EqualTo(TreeAdminBulkLoadStreamCall.InitialResumeBackoff));
+            Assert.That(TreeAdminBulkLoadStreamCall.ResumeBackoff(2), Is.EqualTo(TreeAdminBulkLoadStreamCall.InitialResumeBackoff * 2));
+            Assert.That(TreeAdminBulkLoadStreamCall.ResumeBackoff(16), Is.EqualTo(TreeAdminBulkLoadStreamCall.MaxResumeBackoff));
+            Assert.That(TreeAdminBulkLoadStreamCall.ResumeBackoff(int.MaxValue), Is.EqualTo(TreeAdminBulkLoadStreamCall.MaxResumeBackoff));
         });
     }
 
@@ -176,7 +225,7 @@ public sealed class LatticeTreeAdminGrpcStreamBulkLoadE2ETests
     /// <c>acks</c> acknowledgements, its next read fails with <c>Unavailable</c> and the call
     /// is cancelled, so chunks already sent may have landed without their acknowledgement.
     /// </summary>
-    private sealed class BreakFirstStreamAfterAcks(int acks) : Interceptor
+    private sealed class BreakFirstStreamAfterAcks(int acks, StatusCode status = StatusCode.Unavailable) : Interceptor
     {
         private int _calls;
 
@@ -192,7 +241,7 @@ public sealed class LatticeTreeAdminGrpcStreamBulkLoadE2ETests
                 return call;
             }
 
-            var reader = new BreakingReader<TResponse>(call.ResponseStream, acks, call.Dispose);
+            var reader = new BreakingReader<TResponse>(call.ResponseStream, acks, status, call.Dispose);
             return new AsyncDuplexStreamingCall<TRequest, TResponse>(
                 call.RequestStream,
                 reader,
@@ -203,7 +252,7 @@ public sealed class LatticeTreeAdminGrpcStreamBulkLoadE2ETests
         }
     }
 
-    private sealed class BreakingReader<T>(IAsyncStreamReader<T> inner, int acks, Action abort) : IAsyncStreamReader<T>
+    private sealed class BreakingReader<T>(IAsyncStreamReader<T> inner, int acks, StatusCode status, Action abort) : IAsyncStreamReader<T>
     {
         private int _acks;
 
@@ -214,7 +263,7 @@ public sealed class LatticeTreeAdminGrpcStreamBulkLoadE2ETests
             if (_acks >= acks)
             {
                 abort();
-                throw new RpcException(new Status(StatusCode.Unavailable, "The connection was dropped by the test."));
+                throw new RpcException(new Status(status, "The call was broken by the test."));
             }
 
             var moved = await inner.MoveNext(cancellationToken);

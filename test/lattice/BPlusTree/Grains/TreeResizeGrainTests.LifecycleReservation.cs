@@ -55,14 +55,15 @@ public partial class TreeResizeGrainTests
 
         Assert.That(state.State.Phase, Is.EqualTo(ResizePhase.Swap));
         var deletion = factory.GetGrain<ITreeDeletionGrain>(TreeId);
-        await deletion.Received(1).BeginAliasChangeAsync(state.State.AliasReservationId!);
+        var reservationId = state.State.AliasReservationId!;
+        await deletion.Received(1).BeginAliasChangeAsync(reservationId);
 
         // A fresh activation over the same persisted reservation must confirm it again once.
         var (reactivated, _, reactivatedReminders, reactivatedFactory, _) = CreateGrain(existingState: state);
         SetupKeepalive(reactivatedReminders);
         await reactivated.ProcessNextPhaseAsync();
         await reactivatedFactory.GetGrain<ITreeDeletionGrain>(TreeId).Received(1)
-            .BeginAliasChangeAsync(state.State.AliasReservationId!);
+            .BeginAliasChangeAsync(reservationId);
     }
 
     [Test]

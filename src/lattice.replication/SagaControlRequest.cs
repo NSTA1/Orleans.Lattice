@@ -70,4 +70,17 @@ public readonly record struct SagaControlRequest
     /// verb; <see langword="null"/> when unset.
     /// </summary>
     [Id(5)] public string? RequesterClusterId { get; init; }
+
+    /// <summary>
+    /// Identifies which run of the saga this control message belongs to. A saga id
+    /// is derived deterministically from what it restores, so restoring the same
+    /// backup again after a revert reuses the id: the coordinator retires its
+    /// completed verdict and starts a new run, stamping a strictly later epoch. A
+    /// participant that still holds the terminal state of an earlier run resets
+    /// and prepares afresh only for a strictly newer epoch, rather than
+    /// re-attaching to the old vote (issue #6383), and never applies a commit or
+    /// abort carrying a different run's epoch. Zero means unknown (a sender that
+    /// predates the field), which keeps the original idempotent re-attach.
+    /// </summary>
+    [Id(6)] public long RunEpoch { get; init; }
 }

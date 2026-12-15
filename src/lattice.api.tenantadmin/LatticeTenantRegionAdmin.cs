@@ -170,8 +170,16 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
     }
 
     /// <inheritdoc />
-    public async Task<TenantResidencyChangeResult> SetResidencyAsync(
+    public Task<TenantResidencyChangeResult> SetResidencyAsync(
         string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default)
+        => SetResidencyAsync(tenantId, residencyRegions, allowStrandingUnenrolledTrees: false, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<TenantResidencyChangeResult> SetResidencyAsync(
+        string tenantId,
+        IReadOnlyCollection<string> residencyRegions,
+        bool allowStrandingUnenrolledTrees,
+        CancellationToken cancellationToken = default)
     {
         var tenant = TenantAdminArguments.ParseTenantId(tenantId);
         var desired = ValidateRegionSet(residencyRegions, nameof(residencyRegions));
@@ -181,7 +189,7 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
             tenant,
             LatticeAdminAuditTargetKind.TenantRegion,
             tenant.Value,
-            RegionDetail(desired));
+            RegionDetail(desired, allowStrandingUnenrolledTrees));
         var record = await LatticeAdminAudit
             .AuthorizeAsync(_audit, audit, ct => _authorizer.AuthorizeTenantAdminAsync(tenant, ct), cancellationToken)
             .ConfigureAwait(false);
@@ -189,16 +197,19 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
             .RunAsync(
                 _audit,
                 audit,
-                ct => SetResidencyCoreAsync(tenant, desired, record, ct),
+                ct => SetResidencyCoreAsync(tenant, desired, record, allowStrandingUnenrolledTrees, ct),
                 static r => r.AddedRegions.Count + r.RemovedRegions.Count > 0,
                 cancellationToken)
             .ConfigureAwait(false);
     }
 
     private async Task<TenantResidencyChangeResult> SetResidencyCoreAsync(
-        TenantId tenant, HashSet<string> desired, TenantRecord record, CancellationToken cancellationToken)
+        TenantId tenant,
+        HashSet<string> desired,
+        TenantRecord record,
+        bool allowStrandingUnenrolledTrees,
+        CancellationToken cancellationToken)
     {
-
         // Last-resident-region guard: a tenant must always be resident somewhere, so
         // an empty residency set is refused whenever the tenant is currently resident.
         if (desired.Count == 0)
@@ -251,6 +262,7 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
         }
 
         // Currently-resident regions dropped from the set begin draining.
+        var drainsServingRegion = false;
         foreach (var entry in record.RegionStatusEntries)
         {
             if (TenantRegionLifecycle.IsResident(entry.Value) && !desired.Contains(entry.Key))
@@ -258,7 +270,21 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
                 record.SetRegionStatus(entry.Key, TenantRegionStatus.Draining, _clock.Next(), _writerId);
                 (removed ??= []).Add(entry.Key);
                 (removedPriorStatuses ??= []).Add(entry.Value);
+                drainsServingRegion |= entry.Value == TenantRegionStatus.Online;
             }
+        }
+
+        // Stranded-tree guard (#6411). Backfill copies only trees enrolled for
+        // replication, so an unenrolled tenant tree lives only in the regions
+        // that have served it, and draining one of those (an Online region; a
+        // Provisioning or Backfilling region only ever receives enrolled trees)
+        // can leave it with no resident region serving it. Refuse before any
+        // write unless the caller explicitly acknowledged the stranding. The
+        // record mutations above are in-memory only, so nothing has changed.
+        var checkStranding = drainsServingRegion && !allowStrandingUnenrolledTrees && _backfill is not null;
+        if (checkStranding)
+        {
+            await ThrowIfDrainStrandsTreesAsync(tenant, removed!, cancellationToken).ConfigureAwait(false);
         }
 
         var merged = record;
@@ -276,6 +302,25 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
                 await HealRemovedRegionsAsync(
                     merged, removed, removedPriorStatuses!, cancellationToken).ConfigureAwait(false);
                 throw new TenantLastRegionException(tenant.Value);
+            }
+
+            // Re-check the stranded-tree guard on the committed record: a tree
+            // created between admission and commit would otherwise be stranded.
+            // Once Draining, the region stops admitting new trees, so this is the
+            // last point a tree can appear. A refusal here repairs the regions
+            // this call removed, exactly as the last-region guard does.
+            if (checkStranding)
+            {
+                try
+                {
+                    await ThrowIfDrainStrandsTreesAsync(tenant, removed!, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TenantDrainStrandsTreesException)
+                {
+                    await HealRemovedRegionsAsync(
+                        merged, removed!, removedPriorStatuses!, CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
             }
         }
 
@@ -391,12 +436,35 @@ internal sealed class LatticeTenantRegionAdmin : ILatticeTenantRegionAdmin
         return await GetTenantRegionStatusAsync(tenant.Value, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>The allow-listed detail of a region-set call: the requested region ids, sorted.</summary>
-    private static Dictionary<string, string> RegionDetail(HashSet<string> regions)
+    /// <summary>The allow-listed detail of a region-set call: the requested region ids, sorted, and any stranding override.</summary>
+    private static Dictionary<string, string> RegionDetail(HashSet<string> regions, bool allowStrandingUnenrolledTrees = false)
     {
         var sorted = new List<string>(regions);
         sorted.Sort(OrdinalStringOrder.Comparison);
-        return new Dictionary<string, string>(1, StringComparer.Ordinal) { ["regions"] = string.Join(",", sorted) };
+        var detail = new Dictionary<string, string>(2, StringComparer.Ordinal) { ["regions"] = string.Join(",", sorted) };
+        if (allowStrandingUnenrolledTrees)
+        {
+            detail["allowStrandingUnenrolledTrees"] = "true";
+        }
+
+        return detail;
+    }
+
+    /// <summary>
+    /// Throws <see cref="TenantDrainStrandsTreesException"/> when the tenant owns
+    /// trees that are not enrolled for replication. Only the tenant's own trees are
+    /// inspected and named, and only after the caller was authorized for it.
+    /// </summary>
+    private async Task ThrowIfDrainStrandsTreesAsync(
+        TenantId tenant, List<string> removed, CancellationToken cancellationToken)
+    {
+        var stranded = await _backfill!.GetUnenrolledTenantTreesAsync(tenant, cancellationToken).ConfigureAwait(false);
+        if (stranded.Count > 0)
+        {
+            var drained = new List<string>(removed);
+            drained.Sort(OrdinalStringOrder.Comparison);
+            throw new TenantDrainStrandsTreesException(tenant.Value, drained, stranded);
+        }
     }
 
     private static HashSet<string> ValidateRegionSet(IReadOnlyCollection<string> regions, string parameterName)

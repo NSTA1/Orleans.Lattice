@@ -110,7 +110,16 @@ else
 
     <section class="lt-access-section" aria-labelledby="lt-access-group-parents">
         <h2 id="lt-access-group-parents" class="lt-access-section__title">Member of</h2>
-        @if (_parents is { Count: > 0 } parents)
+        @if (_relatedFailure is { } relatedFailure)
+        {
+            <p class="lt-access-notice" role="note">The groups this group belongs to could not be read. @relatedFailure.Message</p>
+            <LtButton OnClick="RetryRelatedAsync">Read again</LtButton>
+        }
+        else if (_relatedLoading)
+        {
+            <LtSkeleton Lines="2" Label="Loading the groups this group belongs to" />
+        }
+        else if (_parents is { Count: > 0 } parents)
         {
             <ul class="lt-access-links">
                 @foreach (var parent in parents)
@@ -128,7 +137,18 @@ else
     <section class="lt-access-section" aria-labelledby="lt-access-group-rules">
         <h2 id="lt-access-group-rules" class="lt-access-section__title">Rules that apply to this group</h2>
         <p class="lt-access-caveat">Rules that name this group, or a group it belongs to, in precedence order.</p>
-        <AccessRuleTable Rules="_rules" Caption="Rules that apply to this group" CaptionHidden="true" EmptyText="No rule names this group." />
+        @if (_relatedFailure is not null)
+        {
+            <p class="lt-access-notice" role="note">The rules that apply to this group could not be read.</p>
+        }
+        else if (_relatedLoading)
+        {
+            <LtSkeleton Lines="3" Label="Loading the rules that apply to this group" />
+        }
+        else
+        {
+            <AccessRuleTable Rules="_rules" Caption="Rules that apply to this group" CaptionHidden="true" EmptyText="No rule names this group." />
+        }
     </section>
 
     <div class="lt-access-actions">

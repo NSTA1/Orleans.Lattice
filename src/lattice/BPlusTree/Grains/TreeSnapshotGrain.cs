@@ -255,6 +255,8 @@ internal sealed class TreeSnapshotGrain(
         string? logicalTreeId, bool releasesShadowForwardOnCompletion,
         TreeRegistryEntry? sourceEntry, bool requireNewDestination = false)
     {
+        await QuiesceCarriedSliceWorkAsync();
+
         var registry = grainFactory.GetLatticeRegistry();
         var routingTreeId = string.IsNullOrEmpty(logicalTreeId) ? SourceTreeId : logicalTreeId;
         // The front door already captured this row for sizing. Reuse the same
@@ -525,6 +527,79 @@ internal sealed class TreeSnapshotGrain(
     private static bool SliceExpired(long sliceStart, TimeSpan sliceDuration) =>
         Stopwatch.GetElapsedTime(sliceStart) >= sliceDuration;
 
+    /// <summary>
+    /// How long a slice waits for work it launched before carrying it to the next
+    /// slice (#6467): the slice bound plus half again, for a copy finishing the pass
+    /// it was in at the deadline. At the ten-second maximum slice this is fifteen
+    /// seconds, well inside the thirty-second call deadline.
+    /// </summary>
+    internal static TimeSpan CarryAfter(TimeSpan sliceDuration) => sliceDuration + sliceDuration / 2;
+
+    private static TimeSpan SliceRemaining(long sliceStart, TimeSpan sliceDuration)
+    {
+        var remaining = sliceDuration - Stopwatch.GetElapsedTime(sliceStart);
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    /// <summary>
+    /// Shard copies a slice launched but did not see finish (#6467), keyed by
+    /// position. A copy blocked in one destination call (an activation seed, a
+    /// merge under back-pressure) cannot be interrupted at the slice deadline, so
+    /// rather than hold the turn for it the slice leaves it running and the next
+    /// slice adopts it instead of launching the same shard again. Activation memory
+    /// only: a reactivated snapshot resumes every shard from its banked cursor.
+    /// </summary>
+    private Dictionary<int, Task<ShardDrainOutcome>>? _inFlightDrains;
+
+    /// <summary>The operation <see cref="_inFlightDrains"/> belongs to.</summary>
+    private string? _inFlightDrainsOpId;
+
+    /// <summary>
+    /// The ShadowBegin fan-out and prepared-bucket sweep a slice started but did
+    /// not see finish (#6467); the next slice adopts it rather than start it again.
+    /// </summary>
+    private Task? _shadowBeginWork;
+
+    /// <summary>The operation <see cref="_shadowBeginWork"/> belongs to.</summary>
+    private string? _shadowBeginOpId;
+
+    /// <summary>
+    /// Waits for, then forgets, every piece of carried slice work. Called wherever
+    /// the snapshot's operation ends or restarts, before any cleanup fan-out, so a
+    /// later operation never adopts an earlier one's outcome, and a carried
+    /// shadow-forward begin or destination merge can never land after the cleanup
+    /// that was meant to follow it. This restores the ordering the snapshot had
+    /// when a slice held its turn until its work finished; the wait is only ever as
+    /// long as that turn would have been. Faults are not rethrown: the operation
+    /// they belonged to is being ended or replaced.
+    /// </summary>
+    private async Task QuiesceCarriedSliceWorkAsync()
+    {
+        var carried = new List<Task>();
+        if (_inFlightDrains is { } drains) carried.AddRange(drains.Values);
+        if (_shadowBeginWork is { } shadow) carried.Add(shadow);
+        _inFlightDrains = null;
+        _inFlightDrainsOpId = null;
+        _shadowBeginWork = null;
+        _shadowBeginOpId = null;
+        if (carried.Count == 0) return;
+
+        try
+        {
+            await Task.WhenAll(carried);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "Snapshot of tree {TreeId}: carried slice work faulted while being quiesced.", SourceTreeId);
+        }
+    }
+
+    /// <summary>Whether a slice's copy is still running in the background. Test seam.</summary>
+    internal int InFlightDrainCount => _inFlightDrains?.Count ?? 0;
+
+    /// <summary>Whether a slice's ShadowBegin work is still running in the background. Test seam.</summary>
+    internal bool ShadowBeginInFlight => _shadowBeginWork is not null;
+
     /// <inheritdoc />
     public Task<bool> RunSnapshotSliceAsync()
     {
@@ -645,6 +720,8 @@ internal sealed class TreeSnapshotGrain(
     /// </summary>
     internal async Task FailSnapshotAsync(string reason)
     {
+        await QuiesceCarriedSliceWorkAsync();
+
         if (state.State.Mode == SnapshotMode.Online)
         {
             try
@@ -740,6 +817,8 @@ internal sealed class TreeSnapshotGrain(
     /// </summary>
     protected override async Task ClearSagaStateForPurgedTreeAsync()
     {
+        await QuiesceCarriedSliceWorkAsync();
+
         var prevInProgress = state.State.InProgress;
         var prevComplete = state.State.Complete;
         var prevShardIndices = state.State.ShardIndices;
@@ -803,6 +882,11 @@ internal sealed class TreeSnapshotGrain(
                 && state.State.NextShardIndex < CopiedShardIndices.Length)
             {
                 await DrainOnlineSliceAsync(drainOptions, sliceStart, sliceDuration);
+            }
+            else if (state.State.Mode == SnapshotMode.Online
+                && state.State.Phase == SnapshotPhase.ShadowBegin)
+            {
+                await BeginShadowForwardForSliceAsync(sliceStart, sliceDuration);
             }
             else
             {
@@ -1070,6 +1154,9 @@ internal sealed class TreeSnapshotGrain(
         var sourceShardKey = $"{SourcePhysicalTreeId}/{shardIndex}";
         var sourceShard = grainFactory.GetGrain<IShardRootGrain>(sourceShardKey);
         var offline = state.State.Mode != SnapshotMode.Online;
+        // Read once, before any await: an online copy can outlive its slice
+        // (#6467), and must keep merging into the destination it started on.
+        var destinationTreeId = state.State.DestinationTreeId;
 
         // Issue #5812: a load's size is unbounded, so an earlier attempt's load can
         // outrun the response timeout while the destination keeps running it. A retry
@@ -1160,7 +1247,7 @@ internal sealed class TreeSnapshotGrain(
         // permanently, because the next pass resumes beyond them.
         if (entries.Count > 0)
         {
-            var destShard = grainFactory.GetGrain<IShardRootGrain>($"{state.State.DestinationTreeId}/{shardIndex}");
+            var destShard = grainFactory.GetGrain<IShardRootGrain>($"{destinationTreeId}/{shardIndex}");
             var merge = new Dictionary<string, LwwValue<byte[]>>(entries.Count);
             foreach (var e in entries)
                 merge[e.Key] = e.ToLwwValue();
@@ -1286,11 +1373,14 @@ internal sealed class TreeSnapshotGrain(
     /// Every pass shares the slice's deadline, so the copy stops at the first
     /// leaf past it rather than being granted a fresh wall-clock allowance per
     /// pass. A fault is returned, not thrown, so the progress every other shard
-    /// made in the same slice is still banked before it surfaces.
+    /// made in the same slice is still banked before it surfaces. The copy may
+    /// outlive the slice that launched it (a destination call cannot be cut off
+    /// at the deadline), so it is pinned to <paramref name="operationId"/> and
+    /// stops between passes once the snapshot has moved on to another operation.
     /// </summary>
     private async Task<ShardDrainOutcome> DrainShardForSliceAsync(
         int position, int shardIndex, string? cursor, LatticeOptions options,
-        long sliceStart, TimeSpan sliceDuration, SemaphoreSlim sem)
+        long sliceStart, TimeSpan sliceDuration, string operationId)
     {
         var progressed = false;
         try
@@ -1299,9 +1389,12 @@ internal sealed class TreeSnapshotGrain(
             {
                 var budget = new LeafWalkBudget(options.BackgroundDrainLeavesPerPass, sliceDuration, sliceStart);
                 var (complete, resumeFrom) = await CopyShardAsync(shardIndex, cursor, budget);
+                if (!string.Equals(state.State.OperationId, operationId, StringComparison.Ordinal))
+                    return new ShardDrainOutcome(position, Drained: false, cursor, progressed, null);
+
                 if (complete)
                 {
-                    await MarkShardDrainedAsync(shardIndex);
+                    await MarkShardDrainedAsync(shardIndex, operationId);
                     return new ShardDrainOutcome(position, Drained: true, null, Progressed: true, null);
                 }
 
@@ -1314,10 +1407,6 @@ internal sealed class TreeSnapshotGrain(
         catch (Exception ex)
         {
             return new ShardDrainOutcome(position, Drained: false, cursor, progressed, ex);
-        }
-        finally
-        {
-            sem.Release();
         }
     }
 
@@ -1336,6 +1425,63 @@ internal sealed class TreeSnapshotGrain(
     /// testing.
     /// </summary>
     internal async Task BeginShadowForwardAllShardsAsync()
+    {
+        var carried = string.Equals(_shadowBeginOpId, state.State.OperationId, StringComparison.Ordinal)
+            ? _shadowBeginWork
+            : null;
+        _shadowBeginWork = null;
+        _shadowBeginOpId = null;
+        await (carried ?? BeginShadowForwardWorkAsync());
+        await FlipShadowBeginToCopyAsync();
+    }
+
+    /// <summary>
+    /// The slice-bounded form of <see cref="BeginShadowForwardAllShardsAsync"/>
+    /// (#6467). The fan-out and the prepared-bucket sweep cannot be interrupted
+    /// part-way, and under back-pressure they can outlast the slice - and with it
+    /// the caller's call deadline - so the slice waits for them only as long as its
+    /// budget allows and leaves them running otherwise; the next slice adopts the
+    /// same work instead of starting it again. The phase flips to Copy only once
+    /// the work has finished.
+    /// </summary>
+    private async Task BeginShadowForwardForSliceAsync(long sliceStart, TimeSpan sliceDuration)
+    {
+        var opId = state.State.OperationId
+            ?? throw new InvalidOperationException(
+                $"Snapshot state for tree '{SourceTreeId}' has no OperationId; cannot begin shadow forward.");
+        if (_shadowBeginWork is null || !string.Equals(_shadowBeginOpId, opId, StringComparison.Ordinal))
+        {
+            _shadowBeginWork = BeginShadowForwardWorkAsync();
+            _shadowBeginOpId = opId;
+        }
+
+        var work = _shadowBeginWork;
+        if (!work.IsCompleted)
+        {
+            var remaining = SliceRemaining(sliceStart, sliceDuration);
+            if (remaining > TimeSpan.Zero)
+            {
+                using var cts = new CancellationTokenSource();
+                var winner = await Task.WhenAny(work, Task.Delay(remaining, cts.Token));
+                if (winner == work) cts.Cancel();
+            }
+
+            if (!work.IsCompleted) return;
+        }
+
+        _shadowBeginWork = null;
+        _shadowBeginOpId = null;
+        await work;
+        if (!string.Equals(state.State.OperationId, opId, StringComparison.Ordinal)
+            || state.State.Phase != SnapshotPhase.ShadowBegin)
+        {
+            return;
+        }
+
+        await FlipShadowBeginToCopyAsync();
+    }
+
+    private async Task BeginShadowForwardWorkAsync()
     {
         var opId = state.State.OperationId
             ?? throw new InvalidOperationException(
@@ -1368,7 +1514,10 @@ internal sealed class TreeSnapshotGrain(
         // after this point is mirrored, and so is every terminal. Re-run in
         // full if this step is retried; the sweep is idempotent.
         await SweepPreparedBucketsAsync(destinationTreeId, logicalTreeId);
+    }
 
+    private async Task FlipShadowBeginToCopyAsync()
+    {
         // Snapshot the three fields the ShadowBegin->Copy flip mutates so
         // a failing persist doesn't leak Phase=Copy / NextShardIndex=0 /
         // ShardRetries=0 ahead of disk. Bundled with the high-priority
@@ -1468,44 +1617,108 @@ internal sealed class TreeSnapshotGrain(
     }
 
     /// <summary>
-    /// Runs one wall-clock-bounded slice of the online drain: copies up to
-    /// <see cref="LatticeOptions.MaxConcurrentDrains"/> source shards at once,
-    /// each for as many bounded passes as fit before the slice deadline, then
-    /// persists every shard's progress in one write (issue 3904). No new shard
-    /// is started once the slice has expired, and a shard still copying when it
-    /// expires stops at its next leaf and banks its resume key, so the slice
-    /// returns the turn instead of holding it until the whole tree is copied.
+    /// Runs one wall-clock-bounded slice of the online drain: keeps up to
+    /// <see cref="LatticeOptions.MaxConcurrentDrains"/> source shards copying at
+    /// once, each for as many bounded passes as fit before the slice deadline,
+    /// then persists the progress of every shard that finished its share in one
+    /// write (issue 3904). No new shard is started once the slice has expired.
+    /// A shard copy blocked inside one destination call when the slice expires
+    /// (an activation seed or a merge under back-pressure) is not waited for:
+    /// it is carried to the next slice, which adopts it rather than launching
+    /// the same shard again, so a slice never holds the turn past its deadline
+    /// for work it cannot interrupt (issue #6467).
     /// </summary>
     private async Task DrainOnlineSliceAsync(LatticeOptions drainOptions, long sliceStart, TimeSpan sliceDuration)
     {
         var shardIndices = CopiedShardIndices;
         var cap = Math.Max(1, Options.MaxConcurrentDrains);
+        var opId = state.State.OperationId
+            ?? throw new InvalidOperationException(
+                $"Snapshot state for tree '{SourceTreeId}' has no OperationId; cannot drain.");
 
-        using var sem = new SemaphoreSlim(cap);
-        var tasks = new List<Task<ShardDrainOutcome>>(Math.Min(cap, shardIndices.Length));
-        for (int position = state.State.NextShardIndex; position < shardIndices.Length; position++)
+        if (!string.Equals(_inFlightDrainsOpId, opId, StringComparison.Ordinal)) _inFlightDrains = null;
+        var inFlight = _inFlightDrains ??= new Dictionary<int, Task<ShardDrainOutcome>>();
+        _inFlightDrainsOpId = opId;
+
+        var head = state.State.NextShardIndex;
+        var finishedPositions = new HashSet<int>();
+        var outcomes = new List<ShardDrainOutcome>();
+        var nextPosition = head;
+        try
         {
-            // The head is never skipped: it is the one position a slice must
-            // always be able to advance, so even a stray record naming it cannot
-            // leave the drain spinning without launching any work.
-            if (position != state.State.NextShardIndex
-                && state.State.DrainedPositions?.Contains(position) == true) continue;
-
-            await sem.WaitAsync();
-
-            // The first shard always starts, so a slice whose budget was spent
-            // before it got here still makes progress.
-            if (tasks.Count > 0 && SliceExpired(sliceStart, sliceDuration))
+            while (true)
             {
-                sem.Release();
-                break;
-            }
+                while (inFlight.Count < cap && nextPosition < shardIndices.Length)
+                {
+                    var position = nextPosition;
 
-            tasks.Add(DrainShardForSliceAsync(position, shardIndices[position], CursorFor(position),
-                drainOptions, sliceStart, sliceDuration, sem));
+                    // The head is never skipped: it is the one position a slice must
+                    // always be able to advance, so even a stray record naming it cannot
+                    // leave the drain spinning without launching any work.
+                    if (inFlight.ContainsKey(position)
+                        || finishedPositions.Contains(position)
+                        || (position != head && state.State.DrainedPositions?.Contains(position) == true))
+                    {
+                        nextPosition++;
+                        continue;
+                    }
+
+                    // The first shard always starts, so a slice whose budget was spent
+                    // before it got here still makes progress.
+                    if ((inFlight.Count > 0 || outcomes.Count > 0) && SliceExpired(sliceStart, sliceDuration)) break;
+
+                    inFlight[position] = DrainShardForSliceAsync(position, shardIndices[position], CursorFor(position),
+                        drainOptions, sliceStart, sliceDuration, opId);
+                    nextPosition++;
+                }
+
+                if (inFlight.Count == 0) break;
+
+                // A copy stops at the slice deadline but finishes the pass it is in,
+                // so allow it a grace beyond the deadline to report and bank what it
+                // copied; only work still blocked after that is carried.
+                var carryAfter = CarryAfter(sliceDuration);
+                var remaining = SliceRemaining(sliceStart, carryAfter);
+                var anyFinished = Task.WhenAny(inFlight.Values);
+                if (remaining > TimeSpan.Zero)
+                {
+                    using var cts = new CancellationTokenSource();
+                    await Task.WhenAny(anyFinished, Task.Delay(remaining, cts.Token));
+                    cts.Cancel();
+                }
+
+                List<int>? done = null;
+                foreach (var (position, task) in inFlight)
+                {
+                    if (task.IsCompleted) (done ??= new List<int>()).Add(position);
+                }
+
+                if (done is not null)
+                {
+                    foreach (var position in done)
+                    {
+                        inFlight.Remove(position, out var task);
+                        finishedPositions.Add(position);
+                        // DrainShardForSliceAsync returns its faults; it never throws.
+                        var outcome = task!.Result;
+                        if (outcome.Position >= head) outcomes.Add(outcome);
+                    }
+                }
+
+                if (SliceExpired(sliceStart, carryAfter)) break;
+            }
+        }
+        finally
+        {
+            if (inFlight.Count == 0 && ReferenceEquals(_inFlightDrains, inFlight))
+            {
+                _inFlightDrains = null;
+                _inFlightDrainsOpId = null;
+            }
         }
 
-        var outcomes = await Task.WhenAll(tasks);
+        if (outcomes.Count == 0) return;
+
         await CommitDrainProgressAsync(outcomes);
 
         foreach (var outcome in outcomes)
@@ -1596,9 +1809,9 @@ internal sealed class TreeSnapshotGrain(
     /// <c>ShadowForwardPhase.Draining</c> to <c>ShadowForwardPhase.Drained</c>.
     /// Online-mode only.
     /// </summary>
-    private async Task MarkShardDrainedAsync(int shardIndex)
+    private async Task MarkShardDrainedAsync(int shardIndex, string? operationId = null)
     {
-        var opId = state.State.OperationId
+        var opId = operationId ?? state.State.OperationId
             ?? throw new InvalidOperationException(
                 $"Snapshot state for tree '{SourceTreeId}' has no OperationId; cannot mark shard drained.");
         var shard = grainFactory.GetGrain<IShardRootGrain>($"{SourcePhysicalTreeId}/{shardIndex}");
@@ -1607,6 +1820,8 @@ internal sealed class TreeSnapshotGrain(
 
     internal async Task CompleteSnapshotAsync()
     {
+        await QuiesceCarriedSliceWorkAsync();
+
         // A standalone online snapshot releases the shadow-forward it put on
         // the source shards BEFORE the completion flip is persisted. The order
         // is what makes it crash-safe: a crash after the release but before
@@ -1732,6 +1947,10 @@ internal sealed class TreeSnapshotGrain(
         // This prevents a stale coordinator from tearing down a newer operation.
         if (!string.Equals(state.State.OperationId, operationId, StringComparison.Ordinal))
             return;
+
+        // A carried shard copy or shadow-forward begin must not land after the
+        // coordinator's cleanup that follows this abort (#6467).
+        await QuiesceCarriedSliceWorkAsync();
 
         // Clear all in-flight state so the grain deactivates cleanly. Shadow-
         // forward state on the source shards is the coordinator's responsibility

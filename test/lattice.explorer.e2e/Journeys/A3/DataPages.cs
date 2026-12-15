@@ -25,8 +25,41 @@ internal sealed class DataPages(ShellPage shell)
     /// <summary>The New view dialog.</summary>
     public ILocator NewViewDialog => Page.GetByRole(AriaRole.Dialog, new() { Name = "New view" });
 
-    /// <summary>The rows of the open tab's table.</summary>
-    public ILocator Rows => Content.Locator("tbody tr");
+    /// <summary>The rows of the open tab's table, or of its list below the compact breakpoint.</summary>
+    public ILocator Rows => Content.Locator("tbody tr, .lt-table-list__row");
+
+    /// <summary>
+    /// Opens the row named <paramref name="name"/>: its link on a desktop, or, below the compact
+    /// breakpoint where a row is a button, the <b>Open</b> link of the details dialog it raises.
+    /// </summary>
+    /// <param name="name">The row's name, such as a view or a tag index.</param>
+    public async Task OpenRowAsync(string name)
+    {
+        if (await shell.IsCompactAsync())
+        {
+            var row = Content.Locator(".lt-table-list__row").Filter(new() { Has = Page.Locator(".lt-compact-row__primary", new() { HasText = name }) }).First;
+            await Expect(row).ToBeVisibleAsync(new() { Timeout = 60_000 });
+            await row.GetByRole(AriaRole.Button).First.ClickAsync();
+            var dialog = Page.GetByRole(AriaRole.Dialog);
+            await dialog.GetByRole(AriaRole.Link, new() { Name = $"Open {name}", Exact = true }).First.ClickAsync();
+            // A link that selects within the same page (a tag index) leaves the sheet open over it.
+            try
+            {
+                await Expect(dialog).ToBeHiddenAsync(new() { Timeout = 3_000 });
+            }
+            catch (PlaywrightException)
+            {
+                await Page.Keyboard.PressAsync("Escape");
+                await Expect(dialog).ToBeHiddenAsync();
+            }
+
+            return;
+        }
+
+        var link = Content.GetByRole(AriaRole.Link, new() { Name = name, Exact = true }).First;
+        await Expect(link).ToBeVisibleAsync(new() { Timeout = 60_000 });
+        await link.ClickAsync();
+    }
 
     /// <summary>Opens the Data directory.</summary>
     public async Task OpenDirectoryAsync()

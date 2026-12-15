@@ -209,8 +209,8 @@ public class AzureTableWalStorageProviderPhaseTwoReplayTests
 
         Assert.That(
             async () => await provider.FlushPhaseTwoAsync(CancellationToken.None),
-            Throws.InstanceOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status)).EqualTo(409));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == 409));
 
         var manifest = ManifestRows(table);
         Assert.That(manifest, Has.Count.EqualTo(1));

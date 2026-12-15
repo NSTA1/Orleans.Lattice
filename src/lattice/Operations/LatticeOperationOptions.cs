@@ -14,8 +14,10 @@ internal sealed class LatticeOperationOptions
 
     /// <summary>
     /// How long a non-terminal operation may go without a heartbeat before a read
-    /// fails it as lost. Defaults to 2 minutes, a generous multiple of
-    /// <see cref="HeartbeatInterval"/> so a busy silo is not misjudged.
+    /// fails it as lost. A lapsed lease fails the operation only when its runner
+    /// silo is no longer active in membership or cancellation was requested; a
+    /// report or heartbeat from the runner itself always renews it. Defaults to
+    /// 2 minutes, a generous multiple of <see cref="HeartbeatInterval"/>.
     /// </summary>
     public TimeSpan HeartbeatLease { get; set; } = TimeSpan.FromMinutes(2);
 

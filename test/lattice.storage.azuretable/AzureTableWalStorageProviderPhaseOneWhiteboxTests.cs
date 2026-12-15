@@ -203,9 +203,8 @@ public class AzureTableWalStorageProviderPhaseOneWhiteboxTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
     }
 
     [Test]
@@ -232,8 +231,7 @@ public class AzureTableWalStorageProviderPhaseOneWhiteboxTests
 
         Assert.That(
             async () => await sut.SubmitPhaseOneAsync(table, actions, TreeId, ShardIndex, CancellationToken.None),
-            Throws.TypeOf<RequestFailedException>()
-                .With.Property(nameof(RequestFailedException.Status))
-                .EqualTo(AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
+            Throws.TypeOf<TimeoutException>().With.InnerException
+                .Matches<RequestFailedException>(e => e.Status == AzureTableWalStorageProvider.EntityAlreadyExistsStatusCode));
     }
 }

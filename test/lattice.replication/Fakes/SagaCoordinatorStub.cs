@@ -50,5 +50,47 @@ internal static class SagaCoordinatorStub
         });
         coordinator.GetStatusAsync()
             .Returns(_ => Task.FromResult(recorded is { } done ? Completed(done) : Preparing));
+        coordinator.RetireCompletedAsync().Returns(_ =>
+        {
+            var retired = recorded is not null;
+            recorded = null;
+            return Task.FromResult(retired);
+        });
+    }
+
+    /// <summary>
+    /// Makes <paramref name="coordinator"/> report a saga that already completed with
+    /// <paramref name="earlier"/> (a verdict recorded by an earlier run of the same
+    /// deterministic saga id), which a retire clears so a fresh run completes with
+    /// <paramref name="rerun"/> after running <paramref name="drive"/>.
+    /// </summary>
+    public static void PreviouslyCompleted(
+        ICrossClusterSagaCoordinatorGrain coordinator,
+        CrossClusterSagaOutcome earlier,
+        CrossClusterSagaOutcome rerun,
+        Func<Task>? drive = null)
+    {
+        CrossClusterSagaOutcome? recorded = earlier;
+        coordinator.BeginAsync(
+                Arg.Any<List<string>>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string?>())
+            .Returns(_ => Task.FromResult(recorded is { } done ? Completed(done) : Preparing));
+        coordinator.DriveAsync().Returns(async _ =>
+        {
+            if (drive is not null)
+            {
+                await drive();
+            }
+
+            recorded = rerun;
+        });
+        coordinator.GetStatusAsync()
+            .Returns(_ => Task.FromResult(recorded is { } done ? Completed(done) : Preparing));
+        coordinator.RetireCompletedAsync().Returns(_ =>
+        {
+            var retired = recorded is not null;
+            recorded = null;
+            return Task.FromResult(retired);
+        });
     }
 }

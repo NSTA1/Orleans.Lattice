@@ -94,9 +94,14 @@ public sealed class LeafReplayCoordinatorGrainInterleaveTests
     [Test]
     public async Task Interleaved_reads_of_different_windows_each_return_their_own_window()
     {
-        _reader.ReleaseAll();
         _reader.Jitter = true;
         var coordinator = _cluster.Client.GetGrain<ILeafReplayCoordinatorGrain>($"interleave-windows-{Guid.NewGuid():N}/0");
+
+        // The reader stays parked until two calls are inside it at once, so the
+        // reads deterministically interleave rather than relying on jitter
+        // (issue #6558). The barrier then opens while arrivals continue, so later
+        // reads still land between earlier ones' cache check and cache write.
+        var barrier = ReleaseOnceOverlappedAsync();
 
         // Arrivals are staggered so that new reads land while earlier ones are
         // between their cache check and their cache write: the window in which
@@ -113,8 +118,11 @@ public sealed class LeafReplayCoordinatorGrainInterleaveTests
                 await Task.Delay(1);
         }
 
+        var overlapped = await barrier;
         await Task.WhenAll(reads.Select(r => r.Read));
 
+        Assert.That(overlapped, Is.True,
+            $"instrument validation: the reads must actually have interleaved; peak calls inside the reader: {_reader.PeakInFlight}");
         Assert.Multiple(() =>
         {
             foreach (var (from, to, read) in reads)
@@ -124,8 +132,18 @@ public sealed class LeafReplayCoordinatorGrainInterleaveTests
                     $"window ({from}, {to}]");
             }
         });
-        Assert.That(_reader.PeakInFlight, Is.GreaterThan(1),
-            "instrument validation: the reads must actually have interleaved");
+    }
+
+    private async Task<bool> ReleaseOnceOverlappedAsync()
+    {
+        try
+        {
+            return await _reader.TryWaitForInFlightAsync(2, OverlapBudget);
+        }
+        finally
+        {
+            _reader.ReleaseAll();
+        }
     }
 
     /// <summary>

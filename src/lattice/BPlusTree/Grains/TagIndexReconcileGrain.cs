@@ -345,6 +345,10 @@ internal sealed class TagIndexReconcileGrain(
         // public ILatticeTagIndex.ReconcileAsync does not come through here and
         // stays bound by its caller's grants.
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+
+        // A sweep walks every covered tree (#6596): its replays yield the permit
+        // gate to foreground ones rather than queue ahead of them.
+        using var admission = LatticeReplayAdmissionContext.BeginBulkScope();
         switch (state.State.Phase)
         {
             case TagIndexReconcilePhase.Probe:

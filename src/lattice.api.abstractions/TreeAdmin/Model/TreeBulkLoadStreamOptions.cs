@@ -53,7 +53,8 @@ public sealed record TreeBulkLoadStreamOptions
 
     /// <summary>
     /// For a transport that streams chunks over the wire, how many times a stream broken
-    /// by a transient transport fault is reopened and continued from the first
+    /// by a transient fault (including a server-raised deadline while the caller is still
+    /// waiting) is reopened and continued from the first
     /// unacknowledged chunk, from 0 to 16. Defaults to <see cref="DefaultMaxResumeAttempts"/>.
     /// An in-process implementation ignores it.
     /// </summary>

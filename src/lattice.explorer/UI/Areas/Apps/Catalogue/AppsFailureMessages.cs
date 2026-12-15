@@ -37,6 +37,7 @@ internal static class AppsFailureMessages
         ("(ReplicationModeChangeRejected)", "It changes the replication mode of a tree, which is not allowed."),
         ("(ReplicationPreconditionFailed)", "It needs replication, which this cluster is not configured for."),
         ("(ReplicationEnrolmentFailed)", "Its trees could not be enrolled for replication. Try again, or ask a cluster operator."),
+        ("(Saturated)", "The cluster is busy and turned the change away for now. Nothing more was changed; try again shortly."),
         ("(MembershipNotRegistered)", "This cluster has no membership service, so app roles cannot be bound."),
         ("(AuthorizationNotRegistered)", "This cluster has no authorization policy store, so app rules cannot be written."),
         ("(Ambiguous)", "It is offered by more than one source. Install it from the source you choose."),

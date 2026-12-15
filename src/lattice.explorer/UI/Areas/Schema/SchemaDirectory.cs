@@ -1,4 +1,6 @@
 using Orleans.Lattice.Api.Schema;
+using Orleans.Lattice.Explorer.Core.Tenancy;
+using Orleans.Lattice.Explorer.UI.Navigation;
 using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Schema;
 
@@ -29,6 +31,18 @@ internal sealed class SchemaDirectory
 
     /// <summary>How many trees are asked about at once.</summary>
     public const int Concurrency = 8;
+
+    /// <summary>
+    /// How many listing-so-far snapshots, beyond the first few, one listing publishes
+    /// as its rows are read, so publishing stays linear in the trees inspected.
+    /// </summary>
+    public const int ProgressSteps = 16;
+
+    /// <summary>
+    /// The longest one call for one tree's row (its grants probe, policy read or version
+    /// read) is waited for; a call that does not answer in time fails that row closed.
+    /// </summary>
+    public static readonly TimeSpan RowReadTimeout = TimeSpan.FromSeconds(15);
 
     private readonly SchemaFacades _facades;
     private readonly SchemaTreeCatalog _catalog;
@@ -65,10 +79,19 @@ internal sealed class SchemaDirectory
     /// <summary>Lists the trees and their schema state.</summary>
     /// <param name="refresh">Read again even when the remembered listing is fresh.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
+    /// <param name="progress">
+    /// Told, as trees' rows are read, the listing so far (its
+    /// <see cref="SchemaDirectoryRead.Pending"/> above zero), so one slow tree does not
+    /// hide every other. It is called a bounded number of times rather than once per
+    /// row: as the rows read so far double, at most <see cref="ProgressSteps"/> times
+    /// more across the listing, and after each row once only the reads in flight remain.
+    /// Called in order, under a lock, so it must not block. A remembered listing is
+    /// returned without calling it.
+    /// </param>
     /// <returns>The listing.</returns>
     /// <exception cref="InvalidOperationException">No cluster connection is configured.</exception>
     /// <exception cref="NotSupportedException">The head serves no schema administration.</exception>
-    public async Task<SchemaDirectoryRead> GetAsync(bool refresh, CancellationToken cancellationToken)
+    public async Task<SchemaDirectoryRead> GetAsync(bool refresh, CancellationToken cancellationToken, Action<SchemaDirectoryRead>? progress = null)
     {
         var caller = _facades.Caller;
         if (!refresh
@@ -86,29 +109,85 @@ internal sealed class SchemaDirectory
         var listing = _facades.ListingTenant;
         IReadOnlyList<string> trees = (await _catalog.GetAsync(refresh, cancellationToken).ConfigureAwait(false))
             .Where(tree => ShellAssertedTenant.Lists(listing, tree))
+            .Select(tree => ShellAssertedTenant.LocalName(listing, tree))
             .ToArray();
-        var declarations = await GetDeclarationsAsync(refresh, cancellationToken).ConfigureAwait(false);
+        // #6701: the apps' declarations are read beside the rows, not before them, and
+        // each row is published as it is read, so a slow apps catalogue or one slow tree
+        // delays only itself rather than holding the whole listing behind a skeleton.
+        var declarationsRead = GetDeclarationsAsync(refresh, cancellationToken);
         var inspected = trees.Count > MaximumInspected ? trees.Take(MaximumInspected).ToArray() : trees;
-        var rows = new SchemaTreeRow[inspected.Count];
+        var truncated = inspected.Count < trees.Count || _catalog.Truncated;
+        var rows = new SchemaTreeRow?[inspected.Count];
+        var gate = new object();
+        var read = 0;
+        // #6713: each snapshot copies every row read so far, so publishing after every
+        // row cost O(N^2) over a listing. A snapshot is published when the rows read
+        // since the last one at least match the rows it already showed (capped at a
+        // fixed fraction of the listing), and after every row once no more than the
+        // in-flight reads remain, so the rows behind one held tree still appear. That is
+        // at most about log2(N / ProgressSteps) + ProgressSteps + Concurrency snapshots,
+        // and O(N) row copies over the listing.
+        var stride = Math.Max(1, (inspected.Count + ProgressSteps - 1) / ProgressSteps);
+        var publishAt = 1;
 
         await Parallel.ForEachAsync(
             Enumerable.Range(0, inspected.Count),
             new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = cancellationToken },
-            async (index, token) => rows[index] = await ReadRowAsync(schema, inspected[index], declarations, token).ConfigureAwait(false))
+            async (index, token) =>
+            {
+                var row = await ReadRowAsync(schema, inspected[index], declaration: null, token).ConfigureAwait(false);
+                lock (gate)
+                {
+                    rows[index] = row;
+                    read++;
+                    var pending = rows.Length - read;
+                    if (progress is not null && pending > 0 && (read >= publishAt || pending <= Concurrency))
+                    {
+                        publishAt = read + Math.Clamp(read, 1, stride);
+                        progress(Snapshot(rows, Declarations(declarationsRead), trees.Count, truncated, pending));
+                    }
+                }
+            })
             .ConfigureAwait(false);
 
-        var read = new SchemaDirectoryRead(
-            rows,
-            trees.Count,
-            inspected.Count < trees.Count || _catalog.Truncated,
-            _time.GetUtcNow());
-        if (_facades.Caller == caller)
+        var declarations = await declarationsRead.ConfigureAwait(false);
+        var result = Snapshot(rows, declarations, trees.Count, truncated, pending: 0);
+        // A listing holding a row that failed is not remembered: the next look reads it
+        // again rather than offering nothing for that tree until the listing goes stale.
+        var failed = result.Rows.Any(row => row.PolicyState == SchemaReadState.Failed || row.VersionState == SchemaReadState.Failed);
+        if (_facades.Caller == caller && !failed)
         {
-            _read = read;
+            _read = result;
             _readCaller = caller;
         }
 
-        return read;
+        return result;
+    }
+
+    private static IReadOnlyDictionary<string, SchemaAppDeclaration>? Declarations(Task<IReadOnlyDictionary<string, SchemaAppDeclaration>> read) =>
+        read.IsCompletedSuccessfully ? read.Result : null;
+
+    private SchemaDirectoryRead Snapshot(
+        SchemaTreeRow?[] rows,
+        IReadOnlyDictionary<string, SchemaAppDeclaration>? declarations,
+        int treeCount,
+        bool truncated,
+        int pending)
+    {
+        var listed = new List<SchemaTreeRow>(rows.Length);
+        foreach (var row in rows)
+        {
+            if (row is null)
+            {
+                continue;
+            }
+
+            listed.Add(declarations is not null && declarations.TryGetValue(row.TreeId, out var declaration)
+                ? row with { Declaration = declaration }
+                : row);
+        }
+
+        return new SchemaDirectoryRead(listed, treeCount, truncated, _time.GetUtcNow()) { Pending = pending };
     }
 
     /// <summary>Reads one tree's schema state afresh, and updates the remembered listing with it.</summary>
@@ -122,7 +201,8 @@ internal sealed class SchemaDirectory
         var caller = _facades.Caller;
         var schema = _facades.RequireSchema();
         var declarations = await GetDeclarationsAsync(refresh: false, cancellationToken).ConfigureAwait(false);
-        var row = await ReadRowAsync(schema, treeId, declarations, cancellationToken).ConfigureAwait(false);
+        declarations.TryGetValue(treeId, out var declaration);
+        var row = await ReadRowAsync(schema, treeId, declaration, cancellationToken).ConfigureAwait(false);
         if (_facades.Caller != caller)
         {
             throw new OperationCanceledException("The schema caller changed while reading the tree.");
@@ -136,7 +216,17 @@ internal sealed class SchemaDirectory
         return row;
     }
 
-    /// <summary>Whether <paramref name="treeId"/> is a tree in the catalogue.</summary>
+    /// <summary>
+    /// Whether <paramref name="treeId"/> is a tree: listed in the catalogue already
+    /// remembered, otherwise registered according to the tree administration facade's
+    /// point read, and only when no facade answers, listed in a catalogue read afresh.
+    /// </summary>
+    /// <remarks>
+    /// #6798: the catalogue is a full scan of the registry singleton, which serves
+    /// enumerations one at a time, so asking it on every tree page queued the page
+    /// behind every other enumeration in the estate. The facade's existence check is a
+    /// point read the registry interleaves, so it answers even while a scan runs.
+    /// </remarks>
     /// <param name="treeId">The logical tree id.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns><see langword="true"/> when the tree exists.</returns>
@@ -146,20 +236,47 @@ internal sealed class SchemaDirectory
         // The directory is tenant-scoped, so a tree it does not list does not exist
         // here: the default tenant is handed every tenant's trees, and another
         // tenant's tree must answer not found rather than be read.
-        if (!ShellAssertedTenant.Lists(_facades.ListingTenant, treeId))
+        // A tenant's own tree is named by its tenant-local name, which the cluster
+        // reads as that tenant's tree; its catalogue entry is the qualified id.
+        if (ShellAssertedTenant.ReportedId(_facades.ListingTenant, treeId) is not { } stateId)
         {
             return false;
         }
 
+        if (_facades.Session is not { IsConfigured: true })
+        {
+            throw new InvalidOperationException(SchemaTreeCatalog.NotConnected);
+        }
+
+        if (_catalog.TryGetRemembered(out var remembered) && Contains(remembered, stateId))
+        {
+            return true;
+        }
+
+        // #6412, #6798: the registry has the final word, by point read. A fault there is
+        // not an answer: it surfaces as a retryable error rather than a permanent not found.
+        if (_facades.TreeAdmin is { } admin)
+        {
+            try
+            {
+                var answer = await admin.CheckTreeExistsAsync(treeId, cancellationToken).ConfigureAwait(false);
+                return answer.Exists;
+            }
+            catch (Exception exception) when (exception is KeyNotFoundException or NotSupportedException or LatticeAuthorizationDeniedException)
+            {
+                // No registry answer for this caller: the catalogue decides.
+            }
+        }
+
         var trees = await _catalog.GetAsync(refresh: false, cancellationToken).ConfigureAwait(false);
-        if (Contains(trees, treeId))
+        if (Contains(trees, stateId))
         {
             return true;
         }
 
         // A tree created since the last read: read the catalogue once more before saying no.
         trees = await _catalog.GetAsync(refresh: true, cancellationToken).ConfigureAwait(false);
-        return Contains(trees, treeId);
+        return Contains(trees, stateId);
     }
 
     /// <summary>Forgets the remembered listing and catalogue, so the next read goes to the cluster.</summary>
@@ -186,49 +303,58 @@ internal sealed class SchemaDirectory
     private async Task<SchemaTreeRow> ReadRowAsync(
         ILatticeSchemaControl schema,
         string treeId,
-        IReadOnlyDictionary<string, SchemaAppDeclaration> declarations,
+        SchemaAppDeclaration? declaration,
         CancellationToken cancellationToken)
     {
-        var grants = await _access.GetGrantsAsync(treeId, refresh: false, cancellationToken).ConfigureAwait(false);
+        // #6480: every call a row makes is bounded, so a tree whose grains do not answer
+        // (a silo still replaying after a restart) yields a failed row that offers nothing,
+        // rather than holding the whole listing - and the scan picker - open indefinitely.
+        var probe = await TimeBoxed.RunAsync(
+            token => new ValueTask<SchemaGrants>(_access.GetGrantsAsync(treeId, refresh: false, token)),
+            RowReadTimeout,
+            _time,
+            cancellationToken).ConfigureAwait(false);
+        if (probe.Outcome != TimeBoxed.Outcome.Completed || probe.Value is not { } grants)
+        {
+            return new SchemaTreeRow(treeId, null, SchemaReadState.Failed, null, SchemaReadState.Failed, declaration);
+        }
+
         LatticeSchemaPolicy? policy = null;
         var policyState = !grants.SupportsEnforcement ? SchemaReadState.Unavailable
             : !grants.ViewPolicy ? SchemaReadState.Denied : SchemaReadState.Read;
-        try
+        if (policyState == SchemaReadState.Read)
         {
-            if (policyState == SchemaReadState.Read)
+            var read = await TimeBoxed.RunAsync(
+                token => new ValueTask<LatticeSchemaPolicy?>(schema.GetPolicyAsync(treeId, token)),
+                RowReadTimeout,
+                _time,
+                cancellationToken).ConfigureAwait(false);
+            (policy, policyState) = read.Outcome switch
             {
-                policy = await schema.GetPolicyAsync(treeId, cancellationToken).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            policyState = Classify(exception);
+                TimeBoxed.Outcome.Completed => (read.Value, SchemaReadState.Read),
+                TimeBoxed.Outcome.Faulted => (null, Classify(read.Error!)),
+                _ => (null, SchemaReadState.Failed),
+            };
         }
 
         LatticeSchemaVersionConfig? version = null;
         var versionState = !grants.SupportsVersioning ? SchemaReadState.Unavailable
             : !grants.ViewVersion ? SchemaReadState.Denied : SchemaReadState.Read;
-        try
+        if (versionState == SchemaReadState.Read)
         {
-            if (versionState == SchemaReadState.Read)
+            var read = await TimeBoxed.RunAsync(
+                token => new ValueTask<LatticeSchemaVersionConfig?>(schema.GetVersionConfigAsync(treeId, token)),
+                RowReadTimeout,
+                _time,
+                cancellationToken).ConfigureAwait(false);
+            (version, versionState) = read.Outcome switch
             {
-                version = SchemaVersioning.Effective(await schema.GetVersionConfigAsync(treeId, cancellationToken).ConfigureAwait(false));
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            versionState = Classify(exception);
+                TimeBoxed.Outcome.Completed => (SchemaVersioning.Effective(read.Value), SchemaReadState.Read),
+                TimeBoxed.Outcome.Faulted => (null, Classify(read.Error!)),
+                _ => (null, SchemaReadState.Failed),
+            };
         }
 
-        declarations.TryGetValue(treeId, out var declaration);
         return new SchemaTreeRow(treeId, policy, policyState, version, versionState, declaration)
         {
             CanScanCompliance = grants.ScanCompliance,

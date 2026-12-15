@@ -84,6 +84,11 @@ class Scenario:
         self.issues = issues
         self.member_pages = 0
         self.closing_pages = 0
+        # Successive closing sets a first-page read returns, modelling GitHub
+        # still computing the set after the pull request opened. The last one
+        # repeats once the sequence is exhausted.
+        self.closing_sequence: list[list[int]] = []
+        self.closing_reads = 0
 
 
 def member(number: int, body: str, merged: bool = True) -> dict:
@@ -133,6 +138,11 @@ def _handler(scenario: Scenario):
                 return self._send(404, {"message": "Not Found"})
             scenario.closing_pages += 1
             cursor = int((payload.get("variables") or {}).get("cursor") or 0)
+            if cursor == 0:
+                scenario.closing_reads += 1
+                if scenario.closing_sequence:
+                    index = min(scenario.closing_reads, len(scenario.closing_sequence)) - 1
+                    scenario.closing = scenario.closing_sequence[index]
             page = scenario.closing[cursor:cursor + 100]
             has_next = cursor + 100 < len(scenario.closing)
             return self._send(200, {"data": {"repository": {"pullRequest": {
@@ -146,7 +156,7 @@ def _handler(scenario: Scenario):
 
 def run(scenario: Scenario, *, body: str = "", head: str = BUCKET,
         base: str = "main", number: int = 9000,
-        source: str | None = None) -> tuple[int, str]:
+        source: str | None = None, settle_attempts: int = 1) -> tuple[int, str]:
     """Run the guard against the scenario and return (exit code, output)."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(scenario))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -162,7 +172,9 @@ def run(scenario: Scenario, *, body: str = "", head: str = BUCKET,
                     "PR_BODY": body,
                     "HEAD_REF": head,
                     "BASE_REF": base,
-                    "DEFAULT_BRANCH": "main"})
+                    "DEFAULT_BRANCH": "main",
+                    "CLOSING_SET_SETTLE_ATTEMPTS": str(settle_attempts),
+                    "CLOSING_SET_SETTLE_SECONDS": "0"})
         completed = subprocess.run(
             [sys.executable, "-c", source if source is not None else GUARD.read_text(encoding="utf-8")],
             env=env, capture_output=True, text=True, timeout=180)
@@ -231,6 +243,17 @@ def paged_gap() -> Scenario:
     """
     scenario = paged()
     scenario.closing = [n for n in scenario.closing if n != 1101]
+    return scenario
+
+
+def settling() -> Scenario:
+    """The #6814 race: the computed set is partial on early reads, then complete.
+
+    The first two reads see only #10, as GitHub still computing the set just
+    after the pull request opened would. The third sees #10 and #11.
+    """
+    scenario = complete()
+    scenario.closing_sequence = [[10], [10], [10, 11]]
     return scenario
 
 
@@ -398,6 +421,29 @@ def main() -> int:
     check(code == 0, "a bare mention without any keyword is still not a claim")
 
     print()
+    print("L. SETTLING - a closing set GitHub is still computing is re-read, boundedly")
+    scenario = settling()
+    code, out = run(scenario, settle_attempts=5)
+    check(code == 0, "a set that completes on a later read passes")
+    check(scenario.closing_reads == 3, "it stopped re-reading as soon as the set was complete")
+    check("Closing-set read 1 of 5" in out and "Closing-set read 2 of 5" in out,
+          "each re-read is logged, so the wait is visible")
+    check("decided on closing-set read 3" in out, "and the verdict names the read it used")
+    scenario = complete()
+    code, out = run(scenario, settle_attempts=5)
+    check(code == 0 and scenario.closing_reads == 1,
+          "a complete set passes on its first read without waiting")
+    scenario = incomplete()
+    code, out = run(scenario, settle_attempts=3)
+    check(code != 0 and "#11" in out, "a set that never completes still FAILS")
+    check(scenario.closing_reads == 3, "after exactly the bounded number of reads")
+    verbatim(out)
+    scenario = Scenario([member(1, "Refs #10")], [], {10: "OPEN"})
+    scenario.closing_sequence = [[], [10]]
+    code, out = run(scenario, settle_attempts=3)
+    check(code == 0, "an EMPTY first read is re-read too, not failed on sight")
+
+    print()
     print("J. MUTATIONS - each case above must be load-bearing")
 
     def mutate(anchor: str, replacement: str) -> str:
@@ -498,6 +544,12 @@ def main() -> int:
          dict(scenario=lambda: Scenario([member(1, "Refs #10"), member(2, "Relates to #12")],
                                         [10], {10: "OPEN", 12: "OPEN"})),
          lambda c, o: c != 0 and "#12" in o),
+        # M14 pins the #6814 race: decide on the first read and a set GitHub is
+        # still computing is reported as a closing list with false gaps.
+        ("M14 closing set decided on its first read",
+         mutate("if (closing and not gaps) or attempt >= SETTLE_ATTEMPTS:", "if True:"),
+         dict(scenario=settling, settle_attempts=5),
+         lambda c, o: c == 0),
     ]
     for label, mutated, kwargs, expect in mutations:
         factory = kwargs.pop("scenario")

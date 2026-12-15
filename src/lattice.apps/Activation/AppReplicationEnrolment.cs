@@ -92,7 +92,7 @@ internal sealed class AppReplicationEnrolment(ILatticeReplicationConfigAuthority
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            return Failure(AppActivationFailure.ReplicationEnrolmentFailed, "replication-enrolment", treeId,
+            return Failure(AppActivationEngine.Classify(ex, AppActivationFailure.ReplicationEnrolmentFailed), "replication-enrolment", treeId,
                 $"{ex.GetType().Name}: {ex.Message}");
         }
     }

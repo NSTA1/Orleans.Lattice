@@ -42,6 +42,7 @@ public partial class LatticeBootstrapCoordinatorGrainTests
         var resize = Substitute.For<ITreeResizeGrain>();
         resize.BeginBootstrapCopyAsync(Arg.Any<string>()).Returns(call => $"{treeName}/shadow");
         resize.IsBootstrapCopyReadyAsync(Arg.Any<string>()).Returns(true);
+        resize.IsIdleAsync().Returns(true);
         factory.GetGrain<ITreeResizeGrain>(Arg.Any<string>()).Returns(resize);
         var provider = Substitute.For<IBootstrapSnapshotSource>();
         var reminders = Substitute.For<IReminderRegistry>();

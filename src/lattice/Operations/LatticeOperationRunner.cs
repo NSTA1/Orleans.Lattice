@@ -259,15 +259,65 @@ internal sealed class LatticeOperationRunner(
 
     private async Task RecordAsync(ILatticeOperationGrain grain, LatticeOperationCompletion completion)
     {
+        if (await TryRecordAsync(grain, completion).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        // An unrecorded outcome is no longer turned into Failed by the lease while
+        // this silo is active (#6369), so keep retrying it in the background for as
+        // long as the lease would have waited. The in-process caller still receives
+        // the real outcome immediately.
+        _ = RetryRecordAsync(grain, completion);
+    }
+
+    private async Task RetryRecordAsync(ILatticeOperationGrain grain, LatticeOperationCompletion completion)
+    {
+        var interval = options.Value.HeartbeatInterval;
+        var attempts = RecordRetryAttempts(options.Value);
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            try
+            {
+                await Task.Delay(interval, Clock).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            if (await TryRecordAsync(grain, completion).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+
+        logger.LogError(
+            "Gave up recording the {State} outcome of a coordinated operation after {Attempts} retries.",
+            completion.State, attempts);
+    }
+
+    internal static int RecordRetryAttempts(LatticeOperationOptions value)
+    {
+        if (value.HeartbeatInterval <= TimeSpan.Zero)
+        {
+            return 1;
+        }
+
+        return (int)Math.Min(1000, Math.Ceiling(value.HeartbeatLease / value.HeartbeatInterval) + 1);
+    }
+
+    private async Task<bool> TryRecordAsync(ILatticeOperationGrain grain, LatticeOperationCompletion completion)
+    {
         try
         {
             await grain.CompleteAsync(completion).ConfigureAwait(false);
+            return true;
         }
         catch (Exception ex)
         {
-            // The heartbeat lease turns an unrecorded outcome into Failed later; the
-            // in-process caller still receives the real outcome.
             logger.LogWarning(ex, "Could not record the {State} outcome of a coordinated operation.", completion.State);
+            return false;
         }
     }
 
@@ -297,7 +347,7 @@ internal sealed class LatticeOperationRunner(
             }
             catch (Exception ex)
             {
-                logger.LogDebug(ex, "A coordinated-operation heartbeat failed; it is retried on the next interval.");
+                logger.LogWarning(ex, "A coordinated-operation heartbeat failed; it is retried on the next interval.");
             }
         }
     }

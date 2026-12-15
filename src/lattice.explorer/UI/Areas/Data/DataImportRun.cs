@@ -25,13 +25,28 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Data;
 /// </para>
 /// <para>
 /// <b>Upsert.</b> A line that does not parse, and an entry the cluster refuses, is counted
-/// and recorded in <see cref="Rejections"/> with its line, and the import reads on.
+/// and recorded in <see cref="Rejections"/> with its line, and the import reads on. When the
+/// stream faults because the cluster did not answer in time (issue #6472), the import
+/// re-opens the file and resumes after the last batch the cluster acknowledged, up to
+/// <see cref="UpsertAttempts"/> streams in all. An upsert is last-writer-wins, so re-sending
+/// the batch that was in flight is harmless; a refusal or unreadable line is listed once.
 /// </para>
 /// <para>
-/// <b>Stop.</b> <see cref="Stop"/> ends the import gracefully: no entry is read after it, the
-/// batch or chunk already in flight completes, and the counts report exactly what was
-/// written. Cancelling the token passed to <see cref="RunAsync"/> - the circuit ending -
-/// abandons the import instead, recorded as <see cref="DataImportPhase.Cancelled"/>.
+/// <b>Upload.</b> The file is opened once and copied to a temporary spool as fast as the browser
+/// sends it (<see cref="DataImportSpool"/>, issue #6765); every pass reads the spool. A Blazor
+/// upload chunk holds the circuit until the server takes it, so an upload read at the cluster's
+/// pace would leave the page - and its Stop button - unresponsive while the cluster stalls.
+/// </para>
+/// <para>
+/// <b>Stop.</b> <see cref="Stop"/> ends the import gracefully: no entry is read after it, a
+/// pending retry is abandoned at once, the batch or chunk already in flight has
+/// <see cref="StopGrace"/> to complete, and the counts report exactly what the cluster
+/// acknowledged. A write the cluster has not answered by then is abandoned, so a stop always
+/// ends the import promptly (issue #6650). An abandoned write was still sent, so the cluster may
+/// yet apply some or all of it: <see cref="WriteOutcomeUnknown"/> reports that the tree may hold
+/// more than the counts say (issue #6673). Cancelling the token passed to
+/// <see cref="RunAsync"/> - the circuit ending - abandons the import instead, recorded as
+/// <see cref="DataImportPhase.Cancelled"/>.
 /// </para>
 /// </remarks>
 internal sealed class DataImportRun : IDisposable
@@ -45,6 +60,9 @@ internal sealed class DataImportRun : IDisposable
     /// <summary>The entries per batch an upsert streams.</summary>
     internal const int UpsertBatchSize = 256;
 
+    /// <summary>How many streams an upsert opens, in all, when the cluster does not answer in time.</summary>
+    internal const int UpsertAttempts = 3;
+
     private readonly string _treeId;
     private readonly DataImportSettings _settings;
     private readonly Func<Stream> _openFile;
@@ -53,6 +71,7 @@ internal sealed class DataImportRun : IDisposable
     private readonly int _channelCapacity;
     private readonly int _maxLineBytes;
     private readonly Stopwatch _clock = new();
+    private DataImportSpool? _spool;
     private DataImportCountingStream? _file;
     private DataImportReader? _reader;
     private long _committed;
@@ -61,9 +80,28 @@ internal sealed class DataImportRun : IDisposable
     private int _phase;
     private volatile bool _stopRequested;
     private CancellationTokenSource? _reading;
+
+    // Cancelled the moment a stop is asked for: a retry waiting to re-open a stream gives up.
+    private readonly CancellationTokenSource _stopNow = new();
+
+    // Cancelled StopGrace after a stop is asked for: a write still unanswered is abandoned.
+    private readonly CancellationTokenSource _stopGrace = new();
+    private volatile bool _writeOutcomeUnknown;
     private string? _failure;
     private string? _note;
     private long? _treeKeys;
+
+    // Readable entries of an upsert whose batch the cluster answered, across every stream:
+    // a resumed stream skips exactly these.
+    private long _upsertAcknowledged;
+
+    // The last line whose format refusal is listed, so a resumed read does not list it twice.
+    // Only the producer touches it, and one producer runs at a time.
+    private long _formatRefusedThroughLine;
+
+    // One idempotency key for the whole seed, so every resume of its stream continues the
+    // same bulk-load session rather than beginning a new one on a tree it already wrote.
+    private readonly string _seedOperationId = Guid.NewGuid().ToString("N");
 
     /// <summary>Prepares an import.</summary>
     /// <param name="treeId">The tree to write, as the facades name it under the caller's tenant.</param>
@@ -160,7 +198,20 @@ internal sealed class DataImportRun : IDisposable
     /// <summary>Whether <see cref="Stop"/> has been asked for.</summary>
     public bool StopRequested => _stopRequested;
 
-    /// <summary>Asks the import to stop after the batch or chunk in flight.</summary>
+    /// <summary>
+    /// Whether the stop abandoned a write the cluster had not answered within
+    /// <see cref="StopGrace"/>. Such a write was sent, so some or all of it may still reach the
+    /// tree: <see cref="EntriesCommitted"/> is then a floor, not the tree's contents.
+    /// </summary>
+    public bool WriteOutcomeUnknown => _writeOutcomeUnknown;
+
+    /// <summary>
+    /// How long, after <see cref="Stop"/>, the batch or chunk in flight may take to be answered
+    /// before the import abandons it and ends as <see cref="DataImportPhase.Stopped"/>.
+    /// </summary>
+    internal TimeSpan StopGrace { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Asks the import to stop after the batch or chunk in flight, waiting at most <see cref="StopGrace"/> for it.</summary>
     public void Stop()
     {
         _stopRequested = true;
@@ -170,6 +221,8 @@ internal sealed class DataImportRun : IDisposable
         try
         {
             _ = Volatile.Read(ref _reading)?.CancelAsync();
+            _ = _stopNow.CancelAsync();
+            _stopGrace.CancelAfter(StopGrace);
         }
         catch (ObjectDisposedException)
         {
@@ -189,6 +242,7 @@ internal sealed class DataImportRun : IDisposable
         }
 
         _clock.Start();
+        using var writes = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopGrace.Token);
         try
         {
             if (_settings.Mode == DataImportMode.Seed)
@@ -199,12 +253,12 @@ internal sealed class DataImportRun : IDisposable
                 }
 
                 SetPhase(DataImportPhase.Importing);
-                await SeedAsync(cancellationToken).ConfigureAwait(false);
+                await SeedAsync(writes.Token).ConfigureAwait(false);
             }
             else
             {
                 SetPhase(DataImportPhase.Importing);
-                await UpsertAsync(cancellationToken).ConfigureAwait(false);
+                await UpsertAsync(writes.Token).ConfigureAwait(false);
             }
 
             if (_settings.Format == DataImportFormat.LatticeExport && _reader is { } reader)
@@ -220,6 +274,14 @@ internal sealed class DataImportRun : IDisposable
         {
             SetPhase(DataImportPhase.Cancelled);
         }
+        catch (Exception exception) when (_stopRequested && (exception is OperationCanceledException || _stopGrace.IsCancellationRequested))
+        {
+            // The stop abandoned a pending retry, or a write the cluster did not answer within
+            // StopGrace: what was acknowledged before it is exactly what the counts report. An
+            // abandoned write was already sent, so the cluster may still apply it (#6673).
+            _writeOutcomeUnknown = _stopGrace.IsCancellationRequested;
+            SetPhase(DataImportPhase.Stopped);
+        }
         catch (Exception exception)
         {
             Fail(Describe(exception));
@@ -227,6 +289,8 @@ internal sealed class DataImportRun : IDisposable
         finally
         {
             _clock.Stop();
+            // Nothing reads the upload after this: release its spooled copy (#6765).
+            _spool?.Dispose();
             Changed?.Invoke();
         }
     }
@@ -264,6 +328,7 @@ internal sealed class DataImportRun : IDisposable
     public void Dispose()
     {
         _file?.Dispose();
+        _spool?.Dispose();
         Rejections.Dispose();
     }
 
@@ -277,6 +342,9 @@ internal sealed class DataImportRun : IDisposable
         InvalidOperationException when _settings.Mode == DataImportMode.Seed =>
             "The cluster refused to seed the tree. A seed needs an empty tree; import with Upsert to add to one that holds keys.",
         LatticeQuotaExceededException or InvalidOperationException => "The cluster refused more writes: the tree, or its tenant, reached a limit.",
+        _ when _settings.Mode == DataImportMode.Seed && EntriesCommitted > 0 =>
+            DataErrors.Describe(exception, "finish seeding this tree").Replace(" Try again.", string.Empty, StringComparison.Ordinal)
+            + " Part of the file was written, so the tree is no longer empty and cannot be seeded again. Import the same file with Upsert to write the rest.",
         _ => DataErrors.Describe(exception, _settings.Mode == DataImportMode.Seed ? "seed this tree" : "write to this tree"),
     };
 
@@ -345,13 +413,13 @@ internal sealed class DataImportRun : IDisposable
 
             try
             {
-                var result = await _admin!.BulkLoadStreamAsync(
+                var result = await WithinStopGrace(_admin!.BulkLoadStreamAsync(
                     _treeId,
-                    Guid.NewGuid().ToString("N"),
+                    _seedOperationId,
                     UntilStopped(channel.Reader, cancellationToken),
                     progress,
                     new TreeBulkLoadStreamOptions { ChunkSize = SeedChunkSize },
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken)).ConfigureAwait(false);
 
                 // The commit answered, so every entry handed to the load is durable.
                 _treeKeys = result.TotalLiveKeys;
@@ -364,7 +432,39 @@ internal sealed class DataImportRun : IDisposable
         }
     }
 
+    /// <summary>
+    /// The pause before the second stream of an upsert; each later stream waits twice as long.
+    /// </summary>
+    internal TimeSpan UpsertRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+
     private async Task UpsertAsync(CancellationToken cancellationToken)
+    {
+        var delay = UpsertRetryDelay;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await UpsertStreamAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception exception) when (
+                attempt < UpsertAttempts
+                && DataErrors.IsTransient(exception)
+                && !_stopRequested
+                && !cancellationToken.IsCancellationRequested)
+            {
+                // The cluster did not answer in time, or shed the call under storage
+                // back-pressure (a restore or resize can hold a shard briefly): open a
+                // fresh stream after the last acknowledged batch.
+                // A stop abandons the pause at once rather than opening another stream.
+                using var pause = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopNow.Token);
+                await Task.Delay(delay, pause.Token).ConfigureAwait(false);
+                delay += delay;
+            }
+        }
+    }
+
+    private async Task UpsertStreamAsync(CancellationToken cancellationToken)
     {
         var (file, reader) = Open();
         await using (file.ConfigureAwait(false))
@@ -372,7 +472,7 @@ internal sealed class DataImportRun : IDisposable
             var channel = NewChannel();
             using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var lines = new ConcurrentQueue<(long Ordinal, long Line)>();
-            var producer = ProduceAsync(file, reader, channel.Writer, lines, seed: false, Track(reading));
+            var producer = ProduceAsync(file, reader, channel.Writer, lines, seed: false, Track(reading), skip: Interlocked.Read(ref _upsertAcknowledged));
             var progress = new Sink<DataSetManyStreamBatch>(batch =>
             {
                 var end = batch.FirstOrdinal + batch.EntryCount;
@@ -389,18 +489,19 @@ internal sealed class DataImportRun : IDisposable
                     Rejections.Add(new DataImportRejection(line, refused.Key, refused.Code, refused.Reason));
                 }
 
+                Interlocked.Add(ref _upsertAcknowledged, batch.EntryCount);
                 Interlocked.Add(ref _committed, batch.CommittedCount);
                 Changed?.Invoke();
             });
 
             try
             {
-                await _data!.SetManyStreamAsync(
+                await WithinStopGrace(_data!.SetManyStreamAsync(
                     _treeId,
                     UntilStopped(channel.Reader, cancellationToken),
                     progress,
                     new DataSetManyStreamOptions { BatchSize = UpsertBatchSize },
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken)).ConfigureAwait(false);
             }
             finally
             {
@@ -415,11 +516,13 @@ internal sealed class DataImportRun : IDisposable
         ChannelWriter<DataEntry> writer,
         ConcurrentQueue<(long Ordinal, long Line)>? lines,
         bool seed,
-        CancellationToken cancellationToken) => Task.Run(async () =>
+        CancellationToken cancellationToken,
+        long skip = 0) => Task.Run(async () =>
     {
         try
         {
             long ordinal = 0;
+            long skipped = 0;
             await foreach (var record in reader.ReadAsync(file, cancellationToken).ConfigureAwait(false))
             {
                 if (_stopRequested)
@@ -435,8 +538,20 @@ internal sealed class DataImportRun : IDisposable
                             $"Line {record.Line:N0}: {error} The file changed after it was checked, so the seed stopped there."));
                     }
 
-                    Rejections.Add(new DataImportRejection(record.Line, null, DataImportRejection.FormatCode, error));
-                    Changed?.Invoke();
+                    if (record.Line > _formatRefusedThroughLine)
+                    {
+                        _formatRefusedThroughLine = record.Line;
+                        Rejections.Add(new DataImportRejection(record.Line, null, DataImportRejection.FormatCode, error));
+                        Changed?.Invoke();
+                    }
+
+                    continue;
+                }
+
+                if (skipped < skip)
+                {
+                    // A resumed upsert: the cluster already answered for this entry.
+                    skipped++;
                     continue;
                 }
 
@@ -457,8 +572,8 @@ internal sealed class DataImportRun : IDisposable
         }
         finally
         {
-            // Nothing reads the file after this, so release it: a browser upload left unread
-            // times out and faults the circuit.
+            // Nothing reads the file after this, so release it; an upload let go of before its
+            // end is read out in the background (DataImportUploadStream, #6671).
             await file.DisposeAsync().ConfigureAwait(false);
         }
     }, CancellationToken.None);
@@ -495,8 +610,44 @@ internal sealed class DataImportRun : IDisposable
         {
         }
 
-        await producer.ConfigureAwait(false);
+        await WithinStopGrace(producer).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// <paramref name="task"/>, abandoned once a stop's <see cref="StopGrace"/> runs out (#6723).
+    /// A transport that does not honour cancellation - a gRPC request-stream write stalled by
+    /// flow control against a distressed silo, say - would otherwise hold the import open
+    /// after a stop, leaving the upload unread until the framework ends the circuit.
+    /// </summary>
+    private Task WithinStopGrace(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            return task;
+        }
+
+        ObserveIfAbandoned(task);
+        return task.WaitAsync(_stopGrace.Token);
+    }
+
+    /// <inheritdoc cref="WithinStopGrace(Task)"/>
+    private Task<T> WithinStopGrace<T>(Task<T> task)
+    {
+        if (task.IsCompleted)
+        {
+            return task;
+        }
+
+        ObserveIfAbandoned(task);
+        return task.WaitAsync(_stopGrace.Token);
+    }
+
+    // An abandoned task may fault later; observe it so the fault is not reported as unobserved.
+    private static void ObserveIfAbandoned(Task task) => task.ContinueWith(
+        static t => _ = t.Exception,
+        CancellationToken.None,
+        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+        TaskScheduler.Default);
 
     /// <summary>Makes <paramref name="reading"/> the one <see cref="Stop"/> cancels.</summary>
     private CancellationToken Track(CancellationTokenSource reading)
@@ -520,7 +671,11 @@ internal sealed class DataImportRun : IDisposable
     private (DataImportCountingStream File, DataImportReader Reader) Open()
     {
         _file?.Dispose();
-        var file = new DataImportCountingStream(_openFile());
+        // The upload is opened once and spooled at the browser's pace, so a stalled cluster never
+        // holds the circuit's upload chunk (#6765); every pass reads the spool. The upload is
+        // wrapped so one released before its end is still read out (#6671).
+        _spool ??= new DataImportSpool(new DataImportUploadStream(_openFile()));
+        var file = new DataImportCountingStream(_spool.OpenReader());
         var reader = new DataImportReader(_settings, _maxLineBytes);
         _file = file;
         _reader = reader;

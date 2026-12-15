@@ -1,6 +1,12 @@
 using Bunit;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using Orleans.Lattice.Api.State;
+using Orleans.Lattice.Api.TreeAdmin;
+using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.UI.Areas.Schema;
+using Orleans.Lattice.Explorer.UI.Navigation;
+using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
 
 namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Schema;
@@ -80,6 +86,60 @@ public sealed class SchemaTreePageTests : SchemaTestContext
     }
 
     [Test]
+    public void A_tree_the_catalogue_omits_but_the_registry_holds_is_shown()
+    {
+        UseEstate();
+        var admin = Substitute.For<ILatticeTreeAdmin>();
+        admin.CheckTreeExistsAsync("transient", Arg.Any<CancellationToken>())
+            .Returns(new TreeExistenceResult { TreeId = "transient", Exists = true });
+        Services.AddKeyedSingleton(ShellFacades.Key, admin);
+        var notFound = 0;
+        Navigation.OnNotFound += (_, _) => notFound++;
+
+        var cut = RenderAt<SchemaTreePage>("schema/transient");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("h1").TextContent, Is.EqualTo("transient"));
+            Assert.That(cut.FindAll("[role=tab]"), Has.Count.EqualTo(5));
+        });
+        Assert.That(notFound, Is.Zero);
+    }
+
+    [Test]
+    public void A_registry_fault_for_a_tree_the_catalogue_omits_is_an_error_not_not_found()
+    {
+        UseEstate();
+        var admin = Substitute.For<ILatticeTreeAdmin>();
+        admin.CheckTreeExistsAsync("transient", Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<TreeExistenceResult>(new TimeoutException("registry timed out")));
+        Services.AddKeyedSingleton(ShellFacades.Key, admin);
+        var notFound = 0;
+        Navigation.OnNotFound += (_, _) => notFound++;
+
+        var cut = RenderAt<SchemaTreePage>("schema/transient");
+
+        cut.WaitUntil(() => Assert.That(cut.Markup, Does.Contain("registry timed out")));
+        Assert.That(notFound, Is.Zero);
+    }
+
+    [Test]
+    public void A_tree_neither_the_catalogue_nor_the_registry_holds_is_not_found()
+    {
+        UseEstate();
+        var admin = Substitute.For<ILatticeTreeAdmin>();
+        admin.CheckTreeExistsAsync("missing", Arg.Any<CancellationToken>())
+            .Returns(new TreeExistenceResult { TreeId = "missing", Exists = false });
+        Services.AddKeyedSingleton(ShellFacades.Key, admin);
+        var notFound = 0;
+        Navigation.OnNotFound += (_, _) => notFound++;
+
+        var cut = RenderAt<SchemaTreePage>("schema/missing");
+
+        cut.WaitUntil(() => Assert.That(notFound, Is.EqualTo(1)));
+    }
+
+    [Test]
     public void A_restricted_identity_sees_the_tree_but_no_tabs()
     {
         UseEstate();
@@ -131,6 +191,50 @@ public sealed class SchemaTreePageTests : SchemaTestContext
         cut.Find(".lt-empty__actions button").Click();
 
         cut.WaitUntil(() => Assert.That(cut.Find(".lt-empty__title").TextContent, Is.EqualTo("This tree's schema did not load")));
+    }
+
+    [Test]
+    public async Task A_load_the_cluster_did_not_answer_is_tried_again_when_the_areas_are_rechecked()
+    {
+        // #6470: a call the server cancelled while a silo was lost left the page on
+        // "did not load" for good, hiding the compliance scan's outcome.
+        UseEstate();
+        var reads = 0;
+        Explorer.Connection
+            .ListTreesAsync(Arg.Any<CatalogRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Interlocked.Increment(ref reads) == 1
+                ? Task.FromException<TreeCatalogPage>(new LatticeStateApiException("The state-API call was cancelled before it completed. Try again.") { IsTransient = true })
+                : Task.FromResult(new TreeCatalogPage { Entries = [SchemaTestData.Entry("orders")] }));
+
+        var cut = RenderAt<SchemaTreePage>("schema/orders");
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-empty__title").TextContent, Is.EqualTo("This tree's schema did not load")));
+
+        await cut.InvokeAsync(() => Services.GetRequiredService<ExplorerAreaDirectory>().Invalidate());
+
+        cut.WaitUntil(() => Assert.That(cut.FindAll("[role=tab]"), Has.Count.EqualTo(5)));
+    }
+
+    [Test]
+    public async Task A_definite_load_failure_is_not_tried_again_when_the_areas_are_rechecked()
+    {
+        UseEstate();
+        var reads = 0;
+        Explorer.Connection
+            .ListTreesAsync(Arg.Any<CatalogRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                Interlocked.Increment(ref reads);
+                return Task.FromException<TreeCatalogPage>(new LatticeStateApiException("Refused.") { IsPermissionDenied = true });
+            });
+
+        var cut = RenderAt<SchemaTreePage>("schema/orders");
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-empty__title").TextContent, Is.EqualTo("This tree's schema did not load")));
+        var before = Volatile.Read(ref reads);
+
+        await cut.InvokeAsync(() => Services.GetRequiredService<ExplorerAreaDirectory>().Invalidate());
+
+        Assert.That(Volatile.Read(ref reads), Is.EqualTo(before));
+        Assert.That(cut.Find(".lt-empty__title").TextContent, Is.EqualTo("This tree's schema did not load"));
     }
 
     [Test]

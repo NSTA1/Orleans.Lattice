@@ -125,6 +125,25 @@ internal sealed class LatticeTenantPolicyEngine(CompiledTenantPolicySnapshotMain
         return ValidateActiveTenant(policy, subjectId, groupIds, activeTenant, policy.IsDelegatedAccessEnabled);
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Applies exactly the admission of
+    /// <see cref="ValidateActiveTenant(string, IReadOnlyCollection{string}, TenantId)"/>
+    /// - registered tenant, exact-id admin, and members or groups only while the
+    /// snapshot and the silo's live flag are both group-aware - and omits only the
+    /// <see cref="TenantStatus.Active"/> test (issue #6414). It is a separate rule
+    /// on purpose: the active-tenant fence itself is unchanged, so the data plane
+    /// still refuses a suspended tenant to everyone.
+    /// </remarks>
+    public TenantAccessDecision ValidateTenantStandingRead(
+        string subjectId,
+        IReadOnlyCollection<string> groupIds,
+        TenantId tenant)
+    {
+        var policy = maintainer.Current;
+        return Validate(policy, subjectId, groupIds, tenant, IsGroupAware(policy), requireActive: false);
+    }
+
     /// <summary>
     /// The active-tenant rule itself. Member and group entries count only when
     /// <paramref name="delegatedAccessEnabled"/> is <c>true</c> and the tenant was
@@ -138,7 +157,21 @@ internal sealed class LatticeTenantPolicyEngine(CompiledTenantPolicySnapshotMain
         string subjectId,
         IReadOnlyCollection<string> groupIds,
         TenantId activeTenant,
-        bool delegatedAccessEnabled)
+        bool delegatedAccessEnabled) =>
+        Validate(policy, subjectId, groupIds, activeTenant, delegatedAccessEnabled, requireActive: true);
+
+    /// <summary>
+    /// The shared admission rule. With <paramref name="requireActive"/> it is the
+    /// active-tenant fence; without it, it is the standing-read rule, which admits
+    /// the same subjects regardless of the tenant's lifecycle status.
+    /// </summary>
+    private static TenantAccessDecision Validate(
+        CompiledTenantPolicy policy,
+        string subjectId,
+        IReadOnlyCollection<string> groupIds,
+        TenantId activeTenant,
+        bool delegatedAccessEnabled,
+        bool requireActive)
     {
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(subjectId);
@@ -154,7 +187,7 @@ internal sealed class LatticeTenantPolicyEngine(CompiledTenantPolicySnapshotMain
             return TenantAccessDecision.Deny($"Tenant '{activeTenant}' is not registered.");
         }
 
-        if (tenant.Status != TenantStatus.Active)
+        if (requireActive && tenant.Status != TenantStatus.Active)
         {
             return TenantAccessDecision.Deny($"Tenant '{activeTenant}' is not active (status '{tenant.Status}').");
         }

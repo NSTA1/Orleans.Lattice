@@ -1,4 +1,5 @@
 using System.Globalization;
+using Azure;
 using Azure.Core;
 using Azure.Core.Pipeline;
 
@@ -223,6 +224,28 @@ public sealed class SaturationAwareRetryPolicy : HttpPipelinePolicy
         return false;
     }
 
+    /// <summary>
+    /// The stable leading text of the synthetic response's reason phrase. The SDK
+    /// folds the reason phrase into <see cref="RequestFailedException.Message"/>,
+    /// which is the only place the short-circuit remains visible once the response
+    /// has become an exception.
+    /// </summary>
+    internal const string ShortCircuitReasonMarker = "WAL saturation signal short-circuited the SDK retry";
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="exception"/> was raised
+    /// from this policy's synthetic 503 rather than from a real service response,
+    /// so a read seam can report the refusal as saturation back-pressure instead of
+    /// a storage fault (issue #6477).
+    /// </summary>
+    /// <param name="exception">The exception to classify. Must not be <see langword="null"/>.</param>
+    internal static bool IsShortCircuit(RequestFailedException exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return exception.Status == SaturatedResponse.SyntheticStatus
+            && exception.Message.Contains(ShortCircuitReasonMarker, StringComparison.Ordinal);
+    }
+
     private static void ApplySyntheticSaturatedResponse(HttpMessage message)
     {
         message.Response = new SaturatedResponse();
@@ -256,7 +279,7 @@ public sealed class SaturationAwareRetryPolicy : HttpPipelinePolicy
         private const string RetryAfterHeaderName = "Retry-After";
         private const string RetryAfterHeaderValue = "0";
         private const string ReasonPhraseValue =
-            "WAL saturation signal short-circuited the SDK retry; the silo's saturation classifier will surface this failure via the provider-failure-count path.";
+            ShortCircuitReasonMarker + "; the silo's saturation classifier will surface this failure via the provider-failure-count path.";
 
         public override int Status => SyntheticStatus;
         public override string ReasonPhrase => ReasonPhraseValue;

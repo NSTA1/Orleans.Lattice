@@ -1292,17 +1292,49 @@ internal sealed partial class ShardRootGrain
     /// #6164). Best effort: a leaf that cannot be driven now (saturated, or
     /// awaiting a rebuild) keeps its lagging frontier, which only makes the
     /// graft's cap more conservative.
+    /// <para>
+    /// Issue #6487: the wait is bounded by
+    /// <see cref="LatticeOptions.BulkAppendCatchUpBudget"/>. The drive itself
+    /// may run for the leaf's whole starvation-drive budget, and this grain is
+    /// non-reentrant, so an unbounded wait held every other call to the shard
+    /// past the response timeout. A drive still running at the budget is left
+    /// to finish on the leaf; the append proceeds at the lagging frontier.
+    /// </para>
     /// </summary>
-    private static async Task CatchUpRightmostLeafAsync(IBPlusLeafGrain rightmostLeaf)
+    private async Task CatchUpRightmostLeafAsync(IBPlusLeafGrain rightmostLeaf)
     {
+        var budget = (await GetOptionsAsync()).BulkAppendCatchUpBudget;
+        var drive = rightmostLeaf.DriveStarvedCheckpointAsync();
         try
         {
-            await rightmostLeaf.DriveStarvedCheckpointAsync();
+            if (budget == Timeout.InfiniteTimeSpan)
+            {
+                await drive;
+            }
+            else
+            {
+                await drive.WaitAsync(budget);
+            }
+        }
+        catch (TimeoutException) when (!drive.IsCompleted)
+        {
+            ObserveAbandonedDrive(drive);
         }
         catch (Exception ex) when (ex is LatticeSaturatedException or LeafProjectionStaleException)
         {
         }
     }
+
+    /// <summary>
+    /// Observes the eventual fault of a catch-up drive the append stopped
+    /// waiting for, so it is never reported as an unobserved task exception.
+    /// </summary>
+    private static void ObserveAbandonedDrive(Task drive) =>
+        _ = drive.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
     /// <summary>
     /// The low bound an earlier attempt of bulk append <paramref name="operationId"/> gave

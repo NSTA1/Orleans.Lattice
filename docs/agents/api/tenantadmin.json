@@ -490,6 +490,21 @@
           "name": "Regions",
           "type": "IReadOnlyList<string>",
           "required": false
+        },
+        {
+          "name": "RegionId",
+          "type": "string?",
+          "required": false
+        },
+        {
+          "name": "AcknowledgeDataInPlace",
+          "type": "bool",
+          "required": false
+        },
+        {
+          "name": "AllowStrandingUnenrolledTrees",
+          "type": "bool",
+          "required": false
         }
       ],
       "source": "src/lattice.api.tenantadmin.grpc/Model/TenantAdminRegionSetRequest.cs"
@@ -2015,7 +2030,7 @@
       "errors": [
         {
           "error_id": "permission-denied",
-          "condition": "Active tenant assertion is not valid for the caller."
+          "condition": "Caller is not an admitted member of the asserted tenant, or the tenant is unregistered. An admitted member of a Suspended tenant still receives its descriptor."
         }
       ],
       "retry": {
@@ -3226,7 +3241,7 @@
       "errors": [
         {
           "error_id": "failed-precondition",
-          "condition": "Requested region is not allowed or the change removes the last resident region."
+          "condition": "Requested region is not allowed, the change removes the last resident region, or draining an Online region would strand tenant trees not enrolled for replication (TenantDrainStrandsTreesException) and AllowStrandingUnenrolledTrees was not set."
         },
         {
           "error_id": "permission-denied",
@@ -3248,7 +3263,7 @@
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantRegionAdmin.cs"
       },
       "concurrency": {
-        "rule": "The last-resident-region guard runs before the write and after the committed CRDT join. Added regions automatically advance Provisioning to Backfilling to Online only after every discovered tenant tree finishes bootstrap from an Online source, is unfenced and has no tenant_offline dead letters. Dropped regions automatically drain through Offline to Removed; an operator advance is an explicit data-in-place override.",
+        "rule": "The last-resident-region guard runs before the write and after the committed CRDT join. When the change drains an Online region, the stranded-tree guard also runs before the write and again on the committed record; a post-write refusal heals the removed regions back to their prior status before throwing. AllowStrandingUnenrolledTrees skips that guard. Added regions automatically advance Provisioning to Backfilling to Online only after every discovered tenant tree finishes bootstrap from an Online source, is unfenced and has no tenant_offline dead letters. Dropped regions automatically drain through Offline to Removed; an operator advance is an explicit data-in-place override.",
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantRegionAdmin.cs"
       },
       "sources": [
@@ -3760,7 +3775,7 @@
     },
     {
       "id": "failed-precondition",
-      "type": "ReservedTenantOperationException, TenantAccessAdministrationDisabledException, TenantLastAdminSubjectException, TenantLastRegionException, TenantGrantTransitionException, TenantRegionNotAllowedException, InvalidOperationException",
+      "type": "ReservedTenantOperationException, TenantAccessAdministrationDisabledException, TenantLastAdminSubjectException, TenantLastRegionException, TenantDrainStrandsTreesException, TenantGrantTransitionException, TenantRegionNotAllowedException, InvalidOperationException",
       "grpc_status": "FailedPrecondition",
       "retryable": false,
       "meaning": "Cluster state or reserved-target invariants refused a well-formed request.",

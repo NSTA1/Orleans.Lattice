@@ -23,6 +23,11 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Data;
 /// progress stops, and the trailer says why.
 /// </para>
 /// <para>
+/// <b>Reopens a page the cluster did not answer.</b> A page that ends
+/// <c>Unavailable</c> or <c>DeadlineExceeded</c> is reopened the same way, after a short
+/// backoff, under the same no-progress bound (issue #6556). No other status is re-asked.
+/// </para>
+/// <para>
 /// <b>Never a silent partial.</b> The first read asks the facade how much of the scope the
 /// user's access admits. A scope the access narrows ends with <c>refused: some</c> and
 /// <c>complete: false</c>; one it denies, with <c>refused: all</c>. That is a
@@ -35,21 +40,40 @@ internal sealed class DataExportDownload : ExplorerDownload
     /// <summary>How many entries each page reads.</summary>
     internal const int PageSize = 256;
 
-    /// <summary>How many times in a row an expired scan is reopened without progress before the export stops.</summary>
+    /// <summary>How many times in a row an expired or unanswered scan is reopened without progress before the export stops.</summary>
     internal const int MaxResumesWithoutProgress = 3;
+
+    /// <summary>
+    /// The wait before the first reopen of a page the cluster did not answer; each further
+    /// reopen without progress waits one more step, so the last of
+    /// <see cref="MaxResumesWithoutProgress"/> waits three.
+    /// </summary>
+    internal static readonly TimeSpan UnansweredPageBackoffStep = TimeSpan.FromSeconds(1);
 
     private readonly DataExportRequest _request;
     private readonly Func<IDataExportSource> _openSource;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
     /// <summary>Creates the export.</summary>
     /// <param name="request">What to export.</param>
     /// <param name="openSource">Opens the source the export reads, once, when the download starts.</param>
     public DataExportDownload(DataExportRequest request, Func<IDataExportSource> openSource)
+        : this(request, openSource, Task.Delay)
+    {
+    }
+
+    /// <summary>Creates the export with the wait it makes before reopening an unanswered page.</summary>
+    /// <param name="request">What to export.</param>
+    /// <param name="openSource">Opens the source the export reads, once, when the download starts.</param>
+    /// <param name="delay">Waits before an unanswered page is reopened.</param>
+    internal DataExportDownload(DataExportRequest request, Func<IDataExportSource> openSource, Func<TimeSpan, CancellationToken, Task> delay)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(openSource);
+        ArgumentNullException.ThrowIfNull(delay);
         _request = request;
         _openSource = openSource;
+        _delay = delay;
     }
 
     /// <summary>What the export covers.</summary>
@@ -109,6 +133,17 @@ internal sealed class DataExportDownload : ExplorerDownload
             {
                 resumes++;
                 continuation = null;
+                continue;
+            }
+            catch (RpcException exception) when (IsUnanswered(exception) && resumes < MaxResumesWithoutProgress)
+            {
+                // A range page is a read, so re-asking for it cannot change the tree. The
+                // stalled cursor may still be running the page the cluster did not answer,
+                // and a cursor runs one page at a time, so its continuation would queue
+                // behind that stall: reopen a fresh scan after the last key written instead.
+                resumes++;
+                continuation = null;
+                await _delay(UnansweredPageBackoffStep * resumes, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -193,6 +228,15 @@ internal sealed class DataExportDownload : ExplorerDownload
         _ => new(DataExportEncoder.FormatId, items, Complete: false, ExplorerDownloadRefusal.Unknown,
             "The tree was not found, or you may not read it."),
     };
+
+    /// <summary>
+    /// Whether the cluster did not answer a page in time. Only these statuses are reopened:
+    /// any other fault - a refusal, a bad request, a server error - is the answer, and
+    /// re-asking would only repeat or hide it.
+    /// </summary>
+    /// <param name="exception">The fault the page read raised.</param>
+    internal static bool IsUnanswered(RpcException exception) =>
+        exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded;
 
     /// <summary>The smallest key that sorts after <paramref name="key"/>, where a reopened scan resumes.</summary>
     /// <param name="key">The last key written.</param>

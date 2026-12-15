@@ -171,29 +171,34 @@ public sealed class SourceWalTrimFallOffIntegrationTests
     private async Task TrimPastUnshippedEntriesAsync()
     {
         var gc = SiloServices(_siteA).GetRequiredService<ILatticeWalGc>();
-        LatticeWalGcReport latest = default;
+        var partition = _siteA.Client.GetGrain<IWalShardGrain>($"{Tree}/0");
+
+        // Every outage write precedes this point, so the last one sits at head - 1.
+        // A pass that reports EntriesTrimmed > 0 is not enough: a leaf whose durable
+        // offset predates the outage caps retention below it, so the trim can stop
+        // inside the already-shipped prefix, leave the shipper no gap, and request no
+        // re-seed (issue #6548). Require the watermark to cover every unshipped entry.
+        var lastUnshipped = await partition.GetNextSequenceAsync(CancellationToken.None) - 1;
         var attempt = 0;
         await TestPoll.UntilAsync(
             async () =>
             {
                 // The retention ceiling never overtakes a leaf (issue #4622): a
-                // leaf pin with no durable offset holds or caps its partition, so
-                // the source leaves make their writes durable first, through the
-                // WAL GC's bank step or a graceful deactivation, each of which
-                // checkpoints and captures.
-                await MakeSourceLeavesDurableAsync(attempt++);
+                // leaf pin with no durable offset, or one that lags the target,
+                // holds or caps its partition, so the source leaves make their
+                // writes durable first, through the WAL GC's bank step or a
+                // graceful deactivation, each of which checkpoints and captures.
+                await MakeSourceLeavesDurableAsync(attempt++, lastUnshipped);
                 await Task.Delay(TimeSpan.FromMilliseconds(25));
-                latest = await gc.RunOnceAsync(Tree, CancellationToken.None);
-                return latest.EntriesTrimmed > 0;
+                await gc.RunOnceAsync(Tree, CancellationToken.None);
+                return await partition.GetTrimWatermarkAsync(CancellationToken.None) >= lastUnshipped;
             },
-            "the source WAL GC must trim entries while the receiver is unreachable",
+            "the source WAL GC must trim past every entry the shipper has not sent",
             PollBudget,
             PollCadence);
-
-        Assert.That(latest.EntriesTrimmed, Is.GreaterThan(0), "the trim pass must remove entries the shipper has not sent");
     }
 
-    private async Task MakeSourceLeavesDurableAsync(int attempt)
+    private async Task MakeSourceLeavesDurableAsync(int attempt, long target)
     {
         var pinKeys = WalMaterialiserPinRouting.EnumerateReadKeys(
             Tree,
@@ -215,7 +220,7 @@ public sealed class SourceWalTrimFallOffIntegrationTests
                     end = consumerId.Length;
                 }
 
-                if (offsets.GetValueOrDefault(consumerId, -1) < 0
+                if (offsets.GetValueOrDefault(consumerId, -1) < target
                     && start >= 0 && end > start + 10
                     && Guid.TryParseExact(consumerId[(start + 10)..end], "N", out var leaf))
                 {

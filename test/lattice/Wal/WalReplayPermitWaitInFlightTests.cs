@@ -262,7 +262,9 @@ public sealed class WalReplayPermitWaitInFlightTests
         var source = File.ReadAllText(path);
 
         var enter = source.IndexOf("LatticeMetrics.EnterWalReplayPermitWait(", StringComparison.Ordinal);
-        var wait = source.IndexOf("await gate.WaitAsync(", StringComparison.Ordinal);
+        // The acquire path waits through the class-aware helper (#6596), which
+        // owns the underlying gate.WaitAsync calls.
+        var wait = source.IndexOf("await WaitReplayPermitByClassAsync(gate,", StringComparison.Ordinal);
         var dispose = source.IndexOf("permitWaitScope.Dispose();", StringComparison.Ordinal);
 
         // Method rule 2: assert every anchor was actually located before

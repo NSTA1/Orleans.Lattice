@@ -122,6 +122,8 @@ internal sealed partial class ReplicationShipperGrain
 
         state.State.ReseedRetainFrom = retain;
         state.State.ReseedRequiredEpoch = epoch;
+        // A new re-seed supersedes whatever an earlier one settled.
+        state.State.Frontier.SettledReseedLineage = null;
         state.State.ReseedRequiredSinceUtcTicks = _cursorFlushClock.GetUtcNow().UtcTicks;
 
         // Marked while a silo predates the purge hold: an export it opens
@@ -236,11 +238,6 @@ internal sealed partial class ReplicationShipperGrain
     // settles the re-seed installed (#4768).
     private Guid? _reseedEchoLineageThisTick;
 
-    // The lineage a re-seed settled this tick, for ApplyReceiverLineageAsync:
-    // the settling bootstrap's own replacement of the peer's contents is not a
-    // gap to re-seed again (#4768).
-    private Guid? _settledLineageThisTick;
-
     /// <summary>Records the bootstrap epoch an ack echoes, for <see cref="MaybeClearReseedAsync"/>.</summary>
     private void NoteReseedEcho(ReplicationAck ack)
     {
@@ -350,7 +347,9 @@ internal sealed partial class ReplicationShipperGrain
         // snapshot carries any saga it withholds (#4533).
         await BeginReplayFilterAsync(_partitionCount, carried: true);
         state.State.ReseedRequiredSinceUtcTicks = 0;
-        _settledLineageThisTick = echoLineage is { } settled && settled != Guid.Empty ? settled : null;
+        // Durable, not per tick: the ack reporting the settling bootstrap's own
+        // lineage can land in a later tick, or after a reactivation (#6538).
+        state.State.Frontier.SettledReseedLineage = echoLineage is { } settled && settled != Guid.Empty ? settled : null;
         // The re-seed settled what the applied low watermark was clamped on (#4586).
         await OnReseedRewoundForFrontierAsync(echoed);
         await state.WriteStateAsync();

@@ -172,7 +172,17 @@
         }
         else if (GatedArea is { } area)
         {
-            @if (!_location.EntriesLoaded)
+            @* The page renders from this one place whichever gate let it open, so a probe that answers while it is on screen never rebuilds it and loses what the user was doing (#6784). *@
+            @if (OpensPage(area, out var showsNotice))
+            {
+                @if (showsNotice)
+                {
+                    @* A page that gates itself on its own object opens while the area-wide probe is unanswered (#6708). *@
+                    <AreaRecheckNotice />
+                }
+                @TenantBody
+            }
+            else if (!_location.CurrentLoaded)
             {
                 <LtSkeleton Lines="6" Label="Loading" />
             }
@@ -186,14 +196,10 @@
                 <LtEmptyState Title="Could not be checked" HeadingLevel="2">@entry.Availability.Reason</LtEmptyState>
                 <AreaRecheckNotice />
             }
-            else if (!entry.IsVisible)
+            else
             {
                 <h1 class="lt-shell-page-title">@area.DisplayName</h1>
                 <LtEmptyState Title="Not available" HeadingLevel="2">@entry.Availability.Reason</LtEmptyState>
-            }
-            else
-            {
-                @TenantBody
             }
         }
         else

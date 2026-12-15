@@ -103,7 +103,7 @@ public sealed class DirectorySpineTests : ShellChromeTestContext
 
         Assert.Multiple(() =>
         {
-            Assert.That(wide.Find("[data-lt-command='go.access']").ClassList, Does.Contain("lt-shell-directory__link--unavailable"));
+            Assert.That(wide.Find("[data-lt-command='go.access']").ClassList, Does.Contain("lt-shell-directory__link--unchecked").And.Not.Contain("lt-shell-directory__link--unavailable"));
             Assert.That(wide.Find("[data-lt-command='go.access'] .lt-shell-directory__reason").TextContent, Is.EqualTo(AreaAvailability.UncheckedReason));
             Assert.That(wide.Find("[data-lt-command='go.replication']").ClassList, Does.Not.Contain("lt-shell-directory__link--unavailable"));
             Assert.That(wide.Find("[data-lt-command='go.replication'] .lt-shell-directory__reason").TextContent, Is.EqualTo(DirectorySpine.StaleReason));

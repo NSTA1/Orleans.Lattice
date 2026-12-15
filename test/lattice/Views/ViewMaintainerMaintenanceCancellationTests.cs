@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
@@ -40,7 +40,10 @@ public sealed partial class ViewMaintainerMaintenanceCancellationTests
         ICommitLogReader Reader,
         IViewCatalog Catalog,
         ViewRegistration Registration,
-        ManualClock Clock);
+        ManualClock Clock,
+        ILattice Source,
+        ILattice Shadow,
+        RecordingLoggerFactory Logs);
 
     [Test]
     public async Task CancelMaintenanceForDecommission_cancels_an_in_flight_rebuild()
@@ -174,15 +177,16 @@ public sealed partial class ViewMaintainerMaintenanceCancellationTests
         state.State.LegacyGenerationCeiling = 0;
         state.State.AppliedOffsets[0] = -1;
         var reader = Substitute.For<ICommitLogReader>();
+        var logs = new RecordingLoggerFactory();
         var grain = new ViewMaintainerGrain(
-            context, factory, null!, NullLogger<ViewMaintainerGrain>.Instance,
+            context, factory, null!, logs.CreateLogger<ViewMaintainerGrain>(),
             catalog, reader, Substitute.For<IWalSubscriber>(), Substitute.For<IWalCursorRegistry>(),
             TestOptionsResolver.ForFactory(factory, new LatticeOptions { WalPartitions = 1 }),
             options, null!, Substitute.For<ILatticeReplicationContext>(),
             null, null!, state);
         var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         grain.SetSourceIdentityClockForTesting(clock);
-        return new Harness(grain, state, reader, catalog, registration, clock);
+        return new Harness(grain, state, reader, catalog, registration, clock, source, shadow, logs);
     }
 
     private static async IAsyncEnumerable<string> KeysFrom(string[] keys, string? startInclusive)

@@ -714,7 +714,10 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// Retires the durable record that a division to <paramref name="siblingId"/>
     /// is not yet known to the shard root (issue #4795). Called by the shard
     /// root once the link intent for that sibling is durable. A call naming any
-    /// other sibling, or arriving when no record is held, is a no-op.
+    /// other sibling, or arriving when no record is held, is a no-op. A call
+    /// arriving while a split holds the leaf's split gate returns at once and is
+    /// applied on its own turn once the gate is free (issue #6570); the record
+    /// is kept while the sibling's split hand-off marker cannot be closed.
     /// </summary>
     /// <param name="siblingId">The sibling whose link intent is now durable.</param>
     Task AcknowledgeSplitLinkRecordedAsync(GrainId siblingId);

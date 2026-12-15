@@ -129,17 +129,22 @@ internal static class TenantAdminToolInvocations
     /// <param name="regionAdmin">The region-residency facade. Must not be <c>null</c>.</param>
     /// <param name="tenantId">The tenant id whose residency to author.</param>
     /// <param name="residencyRegions">The complete desired residency set.</param>
+    /// <param name="allowStrandingUnenrolledTrees">
+    /// Whether a drain may proceed even though it strands tenant trees that are not
+    /// enrolled for replication. <see langword="false"/> refuses such a drain.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The MCP residency-change DTO.</returns>
     public static async Task<McpTenantResidencyChangeResult> SetResidencyAsync(
         ILatticeTenantRegionAdmin regionAdmin,
         string tenantId,
         IReadOnlyCollection<string> residencyRegions,
+        bool allowStrandingUnenrolledTrees,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(regionAdmin);
         var result = await regionAdmin
-            .SetResidencyAsync(tenantId, residencyRegions, cancellationToken)
+            .SetResidencyAsync(tenantId, residencyRegions, allowStrandingUnenrolledTrees, cancellationToken)
             .ConfigureAwait(false);
         return TenantAdminToolMappings.ToMcp(result);
     }

@@ -40,6 +40,20 @@ internal static class JourneyHostEnvironment
     /// </summary>
     public const string SecondaryWalProviderKey = "wal-secondary";
 
+    /// <summary>
+    /// How many keyed WAL providers every journey silo registers for spreading a hot tree's WAL
+    /// partitions across the region's accounts (<see cref="SpreadWalProviderKey"/>, #6800).
+    /// </summary>
+    public const int SpreadWalProviderCount = 3;
+
+    /// <summary>
+    /// The key of the <paramref name="index"/>th spread WAL provider: index 0 is on the region's
+    /// primary account, index <c>n</c> on its <c>n</c>th extra WAL account (or the primary when it
+    /// has none), each on a table of its own so no two keys share storage.
+    /// </summary>
+    /// <param name="index">The provider's index, from 0 to <see cref="SpreadWalProviderCount"/> - 1.</param>
+    public static string SpreadWalProviderKey(int index) => $"wal-spread-{index}";
+
     /// <summary>Whether the fault and diagnostic seams are enabled in this process.</summary>
     public static bool FaultsEnabled =>
         string.Equals(Environment.GetEnvironmentVariable(Faults), Enabled, StringComparison.Ordinal);

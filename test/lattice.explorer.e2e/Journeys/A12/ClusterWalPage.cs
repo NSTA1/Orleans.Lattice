@@ -56,7 +56,7 @@ internal sealed class ClusterWalPage(ShellPage shell)
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Plan", Exact = true }).ClickAsync();
         await Expect(Plan).ToBeVisibleAsync();
         await Expect(Plan.GetByRole(AriaRole.Heading)).ToHaveTextAsync($"Move plan: partition {partition} to {target}");
-        await Expect(ClusterParts.Term(shell, "Target resolves here")).ToHaveTextAsync("Yes");
+        await Expect(ClusterParts.Term(shell, "Target resolves here")).ToHaveTextAsync("Yes", ClusterParts.Patiently);
         await Expect(shell.Page).ToHaveURLAsync(new Regex("[?&]partition=" + partition + "(&|$)"));
         Coverage.Hit("command:cluster.plan-wal-move");
         Coverage.Hit("query:cluster.partition");

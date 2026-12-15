@@ -141,4 +141,29 @@ public sealed class ShellAssertedTenantTests
             Assert.That(await flow, Is.EqualTo("acme"));
         });
     }
+
+    [Test]
+    public void A_tenant_listing_names_its_own_trees_by_their_tenant_local_name()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ShellAssertedTenant.LocalName("acme", "t/acme/inventory"), Is.EqualTo("inventory"));
+            Assert.That(ShellAssertedTenant.LocalName("acme", "t/globex/inventory"), Is.EqualTo("t/globex/inventory"));
+            Assert.That(ShellAssertedTenant.LocalName("default", "t/acme/inventory"), Is.EqualTo("t/acme/inventory"));
+            Assert.That(ShellAssertedTenant.LocalName(null, "t/acme/inventory"), Is.EqualTo("t/acme/inventory"));
+        });
+    }
+
+    [Test]
+    public void A_tenant_page_resolves_a_local_name_to_the_reported_id_and_refuses_another_tenants_tree()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ShellAssertedTenant.ReportedId("acme", "inventory"), Is.EqualTo("t/acme/inventory"));
+            Assert.That(ShellAssertedTenant.ReportedId("acme", "t/acme/inventory"), Is.EqualTo("t/acme/inventory"));
+            Assert.That(ShellAssertedTenant.ReportedId("acme", "t/globex/inventory"), Is.Null);
+            Assert.That(ShellAssertedTenant.ReportedId("default", "t/acme/inventory"), Is.Null);
+            Assert.That(ShellAssertedTenant.ReportedId(null, "inventory"), Is.EqualTo("inventory"));
+        });
+    }
 }

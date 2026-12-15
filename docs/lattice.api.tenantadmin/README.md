@@ -261,6 +261,7 @@ the last resident region can never be removed.
 |---|---|
 | `AuthorizeAllowedRegionsAsync` | `Task<TenantRegionAuthorizationResult> AuthorizeAllowedRegionsAsync(string tenantId, IReadOnlyCollection<string> allowedRegions, CancellationToken cancellationToken = default)` |
 | `SetResidencyAsync` | `Task<TenantResidencyChangeResult> SetResidencyAsync(string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default)` |
+| `SetResidencyAsync` | `Task<TenantResidencyChangeResult> SetResidencyAsync(string tenantId, IReadOnlyCollection<string> residencyRegions, bool allowStrandingUnenrolledTrees, CancellationToken cancellationToken = default)` |
 | `GetTenantRegionStatusAsync` | `Task<TenantRegionStatusReport> GetTenantRegionStatusAsync(string tenantId, CancellationToken cancellationToken = default)` |
 | `AdvanceRegionAsync` | `Task<TenantRegionStatusReport> AdvanceRegionAsync(string tenantId, string regionId, bool acknowledgeDataInPlace, CancellationToken cancellationToken = default)` |
 
@@ -283,6 +284,21 @@ with `TenantLastRegionException`. Only the caller whose commit observes the empt
 set is refused; the other caller's removal, committed while a region was still
 resident, succeeds and stands. Either way the tenant keeps at least one resident
 region, and retrying the refused call afterwards meets the ordinary pre-write guard.
+
+#### Draining a region strands unenrolled trees
+
+Automatic backfill copies only trees enrolled for replication, so a tree that is not
+enrolled lives only in the regions it was written in. Removing a region that is
+`Online` therefore refuses with `TenantDrainStrandsTreesException` while the tenant
+owns any unenrolled tree: the exception names the drained regions and the stranded
+trees (a count and at most `MaxTreesNamedInMessage` names in its message, every name in
+`StrandedTrees`), and only ever this tenant's own trees, reported to a caller already
+authorized to change its residency. The check runs before the write and again on the
+committed record, so a tree created in between still refuses; a post-commit refusal
+restores only the regions this call removed. Enrol the named trees and retry, or pass
+`allowStrandingUnenrolledTrees: true` to drain knowingly - the override is recorded in
+the audit record. Adding regions, and removing a region that is still `Provisioning`
+or `Backfilling`, is never checked.
 
 For the same reason both write operations report the **merged** record rather than the
 caller's pre-write view, so a concurrent change from another writer is present in the
@@ -312,6 +328,7 @@ specific status rather than an opaque fault:
 | `TenantNotFoundException` | The tenant is not registered - reported to a platform operator. A non-operator caller naming an unknown tenant on a tenant-admin-tier verb gets `LatticeAuthorizationDeniedException` instead, so it cannot probe for a tenant's existence. |
 | `TenantRegionNotAllowedException` | Residency was set to a region outside the allowed set, or an allowed region a tenant is still resident in was revoked. |
 | `TenantLastRegionException` | The change would remove the tenant's last resident region - either as submitted, or once merged with a concurrent removal (see [Concurrent residency changes](#concurrent-residency-changes)). |
+| `TenantDrainStrandsTreesException` | The change would drain an `Online` region while the tenant owns trees not enrolled for replication, and `allowStrandingUnenrolledTrees` was not set (see [Draining a region strands unenrolled trees](#draining-a-region-strands-unenrolled-trees)). |
 | `LatticeAuthorizationDeniedException` | The caller does not hold the required tier. |
 
 ### `ILatticeTenantSelfService`
@@ -332,6 +349,18 @@ caller's own context, and a caller with no tenant in context resolves to the res
 `ListAccessibleTenantsAsync` each re-run the fail-closed tenant resolution first, so a
 caller whose asserted active tenant was refused gets a `LatticeTenantAccessDeniedException`
 instead of a report for a tenant it does not hold.
+
+One narrow exception applies to `GetCurrentTenantAsync` alone: when the resolver
+refuses an asserted tenant only because it is not active, a caller the tenant policy
+engine's `ValidateTenantStandingRead` admits - one the active-tenant fence would admit
+if the tenant were active - gets the descriptor with its `Suspended` status, so a
+suspended tenant's admins can see why their tenant is unavailable. Membership is
+checked before the status is read, and every other refusal (an unregistered tenant,
+a non-member, an anonymous caller) is the same generic
+`LatticeTenantAccessDeniedException`, with the cause logged only at debug level.
+No other operation gains the exception: tree reads and writes, cross-tenant
+crossings, replication and every administrative call still refuse a suspended
+tenant for everyone.
 
 `ListAccessibleTenantsAsync` returns, in ascending ordinal tenant-id order, the
 tenants the caller is a registered administrator of plus its own current tenant when
@@ -742,6 +771,7 @@ Results and exceptions live in `Orleans.Lattice.Api.Abstractions` under
 | `ReservedTenantOperationException` | exception | Attempted suspend, delete, set-quotas, an admin-subject add / remove, a cross-tenant grant offer, or any delegated tenant access operation on the reserved `default` tenant. |
 | `TenantRegionNotAllowedException` | exception | A residency region is not in the allowed set (or a revoked region is still resident). |
 | `TenantLastRegionException` | exception | The change would remove the last resident region, as submitted or once merged with a concurrent removal. |
+| `TenantDrainStrandsTreesException` | exception | The change would drain an `Online` region while the tenant owns trees not enrolled for replication; carries the tenant, drained regions and stranded trees. |
 | `TenantAdminSubjectReport` | result | A tenant's live admin-subject set, in ordinal order. |
 | `TenantAdminSubjectChangeResult` | result | An add / remove outcome: the subject, `Changed`, and the resulting admin-subject set. |
 | `TenantLastAdminSubjectException` | exception | The removal would leave the tenant with no admin subjects, including removing a tenant group that is the last admin-set entry. |

@@ -583,8 +583,9 @@ public sealed class LatticeTreeAdminApiGrpcClient
     /// capability.
     /// </summary>
     /// <remarks>
-    /// A call broken by a transient transport fault (an unavailable server or a reset
-    /// connection) is reopened as a resume of the same session, up to
+    /// A call broken by a transient fault (an unavailable server, a reset connection, or a
+    /// server-raised <c>DeadlineExceeded</c> for a chunk whose write timed out under load) is
+    /// reopened as a resume of the same session after a bounded exponential backoff, up to
     /// <see cref="TreeBulkLoadStreamOptions.MaxResumeAttempts"/> times, and every chunk
     /// not yet acknowledged is sent again; a chunk that had already landed is an
     /// idempotent no-op, so no entry is lost or written twice. Memory is bounded by the

@@ -71,4 +71,13 @@ public sealed record TreeDeletionStatus
     /// earlier build did not record it).
     /// </summary>
     [Id(8)] public int PurgeShardCount { get; init; }
+
+    /// <summary>
+    /// <see langword="true"/> when a recovery has been accepted and is still
+    /// re-binding the tree's shards. <see cref="IsDeleted"/> stays
+    /// <see langword="true"/> until the recovery completes, then both clear
+    /// together. A recover call that returned while this is set has not failed:
+    /// the recovery continues in the background, and repeating the call is safe.
+    /// </summary>
+    [Id(9)] public bool RecoverInProgress { get; init; }
 }

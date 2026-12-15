@@ -452,6 +452,10 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <inheritdoc />
+    public Task<string?> GetShadowForwardOperationIdAsync() =>
+        Task.FromResult(state.State.ShadowForward?.OperationId);
+
+    /// <inheritdoc />
     public async Task ClearShadowForwardAsync(string operationId)
     {
         ArgumentException.ThrowIfNullOrEmpty(operationId);

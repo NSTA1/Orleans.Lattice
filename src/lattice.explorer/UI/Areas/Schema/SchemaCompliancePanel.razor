@@ -39,7 +39,7 @@
             }
             else
             {
-                <LtButton Variant="LtButtonVariant.Quiet" Disabled="@(Running is null)" OnClick="CancelScanAsync">Stop scanning</LtButton>
+                <LtButton Variant="LtButtonVariant.Quiet" Disabled="@(!CanStop)" OnClick="CancelScanAsync">Stop scanning</LtButton>
             }
         </div>
 

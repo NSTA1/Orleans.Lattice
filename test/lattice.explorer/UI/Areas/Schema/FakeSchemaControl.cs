@@ -46,6 +46,9 @@ internal sealed partial class FakeSchemaControl : ILatticeSchemaControl
     /// <summary>When set, a migration, an advance and migrate, and a remediation wait for it.</summary>
     public TaskCompletionSource<LatticeSchemaRemediationReport>? OperationGate { get; set; }
 
+    /// <summary>When set, a version-config read waits for it, as a read held by a saturated estate.</summary>
+    public TaskCompletionSource? VersionReadGate { get; set; }
+
     /// <summary>Every call, as <c>Verb:tree</c>.</summary>
     public List<string> Calls { get; } = [];
 
@@ -109,7 +112,35 @@ internal sealed partial class FakeSchemaControl : ILatticeSchemaControl
     public Task<LatticeSchemaPolicy?> GetPolicyAsync(string treeId, CancellationToken cancellationToken = default)
     {
         Record("GetPolicy", treeId);
+        if (Hangs.Contains("GetPolicy"))
+        {
+            return HangAsync<LatticeSchemaPolicy?>(cancellationToken);
+        }
+
+        if (PolicyReadGates.TryGetValue(treeId, out var gate))
+        {
+            return GatedAsync(gate.Task, () => Policies.GetValueOrDefault(treeId), cancellationToken);
+        }
+
         return Task.FromResult(Policies.GetValueOrDefault(treeId));
+    }
+
+    /// <summary>Per-tree gates a policy read of that tree waits for, as one tree held by a saturated store.</summary>
+    public Dictionary<string, TaskCompletionSource> PolicyReadGates { get; } = new(StringComparer.Ordinal);
+
+    private static async Task<T> GatedAsync<T>(Task gate, Func<T> answer, CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken);
+        return answer();
+    }
+
+    /// <summary>Verbs that never answer until their caller gives up, as grains that cannot activate.</summary>
+    public HashSet<string> Hangs { get; } = new(StringComparer.Ordinal);
+
+    private static async Task<T> HangAsync<T>(CancellationToken cancellationToken)
+    {
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+        throw new InvalidOperationException("Unreachable.");
     }
 
     /// <inheritdoc />
@@ -140,13 +171,17 @@ internal sealed partial class FakeSchemaControl : ILatticeSchemaControl
     }
 
     /// <inheritdoc />
-    public Task<LatticeSchemaVersionConfig?> GetVersionConfigAsync(string treeId, CancellationToken cancellationToken = default)
+    public async Task<LatticeSchemaVersionConfig?> GetVersionConfigAsync(string treeId, CancellationToken cancellationToken = default)
     {
         RecordVersion("GetVersionConfig", treeId);
-        return Task.FromResult<LatticeSchemaVersionConfig?>(
-            Versions.TryGetValue(treeId, out var config) ? config
+        if (VersionReadGate is { } gate)
+        {
+            await gate.Task.WaitAsync(cancellationToken);
+        }
+
+        return Versions.TryGetValue(treeId, out var config) ? config
             : UnversionedReadsAsDefault ? default(LatticeSchemaVersionConfig)
-            : null);
+            : null;
     }
 
     /// <inheritdoc />
@@ -207,6 +242,11 @@ internal sealed partial class FakeSchemaControl : ILatticeSchemaControl
         {
             CapabilityGate = null;
             await gate.Task.WaitAsync(cancellationToken);
+        }
+
+        if (Hangs.Contains("ProbeCapabilities"))
+        {
+            return await HangAsync<LatticeSchemaCapabilities>(cancellationToken);
         }
 
         return result;

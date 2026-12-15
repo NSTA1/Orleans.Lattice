@@ -683,6 +683,90 @@ public class AzureTableWalStorageProviderAppendPipelineTests
         Assert.That(read.Select(e => e.Offset), Is.EqualTo(new[] { 0L, 1L, 2L, 3L, 4L }));
     }
 
+    [Test]
+    public async Task AppendBatchAsync_waits_for_an_overlapping_in_motion_append_instead_of_refusing_it()
+    {
+        // #6677: a writer abandoned an append covering offset 25 (deadline or
+        // unknown outcome) while its provider call was still in flight, resynced,
+        // and reissued [24..25] at a different start. The guard used to refuse the
+        // reissue outright, sticky-failing the shard. It must now wait for the
+        // in-motion claim to unwind and then decide against storage.
+        var (provider, table) = CreateProvider();
+        await using var _ = provider;
+        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 24), CancellationToken.None);
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new ManualResetEventSlim(false);
+        var fired = 0;
+        table.BeforeTransaction = actions =>
+        {
+            if (actions.Any(a => a.ActionType == TableTransactionActionType.Add
+                && ((AzureTableWalEntity)a.Entity).Offset == 25L)
+                && Interlocked.Exchange(ref fired, 1) == 0)
+            {
+                entered.TrySetResult();
+                gate.Wait(TimeSpan.FromSeconds(30));
+                throw new InvalidOperationException("abandoned append failed");
+            }
+        };
+
+        var abandoned = Task.Run(() => provider.AppendBatchAsync(TreeId, ShardIndex, Entries(25, 2), CancellationToken.None));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var reissue = Task.Run(() => provider.AppendBatchAsync(TreeId, ShardIndex, Entries(24, 2), CancellationToken.None));
+        await Task.Delay(100);
+        Assert.That(reissue.IsCompleted, Is.False, "the reissue waits while the overlapping append is in motion");
+
+        gate.Set();
+        Assert.That(async () => await abandoned, Throws.InstanceOf<InvalidOperationException>());
+        table.BeforeTransaction = null;
+        await reissue.WaitAsync(TimeSpan.FromSeconds(30));
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+
+        var read = await DrainAsync(provider.ReadAsync(TreeId, ShardIndex, 23L, 100, CancellationToken.None));
+        Assert.That(read.Select(e => e.Offset), Is.EqualTo(new[] { 24L, 25L }));
+    }
+
+    [Test]
+    public async Task AppendBatchAsync_waiting_on_an_in_motion_overlap_honours_cancellation_and_holds_no_claim()
+    {
+        var (provider, table) = CreateProvider();
+        await using var _ = provider;
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new ManualResetEventSlim(false);
+        var fired = 0;
+        table.BeforeTransaction = actions =>
+        {
+            if (actions.Any(a => a.ActionType == TableTransactionActionType.Add
+                && ((AzureTableWalEntity)a.Entity).Offset == 1L)
+                && Interlocked.Exchange(ref fired, 1) == 0)
+            {
+                entered.TrySetResult();
+                gate.Wait(TimeSpan.FromSeconds(30));
+                throw new InvalidOperationException("abandoned append failed");
+            }
+        };
+
+        var abandoned = Task.Run(() => provider.AppendBatchAsync(TreeId, ShardIndex, Entries(1, 2), CancellationToken.None));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        Assert.That(
+            async () => await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 2), cts.Token),
+            Throws.InstanceOf<OperationCanceledException>());
+
+        gate.Set();
+        Assert.That(async () => await abandoned, Throws.InstanceOf<InvalidOperationException>());
+        table.BeforeTransaction = null;
+
+        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 2), CancellationToken.None);
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+        var read = await DrainAsync(provider.ReadAsync(TreeId, ShardIndex, -1L, 100, CancellationToken.None));
+        Assert.That(read.Select(e => e.Offset), Is.EqualTo(new[] { 0L, 1L }));
+    }
+
     private AzureTableWalStorageProvider CreateProviderOver(InMemoryWalTable table)
     {
         var options = new AzureTableWalStorageOptions

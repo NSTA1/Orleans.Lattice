@@ -164,14 +164,13 @@ internal sealed class BackupsAreaPage(PersonaSession session)
 
     /// <summary>
     /// Submits the capture form and waits for the staged capture's status page to report it
-    /// refused with <paramref name="message"/>, at its Check access stage or at its Start on the
-    /// cluster stage.
+    /// refused with <paramref name="message"/> at its Check access stage.
     /// </summary>
     /// <remarks>
-    /// Which stage refuses depends on which silo answers first: the policy snapshot is
-    /// eventually consistent per silo, so the Check access probe can still see the old grant
-    /// while the start itself, on a silo that has the narrowed one, is refused. Either way the
-    /// server refuses the capture, which is what A6.8 proves.
+    /// The policy snapshot is eventually consistent per silo, so the caller must first wait until
+    /// every silo holds the narrowed grant (<c>ContractWait.UntilEverySiloAsync</c>). After that,
+    /// whichever silo answers the Explorer's fresh probe refuses, so the capture never reaches the
+    /// cluster and a refusal at any later stage is a regression.
     /// </remarks>
     /// <param name="tree">The tree whose capture was refused.</param>
     /// <param name="message">The refusal the page shows.</param>
@@ -188,12 +187,7 @@ internal sealed class BackupsAreaPage(PersonaSession session)
         var failed = stages.Filter(new() { Has = Page.Locator(".lt-backups-stages__state", new() { HasTextRegex = new Regex("^\\s*Failed\\s*$") }) });
         await Expect(failed).ToHaveCountAsync(1);
         var stage = (await failed.Locator("span:not([class])").First.InnerTextAsync()).Trim();
-        Assert.That(stage, Is.AnyOf("Check access", "Start on the cluster"), "the server refuses the capture at one of its two stages");
-        if (stage != "Check access")
-        {
-            TestContext.Progress.WriteLine($"Priya's capture passed Check access on a silo still holding the old grant and was refused at '{stage}'.");
-        }
-
+        Assert.That(stage, Is.EqualTo("Check access"), "with every silo converged, the access check refuses the capture before it starts");
         await Expect(OperationProgress).ToHaveCountAsync(0);
         return stage;
     }

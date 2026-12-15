@@ -161,7 +161,11 @@ public partial class DataTreePage
 
             _deletion = status;
             Services.GetService<ClusterTreeChanges>()?.Changed();
-            Toasts.Show(done(tree.DisplayName), LtToastTone.Success);
+            Toasts.Show(
+                status.RecoverInProgress
+                    ? $"Recovery of tree {tree.DisplayName} accepted. It is still running; the Cluster lifecycle tab follows it."
+                    : done(tree.DisplayName),
+                status.RecoverInProgress ? LtToastTone.Info : LtToastTone.Success);
             if (!status.IsDeleted)
             {
                 // Recovered: the tree serves again, so its tabs are read afresh.

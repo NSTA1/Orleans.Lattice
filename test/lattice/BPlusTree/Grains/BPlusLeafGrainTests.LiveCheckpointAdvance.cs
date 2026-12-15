@@ -312,6 +312,8 @@ public partial class BPlusLeafGrainTests
         var (grain, _, _, _) = CreateLeafForCoverageRepair(
             persistedCheckpoint: -1L,
             treeId: UniqueCoverageRepairTreeId("live-advance-latched"),
+            // A drained WAL cannot be prefix-lost, so the stale WAL runs past the checkpoint (#6787).
+            walHead: () => decision == FallOffLogDecision.SnapshotThenWal ? 20 : 0,
             detectorDecision: () => decision,
             liveAdvance: rig);
 

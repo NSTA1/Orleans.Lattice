@@ -209,6 +209,9 @@ public class ShipperPersistenceIntegrationTests
         public Task<long?> RefreshTrimWatermarkAsync(CancellationToken cancellationToken) =>
             Task.FromResult<long?>(-1L);
 
+        public Task NoteTrimPendingAsync(long trimmedThrough, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+
         public Task<long> GetTailOffsetAsync(CancellationToken cancellationToken) =>
             throw new NotSupportedException("The subscriber retention-tail read is not exercised by the shipper.");
 

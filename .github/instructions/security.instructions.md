@@ -438,6 +438,19 @@ gate will tell you if you forget.
   groups and the tenant's own groups; another tenant's group never counts, even in a
   record that arrived by replication or restore. The reserved `default` tenant has no
   tenant groups, members or tenant-tier rules, and the facades refuse it.
+- **A cross-tenant `t/` mutation is decided by the tenant gate, never by the
+  reserved-namespace guard, and is denied when no gate can decide it (#6386).** The
+  data plane's reserved `t/` guard (`LatticeGrain`) and the tree-administration
+  facade's `ThrowIfReserved` share one rule (`LatticeTenantCrossingGuard`): a
+  well-formed `t/{owner}/` id whose owner is not the ambient active tenant passes to
+  the access gate only when the tenancy marker
+  (`LatticeTenantCrossingEnforcementMarker`) is registered, the gate is real (not
+  `NullLatticeAccessGate`) and not bypassed, so the gate admits it exactly on an
+  Active delegated grant carrying the operation. In every other case it is refused
+  as `LatticeAuthorizationDeniedException`, never as a namespace argument error and
+  never by falling through. Ownership comes from the composed id and the ambient
+  tenant, never from a wire-supplied classification. A `t/` id with no active
+  tenant, or a malformed one, stays a reserved-namespace rejection.
 - **The tenant facades authorize first and are the single enforcement point.** Every
   `ILatticeTenantDirectoryAdmin` and `ILatticeTenantPolicyAdmin` operation authorizes
   the caller (a platform operator, or an admin of the named tenant) before the feature

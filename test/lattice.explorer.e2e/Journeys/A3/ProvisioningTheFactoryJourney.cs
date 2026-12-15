@@ -306,7 +306,7 @@ public sealed class ProvisioningTheFactoryJourney : JourneyChapter
             Coverage.Hit("command:data.create-view");
             await steps.SubstepAsync("current", "orders-by-status is Current");
 
-            await data.ViewRow(Names.Views.OrdersByStatus).GetByRole(AriaRole.Link, new() { Name = Names.Views.OrdersByStatus }).ClickAsync();
+            await data.OpenRowAsync(Names.Views.OrdersByStatus);
             await Expect(shell.Heading).ToHaveTextAsync(Names.Views.OrdersByStatus, new() { Timeout = 30_000 });
             var first = data.Rows.First;
             await Expect(first).ToContainTextAsync(Names.Orders.Key(1), new() { Timeout = 30_000 });
@@ -366,18 +366,24 @@ public sealed class ProvisioningTheFactoryJourney : JourneyChapter
             await feed.AttachOrdersAsync();
             await feed.WaitUntilAsync(status => status.OrdersWritten >= 3, TimeSpan.FromMinutes(2));
 
+            // An order is open for only one feed tick, so hold the next one open while the
+            // keys panel is read; invalid orders (never shipped) are not sent this early (#6351).
+            await feed.PauseAfterNextOpenOrderAsync();
+            var held = await feed.WaitUntilAsync(status => status.Paused && status.OpenOrder is not null, TimeSpan.FromMinutes(2));
+            var heldKey = $"order/{held.OpenOrder!.Value:D6}";
+
             await data.OpenTreeAsync(Names.Trees.FactoryOrders, query: "prefix=order/1000");
             var firstFed = data.Rows.Filter(new() { HasText = "order/100001" });
             await Expect(firstFed).ToContainTextAsync(new Regex("\"status\":\\s*\"shipped\""), new() { Timeout = 60_000 });
-            await Expect(data.Rows.Filter(new() { HasTextRegex = new Regex("\"status\":\\s*\"open\"") }).First).ToBeVisibleAsync(new() { Timeout = 60_000 });
+            await Expect(data.Rows.Filter(new() { HasText = heldKey })).ToContainTextAsync(new Regex("\"status\":\\s*\"open\""), new() { Timeout = 60_000 });
+            await feed.ResumeAsync();
             await steps.SubstepAsync("status-transitions", "The line feed's orders arrive open and move to shipped");
 
             await data.OpenTreeAsync(Names.Trees.FactoryOrders, "tag-indexes");
-            var index = shell.Content.GetByRole(AriaRole.Link, new() { Name = Names.TagIndexes.OrderStatus, Exact = true }).First;
-            await Expect(index).ToBeVisibleAsync(new() { Timeout = 60_000 });
+            await Expect(data.Rows.Filter(new() { HasText = Names.TagIndexes.OrderStatus }).First).ToBeVisibleAsync(new() { Timeout = 60_000 });
             await steps.SubstepAsync("indexes", "Tag indexes lists the line feed's order-status");
 
-            await index.ClickAsync();
+            await data.OpenRowAsync(Names.TagIndexes.OrderStatus);
             var section = shell.Content.Locator("section").Filter(new() { Has = page.Locator("h2", new() { HasText = $"Tag index {Names.TagIndexes.OrderStatus}" }) });
             await Expect(section.Locator("ul.lt-data-list")).ToContainTextAsync(Names.Trees.FactoryOrders, new() { Timeout = 30_000 });
             var reconcile = section.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true });

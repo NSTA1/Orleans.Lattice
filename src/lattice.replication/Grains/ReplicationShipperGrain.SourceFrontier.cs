@@ -463,13 +463,11 @@ internal sealed partial class ReplicationShipperGrain
     /// re-seed waits for the peer's pacing slot. Two moves are not gaps (issue
     /// #4768): one while a re-seed is outstanding, which only an import installed
     /// under the peer's then-current lineage settles, and the move to the lineage
-    /// whose import settled the re-seed this tick.
+    /// whose import settled the re-seed, whichever later tick reports it (#6538).
     /// </summary>
     private async Task ApplyReceiverLineageAsync()
     {
         var frontier = state.State.Frontier;
-        var settledLineage = _settledLineageThisTick;
-        _settledLineageThisTick = null;
         if (_tickAckLineageReported)
         {
             _tickAckLineageReported = false;
@@ -484,12 +482,14 @@ internal sealed partial class ReplicationShipperGrain
                     forced = false;
                 }
 
-                var coveredByReseed = forced && (ReseedRequired || seen == settledLineage);
+                var coveredByReseed = forced && (ReseedRequired || seen == frontier.SettledReseedLineage);
                 if (coveredByReseed)
                 {
                     forced = false;
                 }
 
+                // Exempts one move only: a later replacement is a gap again.
+                frontier.SettledReseedLineage = null;
                 frontier.LineageObserved = true;
                 frontier.Lineage = seen;
                 frontier.ModernAcceptedBeforeFirstLineage = false;

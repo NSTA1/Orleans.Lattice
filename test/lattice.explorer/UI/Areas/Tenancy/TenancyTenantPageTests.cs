@@ -206,6 +206,26 @@ public sealed class TenancyTenantPageTests : TenancyTestContext
             Assert.That(Facts(cut)["Workspace"], Is.EqualTo("Scope to this tenant"));
             Assert.That(Facts(cut)["Apps"], Is.EqualTo("Installed apps"));
             Assert.That(TenancyForms.HasButton(cut, "Suspend tenant"), Is.True);
+            Assert.That(TenancyForms.HasButton(cut, "Resume tenant"), Is.True);
+        });
+    }
+
+    [Test]
+    public void A_suspended_tenant_not_listed_for_the_operator_can_still_be_resumed()
+    {
+        UseTenancyAs(isOperator: true);
+        Cluster.WithTenant("hidden", admins: ["someone-else"], listed: false);
+        Cluster.Tenants["hidden"].Status = TenantLifecycleStatus.Suspended;
+        var cut = RenderAt<TenancyTenantPage>("tenancy/hidden");
+        cut.WaitUntil(() => TenancyForms.Button(cut, "Resume tenant"));
+
+        TenancyForms.Button(cut, "Resume tenant").Click();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(Cluster.Tenants["hidden"].Status, Is.EqualTo(TenantLifecycleStatus.Active));
+            Assert.That(Services.GetToasts().Last().Message, Is.EqualTo("Tenant hidden is active."));
+            Assert.That(TenancyForms.HasButton(cut, "Resume tenant"), Is.False);
         });
     }
 

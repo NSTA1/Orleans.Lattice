@@ -33,10 +33,16 @@ public sealed class ReplayGateAcquireSiteTests
         "_splitGate", "_persistWriteGate",
     };
 
-    /// <summary>The reviewed acquire sites, as file | method | call.</summary>
+    /// <summary>
+    /// The reviewed acquire sites, as file | method | call. The three class-aware
+    /// waits are the Interactive wait, the Bulk wait, and the Bulk requeue after it
+    /// yields a permit to the FIFO-head waiter (#6596); each is a queued WaitAsync.
+    /// </summary>
     private static readonly string[] ExpectedAcquireSites =
     [
-        "BPlusLeafGrain.Activation.cs | AcquireReplayPermitAsync | gate.WaitAsync(cancellationToken)",
+        "BPlusLeafGrain.Activation.cs | WaitReplayPermitByClassAsync | gate.WaitAsync(cancellationToken)",
+        "BPlusLeafGrain.Activation.cs | WaitReplayPermitByClassAsync | gate.WaitAsync(cancellationToken)",
+        "BPlusLeafGrain.Activation.cs | WaitReplayPermitByClassAsync | gate.WaitAsync(cancellationToken)",
         "BPlusLeafGrain.Activation.cs | TryAcquireStarvationReplayPermit | gate.Wait(0)",
         "BPlusLeafGrain.ReplayPermitNesting.cs | ResumeReplayPermitAsync | lease.Gate.WaitAsync()",
         "BPlusLeafGrain.ReplayRetention.cs | WaitRetainedReplayPermitAsync | gate.WaitAsync(expiry.Token)",

@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Serialization;
 
@@ -14,7 +15,11 @@ namespace Orleans.Lattice.Backup;
 /// at a time - while the descriptors (inherently part of the manifest) and the
 /// small running aggregates accumulate.
 /// </summary>
-internal sealed class RawEntryCollector(Serializer serializer, BackupKeyMergeMode treeMergeMode)
+internal sealed class RawEntryCollector(
+    Serializer serializer,
+    BackupKeyMergeMode treeMergeMode,
+    ILogger? logger = null,
+    IReadOnlyList<TimeSpan>? retryBackoff = null)
 {
     private readonly IncrementalHash _hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
     private readonly List<BackupKeyDescriptor> _keyDescriptors = new();
@@ -77,10 +82,21 @@ internal sealed class RawEntryCollector(Serializer serializer, BackupKeyMergeMod
         int pageSize,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        // The position the collector has actually received, not the cursor's
+        // persisted one: a page whose response is lost to a timeout has already
+        // advanced the grain's bookkeeping, so each read names where to resume and
+        // a retried read re-yields that page instead of skipping it.
+        string? resumeAfterKey = null;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var page = await cursor.NextRawEntriesAsync(pageSize).ConfigureAwait(false);
+            var page = await ReadPageAsync(cursor, resumeAfterKey, pageSize, cancellationToken).ConfigureAwait(false);
+
+            // Prefer the server's pre-filter continuation key: a page the read-path
+            // key filter emptied still advanced the scan, so resuming from the last
+            // RECEIVED key would re-read it forever.
+            resumeAfterKey = page.ContinuationKey
+                ?? (page.Entries.Count > 0 ? page.Entries[^1].Key : resumeAfterKey);
 
             if (page.Entries.Count > 0)
             {
@@ -106,6 +122,18 @@ internal sealed class RawEntryCollector(Serializer serializer, BackupKeyMergeMod
         _contentHash = BackupContentHash.ToHexLowerAndReset(_hasher);
         _hasher.Dispose();
     }
+
+    private Task<LatticeCursorRawEntriesPage> ReadPageAsync(
+        ILatticeCursorGrain cursor,
+        string? resumeAfterKey,
+        int pageSize,
+        CancellationToken cancellationToken)
+        => BackupCaptureTransientRetry.RunAsync(
+            () => cursor.NextRawEntriesAfterAsync(resumeAfterKey, pageSize),
+            retryBackoff ?? BackupCaptureTransientRetry.DefaultBackoff,
+            logger,
+            nameof(ILatticeCursorGrain.NextRawEntriesAfterAsync),
+            cancellationToken);
 
     private void RecordEntry(LwwEntry entry)
     {

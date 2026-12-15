@@ -46,7 +46,26 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
             Options.Create(new LatticeApiTreeAdminOptions()),
             new NullTenantContextResolver());
 
-    [TestCase("t/globex/secrets")]
+    private sealed class CountingGate(bool allow) : ILatticeAccessGate
+    {
+        public int CallCount { get; private set; }
+
+        public ValueTask<LatticeAccessDecision> AuthorizeAsync(
+            in LatticeAccessRequest request, CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return new(allow ? LatticeAccessDecision.Allow() : LatticeAccessDecision.Deny("no delegated grant"));
+        }
+    }
+
+    private static LatticeTreeAdmin CreateWithMarker(IGrainFactory factory, ILatticeAccessGate gate)
+        => new(
+            Substitute.For<ILatticeSchemaControl>(),
+            factory,
+            new TreeAdminAccessAuthorizer(gate),
+            Options.Create(new LatticeApiTreeAdminOptions()),
+            new NullTenantContextResolver(),
+            crossingMarker: new LatticeTenantCrossingEnforcementMarker());
     [TestCase("t/acme/orders")]
     [TestCase("t/other-tenant/anything")]
     public void CreateTreeAsync_rejects_a_tenant_namespace_id_when_no_tenant_is_in_scope(string treeId)
@@ -61,17 +80,78 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
     }
 
     [Test]
-    public void CreateTreeAsync_rejects_another_tenants_namespace_even_with_a_tenant_in_scope()
+    public void CreateTreeAsync_denies_another_tenants_namespace_without_a_tenant_gate()
     {
         var factory = Substitute.For<IGrainFactory>();
         var facade = Create(factory);
         LatticeActiveTenantContext.Current = Acme;
 
         // The crux: operating as acme must not let a caller plant a tree inside
-        // globex's structural namespace.
+        // globex's structural namespace. With no tenancy gate to decide the
+        // crossing it is denied as an authorization failure (issue #6386).
         Assert.That(
             async () => await facade.CreateTreeAsync("t/globex/planted-by-acme"),
-            Throws.InstanceOf<ArgumentException>());
+            Throws.TypeOf<LatticeAuthorizationDeniedException>());
+        Assert.That(factory.ReceivedCalls(), Is.Empty);
+    }
+
+    [Test]
+    public void A_crossing_reaches_the_authorizer_when_the_tenant_gate_decides_it()
+    {
+        // Mirrors the data-plane rule: with the tenancy marker registered and a
+        // real gate in place the crossing is handed to the gate, so an Active
+        // delegated grant (the gate's allow) admits it.
+        var gate = new CountingGate(allow: true);
+        var facade = CreateWithMarker(Substitute.For<IGrainFactory>(), gate);
+        LatticeActiveTenantContext.Current = Acme;
+
+        Exception? caught = null;
+        try
+        {
+            facade.CreateTreeAsync("t/globex/delegated").GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            caught = ex;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(gate.CallCount, Is.GreaterThan(0), "the crossing must be decided by the gate");
+            Assert.That(caught, Is.Not.InstanceOf<LatticeAuthorizationDeniedException>());
+            Assert.That(caught, Is.Not.InstanceOf<ArgumentException>());
+        });
+    }
+
+    [Test]
+    public void A_crossing_the_tenant_gate_refuses_is_denied()
+    {
+        var factory = Substitute.For<IGrainFactory>();
+        var facade = CreateWithMarker(factory, new CountingGate(allow: false));
+        LatticeActiveTenantContext.Current = Acme;
+
+        Assert.That(
+            async () => await facade.CreateTreeAsync("t/globex/no-grant"),
+            Throws.TypeOf<LatticeAuthorizationDeniedException>());
+    }
+
+    [Test]
+    public void A_crossing_is_denied_when_the_marker_is_present_but_only_the_null_gate_is_registered()
+    {
+        var factory = Substitute.For<IGrainFactory>();
+        var facade = new LatticeTreeAdmin(
+            Substitute.For<ILatticeSchemaControl>(),
+            factory,
+            new TreeAdminAccessAuthorizer(new NullLatticeAccessGate()),
+            Options.Create(new LatticeApiTreeAdminOptions()),
+            new NullTenantContextResolver(),
+            crossingMarker: new LatticeTenantCrossingEnforcementMarker());
+        LatticeActiveTenantContext.Current = Acme;
+
+        Assert.That(
+            async () => await facade.CreateTreeAsync("t/globex/undecidable"),
+            Throws.TypeOf<LatticeAuthorizationDeniedException>());
+        Assert.That(factory.ReceivedCalls(), Is.Empty);
     }
 
     [Test]

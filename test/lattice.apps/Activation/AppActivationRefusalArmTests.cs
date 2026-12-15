@@ -227,4 +227,55 @@ public sealed class AppActivationRefusalArmTests
 
         await tree.Received(1).DeleteTreeAsync(Arg.Any<CancellationToken>());
     }
+
+    [Test]
+    public async Task Soft_delete_retries_a_timed_out_delete_whose_grain_kept_running()
+    {
+        // Under a brown-out the deletion grain outlives its caller's 30 s response window and
+        // finishes anyway (#6653); the idempotent retry then answers, so uninstall completes.
+        var factory = Substitute.For<IGrainFactory>();
+        var registry = Substitute.For<ILatticeRegistry>();
+        registry.ExistsAsync("a/notes/records").Returns(true);
+        factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
+        var tree = Substitute.For<ILattice>();
+        tree.DeleteTreeAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new TimeoutException("response did not arrive")), Task.CompletedTask);
+        factory.GetGrain<ILattice>("a/notes/records").Returns(tree);
+
+        await new LatticeAppTreeProvisioner(factory).SoftDeleteAsync("a/notes/records", CancellationToken.None);
+
+        await tree.Received(2).DeleteTreeAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void Soft_delete_surfaces_a_timeout_that_outlasts_every_attempt()
+    {
+        var factory = Substitute.For<IGrainFactory>();
+        var registry = Substitute.For<ILatticeRegistry>();
+        registry.ExistsAsync("a/notes/records").Returns(true);
+        factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
+        var tree = Substitute.For<ILattice>();
+        tree.DeleteTreeAsync(Arg.Any<CancellationToken>()).Returns(_ => Task.FromException(new TimeoutException("down")));
+        factory.GetGrain<ILattice>("a/notes/records").Returns(tree);
+
+        Assert.That(() => new LatticeAppTreeProvisioner(factory).SoftDeleteAsync("a/notes/records", CancellationToken.None),
+            Throws.TypeOf<TimeoutException>());
+        tree.Received(LatticeAppTreeProvisioner.SoftDeleteAttempts).DeleteTreeAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void Soft_delete_does_not_retry_a_non_timeout_failure()
+    {
+        var factory = Substitute.For<IGrainFactory>();
+        var registry = Substitute.For<ILatticeRegistry>();
+        registry.ExistsAsync("a/notes/records").Returns(true);
+        factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
+        var tree = Substitute.For<ILattice>();
+        tree.DeleteTreeAsync(Arg.Any<CancellationToken>()).Returns(_ => Task.FromException(new InvalidOperationException("aliased")));
+        factory.GetGrain<ILattice>("a/notes/records").Returns(tree);
+
+        Assert.That(() => new LatticeAppTreeProvisioner(factory).SoftDeleteAsync("a/notes/records", CancellationToken.None),
+            Throws.TypeOf<InvalidOperationException>());
+        tree.Received(1).DeleteTreeAsync(Arg.Any<CancellationToken>());
+    }
 }

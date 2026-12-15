@@ -86,6 +86,21 @@ A soft reference is therefore a claim: the bucket must close it or hold it open
 with a stated reason, exactly like a `Refs`. A bare `#N` with no keyword is
 still not a claim, and neither is one inside a code span, fence or blockquote.
 
+THE COMPUTED SET IS NOT READY WHEN THE PULL REQUEST OPENS
+---------------------------------------------------------
+GitHub computes `closingIssuesReferences` asynchronously after a pull request
+is opened. Measured on bucket pull request #6814: read about ten seconds after
+it opened, the set held 46 of the 241 references the body carries, and this
+guard reported 194 false gaps. Minutes later the same read returned all 241. A
+single early read is therefore a race, and because this step re-runs only on
+`synchronize` the false failure would stay on the pull request permanently.
+
+So while the set is empty or still leaves open gaps, the guard re-reads it a
+bounded number of times (CLOSING_SET_SETTLE_ATTEMPTS, CLOSING_SET_SETTLE_SECONDS
+apart) and decides on the last read. A complete set passes on its first read
+with no wait. A genuinely incomplete list still fails, only later, and each
+re-read is logged so the wait is visible rather than silent.
+
 Run standalone (it self-reports when the pull-request shape is not a bucket):
   python3 .github/workflows/bucket-closing-list-guard.py
 """
@@ -96,6 +111,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -109,6 +125,21 @@ MIN_REASON_CHARS = 12
 # reported as a failure rather than quietly truncating the population, because a
 # truncated population and a clean one are the same string in the result.
 MAX_PAGES = 100
+
+# How long to let GitHub finish computing the closing set before deciding (see
+# "THE COMPUTED SET IS NOT READY WHEN THE PULL REQUEST OPENS" above). The
+# defaults bound the wait at about three minutes, and only an incomplete read
+# ever waits. Both are clamped so a bad override cannot make the step unbounded.
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.environ.get(name) or default)
+    except ValueError:
+        value = default
+    return min(max(value, low), high)
+
+
+SETTLE_ATTEMPTS = _env_int("CLOSING_SET_SETTLE_ATTEMPTS", 7, 1, 20)
+SETTLE_SECONDS = _env_int("CLOSING_SET_SETTLE_SECONDS", 30, 0, 120)
 
 EXCLUSION_HEADING = "Deliberately held open"
 
@@ -489,7 +520,34 @@ def main() -> int:
                   f"'- #N - why it stays open' (at least {MIN_REASON_CHARS} characters).")
             return 1
 
-        closing = closing_set(graphql, owner, name, number)
+        verdicts: dict[int, str] = {}
+        attempt = 0
+        while True:
+            attempt += 1
+            closing = closing_set(graphql, owner, name, number)
+            candidates = reconcile(claims, closing, set(excluded))
+
+            gaps: list[int] = []
+            dropped: dict[str, list[int]] = {"PR": [], "CLOSED": [], "MISSING": []}
+            for candidate in candidates:
+                if candidate == number:
+                    continue
+                if candidate not in verdicts:
+                    verdicts[candidate] = classify(api, repo, candidate)
+                verdict = verdicts[candidate]
+                if verdict == "OPEN":
+                    gaps.append(candidate)
+                else:
+                    dropped[verdict].append(candidate)
+
+            if (closing and not gaps) or attempt >= SETTLE_ATTEMPTS:
+                break
+            print(f"::notice::Closing-set read {attempt} of {SETTLE_ATTEMPTS}: "
+                  f"{len(closing)} reference(s), {len(gaps)} open gap(s). GitHub computes "
+                  "this set asynchronously after a pull request opens, so re-reading in "
+                  f"{SETTLE_SECONDS}s before deciding.")
+            time.sleep(SETTLE_SECONDS)
+
         if not closing:
             print(f"::error::NON-VACUITY: {len(claims)} issue(s) are claimed by a merged "
                   "member, but this pull request's computed closing set came back EMPTY. "
@@ -503,19 +561,6 @@ def main() -> int:
                   "currently closes nothing at all and every claimed issue would be left "
                   "open by a merge.")
             return 1
-
-        candidates = reconcile(claims, closing, set(excluded))
-
-        gaps: list[int] = []
-        dropped: dict[str, list[int]] = {"PR": [], "CLOSED": [], "MISSING": []}
-        for candidate in candidates:
-            if candidate == number:
-                continue
-            verdict = classify(api, repo, candidate)
-            if verdict == "OPEN":
-                gaps.append(candidate)
-            else:
-                dropped[verdict].append(candidate)
     except GuardError as error:
         print(f"::error::This guard could not read what it reconciles ({error}). That is "
               "failed rather than passed deliberately: a population it could not look at "
@@ -525,7 +570,7 @@ def main() -> int:
 
     summary = (f"{len(members)} merged member pull request(s), {len(claims)} issue(s) "
                f"claimed by 'Refs' or a soft reference, {len(closing)} in the computed closing set, "
-               f"{len(excluded)} explicitly held open")
+               f"{len(excluded)} explicitly held open, decided on closing-set read {attempt}")
     for kind, label in (("PR", "name a pull request, not an issue"),
                         ("CLOSED", "are already closed"),
                         ("MISSING", "do not resolve")):

@@ -59,6 +59,16 @@ internal sealed partial class BPlusLeafGrain
     private TaskCompletionSource? _replayRetainedSignal;
 
     /// <summary>
+    /// True while this activation's ordinary (not retained) replay is parked
+    /// in the replay permit queue. A caller that joins the barrier while it is
+    /// set is refused fast (issue #6523).
+    /// </summary>
+    private bool _replayParkedForPermit;
+
+    /// <summary>Test-only: whether this activation's replay is parked in the permit queue.</summary>
+    internal bool ReplayParkedForPermitForTest => _replayParkedForPermit;
+
+    /// <summary>
     /// Set when this activation's retained replay aged out, so the barrier's
     /// refusal handling does not report the refusal its callers already had.
     /// </summary>
@@ -171,39 +181,49 @@ internal sealed partial class BPlusLeafGrain
             try
             {
                 var wait = gate.WaitAsync(expiry.Token);
+                Interlocked.Increment(ref _queuedInteractiveReplayWaiters);
                 try
                 {
-                    EnterReplayRetention(refusal);
-                    if (Volatile.Read(ref RetainedReplayFaultForTest) is { } fault)
-                        throw fault;
-
-                    // Advisory (#5877 DT2): its order against the gate does not
-                    // matter, only that a retained replay declares at all.
-                    await DeclareReplayDemandAsync(options);
-                }
-                catch
-                {
-                    // The wait already holds a gate position. Withdraw it, and
-                    // return the permit if it was granted meanwhile, so a fault
-                    // here strands nothing.
-                    expiry.Cancel();
                     try
                     {
-                        await wait.ConfigureAwait(true);
-                        gate.Release();
+                        EnterReplayRetention(refusal);
+                        if (Volatile.Read(ref RetainedReplayFaultForTest) is { } fault)
+                            throw fault;
+
+                        // Advisory (#5877 DT2): its order against the gate does not
+                        // matter, only that a retained replay declares at all.
+                        await DeclareReplayDemandAsync(options);
                     }
-                    catch (OperationCanceledException)
+                    catch
                     {
+                        // The wait already holds a gate position. Withdraw it, and
+                        // return the permit if it was granted meanwhile, so a fault
+                        // here strands nothing.
+                        expiry.Cancel();
+                        try
+                        {
+                            await wait.ConfigureAwait(true);
+                            gate.Release();
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+
+                        throw;
                     }
 
-                    throw;
+                    await wait.ConfigureAwait(true);
                 }
-
-                await wait.ConfigureAwait(true);
+                finally
+                {
+                    // A retained wait is Interactive work (issue #6596): Bulk
+                    // waits yield their permits to it while it is pending.
+                    Interlocked.Decrement(ref _queuedInteractiveReplayWaiters);
+                }
             }
             catch (OperationCanceledException)
             {
-                RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled, retained: true);
+                RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled, excludeFromWaitMean: true);
                 if (cancellationToken.IsCancellationRequested)
                     throw;
 
@@ -215,7 +235,7 @@ internal sealed partial class BPlusLeafGrain
                 throw refusal.Create();
             }
 
-            RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitAcquired, retained: true);
+            RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitAcquired, excludeFromWaitMean: true);
         }
         finally
         {

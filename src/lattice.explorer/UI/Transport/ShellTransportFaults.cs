@@ -16,6 +16,7 @@ namespace Orleans.Lattice.Explorer.UI.Transport;
 ///   <item><term>InvalidArgument</term><description><see cref="ArgumentException"/>.</description></item>
 ///   <item><term>OutOfRange</term><description><see cref="ArgumentOutOfRangeException"/>.</description></item>
 ///   <item><term>NotFound</term><description><see cref="KeyNotFoundException"/>, unless the adapter names a facade-specific type (tenancy, telemetry).</description></item>
+///   <item><term>ResourceExhausted for a storage back-pressure shed</term><description><see cref="ShellTransportException"/> with <see cref="ShellTransportException.IsTransient"/> set - the server asked for a short backoff, and no cap was reached.</description></item>
 ///   <item><term>AlreadyExists, FailedPrecondition, ResourceExhausted</term><description><see cref="InvalidOperationException"/>, unless the adapter names a facade-specific type (tenancy).</description></item>
 ///   <item><term>Unimplemented</term><description><see cref="NotSupportedException"/> - the cluster does not serve this facade or verb.</description></item>
 ///   <item><term>Unavailable, DeadlineExceeded, Aborted</term><description><see cref="ShellTransportException"/> with <see cref="ShellTransportException.IsTransient"/> set.</description></item>
@@ -52,6 +53,8 @@ internal static class ShellTransportFaults
             StatusCode.InvalidArgument => new ArgumentException(detail, exception),
             StatusCode.OutOfRange => new ArgumentOutOfRangeException(detail, exception),
             StatusCode.NotFound => new KeyNotFoundException(detail, exception),
+            StatusCode.ResourceExhausted when IsBackPressure(exception) =>
+                new ShellTransportException(detail, isTransient: true, exception),
             StatusCode.AlreadyExists or StatusCode.FailedPrecondition or StatusCode.ResourceExhausted =>
                 new InvalidOperationException(detail, exception),
             StatusCode.Unimplemented => new NotSupportedException(detail, exception),
@@ -75,6 +78,25 @@ internal static class ShellTransportFaults
         var detail = exception.Status.Detail;
         return string.IsNullOrWhiteSpace(detail) ? DefaultMessage(exception.StatusCode) : detail;
     }
+
+    /// <summary>
+    /// Whether a <see cref="StatusCode.ResourceExhausted"/> fault is a storage
+    /// back-pressure shed (the tree or store was busy and refused the call, asking
+    /// for a short backoff) rather than a reached cap. Every binding answers a shed
+    /// with a fixed detail naming "storage back-pressure" and no quota trailers,
+    /// while a cap refusal always carries the breached dimension as a trailer.
+    /// </summary>
+    /// <param name="exception">The transport fault.</param>
+    /// <returns><see langword="true"/> for a back-pressure shed.</returns>
+    internal static bool IsBackPressure(RpcException exception) =>
+        exception.StatusCode == StatusCode.ResourceExhausted
+        && exception.Trailers.Get(QuotaDimensionTrailer) is null
+        && exception.Status.Detail is { } detail
+        && detail.Contains(BackPressureMarker, StringComparison.Ordinal);
+
+    private const string QuotaDimensionTrailer = "lattice-quota-dimension";
+
+    private const string BackPressureMarker = "(storage back-pressure)";
 
     private static string DefaultMessage(StatusCode statusCode) => statusCode switch
     {

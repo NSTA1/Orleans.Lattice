@@ -153,7 +153,17 @@ internal sealed partial class LatticeGrain
     /// once open, a cursor pages without consulting the signal.
     /// </para>
     /// <para>
-    /// After the saturation shed below, the open runs these steps in order:
+    /// <b>The open is deferred and bounded (issue #6446).</b> After the
+    /// saturation shed, this call only admits the cursor: it hands the spec to
+    /// the cursor grain (<see cref="ILatticeCursorGrain.BeginSnapshotOpenAsync"/>),
+    /// which prepares the coordinate in the background through
+    /// <see cref="ISystemLattice.PrepareSnapshotCoordinateAsync"/> and waits a
+    /// bounded interval for it. While the preparation is still pending, reads
+    /// return an empty page with <c>HasMore = true</c>, so every paging loop
+    /// keeps polling; a preparation fault (for example
+    /// <see cref="LatticeSnapshotReplayBudgetExceededException"/>) surfaces
+    /// once, from the open or from the next read. The preparation runs these
+    /// steps in order:
     /// </para>
     /// <list type="number">
     /// <item><description>
@@ -241,6 +251,44 @@ internal sealed partial class LatticeGrain
                 TreeId,
                 LatticeSaturationSource.SnapshotCursorOpen);
         }
+
+        // (#6446) Everything below the shed - the routing refresh, the gated
+        // per-shard baseline capture, the replay-budget gate and the registry
+        // snapshot - is unbounded in the tree's width and in the load on its
+        // shard roots, so running it inside this call let the open overrun the
+        // caller's response timeout under back-pressure. The open now only
+        // admits the cursor: the cursor grain prepares the coordinate in the
+        //         background (through PrepareSnapshotCoordinateAsync), and reads issued
+                // before it completes return empty pages with HasMore = true. The caller's decision-gate scope travels with the
+        // request explicitly, because the background prepare does not run inside
+        // this call's RequestContext.
+        var gateToken = SnapshotDecisionGateContext.Current;
+        var cursorId = Guid.NewGuid().ToString("N");
+        var cursor = grainFactory.GetGrain<ILatticeCursorGrain>(BuildCursorKey(cursorId));
+        await cursor.BeginSnapshotOpenAsync(TreeId, new LatticeCursorSpec
+        {
+            Kind = kind,
+            StartInclusive = startInclusive,
+            EndExclusive = endExclusive,
+            Reverse = reverse,
+            PointInTime = true,
+            ZeroObservableWrites = true,
+            Predicate = predicate,
+        }, gateToken);
+        return cursorId;
+    }
+
+    /// <summary>
+    /// (#6446) Builds the frozen <see cref="LatticeSnapshotCoordinate"/> a
+    /// snapshot cursor serves from: refreshes the routing map, captures every
+    /// shard's gated baseline, applies the
+    /// <see cref="LatticeOptions.MaxSnapshotReplayEntries"/> gate and anchors
+    /// the registry snapshot. Runs on behalf of a cursor grain's deferred open,
+    /// never inside the caller's open call.
+    /// </summary>
+    private async Task<LatticeSnapshotCoordinate> PrepareSnapshotCoordinateCoreAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Capture the routing map fresh from the registry (force-refresh)
         // rather than trusting this activation's cached map. A snapshot is a
@@ -374,19 +422,25 @@ internal sealed partial class LatticeGrain
             PhysicalTreeId = physicalTreeId,
         };
 
-        var cursorId = Guid.NewGuid().ToString("N");
-        var cursor = grainFactory.GetGrain<ILatticeCursorGrain>(BuildCursorKey(cursorId));
-        await cursor.OpenSnapshotAsync(TreeId, new LatticeCursorSpec
+        return coordinate;
+    }
+
+    /// <inheritdoc />
+    async Task<LatticeSnapshotCoordinate> ISystemLattice.PrepareSnapshotCoordinateAsync(
+        Guid? gateToken,
+        CancellationToken cancellationToken)
+    {
+        EnsureInternalOrigin(LatticeOperation.Read);
+        ThrowIfSystemTree();
+        if (gateToken is { } token)
         {
-            Kind = kind,
-            StartInclusive = startInclusive,
-            EndExclusive = endExclusive,
-            Reverse = reverse,
-            PointInTime = true,
-            ZeroObservableWrites = true,
-            Predicate = predicate,
-        }, coordinate);
-        return cursorId;
+            using (SnapshotDecisionGateContext.With(token))
+            {
+                return await PrepareSnapshotCoordinateCoreAsync(cancellationToken);
+            }
+        }
+
+        return await PrepareSnapshotCoordinateCoreAsync(cancellationToken);
     }
 
     /// <summary>

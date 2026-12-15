@@ -31,6 +31,7 @@ internal sealed partial class WalShardGrain
             lock (_stateGate)
             {
                 ResetReadZonesLocked();
+                ResetReadCacheLocked();
             }
             try
             {

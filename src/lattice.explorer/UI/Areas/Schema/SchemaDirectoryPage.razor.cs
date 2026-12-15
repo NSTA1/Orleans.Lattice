@@ -58,7 +58,8 @@ public partial class SchemaDirectoryPage
             }
 
             var governed = _read.Governed.Count();
-            return $"{SchemaFormat.Count(governed, "tree")} of {SchemaFormat.Count(_read.TreeCount, "tree")} under schema. Read at {SchemaFormat.Time(_read.ReadAt)}.";
+            var line = $"{SchemaFormat.Count(governed, "tree")} of {SchemaFormat.Count(_read.TreeCount, "tree")} under schema. Read at {SchemaFormat.Time(_read.ReadAt)}.";
+            return _read.Pending > 0 ? $"{line} Still reading {SchemaFormat.Count(_read.Pending, "tree")}." : line;
         }
     }
 
@@ -162,7 +163,31 @@ public partial class SchemaDirectoryPage
         _error = null;
         try
         {
-            var read = await Directory.GetAsync(refresh, _lifetime.Token);
+            // #6701: rows are shown as each tree is read, so one slow tree does not hold
+            // every other behind the skeleton. A full listing already on screen is kept
+            // until the new one completes rather than shrunk to the rows read so far.
+            // #6713: at most one render is queued per load; a snapshot published while
+            // one is queued replaces the one it would have shown.
+            SchemaDirectoryRead? latest = null;
+            var queued = 0;
+            var read = await Directory.GetAsync(refresh, _lifetime.Token, partial =>
+            {
+                Volatile.Write(ref latest, partial);
+                if (Interlocked.Exchange(ref queued, 1) == 0)
+                {
+                    _ = InvokeAsync(() =>
+                    {
+                        Volatile.Write(ref queued, 0);
+                        var shown = Volatile.Read(ref latest);
+                        if (shown is not null && IsCurrent(caller, generation) && (_read is null || _read.Pending > 0))
+                        {
+                            _read = shown;
+                            Project();
+                            StateHasChanged();
+                        }
+                    });
+                }
+            });
             if (IsCurrent(caller, generation))
             {
                 _read = read;

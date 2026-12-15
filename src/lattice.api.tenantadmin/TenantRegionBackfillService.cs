@@ -257,8 +257,32 @@ internal sealed class TenantRegionBackfillService(
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Returns every tree owned by <paramref name="tenant"/> that is not enrolled
+    /// for replication, ordinally sorted. Replication backfill copies only enrolled
+    /// trees, so these are the trees a drain would strand once every region
+    /// holding them has drained. Only the tenant's own trees are inspected.
+    /// </summary>
+    internal async Task<IReadOnlyList<string>> GetUnenrolledTenantTreesAsync(
+        TenantId tenant, CancellationToken cancellationToken)
+    {
+        var (_, unenrolled) = await GetTenantTreesCoreAsync(tenant, stopAtFirstUnenrolled: false, cancellationToken)
+            .ConfigureAwait(false);
+        return unenrolled is null ? [] : unenrolled;
+    }
+
     private async Task<(List<string> Trees, string? StallReason)> GetTenantTreesAsync(
         TenantId tenant, CancellationToken cancellationToken)
+    {
+        var (trees, unenrolled) = await GetTenantTreesCoreAsync(tenant, stopAtFirstUnenrolled: true, cancellationToken)
+            .ConfigureAwait(false);
+        return unenrolled is { Count: > 0 }
+            ? (trees, $"Tenant tree '{unenrolled[0]}' is not enrolled for replication in this region.")
+            : (trees, null);
+    }
+
+    private async Task<(List<string> Trees, List<string>? Unenrolled)> GetTenantTreesCoreAsync(
+        TenantId tenant, bool stopAtFirstUnenrolled, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var latticeRegistry = grainFactory.GetLatticeRegistry();
@@ -338,24 +362,33 @@ internal sealed class TenantRegionBackfillService(
         }
 
         var trees = treeSet.Order(StringComparer.Ordinal).ToList();
+        List<string>? unenrolled = null;
         foreach (var treeId in trees)
         {
-            var enrolled = replicationContext is not null
-                ? replicationContext.ResolveMergeMode(treeId) is not null
-                : replicationTrees is not null
-                    ? replicationTrees.TryGetValue(treeId, out var status)
-                        && status.Enabled
-                        && !status.Ambiguous
-                        && status.Mode is not null
-                    : replicationOptions?.Get(treeId).ReplicatedTrees?.ContainsKey(treeId) == true;
-            if (!enrolled)
+            if (!IsEnrolled(treeId, replicationTrees))
             {
-                return (trees, $"Tenant tree '{treeId}' is not enrolled for replication in this region.");
+                if (stopAtFirstUnenrolled)
+                {
+                    return (trees, [treeId]);
+                }
+
+                (unenrolled ??= []).Add(treeId);
             }
         }
 
-        return (trees, null);
+        return (trees, unenrolled);
     }
+
+    private bool IsEnrolled(
+        string treeId, IReadOnlyDictionary<string, LatticeReplicationTreeStatus>? replicationTrees)
+        => replicationContext is not null
+            ? replicationContext.ResolveMergeMode(treeId) is not null
+            : replicationTrees is not null
+                ? replicationTrees.TryGetValue(treeId, out var status)
+                    && status.Enabled
+                    && !status.Ambiguous
+                    && status.Mode is not null
+                : replicationOptions?.Get(treeId).ReplicatedTrees?.ContainsKey(treeId) == true;
 
     private async Task<bool> ReplayParkedTenantEntriesAsync(string treeId, CancellationToken cancellationToken)
     {

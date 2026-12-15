@@ -63,14 +63,15 @@ public sealed class LatticeWalGcEmptyWalZeroPinTests
     /// <paramref name="offset"/> is <see langword="null"/> the offset plane is
     /// unreachable, so no consumer is proven abstained.
     /// </summary>
-    private static LatticeWalGc Gc(IWalStorageProvider provider, IWalCursorRegistry registry, string consumer, long? offset)
+    private static LatticeWalGc Gc(IWalStorageProvider provider, IWalCursorRegistry registry, string consumer, long? offset, TimeProvider? time = null)
         => Gc(
             provider,
             registry,
             new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal) { [consumer] = HybridLogicalClock.Zero },
             offset is { } reported
                 ? new Dictionary<string, long>(StringComparer.Ordinal) { [consumer] = reported }
-                : null);
+                : null,
+            time);
 
     /// <summary>
     /// Builds a GC over an explicit pin population. A <see langword="null"/>
@@ -80,7 +81,8 @@ public sealed class LatticeWalGcEmptyWalZeroPinTests
         IWalStorageProvider provider,
         IWalCursorRegistry registry,
         Dictionary<string, HybridLogicalClock> pins,
-        Dictionary<string, long>? offsets)
+        Dictionary<string, long>? offsets,
+        TimeProvider? time = null)
     {
         var sc = new ServiceCollection();
         sc.AddSingleton(provider);
@@ -100,7 +102,7 @@ public sealed class LatticeWalGcEmptyWalZeroPinTests
         factory.GetGrain<IWalMaterialiserPinGrain>(Arg.Any<string>()).Returns(pinGrain);
         sc.AddSingleton(factory);
 
-        return new LatticeWalGc(sc.BuildServiceProvider(), registry, Monitor());
+        return new LatticeWalGc(sc.BuildServiceProvider(), registry, Monitor(), time);
     }
 
     private static async Task<IWalCursorRegistry> RegistryWithShipperAsync()
@@ -198,6 +200,104 @@ public sealed class LatticeWalGcEmptyWalZeroPinTests
     }
 
     [Test]
+    public async Task RunOnceAsync_reads_each_partition_head_once_per_pass_when_proving_the_wal_empty()
+    {
+        // The pass-start head read already proves the partition empty, so the
+        // empty-WAL rule must reuse it rather than issue a second storage read.
+        var provider = new HeadCountingWalStorageProvider(new InMemoryWalStorageProvider());
+        var gc = Gc(provider, await RegistryWithShipperAsync(), NeverWrittenLeafConsumer, offset: -1);
+
+        var report = await gc.RunOnceAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.BlockingConsumerId, Is.Null,
+                "Precondition: the reused head read must still prove the partition empty.");
+            Assert.That(provider.HeadReads, Is.EqualTo(1),
+                "One head read per partition per pass; a second read is redundant storage load.");
+        });
+    }
+
+    [Test]
+    public async Task RunOnceAsync_does_not_reread_the_head_of_a_partition_confirmed_empty_by_two_passes()
+    {
+        // Issue #6790: once two consecutive passes read the same empty head, the
+        // empty-WAL rule reuses it instead of re-reading the head on every pass.
+        var provider = new HeadCountingWalStorageProvider(new InMemoryWalStorageProvider());
+        var gc = Gc(provider, await RegistryWithShipperAsync(), NeverWrittenLeafConsumer, offset: -1);
+
+        await gc.RunOnceAsync(Tree);
+        await gc.RunOnceAsync(Tree);
+        var readsAfterConfirm = provider.HeadReads;
+        var report = await gc.RunOnceAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(readsAfterConfirm, Is.GreaterThan(0), "Precondition: the first two passes read the head.");
+            Assert.That(report.BlockingConsumerId, Is.Null, "The confirmed empty head still proves the partition empty.");
+            Assert.That(provider.HeadReads, Is.EqualTo(readsAfterConfirm),
+                "A partition confirmed empty must not have its head re-read by the empty-WAL rule.");
+        });
+    }
+
+    [Test]
+    public async Task RunOnceAsync_reads_each_partition_head_once_per_pass_on_a_written_wal()
+    {
+        var inner = new InMemoryWalStorageProvider();
+        await inner.AppendBatchAsync(Tree, 0, new[] { Entry(0, Hlc(10)), Entry(1, Hlc(20)) }, CancellationToken.None);
+        var provider = new HeadCountingWalStorageProvider(inner);
+        var gc = Gc(provider, await RegistryWithShipperAsync(), NeverWrittenLeafConsumer, offset: -1);
+
+        var report = await gc.RunOnceAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.BlockingConsumerId, Is.EqualTo(NeverWrittenLeafConsumer));
+            Assert.That(provider.HeadReads, Is.EqualTo(1),
+                "One head read per partition per pass; a second read is redundant storage load.");
+        });
+    }
+
+    [Test]
+    public async Task RunOnceAsync_an_append_after_a_confirmed_empty_head_is_retained_and_reported_once_the_cache_expires()
+    {
+        // The safety half of the cache above: a confirmed "empty" made stale by
+        // an append must never let the entry be trimmed, and the pin is reported
+        // again no later than the cache's expiry.
+        var time = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var inner = new InMemoryWalStorageProvider();
+        var provider = new HeadCountingWalStorageProvider(inner);
+        var gc = Gc(provider, await RegistryWithShipperAsync(), NeverWrittenLeafConsumer, offset: -1, time);
+        await gc.RunOnceAsync(Tree);
+        await gc.RunOnceAsync(Tree);
+
+        await inner.AppendBatchAsync(Tree, 0, new[] { Entry(0, Hlc(10)) }, CancellationToken.None);
+
+        var stale = await gc.RunOnceAsync(Tree);
+        time.Advance(LatticeWalGc.TrimStopCacheMaxAge + TimeSpan.FromSeconds(1));
+        var fresh = await gc.RunOnceAsync(Tree);
+        var lowest = await inner.GetLowestOffsetAsync(Tree, 0, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stale.EntriesTrimmed + fresh.EntriesTrimmed, Is.EqualTo(0),
+                "The empty verdict is reporting-only; the pin must hold the trim throughout.");
+            Assert.That(lowest, Is.EqualTo(0));
+            Assert.That(fresh.BlockingConsumerId, Is.EqualTo(NeverWrittenLeafConsumer),
+                "Once the cached head expires the head is read afresh and the pin is reported.");
+        });
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
+    }
+
+    [Test]
     public async Task RunOnceAsync_zero_pin_not_proven_abstained_is_reported_even_on_an_empty_wal()
     {
         // The rule is scoped to consumers the offset plane PROVED abstained
@@ -248,5 +348,34 @@ public sealed class LatticeWalGcEmptyWalZeroPinTests
             Assert.That(report.BlockingConsumerIds, Is.EqualTo(new[] { silentConsumer }),
                 "Only the proven-abstained pin on the empty partition is left unreported.");
         });
+    }
+
+    /// <summary>Counts head reads; everything else delegates verbatim.</summary>
+    private sealed class HeadCountingWalStorageProvider(IWalStorageProvider inner) : IWalStorageProvider
+    {
+        private int _headReads;
+
+        public int HeadReads => Volatile.Read(ref _headReads);
+
+        public Task AppendBatchAsync(
+            string treeId, int shardIndex, IReadOnlyList<WalEntry> entries, CancellationToken cancellationToken)
+            => inner.AppendBatchAsync(treeId, shardIndex, entries, cancellationToken);
+
+        public IAsyncEnumerable<WalEntry> ReadAsync(
+            string treeId, int shardIndex, long fromOffsetExclusive, int maxEntries, CancellationToken cancellationToken)
+            => inner.ReadAsync(treeId, shardIndex, fromOffsetExclusive, maxEntries, cancellationToken);
+
+        public Task<long> GetHighestOffsetAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _headReads);
+            return inner.GetHighestOffsetAsync(treeId, shardIndex, cancellationToken);
+        }
+
+        public Task<long> GetLowestOffsetAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
+            => inner.GetLowestOffsetAsync(treeId, shardIndex, cancellationToken);
+
+        public Task TrimAsync(
+            string treeId, int shardIndex, long throughOffsetInclusive, CancellationToken cancellationToken)
+            => inner.TrimAsync(treeId, shardIndex, throughOffsetInclusive, cancellationToken);
     }
 }

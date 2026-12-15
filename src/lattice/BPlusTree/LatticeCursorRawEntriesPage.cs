@@ -24,4 +24,14 @@ internal sealed record LatticeCursorRawEntriesPage
     /// only after the cursor has been fully drained.
     /// </summary>
     [Id(1)] public required bool HasMore { get; init; }
+
+    /// <summary>
+    /// The last key the cursor scanned to produce this page, before the read-path
+    /// key filter removed any entries, or <see langword="null"/> when the page
+    /// scanned nothing (or the producing silo predates this field). A caller that
+    /// resumes with <see cref="ILatticeCursorGrain.NextRawEntriesAfterAsync"/>
+    /// passes it back so a page whose entries were all filtered out still
+    /// advances the drain.
+    /// </summary>
+    [Id(2)] public string? ContinuationKey { get; init; }
 }

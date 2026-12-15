@@ -47,6 +47,20 @@ internal sealed record TenancyFailure(TenancyFailureKind Kind, string Message)
     public bool IsRetryable => Kind == TenancyFailureKind.Unavailable;
 
     /// <summary>
+    /// Whether the cluster refused a residency change because draining would strand
+    /// tenant trees that are not enrolled for replication (#6411); only such a
+    /// refusal is offered the explicit override.
+    /// </summary>
+    public bool StrandsUnenrolledTrees { get; init; }
+
+    /// <summary>Whether <paramref name="exception"/> is the drain-strands-trees refusal, typed or carried over gRPC.</summary>
+    /// <param name="exception">The fault.</param>
+    internal static bool IsStrandingRefusal(Exception exception) =>
+        exception is TenantDrainStrandsTreesException
+        || (exception is InvalidOperationException invalid
+            && invalid.Message.StartsWith(TenantDrainStrandsTreesException.MessagePrefix, StringComparison.Ordinal));
+
+    /// <summary>
     /// Classifies <paramref name="exception"/>, or returns <see langword="null"/>
     /// for a cancellation, which is never shown.
     /// </summary>
@@ -66,6 +80,7 @@ internal sealed record TenancyFailure(TenancyFailureKind Kind, string Message)
             TenantLastAdminSubjectException => new(TenancyFailureKind.Refused,
                 "A tenant keeps at least one admin subject. Add the replacement before removing the last one."),
             TenantLastRegionException => new(TenancyFailureKind.Refused, "A tenant stays resident in at least one region."),
+            _ when IsStrandingRefusal(exception) => new(TenancyFailureKind.Refused, exception.Message) { StrandsUnenrolledTrees = true },
             TenantAccessConfinementException { Rule: TenantAccessConfinementRule.ForeignTenantGroup } => new(TenancyFailureKind.Refused, ForeignTenantGroupMessage),
             TenantAccessAdministrationDisabledException => new(TenancyFailureKind.Refused, DelegatedAccessOffMessage),
             TenantRegionNotAllowedException region => new(TenancyFailureKind.Refused,

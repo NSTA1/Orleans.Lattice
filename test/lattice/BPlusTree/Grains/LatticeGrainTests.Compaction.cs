@@ -84,4 +84,81 @@ public partial class LatticeGrainTests
 
         await compaction.Received(1).EnsureReminderAsync();
     }
+
+    // --- #6562: the compaction-reminder bootstrap must not gate the write ---
+
+    private static readonly TimeSpan NonBlockingCeiling = TimeSpan.FromSeconds(10);
+
+    [Test]
+    public async Task SetAsync_completes_while_compaction_reminder_ensure_never_completes()
+    {
+        const string treeId = "compaction-stalled-set";
+        var (grain, factory) = CreateGrain(treeId);
+        SetupShardRoot(factory);
+        var compaction = SetupCompactionGrain(factory, treeId);
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        compaction.EnsureReminderAsync().Returns(_ => stalled.Task);
+
+        var call = grain.SetAsync("k1", [1]);
+
+        var settled = await Task.WhenAny(call, Task.Delay(NonBlockingCeiling));
+        Assert.That(settled, Is.SameAs(call),
+            "A stalled compaction-grain activation must not hold the caller's write (#6562).");
+        await call;
+
+        stalled.SetResult();
+    }
+
+    [Test]
+    public async Task DeleteAsync_completes_while_compaction_reminder_ensure_never_completes()
+    {
+        const string treeId = "compaction-stalled-delete";
+        var (grain, factory) = CreateGrain(treeId);
+        SetupShardRoot(factory);
+        var compaction = SetupCompactionGrain(factory, treeId);
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        compaction.EnsureReminderAsync().Returns(_ => stalled.Task);
+
+        var call = grain.DeleteAsync("k1");
+
+        var settled = await Task.WhenAny(call, Task.Delay(NonBlockingCeiling));
+        Assert.That(settled, Is.SameAs(call),
+            "A stalled compaction-grain activation must not hold the caller's delete (#6562).");
+        await call;
+
+        stalled.SetResult();
+    }
+
+    [Test]
+    public async Task SetAsync_succeeds_when_compaction_reminder_ensure_fails_and_next_write_retries()
+    {
+        const string treeId = "compaction-failed-ensure";
+        var (grain, factory) = CreateGrain(treeId);
+        SetupShardRoot(factory);
+        var compaction = SetupCompactionGrain(factory, treeId);
+        compaction.EnsureReminderAsync()
+            .Returns(_ => Task.FromException(new TimeoutException("compaction grain stalled")));
+
+        await grain.SetAsync("k1", [1]);
+        await grain.SetAsync("k2", [2]);
+
+        await compaction.Received(2).EnsureReminderAsync();
+    }
+
+    [Test]
+    public async Task SetAsync_does_not_issue_a_second_ensure_while_one_is_in_flight()
+    {
+        const string treeId = "compaction-in-flight";
+        var (grain, factory) = CreateGrain(treeId);
+        SetupShardRoot(factory);
+        var compaction = SetupCompactionGrain(factory, treeId);
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        compaction.EnsureReminderAsync().Returns(_ => stalled.Task);
+
+        await grain.SetAsync("k1", [1]);
+        await grain.SetAsync("k2", [2]);
+
+        await compaction.Received(1).EnsureReminderAsync();
+        stalled.SetResult();
+    }
 }

@@ -30,7 +30,20 @@ public sealed partial class AzureTableWalStorageProvider
     /// re-read for its routing-only projection.
     /// </para>
     /// </remarks>
-    public async IAsyncEnumerable<WalEntry> ReadFilteredAsync(
+    public IAsyncEnumerable<WalEntry> ReadFilteredAsync(
+        string treeId,
+        int shardIndex,
+        long fromOffsetExclusive,
+        long toOffsetInclusive,
+        int maxEntries,
+        WalKeyFilter filter,
+        CancellationToken cancellationToken) =>
+        TranslateSaturatedReads(
+            ReadFilteredCoreAsync(treeId, shardIndex, fromOffsetExclusive, toOffsetInclusive, maxEntries, filter, cancellationToken),
+            treeId ?? string.Empty,
+            cancellationToken);
+
+    private async IAsyncEnumerable<WalEntry> ReadFilteredCoreAsync(
         string treeId,
         int shardIndex,
         long fromOffsetExclusive,

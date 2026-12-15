@@ -19,9 +19,37 @@ internal sealed record ExplorerLocation(
     /// <summary>The location before anything is known: Home, no stops.</summary>
     public static ExplorerLocation Initial { get; } = new(ExplorerAddress.Home, [], EntriesLoaded: false, TenancyActive: false);
 
+    /// <summary>
+    /// The current area's own answer, known before the whole directory has
+    /// answered: <see langword="null"/> when that area is hidden. Read only while
+    /// <see cref="RoutedLoaded"/> and not <see cref="EntriesLoaded"/>.
+    /// </summary>
+    public ExplorerAreaEntry? RoutedEntry { get; init; }
+
+    /// <summary>Whether the current area has answered for itself, so its page need not wait for every other area.</summary>
+    public bool RoutedLoaded { get; init; }
+
+    /// <summary>Whether the current area's entry is known: the whole directory has answered, or the current area has.</summary>
+    public bool CurrentLoaded => EntriesLoaded || RoutedLoaded;
+
     /// <summary>The entry of the current area, or <see langword="null"/> at Home or when the area is not shown.</summary>
-    public ExplorerAreaEntry? CurrentEntry =>
-        Address.Area is { } key ? Entries.FirstOrDefault(entry => string.Equals(entry.Area.Key, key, StringComparison.Ordinal)) : null;
+    public ExplorerAreaEntry? CurrentEntry
+    {
+        get
+        {
+            if (Address.Area is not { } key)
+            {
+                return null;
+            }
+
+            if (!EntriesLoaded && RoutedLoaded)
+            {
+                return RoutedEntry is { } routed && string.Equals(routed.Area.Key, key, StringComparison.Ordinal) ? routed : null;
+            }
+
+            return Entries.FirstOrDefault(entry => string.Equals(entry.Area.Key, key, StringComparison.Ordinal));
+        }
+    }
 
     /// <summary>
     /// Whether the directory shows the area keyed <paramref name="areaKey"/> as openable now.

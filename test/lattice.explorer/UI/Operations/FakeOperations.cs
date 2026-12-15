@@ -28,6 +28,9 @@ internal abstract class FakeOperations(string kind) : ILatticeOperations
     /// <summary>When set, every start waits for this task before it registers its operation.</summary>
     public Task? StartGate { get; set; }
 
+    /// <summary>When set, every status read waits for this task (or its cancellation) before it answers.</summary>
+    public Task? StatusGate { get; set; }
+
     /// <summary>When set, every cancel fails with this exception.</summary>
     public Exception? CancelFault { get; set; }
 
@@ -110,10 +113,15 @@ internal abstract class FakeOperations(string kind) : ILatticeOperations
         });
 
     /// <inheritdoc />
-    public Task<LatticeOperationStatus?> GetOperationStatusAsync(string operationId, CancellationToken cancellationToken = default)
+    public async Task<LatticeOperationStatus?> GetOperationStatusAsync(string operationId, CancellationToken cancellationToken = default)
     {
         Calls.Add((nameof(GetOperationStatusAsync), operationId));
-        return Task.FromResult(Statuses.GetValueOrDefault(operationId));
+        if (StatusGate is { } gate)
+        {
+            await gate.WaitAsync(cancellationToken);
+        }
+
+        return Statuses.GetValueOrDefault(operationId);
     }
 
     /// <inheritdoc />

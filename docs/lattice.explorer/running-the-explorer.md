@@ -226,6 +226,11 @@ under a subpath it is the first middleware inside the isolated branch.
 | `Referrer-Policy` | `no-referrer` | Avoids leaking tree, key, tenant or subject context in a referrer. |
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), interest-cohort=()` | Disables browser features the console does not use. |
 
+A rendered console page also carries a second `Content-Security-Policy:
+frame-ancestors 'self'` header, which Blazor's interactive-server endpoint adds.
+Browsers enforce every policy a response carries, so the page still refuses all
+framing.
+
 The middleware sets a header only when it is absent already. A host that maps the
 Explorer on an endpoint builder that is not also the ASP.NET middleware pipeline
 is refused at startup, because the console would otherwise be served without its

@@ -49,4 +49,25 @@ public partial class TreeResizeGrainTests
         });
         await h.GrainFactory.GetGrain<ITreeSnapshotGrain>(TreeId).DidNotReceive().AbortAsync(Arg.Any<string>());
     }
+
+    [Test]
+    public async Task RunPendingUndoAsync_leaves_undo_pending_when_bootstrap_fence_read_times_out()
+    {
+        var h = CreateUndoHarness(ResizePhase.Snapshot);
+        await h.Grain.RequestUndoAsync();
+        var timeout = new TimeoutException("Response did not arrive on time");
+        h.GrainFactory.GetLatticeRegistry().GetEntryAsync(TreeId).ThrowsAsync(timeout);
+
+        var actual = Assert.ThrowsAsync<TimeoutException>(() => h.Grain.RunPendingUndoAsync());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(actual, Is.SameAs(timeout));
+            Assert.That(h.Intent.State.RequestedOperationId, Is.EqualTo(UndoSnapshotSuffix),
+                "an unreadable fence is transient; withdrawing the accepted undo stalls the resize for good");
+            Assert.That(h.Intent.State.FailedOperationId, Is.Null);
+            Assert.That(h.State.State.InProgress, Is.True);
+        });
+        await h.GrainFactory.GetGrain<ITreeSnapshotGrain>(TreeId).DidNotReceive().AbortAsync(Arg.Any<string>());
+    }
 }

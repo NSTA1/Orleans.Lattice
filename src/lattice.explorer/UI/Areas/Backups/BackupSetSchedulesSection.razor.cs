@@ -26,6 +26,8 @@ public partial class BackupSetSchedulesSection : IDisposable
     private const string AllTrees = "all";
     private const string NotServedSetRestore = "This connection does not serve restoring a whole set.";
 
+    private const string NotRevertableMember = "the restore did not report the copy it replaced, so it cannot be reverted";
+
     private static readonly IReadOnlyList<LtSelectOption> MembershipOptions =
     [
         new(NamedTrees, "Named trees"),
@@ -785,6 +787,12 @@ public partial class BackupSetSchedulesSection : IDisposable
             {
                 if (restore.Reverted.Contains(result.TargetTreeId))
                 {
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(result.PreviousPhysicalTreeId))
+                {
+                    restore.Failures[result.TargetTreeId] = NotRevertableMember;
                     continue;
                 }
 

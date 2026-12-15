@@ -114,14 +114,37 @@ internal sealed partial class ViewMaintainerGrain
             await WithdrawReadRegistrationAsync(readLog);
         }
 
-        var highestDeletedGeneration = await DeleteBackingGenerationsAsync(cancellationToken);
+        if (state.State.Decommissioned)
+        {
+            // A completed decommission already deleted every backing generation and
+            // reset the checkpoint; this is a retry whose earlier attempt finished
+            // after its caller timed out (#6687). Re-deleting those trees on a fresh
+            // activation re-runs the slowest step of the teardown, which under
+            // storage back-pressure outlived every retry's call timeout (#6710).
+            // The releases above are cheap and idempotent, so they still run.
+            logger.LogInformation("View '{ViewName}' was already decommissioned; skipping backing-tree deletion.", ViewName);
+            this.DeactivateOnIdle();
+            return;
+        }
+
+        var (highestDeletedGeneration, reclaimedFloor) = await DeleteBackingGenerationsAsync(cancellationToken);
 
         // Reset the durable checkpoint so a future view re-created under the same
         // name starts from a clean slate. The active generation is advanced past
         // every generation just soft-deleted: a deleted tree id is permanently
         // inaccessible, so a re-created view must address a fresh, never-used
-        // generation rather than inheriting the dead generation 0.
-        state.State = new ViewCheckpointState { ActiveGeneration = highestDeletedGeneration + 1 };
+        // generation rather than inheriting the dead generation 0. The reclaimed
+        // floor is carried forward so a re-issued decommission (the factory retries
+        // one that outlived its call timeout, #6687) deletes only the generations
+        // still outstanding instead of every already-deleted tree again (#6710).
+        state.State = new ViewCheckpointState
+        {
+            ActiveGeneration = highestDeletedGeneration + 1,
+            ReclaimedGenerationFloor = reclaimedFloor,
+            // Only a teardown that deleted every generation is complete; a failed
+            // delete leaves the floor at it so a retry re-attempts it.
+            Decommissioned = reclaimedFloor > highestDeletedGeneration,
+        };
         await state.WriteStateAsync();
 
         _shipViewSuppressed = false;
@@ -185,18 +208,27 @@ internal sealed partial class ViewMaintainerGrain
     /// has not reached yet, or one an earlier release only emptied, still holds
     /// shard state). The generation-0 legacy <c>view-{name}</c> tree is always included,
     /// as is the next (shadow) generation an interrupted rebuild may have left behind.
-    /// Returns the highest generation number that was deleted, so the caller can
-    /// advance the checkpoint past it.
+    /// Generations below the durable reclaimed floor were already handed to tree
+    /// deletion and are skipped. Returns the highest generation number addressed,
+    /// so the caller can advance the checkpoint past it, and the new reclaimed
+    /// floor: the lowest generation whose delete failed, or one past the highest
+    /// when every delete succeeded.
     /// </summary>
-    private async Task<long> DeleteBackingGenerationsAsync(CancellationToken cancellationToken)
+    private async Task<(long HighestGeneration, long ReclaimedFloor)> DeleteBackingGenerationsAsync(CancellationToken cancellationToken)
     {
+        // Every generation below the durable reclaimed floor has already been
+        // handed to tree deletion (by the reclaim sweep or an earlier decommission),
+        // so it is not deleted again. Re-deleting a tree already being torn down can
+        // absorb a whole call timeout under storage back-pressure, which made every
+        // retried decommission overrun its caller (#6710).
+        var floor = state.State.ReclaimedGenerationFloor ?? 0L;
         var generations = new HashSet<long>();
-        for (var generation = 0L; generation <= state.State.ActiveGeneration; generation++)
+        for (var generation = floor; generation <= state.State.ActiveGeneration; generation++)
         {
             generations.Add(generation);
         }
 
-        if (state.State.HasPendingReclaim)
+        if (state.State.HasPendingReclaim && state.State.PendingReclaimGeneration >= floor)
         {
             generations.Add(state.State.PendingReclaimGeneration);
         }
@@ -207,19 +239,53 @@ internal sealed partial class ViewMaintainerGrain
         // below would otherwise adopt it as the next view's live tree.
         generations.Add(state.State.ActiveGeneration + 1);
 
-        foreach (var generation in generations)
+        // Each generation is a distinct tree, so the deletes are issued together
+        // rather than one after another (issue #6529). A single DeleteTreeAsync can
+        // legitimately absorb several seconds (the tree-deletion grain observes its
+        // teardown before detaching it), and this runs inside the non-reentrant
+        // DecommissionAsync turn: serialising N generations summed those waits and
+        // a view that had rebuilt a few times outlived the caller's request timeout.
+        var ordered = new long[generations.Count];
+        generations.CopyTo(ordered);
+        Array.Sort(ordered);
+        var deletes = new Task<bool>[ordered.Length];
+        for (var i = 0; i < ordered.Length; i++)
         {
-            var tree = grainFactory.GetGrain<ILattice>(GenerationTreeId(generation));
-            try
+            deletes[i] = DeleteBackingGenerationAsync(ordered[i], cancellationToken);
+        }
+
+        await Task.WhenAll(deletes);
+
+        var highest = ordered[^1];
+
+        // The new floor is the lowest generation whose delete failed, so a retry
+        // re-attempts it and everything above it; when every delete succeeded it
+        // moves past the highest generation just deleted.
+        var reclaimedFloor = highest + 1;
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            if (!deletes[i].Result)
             {
-                await tree.DeleteTreeAsync(cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "View '{ViewName}' failed to delete backing generation {Generation} during decommission; continuing teardown.", ViewName, generation);
+                reclaimedFloor = ordered[i];
+                break;
             }
         }
 
-        return generations.Max();
+        return (highest, reclaimedFloor);
+    }
+
+    private async Task<bool> DeleteBackingGenerationAsync(long generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tree = grainFactory.GetGrain<ILattice>(GenerationTreeId(generation));
+            await tree.DeleteTreeAsync(cancellationToken);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "View '{ViewName}' failed to delete backing generation {Generation} during decommission; continuing teardown.", ViewName, generation);
+            return false;
+        }
     }
 }

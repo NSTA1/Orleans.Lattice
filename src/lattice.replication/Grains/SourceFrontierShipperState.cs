@@ -85,4 +85,14 @@ internal sealed class SourceFrontierShipperState
     /// </summary>
     [Id(10)]
     public bool DataAcknowledged { get; set; }
+
+    /// <summary>
+    /// The receiver lineage the bootstrap that settled the last re-seed installed,
+    /// or <see langword="null"/>. The move to it is that import's own replacement
+    /// of the peer's contents, not a gap, even when the acknowledgement reporting
+    /// it lands in a later tick or after a reactivation (#6538). Cleared by the
+    /// next lineage move and by a new re-seed.
+    /// </summary>
+    [Id(11)]
+    public Guid? SettledReseedLineage { get; set; }
 }

@@ -129,6 +129,25 @@ public sealed class DataImportDialogTests : DataTestContext
     }
 
     [Test]
+    public void Import_another_file_renders_a_fresh_file_input_so_the_same_file_can_be_chosen_again()
+    {
+        Client.WithTree(Tree, keys: 0);
+        Writer.TreeRights[Tree] = (true, true);
+        var cut = RenderAt("data/orders");
+        cut.WaitUntil(() => Button(cut, "Import..."));
+        Button(cut, "Import...").Click();
+        var first = cut.FindComponent<InputFile>().Instance;
+        cut.FindComponent<InputFile>().UploadFiles(InputFileContent.CreateFromText("{\"id\":\"a\"}\n", "orders.ndjson"));
+        cut.Find(".lt-data-import__form").Submit();
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-data-import").GetAttribute("data-lt-import-state"), Is.EqualTo("succeeded")));
+
+        Button(cut, "Import another file").Click();
+
+        cut.WaitUntil(() => Assert.That(cut.Find(".lt-data-import").GetAttribute("data-lt-import-state"), Is.EqualTo("choose")));
+        Assert.That(cut.FindComponent<InputFile>().Instance, Is.Not.SameAs(first), "the input that still holds the last file is replaced");
+    }
+
+    [Test]
     public void An_import_refuses_to_start_without_a_file_or_with_an_invalid_key()
     {
         Client.WithTree(Tree, keys: 0);

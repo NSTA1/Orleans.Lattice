@@ -153,11 +153,15 @@ internal static class BackupClusterOperation
                 : null;
     }
 
-    /// <summary>Whether a status is a finished point-in-time restore, which can be reverted.</summary>
+    /// <summary>
+    /// Whether a status is a finished point-in-time restore that can be reverted:
+    /// a shadow cutover whose result names the copy it replaced. A result that
+    /// does not name it cannot be reverted, so none is offered (fails closed).
+    /// </summary>
     /// <param name="status">The status.</param>
     /// <returns><see langword="true"/> when it can be reverted.</returns>
     public static bool CanRevert(LatticeOperationStatus status) =>
-        RestoreResult(status) is { Mode: LatticeRestoreMode.ShadowCutover };
+        RestoreResult(status) is { Mode: LatticeRestoreMode.ShadowCutover, PreviousPhysicalTreeId.Length: > 0 };
 
     /// <summary>A phase name in the area's words.</summary>
     /// <param name="phase">The phase name.</param>

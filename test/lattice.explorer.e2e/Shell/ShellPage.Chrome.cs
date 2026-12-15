@@ -145,8 +145,12 @@ public sealed partial class ShellPage
         var spine = await ReadSpineAsync();
         Assert.That(spine.CanOpen(area), Is.False, $"the spine offers '{area}' to this caller: {spine}");
 
+        // A fresh document draws its heading after its first render's server reads, which a
+        // contended estate can hold past Playwright's 5 s default (as ExpectHeadingAsync notes).
         await GotoAsync("/" + area);
-        await Expect(Heading).ToBeVisibleAsync();
-        await Expect(Content).ToContainTextAsync(new Regex($"{Regex.Escape(NotFoundHeading)}|Not available"));
+        await Expect(Heading).ToBeVisibleAsync(new() { Timeout = Journeys.PanelSettled.BoundMs });
+        await Expect(Content).ToContainTextAsync(
+            new Regex($"{Regex.Escape(NotFoundHeading)}|Not available"),
+            new() { Timeout = Journeys.PanelSettled.BoundMs });
     }
 }

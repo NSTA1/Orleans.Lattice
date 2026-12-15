@@ -100,7 +100,7 @@ public interface ILatticeCoordinatedRestoreEngine
     /// <exception cref="ArgumentException"><paramref name="shadowPhysicalTreeId"/> is <c>null</c> or empty.</exception>
     /// <exception cref="LatticeRestoreValidationException"><paramref name="shadowPhysicalTreeId"/> is not a restore shadow.</exception>
     /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to restore the owning target tree's scope.</exception>
-    /// <exception cref="InvalidOperationException">The shadow or owning tree refuses lifecycle work because a conflicting alias change or delete is in progress.</exception>
+    /// <exception cref="InvalidOperationException">The shadow or owning tree refuses lifecycle work because a conflicting alias change or delete is in progress, or the shadow is still in use: it is the owning tree's live physical tree, a running resize of the owning tree references it, or a snapshot of it is running.</exception>
     Task DeleteShadowAsync(
         string shadowPhysicalTreeId,
         CancellationToken cancellationToken = default);

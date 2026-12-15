@@ -89,6 +89,7 @@ public sealed class DerivedCopyOriginClusterIdIntegrationTests
         await AssertStampedAndShipEligibleAsync(HeldTree, held!, "mirrored");
         await AssertStampedAndShipEligibleAsync(HeldTree, held!, "routed");
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
     }
 
     /// <summary>

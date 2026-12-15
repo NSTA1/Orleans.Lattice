@@ -96,53 +96,17 @@ internal sealed partial class LatticeCursorGrain
     /// <inheritdoc />
     public async Task OpenSnapshotAsync(string treeId, LatticeCursorSpec spec, LatticeSnapshotCoordinate coordinate)
     {
-        ArgumentNullException.ThrowIfNull(treeId);
-        if (!spec.ZeroObservableWrites)
-        {
-            throw new ArgumentException(
-                "OpenSnapshotAsync requires a LatticeCursorSpec with ZeroObservableWrites = true.",
-                nameof(spec));
-        }
-        if (spec.Kind == LatticeCursorKind.DeleteRange)
-        {
-            throw new ArgumentException(
-                "Snapshot cursors are read-only; DeleteRange is not supported under ZeroObservableWrites.",
-                nameof(spec));
-        }
+        ValidateSnapshotSpec(treeId, spec);
 
         if (state.State.Phase == LatticeCursorPhase.NotStarted)
         {
-            var prevTreeId = state.State.TreeId;
-            var prevSpec = state.State.Spec;
-            var prevPhase = state.State.Phase;
-            var prevSnapshot = state.State.PointInTimeSnapshot;
-            var prevPinId = state.State.SnapshotPinId;
-            var prevCoord = state.State.SnapshotCoordinate;
-
-            state.State.TreeId = treeId;
-            state.State.Spec = spec;
-            state.State.Phase = LatticeCursorPhase.Open;
-            state.State.PointInTimeSnapshot = null;
-            state.State.SnapshotPinId = Guid.NewGuid();
-            state.State.SnapshotCoordinate = coordinate;
-
-            try
+            if (_pendingOpen is not null)
             {
-                await state.WriteStateAsync();
-            }
-            catch
-            {
-                state.State.TreeId = prevTreeId;
-                state.State.Spec = prevSpec;
-                state.State.Phase = prevPhase;
-                state.State.PointInTimeSnapshot = prevSnapshot;
-                state.State.SnapshotPinId = prevPinId;
-                state.State.SnapshotCoordinate = prevCoord;
-                throw;
+                throw new InvalidOperationException(
+                    $"Snapshot cursor '{CursorKey}' is already capturing its own coordinate.");
             }
 
-            await TryReportSnapshotPinAsync();
-            await SlideTtlAsync();
+            await ApplySnapshotOpenAsync(treeId, spec, coordinate);
             return;
         }
 
@@ -152,6 +116,68 @@ internal sealed partial class LatticeCursorGrain
         {
             throw new InvalidOperationException(
                 $"Snapshot cursor '{CursorKey}' is already open with a different specification or snapshot coordinate.");
+        }
+
+        await TryReportSnapshotPinAsync();
+        await SlideTtlAsync();
+    }
+
+    /// <summary>
+    /// Rejects a snapshot spec that is not zero-observable-writes or that asks
+    /// for a delete-range cursor.
+    /// </summary>
+    private static void ValidateSnapshotSpec(string treeId, LatticeCursorSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(treeId);
+        if (!spec.ZeroObservableWrites)
+        {
+            throw new ArgumentException(
+                "A snapshot open requires a LatticeCursorSpec with ZeroObservableWrites = true.",
+                nameof(spec));
+        }
+        if (spec.Kind == LatticeCursorKind.DeleteRange)
+        {
+            throw new ArgumentException(
+                "Snapshot cursors are read-only; DeleteRange is not supported under ZeroObservableWrites.",
+                nameof(spec));
+        }
+    }
+
+    /// <summary>
+    /// Transitions a not-started cursor to an open snapshot cursor against
+    /// <paramref name="coordinate"/>: persists the spec and coordinate (rolling
+    /// the in-memory state back when the write fails), reports the registry
+    /// entry, and slides the idle TTL.
+    /// </summary>
+    private async Task ApplySnapshotOpenAsync(string treeId, LatticeCursorSpec spec, LatticeSnapshotCoordinate coordinate)
+    {
+        var prevTreeId = state.State.TreeId;
+        var prevSpec = state.State.Spec;
+        var prevPhase = state.State.Phase;
+        var prevSnapshot = state.State.PointInTimeSnapshot;
+        var prevPinId = state.State.SnapshotPinId;
+        var prevCoord = state.State.SnapshotCoordinate;
+
+        state.State.TreeId = treeId;
+        state.State.Spec = spec;
+        state.State.Phase = LatticeCursorPhase.Open;
+        state.State.PointInTimeSnapshot = null;
+        state.State.SnapshotPinId = Guid.NewGuid();
+        state.State.SnapshotCoordinate = coordinate;
+
+        try
+        {
+            await state.WriteStateAsync();
+        }
+        catch
+        {
+            state.State.TreeId = prevTreeId;
+            state.State.Spec = prevSpec;
+            state.State.Phase = prevPhase;
+            state.State.PointInTimeSnapshot = prevSnapshot;
+            state.State.SnapshotPinId = prevPinId;
+            state.State.SnapshotCoordinate = prevCoord;
+            throw;
         }
 
         await TryReportSnapshotPinAsync();
@@ -246,21 +272,34 @@ internal sealed partial class LatticeCursorGrain
         // flag while persisting) has durable rows to reclaim here.
         if (!state.State.SnapshotBaselinePersisted) return;
 
+        // The per-shard clears are independent, so they fan out concurrently: a
+        // serial loop costs one storage round trip per shard inside the caller's
+        // close call, which overran the response timeout on 64-shard trees
+        // (issue #6375).
         var treeId = SnapshotLeafTreeId(coord);
+        var clears = new Task[coord.PerShardWalOffsets.Count];
+        var i = 0;
         foreach (var shardIndex in coord.PerShardWalOffsets.Keys)
         {
-            try
-            {
-                var baselineGrain = grainFactory.GetGrain<ISnapshotBaselineStorageGrain>(
-                    SnapshotLeafGrain.BuildBaselineKey(treeId, shardIndex, coord.SnapshotBaselineToken));
-                await baselineGrain.ClearAsync(default);
-            }
-            catch (Exception ex)
-            {
-                Logger.LogWarning(ex,
-                    "Snapshot cursor {CursorKey}: failed to delete frozen baseline for shard {ShardIndex}; the row is keyed by a per-open token and will be reclaimed by storage GC.",
-                    CursorKey, shardIndex);
-            }
+            clears[i++] = TryDeleteSnapshotBaselineAsync(treeId, shardIndex, coord.SnapshotBaselineToken);
+        }
+
+        await Task.WhenAll(clears);
+    }
+
+    private async Task TryDeleteSnapshotBaselineAsync(string treeId, int shardIndex, Guid token)
+    {
+        try
+        {
+            var baselineGrain = grainFactory.GetGrain<ISnapshotBaselineStorageGrain>(
+                SnapshotLeafGrain.BuildBaselineKey(treeId, shardIndex, token));
+            await baselineGrain.ClearAsync(default);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "Snapshot cursor {CursorKey}: failed to delete frozen baseline for shard {ShardIndex}; the row is keyed by a per-open token and will be reclaimed by storage GC.",
+                CursorKey, shardIndex);
         }
     }
 
@@ -480,7 +519,7 @@ internal sealed partial class LatticeCursorGrain
         await TryReportSnapshotPinAsync();
         await SlideTtlAsync();
 
-        return new LatticeCursorRawEntriesPage { Entries = collected, HasMore = hasMore };
+        return new LatticeCursorRawEntriesPage { Entries = collected, HasMore = hasMore, ContinuationKey = continuationKey };
     }
     /// <summary>
     /// Fans a snapshot key page out across every physical shard the snapshot

@@ -88,7 +88,7 @@ failure_modes:
     effect: "No data is captured."
     response: "Grant the required tree or backup operation and retry."
   - id: operation-runner-lost
-    signal: "Tracked operation status becomes Failed after the accepting silo is lost or stops heartbeating."
+    signal: "Tracked operation status becomes Failed after the accepting silo is lost, or stops heartbeating while its silo is no longer active or after cancellation was requested."
     effect: "The background backup is not resumed."
     response: "Start a new tracked operation with a fresh id after confirming the previous status."
   - id: surface-not-available

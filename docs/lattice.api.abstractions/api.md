@@ -2347,6 +2347,7 @@ Implemented by [`Orleans.Lattice.Api.TenantAdmin`](../lattice.api.tenantadmin/ap
 | `TenantCreationResult` | sealed record | The result of an explicit tenant-creation request. |
 | `TenantDeletionResult` | sealed record | The result of a tenant deletion. |
 | `TenantDescriptor` | sealed record | A compact, read-only description of a single tenant as surfaced by the tenant self-awareness facade (`ILatticeTenantSelfService`): the tenant id, its current lifecycle status, and whether it is the reserved legacy-adoption default tenant. |
+| `TenantDrainStrandsTreesException` | sealed class (exception) | Thrown when a residency change would drain an `Online` region while the tenant owns trees not enrolled for replication; names the stranded trees. |
 | `TenantEffectivePermissions` | sealed record | The result of `EffectivePermissionsAsync`: the rules of both layers that name a subject directly or through one of its groups and govern the tenant's trees, grants and denies alike. |
 | `TenantExplanation` | sealed record | The result of `ExplainAsync`: whether a subject may perform an operation on one of the tenant's trees, and which layer and rule decided it. |
 | `TenantGrantAccess` | enum | The transport-agnostic set of operations a cross-tenant grant authorizes on the granting tenant's scope, as reported and requested through the tenant-administration control facade. |

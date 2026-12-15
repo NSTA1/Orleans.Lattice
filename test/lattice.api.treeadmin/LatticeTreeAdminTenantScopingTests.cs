@@ -301,7 +301,8 @@ public sealed class LatticeTreeAdminTenantScopingTests
     {
         // Composition must not have opened a route into another tenant's namespace:
         // an already-qualified id is never re-composed, so it reaches the guard as
-        // written and is refused because its owner is not the active tenant.
+        // written and, with no tenant gate registered to decide the crossing
+        // against a delegated grant, is denied fail-closed (issue 6386).
         var factory = Substitute.For<IGrainFactory>();
         var facade = Create(factory, new AmbientTenantContextResolver());
 
@@ -309,7 +310,7 @@ public sealed class LatticeTreeAdminTenantScopingTests
         {
             Assert.That(
                 async () => await facade.CreateTreeAsync(GlobexTree),
-                Throws.InstanceOf<ArgumentException>());
+                Throws.InstanceOf<LatticeAuthorizationDeniedException>());
         }
 
         Assert.That(factory.ReceivedCalls(), Is.Empty);
@@ -375,7 +376,7 @@ public sealed class LatticeTreeAdminTenantScopingTests
         {
             Assert.That(
                 async () => await facade.SetTreeAliasAsync(Tree, "t/globex/secrets"),
-                Throws.InstanceOf<ArgumentException>());
+                Throws.InstanceOf<LatticeAuthorizationDeniedException>());
         }
     }
 
@@ -420,7 +421,7 @@ public sealed class LatticeTreeAdminTenantScopingTests
         {
             Assert.That(
                 async () => await facade.SnapshotTreeAsync(Tree, GlobexTree, TreeSnapshotMode.Online),
-                Throws.InstanceOf<ArgumentException>());
+                Throws.InstanceOf<LatticeAuthorizationDeniedException>());
         }
 
         Assert.That(factory.ReceivedCalls(), Is.Empty);

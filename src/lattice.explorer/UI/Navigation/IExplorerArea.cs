@@ -84,6 +84,25 @@ internal interface IExplorerArea
     bool IsStandaloneAt(Address.ExplorerAddress address) => false;
 
     /// <summary>
+    /// Whether the page at <paramref name="address"/>, an address in this area,
+    /// opens while the area is <see cref="AreaAvailabilityKind.Unchecked"/>: the
+    /// layout renders the page, beneath the notice that the area could not be
+    /// checked, instead of closing it. The page also opens while the area's probe
+    /// has not answered yet, rather than waiting it out (#6735). Defaults to
+    /// <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// Answer <see langword="true"/> only for a page that gates itself: one that
+    /// probes the caller's grants on the object it shows, admits nothing until that
+    /// probe answers, and fails closed when it faults. An area that was definitely
+    /// refused (<see cref="AreaAvailabilityKind.Hidden"/> or
+    /// <see cref="AreaAvailabilityKind.Unavailable"/>) stays closed whatever this
+    /// answers (#6708).
+    /// </remarks>
+    /// <param name="address">An address whose area is this one.</param>
+    bool OpensWhileUncheckedAt(Address.ExplorerAddress address) => false;
+
+    /// <summary>
     /// The area's completion source for the address line, or <see langword="null"/>
     /// for none. Only a <see cref="AreaAvailabilityKind.Visible"/> area is asked.
     /// </summary>

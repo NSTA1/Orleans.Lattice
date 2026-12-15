@@ -73,6 +73,9 @@ internal sealed class AdminAuditReconciler(
 
             try
             {
+                // A background sweep (#6596): its replays yield the permit gate
+                // to foreground ones rather than queue ahead of them.
+                using var admission = LatticeReplayAdmissionContext.BeginBulkScope();
                 await SweepAsync(stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

@@ -3560,6 +3560,28 @@ public class LatticeOptions
     public static readonly TimeSpan DefaultShardForwardTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// How long a bulk append waits on the best-effort catch-up drive of the
+    /// shard's rightmost leaf before it reads the append tail (issue #6487).
+    /// The drive replays the WAL backlog into that leaf so the appended leaves
+    /// start near the head; it is itself bounded only by
+    /// <see cref="StarvationDriveBudget"/> (five minutes by default), and the
+    /// shard root that awaits it is non-reentrant, so an unbounded wait holds
+    /// every other call to the shard - bulk appends, reads, sampling - past the
+    /// Orleans response timeout under a large backlog. When the budget elapses
+    /// the append proceeds at the leaf's current, lagging frontier, which only
+    /// makes the graft's birth-hint cap more conservative; the drive keeps
+    /// running on the leaf. Defaults to
+    /// <see cref="DefaultBulkAppendCatchUpBudget"/> (10 seconds), well inside
+    /// the default 30 second response timeout. Set to
+    /// <see cref="Timeout.InfiniteTimeSpan"/> to wait for the drive unbounded;
+    /// the registered options validator rejects any other non-positive value.
+    /// </summary>
+    public TimeSpan BulkAppendCatchUpBudget { get; set; } = DefaultBulkAppendCatchUpBudget;
+
+    /// <summary>Default value for <see cref="BulkAppendCatchUpBudget"/> (10 seconds).</summary>
+    public static readonly TimeSpan DefaultBulkAppendCatchUpBudget = TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Ceiling on the emptiness probe that reshard and resize initiation run before
     /// taking their empty-tree fast paths.
     /// <para>
@@ -3871,6 +3893,35 @@ public class LatticeOptions
     /// </para>
     /// </summary>
     public static readonly TimeSpan DefaultStarvationDriveBudget = 4 * DefaultWalDrainBudget;
+
+    /// <summary>
+    /// The longest one leaf data operation waits for its activation's WAL replay
+    /// barrier before it fails with a <see cref="TimeoutException"/>. Defaults to
+    /// <see cref="DefaultLeafReplayBarrierWaitBudget"/> (15 seconds).
+    /// <para>
+    /// Every leaf read and write awaits the replay barrier, and leaf calls do not
+    /// interleave, so a replay parked indefinitely - for example waiting for a
+    /// per-silo replay permit - used to park the request waiting on it and every
+    /// request queued behind it for the life of the activation (issue #6447). The
+    /// budget bounds each wait. A replay still pending after
+    /// <c>4</c> budgets is treated as parked: the request whose budget fires
+    /// cancels it, and the next request arms a fresh one. Replay application is
+    /// idempotent, so an abandoned attempt costs only repeated work.
+    /// </para>
+    /// <para>
+    /// Must be positive. There is no supported way to switch the bound off,
+    /// because an unbounded wait restores the wedge this option exists to close.
+    /// Keep it below <see cref="MaxScanPageStallDuration"/> so a scan page sees the
+    /// leaf fail rather than stall.
+    /// </para>
+    /// </summary>
+    public TimeSpan LeafReplayBarrierWaitBudget { get; set; } = DefaultLeafReplayBarrierWaitBudget;
+
+    /// <summary>
+    /// Default value for <see cref="LeafReplayBarrierWaitBudget"/> (15 seconds),
+    /// below the default <see cref="MaxScanPageStallDuration"/> of 25 seconds.
+    /// </summary>
+    public static readonly TimeSpan DefaultLeafReplayBarrierWaitBudget = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Cadence at which the silo-scoped sampler that backs

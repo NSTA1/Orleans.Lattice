@@ -202,14 +202,17 @@ internal sealed class ReplicationMaintenanceGrain(
 
         // Fall-off-the-log probe - independent cadence. Same retry
         // contract: the cadence stamp advances only on a clean
-        // probe pass.
+        // probe pass. A failed or over-budget WAL head scan is
+        // best-effort inside the probe and does not count as a
+        // failed pass (#6566), so it waits for the next cadence
+        // rather than re-running every phase tick.
         if (ReplicationCadence.IsDue(nowTicks, state.State.LastFallOffCheckTicks, options.MaintenanceFallOffCheckInterval))
         {
             var prevFallOffTicks = state.State.LastFallOffCheckTicks;
             try
             {
                 await RetryReceiverSagaPoisonReseedsAsync().ConfigureAwait(true);
-                await ProbeFallOffAsync().ConfigureAwait(true);
+                await ProbeFallOffAsync(options).ConfigureAwait(true);
                 state.State.LastFallOffCheckTicks = nowTicks;
                 await state.WriteStateAsync().ConfigureAwait(true);
             }
@@ -243,7 +246,17 @@ internal sealed class ReplicationMaintenanceGrain(
         }
     }
 
-    private async Task ProbeFallOffAsync()
+    /// <summary>
+    /// Budget for the fall-off probe's WAL head scan: one phase tick,
+    /// or the probe cadence when that is shorter, so a scan can never
+    /// outlive the tick that launched it nor overlap the next probe.
+    /// </summary>
+    internal TimeSpan FallOffScanBudget(LatticeReplicationOptions options) =>
+        options.MaintenanceFallOffCheckInterval < PhaseTimerPeriod
+            ? options.MaintenanceFallOffCheckInterval
+            : PhaseTimerPeriod;
+
+    private async Task ProbeFallOffAsync(LatticeReplicationOptions options)
     {
         // Snapshot the topology once per cadence so a runtime peer-
         // membership change mid-pass is observed atomically: the
@@ -255,9 +268,38 @@ internal sealed class ReplicationMaintenanceGrain(
             return;
         }
 
-        var oldestByOrigin = await _walIntrospection
-            .GetOldestAvailableHlcByOriginAsync(TreeName, CancellationToken.None)
-            .ConfigureAwait(true);
+        // The head-window scan fans one WAL read out to every partition
+        // of the tree. It is bounded by a cancellable budget and treated
+        // as best-effort (#6566): an uncancellable scan against a
+        // saturated store left every timed-out read still executing in
+        // the walshard activations, and a thrown scan failed the whole
+        // fall-off pass, restoring the cadence stamp so the next 5-second
+        // phase tick launched another full fan-out on top of the orphaned
+        // one. Under resize + remediation + replay load that feedback
+        // loop kept the walshards' storage saturated and starved the
+        // replication readers sharing them. Cancelling at the budget
+        // stops the provider reads; swallowing the failure lets the
+        // cadence stamp advance so the probe retries at its normal
+        // MaintenanceFallOffCheckInterval instead of every phase tick.
+        IReadOnlyDictionary<string, HybridLogicalClock> oldestByOrigin;
+        var scanBudget = FallOffScanBudget(options);
+        using (var budget = new CancellationTokenSource(scanBudget))
+        {
+            try
+            {
+                oldestByOrigin = await _walIntrospection
+                    .GetOldestAvailableHlcByOriginAsync(TreeName, budget.Token)
+                    .ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex,
+                    "Fall-off-log WAL head scan failed or exceeded its {Budget} budget for {Context}; skipping this probe pass until the next cadence",
+                    scanBudget, LogContext);
+                return;
+            }
+        }
+
         if (oldestByOrigin.Count == 0)
         {
             // WAL is empty for this tree - there's nothing a peer

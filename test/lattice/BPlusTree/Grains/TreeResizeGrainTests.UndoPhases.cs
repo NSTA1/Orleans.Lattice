@@ -144,6 +144,34 @@ public partial class TreeResizeGrainTests
         await AssertAfterSwapCompensationCompleteAsync(state, grainFactory);
     }
 
+    [Test]
+    public async Task UndoResize_after_swap_adopts_a_slow_discard_instead_of_relaunching_it()
+    {
+        // Issue #6467: every retried undo relaunched the destination discard, so
+        // a slow discard stacked unbounded deletion work on the resized copy.
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedInFlightResize(state, ResizePhase.Swap);
+        SetupOldTreeDeletion(grainFactory, isDeleted: false);
+        grain.BeforeSwapDiscardWait = TimeSpan.FromMilliseconds(50);
+        var destination = grainFactory.GetGrain<ITreeDeletionGrain>($"{TreeId}/resized/{UndoSnapshotSuffix}");
+        var discard = new TaskCompletionSource();
+        destination.DiscardDerivedPhysicalTreeAsync().Returns(discard.Task);
+
+        Assert.ThrowsAsync<TimeoutException>(() => grain.UndoResizeAsync());
+        Assert.That(state.State.InProgress, Is.True, "an undo whose discard is still running stays pending");
+        Assert.ThrowsAsync<TimeoutException>(() => grain.UndoResizeAsync());
+
+        discard.SetResult();
+        await grain.UndoResizeAsync();
+
+        await destination.Received(1).DiscardDerivedPhysicalTreeAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.State.InProgress, Is.False);
+            Assert.That(state.State.SnapshotTreeId, Is.Null);
+        });
+    }
+
     // --- Reject phase (old tree still live) ---
 
     [Test]

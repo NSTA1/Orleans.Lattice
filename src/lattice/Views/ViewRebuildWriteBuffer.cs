@@ -16,17 +16,38 @@ namespace Orleans.Lattice.Views;
 /// buffered writes, so the buffer is flushed first and the write is applied on
 /// its own, exactly as before.
 /// </para>
+/// <para>
+/// <b>Adaptive batch size.</b> Under view-write saturation a full window can
+/// take longer than the grain response timeout, and a rebuild that let that
+/// one <see cref="TimeoutException"/> escape failed the whole shadow build or
+/// reconcile with no progress (#6733). A batch that times out is instead split
+/// in half and each half re-applied, and the flush threshold halves with it,
+/// recovering by doubling after each successful flush. Re-applying is safe
+/// because every buffered write is a plain overwrite carrying the same value
+/// the timed-out call carried. Only <see cref="MaxConsecutiveTimeouts"/>
+/// consecutive timeouts are absorbed, and a single write that times out is
+/// surfaced, so a genuinely stuck view tree still fails the rebuild.
+/// </para>
 /// </summary>
 internal sealed class ViewRebuildWriteBuffer(ILattice viewTree, int capacity = ViewRebuildWriteBuffer.DefaultCapacity)
 {
     /// <summary>The number of distinct view keys buffered before a flush.</summary>
     public const int DefaultCapacity = 256;
 
+    /// <summary>The number of back-to-back timed-out applies a flush absorbs by splitting before it surfaces the timeout.</summary>
+    public const int MaxConsecutiveTimeouts = 4;
+
     private readonly List<ViewWrite> _writes = new(capacity);
     private readonly Dictionary<string, int> _slots = new(capacity, StringComparer.Ordinal);
+    private readonly int _capacity = capacity;
+    private int _effectiveCapacity = capacity;
+    private int _consecutiveTimeouts;
 
     /// <summary>The number of distinct view writes awaiting a flush.</summary>
     public int Count => _writes.Count;
+
+    /// <summary>The current flush threshold: the configured capacity, lowered after a timed-out apply.</summary>
+    public int EffectiveCapacity => _effectiveCapacity;
 
     /// <summary>
     /// Adds <paramref name="write"/>, flushing when the buffer reaches capacity
@@ -49,7 +70,7 @@ internal sealed class ViewRebuildWriteBuffer(ILattice viewTree, int capacity = V
 
         _slots.Add(write.Key, _writes.Count);
         _writes.Add(write);
-        if (_writes.Count >= capacity)
+        if (_writes.Count >= _effectiveCapacity)
         {
             await FlushAsync(cancellationToken);
         }
@@ -63,9 +84,57 @@ internal sealed class ViewRebuildWriteBuffer(ILattice viewTree, int capacity = V
             return;
         }
 
-        await ViewSurvivorApplier.ApplyAsync(viewTree, _writes, cancellationToken);
+        await ApplySplittingOnTimeoutAsync(_writes, cancellationToken);
         _writes.Clear();
         _slots.Clear();
+        if (_effectiveCapacity < _capacity)
+        {
+            _effectiveCapacity = (int)Math.Min(_capacity, (long)_effectiveCapacity * 2);
+        }
+    }
+
+    private async Task ApplySplittingOnTimeoutAsync(IReadOnlyList<ViewWrite> writes, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ViewSurvivorApplier.ApplyAsync(viewTree, writes, cancellationToken);
+        }
+        catch (Exception ex) when (writes.Count > 1 && IsWriteTimeout(ex, cancellationToken))
+        {
+            if (++_consecutiveTimeouts > MaxConsecutiveTimeouts)
+            {
+                throw;
+            }
+
+            _effectiveCapacity = Math.Max(1, Math.Min(_effectiveCapacity, writes.Count) / 2);
+
+            // Allocates only on the timeout path; the steady state applies the buffer itself.
+            var half = writes.Count / 2;
+            var all = writes as List<ViewWrite> ?? [.. writes];
+            await ApplySplittingOnTimeoutAsync(all.GetRange(0, half), cancellationToken);
+            await ApplySplittingOnTimeoutAsync(all.GetRange(half, all.Count - half), cancellationToken);
+            return;
+        }
+
+        _consecutiveTimeouts = 0;
+    }
+
+    private static bool IsWriteTimeout(Exception ex, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is TimeoutException)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

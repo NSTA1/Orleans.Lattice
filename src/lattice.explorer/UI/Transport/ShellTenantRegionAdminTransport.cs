@@ -34,12 +34,20 @@ internal sealed class ShellTenantRegionAdminTransport(ShellTransportChannel chan
         string tenantId,
         IReadOnlyCollection<string> residencyRegions,
         CancellationToken cancellationToken = default)
+        => SetResidencyAsync(tenantId, residencyRegions, allowStrandingUnenrolledTrees: false, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<TenantResidencyChangeResult> SetResidencyAsync(
+        string tenantId,
+        IReadOnlyCollection<string> residencyRegions,
+        bool allowStrandingUnenrolledTrees,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(tenantId);
         ArgumentNullException.ThrowIfNull(residencyRegions);
         return CallAsync(
-            (TenantId: tenantId, Regions: residencyRegions),
-            static (client, state, ct) => client.SetTenantResidencyAsync(state.TenantId, state.Regions, ct),
+            (TenantId: tenantId, Regions: residencyRegions, Allow: allowStrandingUnenrolledTrees),
+            static (client, state, ct) => client.SetTenantResidencyAsync(state.TenantId, state.Regions, state.Allow, ct),
             tenantId,
             cancellationToken);
     }

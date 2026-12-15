@@ -155,6 +155,123 @@ internal static class AxeTiming
         }
         """;
 
+    // The axe source is read from Deque's bundle once per process, and evaluated into a
+    // document only when that document has no axe yet.
+    private static readonly Lazy<string> AxeSource = new(() => "() => " + new BundledAxeScriptProvider().GetScript());
+
+    private const string AxePresentScript = "() => !!(window.axe && typeof window.axe.runPartial === 'function')";
+
+    private const string RunPartialScript =
+        """
+        async ([context, options]) => {
+          const parsed = JSON.parse(context);
+          return JSON.stringify(await axe.runPartial(parsed || document, JSON.parse(options)));
+        }
+        """;
+
+    private const string FrameContextsScript = "(context) => JSON.stringify(axe.utils.getFrameContexts(JSON.parse(context)))";
+
+    private const string ShadowSelectScript = "(selector) => axe.utils.shadowSelect(JSON.parse(selector))";
+
+    private const string FinishRunScript =
+        """
+        async ([partials, options]) => {
+          try {
+            return JSON.stringify(await axe.finishRun(JSON.parse(partials).flat(), JSON.parse(options)));
+          } catch (e) {
+            return JSON.stringify({ error: String(e && e.message ? e.message : e) });
+          }
+        }
+        """;
+
+    /// <summary>
+    /// Runs axe on <paramref name="page"/> the way Deque's <c>RunAxe</c> does (a partial run in
+    /// the page and in each child frame, then <c>axe.finishRun</c>), without its per-pass cost.
+    /// </summary>
+    /// <remarks>
+    /// Deque evaluates its 1 MB axe source into the page and into every frame on every pass,
+    /// opens a fresh page in a new context to finish the run, and embeds the source there too.
+    /// On a loaded host that pipeline stalled the test client for over 30 seconds right after an
+    /// embed (journey A6, run 24), failing the checkpoint's bound with axe itself idle. Here the
+    /// source is evaluated only into a document that lacks it, and the run is finished in the
+    /// page under test.
+    /// </remarks>
+    /// <param name="page">The page.</param>
+    /// <param name="options">The axe run options.</param>
+    /// <returns>The axe result.</returns>
+    internal static async Task<AxeResult> RunInPageAsync(IPage page, AxeRunOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        ArgumentNullException.ThrowIfNull(options);
+        var optionsJson = Newtonsoft.Json.JsonConvert.SerializeObject(options);
+        var partials = await RunPartialRecursiveAsync(page.MainFrame, "null", optionsJson, isTopLevel: true, iframes: options.Iframes != false).ConfigureAwait(false);
+        var partialsJson = "[" + string.Join(',', partials.Select(partial => partial ?? "null")) + "]";
+        var json = await page.MainFrame.EvaluateAsync<string>(FinishRunScript, new object[] { partialsJson, optionsJson }).ConfigureAwait(false);
+        var result = Newtonsoft.Json.Linq.JObject.Parse(json);
+        if (result.TryGetValue("error", out var error))
+        {
+            throw new InvalidOperationException($"axe.finishRun failed: {error}");
+        }
+
+        return new AxeResult(result);
+    }
+
+    private static async Task EnsureAxeAsync(IFrame frame)
+    {
+        if (!await frame.EvaluateAsync<bool>(AxePresentScript).ConfigureAwait(false))
+        {
+            await frame.EvaluateAsync(AxeSource.Value).ConfigureAwait(false);
+        }
+    }
+
+    // One partial result per frame, depth first, null where a child frame could not be run.
+    private static async Task<List<string?>> RunPartialRecursiveAsync(IFrame frame, string contextJson, string optionsJson, bool isTopLevel, bool iframes)
+    {
+        var partials = new List<string?>();
+        try
+        {
+            await EnsureAxeAsync(frame).ConfigureAwait(false);
+            partials.Add(await frame.EvaluateAsync<string>(RunPartialScript, new object[] { contextJson, optionsJson }).ConfigureAwait(false));
+        }
+        catch (PlaywrightException) when (!isTopLevel)
+        {
+            partials.Add(null);
+            return partials;
+        }
+
+        if (!iframes)
+        {
+            return partials;
+        }
+
+        using var contexts = JsonDocument.Parse(await frame.EvaluateAsync<string>(FrameContextsScript, contextJson).ConfigureAwait(false));
+        foreach (var child in contexts.RootElement.EnumerateArray())
+        {
+            IFrame? childFrame = null;
+            try
+            {
+                var handle = await frame.EvaluateHandleAsync(ShadowSelectScript, child.GetProperty("frameSelector").GetRawText()).ConfigureAwait(false);
+                if (handle.AsElement() is { } element)
+                {
+                    childFrame = await element.ContentFrameAsync().ConfigureAwait(false);
+                }
+            }
+            catch (PlaywrightException)
+            {
+            }
+
+            if (childFrame is null)
+            {
+                partials.Add(null);
+                continue;
+            }
+
+            partials.AddRange(await RunPartialRecursiveAsync(childFrame, child.GetProperty("frameContext").GetRawText(), optionsJson, isTopLevel: false, iframes).ConfigureAwait(false));
+        }
+
+        return partials;
+    }
+
     /// <summary>Runs axe on <paramref name="page"/> under the checkpoint's bound.</summary>
     /// <param name="page">The page.</param>
     /// <param name="surface">What is swept, for the log and the failure.</param>
@@ -172,7 +289,7 @@ internal static class AxeTiming
         var threshold = slowThreshold ?? SlowThreshold;
 
         var clock = Stopwatch.StartNew();
-        var run = page.RunAxe(options);
+        var run = RunInPageAsync(page, options);
         var finished = await Task.WhenAny(run, Task.Delay(bound)).ConfigureAwait(false) == run;
         AxeResult? result = null;
         if (finished)

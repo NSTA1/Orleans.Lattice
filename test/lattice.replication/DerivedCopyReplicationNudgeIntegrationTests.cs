@@ -124,6 +124,7 @@ public sealed class DerivedCopyReplicationNudgeIntegrationTests
         Assert.That(Published.Snapshot().Any(m => m.TreeId == held && m.Key == "mirrored"), Is.True,
             "precondition: the mirror onto the held copy was published under the copy's id, so the invariant above was exercised");
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
     }
 
     private void AssertNudgedLogicalOnly(string logical, string physical)

@@ -162,6 +162,24 @@ These guarantees make this safe under failure:
   phase - it refused the decision - the coordinator does not complete the saga:
   it records the split, logs an error, fails the restore call, and keeps
   re-delivering, because the clusters disagree and need operator repair.
+- **A re-restore after a revert runs the saga again.** A saga id is derived
+  from the backup and target, so restoring the same backup into the same tree
+  after a revert lands on the coordinator that recorded the first restore. When
+  that verdict no longer describes the tree - a commit whose cutover no longer
+  stands, or an abort - the coordinator retires it and starts a new run under a
+  strictly later `SagaControlRequest.RunEpoch`. A participant still holding an
+  earlier run's terminal state prepares afresh only for a strictly newer epoch,
+  and never applies a commit or abort carrying another run's epoch; a saga in
+  flight, or a commit whose cutover still stands, is re-attached as before
+  ([#6383](https://github.com/NSTA1/Orleans.Lattice/issues/6383)).
+- **A slow coordinator call is resumed, not failed.** Beginning the saga,
+  reading its status, and retiring a completed verdict are idempotent, so a call
+  that misses its response deadline does not fail the restore: a begin is
+  issued again and re-attaches to the saga the first call recorded, a status
+  read is retried on the next poll, and a retire reads the status to learn
+  whether the earlier attempt landed before issuing it again. Only a timeout is
+  resumed; any other fault still fails the call, and cancelling stops the wait
+  ([#6679](https://github.com/NSTA1/Orleans.Lattice/issues/6679)).
 
 ### Restored copies are born receive-closed
 

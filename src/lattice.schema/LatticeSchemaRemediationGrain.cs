@@ -117,6 +117,34 @@ internal sealed class LatticeSchemaRemediationGrain(
         catch { state.State.AliasReservationId = id; throw; }
     }
 
+    /// <summary>
+    /// Defers every slice - dry run, build and cutover - while a replication bootstrap
+    /// copy of the tree is in progress. The copy holds no alias reservation until its
+    /// own cutover, so without this a remediation swap landing mid-bootstrap moves the
+    /// alias under the copy, supersedes it, and fails the bootstrap handoff (issue
+    /// #6490). The dry run and build defer too (issue #6535): the copy is about to
+    /// replace the source they read, so anything they build over it is discarded when
+    /// the copy cuts over and the remediation restarts over the copy (issue #6390). The
+    /// remediation gives its reservation back - the copy's cutover needs it - and
+    /// throws <see cref="LatticeAliasOperationInProgressException"/> without changing
+    /// phase or progress, so the driver retries the slice once the copy has cut over.
+    /// </summary>
+    private async Task DeferWhileBootstrapCopyHeldAsync()
+    {
+        var heldCopy = await grainFactory.GetGrain<ITreeResizeGrain>(TreeId).GetHeldBootstrapCopyOperationIdAsync();
+        if (string.IsNullOrEmpty(heldCopy))
+        {
+            return;
+        }
+
+        logger.LogInformation(
+            "Schema remediation {OperationId} of tree '{TreeId}' deferred its {Phase} slice: bootstrap copy "
+            + "'{BootstrapOperationId}' is in progress.",
+            state.State.OperationId, TreeId, state.State.Phase, heldCopy);
+        await ReleaseAliasAsync();
+        throw new LatticeAliasOperationInProgressException(TreeId, heldCopy);
+    }
+
     /// <summary>The number of values one <see cref="RunSliceAsync(string)"/> processes before it persists its progress and returns.</summary>
     internal const int DefaultSliceSize = 512;
 
@@ -142,6 +170,17 @@ internal sealed class LatticeSchemaRemediationGrain(
     /// drive a slice one value at a time.
     /// </summary>
     internal int ChunkSize { get; set; } = DefaultChunkSize;
+
+    /// <summary>
+    /// The chunk size the build phase currently writes with, never above
+    /// <see cref="ChunkSize"/> (issue #6331). A destination batch write that times out
+    /// under a saturated WAL halves it, down to one value, so the next slice writes a
+    /// batch small enough to land inside the write's fan-out budget and the remediation
+    /// keeps advancing; each batch that lands doubles it back towards
+    /// <see cref="ChunkSize"/>. Zero until the first build slice of an activation, which
+    /// starts at <see cref="ChunkSize"/>; held per activation only.
+    /// </summary>
+    internal int EffectiveChunkSize { get; private set; }
 
     /// <summary>
     /// The default wall-clock budget of one slice: a third of Orleans' default 30 second
@@ -202,12 +241,32 @@ internal sealed class LatticeSchemaRemediationGrain(
         return AcceptVersionMigrationCoreAsync(schemaId, targetVersion, operationId);
     }
 
+    /// <summary>
+    /// The slice a <see cref="RunSliceAsync(string)"/> call started and that is still
+    /// running, or <see langword="null"/> (issue #6519). A slice is started and
+    /// observed rather than awaited inside the call: under a saturated WAL one
+    /// destination <c>SetManyAsync</c> or discard <c>DeleteTreeAsync</c> can outlive
+    /// the grain call timeout, and awaited inline it held this non-reentrant grain's
+    /// turn for that long, so every later slice call queued behind it and timed out
+    /// too. Its continuations run between turns on the activation scheduler; every
+    /// verb that writes the state first observes it (<see cref="AwaitSliceInFlightAsync"/>)
+    /// or declines while it runs, so its writes never overlap another's.
+    /// </summary>
+    private Task? _sliceInFlight;
+
+    /// <summary>
+    /// How long one <see cref="RunSliceAsync(string)"/> call waits on its slice before
+    /// it returns the turn with the remediation's published progress, leaving the
+    /// slice running for the next call to observe. Well inside the grain call timeout,
+    /// so a slow slice no longer times its caller out. Settable for unit tests.
+    /// </summary>
+    internal TimeSpan SliceObservationWindow { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <inheritdoc />
     public async Task<SchemaRemediationSlice> RunSliceAsync()
     {
         EnsureControlPlaneOrigin();
-        await RunSliceCoreAsync();
-        return new SchemaRemediationSlice(GetStatus(), state.State.InProgress ? state.State.PhaseTotal : null);
+        return await RunOrObserveSliceAsync();
     }
 
     /// <inheritdoc />
@@ -219,17 +278,98 @@ internal sealed class LatticeSchemaRemediationGrain(
             && !string.Equals(state.State.OperationId, operationId, StringComparison.Ordinal))
         {
             // Another operation's remediation: the caller does not follow it.
-            return new SchemaRemediationSlice(GetStatus(), null);
+            return new SchemaRemediationSlice(PublishedStatus, null);
         }
 
-        await RunSliceCoreAsync();
-        return new SchemaRemediationSlice(GetStatus(), state.State.InProgress ? state.State.PhaseTotal : null);
+        return await RunOrObserveSliceAsync();
+    }
+
+    /// <summary>
+    /// Starts a slice, or observes the one an earlier call started, for at most
+    /// <see cref="SliceObservationWindow"/>. A finished slice is cleared and awaited,
+    /// so its fault reaches the caller exactly as an inline slice's did; one still
+    /// running leaves the call with the last durable progress.
+    /// </summary>
+    private async Task<SchemaRemediationSlice> RunOrObserveSliceAsync()
+    {
+        if (_sliceInFlight is null)
+        {
+            var slice = RunSliceCoreAsync();
+            if (slice.IsCompleted)
+            {
+                await slice;
+                return CurrentSlice();
+            }
+
+            _sliceInFlight = slice;
+            _ = slice.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        var inFlight = _sliceInFlight;
+        if (!inFlight.IsCompleted && SliceObservationWindow > TimeSpan.Zero)
+        {
+            using var cts = new CancellationTokenSource();
+            var winner = await Task.WhenAny(inFlight, Task.Delay(SliceObservationWindow, cts.Token));
+            if (winner == inFlight)
+            {
+                cts.Cancel();
+            }
+        }
+
+        if (!inFlight.IsCompleted)
+        {
+            var published = PublishedStatus;
+            return new SchemaRemediationSlice(published, published.InProgress ? state.State.PhaseTotal : null);
+        }
+
+        _sliceInFlight = null;
+        await inFlight;
+        return CurrentSlice();
+    }
+
+    private SchemaRemediationSlice CurrentSlice() =>
+        new(GetStatus(), state.State.InProgress ? state.State.PhaseTotal : null);
+
+    /// <summary>
+    /// Waits for the slice in flight, if any, to finish and clears it. A fault it ended
+    /// with is logged rather than rethrown when <paramref name="rethrow"/> is
+    /// <see langword="false"/>: the slice banked its progress before it faulted, so the
+    /// verb that observes it carries on from the durable state.
+    /// </summary>
+    private async Task AwaitSliceInFlightAsync(bool rethrow)
+    {
+        if (_sliceInFlight is not { } inFlight)
+        {
+            return;
+        }
+
+        try
+        {
+            await inFlight;
+        }
+        catch (Exception ex) when (!rethrow)
+        {
+            logger.LogWarning(
+                ex, "A schema remediation slice of tree '{TreeId}' faulted while it ran unobserved.", TreeId);
+        }
+        finally
+        {
+            if (ReferenceEquals(_sliceInFlight, inFlight))
+            {
+                _sliceInFlight = null;
+            }
+        }
     }
 
     /// <inheritdoc />
     public async Task RunRemediationPassAsync()
     {
         EnsureControlPlaneOrigin();
+        await AwaitSliceInFlightAsync(rethrow: false);
         if (!state.State.InProgress)
         {
             await ReleaseAliasAsync();
@@ -253,6 +393,14 @@ internal sealed class LatticeSchemaRemediationGrain(
             || state.State.Phase is not (LatticeSchemaRemediationPhase.DryRun or LatticeSchemaRemediationPhase.Build))
         {
             return GetStatus();
+        }
+
+        // A slice still running owns the state; let it bank its progress first, then
+        // re-check, since it may have moved the remediation on.
+        if (_sliceInFlight is not null)
+        {
+            await AwaitSliceInFlightAsync(rethrow: false);
+            return await CancelAsync(operationId);
         }
 
         using (LatticeAccessGateContext.EnterSystemOrigin())
@@ -281,6 +429,7 @@ internal sealed class LatticeSchemaRemediationGrain(
     {
         // Reject an uncompilable / non-linear regex here rather than mid-build.
         _ = CompiledSchemaPolicy.Compile(targetPolicy);
+        await AwaitSliceInFlightAsync(rethrow: false);
 
         if (state.State.InProgress)
         {
@@ -303,6 +452,7 @@ internal sealed class LatticeSchemaRemediationGrain(
     private async Task<LatticeSchemaRemediationReport> AcceptVersionMigrationCoreAsync(
         uint schemaId, uint targetVersion, string? operationId)
     {
+        await AwaitSliceInFlightAsync(rethrow: false);
         if (schemaRegistry is null)
         {
             throw new InvalidOperationException(
@@ -344,6 +494,7 @@ internal sealed class LatticeSchemaRemediationGrain(
     /// </summary>
     private async Task DriveToTerminalAsync()
     {
+        await AwaitSliceInFlightAsync(rethrow: false);
         while (state.State.InProgress)
         {
             await RunSliceCoreAsync();
@@ -361,12 +512,21 @@ internal sealed class LatticeSchemaRemediationGrain(
         // Remediation is enforcement infrastructure: its reads and writes to the
         // source, destination, and reserved policy tree run under a system-origin
         // scope so the access gate never blocks them and the write interceptor is
-        // not re-entered while the destination is populated.
+        // not re-entered while the destination is populated. A slice walks the
+        // corpus, so its replays yield the permit gate to foreground ones (#6596).
+        using var admission = LatticeReplayAdmissionContext.BeginBulkScope();
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
             await ReserveAliasAsync();
             try
             {
+                await DeferWhileBootstrapCopyHeldAsync();
+                if (state.State.Phase is LatticeSchemaRemediationPhase.DryRun or LatticeSchemaRemediationPhase.Build
+                    && await RestartIfSupersededByBootstrapCopyAsync())
+                {
+                    return;
+                }
+
                 switch (state.State.Phase)
                 {
                     case LatticeSchemaRemediationPhase.DryRun:
@@ -431,10 +591,22 @@ internal sealed class LatticeSchemaRemediationGrain(
     /// </summary>
     private async Task WriteAndPublishStateAsync()
     {
-        var written = GetStatus();
-        await state.WriteStateAsync();
-        _publishedStatus = written;
+        // Serialised: a slice in flight resumes between other turns, so without the gate
+        // two etag-checked writes of this state could be outstanding at once.
+        await _writeGate.WaitAsync();
+        try
+        {
+            var written = GetStatus();
+            await state.WriteStateAsync();
+            _publishedStatus = written;
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
     }
+
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
 
     private LatticeSchemaRemediationReport GetStatus()
     {
@@ -699,7 +871,8 @@ internal sealed class LatticeSchemaRemediationGrain(
         var destination = grainFactory.GetGrain<ILattice>(state.State.DestinationTreeId!);
         var remediate = await CreateValueRemediationAsync();
         var sliceSize = Math.Max(1, SliceSize);
-        var chunkSize = Math.Max(1, ChunkSize);
+        var maxChunkSize = Math.Max(1, ChunkSize);
+        EffectiveChunkSize = EffectiveChunkSize <= 0 ? maxChunkSize : Math.Min(EffectiveChunkSize, maxChunkSize);
         var storedForm = ReadsStoredForm;
         var done = 0;
         var read = 0;
@@ -714,7 +887,8 @@ internal sealed class LatticeSchemaRemediationGrain(
             {
                 while (stop == SliceStop.Continue)
                 {
-                    var chunk = await ReadChunkAsync(source, keys, Math.Min(chunkSize, sliceSize - read), storedForm);
+                    var chunk = await ReadChunkAsync(
+                        source, keys, Math.Min(EffectiveChunkSize, sliceSize - read), storedForm);
                     read += chunk.KeysRead;
                     var batch = new List<KeyValuePair<string, byte[]>>(chunk.Entries.Count);
                     foreach (var entry in chunk.Entries)
@@ -745,9 +919,23 @@ internal sealed class LatticeSchemaRemediationGrain(
 
                     if (batch.Count > 0)
                     {
-                        await destination.SetManyAsync(batch);
+                        try
+                        {
+                            await destination.SetManyAsync(batch);
+                        }
+                        catch (Exception ex) when (IsBatchWriteTimeout(ex))
+                        {
+                            // The batch outran its fan-out budget on a saturated WAL
+                            // (issue #6331). Retrying the same size only times out again,
+                            // so the next slice writes a smaller batch; the catch below
+                            // banks the chunks already written and rethrows.
+                            EffectiveChunkSize = Math.Max(1, batch.Count / 2);
+                            throw;
+                        }
+
                         done += batch.Count;
                         lastKey = batch[^1].Key;
+                        EffectiveChunkSize = (int)Math.Min(maxChunkSize, (long)EffectiveChunkSize * 2);
                     }
 
                     stop = NextStop(chunk, read, sliceSize, started, ref lastKey, ref fault);
@@ -1065,6 +1253,27 @@ internal sealed class LatticeSchemaRemediationGrain(
     }
 
     /// <summary>
+    /// Whether a destination batch write failed by outrunning its time budget (a
+    /// <see cref="TimeoutException"/> anywhere in the chain), which a smaller batch can
+    /// avoid, as opposed to a fault no batch size would change (issue #6331). A
+    /// cancellation counts too (issue #6675): a slice carries no token of its own, so
+    /// one surfacing from the write is a deadline inside it, such as a destination
+    /// shard activation cancelled under brownout.
+    /// </summary>
+    private static bool IsBatchWriteTimeout(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is TimeoutException or OperationCanceledException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Banks the values a faulted slice had already processed (issue #2545's
     /// coalesced-durable-state rule), so the next slice resumes after them instead
     /// of repeating them. Called only from a slice's fault path, which rethrows the
@@ -1261,7 +1470,7 @@ internal sealed class LatticeSchemaRemediationGrain(
 
         if (await SupersedingCopyAsync(sourcePhysical, destinationPhysical) is { } supersededBeforeCutover)
         {
-            await RefuseSupersededAsync(sourcePhysical!, supersededBeforeCutover);
+            await SettleSupersededAsync(sourcePhysical!, supersededBeforeCutover);
             return false;
         }
 
@@ -1337,7 +1546,7 @@ internal sealed class LatticeSchemaRemediationGrain(
                 await RestorePolicyAsync(previousPolicy);
             }
 
-            await RefuseSupersededAsync(sourcePhysical!, superseding);
+            await SettleSupersededAsync(sourcePhysical!, superseding);
             return false;
         }
 
@@ -1409,6 +1618,110 @@ internal sealed class LatticeSchemaRemediationGrain(
     }
 
     /// <summary>
+    /// Settles a cutover the tree's alias has moved out from under. When the tree now
+    /// resolves to the copy a replication bootstrap re-seed published (issue #6390),
+    /// the move is not an administrator's supersession but a re-seed of the same
+    /// logical data, which holds no alias reservation until its own cutover and so
+    /// can land while this remediation builds: the remediation restarts over the
+    /// published copy instead of failing. Any other supersession is refused (#5289).
+    /// </summary>
+    private async Task SettleSupersededAsync(string sourcePhysical, string superseding)
+    {
+        if (await grainFactory.GetGrain<ITreeResizeGrain>(TreeId).IsBootstrapCopyCutoverTreeAsync(superseding))
+        {
+            await RestartOverBootstrapCopyAsync(sourcePhysical, superseding);
+            return;
+        }
+
+        await RefuseSupersededAsync(sourcePhysical, superseding);
+    }
+
+    /// <summary>
+    /// Restarts a dry run or build at once when a replication bootstrap copy has
+    /// already cut the tree over from the captured source (issue #6535), rather than
+    /// building the rest of the destination over the superseded source only for the
+    /// cutover to discard it. Any other supersession is left to the cutover, which
+    /// refuses it (issue #5289).
+    /// </summary>
+    /// <returns><see langword="true"/> when the remediation restarted.</returns>
+    private async Task<bool> RestartIfSupersededByBootstrapCopyAsync()
+    {
+        var sourcePhysical = state.State.SourcePhysicalTreeId;
+        if (await SupersedingCopyAsync(sourcePhysical, state.State.DestinationTreeId!) is not { } superseding
+            || !await grainFactory.GetGrain<ITreeResizeGrain>(TreeId).IsBootstrapCopyCutoverTreeAsync(superseding))
+        {
+            return false;
+        }
+
+        await RestartOverBootstrapCopyAsync(sourcePhysical!, superseding);
+        return true;
+    }
+
+    /// <summary>
+    /// Restarts the remediation over the copy a replication bootstrap published
+    /// (issue #6390): discards the destination built from the superseded source,
+    /// captures <paramref name="bootstrapCopy"/> as the new source, and rebuilds into a
+    /// fresh destination from the start of the copy, keeping the operation id and the
+    /// alias reservation so the driver keeps slicing the same operation to completion.
+    /// <para>
+    /// A restart from the dry run restarts the dry run. A restart once the dry run has
+    /// passed - from the build or at cutover - goes straight back to the build rather
+    /// than repeating the whole dry run (issue #6571): the copy is a re-seed of the same
+    /// logical data, and the build rewrites and revalidates every value it copies,
+    /// aborting on the first offender exactly as the dry run would, so a second full
+    /// scan only doubles the work of a restart that already lands on a loaded cluster.
+    /// </para>
+    /// </summary>
+    private async Task RestartOverBootstrapCopyAsync(string sourcePhysical, string bootstrapCopy)
+    {
+        var prevPhase = state.State.Phase;
+        var resumePhase = prevPhase == LatticeSchemaRemediationPhase.DryRun
+            ? LatticeSchemaRemediationPhase.DryRun
+            : LatticeSchemaRemediationPhase.Build;
+
+        logger.LogWarning(
+            "Schema remediation {OperationId} of tree '{TreeId}' restarts its {Phase} over bootstrap copy "
+            + "'{BootstrapCopy}': the copy cut the tree over from its captured source '{Source}' while it ran.",
+            state.State.OperationId, TreeId, resumePhase, bootstrapCopy, sourcePhysical);
+        await DiscardDestinationAsync(grainFactory.GetGrain<ILattice>(state.State.DestinationTreeId!));
+
+        var prevDestinationTreeId = state.State.DestinationTreeId;
+        var prevSourcePhysical = state.State.SourcePhysicalTreeId;
+        var prevScannedCount = state.State.ScannedCount;
+        var prevScanCursor = state.State.ScanCursor;
+        var prevPhaseTotal = state.State.PhaseTotal;
+
+        state.State.Phase = resumePhase;
+        state.State.DestinationTreeId = $"{TreeId}/remediated/{Guid.NewGuid():N}";
+        state.State.SourcePhysicalTreeId = bootstrapCopy;
+        state.State.ScannedCount = 0;
+        state.State.ScanCursor = null;
+
+        // The build's total is the passed dry run's count: kept from the build, and at
+        // cutover (which clears it) the count the finished build copied.
+        state.State.PhaseTotal = prevPhase switch
+        {
+            LatticeSchemaRemediationPhase.DryRun => null,
+            LatticeSchemaRemediationPhase.Build => prevPhaseTotal,
+            _ => prevScannedCount,
+        };
+        try
+        {
+            await WriteAndPublishStateAsync();
+        }
+        catch
+        {
+            state.State.Phase = prevPhase;
+            state.State.DestinationTreeId = prevDestinationTreeId;
+            state.State.SourcePhysicalTreeId = prevSourcePhysical;
+            state.State.ScannedCount = prevScannedCount;
+            state.State.ScanCursor = prevScanCursor;
+            state.State.PhaseTotal = prevPhaseTotal;
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Refuses a superseded cutover: discards the unpublished destination and ends
     /// the remediation aborted, with no offending key and a reason naming the
     /// physical tree that superseded it. The caller releases the reservation once
@@ -1431,25 +1744,47 @@ internal sealed class LatticeSchemaRemediationGrain(
 
     private async Task DiscardDestinationAsync(ILattice destination)
     {
+        var discarded = state.State.DestinationTreeId;
+
         // A discarded destination is never cut over: release the hold on its log (#5471).
-        if (state.State.DestinationTreeId is { } discarded)
+        if (discarded is not null)
         {
             await WalCopyLogHold.ReleaseAsync(grainFactory, discarded, logger);
         }
 
+        // The soft-delete is started, never awaited in this turn (issue #6527): it
+        // reaches the tree-deletion grain and the registry, which a saturated cluster
+        // can hold past the call timeout, and this non-reentrant grain must not stall
+        // its abort, cancel, or bootstrap-copy restart behind a best-effort discard.
+        // A failed soft-delete is logged; the orphan is left for the soft-delete sweeper.
+        Task deletion;
         try
         {
-            await destination.DeleteTreeAsync();
+            deletion = destination.DeleteTreeAsync();
         }
         catch (Exception ex)
         {
-            // A failed soft-delete of the throwaway destination must not mask the
-            // remediation abort; the orphan is left for the soft-delete sweeper.
-            logger.LogWarning(
-                ex, "Schema remediation for tree '{TreeId}' failed to discard partial destination '{DestinationTreeId}'.",
-                TreeId, state.State.DestinationTreeId);
+            deletion = Task.FromException(ex);
         }
+
+        LastDiscard = deletion;
+        var log = logger;
+        var treeId = TreeId;
+        _ = deletion.ContinueWith(
+            task => log.LogWarning(
+                task.Exception!.GetBaseException(),
+                "Schema remediation for tree '{TreeId}' failed to discard partial destination '{DestinationTreeId}'.",
+                treeId, discarded),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
+
+    /// <summary>
+    /// The soft-delete of the destination most recently discarded, started detached
+    /// from the grain turn (issue #6527); exposed so tests can observe it.
+    /// </summary>
+    internal Task? LastDiscard { get; private set; }
 
     /// <summary>
     /// Moves to <paramref name="phase"/>, which starts from the beginning of the

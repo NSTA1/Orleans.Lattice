@@ -45,7 +45,7 @@ public sealed class RawEntryCollectorTests
         };
 
         var cursor = Substitute.For<ILatticeCursorGrain>();
-        cursor.NextRawEntriesAsync(Arg.Any<int>()).Returns(Task.FromResult(page));
+        cursor.NextRawEntriesAfterAsync(Arg.Any<string?>(), Arg.Any<int>()).Returns(Task.FromResult(page));
 
         var collector = new RawEntryCollector(_serializer, BackupKeyMergeMode.LastWriterWins);
 

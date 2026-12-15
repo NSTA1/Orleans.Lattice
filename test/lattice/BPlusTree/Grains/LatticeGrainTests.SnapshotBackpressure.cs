@@ -34,6 +34,7 @@ public partial class LatticeGrainTests
             PinRegistryEntryWithoutShardMapRead(registry, LatticeOptions.DefaultWalPartitions, reachedRouting);
         }
         registry.GetShardMapAsync(tree).Returns(Task.FromException<ShardMap?>(reachedRouting));
+        PinCursorBeginToFault(factory, reachedRouting);
         registry.ClearReceivedCalls();
         try
         {
@@ -96,6 +97,7 @@ public partial class LatticeGrainTests
         var reachedRouting = new IOException("snapshot reached routing after signal admission");
         PinRegistryEntryWithoutShardMapRead(registry, partitions, reachedRouting);
         registry.GetShardMapAsync(tree).Returns(Task.FromException<ShardMap?>(reachedRouting));
+        PinCursorBeginToFault(factory, reachedRouting);
         try
         {
             if (currentPartitionSaturated)
@@ -116,6 +118,21 @@ public partial class LatticeGrainTests
         {
             signal.ResetForTesting();
         }
+    }
+
+    /// <summary>
+    /// (#6446) An admitted open hands the routing refresh and the per-shard
+    /// capture to the cursor grain's deferred open, so the post-admission
+    /// sentinel is that hand-off: fault
+    /// <see cref="ILatticeCursorGrain.BeginSnapshotOpenAsync"/> with
+    /// <paramref name="reachedRouting"/>.
+    /// </summary>
+    private static void PinCursorBeginToFault(IGrainFactory factory, Exception reachedRouting)
+    {
+        var cursor = Substitute.For<ILatticeCursorGrain>();
+        cursor.BeginSnapshotOpenAsync(Arg.Any<string>(), Arg.Any<LatticeCursorSpec>(), Arg.Any<Guid?>())
+            .Returns(Task.FromException(reachedRouting));
+        factory.GetGrain<ILatticeCursorGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(cursor);
     }
 
     /// <summary>

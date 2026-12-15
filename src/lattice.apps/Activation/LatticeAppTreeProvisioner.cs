@@ -54,9 +54,27 @@ internal sealed class LatticeAppTreeProvisioner : IAppTreeProvisioner
                 return;
             }
 
-            await _grainFactory.GetGrain<ILattice>(treeId).DeleteTreeAsync(cancellationToken).ConfigureAwait(false);
+            var tree = _grainFactory.GetGrain<ILattice>(treeId);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await tree.DeleteTreeAsync(cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                catch (TimeoutException) when (attempt < SoftDeleteAttempts && !cancellationToken.IsCancellationRequested)
+                {
+                    // A lapsed response window does not stop the deletion grain's turn, so under a
+                    // brown-out the delete usually completes after its caller gave up (#6653). The
+                    // delete is idempotent: a retry queues behind that turn and then answers at once
+                    // from the durable soft-deleted state, or carries an unfinished delete forward.
+                }
+            }
         }
     }
+
+    /// <summary>Delete calls attempted before a response timeout is surfaced as a failure.</summary>
+    internal const int SoftDeleteAttempts = 3;
 
     internal static TreeRegistryEntry? BuildEntry(AppTreeDeclaration declaration)
     {

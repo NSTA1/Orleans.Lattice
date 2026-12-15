@@ -209,9 +209,31 @@ internal sealed partial class LatticeGrain
         cancellationToken.ThrowIfCancellationRequested();
         await EnforceWholeTreeAsync(LatticeOperation.TreeLifecycle, cancellationToken);
         var deletion = grainFactory.GetGrain<ITreeDeletionGrain>(TreeId);
-        await ShardActivationRetry.RunAsync(
-            () => deletion.RecoverAsync(),
-            cancellationToken);
+
+        // Accept, then poll (issue #6441), as PurgeTreeAsync does. Recovery walks
+        // every shard twice, which a large tree cannot finish inside one grain
+        // call; a synchronous walk that ran past the response timeout left the
+        // caller's retry queued behind it with an unknown outcome. A recovery
+        // already accepted is not re-accepted; anything else goes to
+        // BeginRecoverAsync, which throws as before when the tree cannot be
+        // recovered. A recovery that outlasts the budget is still running -
+        // tree_deletion_status reports RecoverInProgress - so returning is not
+        // a failure.
+        var status = await deletion.GetDeletionStatusAsync();
+        if (!status.RecoverInProgress)
+        {
+            await ShardActivationRetry.RunAsync(
+                () => deletion.BeginRecoverAsync(),
+                cancellationToken);
+            status = await deletion.GetDeletionStatusAsync();
+        }
+
+        var deadline = Environment.TickCount64 + (long)PurgeWaitBudget.TotalMilliseconds;
+        while (status.RecoverInProgress && Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(PurgePollInterval, cancellationToken);
+            status = await deletion.GetDeletionStatusAsync();
+        }
     }
 
     public async Task PurgeTreeAsync(CancellationToken cancellationToken = default)
@@ -299,6 +321,12 @@ internal sealed partial class LatticeGrain
         ThrowIfSystemTree();
         ThrowIfProtectedView();
         cancellationToken.ThrowIfCancellationRequested();
+
+        // The budget runs from entry, not from acceptance: the caller's response
+        // timeout covers the whole call, so a slow accept (it registers the
+        // coordinator's keepalive reminder) must shorten the wait rather than
+        // add to it, and each poll is bounded by what is left (issue 6769).
+        var deadline = Environment.TickCount64 + (long)ResizeUndoWaitBudget.TotalMilliseconds;
         await EnforceWholeTreeAsync(LatticeOperation.TreeLifecycle, cancellationToken);
         var resize = grainFactory.GetGrain<ITreeResizeGrain>(TreeId);
 
@@ -313,10 +341,22 @@ internal sealed partial class LatticeGrain
             () => resize.RequestUndoAsync(),
             cancellationToken);
 
-        var deadline = Environment.TickCount64 + (long)ResizeUndoWaitBudget.TotalMilliseconds;
         while (true)
         {
-            var progress = await resize.GetUndoProgressAsync();
+            var remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0) return;
+
+            ResizeUndoProgress progress;
+            try
+            {
+                progress = await resize.GetUndoProgressAsync()
+                    .WaitAsync(TimeSpan.FromMilliseconds(remaining), cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                return;
+            }
+
             if (!progress.Pending)
             {
                 if (string.Equals(progress.FailedOperationId, operationId, StringComparison.Ordinal))
@@ -324,8 +364,11 @@ internal sealed partial class LatticeGrain
                 return;
             }
 
-            if (Environment.TickCount64 >= deadline) return;
-            await Task.Delay(ResizeUndoPollInterval, cancellationToken);
+            remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0) return;
+            await Task.Delay(
+                TimeSpan.FromMilliseconds(Math.Min(remaining, (long)ResizeUndoPollInterval.TotalMilliseconds)),
+                cancellationToken);
         }
     }
 

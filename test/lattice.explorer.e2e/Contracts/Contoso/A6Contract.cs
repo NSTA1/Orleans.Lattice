@@ -69,15 +69,17 @@ public sealed class A6Contract() : ChapterContract("A6")
         }
 
         var backup = ContractFacades.Of(context).Backup;
-        var described = await backup.DescribeBackupAsync(baseline);
+        // The backup store refuses reads with back-pressure under a brownout for longer than the
+        // read interceptor's fixed retries, while still answering them (#6667): read while it answers.
+        var described = await ContractWait.ReadWhileAnsweringAsync("A6's orders-baseline description", () => backup.DescribeBackupAsync(baseline));
         Require(described is { Manifest.Name: Names.Backups.OrdersBaseline }, "orders-baseline is catalogued");
         RequireEqual(described!.Manifest.Kind, BackupKind.Full, "orders-baseline is a full backup");
         RequireEqual(described.Manifest.Scope, BackupScopeSelector.WholeTree(Names.Trees.FactoryOrders), "orders-baseline captures the whole of factory-orders");
 
-        var health = await backup.GetBackupHealthAsync(baseline);
+        var health = await ContractWait.ReadWhileAnsweringAsync("A6's orders-baseline health", () => backup.GetBackupHealthAsync(baseline));
         Require(health is { IsHealthy: true }, $"orders-baseline is monitored and healthy ({health?.Status})");
 
-        var scope = await backup.GetScopeStatusAsync(TelemetryScope);
+        var scope = await ContractWait.ReadWhileAnsweringAsync("A6's telemetry scope status", () => backup.GetScopeStatusAsync(TelemetryScope));
         Require(scope is { FullScheduleRegistered: true }, "a Full schedule is registered on factory-telemetry");
         Require(scope!.LastFullSuccessUtc is not null, "the telemetry schedule has succeeded at least once");
     }

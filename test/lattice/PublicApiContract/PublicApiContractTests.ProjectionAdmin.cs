@@ -9,11 +9,11 @@ namespace Orleans.Lattice.Tests.BPlusTree.PublicApiContract;
 /// <para>
 /// <c>RebuildLeafProjectionAsync</c> is verified by writing data into
 /// the tree, rebuilding the shard, and asserting the
-/// <see cref="ILattice.GetLeafProjectionDigestAsync"/> digest matches
-/// the pre-rebuild digest. Two leaves that have applied the same
-/// prefix of the same per-shard WAL produce byte-identical digests, so
-/// a successful rebuild is observable through that invariant without
-/// inspecting internal state.
+/// <see cref="ILattice.GetLeafProjectionDigestAsync"/> entry count and
+/// every key's value match their pre-rebuild state. The digest hash is
+/// deliberately not compared across a rebuild: it folds the projection
+/// checkpoint offset, which the replay can settle at a different value
+/// for identical content.
 /// </para>
 /// <para>
 /// <c>GetMaterialiserLagAsync</c> is verified by asserting that a
@@ -53,7 +53,8 @@ public partial class PublicApiContractTests
             await tree.SetAsync($"k{i:D2}", Bytes($"v{i:D2}"));
         }
 
-        var preDigest = await tree.GetLeafProjectionDigestAsync(shardIndex: 0);
+        var preDigest = (await LatticeDigestSettleHelpers.AwaitAllShardDigestsConvergeAsync(
+            tree, shardCount: 1, expectedTotalEntries: 8))[0];
         var preCount = await tree.CountAsync();
 
 #if LATTICE_DIAG
@@ -67,9 +68,20 @@ public partial class PublicApiContractTests
 
         // After rebuild, the materialiser has re-replayed the WAL
         // from offset 0 against a cleared projection. Every key the
-        // shard owned pre-rebuild must be visible again and the
-        // digest must be byte-identical to its pre-rebuild value
-        // (same WAL prefix applied through the same Apply seam).
+        // shard owned pre-rebuild must be visible again with its value.
+        // The digest hash is not compared across the rebuild: it folds
+        // the projection checkpoint offset, and the replay coalesces
+        // checkpoints differently, so identical content can settle at a
+        // different offset (#6500). Entry count and per-key reads are the
+        // checkpoint-independent evidence.
+        var postDigest = (await LatticeDigestSettleHelpers.AwaitAllShardDigestsConvergeAsync(
+            tree, shardCount: 1, expectedTotalEntries: preDigest.EntryCount))[0];
+        Assert.That(postDigest.EntryCount, Is.EqualTo(preDigest.EntryCount));
+        for (var i = 0; i < 8; i++)
+        {
+            Assert.That(Str(await tree.GetAsync($"k{i:D2}")), Is.EqualTo($"v{i:D2}"));
+        }
+
         var postCount = await tree.CountAsync();
 #if LATTICE_DIAG
         var postKeys = new System.Collections.Generic.List<string>();
@@ -78,10 +90,6 @@ public partial class PublicApiContractTests
         Orleans.Lattice.BPlusTree.Grains.DiagSink.Write($"[DIAG test-post] postCount={postCount} postKeys=[{string.Join(',', postKeys)}]");
 #endif
         Assert.That(postCount, Is.EqualTo(preCount));
-
-        var postDigest = await tree.GetLeafProjectionDigestAsync(shardIndex: 0);
-        Assert.That(postDigest.Hash, Is.EqualTo(preDigest.Hash));
-        Assert.That(postDigest.EntryCount, Is.EqualTo(preDigest.EntryCount));
     }
 
     [Test]
@@ -138,17 +146,29 @@ public partial class PublicApiContractTests
             await tree.SetAsync($"k{i:D2}", Bytes($"v{i}"));
         }
 
-        var pre0 = await tree.GetLeafProjectionDigestAsync(shardIndex: 0);
-        var pre1 = await tree.GetLeafProjectionDigestAsync(shardIndex: 1);
+        var pre = await LatticeDigestSettleHelpers.AwaitAllShardDigestsConvergeAsync(
+            tree, shardCount: 2, expectedTotalEntries: 12);
+        var pre0 = pre[0].EntryCount;
+        var pre1 = pre[1].EntryCount;
+        Assert.That(pre0, Is.GreaterThan(0));
+        Assert.That(pre1, Is.GreaterThan(0));
 
         // Rebuilding shard 0 must not perturb shard 1's projection.
         await tree.RebuildLeafProjectionAsync(shardIndex: 0);
 
-        var post0 = await tree.GetLeafProjectionDigestAsync(shardIndex: 0);
-        var post1 = await tree.GetLeafProjectionDigestAsync(shardIndex: 1);
-
-        Assert.That(post0.Hash, Is.EqualTo(pre0.Hash));
-        Assert.That(post1.Hash, Is.EqualTo(pre1.Hash));
+        // Digest hashes are not compared: they fold the projection
+        // checkpoint offset, which a rebuild's replay (and, on the untouched
+        // shard, an ordinary time-driven checkpoint) can move with no content
+        // change (#6500). Per-shard entry counts and every key's value are
+        // the checkpoint-independent evidence.
+        var post = await LatticeDigestSettleHelpers.AwaitAllShardDigestsConvergeAsync(
+            tree, shardCount: 2, expectedTotalEntries: 12);
+        Assert.That(post[0].EntryCount, Is.EqualTo(pre0));
+        Assert.That(post[1].EntryCount, Is.EqualTo(pre1));
+        for (var i = 0; i < 12; i++)
+        {
+            Assert.That(Str(await tree.GetAsync($"k{i:D2}")), Is.EqualTo($"v{i}"));
+        }
     }
 
     // ── GetMaterialiserLagAsync ────────────────────────────────────────

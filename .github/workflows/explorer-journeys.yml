@@ -42,7 +42,7 @@ name: Explorer Journeys
 #                      Planned once the tree holds a chapter contract (F6,
 #                      #5364): without one a story fails at its first chapter
 #                      by construction.
-#   story-contoso-narrow  nightly only: the Contoso story at 390x844.
+#   story-contoso-narrow  nightly, or a dispatch with `narrow`: the Contoso story at 390x844.
 # A member pull request, or any other pull request that is not a landing pull
 # request, runs the harness and the isolated legs of the chapters it touches
 # (plus, for an Explorer area file, the chapters naming that area; a shared
@@ -145,13 +145,20 @@ on:
   # On demand: every leg and every conformance shard on the chosen ref.
   # `hosted_budget` overrides HOSTED_RUNNER_BUDGET for this run only: 0 sends
   # every leg to the self-hosted pool (when RUNNER_POOL is set), which is how
-  # a change to the pool image or the pool path of a leg is proven.
+  # a change to the pool image or the pool path of a leg is proven. `narrow`
+  # also adds story-contoso-narrow, so a narrow-only fix is provable off the
+  # nightly run.
   workflow_dispatch:
     inputs:
       hosted_budget:
         description: 'Hosted jobs in flight before legs overflow to the pool (empty: the HOSTED_RUNNER_BUDGET variable)'
         required: false
         default: ''
+      narrow:
+        description: 'Also run story-contoso-narrow (the Contoso story at 390x844)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -293,13 +300,16 @@ jobs:
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           BASE_REF: ${{ github.base_ref }}
+          NARROW: ${{ inputs.narrow && 'true' || '' }}
         run: |
           labels=$(cat "$RUNNER_TEMP/labels.json" 2>/dev/null || true)
           label=$(cat "$RUNNER_TEMP/label.txt" 2>/dev/null || true)
           head=$(cat "$RUNNER_TEMP/head.txt" 2>/dev/null || true)
+          narrow=()
+          if [ "$NARROW" = "true" ]; then narrow=(--narrow); fi
           python3 .github/workflows/explorer-journeys-plan.py plan \
             --event "$EVENT" --action "$ACTION" --base-ref "$BASE_REF" \
-            --labels "$labels" --label "$label" --head-ref "$head" \
+            --labels "$labels" --label "$label" --head-ref "$head" "${narrow[@]}" \
             --changed-files "$RUNNER_TEMP/changed.txt" --legs-file "$RUNNER_TEMP/legs.json"
 
       # Runner routing, as ci.yml's legs are routed (runner-overflow.py): hosted
@@ -350,6 +360,10 @@ jobs:
       LATTICE_E2E_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;QueueEndpoint=http://127.0.0.1:10001/devstoreaccount1;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;
       LATTICE_E2E_BACKUP_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:11000/devstoreaccount1;
       LATTICE_E2E_EAST_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:12000/devstoreaccount1;QueueEndpoint=http://127.0.0.1:12001/devstoreaccount1;TableEndpoint=http://127.0.0.1:12002/devstoreaccount1;
+      # Each region's WAL also spreads across two more table-only accounts (#6800):
+      # one Azurite process serves on one core, which the story estate saturates.
+      LATTICE_E2E_WAL_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:13002/devstoreaccount1;|DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:14002/devstoreaccount1;
+      LATTICE_E2E_EAST_WAL_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:15002/devstoreaccount1;|DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:16002/devstoreaccount1;
       LATTICE_E2E_REQUIRED: '1'
       LATTICE_E2E_HOSTS_DIR: ${{ github.workspace }}/.journey-hosts
       # The pool has no Docker daemon: there the harness runs the Prometheus binary
@@ -400,6 +414,11 @@ jobs:
             start azurite 10000 10001 10002
             start azurite-backup 11000 11001 11002
             start azurite-east 12000 12001 12002
+            # The regions' extra WAL accounts are Table only (#6800).
+            start azurite-wal-1 13000 13001 13002
+            start azurite-wal-2 14000 14001 14002
+            start azurite-east-wal-1 15000 15001 15002
+            start azurite-east-wal-2 16000 16001 16002
           else
             start() {
               local name="$1"; shift
@@ -409,6 +428,10 @@ jobs:
             start azurite -p 10000:10000 -p 10001:10001 -p 10002:10002
             start azurite-backup -p 11000:10000
             start azurite-east -p 12000:10000 -p 12001:10001 -p 12002:10002
+            start azurite-wal-1 -p 13002:10002
+            start azurite-wal-2 -p 14002:10002
+            start azurite-east-wal-1 -p 15002:10002
+            start azurite-east-wal-2 -p 16002:10002
           fi
 
       - name: Wait for Azurite
@@ -416,7 +439,7 @@ jobs:
           POOL: ${{ matrix.pool }}
         run: |
           set -euo pipefail
-          for port in 10000 10001 10002 11000 12000 12001 12002; do
+          for port in 10000 10001 10002 11000 12000 12001 12002 13002 14002 15002 16002; do
             for attempt in $(seq 1 60); do
               if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
                 echo "Azurite answers on port $port."
@@ -780,6 +803,9 @@ jobs:
       # tla-toolchain: not-required - the filter selects TestCategory=EndToEnd
       # inside test/lattice.explorer.e2e, which contains no `Tlc`-category
       # fixture. See spec/README.md and CiTlaToolchainProvisioningTests.
+      # Each chapter is one test, and the blame hang guard times a whole test: it must
+      # exceed the longest chapter's establish budget (C1Contract.EstablishBudget, 52 minutes,
+      # #6626, #6630), which C1EstablishBudgetSelfTests reads from this line.
       - name: Run the ${{ matrix.storyline }} contract conformance self-test
         run: |
           dotnet test "$E2E_PROJECT" --no-build --configuration Release \
@@ -787,7 +813,7 @@ jobs:
             --results-directory "$RESULTS" \
             --logger "trx;LogFileName=contract-conformance.trx" \
             --logger "console;verbosity=normal" \
-            --blame-hang-timeout 30m --blame-hang-dump-type none
+            --blame-hang-timeout 60m --blame-hang-dump-type none
 
       # Every process's log and every screenshot and trace, kept on success too:
       # member PRs take their journey screenshots from this artifact.

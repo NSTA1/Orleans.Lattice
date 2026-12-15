@@ -2,6 +2,7 @@ using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -71,6 +72,60 @@ public sealed partial class LatticeAdminGrainWalMoveTests
             Throws.InvalidOperationException.With.Message.Contains("no longer holds its fence"));
         Assert.That(PinWasFlipped(harness), Is.False);
         Assert.That(harness.DeactivateCalls, Is.GreaterThan(0));
+    }
+
+    [Test]
+    public async Task A_move_whose_fence_renewal_times_out_once_retries_the_renewal_and_completes()
+    {
+        var harness = CreateHarness();
+        harness.Source.Seed(0, 1, 2);
+        harness.QuiesceScript.Add(() => Quiesced(highest: 2));
+        var renewals = 0;
+        harness.Registry
+            .RaiseWalMoveFencesAsync(TreeId, Arg.Any<long>(), Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), true)
+            .Returns(_ => ++renewals == 1
+                ? Task.FromException<WalPlacementPin>(new TimeoutException("Response did not arrive on time"))
+                : Task.FromResult(WalPlacementPin.Create()));
+
+        await Admin(harness).ExecuteWalMoveAsync(TreeId, 0, SecondaryKey);
+
+        Assert.That(renewals, Is.GreaterThanOrEqualTo(2), "the timed-out renewal is retried");
+        Assert.That(PinWasFlipped(harness), Is.True, "a transient renewal timeout does not fail the move");
+        await harness.Registry.DidNotReceive().ReleaseWalMoveFenceAsync(TreeId, Arg.Any<int>(), Arg.Any<string>(), Arg.Any<bool>());
+    }
+
+    [Test]
+    public void A_move_whose_fence_renewal_keeps_timing_out_aborts_after_bounded_attempts_without_flipping()
+    {
+        var harness = CreateHarness();
+        harness.Source.Seed(0, 1, 2);
+        harness.QuiesceScript.Add(() => Quiesced(highest: 2));
+        harness.Registry
+            .RaiseWalMoveFencesAsync(TreeId, Arg.Any<long>(), Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), true)
+            .ThrowsAsync(new TimeoutException("Response did not arrive on time"));
+
+        Assert.That(async () => await Admin(harness).ExecuteWalMoveAsync(TreeId, 0, SecondaryKey),
+            Throws.InstanceOf<TimeoutException>());
+        harness.Registry.Received(LatticeAdminGrain.MaxWalMoveFenceRenewalAttempts).RaiseWalMoveFencesAsync(
+            TreeId, Arg.Any<long>(), Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), true);
+        Assert.That(PinWasFlipped(harness), Is.False);
+        Assert.That(harness.DeactivateCalls, Is.GreaterThan(0));
+    }
+
+    [Test]
+    public void A_move_whose_fence_renewal_is_refused_does_not_retry_it()
+    {
+        var harness = CreateHarness();
+        harness.Source.Seed(0, 1, 2);
+        harness.QuiesceScript.Add(() => Quiesced(highest: 2));
+        harness.Registry
+            .RaiseWalMoveFencesAsync(TreeId, Arg.Any<long>(), Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), true)
+            .ThrowsAsync(new InvalidOperationException("no longer holds its fence"));
+
+        Assert.That(async () => await Admin(harness).ExecuteWalMoveAsync(TreeId, 0, SecondaryKey),
+            Throws.InvalidOperationException);
+        harness.Registry.Received(1).RaiseWalMoveFencesAsync(
+            TreeId, Arg.Any<long>(), Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), true);
     }
 
     [Test]

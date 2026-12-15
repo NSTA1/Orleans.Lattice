@@ -26,4 +26,11 @@ public sealed record TenantAdminRegionSetRequest
 
     /// <summary>Whether the operator acknowledges that the region's data is already in place.</summary>
     [Id(3)] public bool AcknowledgeDataInPlace { get; init; }
+
+    /// <summary>
+    /// Whether a residency change may drain a region even though it strands tenant
+    /// trees that are not enrolled for replication. Defaults to <see langword="false"/>,
+    /// which refuses such a drain.
+    /// </summary>
+    [Id(4)] public bool AllowStrandingUnenrolledTrees { get; init; }
 }

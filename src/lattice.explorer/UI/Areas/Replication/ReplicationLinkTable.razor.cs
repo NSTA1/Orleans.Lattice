@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.Api.Replication;
 using Orleans.Lattice.Explorer.UI.Navigation;
+using Orleans.Lattice.Explorer.UI.Transport;
 
 namespace Orleans.Lattice.Explorer.UI.Areas.Replication;
 
@@ -40,6 +42,9 @@ public partial class ReplicationLinkTable
     [Inject]
     internal ExplorerNavigator Navigator { get; set; } = default!;
 
+    [Inject]
+    internal IServiceProvider Services { get; set; } = default!;
+
     /// <inheritdoc />
     protected override void OnParametersSet()
     {
@@ -56,9 +61,13 @@ public partial class ReplicationLinkTable
         + (ReplicationFormat.StallReason(link.StallReason) is { } reason ? " - " + reason : string.Empty);
 
     private string DetailTitleOf(ReplicationPeerStatusEntry link) =>
-        (ShowTree ? link.TreeId + ": " : string.Empty)
+        (ShowTree ? NameOf(link.TreeId) + ": " : string.Empty)
         + (link.Direction == ReplicationLinkDirection.Outbound ? "to " : "from ") + link.PeerRegionId;
 
+    // The name the asserted tenant shows and addresses a reported tree by, as in the Data area.
+    private string NameOf(string treeId) =>
+        ShellAssertedTenant.LocalName((Services.GetService<ShellAssertedTenant>() ?? ShellAssertedTenant.None).ListingTenant, treeId);
+
     private string? TreeHref(string treeId) =>
-        ReplicationAddresses.ForTree(treeId) is { } address ? Navigator.Canonicalize(address).ToHref() : null;
+        ReplicationAddresses.ForTree(NameOf(treeId)) is { } address ? Navigator.Canonicalize(address).ToHref() : null;
 }

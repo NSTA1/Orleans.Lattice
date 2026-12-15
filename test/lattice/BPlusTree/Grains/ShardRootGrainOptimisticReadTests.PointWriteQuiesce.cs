@@ -78,6 +78,53 @@ public sealed partial class ShardRootGrainOptimisticReadTests
     }
 
     [Test]
+    public void ClassifyIncomingTurn_admits_the_bootstrap_fence_probe_past_the_point_write_drain()
+    {
+        // A resize undo polls this on every shard; queued serially behind a busy
+        // shard's drain it timed out and stalled the undo (issue #6727).
+        const string methodName = nameof(IShardRootGrain.IsBootstrapReadFencedAsync);
+        var method = typeof(IShardRootGrain).GetMethods().First(m => m.Name == methodName);
+        var request = Substitute.For<IInvokable>();
+        request.GetInterfaceType().Returns(typeof(IShardRootGrain));
+        request.GetMethodName().Returns(methodName);
+        request.GetMethod().Returns(method);
+
+        Assert.That(ShardRootGrain.ClassifyIncomingTurn(request), Is.EqualTo(ShardRootGrain.IncomingTurnKind.Interleaved));
+    }
+
+    [Test]
+    public async Task Storage_usage_poll_does_not_hold_back_point_writes_behind_a_slow_one()
+    {
+        // The storage-usage aggregator polls this on every shard. Classified serial,
+        // one poll arriving while a slow point write was in flight held back every
+        // new write on the shard until that write drained (issue #6751).
+        var (grain, _, _, _) = CreateGrain();
+        var filter = (IIncomingGrainCallFilter)grain;
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pollInvoked = false;
+        var nextWriteInvoked = false;
+        var method = typeof(IShardRootGrain).GetMethod(nameof(IShardRootGrain.GetStorageUsageAsync))!;
+
+        var slowWrite = filter.Invoke(QuiesceCallContext(nameof(IShardRootGrain.SetAsync), () => slow.Task));
+        var poll = filter.Invoke(QuiesceCallContext(nameof(IShardRootGrain.GetStorageUsageAsync), () =>
+        {
+            pollInvoked = true;
+            return Task.CompletedTask;
+        }, method));
+        var nextWrite = filter.Invoke(QuiesceCallContext(nameof(IShardRootGrain.SetAsync), () =>
+        {
+            nextWriteInvoked = true;
+            return Task.CompletedTask;
+        }));
+
+        Assert.That(pollInvoked, Is.True, "The poll must not wait for the in-flight point write.");
+        Assert.That(nextWriteInvoked, Is.True, "A new point write must not queue behind the poll.");
+
+        slow.SetResult();
+        await Task.WhenAll(slowWrite, poll, nextWrite);
+    }
+
+    [Test]
     public void ClassifyIncomingTurn_treats_a_foreign_interface_without_the_attribute_as_serial()
     {
         var method = typeof(IRemindable).GetMethod(

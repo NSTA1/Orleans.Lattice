@@ -22,7 +22,7 @@
         @* The browser reads the chosen file through this input, so it stays rendered while an import runs. *@
         <div class="lt-data-import__file" hidden="@(_run is not null)">
             <label class="lt-data-import__file-label" for="@FileInputId">File</label>
-            <InputFile id="@FileInputId" OnChange="OnFileChosen" accept=".ndjson,.jsonl,.json,.csv,.tsv,.txt" aria-describedby="@($"{FileInputId}-hint")" />
+            <InputFile @key="_fileInputGeneration" id="@FileInputId" OnChange="OnFileChosen" accept=".ndjson,.jsonl,.json,.csv,.tsv,.txt" aria-describedby="@($"{FileInputId}-hint")" />
             <span class="lt-data-import__hint" id="@($"{FileInputId}-hint")">@FileHint</span>
         </div>
         @if (_run is null)
@@ -81,7 +81,7 @@
             }
             else
             {
-                <div class="lt-data-import__result" role="status">
+                <div class="lt-data-import__result" role="status" data-lt-import-outcome="@(run.WriteOutcomeUnknown ? "unknown" : "known")">
                     <p>@ResultText(run)</p>
                     @if (run.Note is { } note)
                     {

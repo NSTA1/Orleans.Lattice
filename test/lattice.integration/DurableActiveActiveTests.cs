@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Replication;
 
 namespace Orleans.Lattice.Integration.Tests;
@@ -471,6 +472,17 @@ public sealed class DurableActiveActiveTests
         var reportForShippedPrefix = await gcBefore.RunOnceAsync(treeId);
         Assert.That(reportForShippedPrefix.MinCursor, Is.Not.Null.And.GreaterThan(HybridLogicalClock.Zero));
         Assert.That(reportForShippedPrefix.EntriesTrimmed, Is.GreaterThan(0), "the acknowledged prefix should be trim-eligible under the positive cursor");
+
+        // This GC is built without a grain factory, so unlike the silo's own GC it
+        // cannot tell the WAL shards a trim is pending (#6777). Refresh each shard's
+        // trim watermark, as any watermark reader would, so the shard's tail read
+        // cache stops serving the entries storage has just dropped.
+        var walPartitions = siteAServices.GetRequiredService<IOptionsMonitor<LatticeOptions>>().Get(treeId).WalPartitions;
+        var grainFactory = siteAServices.GetRequiredService<IGrainFactory>();
+        for (var partition = 0; partition < walPartitions; partition++)
+        {
+            await grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{partition}").RefreshTrimWatermarkAsync(CancellationToken.None);
+        }
 
         _fixture.Partition(Site.A, Site.B);
 

@@ -29,9 +29,22 @@ public sealed partial class AzureTableWalStorageProvider
     /// Claims <c>[startOffset, endOffsetInclusive]</c> on the overlap
     /// guard of <paramref name="activity"/> after proving it overlaps no batch
     /// written or in motion at a different start offset. Throws
-    /// <see cref="InvalidOperationException"/> on overlap. The claim is
-    /// held only when the method returns normally, and returns the commit
-    /// fence generation it was made under (issue #5810).
+    /// <see cref="InvalidOperationException"/> on overlap with a written
+    /// batch that is not this instance's own reclaimable failed batch. The
+    /// claim is held only when the method returns normally, and returns the
+    /// commit fence generation it was made under (issue #5810).
+    /// <para>
+    /// A batch still in motion on this instance at a different start is not
+    /// an error: it is an append the shard's writer abandoned on its deadline
+    /// or after an unknown outcome, whose provider call has not unwound yet,
+    /// and the writer has since resynced and reissued the offsets. The claim
+    /// waits for that call to release and then claims again, bounded only by
+    /// <paramref name="cancellationToken"/> - the caller's own deadline - so
+    /// no wait is added beyond it. If the abandoned batch then proves to be a
+    /// recorded failed batch of this instance with no manifest row, its rows
+    /// are reclaimed and the claim proceeds; if it committed, the overlap is
+    /// real and is thrown (issue #6677).
+    /// </para>
     /// </summary>
     private async Task<long> ClaimOverlapFreeAsync(
         TableClient table,
@@ -44,42 +57,57 @@ public sealed partial class AzureTableWalStorageProvider
         CancellationToken cancellationToken)
     {
         var guard = activity.Overlap;
-        if (!activity.Fence.TryGetGeneration(out var generation) || !guard.IsBounded)
+        long generation;
+        while (true)
         {
-            // The bound and the fence are filled from the same read of TAIL, so the
-            // guard's bound covers the TAIL value the fence's ETag was observed with.
-            var (bound, tail, tailETag) = await ReadWrittenUpperBoundAsync(
-                table, manifestPartitionKey, treeId, shardIndex, cancellationToken).ConfigureAwait(false);
-            generation = activity.Fence.Fill(guard, tailETag, tail, bound);
-        }
+            if (!activity.Fence.TryGetGeneration(out generation) || !guard.IsBounded)
+            {
+                // The bound and the fence are filled from the same read of TAIL, so the
+                // guard's bound covers the TAIL value the fence's ETag was observed with.
+                var (bound, tail, tailETag) = await ReadWrittenUpperBoundAsync(
+                    table, manifestPartitionKey, treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+                generation = activity.Fence.Fill(guard, tailETag, tail, bound);
+            }
 
-        switch (guard.Claim(startOffset, endOffsetInclusive, out var inMotionStart))
-        {
-            case WalShardOverlapGuard.ClaimOutcome.AboveWritten:
+            var outcome = guard.Claim(startOffset, endOffsetInclusive, out _, out var releaseSignal);
+            if (outcome == WalShardOverlapGuard.ClaimOutcome.AboveWritten)
+            {
                 return generation;
-            case WalShardOverlapGuard.ClaimOutcome.Conflict:
-                throw CreateOverlapException(treeId, shardIndex, startOffset, endOffsetInclusive, inMotionStart, inMotion: true);
+            }
+
+            if (outcome == WalShardOverlapGuard.ClaimOutcome.Conflict)
+            {
+                // No claim is held here, so a cancelled wait leaves the guard untouched.
+                await releaseSignal!.WaitAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            break;
         }
 
-        long writtenStart;
         try
         {
-            writtenStart = await FindOverlappingWrittenBatchAsync(
-                table, treeId, shardIndex, startOffset, endOffsetInclusive, cancellationToken).ConfigureAwait(false);
+            while (true)
+            {
+                var writtenStart = await FindOverlappingWrittenBatchAsync(
+                    table, treeId, shardIndex, startOffset, endOffsetInclusive, cancellationToken).ConfigureAwait(false);
+                if (writtenStart < 0L)
+                {
+                    return generation;
+                }
+
+                if (!await TryReclaimRecordedFailedBatchAsync(
+                        table, treeId, shardIndex, writtenStart, -1L, cancellationToken).ConfigureAwait(false))
+                {
+                    throw CreateOverlapException(treeId, shardIndex, startOffset, endOffsetInclusive, writtenStart, inMotion: false);
+                }
+            }
         }
         catch
         {
             guard.Release(startOffset, endOffsetInclusive);
             throw;
         }
-
-        if (writtenStart >= 0L)
-        {
-            guard.Release(startOffset, endOffsetInclusive);
-            throw CreateOverlapException(treeId, shardIndex, startOffset, endOffsetInclusive, writtenStart, inMotion: false);
-        }
-
-        return generation;
     }
 
     /// <summary>

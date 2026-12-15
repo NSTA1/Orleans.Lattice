@@ -262,6 +262,7 @@ The following inventory includes directly declared public members and overloads,
 
 - `Task<TenantRegionAuthorizationResult> AuthorizeAllowedRegionsAsync( string tenantId, IReadOnlyCollection<string> allowedRegions, CancellationToken cancellationToken = default)`
 - `Task<TenantResidencyChangeResult> SetResidencyAsync( string tenantId, IReadOnlyCollection<string> residencyRegions, CancellationToken cancellationToken = default)`
+- `Task<TenantResidencyChangeResult> SetResidencyAsync( string tenantId, IReadOnlyCollection<string> residencyRegions, bool allowStrandingUnenrolledTrees, CancellationToken cancellationToken = default)`
 - `Task<TenantRegionStatusReport> GetTenantRegionStatusAsync( string tenantId, CancellationToken cancellationToken = default)`
 - `Task<TenantRegionStatusReport> AdvanceRegionAsync( string tenantId, string regionId, bool acknowledgeDataInPlace, CancellationToken cancellationToken = default)`
 
@@ -401,6 +402,19 @@ The following inventory includes directly declared public members and overloads,
 - `public required string TenantId { get; init; }`
 - `public TenantLifecycleStatus Status { get; init; }`
 - `public bool IsDefault { get; init; }`
+
+### `Orleans.Lattice.Api.TenantAdmin.TenantDrainStrandsTreesException`
+
+[Source](../../src/lattice.api.abstractions/TenantAdmin/Model/TenantDrainStrandsTreesException.cs) (line 15).
+
+`public sealed class TenantDrainStrandsTreesException : Exception`
+
+- `public const string MessagePrefix`
+- `public const int MaxTreesNamedInMessage`
+- `public TenantDrainStrandsTreesException( string tenantId, IReadOnlyList<string> drainedRegions, IReadOnlyList<string> strandedTrees)`
+- `public string TenantId { get; }`
+- `public IReadOnlyList<string> DrainedRegions { get; }`
+- `public IReadOnlyList<string> StrandedTrees { get; }`
 
 ### `Orleans.Lattice.Api.TenantAdmin.TenantEffectivePermissions`
 

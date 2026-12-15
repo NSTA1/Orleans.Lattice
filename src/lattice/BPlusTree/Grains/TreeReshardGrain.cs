@@ -68,7 +68,48 @@ internal sealed class TreeReshardGrain(
     protected override Task<bool> IsTreePurgedAsync() => PurgedTreeRegistrationGuard.IsPurgedAsync(grainFactory, TreeId);
 
     /// <inheritdoc />
-    protected override Task ClearSagaStateForPurgedTreeAsync() => state.ClearStateAsync();
+    protected override async Task ClearSagaStateForPurgedTreeAsync()
+    {
+        await state.ClearStateAsync();
+        _durableReshard = CaptureReshard();
+    }
+
+    /// <summary>
+    /// The reshard fields the interleaved reads report, as last persisted.
+    /// </summary>
+    private readonly record struct DurableReshard(bool InProgress, int TargetShardCount, int StartShardCount);
+
+    // What the interleaved reads (IsIdleAsync, GetProgressAsync) answer from.
+    // Every phase transition mutates the in-memory state first, then awaits
+    // WriteStateAsync, and reverts the mutation if that write fails - so an
+    // interleaved read of the live state could land inside that window and report
+    // a reshard that is then rolled back. This copy moves only when a write has
+    // succeeded, and is captured at activation once the persisted state has been
+    // read. Phase turns keep reading the live state. Mirrors TreeResizeGrain.
+    private DurableReshard? _durableReshard;
+
+    private DurableReshard DurableReshardState => _durableReshard ??= CaptureReshard();
+
+    private DurableReshard CaptureReshard() => new(
+        state.State.InProgress, state.State.TargetShardCount, state.State.StartShardCount);
+
+    /// <inheritdoc />
+    protected override Task OnActivateCoreAsync(CancellationToken cancellationToken)
+    {
+        _durableReshard = CaptureReshard();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Persists <see cref="TreeReshardState"/> and, only once the write has
+    /// succeeded, publishes what was written to the interleaved reads.
+    /// </summary>
+    private async Task WriteReshardStateAsync()
+    {
+        var written = CaptureReshard();
+        await state.WriteStateAsync();
+        _durableReshard = written;
+    }
 
     /// <inheritdoc />
     public async Task ReshardAsync(int newShardCount)
@@ -247,7 +288,7 @@ internal sealed class TreeReshardGrain(
         state.State.ConsolidationDonorShardIndices = [];
         try
         {
-            await state.WriteStateAsync();
+            await WriteReshardStateAsync();
         }
         catch
         {
@@ -328,7 +369,7 @@ internal sealed class TreeReshardGrain(
             state.State.Phase = ReshardPhase.Migrating;
             try
             {
-                await state.WriteStateAsync();
+                await WriteReshardStateAsync();
             }
             catch
             {
@@ -345,13 +386,16 @@ internal sealed class TreeReshardGrain(
     }
 
     /// <inheritdoc />
-    public Task<bool> IsIdleAsync() => Task.FromResult(!state.State.InProgress);
+    public Task<bool> IsIdleAsync() => Task.FromResult(!DurableReshardState.InProgress);
 
     /// <inheritdoc />
-    public Task<ReshardProgress> GetProgressAsync() =>
-        Task.FromResult(state.State.InProgress
-            ? new ReshardProgress(true, state.State.TargetShardCount, state.State.StartShardCount)
+    public Task<ReshardProgress> GetProgressAsync()
+    {
+        var durable = DurableReshardState;
+        return Task.FromResult(durable.InProgress
+            ? new ReshardProgress(true, durable.TargetShardCount, durable.StartShardCount)
             : new ReshardProgress(false, 0, 0));
+    }
 
     /// <summary>
     /// Processes a single phase of the reshard. Exposed as <c>internal</c> for
@@ -373,7 +417,7 @@ internal sealed class TreeReshardGrain(
                 state.State.Phase = ReshardPhase.Migrating;
                 try
                 {
-                    await state.WriteStateAsync();
+                    await WriteReshardStateAsync();
                 }
                 catch
                 {
@@ -512,7 +556,7 @@ internal sealed class TreeReshardGrain(
         state.State.Phase = ReshardPhase.Complete;
         try
         {
-            await state.WriteStateAsync();
+            await WriteReshardStateAsync();
         }
         catch
         {
@@ -768,7 +812,7 @@ internal sealed class TreeReshardGrain(
     /// is what bounds concurrency and holds the shrink open, so a fold must not
     /// be started when its intent could not be written.
     /// </summary>
-    private Task PersistTrackedFoldsAsync() => state.WriteStateAsync();
+    private Task PersistTrackedFoldsAsync() => WriteReshardStateAsync();
 
     /// <summary>
     /// Counts how many virtual slots each physical shard owns, returning the
@@ -962,7 +1006,7 @@ internal sealed class TreeReshardGrain(
         state.State.Phase = ReshardPhase.None;
         try
         {
-            await state.WriteStateAsync();
+            await WriteReshardStateAsync();
         }
         catch
         {
@@ -1117,7 +1161,7 @@ internal sealed class TreeReshardGrain(
         state.State.TargetShardCount = newShardCount;
         try
         {
-            await state.WriteStateAsync();
+            await WriteReshardStateAsync();
         }
         catch
         {

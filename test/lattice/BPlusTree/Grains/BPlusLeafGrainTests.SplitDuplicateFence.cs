@@ -227,4 +227,70 @@ public partial class BPlusLeafGrainTests
             Assert.That(state.State.UnlinkedSplitSiblingId, Is.Null, "the obligation outlived the close");
         });
     }
+
+    [Test]
+    public async Task EagerCloseFailureKeepsObligationPendingUntilReAcknowledged()
+    {
+        // #6570: with the pre-arm gate closed, a failed close used to retire the link
+        // obligation anyway, leaving the sibling's window open with nothing to re-drive it.
+        var rig = new LiveAdvanceRig();
+        rig.FenceGate.IsPreArmOpen = false;
+        var state = new FakePersistentState<LeafNodeState>();
+        var grain = CreateGrain(
+            state,
+            liveAdvance: rig,
+            configureGrainFactory: f => f.GetGrain<IWalShardGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(rig.Shard));
+        await SetStampedAsync(grain, "a", "v");
+
+        var sibling = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+        var clock = HybridLogicalClock.Zero;
+        for (var i = 0; i < 127; i++)
+        {
+            clock = HybridLogicalClock.Tick(clock);
+            grain.EntriesForTest[$"key-{i:D4}"] = LwwValue<byte[]>.Create(Encoding.UTF8.GetBytes($"v-{i}"), clock);
+        }
+
+        state.State.SplitState = SplitState.SplitInProgress;
+        state.State.SplitKey = "key-0064";
+        state.State.SplitSiblingId = sibling;
+        state.State.NextSibling = sibling;
+        await HandOffMarkerRows.UpdateLeafAsync(rig.Storage, sibling.GetGuidKey(), m =>
+        {
+            m.Initialised = true;
+            return HandOffMarkerCore.Open(m, BPlusLeafGrain.SplitHandOffToken(rig.LeafId), null, null);
+        });
+
+        var narrowed = false;
+        var closeFails = true;
+        state.OnWriteState = written => narrowed |= written.HighKeyExclusive == "key-0064";
+        rig.OnStorageWrite = (stateName, _) =>
+        {
+            if (narrowed && closeFails && stateName == HandOffMarkerRows.LeafGrainType)
+            {
+                throw new InvalidOperationException("injected: the sibling's marker close failed");
+            }
+        };
+
+        clock = HybridLogicalClock.Tick(clock);
+        var result = await grain.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>>
+        {
+            ["new-key"] = LwwValue<byte[]>.Create(Encoding.UTF8.GetBytes("new"), clock),
+        });
+        await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
+        var afterFailure = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+        var keptObligation = state.State.UnlinkedSplitSiblingId;
+
+        closeFails = false;
+        await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
+        var afterRedrive = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result?.NewSiblingId, Is.EqualTo(sibling), "precondition: the split completed");
+            Assert.That(afterFailure.Open, Is.Not.Empty, "precondition: the injected failure left the window open");
+            Assert.That(keptObligation, Is.EqualTo(sibling), "the acknowledgement retired the obligation of an unclosed window");
+            Assert.That(afterRedrive.Open, Is.Empty, "the re-driven acknowledgement did not close the window");
+            Assert.That(state.State.UnlinkedSplitSiblingId, Is.Null, "the obligation outlived the close");
+        });
+    }
 }

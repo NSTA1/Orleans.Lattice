@@ -9,6 +9,7 @@ SUMMARY: an idle pass leaves an orphan reservation held
     public async Task RunRemediationPassAsync()
     {
         EnsureControlPlaneOrigin();
+        await AwaitSliceInFlightAsync(rethrow: false);
         if (!state.State.InProgress)
         {
             await ReleaseAliasAsync();
@@ -17,6 +18,7 @@ SUMMARY: an idle pass leaves an orphan reservation held
     public async Task RunRemediationPassAsync()
     {
         EnsureControlPlaneOrigin();
+        await AwaitSliceInFlightAsync(rethrow: false);
         if (!state.State.InProgress)
         {
             return;

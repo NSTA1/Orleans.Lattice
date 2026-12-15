@@ -300,12 +300,13 @@ internal sealed class TenantAdminToolGroup : ILatticeApiMcpToolGroup
                 RequestContext<CallToolRequestParams> context,
                 [Description("The tenant id whose residency to author. Must be a valid, non-empty tenant id that is registered.")] string tenantId,
                 [Description("The complete desired residency set. This is a replacement, not a delta: a currently-resident region absent from this list begins draining. Must not be empty.")] string[] residencyRegions,
-                CancellationToken cancellationToken) =>
+                [Description("Optional, default false. Set true only to drain a region knowingly even though tenant trees that are not enrolled for replication would be left with no resident region serving them. With false, such a drain is refused and the error names the stranded trees.")] bool allowStrandingUnenrolledTrees = false,
+                CancellationToken cancellationToken = default) =>
             {
                 using var scope = McpToolCredentialScope.Stamp(context.Services!);
                 var regionAdmin = context.Services!.GetRequiredService<ILatticeTenantRegionAdmin>();
                 return TenantAdminToolInvocations.SetResidencyAsync(
-                    regionAdmin, tenantId, residencyRegions ?? [], cancellationToken);
+                    regionAdmin, tenantId, residencyRegions ?? [], allowStrandingUnenrolledTrees, cancellationToken);
             },
             new McpServerToolCreateOptions
             {
@@ -327,7 +328,10 @@ internal sealed class TenantAdminToolGroup : ILatticeApiMcpToolGroup
                     + "that region reports Online, so check lattice_tenant_region_status before routing traffic there. "
                     + "Every region in the set must already be allowed "
                     + "(use lattice_tenant_authorize_regions first), and the change may never remove the last resident "
-                    + "region - both are refused fail-closed. Fails closed if the tenant is not registered. Requires "
+                    + "region - both are refused fail-closed. A drain of an Online region that would strand tenant trees "
+                    + "not enrolled for replication (left with no resident region serving them) is also refused "
+                    + "fail-closed, naming the stranded trees; enrol them for replication first, or pass "
+                    + "allowStrandingUnenrolledTrees=true to drain knowingly. Fails closed if the tenant is not registered. Requires "
                     + "tenant-admin control to be enabled on the server.",
                 ReadOnly = false,
                 Destructive = true,

@@ -314,7 +314,10 @@ public interface ILatticeTreeAdmin
     /// purge. Like <see cref="DeleteTreeAsync"/>, it acts on the logical tree: on an
     /// aliased tree it recovers the live copy the delete pinned. A live resized tree
     /// is not deleted, so recovering it is rejected. Reserved system tree ids are
-    /// rejected.
+    /// rejected. Recovery is accept-then-poll: when the shard walk outlasts the
+    /// bounded wait, the returned status reports
+    /// <see cref="TreeDeletionStatus.RecoverInProgress"/> and the recovery continues
+    /// in the background; poll the deletion status until it clears.
     /// </summary>
     /// <param name="treeId">The tree to recover. Must not be <c>null</c>, empty, or reserved.</param>
     /// <param name="cancellationToken">Cancellation token.</param>

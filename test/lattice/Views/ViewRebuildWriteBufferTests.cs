@@ -73,4 +73,81 @@ public class ViewRebuildWriteBufferTests
             Arg.Any<CancellationToken>());
         Assert.That(buffer.Count, Is.Zero);
     }
+
+    [Test]
+    public async Task TimedOutBatch_IsSplitAndEveryWriteLands_AndCapacityShrinks()
+    {
+        var tree = Substitute.For<ILattice>();
+        var landed = new Dictionary<string, byte>();
+        tree.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var entries = call.Arg<List<KeyValuePair<string, byte[]>>>();
+                if (entries.Count > 2)
+                {
+                    return Task.FromException(new TimeoutException("Response did not arrive on time"));
+                }
+
+                foreach (var e in entries)
+                {
+                    landed[e.Key] = e.Value[0];
+                }
+
+                return Task.CompletedTask;
+            });
+        var buffer = new ViewRebuildWriteBuffer(tree, capacity: 8);
+
+        for (var i = 0; i < 8; i++)
+        {
+            await buffer.AddAsync(ViewWrite.Upsert($"k{i}", [(byte)i], Ts), CancellationToken.None);
+        }
+
+        Assert.That(buffer.Count, Is.Zero);
+        Assert.That(landed.Keys, Is.EquivalentTo(Enumerable.Range(0, 8).Select(i => $"k{i}")));
+        Assert.That(landed.All(kv => kv.Key == $"k{kv.Value}"), Is.True);
+        Assert.That(buffer.EffectiveCapacity, Is.LessThan(8));
+    }
+
+    [Test]
+    public async Task TimedOutSingleWrite_IsSurfaced()
+    {
+        var tree = Substitute.For<ILattice>();
+        tree.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new TimeoutException("stuck")));
+        tree.SetAsync(Arg.Any<string>(), Arg.Any<byte[]>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new TimeoutException("stuck")));
+        var buffer = new ViewRebuildWriteBuffer(tree, capacity: 4);
+
+        await buffer.AddAsync(ViewWrite.Upsert("a", [1], Ts), CancellationToken.None);
+        await buffer.AddAsync(ViewWrite.Upsert("b", [2], Ts), CancellationToken.None);
+
+        Assert.ThrowsAsync<TimeoutException>(() => buffer.FlushAsync(CancellationToken.None));
+        Assert.That(buffer.Count, Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task CapacityRecovers_AfterSuccessfulFlushes()
+    {
+        var tree = Substitute.For<ILattice>();
+        var timeOutNext = true;
+        tree.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (timeOutNext && call.Arg<List<KeyValuePair<string, byte[]>>>().Count > 1)
+                {
+                    timeOutNext = false;
+                    return Task.FromException(new TimeoutException());
+                }
+
+                return Task.CompletedTask;
+            });
+        var buffer = new ViewRebuildWriteBuffer(tree, capacity: 4);
+
+        for (var i = 0; i < 4; i++)
+        {
+            await buffer.AddAsync(ViewWrite.Upsert($"k{i}", [1], Ts), CancellationToken.None);
+        }
+
+        Assert.That(buffer.EffectiveCapacity, Is.EqualTo(4));
+    }
 }

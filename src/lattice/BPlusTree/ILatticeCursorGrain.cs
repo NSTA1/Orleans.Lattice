@@ -57,6 +57,28 @@ internal interface ILatticeCursorGrain : IGrainWithStringKey
     Task OpenSnapshotAsync(string treeId, LatticeCursorSpec spec, LatticeSnapshotCoordinate coordinate);
 
     /// <summary>
+    /// Opens the cursor in zero-observable-writes snapshot mode and captures the
+    /// tree-wide coordinate itself (issue #6446). The capture - the frozen
+    /// per-shard baselines behind <see cref="OpenSnapshotAsync"/> - is unbounded
+    /// in the number of shards and can outlast one call's response timeout under
+    /// load, so this call starts it in the background, waits a bounded time, and
+    /// returns while it is still running. A page read issued before the capture
+    /// completes waits a bounded time and then returns an empty page with
+    /// <c>HasMore</c> set, so the caller's drain loop asks again; a capture fault
+    /// is rethrown by this call when it lands within the wait, and otherwise by
+    /// the next read.
+    /// <para>
+    /// Idempotent on the same <paramref name="treeId"/> / <paramref name="spec"/>
+    /// pair: a second call joins the capture in flight, or is a no-op on an open
+    /// cursor. A mismatch throws <see cref="InvalidOperationException"/>.
+    /// </para>
+    /// </summary>
+    /// <param name="treeId">The logical tree ID the cursor scans.</param>
+    /// <param name="spec">The scan specification. Must have <see cref="LatticeCursorSpec.ZeroObservableWrites"/> set.</param>
+    /// <param name="gateToken">The caller's snapshot decision-gate token, re-established around the capture; <see langword="null"/> for none.</param>
+    Task BeginSnapshotOpenAsync(string treeId, LatticeCursorSpec spec, Guid? gateToken);
+
+    /// <summary>
     /// Returns the next page of up to <paramref name="pageSize"/> keys.
     /// Valid only when the cursor was opened with
     /// <see cref="LatticeCursorKind.Keys"/>; throws
@@ -86,6 +108,21 @@ internal interface ILatticeCursorGrain : IGrainWithStringKey
     Task<LatticeCursorRawEntriesPage> NextRawEntriesAsync(int pageSize);
 
     /// <summary>
+    /// As <see cref="NextRawEntriesAsync"/>, but resumes the drain strictly after
+    /// <paramref name="resumeAfterKey"/> (in scan order) instead of after the
+    /// cursor's own persisted progress, or from the start of the range when it is
+    /// <see langword="null"/>. The caller passes the
+    /// <see cref="LatticeCursorRawEntriesPage.ContinuationKey"/> of the last page
+    /// it actually received, so a page read whose response was lost (a timeout
+    /// after the cursor had already advanced) can be retried without skipping or
+    /// duplicating entries. A cursor that reported exhaustion to a response the
+    /// caller never received is reopened for the retry.
+    /// </summary>
+    /// <param name="resumeAfterKey">The continuation key of the last received page, or <see langword="null"/> before the first.</param>
+    /// <param name="pageSize">The maximum number of raw entries to return.</param>
+    Task<LatticeCursorRawEntriesPage> NextRawEntriesAfterAsync(string? resumeAfterKey, int pageSize);
+
+    /// <summary>
     /// Returns the tree-wide snapshot coordinate this cursor was opened against.
     /// Valid only on a zero-observable-writes snapshot cursor; throws
     /// <see cref="InvalidOperationException"/> otherwise. The backup capture
@@ -93,6 +130,15 @@ internal interface ILatticeCursorGrain : IGrainWithStringKey
     /// manifest's consistency cut.
     /// </summary>
     Task<LatticeSnapshotCoordinate> GetSnapshotCoordinateAsync();
+
+    /// <summary>
+    /// As <see cref="GetSnapshotCoordinateAsync"/>, but while a coordinate
+    /// capture started by <see cref="BeginSnapshotOpenAsync"/> is still running
+    /// after a bounded wait it returns <see langword="null"/> so the caller
+    /// polls (issue #6446); <see cref="GetSnapshotCoordinateAsync"/> throws
+    /// <see cref="InvalidOperationException"/> in that state.
+    /// </summary>
+    Task<LatticeSnapshotCoordinate?> TryGetSnapshotCoordinateAsync();
 
     /// <summary>
     /// Releases the in-memory snapshot leaves of a zero-observable-writes
@@ -107,6 +153,24 @@ internal interface ILatticeCursorGrain : IGrainWithStringKey
     /// </summary>
     /// <param name="persist">Whether to make the baselines durable before releasing them.</param>
     Task EvictSnapshotLeavesAsync(bool persist);
+
+    /// <summary>
+    /// Makes durable the frozen baselines of one bounded slice of a
+    /// zero-observable-writes snapshot cursor's shards: those at positions
+    /// <paramref name="start"/> to <paramref name="start"/> +
+    /// <paramref name="maxShards"/> - 1 in ascending shard-index order. Lets a
+    /// caller flush a wide tree in several calls, each bounded in duration,
+    /// ahead of <see cref="EvictSnapshotLeavesAsync"/> with persist set, which
+    /// then finds every leaf already durable (issue #6378). Leaves the cursor's
+    /// own persisted marker untouched: only the evict call records it, once
+    /// every shard is durable. A no-op for a legacy coordinate with no baseline
+    /// token; throws <see cref="InvalidOperationException"/> on a cursor that is
+    /// not a snapshot cursor.
+    /// </summary>
+    /// <param name="start">Zero-based position of the first shard in the slice.</param>
+    /// <param name="maxShards">Maximum number of shards to flush; must be positive.</param>
+    /// <returns>The total number of shards in the snapshot (zero for a legacy coordinate).</returns>
+    Task<int> PersistSnapshotBaselineSliceAsync(int start, int maxShards);
 
     /// <summary>
     /// Keeps a parked snapshot cursor alive while it waits to be read: slides the

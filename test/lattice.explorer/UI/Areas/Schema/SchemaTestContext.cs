@@ -5,6 +5,7 @@ using NSubstitute;
 using Orleans.Lattice.Api.Apps;
 using Orleans.Lattice.Api.Schema;
 using Orleans.Lattice.Api.State;
+using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.Core.Authentication;
 using Orleans.Lattice.Explorer.UI.Areas.Schema;
 using Orleans.Lattice.Explorer.UI.Design.Components;
@@ -33,6 +34,14 @@ public abstract class SchemaTestContext : ShellChromeTestContext
         Services.AddKeyedSingleton<ILatticeSchemaControl>(ShellFacades.Key, Schema);
         Services.AddKeyedSingleton<ILatticeSchemaOperations>(ShellFacades.Key, Schema);
         Services.AddKeyedSingleton<ILatticeAppsControl>(ShellFacades.Key, Apps);
+
+        // The directory's registry point read (#6412, #6798): by default the registry
+        // gives no answer, so existence is the scripted catalogue's, and no test dials
+        // the real transport for it. A test that scripts the registry registers its own.
+        TreeAdmin = Substitute.For<ILatticeTreeAdmin>();
+        TreeAdmin.CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task<TreeExistenceResult>>(_ => throw new NotSupportedException("no registry in this test"));
+        Services.AddKeyedSingleton(ShellFacades.Key, TreeAdmin);
         Data = new FakeSchemaDataReader();
         Services.AddSingleton<Orleans.Lattice.Explorer.Core.Data.IDataReader>(Data);
 
@@ -41,11 +50,19 @@ public abstract class SchemaTestContext : ShellChromeTestContext
         UseTrees();
     }
 
+    /// <summary>
+    /// The renderer <see cref="RenderAt{TPage}"/> renders under: an interactive circuit
+    /// unless a test sets a prerender.
+    /// </summary>
+    internal RendererInfo RenderedAs { get; set; } = new("Server", isInteractive: true);
+
     internal FakeSchemaControl Schema { get; }
 
     internal FakeSchemaAppsControl Apps { get; }
 
     internal FakeSchemaDataReader Data { get; }
+
+    internal ILatticeTreeAdmin TreeAdmin { get; }
 
     internal FakeAuthSession Auth => (FakeAuthSession)Services.GetRequiredService<IExplorerAuthSession>();
 
@@ -84,6 +101,7 @@ public abstract class SchemaTestContext : ShellChromeTestContext
     internal IRenderedComponent<TPage> RenderAt<TPage>(string relative, LtBreakpoint? band = null, bool tenancy = false, params IExplorerArea[] alsoShown)
         where TPage : IComponent
     {
+        SetRendererInfo(RenderedAs);
         Navigation.NavigateTo(relative);
         var address = ExplorerAddress.Parse(relative);
         var entries = alsoShown.Select(area => new ExplorerAreaEntry(area, AreaAvailability.Visible)).ToArray();

@@ -27,6 +27,18 @@ public sealed class SchemaAreaTests : SchemaTestContext
             Assert.That(() => Area.GetChainSpans(null!), Throws.ArgumentNullException);
         });
     }
+
+    [Test]
+    public void A_tree_page_opens_while_the_area_is_unchecked_and_the_directory_does_not()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(Area.OpensWhileUncheckedAt(ExplorerAddress.Parse("/schema/factory-orders-archive-2026-10")), Is.True);
+            Assert.That(Area.OpensWhileUncheckedAt(ExplorerAddress.Parse("/t/acme/schema/t/acme/a/task-board/tasks")), Is.True);
+            Assert.That(Area.OpensWhileUncheckedAt(ExplorerAddress.Parse("/schema?show=all")), Is.False);
+            Assert.That(() => Area.OpensWhileUncheckedAt(null!), Throws.ArgumentNullException);
+        });
+    }
     [Test]
     public async Task It_is_visible_when_the_capability_probe_grants_anything()
     {

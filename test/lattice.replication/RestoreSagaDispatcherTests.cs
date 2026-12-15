@@ -29,6 +29,7 @@ public partial class RestoreSagaDispatcherTests
         public required FakeCoordinatedRestoreEngine Engine { get; init; }
         public required ICrossClusterSagaCoordinatorGrain Coordinator { get; init; }
         public required ISagaControlChannel Channel { get; init; }
+        public required IGrainFactory Factory { get; init; }
     }
 
     private static Harness CreateHarness(
@@ -90,6 +91,7 @@ public partial class RestoreSagaDispatcherTests
             Engine = engine,
             Coordinator = coordinator,
             Channel = channel,
+            Factory = factory,
         };
     }
 

@@ -1319,6 +1319,11 @@
           "name": "PurgeShardCount",
           "type": "int",
           "required": true
+        },
+        {
+          "name": "RecoverInProgress",
+          "type": "bool",
+          "required": true
         }
       ],
       "source": "src/lattice.api.abstractions/TreeAdmin/Model/TreeDeletionStatus.cs#TreeDeletionStatus"
@@ -1539,6 +1544,11 @@
         {
           "name": "TotalUnits",
           "type": "int?",
+          "required": false
+        },
+        {
+          "name": "BootstrapEntriesApplied",
+          "type": "long?",
           "required": false
         }
       ],
@@ -4405,7 +4415,7 @@
         "source": "src/lattice/BPlusTree/Grains/TreeDeletionGrain.cs#RecoverPhysicalAsync"
       },
       "concurrency": {
-        "rule": "Available within the soft-delete recovery window; on an aliased tree it recovers the live copy the delete pinned, and a live resized tree is not deleted, so recovering it is rejected.",
+        "rule": "Available within the soft-delete recovery window; on an aliased tree it recovers the live copy the delete pinned, and a live resized tree is not deleted, so recovering it is rejected. Accept-then-poll: a call can return a status with RecoverInProgress=true while the shard walk continues in the background; that is not a failure, and repeating the call (it joins the running recovery) or polling the deletion status until RecoverInProgress clears is safe.",
         "source": "src/lattice.api.abstractions/TreeAdmin/ILatticeTreeAdmin.cs#RecoverTreeAsync"
       },
       "sources": [
@@ -5913,7 +5923,7 @@
       ],
       "retry": {
         "safe": true,
-        "policy": "The client resumes on its own after a transport drop (Unavailable, Aborted or an I/O fault), resending every unacknowledged chunk with Resume set. Retry by hand only with the same operationId and FirstChunkIndex set to the next unacknowledged chunk.",
+        "policy": "The client resumes on its own after Unavailable, Aborted, Unknown or an I/O fault, and after DeadlineExceeded while the caller is still waiting (never after the caller cancels), backing off 200 ms doubling to a 5 s cap, then resending every unacknowledged chunk with Resume set. Retry by hand only with the same operationId and FirstChunkIndex set to the next unacknowledged chunk.",
         "source": "src/lattice.api.abstractions/TreeAdmin/ILatticeTreeAdmin.cs#BulkLoadStreamAsync"
       },
       "idempotency": {

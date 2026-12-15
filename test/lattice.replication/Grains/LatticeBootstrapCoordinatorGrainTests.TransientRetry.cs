@@ -141,6 +141,56 @@ public partial class LatticeBootstrapCoordinatorGrainTests
     }
 
     [Test]
+    public async Task Drain_retries_a_transient_apply_fault_in_place_without_re_exporting_the_snapshot()
+    {
+        // Issue #6585: one timed-out apply abandoned the attempt and re-exported
+        // and re-drained the whole snapshot from its first entry. The apply is
+        // retried in place instead, so the snapshot is exported exactly once and
+        // the entries before the fault are applied exactly once.
+        var fake = new FakePersistentState<BootstrapCoordinatorState>();
+        Seed(fake);
+        var (grain, _, _, provider, reminders, apply, _, _) =
+            Create(fake, replicationOptions: RetryOptions(maxAttempts: 3));
+
+        var exports = 0;
+        provider.ExportAsync(Tree, SourceCluster, Arg.Any<HybridLogicalClock>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                exports++;
+                return Task.FromResult(MakeStream(Hlc(5), new VersionVector(), Stream(
+                    new SnapshotEntry { Key = "a", Value = new byte[] { 1 }, Timestamp = Hlc(2) },
+                    new SnapshotEntry { Key = "b", Value = new byte[] { 2 }, Timestamp = Hlc(3) })));
+            });
+        var applies = new List<string>();
+        var faulted = false;
+        apply.ApplyAsync(Arg.Any<WalRecord>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var record = (WalRecord)call[0];
+                applies.Add(record.Key);
+                if (record.Key == "b" && !faulted)
+                {
+                    faulted = true;
+                    throw new TransientStubException("transient apply");
+                }
+
+                return Task.FromResult(new ApplyResult { Applied = true, HighWaterMark = record.Timestamp });
+            });
+        reminders.GetReminder(Arg.Any<GrainId>(), "bootstrap-keepalive")
+            .Returns(Task.FromResult<IGrainReminder?>(null));
+
+        await grain.ProcessNextPhaseAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exports, Is.EqualTo(1), "a transient apply fault must not re-export the snapshot");
+            Assert.That(applies, Is.EqualTo(new[] { "a", "b", "b" }));
+            Assert.That(fake.State.EntriesApplied, Is.EqualTo(2));
+            Assert.That(fake.State.Phase, Is.EqualTo(LatticeBootstrapState.IncrementalHandoff));
+        });
+    }
+
+    [Test]
     public async Task Drain_pivots_to_failed_when_non_transient_exception_thrown_during_export()
     {
         var fake = new FakePersistentState<BootstrapCoordinatorState>();

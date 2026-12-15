@@ -93,6 +93,9 @@ public static class LatticeBackupMetrics
     /// <summary><see cref="TagReason"/> value: a backup set could not establish its cross-tree fence (<see cref="LatticeBackupCrossTreeFenceException"/>).</summary>
     public const string ReasonCrossTreeFence = "cross-tree-fence";
 
+    /// <summary><see cref="TagReason"/> value: a capture absorbed a transient timeout on an idempotent tree read and retried it.</summary>
+    public const string ReasonTransientTimeout = "transient-timeout";
+
     private static readonly KeyValuePair<string, object?> KindFullTag = new(TagKind, "full");
     private static readonly KeyValuePair<string, object?> KindIncrementalTag = new(TagKind, "incremental");
 

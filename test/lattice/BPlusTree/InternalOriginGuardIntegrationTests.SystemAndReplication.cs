@@ -78,6 +78,15 @@ public sealed partial class InternalOriginGuardIntegrationTests
             async () => await sys.ExistsAsync("k"));
     }
 
+    [Test]
+    public void SystemLattice_PrepareSnapshotCoordinateAsync_direct_external_call_is_refused()
+    {
+        var sys = _cluster.GrainFactory.GetGrain<ISystemLattice>("origin-guard-snapshot-prepare");
+
+        Assert.ThrowsAsync<LatticeAuthorizationDeniedException>(
+            async () => await sys.PrepareSnapshotCoordinateAsync(gateToken: null));
+    }
+
     // The two streaming members return IAsyncEnumerable by delegating to a private
     // iterator. The guard is asserted on the call itself rather than inside the
     // iterator body, so it cannot be skipped by a caller that never enumerates.

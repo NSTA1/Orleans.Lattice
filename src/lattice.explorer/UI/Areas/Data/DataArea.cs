@@ -98,6 +98,24 @@ internal sealed class DataArea : IExplorerArea
         return address.Path.Count == 0 ? null : [address.Path.Count];
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The directory opens while the area-wide probe is unanswered: it is drawn
+    /// from the caller's own catalogue read, shows its loading skeleton until that
+    /// read answers and its error state when it faults, and draws New tree from
+    /// file only for a caller its own fail-closed probe admits. A tree's workspace
+    /// opens too, as a schema tree's page does (#6708): it resolves its tree
+    /// through the caller's own catalogue read, shows its error or not-found state
+    /// when that read faults or misses, and offers view, export, import and
+    /// lifecycle actions only behind their own fail-closed probes. Keeping it
+    /// closed stranded an addressed tree behind a slow area-wide probe.
+    /// </remarks>
+    public bool OpensWhileUncheckedAt(ExplorerAddress address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        return true;
+    }
+
     /// <summary>
     /// Refreshing the directory, always; creating a view, only while a tree
     /// workspace the caller administers is open, targeting that tree's New view
@@ -164,7 +182,13 @@ internal sealed class DataArea : IExplorerArea
             return AreaAvailability.Hidden;
         }
 
-        if (ConnectionStatus() is { IsDisconnected: true } status && _directory.Loaded is null)
+        // Only an unconfigured connection or one that asks for a sign-in is a
+        // definite answer here. A connection that faulted for any other reason -
+        // typically degraded because the cluster answered too slowly - is probed,
+        // so an overloaded cluster reads as unchecked, not as "not connected".
+        if (ConnectionStatus() is { IsDisconnected: true } status
+            && (status.State == LatticeConnectionState.Disconnected || status.RequiresAuthentication)
+            && _directory.Loaded is null)
         {
             return AreaAvailability.Unavailable(status.RequiresAuthentication
                 ? "Sign in to browse this cluster's data."
@@ -176,6 +200,10 @@ internal sealed class DataArea : IExplorerArea
             return await _directory.ProbeAsync(cancellationToken).ConfigureAwait(false)
                 ? AreaAvailability.Visible
                 : AreaAvailability.Hidden;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && AreaProbeFaults.IsTransient(exception))
+        {
+            return AreaAvailability.Unchecked;
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {

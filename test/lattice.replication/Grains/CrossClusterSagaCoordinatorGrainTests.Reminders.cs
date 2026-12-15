@@ -74,6 +74,40 @@ public partial class CrossClusterSagaCoordinatorGrainTests
     }
 
     [Test]
+    public async Task Retiring_a_completed_saga_clears_it_so_the_same_id_runs_again()
+    {
+        var channel = FinalizingChannel();
+        StubPrepare(channel, "site-a", SagaVote.Commit);
+        var (grain, state, _, _) = CreateGrain(channel: channel);
+        await Run(grain, "site-a");
+
+        Assert.That(await grain.RetireCompletedAsync(), Is.True);
+        Assert.That(state.State.Phase, Is.EqualTo(CrossClusterSagaPhase.NotStarted),
+            "a retired verdict no longer answers a re-run of the same deterministic saga id (#6383)");
+
+        await Run(grain, "site-a");
+
+        Assert.That(state.State.Outcome, Is.EqualTo(CrossClusterSagaOutcome.Committed));
+        await channel.Received(2).PrepareAsync("site-a", Arg.Any<SagaControlRequest>());
+    }
+
+    [Test]
+    public async Task Retiring_refuses_a_saga_that_is_not_completed()
+    {
+        var (idle, idleState, _, _) = CreateGrain();
+        var (inFlight, inFlightState, _, _) = CreateGrain(PreparingState("site-a"));
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await idle.RetireCompletedAsync(), Is.False);
+            Assert.That(await inFlight.RetireCompletedAsync(), Is.False);
+            Assert.That(inFlightState.State.Phase, Is.EqualTo(CrossClusterSagaPhase.Preparing),
+                "an undecided saga is never discarded mid-flight");
+            Assert.That(idleState.State.Phase, Is.EqualTo(CrossClusterSagaPhase.NotStarted));
+        });
+    }
+
+    [Test]
     public async Task A_keepalive_resume_fault_is_swallowed_so_the_reminder_keeps_beating()
     {
         var channel = FinalizingChannel();

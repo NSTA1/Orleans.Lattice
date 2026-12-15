@@ -26,7 +26,13 @@ internal sealed class TaskBoardWindow
 
     private static readonly Regex CountPattern = new(@"^\(\d+\)$");
 
-    private static readonly Regex ReadFailed = new(@"^The board could not be read \((?<code>[^)]+)\)\.$");
+    // The board says "(code)." once a read failure stands, and "(code); retrying." while it backs
+    // off a transient one itself (#6595): both are a failed read.
+    private static readonly Regex ReadFailed = new(@"^The board could not be read \((?<code>[^)]+)\)(?<retrying>; retrying)?\.$");
+
+    private const string TransientReadFailure = "unavailable";
+
+    private const int FirstReadAttempts = 3;
 
     private readonly Func<JourneyRecorder, string, string, string, Task> _capture;
     private readonly Func<Task<TaskBoardServerView>>? _readServer;
@@ -152,11 +158,45 @@ internal sealed class TaskBoardWindow
     /// </summary>
     private async Task WaitForFirstReadAsync()
     {
-        if (await WaitForReadAsync(allowFailure: true) is { } failure)
+        // A read the cluster answers "unavailable" is transient (a silo shedding load, such as
+        // late in the story's estate), so the window is reloaded a bounded number of times before
+        // the failure stands; each reload starts a fresh read with its own patience. The board
+        // reports such a read as "(unavailable); retrying." while it backs off by itself, which is
+        // the same transient failure. Any other code fails at once.
+        for (var attempt = 1; ; attempt++)
         {
-            await FailReadAsync(failure.Value);
+            if (await WaitForReadAsync(allowFailure: true) is not { } failure)
+            {
+                return;
+            }
+
+            if (failure.Groups["code"].Value != TransientReadFailure || attempt >= FirstReadAttempts)
+            {
+                await FailReadAsync(failure.Value);
+                return;
+            }
+
+            TestContext.Progress.WriteLine($"RETRY the task board's first read answered '{failure.Value}' (attempt {attempt} of {FirstReadAttempts}); reloading the window");
+            await Page.ReloadAsync();
         }
     }
+
+    /// <summary>
+    /// Reads the board's status line as a failed read of its tree: a match whose <c>code</c>
+    /// group is the failure's code, both for a failure that stands and for one the board is
+    /// retrying itself. An unsuccessful match for any other status.
+    /// </summary>
+    /// <param name="status">The board's status line, trimmed.</param>
+    internal static Match ParseReadFailure(string status) => ReadFailed.Match(status);
+
+    /// <summary>
+    /// Whether the first read acts on a failure now: a failure that stands, or an "unavailable"
+    /// read the board is retrying (the window is reloaded for it). Another code the board is
+    /// still retrying, such as "rate_limited", is left to the board's own backoff.
+    /// </summary>
+    /// <param name="failure">A successful match of <see cref="ParseReadFailure"/>.</param>
+    internal static bool IsActionable(Match failure) =>
+        !failure.Groups["retrying"].Success || failure.Groups["code"].Value == TransientReadFailure;
 
     /// <summary>
     /// Polls until the board has drawn every column's count with an empty status line (the read
@@ -170,8 +210,8 @@ internal sealed class TaskBoardWindow
         while (true)
         {
             var status = (await Status.InnerTextAsync()).Trim();
-            var failed = ReadFailed.Match(status);
-            if (failed.Success && (allowFailure || DateTime.UtcNow > deadline))
+            var failed = ParseReadFailure(status);
+            if (failed.Success && (DateTime.UtcNow > deadline || (allowFailure && IsActionable(failed))))
             {
                 return failed;
             }

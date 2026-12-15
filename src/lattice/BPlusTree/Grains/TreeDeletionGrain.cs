@@ -41,6 +41,12 @@ internal sealed partial class TreeDeletionGrain(
     IGrainContext IGrainBase.GrainContext => context;
 
     private IGrainTimer? _purgeTimer;
+    private IGrainTimer? _recoverTimer;
+    private bool _recoverTickRunning;
+    private IGrainTimer? _teardownTimer;
+    private Task? _teardownTask;
+    private bool _teardownTickRunning;
+    private long _teardownCompletedEpoch = -1;
 
     /// <summary>
     /// The bounded inter-attempt backoff used when an essential reminder
@@ -84,28 +90,29 @@ internal sealed partial class TreeDeletionGrain(
         LatticeInternalOriginContext.EnsureInternalGrainOrigin(
             context.ActivationServices, TreeId, LatticeOperation.TreeLifecycle);
 
-        if (state.State.IsDeleted && (!state.State.Delegated || state.State.PurgeComplete)) return;
-
-        // Mark all shards stored under this id as deleted first - including
-        // every shard an adaptive split allocated above the pinned ShardCount,
-        // which the routing map can send keys to (see
-        // ResolveAllocatedShardCountAsync). A resize's alias swap carries the
-        // routing map over to the logical entry, and its cleanup records it on
-        // a derived copy's own entry, so a retired copy's split shards are
-        // reached too. An alias is not resolved.
-        var shardCount = await ResolveAllocatedShardCountAsync();
-        var tasks = new Task[shardCount];
-        for (int i = 0; i < shardCount; i++)
+        if (state.State.IsDeleted && (!state.State.Delegated || state.State.PurgeComplete))
         {
-            var shard = grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/{i}");
-            tasks[i] = shard.MarkDeletedAsync();
+            // A retry of a delete whose teardown is still owed: make sure it is
+            // being driven, and return without waiting on it.
+            if (state.State.SoftDeleteTeardownPending)
+                await ObserveSoftDeleteTeardownAsync();
+            return;
         }
-        await Task.WhenAll(tasks);
 
         // A failed delegated recovery may already have unmarked some shards
         // while its durable deletion flag remains set. Reapply those marks,
         // without changing the original deletion time or emitting another event.
-        if (state.State.IsDeleted) return;
+        if (state.State.IsDeleted)
+        {
+            if (!state.State.SoftDeleteTeardownPending)
+            {
+                state.State.SoftDeleteTeardownPending = true;
+                try { await PersistAsync(); }
+                catch { state.State.SoftDeleteTeardownPending = false; throw; }
+            }
+            await ObserveSoftDeleteTeardownAsync();
+            return;
+        }
 
         // Snapshot mutated fields BEFORE any in-memory change so a failing
         // WriteStateAsync below can revert the activation to the state every
@@ -114,18 +121,22 @@ internal sealed partial class TreeDeletionGrain(
         // above short-circuits every retry from this activation - turning a
         // transient storage failure into a permanent split-brain (the Class B
         // "persisted / in-memory divergence on write failure, idempotency-
-        // guarded" anti-pattern). The cross-grain MarkDeleted calls already
-        // executed are idempotent on retry.
+        // guarded" anti-pattern).
         var isDeletedSnapshot = state.State.IsDeleted;
         var deletedAtUtcSnapshot = state.State.DeletedAtUtc;
         var retainsRegistryEntrySnapshot = state.State.RetainsRegistryEntry;
         var deletionEpochSnapshot = state.State.DeletionEpoch;
+        var teardownSnapshot = state.State.SoftDeleteTeardownPending;
 
-        // Persist the deletion state.
+        // Record the deletion, and the teardown it owes, in one write (issue
+        // #6517). The teardown - the shard mark fan-out, the compaction and
+        // autonomic stops, the event - runs after this call has the deletion
+        // durably recorded, so no caller's response timeout bounds it.
         state.State.IsDeleted = true;
         state.State.DeletedAtUtc = DateTimeOffset.UtcNow;
         state.State.RetainsRegistryEntry = retainsRegistryEntry;
         state.State.DeletionEpoch++;
+        state.State.SoftDeleteTeardownPending = true;
         try
         {
             await PersistAsync();
@@ -136,19 +147,8 @@ internal sealed partial class TreeDeletionGrain(
             state.State.DeletedAtUtc = deletedAtUtcSnapshot;
             state.State.RetainsRegistryEntry = retainsRegistryEntrySnapshot;
             state.State.DeletionEpoch = deletionEpochSnapshot;
+            state.State.SoftDeleteTeardownPending = teardownSnapshot;
             throw;
-        }
-
-        // Unregister the tombstone compaction reminder - no longer needed. A
-        // retired physical copy keeps it: the compaction grain under this id
-        // resolves the logical tree's alias and compacts the live resized
-        // copy, so unregistering it would switch compaction off for a tree
-        // nobody deleted.
-        if (!retainsRegistryEntry && !state.State.Delegated)
-        {
-            var compaction = grainFactory.GetGrain<ITombstoneCompactionGrain>(TreeId);
-            await compaction.UnregisterReminderAsync();
-            await StopAutonomicLoopsAsync();
         }
 
         // Register the purge reminder. This reminder is the tree's ONLY purge
@@ -193,6 +193,7 @@ internal sealed partial class TreeDeletionGrain(
             state.State.DeletedAtUtc = deletedAtUtcSnapshot;
             state.State.RetainsRegistryEntry = retainsRegistryEntrySnapshot;
             state.State.DeletionEpoch = deletionEpochSnapshot;
+            state.State.SoftDeleteTeardownPending = teardownSnapshot;
             try
             {
                 await PersistAsync();
@@ -214,7 +215,178 @@ internal sealed partial class TreeDeletionGrain(
             throw;
         }
 
+        await ObserveSoftDeleteTeardownAsync();
+    }
+
+    /// <summary>
+    /// How long a delete call waits on the teardown it owes before returning
+    /// with the teardown still running on this activation's timer (issue
+    /// #6517). Well inside every caller's response timeout. Settable only so a
+    /// unit test can observe the detached path without a real wait.
+    /// </summary>
+    internal static TimeSpan TeardownObservationWindow { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>The pause between two retries of an owed soft-delete teardown.</summary>
+    internal static readonly TimeSpan TeardownRetryPeriod = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Drives the owed soft-delete teardown and waits for it for at most
+    /// <see cref="TeardownObservationWindow"/>. When it has not finished by
+    /// then, or faulted, the keepalive reminder and a retry timer take it over,
+    /// so the deletion the caller already has durably recorded is never undone
+    /// and the call never outlives the caller's response timeout.
+    /// </summary>
+    private async Task ObserveSoftDeleteTeardownAsync()
+    {
+        if (!state.State.SoftDeleteTeardownPending) return;
+
+        if (_teardownTask is null || _teardownTask.IsCompleted)
+            _teardownTask = RunSoftDeleteTeardownAsync();
+
+        var task = _teardownTask;
+        if (await Task.WhenAny(task, Task.Delay(TeardownObservationWindow)) == task)
+        {
+            try
+            {
+                await task;
+                await ClearCompletedTeardownAsync();
+                if (!state.State.SoftDeleteTeardownPending) return;
+            }
+            catch (Exception fault)
+            {
+                logger.LogWarning(fault,
+                    "Tree {TreeId}: the soft-delete teardown faulted; the deletion is recorded and the teardown is retried in the background.",
+                    TreeId);
+            }
+        }
+
+        try
+        {
+            await ReminderServiceReadiness.RetryWhileInitializingAsync(
+                () => reminderRegistry.RegisterOrUpdateReminder(
+                    callingGrainId: context.GrainId,
+                    reminderName: KeepaliveReminderName,
+                    dueTime: TimeSpan.FromMinutes(1),
+                    period: TimeSpan.FromMinutes(1)),
+                ReminderRegistrationBackoff);
+        }
+        catch (Exception fault)
+        {
+            // The timer below still drives the teardown on this activation, and
+            // any later activation resumes it from the durable flag.
+            logger.LogWarning(fault,
+                "Tree {TreeId}: failed to register the keepalive for an owed soft-delete teardown.", TreeId);
+        }
+
+        if (state.State.SoftDeleteTeardownPending && _teardownTimer is null)
+            ArmTeardownTimer();
+    }
+
+    /// <summary>
+    /// The soft-delete teardown: marks every shard deleted, stops the tree's
+    /// compaction and autonomic loops when it no longer exists, publishes the
+    /// deletion event, then clears the durable owed flag. Every step is
+    /// idempotent, so a retry re-runs it from the start.
+    /// </summary>
+    private async Task RunSoftDeleteTeardownAsync()
+    {
+        var epoch = state.State.DeletionEpoch;
+        var shardCount = await ResolveAllocatedShardCountAsync();
+        var marks = new Task[shardCount];
+        for (int i = 0; i < shardCount; i++)
+            marks[i] = grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/{i}").MarkDeletedAsync();
+        await Task.WhenAll(marks);
+
+        // A logical tree that shares this id keeps its compaction schedule and
+        // its autonomic loops; a delegated copy's owner stops them.
+        if (!state.State.RetainsRegistryEntry && !state.State.Delegated)
+        {
+            await grainFactory.GetGrain<ITombstoneCompactionGrain>(TreeId).UnregisterReminderAsync();
+            await StopAutonomicLoopsAsync();
+        }
+
         await PublishTreeLifecycleEventAsync(LatticeTreeEventKind.TreeDeleted);
+        _teardownCompletedEpoch = epoch;
+    }
+
+    /// <summary>
+    /// Clears the durable owed flag once the teardown for the current deletion
+    /// epoch has completed. Runs only inside a grain turn, never on the detached
+    /// teardown task, whose continuations can interleave with later turns and
+    /// must therefore never write state.
+    /// </summary>
+    private async Task ClearCompletedTeardownAsync()
+    {
+        if (!state.State.SoftDeleteTeardownPending || !state.State.IsDeleted
+            || _teardownCompletedEpoch != state.State.DeletionEpoch)
+            return;
+
+        state.State.SoftDeleteTeardownPending = false;
+        try { await PersistAsync(); }
+        catch { state.State.SoftDeleteTeardownPending = true; throw; }
+
+        DisposeTeardownTimer();
+    }
+
+    private void ArmTeardownTimer()
+    {
+        _teardownTimer?.Dispose();
+        _teardownTimer = this.RegisterGrainTimer(
+            OnTeardownTimerTick,
+            new GrainTimerCreationOptions(dueTime: TimeSpan.Zero, period: TeardownRetryPeriod));
+    }
+
+    private async Task OnTeardownTimerTick(CancellationToken ct)
+    {
+        if (_teardownTickRunning) return;
+        if (!state.State.SoftDeleteTeardownPending)
+        {
+            DisposeTeardownTimer();
+            return;
+        }
+
+        _teardownTickRunning = true;
+        try
+        {
+            using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+            await CompleteOwedTeardownAsync();
+        }
+        catch (Exception fault)
+        {
+            logger.LogWarning(fault,
+                "Tree {TreeId}: the soft-delete teardown faulted; it is retried on the next tick.", TreeId);
+        }
+        finally
+        {
+            _teardownTickRunning = false;
+        }
+    }
+
+    /// <summary>
+    /// Runs the owed soft-delete teardown to completion, joining one already in
+    /// flight. A purge or recovery awaits this first, so the shards it walks are
+    /// never re-marked behind it.
+    /// </summary>
+    private async Task CompleteOwedTeardownAsync()
+    {
+        if (!state.State.SoftDeleteTeardownPending) return;
+        if (_teardownTask is not null && !_teardownTask.IsCompleted)
+        {
+            try { await _teardownTask; }
+            catch { /* re-run below */ }
+        }
+        if (_teardownCompletedEpoch != state.State.DeletionEpoch)
+        {
+            _teardownTask = RunSoftDeleteTeardownAsync();
+            await _teardownTask;
+        }
+        await ClearCompletedTeardownAsync();
+    }
+
+    private void DisposeTeardownTimer()
+    {
+        _teardownTimer?.Dispose();
+        _teardownTimer = null;
     }
 
     public async Task<bool> IsDeletedAsync()
@@ -266,6 +438,117 @@ internal sealed partial class TreeDeletionGrain(
         LatticeInternalOriginContext.EnsureInternalGrainOrigin(
             context.ActivationServices, TreeId, LatticeOperation.TreeLifecycle);
 
+        EnsurePhysicalRecoverable();
+        await RecoverPhysicalCoreAsync();
+    }
+
+    /// <summary>
+    /// The pause between two ticks of an accepted recovery whose last attempt
+    /// faulted. A tick that succeeds disposes the timer.
+    /// </summary>
+    internal static readonly TimeSpan RecoverRetryPeriod = TimeSpan.FromSeconds(2);
+
+    /// <inheritdoc />
+    public async Task BeginRecoverAsync()
+    {
+        EnsureLifecycleOrigin();
+
+        if (await ClearRecordIfReusedAfterPurgeAsync())
+            return;
+        if (state.State.LogicalPhysicalTreeId is not null)
+        {
+            // A logical recovery rewrites one record and touches no shard, so it
+            // completes inside the call.
+            await RecoverLogicalAsync();
+            return;
+        }
+        if (state.State.RetainsRegistryEntry)
+            throw Refuse("Cannot recover a tree that has not been deleted; its retired physical copy is separate.");
+
+        // A retry of an accepted recovery whose tick is already armed.
+        if (state.State.RecoverInProgress && _recoverTimer is not null)
+            return;
+
+        if (!state.State.RecoverInProgress)
+        {
+            EnsurePhysicalRecoverable();
+            state.State.RecoverInProgress = true;
+            try { await PersistAsync(); }
+            catch { state.State.RecoverInProgress = false; throw; }
+        }
+
+        // The keepalive resumes the recovery after a deactivation or silo
+        // restart, as it resumes an accepted purge.
+        await ReminderServiceReadiness.RetryWhileInitializingAsync(
+            () => reminderRegistry.RegisterOrUpdateReminder(
+                callingGrainId: context.GrainId,
+                reminderName: KeepaliveReminderName,
+                dueTime: TimeSpan.FromMinutes(1),
+                period: TimeSpan.FromMinutes(1)),
+            ReminderRegistrationBackoff);
+
+        ArmRecoverTimer();
+    }
+
+    private void ArmRecoverTimer()
+    {
+        _recoverTimer?.Dispose();
+        _recoverTimer = this.RegisterGrainTimer(
+            OnRecoverTimerTick,
+            new GrainTimerCreationOptions(dueTime: TimeSpan.Zero, period: RecoverRetryPeriod));
+    }
+
+    private async Task OnRecoverTimerTick(CancellationToken ct)
+    {
+        if (_recoverTickRunning) return;
+        if (!state.State.RecoverInProgress)
+        {
+            DisposeRecoverTimer();
+            return;
+        }
+
+        _recoverTickRunning = true;
+        try
+        {
+            using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+            await RecoverPhysicalCoreAsync();
+            DisposeRecoverTimer();
+        }
+        catch (Exception fault)
+        {
+            // Every step before the record is cleared is idempotent, so the
+            // next tick re-runs the recovery from the start.
+            logger.LogWarning(fault,
+                "Tree {TreeId}: the accepted recovery faulted; it is retried on the next tick.", TreeId);
+        }
+        finally
+        {
+            _recoverTickRunning = false;
+        }
+    }
+
+    private void DisposeRecoverTimer()
+    {
+        _recoverTimer?.Dispose();
+        _recoverTimer = null;
+    }
+
+    /// <summary>
+    /// Throws while an accepted recovery is in progress: a purge must not clear
+    /// the shards the recovery is re-binding (issue #6441).
+    /// </summary>
+    private void EnsureNoRecoverInProgress()
+    {
+        if (state.State.RecoverInProgress)
+            throw new InvalidOperationException("Cannot purge a tree while a recovery is in progress.");
+    }
+
+    /// <summary>
+    /// Throws when the shards stored under this id cannot be recovered: the tree
+    /// is not deleted, was discarded, or its purge has started or completed.
+    /// </summary>
+    private void EnsurePhysicalRecoverable()
+    {
         if (!state.State.IsDeleted && !state.State.Delegated)
             throw new InvalidOperationException("Cannot recover a tree that has not been deleted.");
 
@@ -282,6 +565,24 @@ internal sealed partial class TreeDeletionGrain(
 
         if (state.State.PurgeInProgress)
             throw new InvalidOperationException("Cannot recover a tree while a purge is in progress.");
+    }
+
+    /// <summary>
+    /// Unmarks and re-seeds every shard, then clears the deletion record. Every
+    /// step before the record is cleared is idempotent, so a run that faults or
+    /// is cut short is re-run cleanly - by the caller's retry, or by the next
+    /// tick of an accepted recovery (issue #6441).
+    /// </summary>
+    private async Task RecoverPhysicalCoreAsync()
+    {
+        // A teardown still in flight could re-mark a shard after the unmark
+        // below; let it settle first. Its fault does not matter: the recovery
+        // undoes everything it did.
+        if (_teardownTask is { IsCompleted: false } inFlight)
+        {
+            try { await inFlight; }
+            catch { /* superseded by the recovery */ }
+        }
 
         // Unmark all shards, including split-allocated ones DeleteTreeAsync marked.
         var shardCount = await ResolveAllocatedShardCountAsync();
@@ -329,8 +630,12 @@ internal sealed partial class TreeDeletionGrain(
         var suppressedSnapshot = state.State.SuppressLifecycleEvents;
         var localPinSnapshot = state.State.LocalDeleteTargetPinned;
         var pendingSnapshot = state.State.DeletePending;
+        var recoverSnapshot = state.State.RecoverInProgress;
+        var teardownSnapshot = state.State.SoftDeleteTeardownPending;
 
-        // Clear deletion state.
+        // Clear deletion state, and the accepted recovery with it.
+        state.State.RecoverInProgress = false;
+        state.State.SoftDeleteTeardownPending = false;
         state.State.IsDeleted = false;
         state.State.DeletedAtUtc = null;
         state.State.RetainsRegistryEntry = false;
@@ -351,8 +656,12 @@ internal sealed partial class TreeDeletionGrain(
             state.State.SuppressLifecycleEvents = suppressedSnapshot;
             state.State.LocalDeleteTargetPinned = localPinSnapshot;
             state.State.DeletePending = pendingSnapshot;
+            state.State.RecoverInProgress = recoverSnapshot;
+            state.State.SoftDeleteTeardownPending = teardownSnapshot;
             throw;
         }
+
+        DisposeTeardownTimer();
 
         // Unregister the purge reminder.
         await UnregisterAllRemindersAsync();
@@ -411,7 +720,11 @@ internal sealed partial class TreeDeletionGrain(
         if (state.State.PurgeComplete)
             throw new InvalidOperationException("This tree has already been fully purged.");
 
+        EnsureNoRecoverInProgress();
         await AnnouncePurgeAsync();
+
+        // This walk runs inline, so the teardown it depends on does too.
+        await CompleteOwedTeardownAsync();
 
         // Run purge synchronously shard-by-shard, inside this one call. The public
         // purge goes through BeginPurgeAsync, whose walk no caller's timeout bounds.
@@ -501,6 +814,22 @@ internal sealed partial class TreeDeletionGrain(
         if (reminderName == LogicalPurgeKeepaliveReminderName)
         {
             await OnLogicalPurgeKeepaliveAsync();
+            return;
+        }
+
+        // The keepalive resumes an owed soft-delete teardown after a
+        // deactivation (issue #6517); whatever else it drives still runs.
+        if (state.State.SoftDeleteTeardownPending && !state.State.RecoverInProgress
+            && reminderName == KeepaliveReminderName && _teardownTimer is null)
+            ArmTeardownTimer();
+
+        // An accepted recovery owns the tree until it finishes: the soft-delete
+        // reminder must not start a purge under it, and the keepalive resumes
+        // it after a deactivation (issue #6441).
+        if (state.State.RecoverInProgress)
+        {
+            if (reminderName == KeepaliveReminderName && _recoverTimer is null)
+                ArmRecoverTimer();
             return;
         }
 
@@ -610,6 +939,7 @@ internal sealed partial class TreeDeletionGrain(
 
     internal async Task BeginPurgeStateAsync(int startFromShard, bool requested = false)
     {
+        EnsureNoRecoverInProgress();
         await AnnouncePurgeAsync();
         var shardCount = await ResolveAllocatedShardCountAsync();
 
@@ -653,6 +983,26 @@ internal sealed partial class TreeDeletionGrain(
         // A requested purge ticks every few milliseconds; after a shard failed
         // it waits the background period before trying that shard again.
         if (Environment.TickCount64 < _purgeRetryNotBefore) return;
+
+        // The soft-delete teardown this deletion owes marks the shards first,
+        // so none takes a write behind the walk (issue #6517). It runs here, on
+        // the timer, never inside the call that requested the purge.
+        if (state.State.SoftDeleteTeardownPending)
+        {
+            try
+            {
+                using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+                await CompleteOwedTeardownAsync();
+            }
+            catch (Exception fault)
+            {
+                logger.LogWarning(fault,
+                    "Tree {TreeId}: the soft-delete teardown faulted ahead of the purge walk; it is retried on the next tick.",
+                    TreeId);
+                _purgeRetryNotBefore = Environment.TickCount64 + (long)BackgroundPurgePeriod.TotalMilliseconds;
+                return;
+            }
+        }
 
         if (!state.State.PurgeRequested)
         {

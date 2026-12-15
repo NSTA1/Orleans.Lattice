@@ -65,6 +65,7 @@ public sealed class BootstrapShadowCopyIntegrationTests
             "A committed incremental apply lands on the original tree, which mirrors it to the shadow copy (#5694).");
 
         await resize.CompleteBootstrapCopyAsync(operationId);
+        await resize.RunResizePassAsync();
 
         Assert.That(await tree.GetAsync("existing"), Is.EqualTo(new byte[] { 1 }));
         Assert.That(await tree.GetAsync("imported"), Is.EqualTo(new byte[] { 2 }),
@@ -91,7 +92,7 @@ public sealed class BootstrapShadowCopyIntegrationTests
             await tree.SetAsync("partial-import", [2]);
         }
 
-        await resize.AbortBootstrapCopyAsync(operationId);
+        await resize.AbortBootstrapCopyToCompletionAsync(operationId);
 
         Assert.That(await tree.GetAsync("existing"), Is.EqualTo(new byte[] { 1 }));
         Assert.That(await tree.GetAsync("partial-import"), Is.Null,
@@ -130,7 +131,7 @@ public sealed class BootstrapShadowCopyIntegrationTests
         ]);
         await apply.ApplyDeleteAsync("doomed", hlc, "source", sourceVectorClock: null);
 
-        await resize.AbortBootstrapCopyAsync(operationId);
+        await resize.AbortBootstrapCopyToCompletionAsync(operationId);
 
         Assert.That(await tree.GetAsync("partial-import"), Is.Null,
             "An aborted copy must not publish any partially imported rows.");

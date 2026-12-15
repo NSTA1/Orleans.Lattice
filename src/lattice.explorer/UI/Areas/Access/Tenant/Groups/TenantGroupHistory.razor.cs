@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components;
+using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.Core.History;
 using Orleans.Lattice.Explorer.UI.Areas.Data;
 
@@ -107,7 +108,8 @@ public partial class TenantGroupHistory
         catch (OperationCanceledException) when (Lifetime.IsLeft)
         {
         }
-        catch (LatticeAuthorizationDeniedException) when (!Lifetime.IsLeft && tenant == Tenant && name == Name)
+        catch (Exception exception) when (exception is LatticeAuthorizationDeniedException or LatticeStateApiException { IsPermissionDenied: true }
+            && !Lifetime.IsLeft && tenant == Tenant && name == Name)
         {
             _unavailable = DeniedText;
         }

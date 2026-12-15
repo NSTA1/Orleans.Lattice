@@ -177,6 +177,24 @@ public sealed partial class LtComboBoxTests
     }
 
     [Test]
+    public async Task Confirm_uses_the_value_as_typed_when_the_source_outlives_the_lookup_budget()
+    {
+        // A submit waits on this lookup; a source that never answers (an uncached
+        // audit under estate load) must not hold the form open.
+        var source = new FakeSuggestionSource(Trees) { Gated = true, IgnoresCancellation = true };
+        var cut = RenderBox(source);
+        cut.Instance.LookUpBudget = TimeSpan.FromMilliseconds(50);
+        cut.Find("input").Input("crm/order");
+
+        var confirm = cut.InvokeAsync(cut.Instance.ConfirmAsync);
+        var finished = await Task.WhenAny(confirm, Task.Delay(TimeSpan.FromSeconds(10)));
+
+        Assert.That(finished, Is.SameAs(confirm), "the confirm settles within the budget");
+        Assert.That(await confirm, Is.True, "the value is used as typed");
+        cut.WaitForAssertion(() => Assert.That(cut.Find(".lt-combobox__note").TextContent, Is.EqualTo(LtComboBox.LookUpTimedOutReason)));
+    }
+
+    [Test]
     public void A_query_that_matches_nothing_says_so()
     {
         var cut = RenderBox(new FakeSuggestionSource(Trees));

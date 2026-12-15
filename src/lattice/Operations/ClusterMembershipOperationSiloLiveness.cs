@@ -11,4 +11,8 @@ internal sealed class ClusterMembershipOperationSiloLiveness(IClusterMembershipS
     /// <inheritdoc />
     public bool IsDead(SiloAddress silo) =>
         membership.CurrentSnapshot.GetSiloStatus(silo) == SiloStatus.Dead;
+
+    /// <inheritdoc />
+    public bool IsActive(SiloAddress silo) =>
+        membership.CurrentSnapshot.GetSiloStatus(silo) == SiloStatus.Active;
 }

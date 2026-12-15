@@ -260,6 +260,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(("story", "narrow", "contoso"), (narrow["mode"], narrow["viewport"], narrow["storyline"]))
         self.assertEqual(1, sum(1 for name in names(result) if name.endswith("-narrow")))
 
+    def test_a_dispatch_runs_the_narrow_contoso_story_only_when_asked(self):
+        plain = planner.plan(self.tree.root, "workflow_dispatch", "", "", None)
+        self.assertFalse(any(name.endswith("-narrow") for name in names(plain)))
+        asked = planner.plan(self.tree.root, "workflow_dispatch", "", "", None, narrow=True)
+        self.assertEqual(names(plain) + ["story-contoso-narrow"], names(asked))
+        self.assertEqual(plain["conformance"], asked["conformance"])
+
     def test_an_unlisted_or_empty_change_set_runs_every_isolated_leg(self):
         for changed in (None, []):
             with self.subTest(changed=changed):
@@ -575,10 +582,18 @@ class CommandLineTests(unittest.TestCase):
 
             # The lane routes that file as CI routes its matrix, with ubuntu-24.04 as the
             # hosted label: unset RUNNER_POOL keeps every leg hosted.
-            env = {key: value for key, value in os.environ.items() if key != "RUNNER_POOL"}
+            # The router appends its routing line to GITHUB_STEP_SUMMARY. In CI this
+            # self-test runs inside the planner job, so inheriting the real summary
+            # published this hermetic, pool-less line ("RUNNER_POOL is not set") above
+            # the lane's actual routing. Point it at a scratch file instead.
+            summary = Path(scratch) / "summary.md"
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ("RUNNER_POOL", "GITHUB_OUTPUT")}
+            env["GITHUB_STEP_SUMMARY"] = str(summary)
             subprocess.run([sys.executable, str(REPOSITORY / ".github/workflows/runner-overflow.py"),
                             "--matrix", str(legs_file), "--hosted", "ubuntu-24.04"],
                            check=True, capture_output=True, env=env)
+            self.assertIn("RUNNER_POOL is not set", summary.read_text(encoding="utf-8"))
             routed = json.loads(legs_file.read_text(encoding="utf-8"))
             self.assertEqual([leg["name"] for leg in legs], [leg["name"] for leg in routed])
             self.assertTrue(all(json.loads(leg["runsOn"]) == "ubuntu-24.04" and leg["pool"] is False
@@ -701,7 +716,7 @@ class SummaryTests(unittest.TestCase):
         self.assertNotIn("vacuous", problems[0])
 
     def test_a_contract_leg_has_the_longest_hang_budget(self):
-        self.assertEqual(50, planner.HANGS["contract"])
+        self.assertEqual(95, planner.HANGS["contract"])
         self.assertTrue(all(planner.HANGS[kind] <= planner.HANGS["contract"] for kind in planner.HANGS))
         self.assertTrue(all(planner.HANGS[kind] < planner.TIMEOUTS[kind] for kind in planner.HANGS))
 

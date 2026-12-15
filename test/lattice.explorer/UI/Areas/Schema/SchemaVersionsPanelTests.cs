@@ -96,6 +96,32 @@ public sealed class SchemaVersionsPanelTests : SchemaTestContext
         });
     }
 
+    [Test]
+    public void A_saved_config_closes_the_editor_before_the_slow_reload_returns()
+    {
+        // #6487: a saturated estate holds the post-save reload for seconds; the editor must not wait for it.
+        UseEstate();
+        var cut = Open();
+        ClickWhenShown(cut, "Change config");
+        var gate = new TaskCompletionSource();
+        Schema.VersionReadGate = gate;
+
+        Button(cut, "Save config").Click();
+
+        try
+        {
+            cut.WaitUntil(() =>
+            {
+                Assert.That(ToastService.Toasts.Single().Message, Is.EqualTo("The version config of orders is saved."));
+                Assert.That(cut.FindAll("button").Count(button => button.TextContent.Trim() == "Save config"), Is.Zero);
+            });
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+    }
+
     [TestCase("x", "1", "Enter the schema family as a whole number.")]
     [TestCase("1", "0", "Enter a target version of 1 or more.")]
     [TestCase("1", "-2", "Enter a target version of 1 or more.")]
@@ -254,6 +280,32 @@ public sealed class SchemaVersionsPanelTests : SchemaTestContext
             Assert.That(ToastService.Toasts.Single().Message, Is.EqualTo("orders is no longer versioned."));
             Assert.That(cut.Find("[role=tabpanel] .lt-empty__title").TextContent, Is.EqualTo("Unversioned"));
         });
+    }
+
+    [Test]
+    public void Turning_versioning_off_shows_unversioned_without_waiting_for_a_slow_reread()
+    {
+        // A saturated estate holds a version-config read for seconds; the cleared state comes from the clear itself.
+        UseEstate();
+        var cut = Open();
+        ClickWhenShown(cut, "Turn off versioning");
+        var gate = new TaskCompletionSource();
+        Schema.VersionReadGate = gate;
+
+        try
+        {
+            ConfirmNaming(cut, "orders");
+
+            cut.WaitUntil(() =>
+            {
+                Assert.That(cut.FindAll("[role=alertdialog]"), Is.Empty);
+                Assert.That(cut.Find("[role=tabpanel] .lt-empty__title").TextContent, Is.EqualTo("Unversioned"));
+            });
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
     }
 
     [Test]

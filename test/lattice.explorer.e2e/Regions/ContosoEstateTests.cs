@@ -109,7 +109,9 @@ public sealed class ContosoEstateTests : EstateFixture
             {
                 await JourneyBrowser.GotoAsync(page, href);
                 await Expect(page.Locator(".lt-telemetry-chart").First).ToBeVisibleAsync();
-                await page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+                // Charts read over the Blazor circuit, so settle on the charts themselves: NetworkIdle
+                // can never arrive once an unload's _blazor/disconnect beacon is left in flight (#6463).
+                await Expect(page.Locator(".lt-telemetry-chart .lt-skeleton")).ToHaveCountAsync(0, new() { Timeout = 30_000 });
                 try
                 {
                     await Expect(page.Locator("path.lt-telemetry-svg__line").First).ToBeVisibleAsync(new() { Timeout = 10_000 });

@@ -140,6 +140,9 @@ public sealed partial class AzureTableWalStorageProvider
         }
         finally
         {
+            // A roll-forward adds manifest rows the cached retained total never saw
+            // (issue #6762).
+            activity.Retained.Invalidate();
             activity.ReconcileGate.Release();
         }
     }
@@ -181,6 +184,10 @@ public sealed partial class AzureTableWalStorageProvider
             var (start, _) = failed[i];
             if (start > resultingTail)
             {
+                // Not reclaimable yet, but still this instance's failed batch: keep
+                // the record so a reissue of its offsets can prove ownership of the
+                // rows it collides with (issue #6537).
+                activity.FailedBatches.Add(start, failed[i].EndInclusive);
                 continue;
             }
 

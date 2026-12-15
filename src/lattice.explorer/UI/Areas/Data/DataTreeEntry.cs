@@ -70,6 +70,13 @@ internal sealed record DataTreeEntry
     /// <summary>Whether another tenant shares this entry with the caller's tenant.</summary>
     public bool IsShared => SharedBy is not null;
 
+    /// <summary>
+    /// Whether this is another tenant's tree opened by address while the caller
+    /// could not list its tenant's grants, so what the grant allows is not known
+    /// and only the cluster's tenant gate decides.
+    /// </summary>
+    public bool IsGrantUnconfirmed => IsShared && SharedAccess == TenantGrantAccess.None;
+
     /// <summary>The name a person reads: the view name for a view, else the logical id.</summary>
     public string DisplayName => ViewName ?? LogicalId;
 
@@ -88,8 +95,13 @@ internal sealed record DataTreeEntry
     /// <summary>"Shared by acme" for a shared entry, else <see langword="null"/>.</summary>
     public string? SharedText => SharedBy is { } owner ? "Shared by " + owner : null;
 
-    /// <summary>What a shared entry's grant allows, such as "Read only", else <see langword="null"/>.</summary>
-    public string? AccessText => IsShared ? DataSharedTrees.AccessText(SharedAccess) : null;
+    /// <summary>
+    /// What a shared entry's grant allows, such as "Read only", "Access not shown"
+    /// when the grant could not be listed, else <see langword="null"/>.
+    /// </summary>
+    public string? AccessText => !IsShared ? null
+        : IsGrantUnconfirmed ? DataSharedTrees.UnconfirmedAccessText
+        : DataSharedTrees.AccessText(SharedAccess);
 
     /// <summary>
     /// The tree workspace's address, rooted at the owning tenant when there is one.

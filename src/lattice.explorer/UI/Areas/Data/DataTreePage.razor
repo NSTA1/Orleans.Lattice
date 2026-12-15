@@ -62,7 +62,14 @@ else
     <p class="lt-data-meta">
         @if (_tree.SharedBy is { } sharer)
         {
-            <span>Tenant <span class="lt-shell-mono">@sharer</span> shares this tree through a grant this tenant approved. The grant allows @_tree.AccessText!.ToLowerInvariant() access, so administration is not offered here.</span>
+            @if (_tree.IsGrantUnconfirmed)
+            {
+                <span>This tree belongs to tenant <span class="lt-shell-mono">@sharer</span>. You cannot list this tenant's grants, so what a grant allows is not shown: the cluster decides what you can read or write here, and administration is not offered.</span>
+            }
+            else
+            {
+                <span>Tenant <span class="lt-shell-mono">@sharer</span> shares this tree through a grant this tenant approved. The grant allows @_tree.AccessText!.ToLowerInvariant() access, so administration is not offered here.</span>
+            }
         }
         @if (_tree.AppSlug is { } owner)
         {

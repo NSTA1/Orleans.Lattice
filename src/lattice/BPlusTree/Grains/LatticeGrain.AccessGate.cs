@@ -77,6 +77,38 @@ internal sealed partial class LatticeGrain
 
     private static readonly ILatticeAccessGate NullAccessGateFallback = new NullLatticeAccessGate();
 
+    private bool _tenantCrossingEnforced;
+    private bool _tenantCrossingEnforcedResolved;
+
+    /// <summary>
+    /// <c>true</c> when the tenancy layer registered its
+    /// <see cref="LatticeTenantCrossingEnforcementMarker"/>, i.e. a real tenant
+    /// gate decides a cross-tenant crossing against delegated grants. Resolved
+    /// once per activation.
+    /// </summary>
+    private bool IsTenantCrossingEnforced
+    {
+        get
+        {
+            if (!_tenantCrossingEnforcedResolved)
+            {
+                _tenantCrossingEnforced = services.GetService<LatticeTenantCrossingEnforcementMarker>() is not null;
+                _tenantCrossingEnforcedResolved = true;
+            }
+            return _tenantCrossingEnforced;
+        }
+    }
+
+    /// <summary>
+    /// <c>true</c> when the access gate that runs after the reserved-namespace
+    /// guard will decide a cross-tenant crossing: the tenancy marker is
+    /// registered, the gate is a real one, and the turn does not bypass it.
+    /// </summary>
+    private bool AccessGateDecidesTenantCrossing =>
+        IsTenantCrossingEnforced
+        && AccessGate is not NullLatticeAccessGate
+        && !LatticeAccessGateContext.IsGateBypassed;
+
     /// <summary>
     /// Resolves the caller subject and consults the access gate for a single
     /// data-plane request shape, returning the full

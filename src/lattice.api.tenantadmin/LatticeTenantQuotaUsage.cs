@@ -88,7 +88,7 @@ internal sealed class LatticeTenantQuotaUsage : ILatticeTenantQuotaUsage
         var reading = await _usageReader.ReadAsync(tenant, cancellationToken).ConfigureAwait(false);
         if (reading is { } present)
         {
-            return TenantQuotaUsageMapping.ToReport(tenant, present);
+            return TenantQuotaUsageMapping.ToReport(tenant, present, record.Quotas);
         }
 
         // A registered tenant whose warm usage view has not compiled yet still

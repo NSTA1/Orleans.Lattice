@@ -1847,6 +1847,30 @@
       "source": "src/lattice.api.data.grpc/LatticeDataApiGrpcService.cs#InvokeAsync"
     },
     {
+      "id": "write-fenced",
+      "type": "LatticeWriteFencedException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "A cross-cluster operation (for example a restore) holds the tree's write fence: the write was refused without being applied, and the fence lifts at the operation's decision or its cutover deadline. Retry after a short backoff (#6576).",
+      "source": "src/lattice.api.data.grpc/LatticeDataApiGrpcService.cs#InvokeAsync"
+    },
+    {
+      "id": "purge-settling",
+      "type": "LatticeTreePurgeSettlingException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "A purge still holds the tree id: the write was refused without being applied. Retry after about a minute (#6576).",
+      "source": "src/lattice.api.data.grpc/LatticeDataApiGrpcService.cs#InvokeAsync"
+    },
+    {
+      "id": "shutting-down",
+      "type": "LatticeShuttingDownException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "The serving silo is draining for shutdown and refused the operation without applying it. Retry, which reaches another silo or the restarted one (#6576).",
+      "source": "src/lattice.api.data.grpc/LatticeDataApiGrpcService.cs#InvokeAsync"
+    },
+    {
       "id": "crdt-shape-not-registered",
       "type": "LatticeCrdtShapeNotRegisteredException",
       "grpc_status": "FailedPrecondition",

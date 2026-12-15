@@ -6,7 +6,7 @@ DETECTORS: LatticeOperationGrainTests.A_running_operation_past_its_heartbeat_lea
 SUMMARY: a heartbeat lease never lapses
 
 --- FIND
-        if (now - state.State.LastHeartbeatUtc > Options.HeartbeatLease)
+        if (runnerCall || now - state.State.LastHeartbeatUtc <= Options.HeartbeatLease)
 --- REPLACE
-        if (now - state.State.LastHeartbeatUtc > TimeSpan.MaxValue)
+        if (runnerCall || now - state.State.LastHeartbeatUtc <= TimeSpan.MaxValue)
 --- END

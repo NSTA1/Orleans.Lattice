@@ -463,13 +463,20 @@ public partial class TreeDeletionGrainTests
     }
 
     [Test]
-    public async Task DeleteTree_compaction_unregister_failure_propagates()
+    public async Task DeleteTree_compaction_unregister_failure_leaves_the_teardown_owed()
     {
-        var (grain, state, _, grainFactory, _) = CreateGrain();
-        var compaction = grainFactory.GetGrain<ITombstoneCompactionGrain>(TreeId);
+        var h = CreateTimedGrain();
+        var compaction = h.Factory.GetGrain<ITombstoneCompactionGrain>(TreeId);
         compaction.UnregisterReminderAsync().Returns(Task.FromException(new Exception("Compaction grain unavailable")));
 
-        Assert.ThrowsAsync<Exception>(() => grain.DeleteTreeAsync());
+        await h.Grain.DeleteTreeAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.State.State.IsDeleted, Is.True);
+            Assert.That(h.State.State.SoftDeleteTeardownPending, Is.True);
+            Assert.That(TimerOptions(h.Timers), Has.Count.EqualTo(1));
+        });
     }
 
     [Test]

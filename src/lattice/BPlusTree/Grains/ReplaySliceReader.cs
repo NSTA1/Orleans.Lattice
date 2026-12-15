@@ -267,8 +267,9 @@ internal sealed class ReplaySliceReader
             // A starvation drive bounds each read below the cluster response
             // timeout (issue #6007), so a storage stall ends the read as a typed,
             // retryable fault instead of a raw TimeoutException. Cancelling it
-            // only detaches this caller: the coordinator's fill runs on no
-            // caller's token and still caches its page for the next read.
+            // only detaches this caller: the coordinator's fill runs on a token
+            // of its own, cancelled only once every waiter has abandoned it
+            // (issue #6695), and otherwise still caches its page for the next read.
             using var deadline = _readDeadline == Timeout.InfiniteTimeSpan
                 ? null
                 : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

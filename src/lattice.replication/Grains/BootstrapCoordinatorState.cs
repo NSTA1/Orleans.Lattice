@@ -325,4 +325,16 @@ internal sealed class BootstrapCoordinatorState
     /// <see langword="null"/>.
     /// </summary>
     [Id(38)] public long? DrainServedReseedEpoch { get; set; }
+
+    /// <summary>
+    /// The operation ids this coordinator minted and then replaced with a fresh
+    /// one at a later kickoff, newest last, capped at
+    /// <see cref="LatticeBootstrapCoordinatorGrain.MaxSupersededOperationIds"/>
+    /// (issue #6475). A begin that outlived its caller's deadline can leave the
+    /// tree's resize grain holding a bootstrap copy under one of them, which no
+    /// later bootstrap would otherwise recognise; the coordinator discards a held
+    /// copy only when its id is listed here. State written before this slot
+    /// decodes to an empty list.
+    /// </summary>
+    [Id(39)] public List<string> SupersededOperationIds { get; set; } = [];
 }

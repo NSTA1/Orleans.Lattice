@@ -94,13 +94,22 @@ public sealed partial class AzureTableWalStorageProvider
         int shardIndex,
         CancellationToken cancellationToken)
     {
-        var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
-        var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
-        var recorded = await ReadTrimWatermarkAsync(table, manifestPartitionKey, cancellationToken).ConfigureAwait(false);
-        var (persistedTail, _) = await ReadHighestOffsetsAsync(table, treeId, shardIndex, cancellationToken).ConfigureAwait(false);
-        var lowest = await GetLowestOffsetAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
-        var inferred = lowest >= 0 ? lowest - 1 : persistedTail;
-        return (manifestPartitionKey, Math.Max(recorded, inferred));
+        // A read the saturation policy short-circuited surfaces as a typed
+        // saturation refusal, not a raw 503 the callers report as a fault (#6477).
+        try
+        {
+            var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
+            var manifestPartitionKey = BuildManifestPartitionKey(treeId, shardIndex);
+            var recorded = await ReadTrimWatermarkAsync(table, manifestPartitionKey, cancellationToken).ConfigureAwait(false);
+            var (persistedTail, _) = await ReadHighestOffsetsAsync(table, treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+            var lowest = await GetLowestOffsetAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+            var inferred = lowest >= 0 ? lowest - 1 : persistedTail;
+            return (manifestPartitionKey, Math.Max(recorded, inferred));
+        }
+        catch (RequestFailedException ex) when (SaturationAwareRetryPolicy.IsShortCircuit(ex))
+        {
+            throw SaturatedRead(treeId);
+        }
     }
 
     /// <summary>Test seam: raises this instance's cached watermark for a shard as a poisoned probe would.</summary>

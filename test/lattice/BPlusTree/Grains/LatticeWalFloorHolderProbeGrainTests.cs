@@ -74,12 +74,28 @@ public sealed class LatticeWalFloorHolderProbeGrainTests
 
     private sealed record Harness(LatticeWalFloorHolderProbeGrain Grain, IWalMaterialiserPinGrain Pins);
 
+    private sealed class HangingLeafStorage : IGrainStorage
+    {
+        private readonly TaskCompletionSource never = new();
+
+        public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) => never.Task;
+
+        public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) => Task.CompletedTask;
+
+        public Task ClearStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) => Task.CompletedTask;
+    }
+
+    private static readonly TimeSpan ShortBudget = TimeSpan.FromMilliseconds(100);
+
     private static Harness Build(
         IReadOnlyDictionary<string, long>? offsets,
         IGrainStorage? storage,
         int walPartitions = 1,
         IReadOnlyDictionary<string, HybridLogicalClock>? frontiers = null,
-        Exception? offsetsFault = null)
+        Exception? offsetsFault = null,
+        TimeSpan? budget = null,
+        bool hangOffsets = false,
+        bool hangFrontier = false)
     {
         var options = new LatticeOptions { WalMaterialiserPinShards = 1, WalPartitions = walPartitions };
         var monitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
@@ -91,7 +107,11 @@ public sealed class LatticeWalFloorHolderProbeGrainTests
         factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
 
         var pins = Substitute.For<IWalMaterialiserPinGrain>();
-        if (offsetsFault is not null)
+        if (hangOffsets)
+        {
+            pins.GetPinOffsetsAsync().Returns(new TaskCompletionSource<IReadOnlyDictionary<string, long>>().Task);
+        }
+        else if (offsetsFault is not null)
         {
             pins.GetPinOffsetsAsync().ThrowsAsync(offsetsFault);
         }
@@ -100,7 +120,15 @@ public sealed class LatticeWalFloorHolderProbeGrainTests
             pins.GetPinOffsetsAsync().Returns(offsets ?? new Dictionary<string, long>());
         }
 
-        pins.GetPinsAsync().Returns(frontiers ?? new Dictionary<string, HybridLogicalClock>());
+        if (hangFrontier)
+        {
+            pins.GetPinsAsync().Returns(new TaskCompletionSource<IReadOnlyDictionary<string, HybridLogicalClock>>().Task);
+        }
+        else
+        {
+            pins.GetPinsAsync().Returns(frontiers ?? new Dictionary<string, HybridLogicalClock>());
+        }
+
         factory.GetGrain<IWalMaterialiserPinGrain>(Tree, Arg.Any<string?>()).Returns(pins);
 
         var context = Substitute.For<IGrainContext>();
@@ -112,8 +140,68 @@ public sealed class LatticeWalFloorHolderProbeGrainTests
             monitor,
             new LatticeOptionsResolver(factory, monitor),
             NullLogger<LatticeWalFloorHolderProbeGrain>.Instance,
-            storage);
+            storage)
+        {
+            ProbeBudget = budget ?? LatticeWalFloorHolderProbeGrain.DefaultProbeBudget,
+        };
         return new Harness(grain, pins);
+    }
+
+    [Test]
+    public async Task ProbeAsync_reports_a_pin_store_read_that_outlives_the_budget_as_unreadable()
+    {
+        var harness = Build(null, new CannedLeafStorage(null), budget: ShortBudget, hangOffsets: true);
+
+        var report = await harness.Grain.ProbeAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.PinStoreReadable, Is.False);
+            Assert.That(report.PinOffset, Is.EqualTo(-1));
+            Assert.That(report.IsWedged, Is.False);
+        });
+    }
+
+    [Test]
+    public async Task ProbeAsync_reports_a_leaf_read_that_outlives_the_budget_as_unreadable()
+    {
+        var harness = Build(
+            new Dictionary<string, long> { [Consumer("leaf-a")] = 42 },
+            new HangingLeafStorage(),
+            budget: ShortBudget);
+
+        var report = await harness.Grain.ProbeAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.PinStoreReadable, Is.True);
+            Assert.That(report.State, Is.EqualTo(WalGcBlockingPinState.Unreadable));
+            Assert.That(report.PersistedCheckpoint, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task ProbeAsync_claims_no_coverage_hole_when_the_frontier_read_outlives_the_budget()
+    {
+        var harness = Build(
+            new Dictionary<string, long> { [Consumer("leaf-a")] = 42 },
+            new CannedLeafStorage(Leaf(checkpoint: 42)),
+            budget: ShortBudget,
+            hangFrontier: true);
+
+        var report = await harness.Grain.ProbeAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(report.State, Is.EqualTo(WalGcBlockingPinState.CheckpointedCoverageUnknown));
+    }
+
+    [Test]
+    public void ProbeAsync_still_propagates_the_callers_cancellation_during_a_pending_read()
+    {
+        var harness = Build(null, new CannedLeafStorage(null), budget: TimeSpan.FromMinutes(1), hangOffsets: true);
+        using var cts = new CancellationTokenSource(ShortBudget);
+
+        Assert.That(async () => await harness.Grain.ProbeAsync(cts.Token).WaitAsync(TimeSpan.FromSeconds(10)),
+            Throws.InstanceOf<OperationCanceledException>());
     }
 
     [Test]

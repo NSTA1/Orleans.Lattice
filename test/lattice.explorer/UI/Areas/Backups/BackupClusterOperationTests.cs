@@ -236,6 +236,17 @@ public sealed class BackupClusterOperationTests
     }
 
     [Test]
+    public void A_shadow_cutover_whose_previous_tree_is_unknown_cannot_be_reverted()
+    {
+        var control = new FakeBackupControl();
+        control.Statuses["op-1"] = FakeBackupControl.Running("op-1", BackupOperationKinds.Restore, "orders");
+        control.SucceedRestore("op-1", new LatticeRestoreResult("b1", "orders", LatticeRestoreMode.ShadowCutover, "r-1", ["b1"], 3));
+
+        Assert.That(BackupClusterOperation.CanRevert(control.Statuses["op-1"]), Is.False,
+            "a revert request with no previous physical tree is refused by the server (#6368)");
+    }
+
+    [Test]
     public void The_readers_need_a_status()
     {
         Assert.Multiple(() =>

@@ -224,6 +224,50 @@ public sealed class BackupOperationsTests : BackupsTestContext
             Assert.That(() => Actions.Revert(string.Empty, shadow), Throws.ArgumentException);
         });
     }
+
+    [Test]
+    public async Task A_revert_the_cluster_does_not_answer_is_retried_and_succeeds()
+    {
+        var actions = ImmediateRetryActions();
+        var failures = 2;
+        Backups.Revert = _ => failures-- > 0
+            ? Task.FromException(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "silo timed out")))
+            : Task.CompletedTask;
+        var shadow = FakeBackupControl.RestoreResult(new LatticeRestoreRequest("b1", "orders", mode: LatticeRestoreMode.ShadowCutover));
+
+        var revert = actions.Revert("op-restore", shadow);
+        await revert.Completion;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(revert.Status, Is.EqualTo(BackupOperationStatus.Succeeded));
+            Assert.That(Backups.CountOf(nameof(ILatticeBackupControl.RevertRestoreAsync)), Is.EqualTo(BackupActions.RevertAttempts));
+        });
+    }
+
+    [Test]
+    public async Task A_revert_is_retried_only_while_transient_and_only_a_bounded_number_of_times()
+    {
+        var actions = ImmediateRetryActions();
+        var shadow = FakeBackupControl.RestoreResult(new LatticeRestoreRequest("b1", "orders", mode: LatticeRestoreMode.ShadowCutover));
+        Backups.Revert = _ => Task.FromException(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "down")));
+
+        var transient = actions.Revert("op-restore", shadow);
+        await transient.Completion;
+        var transientCalls = Backups.CountOf(nameof(ILatticeBackupControl.RevertRestoreAsync));
+
+        Backups.Revert = _ => Task.FromException(new InvalidOperationException("the restore is final"));
+        var definite = actions.Revert("op-restore", shadow);
+        await definite.Completion;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(transient.Status, Is.EqualTo(BackupOperationStatus.Failed));
+            Assert.That(transientCalls, Is.EqualTo(BackupActions.RevertAttempts));
+            Assert.That(definite.Status, Is.EqualTo(BackupOperationStatus.Failed));
+            Assert.That(Backups.CountOf(nameof(ILatticeBackupControl.RevertRestoreAsync)) - transientCalls, Is.EqualTo(1), "a definite refusal is not retried");
+        });
+    }
     [Test]
     public void Catalogue_rebuild_and_scrub_start_on_the_cluster_and_hand_off()
     {
@@ -333,4 +377,13 @@ public sealed class BackupOperationsTests : BackupsTestContext
     }
 
     private BackupActions Actions => Services.GetRequiredService<BackupActions>();
+
+    private BackupActions ImmediateRetryActions() => new(
+        Services.GetRequiredKeyedService<ILatticeBackupControl>(Orleans.Lattice.Explorer.UI.Transport.ShellFacades.Key),
+        Services.GetRequiredKeyedService<ILatticeBackupOperations>(Orleans.Lattice.Explorer.UI.Transport.ShellFacades.Key),
+        Services.GetRequiredService<BackupsAccess>(),
+        Services.GetRequiredService<BackupOperations>())
+    {
+        RevertRetryDelay = TimeSpan.Zero,
+    };
 }

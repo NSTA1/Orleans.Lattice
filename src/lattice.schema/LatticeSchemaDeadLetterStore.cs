@@ -74,6 +74,25 @@ internal sealed class LatticeSchemaDeadLetterStore(IGrainFactory grainFactory) :
     {
         ArgumentException.ThrowIfNullOrEmpty(treeId);
 
+        // The prefix range is a superset of the tree's entries (a tree id may
+        // contain the delimiter), so an empty range is an exact zero. Counting it
+        // is one unordered per-shard count with no values read, where the
+        // verified enumeration below is an ordered value-hydrating merge across
+        // every shard of the queue (#6361); most trees have no dead letters.
+        int rangeCount;
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            rangeCount = await Queue.CountAsync(
+                SchemaDeadLetterKey.PrefixStart(treeId),
+                SchemaDeadLetterKey.PrefixEnd(treeId),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (rangeCount == 0)
+        {
+            return 0;
+        }
+
         var count = 0;
         await foreach (var _ in ListAsync(treeId, cancellationToken).ConfigureAwait(false))
         {

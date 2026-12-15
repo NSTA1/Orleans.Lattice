@@ -5,6 +5,7 @@ using NSubstitute;
 using Orleans.Lattice.Api.Operations;
 using Orleans.Lattice.Api.Schema;
 using Orleans.Lattice.Api.State;
+using Orleans.Lattice.Api.TreeAdmin;
 using Orleans.Lattice.Explorer.UI.Areas.Schema;
 using Orleans.Lattice.Explorer.UI.Transport;
 using Orleans.Lattice.Schema;
@@ -18,7 +19,7 @@ namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Schema;
 /// </summary>
 [TestFixture]
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
-public sealed class SchemaReadsTests : SchemaTestContext
+public sealed partial class SchemaReadsTests : SchemaTestContext
 {
     [Test]
     public void The_catalogue_keeps_logical_trees_and_drops_every_physical_shadow()
@@ -172,6 +173,50 @@ public sealed class SchemaReadsTests : SchemaTestContext
     }
 
     [Test]
+    public async Task A_large_listing_publishes_a_bounded_number_of_snapshots_of_linear_total_size()
+    {
+        // #6713: a snapshot after every row copied O(N^2) rows over one listing.
+        UseTrees([.. Enumerable.Range(0, SchemaDirectory.MaximumInspected).Select(index => $"t{index:0000}")]);
+        var snapshots = 0;
+        var copied = 0L;
+
+        var read = await Directory.GetAsync(refresh: true, CancellationToken.None, partial =>
+        {
+            snapshots++;
+            copied += partial.Rows.Count;
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.Rows, Has.Count.EqualTo(SchemaDirectory.MaximumInspected));
+            Assert.That(read.Pending, Is.Zero);
+            Assert.That(snapshots, Is.InRange(1, 40), "far fewer snapshots than rows");
+            Assert.That(
+                copied,
+                Is.LessThanOrEqualTo((long)(SchemaDirectory.ProgressSteps + SchemaDirectory.Concurrency + 2) * SchemaDirectory.MaximumInspected),
+                "the rows copied into snapshots stay linear in the trees read");
+        });
+    }
+
+    [Test]
+    public async Task The_rows_read_behind_a_held_tree_are_published_while_it_is_held()
+    {
+        UseTrees([.. Enumerable.Range(0, SchemaDirectory.MaximumInspected).Select(index => $"t{index:0000}")]);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Schema.PolicyReadGates["t0000"] = held;
+        SchemaDirectoryRead? latest = null;
+
+        var pending = Directory.GetAsync(refresh: true, CancellationToken.None, partial => Volatile.Write(ref latest, partial));
+
+        await Orleans.Lattice.Testing.TestPoll.UntilAsync(
+            () => Volatile.Read(ref latest)?.Pending == 1,
+            "every tree but the held one is published");
+        Assert.That(latest!.Rows, Has.Count.EqualTo(SchemaDirectory.MaximumInspected - 1));
+        held.SetResult();
+        Assert.That((await pending).Rows, Has.Count.EqualTo(SchemaDirectory.MaximumInspected));
+    }
+
+    [Test]
     public async Task The_directory_is_remembered_until_it_goes_stale_or_is_invalidated()
     {
         UseEstate();
@@ -206,6 +251,43 @@ public sealed class SchemaReadsTests : SchemaTestContext
             Assert.That(row.IsGoverned, Is.True);
             Assert.That(Directory.Last!.Find("scratch")!.IsGoverned, Is.True);
         });
+    }
+
+    [Test]
+    public async Task Existence_is_answered_by_the_registry_point_read_without_scanning_the_catalogue()
+    {
+        UseTrees("orders");
+        TreeAdmin.CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(new TreeExistenceResult { TreeId = call.Arg<string>(), Exists = call.Arg<string>() == "orders" }));
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await Directory.ExistsAsync("orders", CancellationToken.None), Is.True);
+            Assert.That(await Directory.ExistsAsync("never", CancellationToken.None), Is.False);
+        });
+        await Explorer.Connection.DidNotReceive().ListTreesAsync(Arg.Any<CatalogRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task A_tree_in_the_remembered_catalogue_exists_without_asking_the_registry_or_the_cluster()
+    {
+        UseTrees("orders");
+        _ = await Directory.GetAsync(refresh: false, CancellationToken.None);
+        Explorer.Connection.ClearReceivedCalls();
+
+        Assert.That(await Directory.ExistsAsync("orders", CancellationToken.None), Is.True);
+        await TreeAdmin.DidNotReceive().CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await Explorer.Connection.DidNotReceive().ListTreesAsync(Arg.Any<CatalogRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task A_caller_the_registry_denies_is_answered_by_the_catalogue()
+    {
+        UseTrees("orders");
+        TreeAdmin.CheckTreeExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task<TreeExistenceResult>>(_ => throw new LatticeAuthorizationDeniedException("no read"));
+
+        Assert.That(await Directory.ExistsAsync("orders", CancellationToken.None), Is.True);
     }
 
     [Test]

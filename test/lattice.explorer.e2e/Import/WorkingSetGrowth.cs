@@ -23,9 +23,18 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
     /// file, so a working set the collector returned between the warm-up and the baseline is
     /// not growth the larger file caused.
     /// </summary>
-    public long Growth => Math.Max(0, Peak - Math.Max(Baseline, WarmUpPeak ?? Baseline));
+    public long Growth => Math.Max(0, (HeldPeak ?? Peak) - Math.Max(Baseline, WarmUpPeak ?? Baseline));
 
-    /// <summary>The working-set peak the same process reached during the warm-up import, or <see langword="null"/>.</summary>
+    /// <summary>
+    /// The highest working set held across <see cref="WorkingSetSampler.HeldWindow"/> consecutive
+    /// samples while the import ran, never below <see cref="Baseline"/>, in bytes, or
+    /// <see langword="null"/> when it was not computed. <see cref="Growth"/> is charged from it
+    /// rather than from the single-sample <see cref="Peak"/>, so a collector commit caught by one
+    /// sample is reported but not charged (#6685). At or below <see cref="Peak"/>.
+    /// </summary>
+    public long? HeldPeak { get; init; }
+
+    /// <summary>The held working-set peak (<see cref="HeldPeak"/>) the same process reached during the warm-up import, or <see langword="null"/>.</summary>
     public long? WarmUpPeak { get; init; }
 
     /// <summary>The live managed heap before the import, after its memory was settled, in bytes.</summary>
@@ -33,6 +42,13 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
 
     /// <summary>The largest live managed heap a forced collection found while the import ran, in bytes.</summary>
     public long? LivePeak { get; init; }
+
+    /// <summary>
+    /// The highest live heap held across two consecutive forced-collection readings while the
+    /// import ran, never below <see cref="LiveBaseline"/>, in bytes (#6337); <see langword="null"/>
+    /// when it was not computed. At or below <see cref="LivePeak"/>.
+    /// </summary>
+    public long? LiveHeldPeak { get; init; }
 
     /// <summary>How many forced-collection readings of the live heap were taken while the import ran.</summary>
     public int LiveSamples { get; init; }
@@ -56,6 +72,12 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
     /// <summary>The settled live heap the same process had before the warm-up import, in bytes.</summary>
     public long? WarmUpLiveBaseline { get; init; }
 
+    /// <summary>
+    /// How far the same process's live heap rose in flight during the quarter-size warm-up
+    /// import, in bytes: the measured import's in-flight rise is judged against it (#6337).
+    /// </summary>
+    public long? WarmUpLiveInFlight { get; init; }
+
     /// <summary>The process's garbage-collector configuration, as its probe reported it.</summary>
     public string? Collector { get; init; }
 
@@ -68,11 +90,12 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
         : null;
 
     /// <summary>
-    /// How far the live heap's peak rose above both <see cref="LiveBaseline"/> and
-    /// <see cref="LiveAfter"/>, in bytes: what the process held only while the import streamed.
-    /// <see langword="null"/> without all three readings.
+    /// How far the live heap's held peak (<see cref="LiveHeldPeak"/>, or <see cref="LivePeak"/>
+    /// without it) rose above both <see cref="LiveBaseline"/> and <see cref="LiveAfter"/>, in
+    /// bytes: what the process held only while the import streamed. <see langword="null"/>
+    /// without all three readings.
     /// </summary>
-    public long? LiveInFlight => LiveBaseline is { } baseline && LivePeak is { } peak && LiveAfter is { } after
+    public long? LiveInFlight => LiveBaseline is { } baseline && (LiveHeldPeak ?? LivePeak) is { } peak && LiveAfter is { } after
         ? Math.Max(0, peak - Math.Max(baseline, after))
         : null;
 
@@ -96,12 +119,12 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
         var text = new StringBuilder();
         text.AppendLine(CultureInfo.InvariantCulture, $"### {title} ({Mb(fileBytes)} file)");
         text.AppendLine();
-        text.AppendLine("| Process | Live heap baseline | Live heap peak | Live heap settled | Live heap drained | Live growth | Live in flight | Warm-up live baseline | Kept across both imports | Warm-up live growth | Working set baseline | Warm-up working set peak | Working set peak | Working set growth | Working set settled | Samples (live / working set) | Collector |");
-        text.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|");
+        text.AppendLine("| Process | Live heap baseline | Live heap peak | Live heap held peak | Live heap settled | Live heap drained | Live growth | Live in flight | Warm-up live in flight | Warm-up live baseline | Kept across both imports | Warm-up live growth | Working set baseline | Warm-up working set held peak | Working set peak | Working set held peak | Working set growth | Working set settled | Samples (live / working set) | Collector |");
+        text.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|");
         foreach (var reading in readings)
         {
             text.AppendLine(CultureInfo.InvariantCulture,
-                $"| {reading.Process} | {Mb(reading.LiveBaseline)} | {Mb(reading.LivePeak)} | {Mb(reading.LiveAfter)} | {Mb(reading.LiveDrained)} | {Mb(reading.LiveGrowth)} | {Mb(reading.LiveInFlight)} | {Mb(reading.WarmUpLiveBaseline)} | {Mb(reading.LiveKept)} | {Mb(reading.WarmUpLiveGrowth)} | {Mb(reading.Baseline)} | {Mb(reading.WarmUpPeak)} | {Mb(reading.Peak)} | {Mb(reading.Growth)} | {Mb(reading.SettledAfter)} | {reading.LiveSamples} / {reading.Samples} | {reading.Collector ?? "-"} |");
+                $"| {reading.Process} | {Mb(reading.LiveBaseline)} | {Mb(reading.LivePeak)} | {Mb(reading.LiveHeldPeak)} | {Mb(reading.LiveAfter)} | {Mb(reading.LiveDrained)} | {Mb(reading.LiveGrowth)} | {Mb(reading.LiveInFlight)} | {Mb(reading.WarmUpLiveInFlight)} | {Mb(reading.WarmUpLiveBaseline)} | {Mb(reading.LiveKept)} | {Mb(reading.WarmUpLiveGrowth)} | {Mb(reading.Baseline)} | {Mb(reading.WarmUpPeak)} | {Mb(reading.Peak)} | {Mb(reading.HeldPeak)} | {Mb(reading.Growth)} | {Mb(reading.SettledAfter)} | {reading.LiveSamples} / {reading.Samples} | {reading.Collector ?? "-"} |");
         }
 
         return text.ToString();
