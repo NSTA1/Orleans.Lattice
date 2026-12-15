@@ -14,7 +14,7 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// </summary>
 [TestFixture]
 [Category("Integration")]
-public sealed class WalPlacementMoveIntegrationTests
+public sealed partial class WalPlacementMoveIntegrationTests
 {
     private WalPlacementMoveClusterFixture _fixture = null!;
 
