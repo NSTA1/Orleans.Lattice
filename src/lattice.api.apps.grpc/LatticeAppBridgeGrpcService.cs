@@ -81,6 +81,28 @@ internal sealed class LatticeAppBridgeGrpcService(
             logger.LogWarning(ex, "Api.Apps: gRPC call to {Method} hit a WAL shard quiesced for a placement move.", context.Method);
             throw new RpcException(AppBridgeGrpcStatus.ToStatus(AppBridgeFailure.Unavailable));
         }
+        catch (LatticeWriteFencedException ex)
+        {
+            // A cross-cluster saga (for example a restore) holds the tree's write fence and
+            // refused the write without committing it (#6611). The fence lifts at the saga's
+            // decision or its cutover deadline, so the retryable Unavailable, never a server error.
+            logger.LogWarning(ex, "Api.Apps: gRPC call to {Method} was refused by a cross-cluster write fence.", context.Method);
+            throw new RpcException(AppBridgeGrpcStatus.ToStatus(AppBridgeFailure.Unavailable));
+        }
+        catch (LatticeTreePurgeSettlingException ex)
+        {
+            // A purge still holds the tree id and refused the write without committing it
+            // (#6611, #5458). The purge tail settles within about a minute, so Unavailable.
+            logger.LogWarning(ex, "Api.Apps: gRPC call to {Method} reached a tree whose purge is still settling.", context.Method);
+            throw new RpcException(AppBridgeGrpcStatus.ToStatus(AppBridgeFailure.Unavailable));
+        }
+        catch (LatticeShuttingDownException ex)
+        {
+            // The serving silo is draining for shutdown and refused the operation without
+            // committing it (#6611). Unavailable lets the client fail over or retry later.
+            logger.LogWarning(ex, "Api.Apps: gRPC call to {Method} reached a silo that is shutting down.", context.Method);
+            throw new RpcException(AppBridgeGrpcStatus.ToStatus(AppBridgeFailure.Unavailable));
+        }
         catch (OrleansMessageRejectionException ex)
         {
             // A silo was unavailable or rejected the message (#5742): transient, sent as the retryable Unavailable.
@@ -151,6 +173,28 @@ internal sealed class LatticeAppBridgeGrpcService(
             // A WAL shard quiesced for a placement move refused the write without committing it
             // (#5800): transient and self-healing, so the retryable Unavailable, never a server error.
             logger.LogWarning(ex, "Api.Apps: gRPC call to {Method} hit a WAL shard quiesced for a placement move.", context.Method);
+            throw new RpcException(AppBridgeGrpcStatus.ToStatus(AppBridgeFailure.Unavailable));
+        }
+        catch (LatticeWriteFencedException ex)
+        {
+            // A cross-cluster saga (for example a restore) holds the tree's write fence and
+            // refused the write without committing it (#6611). The fence lifts at the saga's
+            // decision or its cutover deadline, so the retryable Unavailable, never a server error.
+            logger.LogWarning(ex, "Api.Apps: gRPC call to {Method} was refused by a cross-cluster write fence.", context.Method);
+            throw new RpcException(AppBridgeGrpcStatus.ToStatus(AppBridgeFailure.Unavailable));
+        }
+        catch (LatticeTreePurgeSettlingException ex)
+        {
+            // A purge still holds the tree id and refused the write without committing it
+            // (#6611, #5458). The purge tail settles within about a minute, so Unavailable.
+            logger.LogWarning(ex, "Api.Apps: gRPC call to {Method} reached a tree whose purge is still settling.", context.Method);
+            throw new RpcException(AppBridgeGrpcStatus.ToStatus(AppBridgeFailure.Unavailable));
+        }
+        catch (LatticeShuttingDownException ex)
+        {
+            // The serving silo is draining for shutdown and refused the operation without
+            // committing it (#6611). Unavailable lets the client fail over or retry later.
+            logger.LogWarning(ex, "Api.Apps: gRPC call to {Method} reached a silo that is shutting down.", context.Method);
             throw new RpcException(AppBridgeGrpcStatus.ToStatus(AppBridgeFailure.Unavailable));
         }
         catch (OrleansMessageRejectionException ex)
