@@ -125,6 +125,7 @@ public sealed class HistoryLatticeViewProjection : ILatticeViewProjection
                 Kind = HistoryRowKind.CrdtDelta,
                 SourceKey = mutation.Key,
                 OriginClusterId = mutation.OriginClusterId,
+                Principal = mutation.Principal,
                 Delta = delta,
                 Mode = mutation.Mode,
             };
@@ -140,6 +141,7 @@ public sealed class HistoryLatticeViewProjection : ILatticeViewProjection
             Kind = HistoryRowKind.Set,
             SourceKey = mutation.Key,
             OriginClusterId = mutation.OriginClusterId,
+            Principal = mutation.Principal,
             Value = value,
             ValueHash = value is null ? 0 : unchecked((long)XxHash64.HashToUInt64(value)),
             ValueLength = value?.Length ?? 0,
@@ -153,6 +155,7 @@ public sealed class HistoryLatticeViewProjection : ILatticeViewProjection
         Kind = HistoryRowKind.Delete,
         SourceKey = sourceKey,
         OriginClusterId = mutation.OriginClusterId,
+        Principal = mutation.Principal,
         Mode = mutation.Mode,
     };
 }

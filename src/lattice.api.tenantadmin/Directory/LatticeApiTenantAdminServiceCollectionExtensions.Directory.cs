@@ -52,7 +52,8 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
             sp.GetService<IOptionsMonitor<LatticeIdentityDirectoryOptions>>(),
             sp.GetService<ILogger<LatticeTenantDirectoryAdmin>>(),
             sp.GetService<ILatticeAdminAuditTrail>(),
-            ResolveHistoryReader(sp)));
+            ResolveHistoryReader(sp),
+            sp.GetService<ILatticeMembershipContext>()));
     }
 
     /// <summary>

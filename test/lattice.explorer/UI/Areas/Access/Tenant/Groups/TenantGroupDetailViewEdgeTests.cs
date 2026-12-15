@@ -1,5 +1,6 @@
 using Bunit;
 using NSubstitute;
+using Orleans.Lattice.Api.State;
 using Orleans.Lattice.Api.TenantAdmin;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
 using Orleans.Lattice.Explorer.UI.Areas.Access;
@@ -104,6 +105,28 @@ public sealed class TenantGroupDetailViewEdgeTests : TenantAccessPagesTestContex
 
         cut.WaitUntil(() => Assert.That(cut.Find("[data-lt-group-history]").GetAttribute("data-lt-group-history"), Is.EqualTo("ready")));
         directory.Received().GetGroupHistoryAsync("acme", "ops", TenantGroupHistory.PageSize, null, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void Each_history_revision_names_the_principal_that_wrote_it()
+    {
+        TenantFacades.AsTenantAdmin().WithGroup("acme", "ops");
+        var directory = ScriptedDirectory();
+        directory.GetGroupHistoryAsync(default!, default!, default, default, default).ReturnsForAnyArgs(new TenantAccessHistoryPage
+        {
+            Status = Orleans.Lattice.Api.State.StateQueryStatus.Found,
+            Revisions =
+            [
+                new() { SourceKey = "ops", Kind = HistoryRowKind.Set, Principal = "ada", Hlc = new HybridLogicalClock { WallClockTicks = 2 } },
+                new() { SourceKey = "ops", Kind = HistoryRowKind.Set, Hlc = new HybridLogicalClock { WallClockTicks = 1 } },
+            ],
+        });
+
+        var cut = RenderAt<AccessGroupPage>("t/acme/access/groups/ops");
+
+        cut.WaitUntil(() => Assert.That(cut.Find("[data-lt-group-history]").TextContent, Does.Contain("by ada")));
+        Assert.That(System.Text.RegularExpressions.Regex.Matches(cut.Find("[data-lt-group-history]").TextContent, "by ").Count, Is.EqualTo(1),
+            "an unattributed revision names no author");
     }
     [Test]
     public void Members_that_answer_nothing_are_an_empty_member_set()

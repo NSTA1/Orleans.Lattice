@@ -153,6 +153,33 @@ public sealed class HistoryLatticeViewProjectionTests
         Assert.That(row.Value, Is.Null);
     }
 
+    [TestCase(MutationKind.Set)]
+    [TestCase(MutationKind.Delete)]
+    public void Project_carries_mutation_principal_onto_row(MutationKind kind)
+    {
+        var mutation = new LatticeMutation
+        {
+            TreeId = "src",
+            Kind = kind,
+            Key = "k",
+            Value = kind == MutationKind.Set ? new byte[] { 1 } : null,
+            Timestamp = Clock(4),
+            Principal = "ada",
+        };
+
+        var row = _codec.Decode(_projection.Project(mutation).Single().Value!);
+
+        Assert.That(row.Principal, Is.EqualTo("ada"));
+    }
+
+    [Test]
+    public void Project_without_principal_records_null_principal()
+    {
+        var row = _codec.Decode(_projection.Project(Set("k", new byte[] { 1 }, Clock(4))).Single().Value!);
+
+        Assert.That(row.Principal, Is.Null);
+    }
+
     [Test]
     public void Project_tombstone_emits_delete_revision()
     {

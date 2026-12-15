@@ -24,12 +24,13 @@
             <ChildContent>
                 <LtColumn TItem="HistoryRevisionRow" Title="When" RowHeader="true" Mono="true" Value="@(row => When(row))" />
                 <LtColumn TItem="HistoryRevisionRow" Title="Change" Value="@(row => ChangeText(row))" />
+                <LtColumn TItem="HistoryRevisionRow" Title="By" Value="@(row => AuthorText(row))" />
             </ChildContent>
             <EmptyContent><span>No revision of this group is retained.</span></EmptyContent>
             <CompactRow>
                 <LtCompactRow Mono="true">
                     <Primary>@When(context)</Primary>
-                    <Secondary>@ChangeText(context)</Secondary>
+                    <Secondary>@ChangeText(context) @AuthorText(context)</Secondary>
                 </LtCompactRow>
             </CompactRow>
         </LtTable>

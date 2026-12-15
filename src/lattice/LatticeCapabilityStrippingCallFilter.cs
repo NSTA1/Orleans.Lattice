@@ -148,6 +148,11 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
     /// which saga writes a read sees from it; only the facade, a durable cursor
     /// and the replication snapshot provider may assert one.
     /// </para>
+    /// <para>
+    /// The author principal is included because a leaf records it on the
+    /// write's history revision (issue #6394); only a trusted server-side writer
+    /// that resolved the caller's authenticated subject may assert it.
+    /// </para>
     /// </summary>
     private static readonly string[] ReservedCapabilityKeys =
     [
@@ -172,6 +177,7 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.PreparedRequestContextKey,
         LatticeEventConstants.RegistrySnapshotRequestContextKey,
         LatticeEventConstants.RegistrySnapshotUnavailableRequestContextKey,
+        LatticeEventConstants.AuthorPrincipalRequestContextKey,
     ];
 
     /// <inheritdoc />

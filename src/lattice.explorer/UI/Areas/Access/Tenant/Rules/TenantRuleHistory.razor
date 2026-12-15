@@ -30,6 +30,10 @@
                     <LtNode Kind="@(row.Kind == HistoryRowKind.Delete ? LtNodeKind.Hollow : LtNodeKind.Filled)" />
                     <span class="lt-access-history__time">@DataFormat.Time(row.Hlc)</span>
                     <span>@(row.Kind == HistoryRowKind.Delete ? "Removed" : "Saved")</span>
+                    @if (!string.IsNullOrEmpty(row.Principal))
+                    {
+                        <span class="lt-access-history__author">by <span class="lt-access-mono">@row.Principal</span></span>
+                    }
                     @if (row.OriginClusterId is { } origin)
                     {
                         <span>from <span class="lt-access-mono">@origin</span></span>

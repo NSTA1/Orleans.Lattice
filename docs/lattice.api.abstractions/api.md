@@ -549,6 +549,7 @@ Implemented by [`Orleans.Lattice.Api.State`](../lattice.api.state/README.md) and
 - `public IReadOnlyList<CrdtMemberChange> MemberChanges { get; init; }`
 - `public RevisionRetention Retention { get; init; }`
 - `public string? EndKey { get; init; }`
+- `public string? Principal { get; init; }`
 - `public bool Equals(EntryRevisionRecord? other)`
 - `public override int GetHashCode()`
 

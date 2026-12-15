@@ -13,9 +13,8 @@ namespace Orleans.Lattice.Api.TenantAdmin;
 /// never exposes those reserved trees.
 /// </summary>
 /// <remarks>
-/// The shape is additive. An authoring principal per revision can be added later,
-/// either as a new <c>[Id]</c> on <see cref="EntryRevisionRecord"/> or as a parallel
-/// per-revision list here, without breaking a caller or the wire format.
+/// Each revision carries the authenticated principal that wrote it, when one was
+/// recorded, in <see cref="EntryRevisionRecord.Principal"/> (issue #6394).
 /// </remarks>
 [GenerateSerializer]
 [Alias(ApiTenantAdminTypeAliases.TenantAccessHistoryPage)]

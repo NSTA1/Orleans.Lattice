@@ -87,18 +87,21 @@ public sealed class T4Journey : JourneyChapter
         await steps.RunAsync(3, "The history of what ada built in T2", async () =>
         {
             // The tenant-scoped history reads of the tenant directory and policy facades (#6398)
-            // serve the reserved membership and policy stores' revisions to hal as an operator.
+            // serve the reserved membership and policy stores' revisions to hal as an operator, and
+            // each revision names the authenticated principal that wrote it (#6394): ada, in T2.
             await groups.OpenDetailAsync(acme, analysts);
             var groupHistory = groups.Detail(acme, analysts).Locator("section[data-lt-group-history]");
             await Expect(groupHistory).ToHaveAttributeAsync("data-lt-group-history", "ready", new() { Timeout = PanelSettled.BoundMs });
             await Expect(groupHistory).ToContainTextAsync("Created or changed");
             await Expect(groupHistory).Not.ToContainTextAsync("No revision of this group is retained.");
+            await Expect(groupHistory).ToContainTextAsync($"by {Personas.Ada.Id}");
             await steps.ShotAsync("group-history", "acme-analysts' history: the revisions ada made in T2");
 
             await rules.GotoDetailAsync(acme, ruleId);
             var ruleHistory = rules.Detail(acme, ruleId).Locator("section[data-lt-rule-history]");
             await Expect(ruleHistory).ToHaveAttributeAsync("data-lt-rule-history", "loaded", new() { Timeout = PanelSettled.BoundMs });
             await Expect(ruleHistory.Locator("li.lt-access-history__rev").First).ToContainTextAsync("Saved");
+            await Expect(ruleHistory.Locator("li.lt-access-history__rev").First).ToContainTextAsync($"by {Personas.Ada.Id}");
             await steps.ShotAsync("rule-history", "The acme-analysts rule's revisions, newest first");
         });
 

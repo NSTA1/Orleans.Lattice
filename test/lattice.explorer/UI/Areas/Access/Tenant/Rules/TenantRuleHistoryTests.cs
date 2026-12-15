@@ -83,6 +83,20 @@ public sealed class TenantRuleHistoryTests : ShellDesignTestContext
     }
 
     [Test]
+    public void History_names_the_principal_that_wrote_each_revision_when_one_was_recorded()
+    {
+        Serve(Task.FromResult(Found([Revision(14, 0, HistoryRowKind.Set, null), Revision(14, 5, HistoryRowKind.Set, null) with { Principal = "ada" }])));
+
+        var rows = RenderHistory().FindAll(".lt-access-history__rev");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rows[0].QuerySelector(".lt-access-history__author")!.TextContent, Is.EqualTo("by ada"));
+            Assert.That(rows[1].QuerySelector(".lt-access-history__author"), Is.Null);
+        });
+    }
+
+    [Test]
     public async Task History_shows_a_named_loading_state_until_the_read_answers()
     {
         var response = new TaskCompletionSource<TenantAccessHistoryPage>(TaskCreationOptions.RunContinuationsAsynchronously);

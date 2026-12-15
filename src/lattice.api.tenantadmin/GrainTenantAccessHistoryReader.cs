@@ -102,6 +102,7 @@ internal sealed class GrainTenantAccessHistoryReader(IGrainFactory grainFactory)
                 ValueRetained = revision.ValuePreview is not null || revision.Delta is not null,
             },
             EndKey = revision.EndKey,
+            Principal = revision.Principal,
         };
     }
 }

@@ -48,6 +48,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
 
         var audit = GroupMemberRequest(LatticeAdminAuditAction.GroupMemberAdd, tenant, groupName, memberId, memberKind);
         var record = await AuthorizeAsync(audit, tenant, "add-group-member", cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
 
         return await LatticeAdminAudit
             .RunAsync(
@@ -133,6 +134,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
 
         var audit = GroupMemberRequest(LatticeAdminAuditAction.GroupMemberRemove, tenant, groupName, memberId, memberKind);
         await AuthorizeAsync(audit, tenant, "remove-group-member", cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
 
         return await LatticeAdminAudit
             .RunAsync(

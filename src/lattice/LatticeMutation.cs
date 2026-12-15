@@ -383,4 +383,12 @@ public readonly record struct LatticeMutation
     /// </para>
     /// </summary>
     [Id(26)] public bool IsMigrated { get; init; }
+
+    /// <summary>
+    /// The authenticated principal that authored the committed write, when a
+    /// trusted server-side writer recorded one (issue #6394). Feeds
+    /// <see cref="EntryRevision.Principal"/> on the history surface.
+    /// <see langword="null"/> for ordinary data writes and replicated writes.
+    /// </summary>
+    [Id(27)] public string? Principal { get; init; }
 }

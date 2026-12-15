@@ -92,6 +92,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin : ILatticeTenantDirect
     private readonly string? _writerId;
     private readonly ILatticeAdminAuditTrail? _audit;
     private readonly ITenantAccessHistoryReader? _history;
+    private readonly ILatticeMembershipContext? _membership;
 
     /// <summary>Initializes a new <see cref="LatticeTenantDirectoryAdmin"/>.</summary>
     /// <param name="registry">The tenancy registry holding the member and admin sets. Must not be <c>null</c>.</param>
@@ -106,6 +107,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin : ILatticeTenantDirect
     /// <param name="logger">The logger for a cap withdrawal that could not land, or <c>null</c> for none.</param>
     /// <param name="auditTrail">The admin audit trail, or <c>null</c> for none.</param>
     /// <param name="historyReader">The reserved-tree history reader, or <c>null</c> when none is registered (group history then fails closed).</param>
+    /// <param name="membership">The membership context resolving the authenticated caller recorded as the author of each write's history revision, or <c>null</c> to record none.</param>
     /// <exception cref="ArgumentNullException">A required argument is <c>null</c>.</exception>
     public LatticeTenantDirectoryAdmin(
         ITenantRegistry registry,
@@ -119,7 +121,8 @@ internal sealed partial class LatticeTenantDirectoryAdmin : ILatticeTenantDirect
         IOptionsMonitor<LatticeIdentityDirectoryOptions>? identityDirectoryOptions = null,
         ILogger<LatticeTenantDirectoryAdmin>? logger = null,
         ILatticeAdminAuditTrail? auditTrail = null,
-        ITenantAccessHistoryReader? historyReader = null)
+        ITenantAccessHistoryReader? historyReader = null,
+        ILatticeMembershipContext? membership = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(authorizer);
@@ -141,7 +144,13 @@ internal sealed partial class LatticeTenantDirectoryAdmin : ILatticeTenantDirect
         _writerId = clusterOptions.Value.ClusterId;
         _audit = auditTrail;
         _history = historyReader;
+        _membership = membership;
     }
+
+    // The authenticated caller recorded as the author of the history revision each
+    // directory write produces (#6394). Resolved server-side, never from the wire.
+    private ValueTask<string?> ResolveAuthorAsync(CancellationToken cancellationToken) =>
+        LatticeAuthorContext.ResolvePrincipalAsync(_membership, cancellationToken);
 
     /// <summary>
     /// Authorizes the caller over <paramref name="tenant"/>, then applies the feature

@@ -181,6 +181,7 @@ foreach (EntryRevision revision in page.Revisions)
     // revision.ValueHash     - content fingerprint (all retention modes)
     // revision.ValuePreview  - size-bounded value bytes (FullValue / Hybrid)
     // revision.Delta         - size-bounded CRDT author delta (CrdtDelta rows)
+    // revision.Principal     - authenticated author, or null when none was recorded
 }
 
 // Page through the rest of the timeline with the continuation token.

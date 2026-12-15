@@ -61,6 +61,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
             subjectId,
             new Dictionary<string, string>(1, StringComparer.Ordinal) { ["subjectKind"] = subjectKind.ToString() });
         var record = await AuthorizeAsync(audit, tenant, "add-member", cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
 
         return await LatticeAdminAudit
             .RunAsync(
@@ -140,6 +141,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
             subjectId,
             new Dictionary<string, string>(1, StringComparer.Ordinal) { ["subjectKind"] = subjectKind.ToString() });
         var record = await AuthorizeAsync(audit, tenant, "remove-member", cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
 
         return await LatticeAdminAudit
             .RunAsync(

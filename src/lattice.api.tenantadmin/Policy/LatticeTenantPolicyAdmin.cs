@@ -136,6 +136,11 @@ internal sealed partial class LatticeTenantPolicyAdmin : ILatticeTenantPolicyAdm
     /// <param name="answersWhileDisabled">Whether the operation answers while the feature is off.</param>
     /// <param name="cancellationToken">Cancels the authorization.</param>
     /// <returns>The authorized tenant's record.</returns>
+    // The authenticated caller recorded as the author of the history revision each
+    // policy write produces (#6394). Resolved server-side, never from the wire.
+    private ValueTask<string?> ResolveAuthorAsync(CancellationToken cancellationToken) =>
+        LatticeAuthorContext.ResolvePrincipalAsync(_membership, cancellationToken);
+
     private ValueTask<TenantRecord> AuthorizeAsync(
         TenantId tenant, string operation, bool answersWhileDisabled, CancellationToken cancellationToken) =>
         new(AuthorizeAsync(TenantAdminAudit.Read(tenant), tenant, operation, answersWhileDisabled, cancellationToken));

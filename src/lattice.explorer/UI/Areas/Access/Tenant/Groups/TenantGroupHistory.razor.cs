@@ -69,6 +69,12 @@ public partial class TenantGroupHistory
         _ => "Created or changed",
     };
 
+    /// <summary>Who wrote a revision, as the server recorded it.</summary>
+    /// <param name="row">The revision.</param>
+    /// <returns><c>by</c> and the authoring principal, or empty when the revision records none.</returns>
+    internal static string AuthorText(HistoryRevisionRow row) =>
+        string.IsNullOrEmpty(row.Principal) ? string.Empty : "by " + row.Principal;
+
     private Task LoadMoreAsync() => LoadPageAsync();
 
     private async Task LoadPageAsync()
