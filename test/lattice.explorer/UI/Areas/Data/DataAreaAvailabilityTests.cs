@@ -61,12 +61,13 @@ public sealed class DataAreaAvailabilityTests : DataTestContext
     }
 
     [Test]
-    public void OpensWhileUncheckedAt_opens_the_directory_but_not_a_tree_workspace()
+    public void OpensWhileUncheckedAt_opens_the_directory_and_a_tree_workspace()
     {
         Assert.Multiple(() =>
         {
             Assert.That(Area.OpensWhileUncheckedAt(ExplorerAddress.ForArea(DataArea.AreaKey)), Is.True);
-            Assert.That(Area.OpensWhileUncheckedAt(ExplorerAddress.ForTree(DataArea.AreaKey, "orders")), Is.False);
+            Assert.That(Area.OpensWhileUncheckedAt(ExplorerAddress.ForTree(DataArea.AreaKey, "orders")), Is.True);
+            Assert.That(() => Area.OpensWhileUncheckedAt(null!), Throws.ArgumentNullException);
         });
     }
 
