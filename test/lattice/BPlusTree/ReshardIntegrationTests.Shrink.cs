@@ -46,6 +46,11 @@ public partial class ReshardIntegrationTests
         {
             var shard = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{idx}");
             Assert.That(await shard.IsRetiredAsync(), Is.True, $"shard {idx} must be retired");
+            // A retired shard releases its storage on a later turn of its own
+            // activation, off the fold's critical path (#6384), so wait for it.
+            var releaseDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (await shard.GetLeftmostLeafIdAsync() is not null && DateTime.UtcNow < releaseDeadline)
+                await Task.Delay(50);
             Assert.That(await shard.GetLeftmostLeafIdAsync(), Is.Null, $"retired shard {idx} must hold no leaves");
 
             foreach (var leafId in leavesBefore[idx])

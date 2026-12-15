@@ -94,6 +94,11 @@ public partial class ChaosReshardIntegrationTests
         foreach (var idx in Enumerable.Range(0, FourShardClusterFixture.TestShardCount).Except(live))
         {
             var shard = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{idx}");
+            // A retired shard releases its storage on a later turn of its own
+            // activation, off the fold's critical path (#6384), so wait for it.
+            var releaseDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (await shard.IsRetiredAsync() && await shard.GetLeftmostLeafIdAsync() is not null && DateTime.UtcNow < releaseDeadline)
+                await Task.Delay(50);
             retiredStates.Add((idx, await shard.IsRetiredAsync(), await shard.GetLeftmostLeafIdAsync() is not null));
         }
 
