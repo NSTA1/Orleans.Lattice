@@ -1,8 +1,10 @@
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Tests.Fakes;
+using Orleans.Timers;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -18,7 +20,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// </para>
 /// </summary>
 [TestFixture]
-public class ShardRootGrainRetireTests
+public partial class ShardRootGrainRetireTests
 {
     private const string TreeId = "retire-tree";
     private const int VirtualShardCount = 16;
@@ -30,10 +32,16 @@ public class ShardRootGrainRetireTests
         public required FakePersistentState<ShardRootState> State { get; init; }
     }
 
-    private static Harness CreateHarness(bool fenced = true)
+    private static Harness CreateHarness(bool fenced = true, ITimerRegistry? timers = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("shard", $"{TreeId}/1"));
+        if (timers is not null)
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton(timers);
+            context.ActivationServices.Returns(services.BuildServiceProvider());
+        }
 
         var state = new FakePersistentState<ShardRootState>();
         state.State.RootNodeId = GrainId.Create("leaf", "leaf-0");

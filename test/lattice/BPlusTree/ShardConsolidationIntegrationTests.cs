@@ -463,6 +463,11 @@ public partial class ShardConsolidationIntegrationTests
         Assert.That(await donor.IsDeletedAsync(), Is.False,
             "A retired donor is a routing tombstone, never a soft-deleted shard.");
         Assert.That(await donor.IsRetiredAsync(), Is.True);
+        // The donor's storage is released on a later turn of its own activation,
+        // off the fold's critical path (#6384), so wait for it.
+        var releaseDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (await donor.GetLeftmostLeafIdAsync() is not null && DateTime.UtcNow < releaseDeadline)
+            await Task.Delay(50);
         Assert.That(await donor.GetLeftmostLeafIdAsync(), Is.Null,
             "The retired donor must hold no leaf chain once the fold has committed.");
         // The donor's leaf state must be cleared, which also retires its WAL

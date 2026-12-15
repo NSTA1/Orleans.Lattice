@@ -1070,6 +1070,9 @@ internal sealed class TreeShardConsolidationGrain(
         // floor under the tree's WAL trim horizon. Retiring clears them and
         // keeps the donor as a routing tombstone. Before the terminal write, so
         // a failure leaves the fold in Complete and the next pass retries it.
+        // RetireAsync returns once the tombstone is durable; the storage walk
+        // runs on a later turn of the donor's own activation, so a slow leaf
+        // clear cannot hold this coordinator or time the fold out (#6384).
         await RetireDonorAsync(donor);
 
         var previous = Snapshot();

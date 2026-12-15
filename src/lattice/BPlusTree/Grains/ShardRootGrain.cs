@@ -74,6 +74,7 @@ internal sealed partial class ShardRootGrain(
         PrimeScanChainRegressions();
         PrimeOptimisticReadOutcomes();
         ArmBulkIdleCloseOnActivation();
+        ResumeRetiredStorageReleaseOnActivation();
         await HealBakedRootIsLeafFlagAsync();
     }
 

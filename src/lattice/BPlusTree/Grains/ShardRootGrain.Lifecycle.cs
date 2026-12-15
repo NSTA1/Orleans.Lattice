@@ -243,16 +243,90 @@ internal sealed partial class ShardRootGrain
             }
         }
 
+        // The persisted flag is the whole of the retirement; the storage walk is
+        // reclamation. Walking it here held the fold coordinator - and this
+        // activation - for as long as the slowest leaf clear, which under load
+        // timed out a shrink's folds (#6384). It runs on a later, non-interleaving
+        // timer turn instead, and resumes on reactivation if this one is lost.
+        if (_retiredReleaseTimer is not null) return;
+        if (RetiredStorageRemains && TryScheduleRetiredStorageRelease(TimeSpan.Zero)) return;
+
+        // No timer runtime (a direct-instantiation harness), or nothing left to
+        // walk: finish in-call.
         await ReleaseRetiredStorageAsync();
+    }
 
-        logger.LogInformation(
-            "Retired shard {ShardIndex} of tree {TreeId}: its leaves, internal nodes and WAL materialiser pins were released; its moved-away fence of {SlotCount} slot(s) is kept.",
-            MyShardIndex,
-            TreeId,
-            state.State.MovedAwaySlots.Count);
+    private IGrainTimer? _retiredReleaseTimer;
+    private int _retiredReleaseFailures;
 
-        // Drop the activation's in-memory routing and leaf caches with it.
-        RequestDeactivationFencingPointWrites();
+    /// <summary>Maximum back-off between retries of a failed deferred storage release.</summary>
+    private static readonly TimeSpan MaxRetiredReleaseRetryDelay = TimeSpan.FromSeconds(30);
+
+    /// <summary>True while a retired shard still holds a topology or owed leaf clears.</summary>
+    private bool RetiredStorageRemains =>
+        state.State.IsRetired
+        && (state.State.RootNodeId is not null || state.State.PendingLeafClears.Count > 0);
+
+    /// <summary>
+    /// Arms a one-shot, non-interleaving timer that releases a retired shard's
+    /// storage. Returns <c>false</c> when no timer can be registered (a harness
+    /// without a grain runtime), so the caller releases in-call instead.
+    /// </summary>
+    private bool TryScheduleRetiredStorageRelease(TimeSpan dueTime)
+    {
+        _retiredReleaseTimer?.Dispose();
+        _retiredReleaseTimer = null;
+        try
+        {
+            _retiredReleaseTimer = this.RegisterGrainTimer(
+                OnRetiredReleaseTimerAsync,
+                new GrainTimerCreationOptions(dueTime, Timeout.InfiniteTimeSpan) { KeepAlive = true });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex,
+                "Could not register the retired-storage release timer on shard {ShardIndex} of tree {TreeId}; releasing in-call.",
+                MyShardIndex,
+                TreeId);
+            return false;
+        }
+    }
+
+    /// <summary>Re-arms an unfinished storage release when a retired shard reactivates.</summary>
+    private void ResumeRetiredStorageReleaseOnActivation()
+    {
+        if (RetiredStorageRemains) TryScheduleRetiredStorageRelease(TimeSpan.Zero);
+    }
+
+    private async Task OnRetiredReleaseTimerAsync(CancellationToken cancellationToken)
+    {
+        _retiredReleaseTimer?.Dispose();
+        _retiredReleaseTimer = null;
+
+        // A revive released the storage itself and lifted the flag; a purge or a
+        // completed release leaves nothing to walk.
+        if (!RetiredStorageRemains) return;
+
+        try
+        {
+            await ReleaseRetiredStorageAsync();
+            _retiredReleaseFailures = 0;
+        }
+        catch (Exception ex)
+        {
+            _retiredReleaseFailures++;
+            var delay = TimeSpan.FromSeconds(Math.Min(
+                MaxRetiredReleaseRetryDelay.TotalSeconds,
+                Math.Pow(2, Math.Min(_retiredReleaseFailures - 1, 5))));
+            logger.LogWarning(ex,
+                "Releasing the storage of retired shard {ShardIndex} of tree {TreeId} failed ({FailureCount} consecutive); retrying in {RetryDelay}.",
+                MyShardIndex,
+                TreeId,
+                _retiredReleaseFailures,
+                delay);
+            TryScheduleRetiredStorageRelease(delay);
+        }
     }
 
     /// <inheritdoc />
