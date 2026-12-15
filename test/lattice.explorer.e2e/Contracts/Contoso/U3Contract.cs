@@ -54,6 +54,32 @@ public sealed class U3Contract() : ChapterContract("U3")
         Require(columns.Count(column => column == "done") == 1, "one task is Done");
     }
 
+    /// <summary>
+    /// The first card still in <c>todo</c>, resolved against the ids U3 recorded. The recorded
+    /// list is in <see cref="Tasks"/> order, but its ids are whatever produced U3: this contract
+    /// records the fixed ids above, while the journey records the ids the task board generated,
+    /// so a card is matched by position, never by its contract id.
+    /// </summary>
+    /// <param name="recordedIds">The ids recorded at <see cref="StoryKeys.TaskBoardTasks"/>.</param>
+    public static (string Id, string Title) FirstOpenTask(IReadOnlyList<string> recordedIds)
+    {
+        ArgumentNullException.ThrowIfNull(recordedIds);
+        if (recordedIds.Count != Tasks.Count)
+        {
+            throw new InvalidOperationException($"U3 recorded {recordedIds.Count} task ids; the contract has {Tasks.Count} cards.");
+        }
+
+        for (var index = 0; index < Tasks.Count; index++)
+        {
+            if (Tasks[index].Column == "todo")
+            {
+                return (recordedIds[index], Tasks[index].Title);
+            }
+        }
+
+        throw new InvalidOperationException("The U3 contract has no card in todo.");
+    }
+
     /// <summary>A task's key.</summary>
     /// <param name="id">The task's id.</param>
     public static string Key(string id) => "tasks/" + id;
