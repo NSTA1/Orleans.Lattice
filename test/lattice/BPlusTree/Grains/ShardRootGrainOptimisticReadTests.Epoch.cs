@@ -43,6 +43,7 @@ public sealed partial class ShardRootGrainOptimisticReadTests
     [TestCase(nameof(IShardRootGrain.ExistsAsync))]
     [TestCase(nameof(IShardRootGrain.GetManyAsync))]
     [TestCase(nameof(IShardRootGrain.PublishLeafByteFootprintAsync))]
+    [TestCase(nameof(IShardRootGrain.GetStorageUsageAsync))]
     [TestCase(nameof(IShardRootGrain.SetAsync))]
     [TestCase(nameof(IShardRootGrain.GetHandOffMarkerAsync))]
     [TestCase(nameof(IShardRootGrain.GetLiveAdvanceViewAsync))]
@@ -73,7 +74,7 @@ public sealed partial class ShardRootGrainOptimisticReadTests
             .Distinct()
             .ToArray();
 
-        Assert.That(exempt, Has.Length.EqualTo(11));
+        Assert.That(exempt, Has.Length.EqualTo(12));
     }
 
     [Test]
@@ -105,6 +106,7 @@ public sealed partial class ShardRootGrainOptimisticReadTests
             nameof(IShardRootGrain.GetHandOffMarkerAsync),
             nameof(IShardRootGrain.GetLiveAdvanceViewAsync),
             nameof(IShardRootGrain.GetManyAsync),
+            nameof(IShardRootGrain.GetStorageUsageAsync),
             nameof(IShardRootGrain.GetWithVersionAsync),
             nameof(IShardRootGrain.IsReachableByDescentAsync),
             nameof(IShardRootGrain.PublishLeafByteFootprintAsync),
