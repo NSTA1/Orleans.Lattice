@@ -11,6 +11,7 @@ using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T1;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T2;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.U1;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Sessions;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Shell;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using static Microsoft.Playwright.Assertions;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Fabrikam;
@@ -236,9 +237,11 @@ public sealed class T3Journey : JourneyChapter
             if (!revoked)
             {
                 await adaSharing.RevokeIssuedAsync(acme, globex, sharedScope, () => steps.ShotAsync("revoke", "ada confirms she revokes globex's access"));
-                await entry.OpenAsync(sharedTree, item.Key);
-                await entry.ExpectNoEntryAsync();
-                await Expect(entry.Value).ToHaveCountAsync(0);
+                // Once the grant is revoked the shared tree is no longer addressable for gia at
+                // all, so the entry route falls through to the not-found page rather than an empty entry.
+                await gia.Shell.GotoAsync("/data/" + sharedTree + "?key=" + Uri.EscapeDataString(item.Key));
+                await gia.Shell.ExpectHeadingAsync(ShellPage.NotFoundHeading);
+                await Expect(entry.Panel).ToHaveCountAsync(0);
                 await steps.ShotAsync(gia, "revoked", "With the grant revoked, gia can no longer read acme's tree");
             }
 
