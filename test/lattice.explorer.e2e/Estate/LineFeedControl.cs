@@ -79,6 +79,14 @@ public sealed class LineFeedControl
     /// <summary>Pauses as soon as it next opens an order, which then stays <c>open</c> until <see cref="ResumeAsync"/>.</summary>
     public Task<LineFeedStatus> PauseAfterNextOpenOrderAsync() => PostAsync("control/pause-after-next-open-order");
 
+    /// <summary>
+    /// Pauses before writing order <paramref name="number"/>, until <see cref="ResumeAsync"/>:
+    /// every earlier order is written and shipped, none from it on. Fails when the feed has
+    /// already reached that order.
+    /// </summary>
+    /// <param name="number">The first order number not to write.</param>
+    public Task<LineFeedStatus> PauseBeforeOrderAsync(int number) => PostAsync($"control/pause-before-order?number={number}");
+
     /// <summary>Stops writing.</summary>
     public Task<LineFeedStatus> PauseAsync() => PostAsync("control/pause");
 
