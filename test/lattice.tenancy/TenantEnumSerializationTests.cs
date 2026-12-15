@@ -32,6 +32,8 @@ public sealed class TenantEnumSerializationTests
     [TestCase(TenantGrantOperations.None)]
     [TestCase(TenantGrantOperations.Read)]
     [TestCase(TenantGrantOperations.ReadWrite)]
+    [TestCase(TenantGrantOperations.Admin)]
+    [TestCase(TenantGrantOperations.ReadWrite | TenantGrantOperations.Admin)]
     public void TenantGrantOperations_round_trips(TenantGrantOperations value)
     {
         var serializer = TestSerializers.For<TenantGrantOperations>();

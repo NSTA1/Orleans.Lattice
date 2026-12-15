@@ -28,6 +28,9 @@ public sealed class TenantGrantMappingTests
                 TenantGrantAccess.Read,
                 TenantGrantAccess.Write,
                 TenantGrantAccess.ReadWrite,
+                TenantGrantAccess.Admin,
+                TenantGrantAccess.Read | TenantGrantAccess.Admin,
+                TenantGrantAccess.ReadWrite | TenantGrantAccess.Admin,
             })
             {
                 Assert.That(
@@ -50,6 +53,26 @@ public sealed class TenantGrantMappingTests
             Assert.That(
                 TenantGrantMapping.ToEngine(TenantGrantAccess.ReadWrite),
                 Is.EqualTo(TenantGrantOperations.ReadWrite));
+            Assert.That(
+                TenantGrantMapping.ToEngine(TenantGrantAccess.Admin), Is.EqualTo(TenantGrantOperations.Admin));
+            Assert.That(
+                TenantGrantMapping.ToContract(TenantGrantOperations.Admin), Is.EqualTo(TenantGrantAccess.Admin));
+        });
+    }
+
+    [Test]
+    public void Write_never_maps_onto_the_admin_bit()
+    {
+        // Issue 6810: delegated admin must be granted explicitly, so neither
+        // direction of the mapping may manufacture the Admin bit from Write.
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                TenantGrantMapping.ToEngine(TenantGrantAccess.ReadWrite) & TenantGrantOperations.Admin,
+                Is.EqualTo(TenantGrantOperations.None));
+            Assert.That(
+                TenantGrantMapping.ToContract(TenantGrantOperations.ReadWrite) & TenantGrantAccess.Admin,
+                Is.EqualTo(TenantGrantAccess.None));
         });
     }
 

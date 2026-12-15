@@ -65,11 +65,15 @@ internal static class TenancyFormat
 
     /// <summary>What a grant lets its grantee do, in words.</summary>
     /// <param name="access">The granted operations.</param>
-    public static string AccessLabel(TenantGrantAccess access) => access switch
+    public static string AccessLabel(TenantGrantAccess access) => (access & (TenantGrantAccess.ReadWrite | TenantGrantAccess.Admin)) switch
     {
         TenantGrantAccess.Read => "Read",
         TenantGrantAccess.Write => "Write",
         TenantGrantAccess.ReadWrite => "Read and write",
+        TenantGrantAccess.Admin => "Admin",
+        TenantGrantAccess.Read | TenantGrantAccess.Admin => "Read and admin",
+        TenantGrantAccess.Write | TenantGrantAccess.Admin => "Write and admin",
+        TenantGrantAccess.ReadWrite | TenantGrantAccess.Admin => "Read, write and admin",
         _ => "Nothing",
     };
 

@@ -254,7 +254,7 @@ denies, so a custom engine fails closed.
 
 ### `Orleans.Lattice.Tenancy.TenantGrantOperations`
 
-[Source](../../src/lattice.tenancy/TenantGrantOperations.cs) (line 8).
+[Source](../../src/lattice.tenancy/TenantGrantOperations.cs) (line 15).
 
 `public enum TenantGrantOperations`
 
@@ -262,6 +262,11 @@ denies, so a custom engine fails closed.
 - `Read = 1`
 - `Write = 2`
 - `ReadWrite = Read | Write`
+- `Admin = 4`
+
+Values are wire and persisted format and are only ever appended. `Admin` is the
+only bit that clears a cross-tenant administrative operation: a delegated `Write`
+never implies it, so a granter must delegate admin explicitly.
 
 ### `Orleans.Lattice.Tenancy.TenantGrantSlot`
 

@@ -459,6 +459,7 @@ The following inventory includes directly declared public members and overloads,
 - `Read = 1`
 - `Write = 2`
 - `ReadWrite = Read | Write`
+- `Admin = 4`
 
 ### `Orleans.Lattice.Api.TenantAdmin.TenantGrantChangeResult`
 

@@ -82,6 +82,23 @@ public sealed class TenancyGrantsTests : TenancyTestContext
     }
 
     [Test]
+    public void An_offer_can_delegate_admin_explicitly_alongside_read_and_write()
+    {
+        // Issue 6810: Write no longer implies Admin, so the combined option must
+        // round-trip through the comma-separated flag form to ReadWrite | Admin.
+        Cluster.WithTenant("globex");
+        var cut = OpenOffer();
+
+        TenancyForms.Type(cut, "To tenant", "globex");
+        TenancyForms.Type(cut, "Scope", "orders/");
+        TenancyForms.Choose(cut, "Access", "ReadWrite, Admin");
+        cut.Find("form.lt-tenancy-form").Submit();
+
+        cut.WaitUntil(() => Assert.That(Cluster.GrantList.Single().Operations,
+            Is.EqualTo(TenantGrantAccess.ReadWrite | TenantGrantAccess.Admin)));
+    }
+
+    [Test]
     [TestCase("", "orders", "To tenant", "Enter the id of the tenant to share with.")]
     [TestCase("Not Valid", "orders", "To tenant", "A tenant id is lower-case letters, digits and hyphens.")]
     [TestCase("default", "orders", "To tenant", "The reserved default tenant takes no part in grants.")]
