@@ -1543,6 +1543,27 @@ internal sealed partial class WalShardGrain(
     }
 
     /// <summary>
+    /// One past the highest offset of an in-flight flush slot that no failure
+    /// handler has faulted, or <see langword="null"/> when there is none. Such a
+    /// slot is a predecessor of a failed window whose provider call is still in
+    /// motion and will commit durably, so the post-failure resync must not
+    /// reissue its offsets (issue #6342). Caller holds <see cref="_stateGate"/>.
+    /// </summary>
+    private long? InFlightPredecessorEndLocked()
+    {
+        long? end = null;
+        for (var n = _inFlight.First; n is not null; n = n.Next)
+        {
+            if (!n.Value.FaultedByFailure && (end is null || n.Value.EndOffsetExclusive > end))
+            {
+                end = n.Value.EndOffsetExclusive;
+            }
+        }
+
+        return end;
+    }
+
+    /// <summary>
     /// One past the highest offset of a window this shard abandoned whose provider
     /// call is still in motion, or <see langword="null"/> when there is none.
     /// </summary>
@@ -2947,6 +2968,17 @@ internal sealed partial class WalShardGrain(
             // neither the tail nor the record by the time the allocator is re-seeded.
             var abandonedEndBeforeRead = UnsettledAbandonedEnd();
 
+            // Likewise for a predecessor slot still in motion (issue #6342): it is
+            // not awaited here (its own failure handler would await this slot as a
+            // later slot), so it may land after the tail read, or still be writing
+            // when the allocator is re-seeded. Either way its window must not be
+            // reissued.
+            long? predecessorEndBeforeRead;
+            lock (_stateGate)
+            {
+                predecessorEndBeforeRead = InFlightPredecessorEndLocked();
+            }
+
             // Reconcile before reading the tail, mirroring activation
             // recovery (OnActivateAsync). A surfaced phase-1 fault can
             // leave durable phase-1 entry rows above the phase-2 TAIL;
@@ -2984,7 +3016,18 @@ internal sealed partial class WalShardGrain(
                 deadline?.Token ?? CancellationToken.None).ConfigureAwait(true);
             lock (_stateGate)
             {
-                _nextOffset = RecoveredNextOffsetPastAbandoned(highest, abandonedEndBeforeRead);
+                var next = RecoveredNextOffsetPastAbandoned(highest, abandonedEndBeforeRead);
+                if (predecessorEndBeforeRead is { } before && before > next)
+                {
+                    next = before;
+                }
+
+                if (InFlightPredecessorEndLocked() is { } now && now > next)
+                {
+                    next = now;
+                }
+
+                _nextOffset = next;
                 _highestStored = highest;
                 ResetReadZonesLocked();
                 ResetReadCacheLocked();
