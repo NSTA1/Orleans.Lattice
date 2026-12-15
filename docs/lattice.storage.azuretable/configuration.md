@@ -252,7 +252,7 @@ var serialReads = new AzureTableWalStorageOptions
 
 ### `HonorSaturationSignal`
 
-When `true`, and when `IWalSaturationSignal` is registered, the provider attaches `SaturationAwareRetryPolicy` to clients it constructs. The first attempt reaches the network; retry attempts can short-circuit while aggregate WAL state is saturated. Set to `false` to leave Azure SDK retries unguarded.
+When `true`, and when `IWalSaturationSignal` is registered, the provider attaches `SaturationAwareRetryPolicy` to clients it constructs. The first attempt reaches the network; retry attempts can short-circuit while aggregate WAL state is saturated. A WAL read whose retry is short-circuited surfaces as a `LatticeSaturatedException`, not as a raw `503`. Set to `false` to leave Azure SDK retries unguarded.
 
 ### `SaturationShortCircuitCooldown`
 

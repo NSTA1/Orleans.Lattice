@@ -205,10 +205,14 @@ An app's UI never runs in the Explorer's own page.
   never consented to is not offered to the frame.
 - **Credentials.** No credential ever enters the frame. If the frame loads a new
   page, the Explorer closes it. An upgrade, disable or uninstall revokes the session,
-  and so does a lost role: the next bridge call of a user who no longer holds any of
-  the app's roles finds the app is no longer theirs. The Explorer replaces the frame
-  with a message saying which happened - disabled, uninstalled, upgraded, or no longer
-  open to you - and asking you to open the app again.
+  and so does a lost role. The Explorer checks whether the app is still open to you
+  when the cluster refuses a bridge call and when you navigate within the app, not on
+  every call, so a user who no longer holds any of the app's roles finds out at the
+  first refused call or navigation. It then replaces the frame with a message saying
+  which happened: "This app was disabled" (it can be opened again once it is
+  enabled), "This app was uninstalled", "This app has changed" (it was upgraded or
+  reinstalled; open it again to continue), or "This app is no longer open to you"
+  (open it again to see whether you still can).
 
 **Residual risk.** A sandbox cannot guarantee zero egress. For example, WebRTC is not
 blocked where the browser does not support the `webrtc` directive. Data handed to a

@@ -42,7 +42,7 @@ name: Explorer Journeys
 #                      Planned once the tree holds a chapter contract (F6,
 #                      #5364): without one a story fails at its first chapter
 #                      by construction.
-#   story-contoso-narrow  nightly only: the Contoso story at 390x844.
+#   story-contoso-narrow  nightly, or a dispatch with `narrow`: the Contoso story at 390x844.
 # A member pull request, or any other pull request that is not a landing pull
 # request, runs the harness and the isolated legs of the chapters it touches
 # (plus, for an Explorer area file, the chapters naming that area; a shared

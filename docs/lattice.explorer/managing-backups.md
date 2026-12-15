@@ -22,7 +22,7 @@ Backup page actions also use per-scope probes. If a probe denies a page action, 
 
 > You are not permitted to do this. Ask an administrator for the backup grant on this tree.
 
-Other faults are shown as plain sentences, including missing backups, unsupported in-process maintenance operations, unreachable cluster, invalid requests, restore-validation failures, and the special message for a multi-cluster restore whose backup store is not shared by every cluster.
+Other faults are shown as plain sentences, including missing backups, unsupported in-process maintenance operations, unreachable cluster, invalid requests, restore-validation failures, and the special message for a multi-cluster restore whose backup store is not shared by every cluster. A transient fault reaching the cluster is retryable, so it reads "The cluster could not be reached. Retry after a short backoff."
 
 ## Addresses
 
@@ -96,7 +96,7 @@ Both restore modes are confirmed before the operation starts:
 
 The confirmation is named **Restore this backup?** and requires the target tree name. If the target belongs to an app that declares the tree rebuildable, the confirmation warns that re-deriving may be a better choice.
 
-A restore checks access and that the backup still exists, starts the restore on the cluster, and hands off to the cluster operation's status page. A finished point-in-time restore can be reverted from that status page.
+A restore checks access and that the backup still exists, starts the restore on the cluster, and hands off to the cluster operation's status page. A finished point-in-time restore can be reverted from that status page when the cluster reported the copy it replaced; a restore whose result does not name that copy offers no revert.
 
 ### Delete
 
@@ -104,7 +104,7 @@ Delete is offered only when the scope probe grants delete. It opens a destructiv
 
 ## Schedules
 
-The Schedules page works on one tree, selected with `?tree={tree}` or the **Show schedules** form, whose **Tree** field is a picker that accepts only a tree you can reach. It probes the whole-tree backup scope, then shows full and incremental schedule rows when the caller may list backup status.
+The Schedules page works on one tree, selected with `?tree={tree}` or the **Show schedules** form, whose **Tree** field is a picker that accepts only a tree you can reach. It probes the whole-tree backup scope, then shows full and incremental schedule rows when the caller may list backup status. The probe and the status read share one deadline: if the backup service holds them past it, the page shows the retryable alert "The backup service did not answer in time. Retry after a short backoff." rather than waiting indefinitely.
 
 Each row shows whether a schedule is registered, its interval, last run, and last success. A registered schedule can be cancelled when the caller may capture that backup kind. Cancelling opens a dialog named **Cancel this schedule?** and states that existing backups are kept.
 
@@ -120,7 +120,7 @@ While a run is in flight the cluster reports its progress on the schedule's stat
 
 **Details** opens one schedule: the trees it captures now, whether it is cross-tree consistent, its registration and last run and success times, its recent runs newest first (started, finished, trigger, outcome, set id, tree count, attempts and failure reason), and its retained sets (set id, name, created and last captured times, and each member tree with a link to its backup's page). Each member is also an ordinary backup that can be restored alone from its own page.
 
-**Restore set...** on a retained set restores the whole set through tree administration (`ILatticeTreeAdmin.RestoreTreeSetAsync`). It opens a destructive confirmation named **Restore this whole set?** that lists every tree it switches, states that each live tree is replaced by its copy in the set (writes made since the set was captured are no longer served) and that the restore can be reverted, and requires the set's name. Each tree is restored by shadow cut-over; when any member tree is replicated, the set is restored as one coordinated restore that switches every tree or none. Once it finishes, a **Restored set** panel lists each tree with its backup, the entries applied, the physical tree now serving and the previous copy kept for revert. The panel stays until **Dismiss**, and its **Revert this restore** reverts every tree through the backup control API's revert, one tree at a time: a tree whose revert fails is reported with its reason while the trees that did revert stay reverted, and pressing it again retries only the trees not yet reverted. The cluster authorizes the restore and each revert; a denial is reported as not permitted. The action is not offered when the connection serves no tree administration, and is withdrawn when the cluster answers that it does not serve a set restore.
+**Restore set...** on a retained set restores the whole set through tree administration (`ILatticeTreeAdmin.RestoreTreeSetAsync`). It opens a destructive confirmation named **Restore this whole set?** that lists every tree it switches, states that each live tree is replaced by its copy in the set (writes made since the set was captured are no longer served) and that the restore can be reverted, and requires the set's name. Each tree is restored by shadow cut-over; when any member tree is replicated, the set is restored as one coordinated restore that switches every tree or none. Once it finishes, a **Restored set** panel lists each tree with its backup, the entries applied, the physical tree now serving and the previous copy kept for revert. The panel stays until **Dismiss**, and its **Revert this restore** reverts every tree through the backup control API's revert, one tree at a time: a tree whose revert fails is reported with its reason while the trees that did revert stay reverted, and pressing it again retries only the trees not yet reverted. A tree whose restore did not report the copy it replaced (an empty **Previous copy**) is not attempted and is reported as "the restore did not report the copy it replaced, so it cannot be reverted", so such a set can be reverted only in part. The cluster authorizes the restore and each revert; a denial is reported as not permitted. The action is not offered when the connection serves no tree administration, and is withdrawn when the cluster answers that it does not serve a set restore.
 
 The details offer these actions. The cluster authorizes each one, and a denial is reported as not permitted:
 
@@ -171,7 +171,7 @@ An operation id the caller cannot see - another tenant's, or one past its retent
 
 Reverts still run as staged operations in the current circuit. Their status page can be left and resumed while the circuit lives, and shows the title and start or finish time, a status pill and message, the ordered stages with the current stage marked, and facts and links.
 
-Reverting a point-in-time restore opens a destructive confirmation named **Revert this restore?**. It says the tree returns to the copy it held before the restore and every write made since the restore is dropped. The revert itself becomes a new operation status page.
+Reverting a point-in-time restore opens a destructive confirmation named **Revert this restore?**. It says the tree returns to the copy it held before the restore and every write made since the restore is dropped. The revert itself becomes a new operation status page. If the cluster does not answer the revert (a transient fault), it is attempted again, up to three attempts in all, two seconds apart, before the revert fails.
 
 ## Palette and address completions
 

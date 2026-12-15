@@ -25,7 +25,9 @@ Each journey runs against an *estate* that the harness starts for it:
 - Every storage provider on Azurite, with the backup sink on a separate
   account. An estate with an east region adds a third account for east,
   peers the regions for replication, and runs its own pinned Prometheus
-  container.
+  container. When the harness starts a region's account it also starts two
+  extra table-only accounts that the region's WAL is spread across (see
+  [Running journeys locally](#running-journeys-locally)).
 - Two storylines, one estate each: **Contoso**, a non-tenanted manufacturing
   estate that carries the main story, and **Fabrikam**, a tenanted hosting
   provider that carries the tenancy storyline.
@@ -203,9 +205,10 @@ Legs are routed between GitHub-hosted runners and the self-hosted runner pool
 as CI's legs are: the planner runs `.github/workflows/runner-overflow.py`, which
 keeps legs hosted while the repository's busy hosted jobs (CI's included) stay
 under `HOSTED_RUNNER_BUDGET`, and sends the rest to the pool, longest first. The
-`contract-c4` leg is pinned to the pool whenever there is one (the planner's
-`NEEDS_POOL`): it establishes the whole Contoso storyline in both regions and
-times out on a GitHub-hosted runner (#5965). A
+planner's `NEEDS_POOL` would pin a `contract-c4` leg to the pool, because it
+establishes the whole Contoso storyline in both regions and times out on a
+GitHub-hosted runner (#5965), but C4 has its journey, so no such leg is planned
+and the pin is currently inert. A
 pool leg's name starts with `[pool] `; it runs Azurite from npm and the
 Prometheus binary the pool image bakes in. With `RUNNER_POOL` unset every leg
 runs hosted. A `workflow_dispatch` run's `hosted_budget` input overrides the
@@ -261,7 +264,7 @@ linked to an open issue.
 
 ### Wrapper census at landing
 
-At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Most wrap only the failure branch they name, so a healthy run stays strict. The T3 and T4 wrappers wrap the step itself, because the defect reproduces on every run:
+At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Most wrap only the failure branch they name, so a healthy run stays strict; the T2 wrapper runs only when the tenant holds `/resized/` copies. The T3 and T4 wrappers wrap the step itself, because the defect reproduces on every run:
 
 | Issue | Where | Symptom the wrapper asserts |
 |---|---|---|

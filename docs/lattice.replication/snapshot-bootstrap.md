@@ -687,12 +687,18 @@ Failed -> IncrementalHandoff (automatic retry after a shadow copy was published
   cross-tree precondition holds, aggregate wrappers, and
   gRPC `RpcException` carrying
   `Unavailable`, `DeadlineExceeded`, or `Aborted`), the coordinator
-  retries the drain in-place using a bounded exponential backoff
-  (default: `DefaultBootstrapMaxAttempts = 4` attempts, initial delay
-  `500 ms`, capped at `30 s`). Each retry re-opens the export with no
-  upper bound (the resume rule above); receiver-side LWW reconciliation
+  retries at two levels, both under the same bounded exponential
+  policy (default: `DefaultBootstrapMaxAttempts = 4` attempts, initial
+  delay `500 ms`, capped at `30 s`). A transient fault applying one
+  record is first retried in place, re-applying only that record, until
+  that record's budget is exhausted
+  ([#6585](https://github.com/NSTA1/Orleans.Lattice/issues/6585)); a
+  deferral or a tenant-isolation refusal is not retried in place. Only
+  then does the fault fail the drain attempt, and the coordinator
+  retries the whole drain: each drain retry re-opens the export with no
+  upper bound (the resume rule above). Receiver-side LWW reconciliation
   is what makes re-applying the entries the failed attempt already
-  applied a correctness no-op. Every retry increments
+  applied a correctness no-op. Every retry at either level increments
   the `orleans.lattice.replication.bootstrap.transient_retries`
   counter (`LatticeReplicationMetrics.BootstrapTransientRetries`) so
   operators can dashboard the rate. Non-transient faults still pivot
@@ -902,6 +908,25 @@ armed, so nothing may move the tree off them while it is up:
   resize.
 - If the coordinator finds a migration, resize or undo already in progress,
   it waits for it before draining, re-checking every tick.
+- A shadow copy refused because a shard split or consolidation is in
+  progress waits for it, for up to 5 minutes, before the bootstrap fails and
+  is left to the next re-seed
+  ([#6340](https://github.com/NSTA1/Orleans.Lattice/issues/6340)).
+- A shadow copy that would start while the tree is still running another
+  resize or bootstrap copy, typically the cleanup of a previous bootstrap's
+  swapped-out copy, waits for it, for up to 5 minutes, before attempting the
+  copy anyway
+  ([#6583](https://github.com/NSTA1/Orleans.Lattice/issues/6583)).
+- A shadow copy that a failed attempt must discard is discarded
+  asynchronously: the failing attempt records `Failed` at once and holds the
+  copy discard-pending, a later tick confirms the discard, and a same-source
+  re-seed that arrives meanwhile restarts once the discard confirms
+  ([#6340](https://github.com/NSTA1/Orleans.Lattice/issues/6340),
+  [#6444](https://github.com/NSTA1/Orleans.Lattice/issues/6444)).
+- The coordinator remembers the operation ids it superseded (the newest 8).
+  A copy still held under one of them, left by a begin call that outlived its
+  caller's deadline, is discarded rather than blocking the next copy
+  ([#6475](https://github.com/NSTA1/Orleans.Lattice/issues/6475)).
 
 Each side publishes its own state before reading the other's: the shadow hold,
 or the migration record or resize intent, is visible before the competing
