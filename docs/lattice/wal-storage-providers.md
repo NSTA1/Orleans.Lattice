@@ -139,7 +139,7 @@ For production deployments, the canonical durable WAL backend is the Azure Table
 
 ## Multi-account fan-out: named providers and pinned placement
 
-A single storage account has a throughput ceiling (Azure Table tops out around 22-24 ke/s per account). A tree whose write rate exceeds one account's ceiling needs its WAL partitions spread across **several** accounts. The seam for that is a per-silo **provider catalogue** keyed by string, plus a per-tree **placement pin** that maps each WAL partition to a catalogue key. The pin is durable cluster state; a partition's placement only ever changes through the managed `ILatticeAdmin` move surface, never as a side effect of a config edit.
+A single storage account has a throughput ceiling (Azure Table tops out around 22-24 ke/s per account). A tree whose write rate exceeds one account's ceiling needs its WAL partitions spread across **several** accounts. The seam for that is a per-silo **provider catalogue** keyed by string, plus a per-tree **placement pin** that maps each WAL partition to a catalogue key. The pin is durable cluster state; a partition's placement only ever changes through the managed `ILatticeAdmin` move surface, never as a side effect of a config edit. An online resize carries the pin to the copy it builds, so a moved partition stays on its account through the resize and after the alias swap (issue [#6807](https://github.com/NSTA1/Orleans.Lattice/issues/6807)); the moves it carries are complete, so their reclaim fences are not copied.
 
 ### Naming providers in the catalogue
 
