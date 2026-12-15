@@ -28,8 +28,10 @@ visibility semantics differ.
 
 ## How the snapshot is captured
 
-`OpenSnapshot*CursorAsync` performs these deterministic steps before
-returning the cursor ID:
+`OpenSnapshot*CursorAsync` only admits the cursor and returns its ID; the
+cursor then performs these deterministic steps in background snapshot
+preparation, and reads issued before preparation completes return empty
+pages with `HasMore = true` (see [Deferred open](#deferred-open)):
 
 1. **Routing capture.** The tree's routing map is re-read from the
    registry (not taken from a cached copy) and its version pinned on the

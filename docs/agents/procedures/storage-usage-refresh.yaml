@@ -103,7 +103,7 @@ failure_modes:
     effect: "Nothing is disclosed or cancelled."
     response: "List refreshes to recover the id, confirm the caller's authority, or start a new refresh."
   - id: runner-silo-lost
-    signal: "Status reads Failed with a reason that the running silo was lost or the heartbeat lease lapsed."
+    signal: "Status reads Failed with a reason that the running silo was lost or the heartbeat lease lapsed while its silo was no longer active or after cancellation was requested."
     effect: "The refresh is not resumed and records no cluster totals."
     response: "Start a new refresh."
   - id: partial-reading

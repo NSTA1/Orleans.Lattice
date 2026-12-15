@@ -127,7 +127,10 @@ call stops only the caller's wait, never an accepted run, so a lifecycle change 
 never left half-applied by a caller or a proxy giving up.
 
 A failed activation run throws `InvalidOperationException` naming the operation,
-the `AppActivationFailure` value and the first diagnostic, for example
+the `AppActivationFailure` value and the first diagnostic, except that the transient
+`Saturated` failure throws `LatticeSaturatedException` (gRPC `ResourceExhausted`)
+and `TimedOut` throws `TimeoutException` (gRPC `DeadlineExceeded`); both are
+retryable. For example
 `The enable of app 'orders' failed (ReplicationModeChangeRejected): ...`. That
 covers `EnableAsync`, `DisableAsync` and `UninstallAsync`, and the re-application an
 `UpdateConsentAsync` (or an upgrade) runs on an enabled app; there the message is

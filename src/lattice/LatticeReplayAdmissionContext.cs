@@ -23,8 +23,9 @@ public enum LatticeReplayAdmissionClass
     /// <see cref="Interactive"/>, so a bulk fan-out cannot fill the queue an
     /// interactive read has to enter. A bulk waiter also yields a freed permit
     /// to any queued interactive waiter, and its wait is excluded from the
-    /// saturation signal, so a background backlog cannot refuse interactive
-    /// work (issue #6596).
+    /// replay-permit admission wait mean (the
+    /// <see cref="LatticeOptions.WalReplayPermitMaxQueueWait"/>
+    /// arm), so a background backlog cannot refuse interactive work (issue #6596).
     /// </summary>
     Bulk = 1,
 }

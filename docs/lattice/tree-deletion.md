@@ -143,13 +143,15 @@ During the soft-delete window (before purge begins), a deleted tree can be recov
 var tree = grainFactory.GetGrain<ILattice>("my-tree");
 await tree.RecoverTreeAsync();
 
-// Tree is accessible again - all data from before the delete is restored.
+// Once the recovery walk completes, the tree is accessible again with all data
+// from before the delete restored. A call that returns while the walk is still
+// running (RecoverInProgress) leaves the tree reading as deleted until it finishes.
 byte[]? value = await tree.GetAsync("customer-123");
 ```
 
-`RecoverTreeAsync()` clears the deleted flag on every shard, re-asserts each shard's node bindings so an interrupted purge cannot leave a routable-but-unbound leaf behind (see [Repairing an unbound node](#repairing-an-unbound-node)), then resets the deletion grain's state, unregisters the purge reminder, and re-instates the [tombstone compaction](tombstone-compaction.md) reminder. The tree returns to normal operation with all its data intact, including automatic tombstone compaction.
+`RecoverTreeAsync()` clears the deleted flag on every shard, re-asserts each shard's node bindings so an interrupted purge cannot leave a routable-but-unbound leaf behind (see [Repairing an unbound node](#repairing-an-unbound-node)), then resets the deletion grain's state, unregisters the purge reminder, and re-instates the [tombstone compaction](tombstone-compaction.md) reminder. Once the walk completes, the tree returns to normal operation with all its data intact, including automatic tombstone compaction; until then, poll until the deletion status no longer reports `RecoverInProgress`.
 
-Recovery is accept-then-poll, like a manual purge. The deletion grain records the recovery (`RecoverInProgress`) and walks the shards on a grain timer rather than inside one call, so a large tree whose walk outlasts a grain call's response timeout still completes, and a failed attempt is retried on the next tick. A keepalive reminder resumes the walk after a deactivation. `RecoverTreeAsync()` waits a bounded time for the walk; when it returns with the walk still running, `GetTreeDeletionStatusAsync` reports `RecoverInProgress` until it finishes, and a repeated `RecoverTreeAsync()` joins the accepted recovery instead of starting another. While a recovery is in progress the tree still reads as deleted and a purge is refused.
+Recovery is accept-then-poll, like a manual purge. The deletion grain records the recovery (`RecoverInProgress`) and walks the shards on a grain timer rather than inside one call, so a large tree whose walk outlasts a grain call's response timeout still completes, and a failed attempt is retried on the next tick. A keepalive reminder resumes the walk after a deactivation. `RecoverTreeAsync()` waits a bounded time for the walk; when it returns with the walk still running, `ILatticeTreeAdmin.GetTreeDeletionStatusAsync` (on the [tree-administration facade](../lattice.api.treeadmin/README.md), not core `ILattice`) reports `RecoverInProgress` until it finishes, and a repeated `RecoverTreeAsync()` joins the accepted recovery instead of starting another. While a recovery is in progress the tree still reads as deleted and a purge is refused.
 
 **State validation:**
 

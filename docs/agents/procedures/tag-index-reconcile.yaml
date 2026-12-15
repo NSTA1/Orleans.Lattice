@@ -51,7 +51,7 @@ failure_modes:
     effect: "No reconcile is performed."
     response: "Fix host registration."
   - id: operation-runner-lost
-    signal: "Tracked tag-index operation status becomes Failed after the accepting silo is lost or stops heartbeating."
+    signal: "Tracked tag-index operation status becomes Failed after the accepting silo is lost, or stops heartbeating while its silo is no longer active or after cancellation was requested."
     effect: "The background reconcile is not resumed."
     response: "Start a new tracked reconcile after confirming the previous status."
   - id: missing-backing-tree
