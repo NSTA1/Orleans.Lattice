@@ -285,6 +285,11 @@ public sealed class LatticeWalGcFrozenPinOffsetGrowthTests
 
         await sut.RunOnceAsync(Tree);
 
+        // The pass that sees the restamp is bounded by the head cached with the
+        // stop it clears, which trails the appends since (issue #6790); the next
+        // pass reads the head again. Neither may trim past the restamped floor.
+        await sut.RunOnceAsync(Tree);
+
         var survivors = new List<long>();
         await foreach (var entry in provider.ReadAsync(
             Tree, 0, fromOffsetExclusive: -1, maxEntries: 10_000, CancellationToken.None))

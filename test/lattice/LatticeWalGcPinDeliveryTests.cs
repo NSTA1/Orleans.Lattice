@@ -91,7 +91,12 @@ public sealed class LatticeWalGcPinDeliveryTests
         {
             await AppendWaveAsync(wave);
             var floor = (await pin.GetPinOffsetsAsync())[Consumer];
+            // Two passes per wave: the first is bounded by the head cached with
+            // the stop the advanced floor clears, which trails this wave's
+            // appends (issue #6790); the second reads the head again.
+            var first = await gc.RunOnceAsync(Tree);
             var report = await gc.RunOnceAsync(Tree);
+            var trimmed = first.EntriesTrimmed + report.EntriesTrimmed;
             var retained = await RetainedOffsetsAsync();
             var head = (wave + 1) * WaveSize - 1;
 
