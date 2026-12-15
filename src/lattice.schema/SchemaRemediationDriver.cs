@@ -159,6 +159,37 @@ internal static class SchemaRemediationDriver
     }
 
     /// <summary>
+    /// How many slices in a row may be refused by the WAL overlap guard before the
+    /// driver gives up and rethrows the refusal (issue #6342). A slice that completes
+    /// resets the count. Each refusal is followed by a backoff delay.
+    /// </summary>
+    internal const int MaxConsecutiveSliceOverlaps = 5;
+
+    /// <summary>
+    /// Whether <paramref name="exception"/>, or any exception in its inner chain, is a
+    /// WAL storage provider's overlap guard refusing an append whose offsets were
+    /// already issued (issue #6342). The guard's batch was not written, so a re-run of
+    /// the slice is safe. Matched on the message because the schema package takes no
+    /// dependency on the storage providers, which all phrase the refusal as
+    /// "Append batch for '...' ... overlaps ...".
+    /// </summary>
+    /// <param name="exception">The fault a slice raised.</param>
+    internal static bool IsSliceWalOverlap(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is InvalidOperationException
+                && current.Message.StartsWith("Append batch for '", StringComparison.Ordinal)
+                && current.Message.Contains(" overlaps ", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Whether a slice fault is a deadline the driver retries rather than a failure:
     /// a <see cref="TimeoutException"/> (issue #5440), or an
     /// <see cref="OperationCanceledException"/> raised while
@@ -200,6 +231,11 @@ internal static class SchemaRemediationDriver
     /// storage saturation (<see cref="IsSliceSaturation"/>); the last refusal is
     /// rethrown unchanged, whatever its type.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="MaxConsecutiveSliceOverlaps"/> slices in a row were refused by the
+    /// WAL overlap guard (<see cref="IsSliceWalOverlap"/>, issue #6342); the last
+    /// refusal is rethrown unchanged, whatever its type.
+    /// </exception>
     /// <param name="saturationBackoff">
     /// The delays between slices refused by saturation, between slices that timed
     ///     out with no progress (issue #6331), and between slices deferred to a
@@ -221,6 +257,7 @@ internal static class SchemaRemediationDriver
         var consecutiveTimeouts = 0;
         var consecutiveSaturations = 0;
         var consecutiveDeferrals = 0;
+        var consecutiveOverlaps = 0;
         if (progress is not null && report.InProgress)
         {
             await ReportAsync(progress, report, phaseTotal: null, cancellationToken).ConfigureAwait(false);
@@ -252,6 +289,7 @@ internal static class SchemaRemediationDriver
                 consecutiveTimeouts = 0;
                 consecutiveSaturations = 0;
                 consecutiveDeferrals = 0;
+                consecutiveOverlaps = 0;
             }
             catch (LatticeAliasOperationInProgressException)
             {
@@ -295,6 +333,34 @@ internal static class SchemaRemediationDriver
                 var delay = saturationBackoff.Count == 0
                     ? TimeSpan.Zero
                     : saturationBackoff[Math.Min(consecutiveSaturations - 1, saturationBackoff.Count - 1)];
+                if (delay > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // Fall through: the loop head cancels the followed remediation.
+                    }
+                }
+
+                continue;
+            }
+            catch (Exception ex) when (ex is not TimeoutException && IsSliceWalOverlap(ex))
+            {
+                // The WAL overlap guard refused a destination append (issue #6342). The
+                // guard is correct to refuse a reissued offset, and the refused batch was
+                // never written; the slice banked its cursor before it faulted and its
+                // writes are idempotent, so back off and re-run it from that cursor.
+                if (++consecutiveOverlaps >= MaxConsecutiveSliceOverlaps)
+                {
+                    throw;
+                }
+
+                var delay = saturationBackoff.Count == 0
+                    ? TimeSpan.Zero
+                    : saturationBackoff[Math.Min(consecutiveOverlaps - 1, saturationBackoff.Count - 1)];
                 if (delay > TimeSpan.Zero)
                 {
                     try
