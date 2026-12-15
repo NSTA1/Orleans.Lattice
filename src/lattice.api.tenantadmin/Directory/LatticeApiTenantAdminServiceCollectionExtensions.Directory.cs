@@ -50,7 +50,8 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
             sp.GetService<ILatticeIdentityDirectory>(),
             sp.GetService<IOptionsMonitor<LatticeIdentityDirectoryOptions>>(),
             sp.GetService<ILogger<LatticeTenantDirectoryAdmin>>(),
-            sp.GetService<ILatticeAdminAuditTrail>()));
+            sp.GetService<ILatticeAdminAuditTrail>(),
+            sp.GetService<ILatticeMembershipContext>()));
     }
 
     /// <summary>

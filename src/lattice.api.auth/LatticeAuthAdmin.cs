@@ -114,6 +114,7 @@ internal sealed class LatticeAuthAdmin(
             MembershipAuditAnchors.Group(group.GroupId));
         await AuthorizeAdminAsync(audit, cancellationToken).ConfigureAwait(false);
 
+        using (LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false)))
         await LatticeAdminAudit.RunAsync(auditTrail, audit, async ct =>
         {
             // D2: the whole t/ namespace is reserved to the tenant tier, malformed ids
@@ -160,6 +161,7 @@ internal sealed class LatticeAuthAdmin(
             MembershipAuditAnchors.Group(groupId));
         await AuthorizeAdminAsync(audit, cancellationToken).ConfigureAwait(false);
 
+        using (LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false)))
         await LatticeAdminAudit.RunAsync(auditTrail, audit, async ct =>
         {
             // D2: a tenant group is removed only by the tenant directory facade's
@@ -219,6 +221,7 @@ internal sealed class LatticeAuthAdmin(
             new Dictionary<string, string>(1, StringComparer.Ordinal) { ["memberKind"] = memberKind.ToString() });
         await AuthorizeAdminAsync(audit, cancellationToken).ConfigureAwait(false);
 
+        using (LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false)))
         await LatticeAdminAudit.RunAsync(auditTrail, audit, async ct =>
         {
             // A t/ id is a local tenant-tier group that no upstream identity directory
@@ -258,6 +261,7 @@ internal sealed class LatticeAuthAdmin(
             MembershipAuditAnchors.Edge(groupId, memberId));
         await AuthorizeAdminAsync(audit, cancellationToken).ConfigureAwait(false);
 
+        using (LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false)))
         await LatticeAdminAudit.RunAsync(
             auditTrail,
             audit,
@@ -305,6 +309,7 @@ internal sealed class LatticeAuthAdmin(
         ArgumentNullException.ThrowIfNull(rule.Scope);
         var audit = RuleRequest(LatticeAdminAuditAction.RuleUpsert, rule.Scope.TreeId, rule.RuleId, rule);
         await AuthorizeAdminAsync(audit, cancellationToken).ConfigureAwait(false);
+        using (LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false)))
         await LatticeAdminAudit.RunAsync(auditTrail, audit, ct => PutRuleCoreAsync(rule, ct), cancellationToken).ConfigureAwait(false);
     }
 
@@ -353,6 +358,7 @@ internal sealed class LatticeAuthAdmin(
         ArgumentException.ThrowIfNullOrEmpty(ruleId);
         var audit = RuleRequest(LatticeAdminAuditAction.RuleRemove, treeId, ruleId, rule: null);
         await AuthorizeAdminAsync(audit, cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
         return await LatticeAdminAudit
             .RunAsync(auditTrail, audit, ct => RemoveRuleCoreAsync(treeId, ruleId, ct), static removed => removed, cancellationToken)
             .ConfigureAwait(false);
@@ -857,6 +863,11 @@ internal sealed class LatticeAuthAdmin(
     /// administrator (an anonymous caller included). Short-circuits at zero cost
     /// when no real access gate is registered.
     /// </summary>
+    // The authenticated caller recorded as the author of the history revision each
+    // administrative write produces (#6394). Resolved server-side, never from the wire.
+    private ValueTask<string?> ResolveAuthorAsync(CancellationToken cancellationToken) =>
+        LatticeAuthorContext.ResolvePrincipalAsync(_membership, cancellationToken);
+
     private ValueTask AuthorizeAdminAsync(CancellationToken cancellationToken) =>
         AuthorizeAdminAsync(ReadRequest, cancellationToken);
 

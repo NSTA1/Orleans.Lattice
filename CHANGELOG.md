@@ -10,6 +10,10 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ## Unreleased
 
+### Added
+
+- **Auth - History records who made each access change.** Group, membership and rule revisions written through the access administration surfaces now carry the authenticated author, readable as `Principal` on history revisions. ([#6394](https://github.com/NSTA1/Orleans.Lattice/issues/6394)) (`Orleans.Lattice`, `Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.Auth`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Api.State`, `Orleans.Lattice.Explorer`)
+
 ### Changed
 
 - **Performance - Lifecycle reservations made once per activation.** Schema remediation and tree resize now reserve the tree lifecycle once per grain activation instead of once per slice or phase tick, removing a redundant grain call from every subsequent step. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)

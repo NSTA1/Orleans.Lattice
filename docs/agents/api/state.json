@@ -655,6 +655,11 @@
           "name": "EndKey",
           "type": "string?",
           "required": false
+        },
+        {
+          "name": "Principal",
+          "type": "string?",
+          "required": false
         }
       ],
       "source": "src/lattice.api.abstractions/State/Model/EntryRevisionRecord.cs#EntryRevisionRecord"

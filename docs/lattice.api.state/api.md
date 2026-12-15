@@ -376,6 +376,7 @@ The following inventory includes directly declared public members and overloads,
 - `public IReadOnlyList<CrdtMemberChange> MemberChanges`
 - `public RevisionRetention Retention`
 - `public string? EndKey`
+- `public string? Principal`
 - `public bool Equals(EntryRevisionRecord? other)`
 - `public override int GetHashCode()`
 

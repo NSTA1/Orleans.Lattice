@@ -541,5 +541,16 @@ public readonly record struct WalRecord
     [Id(31)]
     [Newtonsoft.Json.JsonProperty]
     internal IReadOnlyDictionary<string, long>? CrossTreeDecisionSequences { get; init; }
+
+    /// <summary>
+    /// The authenticated principal that authored this write, stamped from
+    /// <see cref="LatticeAuthorContext.CurrentTrusted"/> when the record is built
+    /// (issue #6394). <see langword="null"/> unless a trusted server-side writer
+    /// set it under a system-origin scope. Marked for Newtonsoft so JSON-backed
+    /// grain state does not drop the internal member.
+    /// </summary>
+    [Id(32)]
+    [Newtonsoft.Json.JsonProperty]
+    internal string? Principal { get; init; }
 }
 

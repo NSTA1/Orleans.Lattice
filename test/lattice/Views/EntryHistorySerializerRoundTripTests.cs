@@ -44,6 +44,7 @@ public sealed class EntryHistorySerializerRoundTripTests
             RetentionShape = HistoryRetentionMode.Hybrid,
             EndKey = "z",
             VectorClock = new VersionVector(),
+            Principal = "ada",
         };
 
         var decoded = RoundTrip(revision);
@@ -63,6 +64,7 @@ public sealed class EntryHistorySerializerRoundTripTests
             Assert.That(decoded.RetentionShape, Is.EqualTo(revision.RetentionShape));
             Assert.That(decoded.EndKey, Is.EqualTo(revision.EndKey));
             Assert.That(decoded.VectorClock, Is.Not.Null);
+            Assert.That(decoded.Principal, Is.EqualTo("ada"));
         });
     }
 

@@ -105,6 +105,17 @@ public readonly record struct EntryRevision
     [Id(12)] public VersionVector? VectorClock { get; init; }
 
     /// <summary>
+    /// The authenticated principal (subject id) that authored this revision, when
+    /// a trusted server-side writer recorded one - for example the access
+    /// administration facade writing a membership group or an authorization rule.
+    /// <see langword="null"/> for ordinary data writes, replicated writes,
+    /// structural markers, and revisions written before authorship was recorded.
+    /// Always taken from the server-resolved identity, never from a caller-supplied
+    /// value.
+    /// </summary>
+    [Id(13)] public string? Principal { get; init; }
+
+    /// <summary>
     /// Compares two revisions by value: every scalar field plus the
     /// <see cref="ValuePreview"/> and <see cref="Delta"/> bytes compared by
     /// content. The compiler-generated record-struct equality compares those
@@ -127,6 +138,7 @@ public readonly record struct EntryRevision
         && Mode == other.Mode
         && RetentionShape == other.RetentionShape
         && string.Equals(EndKey, other.EndKey, StringComparison.Ordinal)
+        && string.Equals(Principal, other.Principal, StringComparison.Ordinal)
         && ByteArrayEquality.ContentEquals(ValuePreview, other.ValuePreview)
         && ByteArrayEquality.ContentEquals(Delta, other.Delta)
         && Equals(VectorClock, other.VectorClock);
@@ -145,6 +157,7 @@ public readonly record struct EntryRevision
         hash.Add(Mode);
         hash.Add(RetentionShape);
         hash.Add(EndKey, StringComparer.Ordinal);
+        hash.Add(Principal, StringComparer.Ordinal);
         if (ValuePreview is { } preview)
         {
             hash.AddBytes(preview);

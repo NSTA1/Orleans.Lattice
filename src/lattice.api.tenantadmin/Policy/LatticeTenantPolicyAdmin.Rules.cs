@@ -47,6 +47,7 @@ internal sealed partial class LatticeTenantPolicyAdmin
             Detail: RuleDetail(rule));
         var record = await AuthorizeAsync(request, tenant, nameof(PutRuleAsync), answersWhileDisabled: false, cancellationToken)
             .ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
         var scope = TenantPolicyScope.For(tenant);
 
         // The anchor is the stored rule, known only once the draft has been mapped;
@@ -224,6 +225,7 @@ internal sealed partial class LatticeTenantPolicyAdmin
             LatticeAdminAuditTargetKind.Rule,
             ruleId);
         await AuthorizeAsync(audit, tenant, nameof(RemoveRuleAsync), answersWhileDisabled: false, cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
 
         return await LatticeAdminAudit
             .RunAsync(

@@ -1811,6 +1811,7 @@ internal sealed partial class BPlusLeafGrain(
         var delta = LatticeDeltaContext.Current;
         var transactionId = LatticeTransactionContext.Current;
         var category = LatticeMaintenanceContext.Current;
+        var principal = LatticeAuthorContext.CurrentTrusted;
         var treeId = state.State.TreeId ?? string.Empty;
         var shardIndex = state.State.ShardIndex ?? 0;
 
@@ -1934,6 +1935,7 @@ internal sealed partial class BPlusLeafGrain(
                 ShardIndex = shardIndex,
                 PrepareStampOriginal = isPrepared && stampOriginal,
                 IsMigrated = lww.IsMigrated,
+                Principal = principal,
             };
         }
 
@@ -2342,6 +2344,7 @@ internal sealed partial class BPlusLeafGrain(
                 PrepareStampOriginal = stampOriginal,
                 IsMigrated = tombstone.IsMigrated,
                 ShardIndex = state.State.ShardIndex ?? 0,
+                Principal = LatticeAuthorContext.CurrentTrusted,
             };
             deleteOffset = await AppendRoutedAsync(writer, entry, routing);
             deleteEntry = entry;
