@@ -109,6 +109,93 @@ public partial class WalShardGrainTests
         });
     }
 
+    [Test]
+    public async Task Concurrent_tail_probes_share_one_queued_trim_watermark_read()
+    {
+        // Issue #6761: every fall-off classification probes the tail, and each probe
+        // read the watermark straight from storage, so a burst of probes on one shard
+        // became one storage read set per probe into an already saturated store.
+        var inner = new InMemoryWalStorageProvider();
+        await inner.AppendBatchAsync(TreeId, 0, [WalEntryAt(0), WalEntryAt(1), WalEntryAt(2)], CancellationToken.None);
+        var provider = new GatedWatermarkWalStorageProvider(inner);
+        var grain = await CreateGrainAsync(provider);
+        grain.TrimWatermarkSupportForTesting = () => true;
+        await inner.TrimAsync(TreeId, 0, 0, CancellationToken.None);
+
+        var first = grain.GetTailOffsetAsync(CancellationToken.None);
+        // Trimmed while the first read is in flight: the followers must not join it.
+        await inner.TrimAsync(TreeId, 0, 1, CancellationToken.None);
+        var followers = Enumerable.Range(0, 20).Select(_ => grain.GetTailOffsetAsync(CancellationToken.None)).ToArray();
+
+        provider.Release();
+        var firstTail = await first;
+        var followerTails = await Task.WhenAll(followers);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(provider.WatermarkReads, Is.EqualTo(2), "one in-flight read plus one shared queued read");
+            Assert.That(firstTail, Is.EqualTo(1L));
+            Assert.That(followerTails, Is.All.EqualTo(2L), "followers observe the trim that completed before they arrived");
+        });
+    }
+
+    [Test]
+    public async Task A_cancelled_tail_probe_does_not_cancel_the_shared_trim_watermark_read()
+    {
+        var inner = new InMemoryWalStorageProvider();
+        await inner.AppendBatchAsync(TreeId, 0, [WalEntryAt(0), WalEntryAt(1)], CancellationToken.None);
+        var provider = new GatedWatermarkWalStorageProvider(inner);
+        var grain = await CreateGrainAsync(provider);
+        grain.TrimWatermarkSupportForTesting = () => true;
+        await inner.TrimAsync(TreeId, 0, 0, CancellationToken.None);
+
+        using var cts = new CancellationTokenSource();
+        var cancelled = grain.GetTrimWatermarkAsync(cts.Token);
+        var survivor = grain.GetTrimWatermarkAsync(CancellationToken.None);
+        cts.Cancel();
+
+        Assert.That(async () => await cancelled, Throws.InstanceOf<OperationCanceledException>());
+        provider.Release();
+        Assert.That(await survivor, Is.EqualTo(0L));
+    }
+
+    /// <summary>
+    /// Counts trim-watermark reads and holds each one until <see cref="Release"/>.
+    /// </summary>
+    private sealed class GatedWatermarkWalStorageProvider(InMemoryWalStorageProvider inner) : IWalStorageProvider
+    {
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int WatermarkReads { get; private set; }
+
+        public void Release() => _gate.TrySetResult();
+
+        public async Task<long?> GetTrimWatermarkAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
+        {
+            // Observe the store at issue time, then hold the answer: a read in flight
+            // across a later trim returns the value it saw when it was issued.
+            WatermarkReads++;
+            var observed = await inner.GetTrimWatermarkAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+            await _gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return observed;
+        }
+
+        public Task AppendBatchAsync(string treeId, int shardIndex, IReadOnlyList<WalEntry> entries, CancellationToken cancellationToken)
+            => inner.AppendBatchAsync(treeId, shardIndex, entries, cancellationToken);
+
+        public IAsyncEnumerable<WalEntry> ReadAsync(string treeId, int shardIndex, long fromOffsetExclusive, int maxEntries, CancellationToken cancellationToken)
+            => inner.ReadAsync(treeId, shardIndex, fromOffsetExclusive, maxEntries, cancellationToken);
+
+        public Task<long> GetHighestOffsetAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
+            => inner.GetHighestOffsetAsync(treeId, shardIndex, cancellationToken);
+
+        public Task<long> GetLowestOffsetAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
+            => inner.GetLowestOffsetAsync(treeId, shardIndex, cancellationToken);
+
+        public Task TrimAsync(string treeId, int shardIndex, long throughOffsetInclusive, CancellationToken cancellationToken)
+            => inner.TrimAsync(treeId, shardIndex, throughOffsetInclusive, cancellationToken);
+    }
+
     /// <summary>
     /// A shard holding offsets 0, 1 and 3 - offset 2 was allocated but never
     /// written - trimmed through 1, with a real <see cref="WalCommitLogReader"/>

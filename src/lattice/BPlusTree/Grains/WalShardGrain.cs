@@ -2143,8 +2143,48 @@ internal sealed partial class WalShardGrain(
             return null;
         }
 
-        return await _provider.GetTrimWatermarkAsync(_treeId, _shardIndex, cancellationToken).ConfigureAwait(true);
+        return await CoalescedTrimWatermarkReadAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
     }
+
+    /// <summary>
+    /// Issue #6761: the tail probe behind every fall-off classification reads the
+    /// watermark, and a provider read can cost several storage round trips, so N
+    /// concurrent probes on one shard became N un-coalesced read sets into a
+    /// saturated store. Callers that arrive while a read is in flight share one
+    /// queued read that starts after it completes: every caller still observes a
+    /// read that began after it arrived (joining the in-flight read could return a
+    /// watermark from before a trim that completed first), and at most one provider
+    /// read runs per shard. The shared read is not bound to any one caller's token.
+    /// </summary>
+    private Task<long?> CoalescedTrimWatermarkReadAsync()
+    {
+        if (_queuedTrimWatermarkRead is { } queued)
+        {
+            return queued;
+        }
+
+        if (_trimWatermarkRead is not { IsCompleted: false } running)
+        {
+            return _trimWatermarkRead = _provider.GetTrimWatermarkAsync(_treeId, _shardIndex, CancellationToken.None);
+        }
+
+        return _queuedTrimWatermarkRead = ReadTrimWatermarkAfterAsync(running);
+    }
+
+    private async Task<long?> ReadTrimWatermarkAfterAsync(Task prior)
+    {
+        // ForceYielding: the continuation must not run before the caller has
+        // published this task as the queued read, or it would clear an unset slot.
+        await prior.ConfigureAwait(
+            ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding);
+        _queuedTrimWatermarkRead = null;
+        var read = _provider.GetTrimWatermarkAsync(_treeId, _shardIndex, CancellationToken.None);
+        _trimWatermarkRead = read;
+        return await read.ConfigureAwait(true);
+    }
+
+    private Task<long?>? _trimWatermarkRead;
+    private Task<long?>? _queuedTrimWatermarkRead;
 
     /// <inheritdoc />
     public async Task<long?> RefreshTrimWatermarkAsync(CancellationToken cancellationToken)
