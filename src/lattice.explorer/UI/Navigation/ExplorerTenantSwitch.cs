@@ -15,8 +15,10 @@ namespace Orleans.Lattice.Explorer.UI.Navigation;
 /// caller whose tenancy is on, whom the operator-gated switcher lets switch, and
 /// who can reach at least two tenants. The tenants are read from the same
 /// accessible-tenant source as the address line's <c>t/</c> completions and the
-/// Tenancy directory, so the three can never disagree. Any fault reads as
-/// "nothing offered".
+/// Tenancy directory, so the three can never disagree. A fault reading the
+/// offer keeps the offer already read for the same caller and tenant (nothing
+/// offered when there is none), so a transient fault never closes an open field
+/// (#6450); it never widens the offer, and the switch itself stays fail-closed.
 /// </para>
 /// <para>
 /// <b>The offer is filed under who asked.</b> The last offer is remembered with

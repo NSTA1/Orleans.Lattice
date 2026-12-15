@@ -151,7 +151,7 @@ account, the others on the extra accounts), and the A8 contract places
 `factory-telemetry`'s WAL partitions round-robin across them with the admin WAL
 placement API, as a deployment would provision a hot tree. Partition 0 is left
 out: A8 moves it to `wal-secondary` and reclaims it first. The spread runs after
-A8's resize, because a resize does not carry the source tree's placement over.
+A8's resize, which carries partition 0's placement to the resized copy.
 
 ## CI gating
 
