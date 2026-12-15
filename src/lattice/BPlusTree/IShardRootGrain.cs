@@ -991,6 +991,14 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// Idempotent and resumable: the retired flag is persisted before the storage
     /// walk, so a call interrupted part way is completed by re-issuing it.
     /// </para>
+    /// <para>
+    /// Returns once the retired flag is durable. The persisted flag alone fences
+    /// the shard, so the storage walk itself runs on a later turn of this
+    /// activation rather than holding the caller for the slowest leaf clear: a
+    /// failed walk is retried with backoff, and a walk cut short by deactivation
+    /// is resumed when the shard next activates. Where no timer runtime is
+    /// available the walk runs inline before returning.
+    /// </para>
     /// </summary>
     Task RetireAsync();
 
