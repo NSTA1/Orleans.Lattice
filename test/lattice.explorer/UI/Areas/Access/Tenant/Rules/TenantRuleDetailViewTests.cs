@@ -76,17 +76,15 @@ public sealed class TenantRuleDetailViewTests : TenantRulesTestContext
     }
 
     [Test]
-    public void The_rules_history_is_read_from_the_policy_store_newest_first()
+    public void The_rules_history_is_read_through_the_tenant_policy_newest_first()
     {
-        var state = UseTrees("t/acme/orders");
-        var rule = SeedTenantRule("eng-orders", "orders", "eng");
-        var key = TenantRuleHistory.PolicyKey(Acme, rule)!;
+        SeedTenantRule("eng-orders", "orders", "eng");
         var start = new DateTimeOffset(2026, 9, 28, 14, 0, 0, TimeSpan.Zero);
-        state.History[(LatticeAuthReservedTrees.PolicyTreeId, key)] =
+        TenantFacades.PolicyFake.History.Seed(Acme, "eng-orders",
         [
-            Revision(key, start, HistoryRowKind.Set),
-            Revision(key, start.AddMinutes(5), HistoryRowKind.Set),
-        ];
+            Revision("eng-orders", start, HistoryRowKind.Set),
+            Revision("eng-orders", start.AddMinutes(5), HistoryRowKind.Set),
+        ]);
 
         var cut = RenderAt<AccessRulePage>("t/acme/access/rules/eng-orders");
 
@@ -99,51 +97,23 @@ public sealed class TenantRuleDetailViewTests : TenantRulesTestContext
             Assert.That(times[0], Does.Contain("14:05"), "newest first");
             Assert.That(times[1], Does.Contain("14:00"));
             Assert.That(history.TextContent, Does.Contain("Saved"));
+            Assert.That(TenantFacades.Gate.Calls, Does.Contain(nameof(ILatticeTenantPolicyAdmin.GetRuleHistoryAsync)));
         });
     }
 
     [Test]
-    public void The_policy_key_names_the_governed_tree_or_the_tenant_wide_sentinel_then_the_full_id()
-    {
-        var onTree = new TenantRuleView { RuleId = "r", ScopeKind = TenantRuleScopeKind.Key, TreeName = "orders", KeyOrPrefix = "k" };
-        var wide = new TenantRuleView { RuleId = "r", ScopeKind = TenantRuleScopeKind.TenantWide };
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(TenantRuleHistory.PolicyKey(Acme, onTree), Is.EqualTo("t/acme/orders\u001ftenant:acme:r"));
-            Assert.That(TenantRuleHistory.PolicyKey(Acme, wide), Is.EqualTo("t/acme/*\u001ftenant:acme:r"));
-            Assert.That(TenantRuleHistory.PolicyKey("default", onTree), Is.Null);
-            Assert.That(TenantRuleHistory.PolicyKey("not a tenant!", onTree), Is.Null);
-            Assert.That(TenantRuleHistory.PolicyKey(Acme, onTree with { TreeName = null }), Is.Null);
-            Assert.That(() => TenantRuleHistory.PolicyKey(Acme, null!), Throws.ArgumentNullException);
-        });
-    }
-
-    [Test]
-    public void Without_a_state_api_or_with_a_refused_read_the_history_says_so()
+    public void A_rule_with_no_recorded_history_loads_an_empty_timeline()
     {
         SeedTenantRule("eng-orders", "orders", "eng");
+
         var cut = RenderAt<AccessRulePage>("t/acme/access/rules/eng-orders");
 
         cut.WaitUntil(() =>
         {
             var history = cut.Find("[data-lt-rule-history]");
-            Assert.That(history.GetAttribute("data-lt-rule-history"), Is.EqualTo("unavailable"));
-            Assert.That(history.TextContent, Does.Contain(TenantRuleHistory.NotServedText));
+            Assert.That(history.GetAttribute("data-lt-rule-history"), Is.EqualTo("loaded"));
+            Assert.That(history.QuerySelectorAll(".lt-access-history__time"), Is.Empty);
         });
-    }
-
-    [Test]
-    public void A_refused_history_read_names_who_may_read_it()
-    {
-        UseTrees("t/acme/orders").Fault = call => call.StartsWith(nameof(Orleans.Lattice.Explorer.Core.Connection.ILatticeStateClient.GetEntryHistoryAsync), StringComparison.Ordinal)
-            ? new LatticeAuthorizationDeniedException("denied")
-            : null;
-        SeedTenantRule("eng-orders", "orders", "eng");
-
-        var cut = RenderAt<AccessRulePage>("t/acme/access/rules/eng-orders");
-
-        cut.WaitUntil(() => Assert.That(cut.Find("[data-lt-rule-history]").TextContent, Does.Contain(TenantRuleHistory.UnreadableText)));
     }
 
     private static EntryRevisionRecord Revision(string key, DateTimeOffset at, HistoryRowKind kind) => new()

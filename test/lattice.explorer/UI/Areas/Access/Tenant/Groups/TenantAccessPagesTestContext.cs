@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Orleans.Lattice.Api.TenantAdmin;
-using Orleans.Lattice.Explorer.Core.History;
 using Orleans.Lattice.Explorer.UI.Areas.Access.Tenant;
 using Orleans.Lattice.Explorer.UI.Design.Components;
 using Orleans.Lattice.Explorer.UI.Transport;
@@ -10,8 +9,7 @@ namespace Orleans.Lattice.Explorer.Tests.UI.Areas.Access.Tenant.Groups;
 
 /// <summary>
 /// The bUnit context the tenant Groups and Members pages are tested under: the
-/// Access area's context, at the tenant <c>acme</c>, with the history reader and
-/// the tenant access facade (the administrators' reader) faked, so no page dials
+/// Access area's context, at the tenant <c>acme</c>, with the tenant access facade (the administrators' reader) faked, so no page dials
 /// a transport. Delegated administration is off until a test turns it on.
 /// </summary>
 public abstract class TenantAccessPagesTestContext : AccessTestContext
@@ -19,12 +17,9 @@ public abstract class TenantAccessPagesTestContext : AccessTestContext
     /// <summary>Registers the fakes over the Access area's context.</summary>
     protected TenantAccessPagesTestContext()
     {
-        History = Substitute.For<IHistoryReader>();
-        History.LoadAsync(default!, default!, default, default, default).ReturnsForAnyArgs(new HistoryPage());
         TenantAccessAdmin = Substitute.For<ILatticeTenantAccessAdmin>();
         TenantAccessAdmin.ListAdminSubjectsAsync(default!, default).ReturnsForAnyArgs(call =>
             new TenantAdminSubjectReport { TenantId = call.Arg<string>(), Subjects = ["ops@example.com"] });
-        Services.AddSingleton(History);
         Services.AddKeyedSingleton(ShellFacades.Key, TenantAccessAdmin);
 
         // A seam over the Access context's fakes whose directory a test can swap for a scripted one.
@@ -38,9 +33,6 @@ public abstract class TenantAccessPagesTestContext : AccessTestContext
     /// <summary>Every notice the circuit raised, in order.</summary>
     internal IReadOnlyList<string> ToastMessages =>
         [.. Services.GetRequiredService<LtToastService>().Toasts.Select(toast => toast.Message)];
-
-    /// <summary>The history reader the group page reads its history through.</summary>
-    internal IHistoryReader History { get; }
 
     /// <summary>The tenant access facade, whose administrator entries the Members page lists.</summary>
     internal ILatticeTenantAccessAdmin TenantAccessAdmin { get; }

@@ -28,6 +28,7 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
     /// <param name="services">The silo's service collection.</param>
     static partial void AddTenantPolicyAdmin(IServiceCollection services)
     {
+        services.TryAddSingleton<ITenantAccessHistoryReader, GrainTenantAccessHistoryReader>();
         services.TryAddSingleton<ITenantPolicyDecisionSource>(sp => new EngineTenantPolicyDecisionSource(
             sp.GetRequiredService<ILatticeDecisionEngine>(),
             sp.GetRequiredService<IOptionsMonitor<LatticeAuthOptions>>()));
@@ -43,6 +44,7 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
             sp.GetService<ILatticeMembershipContext>(),
             sp.GetService<ITenantMembershipUsage>(),
             sp.GetService<ILogger<LatticeTenantPolicyAdmin>>(),
-            sp.GetService<ILatticeAdminAuditTrail>()));
+            sp.GetService<ILatticeAdminAuditTrail>(),
+            ResolveHistoryReader(sp)));
     }
 }

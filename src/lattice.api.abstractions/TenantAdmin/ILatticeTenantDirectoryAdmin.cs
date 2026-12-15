@@ -78,6 +78,24 @@ public interface ILatticeTenantDirectoryAdmin
     Task<TenantGroupDescriptor?> GetGroupAsync(
         string tenantId, string groupName, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Reads one page of the change history of one of the tenant's groups, oldest first.
+    /// The history lives in the reserved membership tree, which the generic state API
+    /// never exposes; this is the supported, tenant-scoped way to read it.
+    /// </summary>
+    /// <param name="tenantId">The tenant that owns the group. Must be a valid, non-empty tenant id.</param>
+    /// <param name="groupName">The group's tenant-local name. Must not be <c>null</c> or empty.</param>
+    /// <param name="limit">The maximum revisions to return; clamped to <c>1..200</c>.</param>
+    /// <param name="continuationToken">The cursor from a previous page, or <c>null</c> for the first page.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The history page. A group with no recorded history reports <see cref="Orleans.Lattice.Api.State.StateQueryStatus.KeyNotFound"/>.</returns>
+    /// <exception cref="ArgumentException"><paramref name="tenantId"/> is not a valid tenant id, or <paramref name="groupName"/> is <c>null</c>, empty, or not a valid local group name.</exception>
+    /// <exception cref="TenantAccessAdministrationDisabledException">Delegated tenant access administration is disabled.</exception>
+    /// <exception cref="ReservedTenantOperationException"><paramref name="tenantId"/> is the reserved default tenant.</exception>
+    /// <exception cref="Orleans.Lattice.LatticeAuthorizationDeniedException">The caller is neither a platform operator nor an admin of the tenant.</exception>
+    Task<TenantAccessHistoryPage> GetGroupHistoryAsync(
+        string tenantId, string groupName, int limit, string? continuationToken, CancellationToken cancellationToken = default);
+
     /// <summary>Creates or replaces one of the tenant's groups.</summary>
     /// <param name="tenantId">The tenant that owns the group. Must be a valid, non-empty tenant id.</param>
     /// <param name="group">The group to upsert. Must not be <c>null</c>, and its name must be a valid local group name.</param>

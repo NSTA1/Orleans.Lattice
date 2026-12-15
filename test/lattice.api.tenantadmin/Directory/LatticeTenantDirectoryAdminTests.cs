@@ -85,7 +85,8 @@ public sealed partial class LatticeTenantDirectoryAdminTests
                 identityDirectory,
                 new FixedOptionsMonitor<LatticeIdentityDirectoryOptions>(
                     new LatticeIdentityDirectoryOptions { ValidationRequired = validationRequired }),
-                logger);
+                logger,
+                historyReader: History);
         }
 
         public MergingTenantRegistry Registry { get; }
@@ -93,6 +94,8 @@ public sealed partial class LatticeTenantDirectoryAdminTests
         public FakeTenantDirectoryStore Store { get; } = new();
 
         public FakeTenantGroupRuleCascade Rules { get; } = new();
+
+        public RecordingHistoryReader History { get; } = new();
 
         public SettableFlag Flag { get; }
 
@@ -114,6 +117,7 @@ public sealed partial class LatticeTenantDirectoryAdminTests
     {
         yield return Op("ListGroups", (a, t) => a.ListGroupsAsync(t, new TenantAccessPageRequest()));
         yield return Op("GetGroup", (a, t) => a.GetGroupAsync(t, "eng"));
+        yield return Op("GetGroupHistory", (a, t) => a.GetGroupHistoryAsync(t, "eng", 50, null));
         yield return Op("UpsertGroup", (a, t) => a.UpsertGroupAsync(t, new TenantGroupDescriptor { Name = "eng" }));
         yield return Op("RemoveGroup", (a, t) => a.RemoveGroupAsync(t, "eng"));
         yield return Op("ListGroupMembers", (a, t) => a.ListGroupMembersAsync(t, "eng"));

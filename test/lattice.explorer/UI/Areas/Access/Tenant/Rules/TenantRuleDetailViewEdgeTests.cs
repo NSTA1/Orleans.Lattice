@@ -1,3 +1,4 @@
+using Orleans.Lattice.Api.State;
 using Bunit;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -35,6 +36,9 @@ public sealed class TenantRuleDetailViewEdgeTests : TenantRulesTestContext
     public void UseScriptedPolicy()
     {
         _policy = Substitute.For<ILatticeTenantPolicyAdmin>();
+        // The rule's history section reads alongside the rule; an empty history keeps it quiet.
+        _policy.GetRuleHistoryAsync(default!, default!, default, default, default)
+            .ReturnsForAnyArgs(Task.FromResult(new TenantAccessHistoryPage { Status = StateQueryStatus.KeyNotFound }));
         TenantFacades.PolicyOverride = _policy;
     }
 
@@ -114,6 +118,47 @@ public sealed class TenantRuleDetailViewEdgeTests : TenantRulesTestContext
         cut.WaitUntil(() => Assert.That(cut.FindAll("[data-lt-rule-layer=tenant]"), Has.Count.EqualTo(1)));
     }
 
+    [Test]
+    public void A_refused_history_read_says_the_caller_may_not_read_it()
+    {
+        Serve(Rule("r"));
+        _policy.GetRuleHistoryAsync(Acme, "r", Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<TenantAccessHistoryPage>(new LatticeAuthorizationDeniedException("no")));
+
+        var cut = RenderView("r");
+
+        cut.WaitUntil(() =>
+        {
+            var history = cut.Find("[data-lt-rule-history]");
+            Assert.That(history.GetAttribute("data-lt-rule-history"), Is.EqualTo("unavailable"));
+            Assert.That(history.TextContent, Does.Contain(TenantRuleHistory.DeniedText));
+        });
+    }
+
+    [Test]
+    public void A_failing_history_read_says_the_revisions_could_not_be_read()
+    {
+        Serve(Rule("r"));
+        _policy.GetRuleHistoryAsync(Acme, "r", Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<TenantAccessHistoryPage>(new InvalidOperationException("down")));
+
+        var cut = RenderView("r");
+
+        cut.WaitUntil(() => Assert.That(cut.Find("[data-lt-rule-history]").TextContent, Does.Contain(TenantRuleHistory.UnreadableText)));
+    }
+
+    [Test]
+    public void The_history_is_read_by_tenant_and_local_rule_id_a_page_at_a_time()
+    {
+        Serve(Rule("r"));
+        _policy.GetRuleHistoryAsync(Acme, "r", Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new TenantAccessHistoryPage { Status = Orleans.Lattice.Api.State.StateQueryStatus.KeyNotFound }));
+
+        var cut = RenderView("r");
+
+        cut.WaitUntil(() => Assert.That(cut.Find("[data-lt-rule-history]").GetAttribute("data-lt-rule-history"), Is.EqualTo("loaded")));
+        _policy.Received(1).GetRuleHistoryAsync(Acme, "r", TenantRuleHistory.PageSize, null, Arg.Any<CancellationToken>());
+    }
     [Test]
     public void A_rule_the_tenant_does_not_have_is_not_found()
     {

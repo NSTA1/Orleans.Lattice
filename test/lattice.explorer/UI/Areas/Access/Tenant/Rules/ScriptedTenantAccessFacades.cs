@@ -34,6 +34,12 @@ internal sealed class ScriptedTenantAccessFacades(FakeTenantAccessFacades facade
         Fault<TenantRuleView?>(nameof(GetRuleAsync)) ?? Fake.GetRuleAsync(tenantId, ruleId, cancellationToken);
 
     /// <inheritdoc />
+    public Task<TenantAccessHistoryPage> GetRuleHistoryAsync(
+        string tenantId, string ruleId, int limit, string? continuationToken, CancellationToken cancellationToken = default) =>
+        Fault<TenantAccessHistoryPage>(nameof(GetRuleHistoryAsync))
+            ?? Fake.GetRuleHistoryAsync(tenantId, ruleId, limit, continuationToken, cancellationToken);
+
+    /// <inheritdoc />
     public Task<bool> RemoveRuleAsync(string tenantId, string ruleId, CancellationToken cancellationToken = default) =>
         Fault<bool>(nameof(RemoveRuleAsync)) ?? Fake.RemoveRuleAsync(tenantId, ruleId, cancellationToken);
 

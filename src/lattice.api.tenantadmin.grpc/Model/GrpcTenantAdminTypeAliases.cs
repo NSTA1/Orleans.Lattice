@@ -101,4 +101,10 @@ public static class GrpcTenantAdminTypeAliases
 
     /// <summary>Alias for <see cref="TenantAdminAuditListRequest"/>.</summary>
     public const string TenantAdminAuditListRequest = "oitng.audlist";
+
+    /// <summary>Alias for <see cref="TenantAdminGroupHistoryRequest"/>.</summary>
+    public const string TenantAdminGroupHistoryRequest = "oitng.grphist";
+
+    /// <summary>Alias for <see cref="TenantAdminRuleHistoryRequest"/>.</summary>
+    public const string TenantAdminRuleHistoryRequest = "oitng.rulehist";
 }

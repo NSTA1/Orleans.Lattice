@@ -1,5 +1,6 @@
 using Grpc.Core;
 using NSubstitute;
+using Orleans.Lattice.Api.State;
 using Orleans.Lattice.Api.TenantAdmin;
 
 namespace Orleans.Lattice.Api.TenantAdmin.Grpc.Tests;
@@ -58,6 +59,32 @@ public sealed class LatticeTenantAdminGrpcTenantDirectoryTests
         var group = await Client.GetGroupAsync("acme", "ops");
 
         Assert.That(group, Is.EqualTo(new TenantGroupDescriptor { Name = "ops", DisplayName = "Operations" }));
+    }
+
+    [Test]
+    public async Task GetGroupHistory_round_trips_the_cursor_and_the_page()
+    {
+        var page = new TenantAccessHistoryPage
+        {
+            Status = StateQueryStatus.Found,
+            Revisions = [new EntryRevisionRecord { SourceKey = "acme/ops", Hlc = new HybridLogicalClock { WallClockTicks = 7 }, ValueLength = 3 }],
+            ContinuationToken = "next",
+            Bound = EntryHistoryBound.Truncated,
+            EarliestAvailable = new HybridLogicalClock { WallClockTicks = 5 },
+        };
+        _h.Directory.GetGroupHistoryAsync("acme", "ops", 25, "cursor", Arg.Any<CancellationToken>()).Returns(page);
+
+        var result = await Client.GetGroupHistoryAsync("acme", "ops", 25, "cursor");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Status, Is.EqualTo(StateQueryStatus.Found));
+            Assert.That(result.Revisions, Has.Count.EqualTo(1));
+            Assert.That(result.Revisions[0].SourceKey, Is.EqualTo("acme/ops"));
+            Assert.That(result.ContinuationToken, Is.EqualTo("next"));
+            Assert.That(result.Bound, Is.EqualTo(EntryHistoryBound.Truncated));
+            Assert.That(result.EarliestAvailable.WallClockTicks, Is.EqualTo(5));
+        });
     }
 
     [Test]
@@ -275,6 +302,8 @@ public sealed class LatticeTenantAdminGrpcTenantDirectoryTests
         yield return Case("ListGroups page", c => c.ListGroupsAsync("acme", null!));
         yield return Case("GetGroup tenant", c => c.GetGroupAsync(null!, "ops"));
         yield return Case("GetGroup name", c => c.GetGroupAsync("acme", ""));
+        yield return Case("GetGroupHistory tenant", c => c.GetGroupHistoryAsync(null!, "ops", 10, null));
+        yield return Case("GetGroupHistory name", c => c.GetGroupHistoryAsync("acme", "", 10, null));
         yield return Case("UpsertGroup tenant", c => c.UpsertGroupAsync("", group));
         yield return Case("UpsertGroup group", c => c.UpsertGroupAsync("acme", null!));
         yield return Case("RemoveGroup name", c => c.RemoveGroupAsync("acme", null!));
@@ -305,6 +334,7 @@ public sealed class LatticeTenantAdminGrpcTenantDirectoryTests
         var page = new TenantAccessPageRequest();
         yield return Case("ListTenantGroups", c => c.ListGroupsAsync("acme", page));
         yield return Case("GetTenantGroup", c => c.GetGroupAsync("acme", "ops"));
+        yield return Case("GetTenantGroupHistory", c => c.GetGroupHistoryAsync("acme", "ops", 10, null));
         yield return Case("UpsertTenantGroup", c => c.UpsertGroupAsync("acme", new TenantGroupDescriptor { Name = "ops" }));
         yield return Case("RemoveTenantGroup", c => c.RemoveGroupAsync("acme", "ops"));
         yield return Case("ListTenantGroupMembers", c => c.ListGroupMembersAsync("acme", "ops"));

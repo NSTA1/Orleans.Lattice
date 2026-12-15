@@ -152,6 +152,18 @@ internal sealed class FakeTenantPolicyAdmin(FakeTenantAccessGate? gate = null) :
         return Task.FromResult(rule);
     }
 
+    /// <summary>The seeded rule histories <see cref="GetRuleHistoryAsync"/> reads, keyed by tenant and local rule id.</summary>
+    public FakeTenantAccessHistory History { get; } = new();
+
+    /// <inheritdoc />
+    public Task<TenantAccessHistoryPage> GetRuleHistoryAsync(
+        string tenantId, string ruleId, int limit, string? continuationToken, CancellationToken cancellationToken = default)
+    {
+        Gate.Check(tenantId, nameof(GetRuleHistoryAsync));
+        ArgumentException.ThrowIfNullOrEmpty(ruleId);
+        return Task.FromResult(History.Read(tenantId, ruleId, limit, continuationToken));
+    }
+
     /// <inheritdoc />
     public Task<bool> RemoveRuleAsync(string tenantId, string ruleId, CancellationToken cancellationToken = default)
     {

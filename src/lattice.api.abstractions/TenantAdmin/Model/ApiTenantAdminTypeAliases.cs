@@ -156,4 +156,7 @@ public static class ApiTenantAdminTypeAliases
 
     /// <summary>Alias for <see cref="TenantAccessPosture"/>.</summary>
     public const string TenantAccessPosture = "oitn.ap";
+
+    /// <summary>Alias for <see cref="TenantAccessHistoryPage"/>.</summary>
+    public const string TenantAccessHistoryPage = "oitn.ah";
 }
