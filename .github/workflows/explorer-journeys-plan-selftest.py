@@ -582,10 +582,18 @@ class CommandLineTests(unittest.TestCase):
 
             # The lane routes that file as CI routes its matrix, with ubuntu-24.04 as the
             # hosted label: unset RUNNER_POOL keeps every leg hosted.
-            env = {key: value for key, value in os.environ.items() if key != "RUNNER_POOL"}
+            # The router appends its routing line to GITHUB_STEP_SUMMARY. In CI this
+            # self-test runs inside the planner job, so inheriting the real summary
+            # published this hermetic, pool-less line ("RUNNER_POOL is not set") above
+            # the lane's actual routing. Point it at a scratch file instead.
+            summary = Path(scratch) / "summary.md"
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ("RUNNER_POOL", "GITHUB_OUTPUT")}
+            env["GITHUB_STEP_SUMMARY"] = str(summary)
             subprocess.run([sys.executable, str(REPOSITORY / ".github/workflows/runner-overflow.py"),
                             "--matrix", str(legs_file), "--hosted", "ubuntu-24.04"],
                            check=True, capture_output=True, env=env)
+            self.assertIn("RUNNER_POOL is not set", summary.read_text(encoding="utf-8"))
             routed = json.loads(legs_file.read_text(encoding="utf-8"))
             self.assertEqual([leg["name"] for leg in legs], [leg["name"] for leg in routed])
             self.assertTrue(all(json.loads(leg["runsOn"]) == "ubuntu-24.04" and leg["pool"] is False
