@@ -198,6 +198,43 @@ public sealed class LatticeWalGcEmptyWalZeroPinTests
     }
 
     [Test]
+    public async Task RunOnceAsync_reads_each_partition_head_once_per_pass_when_proving_the_wal_empty()
+    {
+        // The pass-start head read already proves the partition empty, so the
+        // empty-WAL rule must reuse it rather than issue a second storage read.
+        var provider = new HeadCountingWalStorageProvider(new InMemoryWalStorageProvider());
+        var gc = Gc(provider, await RegistryWithShipperAsync(), NeverWrittenLeafConsumer, offset: -1);
+
+        var report = await gc.RunOnceAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.BlockingConsumerId, Is.Null,
+                "Precondition: the reused head read must still prove the partition empty.");
+            Assert.That(provider.HeadReads, Is.EqualTo(1),
+                "One head read per partition per pass; a second read is redundant storage load.");
+        });
+    }
+
+    [Test]
+    public async Task RunOnceAsync_reads_each_partition_head_once_per_pass_on_a_written_wal()
+    {
+        var inner = new InMemoryWalStorageProvider();
+        await inner.AppendBatchAsync(Tree, 0, new[] { Entry(0, Hlc(10)), Entry(1, Hlc(20)) }, CancellationToken.None);
+        var provider = new HeadCountingWalStorageProvider(inner);
+        var gc = Gc(provider, await RegistryWithShipperAsync(), NeverWrittenLeafConsumer, offset: -1);
+
+        var report = await gc.RunOnceAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.BlockingConsumerId, Is.EqualTo(NeverWrittenLeafConsumer));
+            Assert.That(provider.HeadReads, Is.EqualTo(1),
+                "One head read per partition per pass; a second read is redundant storage load.");
+        });
+    }
+
+    [Test]
     public async Task RunOnceAsync_zero_pin_not_proven_abstained_is_reported_even_on_an_empty_wal()
     {
         // The rule is scoped to consumers the offset plane PROVED abstained
@@ -248,5 +285,34 @@ public sealed class LatticeWalGcEmptyWalZeroPinTests
             Assert.That(report.BlockingConsumerIds, Is.EqualTo(new[] { silentConsumer }),
                 "Only the proven-abstained pin on the empty partition is left unreported.");
         });
+    }
+
+    /// <summary>Counts head reads; everything else delegates verbatim.</summary>
+    private sealed class HeadCountingWalStorageProvider(IWalStorageProvider inner) : IWalStorageProvider
+    {
+        private int _headReads;
+
+        public int HeadReads => Volatile.Read(ref _headReads);
+
+        public Task AppendBatchAsync(
+            string treeId, int shardIndex, IReadOnlyList<WalEntry> entries, CancellationToken cancellationToken)
+            => inner.AppendBatchAsync(treeId, shardIndex, entries, cancellationToken);
+
+        public IAsyncEnumerable<WalEntry> ReadAsync(
+            string treeId, int shardIndex, long fromOffsetExclusive, int maxEntries, CancellationToken cancellationToken)
+            => inner.ReadAsync(treeId, shardIndex, fromOffsetExclusive, maxEntries, cancellationToken);
+
+        public Task<long> GetHighestOffsetAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _headReads);
+            return inner.GetHighestOffsetAsync(treeId, shardIndex, cancellationToken);
+        }
+
+        public Task<long> GetLowestOffsetAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
+            => inner.GetLowestOffsetAsync(treeId, shardIndex, cancellationToken);
+
+        public Task TrimAsync(
+            string treeId, int shardIndex, long throughOffsetInclusive, CancellationToken cancellationToken)
+            => inner.TrimAsync(treeId, shardIndex, throughOffsetInclusive, cancellationToken);
     }
 }
