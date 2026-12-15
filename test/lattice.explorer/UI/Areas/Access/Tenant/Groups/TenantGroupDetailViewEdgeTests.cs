@@ -59,6 +59,53 @@ public sealed class TenantGroupDetailViewEdgeTests : TenantAccessPagesTestContex
     }
 
     [Test]
+    public void A_refused_history_read_says_the_caller_may_not_read_it()
+    {
+        TenantFacades.AsTenantAdmin().WithGroup("acme", "ops");
+        var directory = ScriptedDirectory();
+        directory.GetGroupHistoryAsync(default!, default!, default, default, default).ReturnsForAnyArgs(
+            Task.FromException<TenantAccessHistoryPage>(new LatticeAuthorizationDeniedException("no")));
+
+        var cut = RenderAt<AccessGroupPage>("t/acme/access/groups/ops");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("[data-lt-group-history]").GetAttribute("data-lt-group-history"), Is.EqualTo("unavailable"));
+            Assert.That(cut.Find("[data-lt-group-history]").TextContent, Does.Contain(TenantGroupHistory.DeniedText));
+        });
+    }
+
+    [Test]
+    public void A_failing_history_read_says_the_history_could_not_be_read()
+    {
+        TenantFacades.AsTenantAdmin().WithGroup("acme", "ops");
+        var directory = ScriptedDirectory();
+        directory.GetGroupHistoryAsync(default!, default!, default, default, default).ReturnsForAnyArgs(
+            Task.FromException<TenantAccessHistoryPage>(new InvalidOperationException("down")));
+
+        var cut = RenderAt<AccessGroupPage>("t/acme/access/groups/ops");
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.Find("[data-lt-group-history]").GetAttribute("data-lt-group-history"), Is.EqualTo("unavailable"));
+            Assert.That(cut.Find("[data-lt-group-history]").TextContent, Does.Contain("The group's history could not be read."));
+        });
+    }
+
+    [Test]
+    public void The_history_is_read_by_tenant_and_group_name_a_page_at_a_time()
+    {
+        TenantFacades.AsTenantAdmin().WithGroup("acme", "ops");
+        var directory = ScriptedDirectory();
+        directory.GetGroupHistoryAsync(default!, default!, default, default, default).ReturnsForAnyArgs(
+            new TenantAccessHistoryPage { Status = Orleans.Lattice.Api.State.StateQueryStatus.KeyNotFound });
+
+        var cut = RenderAt<AccessGroupPage>("t/acme/access/groups/ops");
+
+        cut.WaitUntil(() => Assert.That(cut.Find("[data-lt-group-history]").GetAttribute("data-lt-group-history"), Is.EqualTo("ready")));
+        directory.Received().GetGroupHistoryAsync("acme", "ops", TenantGroupHistory.PageSize, null, Arg.Any<CancellationToken>());
+    }
+    [Test]
     public void Members_that_answer_nothing_are_an_empty_member_set()
     {
         TenantFacades.AsTenantAdmin().WithGroup("acme", "ops");

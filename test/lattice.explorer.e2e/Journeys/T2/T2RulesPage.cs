@@ -153,17 +153,16 @@ internal sealed class T2RulesPage(PersonaSession session)
 
     /// <summary>
     /// Waits for the open rule's history to settle and expects the tenant
-    /// administrator to be told where its revisions are kept: the policy store
-    /// is a reserved tree only platform operators may read.
+    /// administrator to read its revisions through the tenant policy facade's
+    /// tenant-scoped history read (#6398), newest first: the edit just saved.
     /// </summary>
     /// <param name="tenant">The tenant id.</param>
     /// <param name="ruleId">The rule id.</param>
-    public async Task ExpectHistoryOperatorOnlyAsync(string tenant, string ruleId)
+    public async Task ExpectHistoryLoadedAsync(string tenant, string ruleId)
     {
         var history = Detail(tenant, ruleId).Locator("section[data-lt-rule-history]");
-        await Expect(history).Not.ToHaveAttributeAsync("data-lt-rule-history", "loading", new() { Timeout = PanelSettled.BoundMs });
-        await Expect(history).ToHaveAttributeAsync("data-lt-rule-history", "unavailable");
-        await Expect(history.Locator("p.lt-access-caveat")).ToContainTextAsync("platform operators may read");
+        await Expect(history).ToHaveAttributeAsync("data-lt-rule-history", "loaded", new() { Timeout = PanelSettled.BoundMs });
+        await Expect(history.Locator("li.lt-access-history__rev").First).ToContainTextAsync("Saved");
     }
 
     /// <summary>Deletes the open rule from its detail.</summary>

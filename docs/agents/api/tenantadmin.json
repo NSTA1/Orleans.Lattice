@@ -2222,6 +2222,51 @@
       ]
     },
     {
+      "id": "get-tenant-group-history",
+      "in_process": "ILatticeTenantDirectoryAdmin.GetGroupHistoryAsync",
+      "grpc_method": "/orleans.lattice.api.tenantadmin/GetTenantGroupHistory",
+      "transport_scope": "both",
+      "request": "TenantAdminGroupHistoryRequest",
+      "response": "TenantAccessHistoryPage",
+      "errors": [
+        {
+          "error_id": "invalid-argument",
+          "condition": "Malformed tenant id, group name or continuation token."
+        },
+        {
+          "error_id": "permission-denied",
+          "condition": "Caller is neither a platform operator nor an admin of the target tenant (group-aware while delegated tenant access administration is enabled)."
+        },
+        {
+          "error_id": "failed-precondition",
+          "condition": "Delegated tenant access administration is disabled, or the target is the reserved default tenant."
+        },
+        {
+          "error_id": "unimplemented",
+          "condition": "The tenant directory or tenant policy facade is not registered on the host."
+        }
+      ],
+      "retry": {
+        "safe": true,
+        "policy": "Read-only tenant-tier operation.",
+        "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminApiGrpcClient.cs"
+      },
+      "idempotency": {
+        "idempotent": true,
+        "basis": "Paged read of the group revision history from the reserved membership tree, oldest first; limit clamped to 1..200; KeyNotFound when no history is recorded. The generic state API keeps hiding sys- trees.",
+        "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantDirectoryAdmin.cs"
+      },
+      "concurrency": {
+        "rule": "Pages reflect revisions committed at read time; revisions written between pages may appear on later pages.",
+        "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantDirectoryAdmin.cs"
+      },
+      "sources": [
+        "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantDirectoryAdmin.cs",
+        "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcMethods.cs",
+        "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+      ]
+    },
+    {
       "id": "get-tenant-quota-usage",
       "in_process": "ILatticeTenantQuotaUsage.GetQuotaUsageAsync",
       "grpc_method": "/orleans.lattice.api.tenantadmin/GetTenantQuotaUsage",
@@ -2336,6 +2381,51 @@
       },
       "concurrency": {
         "rule": "Rule writes run under system origin through the policy store; MaxTenantRules uses verify-and-compensate.",
+        "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantPolicyAdmin.cs"
+      },
+      "sources": [
+        "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantPolicyAdmin.cs",
+        "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcMethods.cs",
+        "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+      ]
+    },
+    {
+      "id": "get-tenant-rule-history",
+      "in_process": "ILatticeTenantPolicyAdmin.GetRuleHistoryAsync",
+      "grpc_method": "/orleans.lattice.api.tenantadmin/GetTenantRuleHistory",
+      "transport_scope": "both",
+      "request": "TenantAdminRuleHistoryRequest",
+      "response": "TenantAccessHistoryPage",
+      "errors": [
+        {
+          "error_id": "invalid-argument",
+          "condition": "Malformed tenant id, rule id or continuation token."
+        },
+        {
+          "error_id": "permission-denied",
+          "condition": "Caller is neither a platform operator nor an admin of the target tenant (group-aware while delegated tenant access administration is enabled)."
+        },
+        {
+          "error_id": "failed-precondition",
+          "condition": "Delegated tenant access administration is disabled, or the target is the reserved default tenant."
+        },
+        {
+          "error_id": "unimplemented",
+          "condition": "The tenant directory or tenant policy facade is not registered on the host."
+        }
+      ],
+      "retry": {
+        "safe": true,
+        "policy": "Read-only tenant-tier operation.",
+        "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminApiGrpcClient.cs"
+      },
+      "idempotency": {
+        "idempotent": true,
+        "basis": "Paged read of the rule revision history from the reserved policy tree, oldest first; limit clamped to 1..200; KeyNotFound when no history is recorded. The generic state API keeps hiding sys- trees.",
+        "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantPolicyAdmin.cs"
+      },
+      "concurrency": {
+        "rule": "Pages reflect revisions committed at read time; revisions written between pages may appear on later pages.",
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantPolicyAdmin.cs"
       },
       "sources": [

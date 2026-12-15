@@ -63,6 +63,7 @@ The service name is `orleans.lattice.api.tenantadmin`, so each method's full pat
 | `RevokeCrossTenantGrant` | `TenantAdminGrantRequest` | `TenantGrantChangeResult` | `ILatticeTenantGrantAdmin.RevokeGrantAsync` | `RevokeCrossTenantGrantAsync` |
 | `ListTenantGroups` | `TenantAdminAccessListRequest` | `TenantGroupPage` | `ILatticeTenantDirectoryAdmin.ListGroupsAsync` | `ListGroupsAsync` |
 | `GetTenantGroup` | `TenantAdminGroupRequest` | `TenantAdminGroupLookup` | `ILatticeTenantDirectoryAdmin.GetGroupAsync` | `GetGroupAsync` |
+| `GetTenantGroupHistory` | `TenantAdminGroupHistoryRequest` | `TenantAccessHistoryPage` | `ILatticeTenantDirectoryAdmin.GetGroupHistoryAsync` | `GetGroupHistoryAsync` |
 | `UpsertTenantGroup` | `TenantAdminGroupUpsertRequest` | `TenantGroupDescriptor` | `ILatticeTenantDirectoryAdmin.UpsertGroupAsync` | `UpsertGroupAsync` |
 | `RemoveTenantGroup` | `TenantAdminGroupRequest` | `TenantGroupRemovalResult` | `ILatticeTenantDirectoryAdmin.RemoveGroupAsync` | `RemoveGroupAsync` |
 | `ListTenantGroupMembers` | `TenantAdminGroupRequest` | `TenantAdminGroupMemberList` | `ILatticeTenantDirectoryAdmin.ListGroupMembersAsync` | `ListGroupMembersAsync` |
@@ -74,6 +75,7 @@ The service name is `orleans.lattice.api.tenantadmin`, so each method's full pat
 | `ResolveTenantSubject` | `TenantAdminMemberRequest` | `TenantSubjectResolution` | `ILatticeTenantDirectoryAdmin.ResolveSubjectAsync` | `ResolveSubjectAsync` |
 | `PutTenantRule` | `TenantAdminRulePutRequest` | `TenantRuleView` | `ILatticeTenantPolicyAdmin.PutRuleAsync` | `PutRuleAsync` |
 | `GetTenantRule` | `TenantAdminRuleRequest` | `TenantAdminRuleLookup` | `ILatticeTenantPolicyAdmin.GetRuleAsync` | `GetRuleAsync` |
+| `GetTenantRuleHistory` | `TenantAdminRuleHistoryRequest` | `TenantAccessHistoryPage` | `ILatticeTenantPolicyAdmin.GetRuleHistoryAsync` | `GetRuleHistoryAsync` |
 | `RemoveTenantRule` | `TenantAdminRuleRequest` | `TenantAdminRuleRemoval` | `ILatticeTenantPolicyAdmin.RemoveRuleAsync` | `RemoveRuleAsync` |
 | `ListTenantRules` | `TenantAdminAccessListRequest` | `TenantRulePage` | `ILatticeTenantPolicyAdmin.ListRulesAsync` | `ListRulesAsync` |
 | `ExplainTenantAccess` | `TenantAdminExplainRequest` | `TenantExplanation` | `ILatticeTenantPolicyAdmin.ExplainAsync` | `ExplainAsync` |
@@ -95,7 +97,7 @@ The request records' members and the RPCs that use each one are listed under [Wi
 
 - `ILatticeTenantAdminApiAuthorizer` - the per-call transport gate, with the shipped `DenyTenantAdminApiAuthorizer` (the registered default) and `AllowAllTenantAdminApiAuthorizer` (opt-in).
 - `LatticeTenantAdminApiAuthorizationContext` - the call handed to the authorizer: `Call`, `Operation` and `TargetId`.
-- `LatticeTenantAdminApiOperation` - names each of the 36 enforced RPCs individually; an unrecognised method is presented as `Unknown`.
+- `LatticeTenantAdminApiOperation` - names each of the 38 enforced RPCs individually; an unrecognised method is presented as `Unknown`.
 - `ILatticeTenantAdminApiCredentialBridge` - lifts the caller's credential from the call.
 - `ILatticeTenantAdminApiAuthSchemeSource` - supplies the `GetAuthScheme` advertisement, built from `AuthSchemeDescriptor` entries inside an `AuthSchemeAdvertisement`.
 
@@ -190,6 +192,8 @@ The following inventory includes directly declared public members and overloads,
 - `public const string TenantAdminRuleLookup`
 - `public const string TenantAdminRuleRemoval`
 - `public const string TenantAdminAuditListRequest`
+- `public const string TenantAdminGroupHistoryRequest`
+- `public const string TenantAdminRuleHistoryRequest`
 
 ### `Orleans.Lattice.Api.TenantAdmin.Grpc.ILatticeTenantAdminApiAuthSchemeSource`
 
@@ -234,6 +238,7 @@ The following inventory includes directly declared public members and overloads,
 
 - `public Task<TenantGroupPage> ListGroupsAsync(string tenantId, TenantAccessPageRequest page, CancellationToken cancellationToken = default)`
 - `public async Task<TenantGroupDescriptor?> GetGroupAsync(string tenantId, string groupName, CancellationToken cancellationToken = default)`
+- `public Task<TenantAccessHistoryPage> GetGroupHistoryAsync(string tenantId, string groupName, int limit, string? continuationToken, CancellationToken cancellationToken = default)`
 - `public Task<TenantGroupDescriptor> UpsertGroupAsync(string tenantId, TenantGroupDescriptor group, CancellationToken cancellationToken = default)`
 - `public Task<TenantGroupRemovalResult> RemoveGroupAsync(string tenantId, string groupName, CancellationToken cancellationToken = default)`
 - `public async Task<IReadOnlyList<TenantGroupMember>> ListGroupMembersAsync(string tenantId, string groupName, CancellationToken cancellationToken = default)`
@@ -245,6 +250,7 @@ The following inventory includes directly declared public members and overloads,
 - `public Task<TenantSubjectResolution> ResolveSubjectAsync(string tenantId, string subjectId, TenantSubjectKind subjectKind = TenantSubjectKind.User, CancellationToken cancellationToken = default)`
 - `public Task<TenantRuleView> PutRuleAsync(string tenantId, TenantRuleDraft rule, CancellationToken cancellationToken = default)`
 - `public async Task<TenantRuleView?> GetRuleAsync(string tenantId, string ruleId, CancellationToken cancellationToken = default)`
+- `public Task<TenantAccessHistoryPage> GetRuleHistoryAsync(string tenantId, string ruleId, int limit, string? continuationToken, CancellationToken cancellationToken = default)`
 - `public async Task<bool> RemoveRuleAsync(string tenantId, string ruleId, CancellationToken cancellationToken = default)`
 - `public Task<TenantRulePage> ListRulesAsync(string tenantId, TenantAccessPageRequest page, CancellationToken cancellationToken = default)`
 - `public Task<TenantExplanation> ExplainAsync(string tenantId, string subjectId, string treeName, string? key, LatticeOperation operation, TenantSubjectKind subjectKind = TenantSubjectKind.User, CancellationToken cancellationToken = default)`
@@ -348,6 +354,8 @@ The following inventory includes directly declared public members and overloads,
 - `GetTenantAccessPosture = 35`
 - `AdvanceTenantRegion = 36`
 - `ListTenantAudit = 37`
+- `GetTenantGroupHistory = 38`
+- `GetTenantRuleHistory = 39`
 
 ### `Orleans.Lattice.Api.TenantAdmin.Grpc.LatticeTenantSelfServiceApiGrpcClient`
 
@@ -440,6 +448,17 @@ The following inventory includes directly declared public members and overloads,
 
 - `public TenantGroupDescriptor? Group { get; init; }`
 
+### `Orleans.Lattice.Api.TenantAdmin.Grpc.TenantAdminGroupHistoryRequest`
+
+[Source](../../src/lattice.api.tenantadmin.grpc/Model/TenantAdminGroupHistoryRequest.cs) (line 10).
+
+`public sealed record TenantAdminGroupHistoryRequest`
+
+- `public required string TenantId { get; init; }`
+- `public required string GroupName { get; init; }`
+- `public int Limit { get; init; }`
+- `public string? ContinuationToken { get; init; }`
+
 ### `Orleans.Lattice.Api.TenantAdmin.Grpc.TenantAdminGroupMemberList`
 
 [Source](../../src/lattice.api.tenantadmin.grpc/Model/TenantAdminGroupMemberList.cs) (line 12).
@@ -498,6 +517,17 @@ The following inventory includes directly declared public members and overloads,
 - `public string? RegionId { get; init; }`
 - `public bool AcknowledgeDataInPlace { get; init; }`
 - `public bool AllowStrandingUnenrolledTrees { get; init; }`
+
+### `Orleans.Lattice.Api.TenantAdmin.Grpc.TenantAdminRuleHistoryRequest`
+
+[Source](../../src/lattice.api.tenantadmin.grpc/Model/TenantAdminRuleHistoryRequest.cs) (line 10).
+
+`public sealed record TenantAdminRuleHistoryRequest`
+
+- `public required string TenantId { get; init; }`
+- `public required string RuleId { get; init; }`
+- `public int Limit { get; init; }`
+- `public string? ContinuationToken { get; init; }`
 
 ### `Orleans.Lattice.Api.TenantAdmin.Grpc.TenantAdminRuleLookup`
 

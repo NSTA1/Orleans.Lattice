@@ -606,6 +606,7 @@ in the tenancy guide; how tenant-tier rules are evaluated beneath operator rules
 |---|---|
 | `ListGroupsAsync` | `Task<TenantGroupPage> ListGroupsAsync(string tenantId, TenantAccessPageRequest page, CancellationToken cancellationToken = default)` |
 | `GetGroupAsync` | `Task<TenantGroupDescriptor?> GetGroupAsync(string tenantId, string groupName, CancellationToken cancellationToken = default)` |
+| `GetGroupHistoryAsync` | `Task<TenantAccessHistoryPage> GetGroupHistoryAsync(string tenantId, string groupName, int limit, string? continuationToken, CancellationToken cancellationToken = default)` |
 | `UpsertGroupAsync` | `Task<TenantGroupDescriptor> UpsertGroupAsync(string tenantId, TenantGroupDescriptor group, CancellationToken cancellationToken = default)` |
 | `RemoveGroupAsync` | `Task<TenantGroupRemovalResult> RemoveGroupAsync(string tenantId, string groupName, CancellationToken cancellationToken = default)` |
 | `ListGroupMembersAsync` | `Task<IReadOnlyList<TenantGroupMember>> ListGroupMembersAsync(string tenantId, string groupName, CancellationToken cancellationToken = default)` |
@@ -654,6 +655,13 @@ in the tenancy guide; how tenant-tier rules are evaluated beneath operator rules
   design: admitting the group lets its members act as the tenant, so who they are is
   the tenant admin's to know. Nothing is reported about a cluster group the tenant has
   not admitted, because only entries of the tenant's own sets are matched.
+- **Change history.** `GetGroupHistoryAsync` and `ILatticeTenantPolicyAdmin.GetRuleHistoryAsync`
+  read one page of a group's or rule's revisions, oldest first, as a
+  `TenantAccessHistoryPage`. They authorize the caller as a platform operator or an
+  admin of the tenant, then read the reserved membership or policy tree on its behalf.
+  The generic state API keeps hiding every `sys-` tree, so this is the supported way
+  to read that history. `limit` is clamped to 1..200; a group or rule with no recorded
+  history reports `KeyNotFound`.
 
 ### `ILatticeTenantPolicyAdmin`
 
@@ -661,6 +669,7 @@ in the tenancy guide; how tenant-tier rules are evaluated beneath operator rules
 |---|---|
 | `PutRuleAsync` | `Task<TenantRuleView> PutRuleAsync(string tenantId, TenantRuleDraft rule, CancellationToken cancellationToken = default)` |
 | `GetRuleAsync` | `Task<TenantRuleView?> GetRuleAsync(string tenantId, string ruleId, CancellationToken cancellationToken = default)` |
+| `GetRuleHistoryAsync` | `Task<TenantAccessHistoryPage> GetRuleHistoryAsync(string tenantId, string ruleId, int limit, string? continuationToken, CancellationToken cancellationToken = default)` |
 | `RemoveRuleAsync` | `Task<bool> RemoveRuleAsync(string tenantId, string ruleId, CancellationToken cancellationToken = default)` |
 | `ListRulesAsync` | `Task<TenantRulePage> ListRulesAsync(string tenantId, TenantAccessPageRequest page, CancellationToken cancellationToken = default)` |
 | `ExplainAsync` | `Task<TenantExplanation> ExplainAsync(string tenantId, string subjectId, string treeName, string? key, LatticeOperation operation, TenantSubjectKind subjectKind = TenantSubjectKind.User, CancellationToken cancellationToken = default)` |

@@ -77,6 +77,7 @@ internal sealed partial class LatticeTenantPolicyAdmin : ILatticeTenantPolicyAdm
     private readonly ITenantMembershipUsage? _membershipUsage;
     private readonly ILogger _logger;
     private readonly ILatticeAdminAuditTrail? _audit;
+    private readonly ITenantAccessHistoryReader? _history;
 
     /// <summary>Initializes a new <see cref="LatticeTenantPolicyAdmin"/>.</summary>
     /// <param name="authorizer">The tenant-tier fail-closed authorization seam. Must not be <see langword="null"/>.</param>
@@ -88,6 +89,8 @@ internal sealed partial class LatticeTenantPolicyAdmin : ILatticeTenantPolicyAdm
     /// <param name="membership">The membership context resolving the caller, or <see langword="null"/> when none is registered (every caller is then anonymous).</param>
     /// <param name="membershipUsage">The tenant group and edge counter for the posture, or <see langword="null"/> to report those usages unmeasured.</param>
     /// <param name="logger">The logger for a cap withdrawal that could not land, or <see langword="null"/> for none.</param>
+    /// <param name="auditTrail">The admin audit trail, or <see langword="null"/> for none.</param>
+    /// <param name="historyReader">The reserved-tree history reader, or <see langword="null"/> when none is registered (rule history then fails closed).</param>
     /// <exception cref="ArgumentNullException">A required argument is <see langword="null"/>.</exception>
     public LatticeTenantPolicyAdmin(
         TenantRegionResidencyAuthorizer authorizer,
@@ -99,7 +102,8 @@ internal sealed partial class LatticeTenantPolicyAdmin : ILatticeTenantPolicyAdm
         ILatticeMembershipContext? membership = null,
         ITenantMembershipUsage? membershipUsage = null,
         ILogger<LatticeTenantPolicyAdmin>? logger = null,
-        ILatticeAdminAuditTrail? auditTrail = null)
+        ILatticeAdminAuditTrail? auditTrail = null,
+        ITenantAccessHistoryReader? historyReader = null)
     {
         ArgumentNullException.ThrowIfNull(authorizer);
         ArgumentNullException.ThrowIfNull(store);
@@ -118,6 +122,7 @@ internal sealed partial class LatticeTenantPolicyAdmin : ILatticeTenantPolicyAdm
         _membershipUsage = membershipUsage;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
         _audit = auditTrail;
+        _history = historyReader;
     }
 
     /// <summary>

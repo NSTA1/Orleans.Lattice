@@ -17,6 +17,7 @@ public sealed class TenantAccessContractSurfaceTests
     [
         "Task<TenantGroupPage> ListGroupsAsync(String tenantId, TenantAccessPageRequest page, CancellationToken cancellationToken = default)",
         "Task<TenantGroupDescriptor?> GetGroupAsync(String tenantId, String groupName, CancellationToken cancellationToken = default)",
+        "Task<TenantAccessHistoryPage> GetGroupHistoryAsync(String tenantId, String groupName, Int32 limit, String? continuationToken, CancellationToken cancellationToken = default)",
         "Task<TenantGroupDescriptor> UpsertGroupAsync(String tenantId, TenantGroupDescriptor group, CancellationToken cancellationToken = default)",
         "Task<TenantGroupRemovalResult> RemoveGroupAsync(String tenantId, String groupName, CancellationToken cancellationToken = default)",
         "Task<IReadOnlyList<TenantGroupMember>> ListGroupMembersAsync(String tenantId, String groupName, CancellationToken cancellationToken = default)",
@@ -32,6 +33,7 @@ public sealed class TenantAccessContractSurfaceTests
     [
         "Task<TenantRuleView> PutRuleAsync(String tenantId, TenantRuleDraft rule, CancellationToken cancellationToken = default)",
         "Task<TenantRuleView?> GetRuleAsync(String tenantId, String ruleId, CancellationToken cancellationToken = default)",
+        "Task<TenantAccessHistoryPage> GetRuleHistoryAsync(String tenantId, String ruleId, Int32 limit, String? continuationToken, CancellationToken cancellationToken = default)",
         "Task<Boolean> RemoveRuleAsync(String tenantId, String ruleId, CancellationToken cancellationToken = default)",
         "Task<TenantRulePage> ListRulesAsync(String tenantId, TenantAccessPageRequest page, CancellationToken cancellationToken = default)",
         "Task<TenantExplanation> ExplainAsync(String tenantId, String subjectId, String treeName, String? key, LatticeOperation operation, TenantSubjectKind subjectKind = TenantSubjectKind.User, CancellationToken cancellationToken = default)",

@@ -49,6 +49,11 @@ internal sealed partial class LatticeTenantAdminGrpcService
     }
 
     /// <inheritdoc />
+    public override Task<TenantAccessHistoryPage> GetTenantGroupHistory(TenantAdminGroupHistoryRequest request, ServerCallContext context)
+        => InvokeTenantAccessAsync(_directoryAdmin, DirectoryUnimplemented, request, context,
+            static (admin, req, ct) => admin.GetGroupHistoryAsync(req.TenantId, req.GroupName, req.Limit, req.ContinuationToken, ct));
+
+    /// <inheritdoc />
     public override Task<TenantGroupDescriptor> UpsertTenantGroup(TenantAdminGroupUpsertRequest request, ServerCallContext context)
         => InvokeTenantAccessAsync(_directoryAdmin, DirectoryUnimplemented, request, context,
             static (admin, req, ct) => admin.UpsertGroupAsync(req.TenantId, req.Group, ct));
@@ -108,6 +113,11 @@ internal sealed partial class LatticeTenantAdminGrpcService
             static (admin, req, ct) => admin.GetRuleAsync(req.TenantId, req.RuleId, ct)).ConfigureAwait(false);
         return new TenantAdminRuleLookup { Rule = rule };
     }
+
+    /// <inheritdoc />
+    public override Task<TenantAccessHistoryPage> GetTenantRuleHistory(TenantAdminRuleHistoryRequest request, ServerCallContext context)
+        => InvokeTenantAccessAsync(_policyAdmin, PolicyUnimplemented, request, context,
+            static (admin, req, ct) => admin.GetRuleHistoryAsync(req.TenantId, req.RuleId, req.Limit, req.ContinuationToken, ct));
 
     /// <inheritdoc />
     public override async Task<TenantAdminRuleRemoval> RemoveTenantRule(TenantAdminRuleRequest request, ServerCallContext context)

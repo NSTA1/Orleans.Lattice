@@ -35,6 +35,11 @@ internal static class TenantPolicyTestSupport
 
         public FakeTenantRegistry Registry { get; } = new();
 
+        public RecordingHistoryReader History { get; } = new();
+
+        /// <summary>When <see langword="false"/>, the facade is built with no history reader.</summary>
+        public bool WithHistory { get; set; } = true;
+
         public bool Enabled { get; set; } = true;
 
         public LatticeSubject Caller { get; set; } = new(Admin);
@@ -92,7 +97,8 @@ internal static class TenantPolicyTestSupport
                 () => Enabled,
                 membership,
                 withUsage ? Usage : null,
-                logger);
+                logger,
+                historyReader: WithHistory ? History : null);
         }
 
         private sealed class CallerContext(Harness harness) : ILatticeMembershipContext
