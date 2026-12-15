@@ -24,7 +24,13 @@ public partial class TenancyGrants : IDisposable
         new(nameof(TenantGrantAccess.Read), "Read"),
         new(nameof(TenantGrantAccess.Write), "Write"),
         new(nameof(TenantGrantAccess.ReadWrite), "Read and write"),
+        new(nameof(TenantGrantAccess.Admin), "Admin"),
+        new(ReadWriteAdmin, "Read, write and admin"),
     ];
+
+    // Enum.Parse accepts the comma-separated flag form, so the combined option
+    // round-trips to ReadWrite | Admin; Write never implies Admin (issue 6810).
+    private const string ReadWriteAdmin = nameof(TenantGrantAccess.ReadWrite) + ", " + nameof(TenantGrantAccess.Admin);
 
     private TenantGrantReport? _report;
     private TenancyFailure? _failure;

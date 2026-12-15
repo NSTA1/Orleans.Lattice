@@ -24,4 +24,11 @@ public enum TenantGrantAccess
 
     /// <summary>Both read and write operations are authorized.</summary>
     ReadWrite = Read | Write,
+
+    /// <summary>
+    /// Administrative operations are authorized. Deliberately distinct from
+    /// <see cref="Write"/>: neither <see cref="Write"/> nor <see cref="ReadWrite"/>
+    /// confers it, so administration must be delegated explicitly.
+    /// </summary>
+    Admin = 4,
 }

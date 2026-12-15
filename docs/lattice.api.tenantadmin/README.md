@@ -783,7 +783,7 @@ Results and exceptions live in `Orleans.Lattice.Api.Abstractions` under
 | `TenantGrantDescriptor` | model | One cross-tenant grant: granting and grantee tenant, `Scope`, `Operations`, lifecycle `State`, and `GrantId`. |
 | `TenantGrantReport` | result | A tenant's `Issued` and `Received` grants, in every lifecycle state. |
 | `TenantGrantChangeResult` | result | A grant step's outcome: the `Grant` as committed and `Changed`. |
-| `TenantGrantAccess` | enum | `None` / `Read` / `Write` / `ReadWrite` - what a grant authorizes once active. |
+| `TenantGrantAccess` | enum | `None` / `Read` / `Write` / `ReadWrite` / `Admin` - what a grant authorizes once active. `Admin` must be delegated explicitly; `Write` never clears an administrative operation. |
 | `TenantGrantLifecycleState` | enum | `Active` / `Pending` / `Rejected` / `Revoked`. |
 | `TenantGrantNotFoundException` | exception | No such grant has been offered (reported identically when the granting tenant is not registered). |
 | `TenantGrantTransitionException` | exception | The grant's lifecycle forbids the requested transition; carries the current and requested states. |

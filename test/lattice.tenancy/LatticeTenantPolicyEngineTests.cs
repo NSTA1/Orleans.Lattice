@@ -285,6 +285,45 @@ public sealed class LatticeTenantPolicyEngineTests
         Assert.That(decision.Allowed, Is.False);
     }
 
+    [TestCase(TenantGrantOperations.Write)]
+    [TestCase(TenantGrantOperations.ReadWrite)]
+    public async Task ResolveCrossTenantGrant_a_write_grant_never_clears_an_admin_crossing(TenantGrantOperations granted)
+    {
+        // Issue 6810: delegated admin must be granted explicitly.
+        var engine = await CreateEngineAsync(
+            Record("acme", admins: ["alice"], grants: [TenantGrant("beta", "orders", granted)]));
+
+        var decision = engine.ResolveCrossTenantGrant(
+            Beta, Acme, "orders", TenantGateEnforcer.ToGrantOperations(LatticeOperation.Admin));
+
+        Assert.That(decision.Allowed, Is.False);
+    }
+
+    [Test]
+    public async Task ResolveCrossTenantGrant_an_admin_grant_clears_an_admin_crossing()
+    {
+        var engine = await CreateEngineAsync(
+            Record("acme", admins: ["alice"], grants: [TenantGrant("beta", "orders", TenantGrantOperations.Admin)]));
+
+        var decision = engine.ResolveCrossTenantGrant(
+            Beta, Acme, "orders", TenantGateEnforcer.ToGrantOperations(LatticeOperation.Admin));
+
+        Assert.That(decision.Allowed, Is.True);
+    }
+
+    [Test]
+    public async Task ResolveCrossTenantGrant_an_admin_only_grant_confers_no_data_access()
+    {
+        var engine = await CreateEngineAsync(
+            Record("acme", admins: ["alice"], grants: [TenantGrant("beta", "orders", TenantGrantOperations.Admin)]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(engine.ResolveCrossTenantGrant(Beta, Acme, "orders", TenantGrantOperations.Read).Allowed, Is.False);
+            Assert.That(engine.ResolveCrossTenantGrant(Beta, Acme, "orders", TenantGrantOperations.Write).Allowed, Is.False);
+        });
+    }
+
     [Test]
     public async Task ResolveCrossTenantGrant_denies_when_the_scope_does_not_match()
     {
