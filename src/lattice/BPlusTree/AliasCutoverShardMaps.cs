@@ -477,6 +477,15 @@ internal static class AliasCutoverShardMaps
     }
 
     /// <summary>
+    /// Maximum shard-root calls in flight while arming or releasing redirects. An
+    /// unbounded fan-out over a wide tree races every call against one Orleans
+    /// response deadline and, under saturated storage, times the whole step out
+    /// (issue #6381); bounded, the step degrades in latency instead. Matches the
+    /// bound the restore service's retained-redirect fan-out uses.
+    /// </summary>
+    internal const int RedirectFanOutWidth = 8;
+
+    /// <summary>
     /// Arms every shard of <paramref name="retainedPhysicalTreeId"/> described by
     /// <paramref name="retainedMap"/> to redirect traffic routed through
     /// <paramref name="logicalTreeId"/> onto <paramref name="destinationPhysicalTreeId"/>.
@@ -493,15 +502,13 @@ internal static class AliasCutoverShardMaps
     {
         using var systemOrigin = LatticeAccessGateContext.EnterSystemOrigin();
         var indices = retainedMap.GetPhysicalShardIndices();
-        var tasks = new Task[indices.Count];
-        for (var i = 0; i < indices.Count; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            tasks[i] = grainFactory.GetGrain<IShardRootGrain>($"{retainedPhysicalTreeId}/{indices[i]}")
-                .MarkRetainedRedirectAsync(destinationPhysicalTreeId, operationId, logicalTreeId);
-        }
-
-        await Task.WhenAll(tasks);
+        cancellationToken.ThrowIfCancellationRequested();
+        await BoundedFanOut.RunAsync(
+            indices.Count,
+            RedirectFanOutWidth,
+            i => grainFactory.GetGrain<IShardRootGrain>($"{retainedPhysicalTreeId}/{indices[i]}")
+                .MarkRetainedRedirectAsync(destinationPhysicalTreeId, operationId, logicalTreeId),
+            cancellationToken);
     }
 
     /// <summary>
@@ -518,15 +525,13 @@ internal static class AliasCutoverShardMaps
     {
         using var systemOrigin = LatticeAccessGateContext.EnterSystemOrigin();
         var indices = map.GetPhysicalShardIndices();
-        var tasks = new Task[indices.Count];
-        for (var i = 0; i < indices.Count; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            tasks[i] = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{indices[i]}")
-                .ReleaseRetainedRedirectAsync(logicalTreeId);
-        }
-
-        await Task.WhenAll(tasks);
+        cancellationToken.ThrowIfCancellationRequested();
+        await BoundedFanOut.RunAsync(
+            indices.Count,
+            RedirectFanOutWidth,
+            i => grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{indices[i]}")
+                .ReleaseRetainedRedirectAsync(logicalTreeId),
+            cancellationToken);
     }
 
     /// <summary>
