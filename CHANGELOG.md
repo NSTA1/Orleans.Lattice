@@ -19,6 +19,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Docs - Follow-up wording corrections.** Tenant-switch remarks, the provider retry-exhausted panel text, and the list-accessible-tenants error description now match behaviour. ([#6817](https://github.com/NSTA1/Orleans.Lattice/issues/6817), [#6820](https://github.com/NSTA1/Orleans.Lattice/issues/6820), [#6821](https://github.com/NSTA1/Orleans.Lattice/issues/6821), [#6822](https://github.com/NSTA1/Orleans.Lattice/issues/6822)) (`Orleans.Lattice`, `Orleans.Lattice.Explorer`, `Orleans.Lattice.Dashboards`)
 - **Backup - Captures ride out cold-leaf replay waits.** A capture that meets a leaf still queued for its WAL replay now retries briefly, as the refusal asks, instead of failing the whole backup. ([#6747](https://github.com/NSTA1/Orleans.Lattice/issues/6747)) (`Orleans.Lattice.Backup`)
 - **Core - Storage usage polls no longer stall writes.** Reading a shard's storage usage no longer holds back new writes behind slow in-flight ones, so usage polling cannot turn a slow shard into a write outage after a silo loss. ([#6751](https://github.com/NSTA1/Orleans.Lattice/issues/6751)) (`Orleans.Lattice`)
 - **WAL - Pin reads no longer wait for an in-flight pin write.** Reading materialiser pins no longer queues behind a storage write of the pin store, so the floor-holder probe answers within its budget on a busy cluster. ([#6755](https://github.com/NSTA1/Orleans.Lattice/issues/6755)) (`Orleans.Lattice`)
