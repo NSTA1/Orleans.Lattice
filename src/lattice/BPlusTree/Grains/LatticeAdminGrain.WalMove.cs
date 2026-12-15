@@ -1007,7 +1007,7 @@ internal sealed partial class LatticeAdminGrain
         ArgumentNullException.ThrowIfNull(treeId);
         ArgumentNullException.ThrowIfNull(sourceProviderKey);
         cancellationToken.ThrowIfCancellationRequested();
-        var catalog = RequireCatalog();
+        var resolver = RequireResolver();
 
         var (physicalTreeId, walPartitions) = await ResolveTopologyAsync(treeId, cancellationToken);
         ValidatePartition(partition, walPartitions);
@@ -1024,10 +1024,11 @@ internal sealed partial class LatticeAdminGrain
                 + "it is the partition's live placement. Move the partition to a different provider first.");
         }
 
-        if (!catalog.TryGet(sourceProviderKey, out var sourceProvider))
-        {
-            throw new LatticeWalProviderMissingException(physicalTreeId, partition, sourceProviderKey);
-        }
+        // Resolve the source exactly as the move did (and as WAL GC does): on the
+        // default key the per-tree legacy WalStorageProvider delegate wins, so a
+        // catalogue-only lookup would reclaim the empty baseline store instead.
+        var sourcePin = pin.WithPartition(partition, sourceProviderKey, pin.Version);
+        var (sourceProvider, _) = resolver.ResolveWalProvider(physicalTreeId, sourcePin, partition);
 
         var highest = await sourceProvider.GetHighestOffsetAsync(physicalTreeId, partition, cancellationToken);
         var lowest = await sourceProvider.GetLowestOffsetAsync(physicalTreeId, partition, cancellationToken);
