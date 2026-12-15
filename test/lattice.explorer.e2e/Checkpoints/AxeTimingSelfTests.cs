@@ -62,6 +62,47 @@ public sealed class AxeTimingSelfTests
     }
 
     /// <summary>
+    /// A run stays on the swept page: it opens no other page in the shared browser, whose new
+    /// context would stall behind the persona contexts and be charged to this page's bound.
+    /// </summary>
+    [Test]
+    public async Task A_run_opens_no_other_page_in_the_shared_browser()
+    {
+        await _page.SetContentAsync(Page("A page", string.Empty));
+        var browser = await JourneyBrowser.ChromiumAsync();
+        var cdp = await browser.NewBrowserCDPSessionAsync();
+        var opened = new List<string>();
+        cdp.Event("Target.targetCreated").OnEvent += (_, e) =>
+        {
+            if (e is { } info && info.GetProperty("targetInfo").GetProperty("type").GetString() == "page")
+            {
+                lock (opened)
+                {
+                    opened.Add(info.GetProperty("targetInfo").GetProperty("url").GetString() ?? string.Empty);
+                }
+            }
+        };
+        await cdp.SendAsync("Target.setDiscoverTargets", new Dictionary<string, object> { ["discover"] = true });
+        lock (opened)
+        {
+            opened.Clear();
+        }
+
+        var run = await AxeTiming.RunAsync(_page, "a self-test page", AxeConformance.RunOptions);
+        await cdp.DetachAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.WithinBound, Is.True);
+            Assert.That(run.Result, Is.Not.Null);
+            lock (opened)
+            {
+                Assert.That(opened, Is.Empty, "axe ran on the swept page alone");
+            }
+        });
+    }
+
+    /// <summary>
     /// A run under the bound passes, and with a zero threshold its rules are timed. Measured on
     /// a baseline page and on the U6 shapes, so the log shows what each adds.
     /// </summary>
