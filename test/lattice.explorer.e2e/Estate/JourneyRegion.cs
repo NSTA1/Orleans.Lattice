@@ -74,6 +74,13 @@ public sealed class JourneyRegion
     /// <summary>The region's gRPC endpoint: the gateway, over TLS from the run-scoped CA.</summary>
     public Uri GatewayAddress { get; }
 
+    /// <summary>
+    /// The <c>host:port</c> the region's Explorer heads are configured to reach: the gateway's TLS
+    /// listener, or its h2c loopback listener on a Windows workstation (see
+    /// <see cref="JourneyEstate.ExplorerUsesTls"/>).
+    /// </summary>
+    public string ExplorerEndpointAuthority => GatewayPlaintextPort is { } plaintext ? $"127.0.0.1:{plaintext}" : GatewayAddress.Authority;
+
     /// <summary>The HTTPS base address of each Explorer head, ending in <c>/</c>.</summary>
     public IReadOnlyList<Uri> ExplorerUris { get; }
 
