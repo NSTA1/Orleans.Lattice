@@ -58,12 +58,8 @@ public sealed partial class OffboardingJourney : JourneyChapter
     private static string BoardPath(string taskId) => $"/apps/{Names.Apps.TaskBoard}/window/tasks/{taskId}";
 
     /// <summary>The U3 task priya has open on her board: the first of her team's cards still to do.</summary>
-    private static (string Id, string Title) U3Task(ChapterContext context)
-    {
-        var ids = context.Recall(StoryKeys.TaskBoardTasks);
-        var task = Contracts.Contoso.U3Contract.Tasks.First(candidate => candidate.Column == "todo" && ids.Contains(candidate.Id));
-        return (task.Id, task.Title);
-    }
+    private static (string Id, string Title) U3Task(ChapterContext context) =>
+        Contracts.Contoso.U3Contract.FirstOpenTask(context.Recall(StoryKeys.TaskBoardTasks));
 
     /// <summary>
     /// C3.1: olivia removes priya from <c>data-stewards</c>. priya's editor, opened before the
