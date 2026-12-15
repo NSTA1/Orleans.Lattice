@@ -403,7 +403,10 @@ file, lines read, entries written, the rate and the refused lines - with **Stop
 import**. Stop ends the import after the batch or chunk in flight, and the result
 reports exactly what was written before it. The browser reads the file through the
 dialog's file input, so the dialog stays open while the file is read; leaving the
-tree page ends the read, and the import reports what it wrote. Closing the browser
+tree page ends the read, and the import reports what it wrote. The upload is copied
+at the browser's pace to a temporary file on the server, deleted when the import
+ends, and every pass reads that copy, so a slow cluster never holds the browser's
+connection and **Stop import** always reaches the import. Closing the browser
 tab ends the circuit, which cancels the import and records it as cancelled. An
 import belongs to the caller who started it: a sign-in, a sign-out, a new endpoint
 or another tenant cancels it, since its calls would otherwise go on as the new

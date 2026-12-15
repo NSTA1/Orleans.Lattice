@@ -32,6 +32,12 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Data;
 /// the batch that was in flight is harmless; a refusal or unreadable line is listed once.
 /// </para>
 /// <para>
+/// <b>Upload.</b> The file is opened once and copied to a temporary spool as fast as the browser
+/// sends it (<see cref="DataImportSpool"/>, issue #6765); every pass reads the spool. A Blazor
+/// upload chunk holds the circuit until the server takes it, so an upload read at the cluster's
+/// pace would leave the page - and its Stop button - unresponsive while the cluster stalls.
+/// </para>
+/// <para>
 /// <b>Stop.</b> <see cref="Stop"/> ends the import gracefully: no entry is read after it, a
 /// pending retry is abandoned at once, the batch or chunk already in flight has
 /// <see cref="StopGrace"/> to complete, and the counts report exactly what the cluster
@@ -65,6 +71,7 @@ internal sealed class DataImportRun : IDisposable
     private readonly int _channelCapacity;
     private readonly int _maxLineBytes;
     private readonly Stopwatch _clock = new();
+    private DataImportSpool? _spool;
     private DataImportCountingStream? _file;
     private DataImportReader? _reader;
     private long _committed;
@@ -282,6 +289,8 @@ internal sealed class DataImportRun : IDisposable
         finally
         {
             _clock.Stop();
+            // Nothing reads the upload after this: release its spooled copy (#6765).
+            _spool?.Dispose();
             Changed?.Invoke();
         }
     }
@@ -319,6 +328,7 @@ internal sealed class DataImportRun : IDisposable
     public void Dispose()
     {
         _file?.Dispose();
+        _spool?.Dispose();
         Rejections.Dispose();
     }
 
@@ -661,8 +671,11 @@ internal sealed class DataImportRun : IDisposable
     private (DataImportCountingStream File, DataImportReader Reader) Open()
     {
         _file?.Dispose();
-        // Wrapped so a pass that lets go of the upload before its end still reads it out (#6671).
-        var file = new DataImportCountingStream(new DataImportUploadStream(_openFile()));
+        // The upload is opened once and spooled at the browser's pace, so a stalled cluster never
+        // holds the circuit's upload chunk (#6765); every pass reads the spool. The upload is
+        // wrapped so one released before its end is still read out (#6671).
+        _spool ??= new DataImportSpool(new DataImportUploadStream(_openFile()));
+        var file = new DataImportCountingStream(_spool.OpenReader());
         var reader = new DataImportReader(_settings, _maxLineBytes);
         _file = file;
         _reader = reader;
