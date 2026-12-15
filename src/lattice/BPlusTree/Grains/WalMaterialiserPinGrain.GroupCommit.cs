@@ -211,11 +211,24 @@ internal sealed partial class WalMaterialiserPinGrain
         }
     }
 
-    /// <summary>Begins an exclusive write. Only a holder of the durable-write turn calls it.</summary>
-    private void EnterExclusive()
+    /// <summary>
+    /// Whether the exclusive write in flight leaves the live map in place, so reads may
+    /// proceed during it. Only mutations wait for such a write.
+    /// </summary>
+    private bool _exclusiveAdmitsReads;
+
+    /// <summary>
+    /// Begins an exclusive write. Only a holder of the durable-write turn calls it.
+    /// <paramref name="admitsReads"/> is <see langword="true"/> for a write that only
+    /// serialises the live map (#6755): no mutation lands during it, so a read sees a
+    /// stable map. A write that swaps the live map or changes the layout passes
+    /// <see langword="false"/> and holds reads too.
+    /// </summary>
+    private void EnterExclusive(bool admitsReads = false)
     {
         Debug.Assert(_exclusive is null, "Exclusive writes do not nest.");
         _exclusive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _exclusiveAdmitsReads = admitsReads;
     }
 
     /// <summary>Ends the exclusive write and releases the mutations and reads waiting for it.</summary>
@@ -223,18 +236,22 @@ internal sealed partial class WalMaterialiserPinGrain
     {
         var exclusive = _exclusive;
         _exclusive = null;
+        _exclusiveAdmitsReads = false;
         exclusive?.TrySetResult();
     }
 
-    /// <summary>Returns <paramref name="read"/>'s answer once no exclusive write is in flight.</summary>
+    /// <summary>Whether an exclusive write in flight holds reads.</summary>
+    private bool ReadsHeld => _exclusive is not null && !_exclusiveAdmitsReads;
+
+    /// <summary>Returns <paramref name="read"/>'s answer once no exclusive write holding reads is in flight.</summary>
     private Task<T> ReadOutsideExclusiveAsync<T>(Func<T> read) =>
-        _exclusive is null ? Task.FromResult(read()) : ReadAfterExclusiveAsync(read);
+        ReadsHeld ? ReadAfterExclusiveAsync(read) : Task.FromResult(read());
 
     private async Task<T> ReadAfterExclusiveAsync<T>(Func<T> read)
     {
-        while (_exclusive is not null)
+        while (ReadsHeld)
         {
-            await WaitForExclusiveSlowAsync();
+            await _exclusive!.Task;
         }
 
         return read();

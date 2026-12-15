@@ -1814,7 +1814,8 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
                 return wrote;
             }
 
-            EnterExclusive();
+            // The live map stays in place for the write, so reads need not wait for it.
+            EnterExclusive(admitsReads: true);
             try
             {
                 await WriteLegacySlotAsync();

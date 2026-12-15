@@ -86,6 +86,7 @@ internal interface IWalMaterialiserPinGrain : IGrainWithStringKey
     /// point under the slowest durable leaf frontier for consumers absent
     /// from the in-memory cursor registry.
     /// </summary>
+    [AlwaysInterleave]
     Task<IReadOnlyDictionary<string, HybridLogicalClock>> GetPinsAsync();
 
     /// <summary>
@@ -152,6 +153,7 @@ internal interface IWalMaterialiserPinGrain : IGrainWithStringKey
     /// partially-upgraded population.
     /// </para>
     /// </summary>
+    [AlwaysInterleave]
     Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync();
 
     /// <summary>
@@ -182,6 +184,7 @@ internal interface IWalMaterialiserPinGrain : IGrainWithStringKey
     /// so a hold the store dropped because the consumer's offset became real is
     /// always followed by a census that sees that offset.
     /// </summary>
+    [AlwaysInterleave]
     Task<IReadOnlyCollection<string>> GetOverrideHoldsAsync();
 
     /// <summary>
