@@ -540,6 +540,44 @@ public class AzureTableWalStorageProviderReadPathTests
             "a trim drops the cached figure, so the next read measures the surviving rows");
     }
 
+    [Test]
+    public async Task GetRetainedByteSizeAsync_keeps_a_measurement_a_commit_overlapped()
+    {
+        var (provider, table) = CreateProvider();
+        await using var _ = provider;
+
+        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None);
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+
+        var fullScan = $"RowKey ge '{AzureTableWalStorageProvider.ManifestRowKeyPrefix}' and RowKey lt '{AzureTableWalStorageProvider.TailRowKey}'";
+        using var scanEntered = new ManualResetEventSlim();
+        using var releaseScan = new ManualResetEventSlim();
+        var armed = 1;
+        table.BeforeQuery = filter =>
+        {
+            if (filter.EndsWith(fullScan, StringComparison.Ordinal) && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                scanEntered.Set();
+                releaseScan.Wait(TimeSpan.FromSeconds(30));
+            }
+        };
+
+        var measuring = Task.Run(() => provider.GetRetainedByteSizeAsync(TreeId, ShardIndex, CancellationToken.None));
+        Assert.That(scanEntered.Wait(TimeSpan.FromSeconds(30)), Is.True, "the measurement must reach its manifest scan");
+
+        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(3, 3), CancellationToken.None);
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+        var committedDuringScan = ManifestPayloadBytes(table);
+        releaseScan.Set();
+        await measuring;
+
+        var scans = CountFullManifestScans(table);
+        var served = await provider.GetRetainedByteSizeAsync(TreeId, ShardIndex, CancellationToken.None);
+
+        Assert.That(scans(), Is.Zero, "a commit overlapping the scan must not discard its figure, or a busy shard rescans on every call");
+        Assert.That(served, Is.GreaterThanOrEqualTo(committedDuringScan), "the overlapping commit must never be under-reported");
+    }
+
     private static long ManifestPayloadBytes(InMemoryWalTable table) =>
         table.Snapshot()
             .Where(r => r.RowKey.StartsWith(AzureTableWalStorageProvider.ManifestRowKeyPrefix, StringComparison.Ordinal)
