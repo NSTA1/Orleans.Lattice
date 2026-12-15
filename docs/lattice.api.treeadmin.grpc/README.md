@@ -205,6 +205,9 @@ The service maps every facade outcome onto an explicit gRPC status rather than l
 | `TimeoutException` | `DeadlineExceeded` | A grain call timed out inside the cluster, so the outcome is unknown and a write may already have applied. Retry an idempotent read; confirm state before retrying a write. Logged at Warning (#5742). |
 | `OrleansMessageRejectionException` (including `SiloUnavailableException`) or `EnumerationAbortedException` | `Unavailable` | A silo was unavailable or rejected the message, or a remote enumerator was lost to a grain deactivation mid-read: a transient cluster fault. Retry after a short backoff. Logged at Warning (#5742). |
 | `LatticeWalQuiescingException` | `Unavailable` | A WAL shard is briefly quiesced for a placement move: the write was refused without being applied and the shard accepts writes again once the move lifts its fence. Retry after a short backoff. Logged at Warning (#5800). |
+| `LatticeWriteFencedException` | `Unavailable` | A cross-cluster operation (for example a restore) holds the tree's write fence: the write was refused without being applied, and the fence lifts at the operation's decision or its cutover deadline. Retry after a short backoff. Logged at Warning (#6611). |
+| `LatticeTreePurgeSettlingException` | `Unavailable` | A purge still holds the tree id: the write was refused without being applied. Retry after about a minute. Logged at Warning (#6611). |
+| `LatticeShuttingDownException` | `Unavailable` | The serving silo is draining for shutdown and refused the operation without applying it. Retry, which reaches another silo or the restarted one. Logged at Warning (#6611). |
 | anything else | `Internal` | Logged server-side and returned with a generic message, without echoing the exception text. |
 
 ## Configuration

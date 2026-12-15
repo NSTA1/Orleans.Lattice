@@ -62,7 +62,10 @@ installing a new app never adds a new service, credential bridge or interceptor.
   `OrleansMessageRejectionException` such as `SiloUnavailableException`, an
   `EnumerationAbortedException`, or a `LatticeWalQuiescingException` (a WAL shard
   briefly quiesced for a placement move, matched before the
-  `InvalidOperationException` arm, #5800), the retryable `Unavailable`, and anything else
+  `InvalidOperationException` arm, #5800), a `LatticeWriteFencedException`,
+  `LatticeTreePurgeSettlingException` or `LatticeShuttingDownException` (a
+  cross-cluster write fence, a settling purge or a silo shutting down, also matched
+  before that arm, #6611), the retryable `Unavailable`, and anything else
   `Internal`. A failed activation or a
   [tree ownership](../lattice.apps/README.md#tree-ownership) conflict on install, upgrade
   or enable is therefore `FailedPrecondition`; `Describe` returns each tree's

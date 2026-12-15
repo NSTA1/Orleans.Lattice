@@ -724,6 +724,24 @@ internal sealed class LatticeTreeAdminGrpcService : LatticeTreeAdminGrpcServiceB
             // (#5800): transient and self-healing, so the retryable Unavailable, never a server error.
             throw ToRpcException(exception, context);
         }
+        catch (LatticeWriteFencedException exception)
+        {
+            // A cross-cluster write fence refused the write without committing it (#6611):
+            // transient, so the retryable Unavailable, never a server error.
+            throw ToRpcException(exception, context);
+        }
+        catch (LatticeTreePurgeSettlingException exception)
+        {
+            // A purge still settling refused the write without committing it (#6611):
+            // transient, so the retryable Unavailable, never a server error.
+            throw ToRpcException(exception, context);
+        }
+        catch (LatticeShuttingDownException exception)
+        {
+            // A silo shutting down refused the operation without committing it (#6611):
+            // transient, so the retryable Unavailable, never a server error.
+            throw ToRpcException(exception, context);
+        }
         catch (OrleansMessageRejectionException exception)
         {
             // Named on its own so the transient-fault contract gate sees the clause (#5742); the
@@ -954,6 +972,24 @@ internal sealed class LatticeTreeAdminGrpcService : LatticeTreeAdminGrpcServiceB
             // (#5800): transient and self-healing, so the retryable Unavailable, never a server error.
             throw ToRpcException(exception, context);
         }
+        catch (LatticeWriteFencedException exception)
+        {
+            // A cross-cluster write fence refused the write without committing it (#6611):
+            // transient, so the retryable Unavailable, never a server error.
+            throw ToRpcException(exception, context);
+        }
+        catch (LatticeTreePurgeSettlingException exception)
+        {
+            // A purge still settling refused the write without committing it (#6611):
+            // transient, so the retryable Unavailable, never a server error.
+            throw ToRpcException(exception, context);
+        }
+        catch (LatticeShuttingDownException exception)
+        {
+            // A silo shutting down refused the operation without committing it (#6611):
+            // transient, so the retryable Unavailable, never a server error.
+            throw ToRpcException(exception, context);
+        }
         catch (OrleansMessageRejectionException exception)
         {
             // Named on its own so the transient-fault contract gate sees the clause (#5742); the
@@ -1021,6 +1057,24 @@ internal sealed class LatticeTreeAdminGrpcService : LatticeTreeAdminGrpcServiceB
                 // the precondition arm below: transient and self-healing, hence the retryable Unavailable.
                 _logger.LogWarning(exception, "Api.TreeAdmin: gRPC call to {Method} hit a WAL shard quiesced for a placement move.", context.Method);
                 return new RpcException(new Status(StatusCode.Unavailable, "A storage partition is briefly paused for a placement move and the write was not applied. Retry after a short backoff."));
+            case LatticeWriteFencedException:
+                // A cross-cluster saga (for example a restore) holds the tree's write fence and
+                // refused the write without committing it (#6611). It derives from
+                // InvalidOperationException, so it is matched before the precondition arm below:
+                // the fence lifts at the saga's decision or its cutover deadline, hence Unavailable.
+                _logger.LogWarning(exception, "Api.TreeAdmin: gRPC call to {Method} was refused by a cross-cluster write fence.", context.Method);
+                return new RpcException(new Status(StatusCode.Unavailable, "The tree is briefly write-fenced by a cross-cluster operation (for example a restore) and the write was not applied. Retry after a short backoff."));
+            case LatticeTreePurgeSettlingException:
+                // A purge still holds the tree id and refused the write without committing it
+                // (#6611, #5458). The purge tail settles within about a minute, so Unavailable
+                // rather than the non-retryable precondition arm below.
+                _logger.LogWarning(exception, "Api.TreeAdmin: gRPC call to {Method} reached a tree whose purge is still settling.", context.Method);
+                return new RpcException(new Status(StatusCode.Unavailable, "The tree is still being purged and the write was not applied. Retry after about a minute."));
+            case LatticeShuttingDownException:
+                // The serving silo is draining for shutdown and refused the operation without
+                // committing it (#6611). Unavailable lets the client fail over or retry later.
+                _logger.LogWarning(exception, "Api.TreeAdmin: gRPC call to {Method} reached a silo that is shutting down.", context.Method);
+                return new RpcException(new Status(StatusCode.Unavailable, "The serving cluster node is shutting down and the operation was not applied. Retry after a short backoff."));
             case InvalidOperationException ex:
                 // A precondition failure surfaced by the composed facade. The message
                 // is safe and actionable (no secrets), so surface it as

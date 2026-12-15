@@ -97,4 +97,43 @@ public abstract class GrpcTransientFaultMappingContractTestsBase
             + "failure or a server error. Offenders:"
             + Environment.NewLine + string.Join(Environment.NewLine, offenders));
     }
+
+    /// <summary>
+    /// Every catch chain that maps the transient cluster faults also maps a cross-cluster
+    /// write fence, a settling tree purge and a shutting-down silo (#6611), ahead of any
+    /// broader clause.
+    /// </summary>
+    /// <remarks>
+    /// <c>LatticeWriteFencedException</c>, <c>LatticeTreePurgeSettlingException</c> and
+    /// <c>LatticeShuttingDownException</c> each refuse an operation without committing it and
+    /// clear on their own shortly afterwards (#6576). All three derive from
+    /// <see cref="InvalidOperationException"/>, so a chain without its own arm, or with one below
+    /// a <c>catch (InvalidOperationException)</c> or <c>catch (Exception)</c>, reports a retryable
+    /// refusal as <c>FailedPrecondition</c> or <c>Internal</c> and logs it as a server error.
+    /// </remarks>
+    [Test]
+    public void Every_grpc_facade_chain_maps_transient_domain_faults_ahead_of_broader_catches()
+    {
+        string[] domainFaultTypeNames =
+        [
+            "LatticeWriteFencedException",
+            "LatticeTreePurgeSettlingException",
+            "LatticeShuttingDownException",
+        ];
+
+        var offenders = GrpcFacadeCatchClauses.DiscoverServices(PackageAssembly)
+            .SelectMany(service => domainFaultTypeNames.SelectMany(typeName =>
+                GrpcFacadeCatchClauses.ChainsMissingOrShadowing(
+                    service,
+                    "OrleansMessageRejectionException",
+                    typeName,
+                    [nameof(InvalidOperationException), nameof(Exception)])))
+            .ToList();
+
+        Assert.That(offenders, Is.Empty,
+            "A cross-cluster write fence, a settling tree purge and a shutting-down silo each refuse an operation "
+            + "without committing it and clear shortly; every facade chain must map them to the retryable Unavailable "
+            + "before a broader clause reports them as a precondition failure or a server error. Offenders:"
+            + Environment.NewLine + string.Join(Environment.NewLine, offenders));
+    }
 }
