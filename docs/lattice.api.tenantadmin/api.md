@@ -171,6 +171,7 @@ The following inventory includes directly declared public members and overloads,
 - `public const string TenantExplanation`
 - `public const string TenantEffectivePermissions`
 - `public const string TenantAccessPosture`
+- `public const string TenantAccessHistoryPage`
 
 ### `Orleans.Lattice.Api.TenantAdmin.ILatticeTenantAccessAdmin`
 
@@ -210,6 +211,7 @@ The following inventory includes directly declared public members and overloads,
 
 - `Task<TenantGroupPage> ListGroupsAsync( string tenantId, TenantAccessPageRequest page, CancellationToken cancellationToken = default)`
 - `Task<TenantGroupDescriptor?> GetGroupAsync( string tenantId, string groupName, CancellationToken cancellationToken = default)`
+- `Task<TenantAccessHistoryPage> GetGroupHistoryAsync( string tenantId, string groupName, int limit, string? continuationToken, CancellationToken cancellationToken = default)`
 - `Task<TenantGroupDescriptor> UpsertGroupAsync( string tenantId, TenantGroupDescriptor group, CancellationToken cancellationToken = default)`
 - `Task<TenantGroupRemovalResult> RemoveGroupAsync( string tenantId, string groupName, CancellationToken cancellationToken = default)`
 - `Task<IReadOnlyList<TenantGroupMember>> ListGroupMembersAsync( string tenantId, string groupName, CancellationToken cancellationToken = default)`
@@ -240,6 +242,7 @@ The following inventory includes directly declared public members and overloads,
 
 - `Task<TenantRuleView> PutRuleAsync( string tenantId, TenantRuleDraft rule, CancellationToken cancellationToken = default)`
 - `Task<TenantRuleView?> GetRuleAsync( string tenantId, string ruleId, CancellationToken cancellationToken = default)`
+- `Task<TenantAccessHistoryPage> GetRuleHistoryAsync( string tenantId, string ruleId, int limit, string? continuationToken, CancellationToken cancellationToken = default)`
 - `Task<bool> RemoveRuleAsync( string tenantId, string ruleId, CancellationToken cancellationToken = default)`
 - `Task<TenantRulePage> ListRulesAsync( string tenantId, TenantAccessPageRequest page, CancellationToken cancellationToken = default)`
 - `Task<TenantExplanation> ExplainAsync( string tenantId, string subjectId, string treeName, string? key, LatticeOperation operation, TenantSubjectKind subjectKind = TenantSubjectKind.User, CancellationToken cancellationToken = default)`
@@ -316,6 +319,18 @@ The following inventory includes directly declared public members and overloads,
 - `RuleTree = 2`
 - `RuleOperations = 3`
 - `ReservedRuleId = 4`
+
+### `Orleans.Lattice.Api.TenantAdmin.TenantAccessHistoryPage`
+
+[Source](../../src/lattice.api.abstractions/TenantAdmin/Model/TenantAccessHistoryPage.cs) (line 23).
+
+`public sealed record TenantAccessHistoryPage`
+
+- `public StateQueryStatus Status { get; init; }`
+- `public IReadOnlyList<EntryRevisionRecord> Revisions { get; init; }`
+- `public string? ContinuationToken { get; init; }`
+- `public EntryHistoryBound Bound { get; init; }`
+- `public HybridLogicalClock EarliestAvailable { get; init; }`
 
 ### `Orleans.Lattice.Api.TenantAdmin.TenantAccessPageRequest`
 

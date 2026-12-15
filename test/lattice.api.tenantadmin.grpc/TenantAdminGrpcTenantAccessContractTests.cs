@@ -149,7 +149,9 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
         var expected = PreEpicRpcs.Select(r => r.Name)
             .Concat(TenantAccessRpcs.Select(r => r.Name))
             .Append("AdvanceTenantRegion")
-            .Append("ListTenantAudit");
+            .Append("ListTenantAudit")
+            .Append("GetTenantGroupHistory")
+            .Append("GetTenantRuleHistory");
 
         Assert.That(methods.Values.Select(m => m.Name), Is.EquivalentTo(expected));
     }
@@ -252,7 +254,9 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
             Assert.That((int)LatticeTenantAdminApiOperation.GetTenantAccessPosture, Is.EqualTo(35));
             Assert.That((int)LatticeTenantAdminApiOperation.AdvanceTenantRegion, Is.EqualTo(36));
             Assert.That((int)LatticeTenantAdminApiOperation.ListTenantAudit, Is.EqualTo(37));
-            Assert.That(Enum.GetValues<LatticeTenantAdminApiOperation>(), Has.Length.EqualTo(38));
+            Assert.That((int)LatticeTenantAdminApiOperation.GetTenantGroupHistory, Is.EqualTo(38));
+            Assert.That((int)LatticeTenantAdminApiOperation.GetTenantRuleHistory, Is.EqualTo(39));
+            Assert.That(Enum.GetValues<LatticeTenantAdminApiOperation>(), Has.Length.EqualTo(40));
         });
     }
 

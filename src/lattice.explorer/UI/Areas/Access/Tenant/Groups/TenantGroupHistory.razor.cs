@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Components;
+using Orleans.Lattice.Api.State;
+using Orleans.Lattice.Api.TenantAdmin;
 using Orleans.Lattice.Explorer.Core.Connection;
 using Orleans.Lattice.Explorer.Core.History;
 using Orleans.Lattice.Explorer.UI.Areas.Data;
@@ -7,26 +9,21 @@ namespace Orleans.Lattice.Explorer.UI.Areas.Access.Tenant.Groups;
 
 /// <summary>
 /// A tenant group's history (D19): the revisions of its record in the cluster's
-/// membership store, read through the Explorer's existing <see cref="IHistoryReader"/>
-/// and shown newest first. No new audit system: every change to a tenant group is a
-/// write to the dogfooded membership tree, whose per-key history already records it.
+/// membership store, read through the tenant directory facade's tenant-scoped
+/// <see cref="ILatticeTenantDirectoryAdmin.GetGroupHistoryAsync"/> and shown newest
+/// first. No new audit system: every change to a tenant group is a write to the
+/// dogfooded membership tree, whose per-key history already records it.
 /// </summary>
 public partial class TenantGroupHistory
 {
-    /// <summary>
-    /// The membership store's group tree, whose per-key history records every change
-    /// to a group. Used only to read the history; a physical tree id is never shown.
-    /// </summary>
-    internal const string GroupsTree = "sys-membership-groups";
-
     /// <summary>How many revisions one read asks for.</summary>
     internal const int PageSize = 20;
 
-    /// <summary>The note shown when this Explorer has no history reader.</summary>
-    internal const string NotServedText = "This Explorer cannot read history, so the group's changes are not shown here.";
+    /// <summary>The note shown when this Explorer does not serve the tenant directory.</summary>
+    internal const string NotServedText = "This Explorer cannot read the tenant directory, so the group's changes are not shown here.";
 
-    /// <summary>The note shown when the caller may not read the membership store's history.</summary>
-    internal const string DeniedText = "The group's history is kept in the cluster's membership store, which only a platform operator may read.";
+    /// <summary>The note shown when the caller may not read the tenant's group history.</summary>
+    internal const string DeniedText = "You may not read this tenant's group history.";
 
     private readonly List<HistoryRevisionRow> _chronological = [];
     private IReadOnlyList<HistoryRevisionRow>? _rows;
@@ -39,9 +36,6 @@ public partial class TenantGroupHistory
     [Parameter]
     [EditorRequired]
     public string Name { get; set; } = string.Empty;
-
-    [Inject]
-    internal IServiceProvider Services { get; set; } = default!;
 
     private string HistoryState => _unavailable is not null ? "unavailable" : _rows is null ? "loading" : "ready";
 
@@ -75,11 +69,17 @@ public partial class TenantGroupHistory
         _ => "Created or changed",
     };
 
+    /// <summary>Who wrote a revision, as the server recorded it.</summary>
+    /// <param name="row">The revision.</param>
+    /// <returns><c>by</c> and the authoring principal, or empty when the revision records none.</returns>
+    internal static string AuthorText(HistoryRevisionRow row) =>
+        string.IsNullOrEmpty(row.Principal) ? string.Empty : "by " + row.Principal;
+
     private Task LoadMoreAsync() => LoadPageAsync();
 
     private async Task LoadPageAsync()
     {
-        if (Resolve() is not { } reader)
+        if (Access.Directory is not { } directory)
         {
             _unavailable = NotServedText;
             return;
@@ -89,13 +89,20 @@ public partial class TenantGroupHistory
         _loading = true;
         try
         {
-            var page = await reader.LoadAsync(GroupsTree, AccessSubjectPicker.TenantGroupId(tenant, name), PageSize, _continuation, Lifetime.Token).ConfigureAwait(true);
+            var page = await directory.GetGroupHistoryAsync(tenant, name, PageSize, _continuation, Lifetime.Token).ConfigureAwait(true);
             if (Lifetime.IsLeft || tenant != Tenant || name != Name)
             {
                 return;
             }
 
-            _chronological.AddRange(page.Revisions);
+            if (page.Status == StateQueryStatus.Found)
+            {
+                for (var i = 0; i < page.Revisions.Count; i++)
+                {
+                    _chronological.Add(HistoryRevisionRow.From(page.Revisions[i]));
+                }
+            }
+
             _continuation = string.IsNullOrEmpty(page.ContinuationToken) ? null : page.ContinuationToken;
             var newestFirst = new HistoryRevisionRow[_chronological.Count];
             for (var i = 0; i < newestFirst.Length; i++)
@@ -108,8 +115,7 @@ public partial class TenantGroupHistory
         catch (OperationCanceledException) when (Lifetime.IsLeft)
         {
         }
-        catch (Exception exception) when (exception is LatticeAuthorizationDeniedException or LatticeStateApiException { IsPermissionDenied: true }
-            && !Lifetime.IsLeft && tenant == Tenant && name == Name)
+        catch (LatticeAuthorizationDeniedException) when (!Lifetime.IsLeft && tenant == Tenant && name == Name)
         {
             _unavailable = DeniedText;
         }
@@ -129,19 +135,6 @@ public partial class TenantGroupHistory
             {
                 _loading = false;
             }
-        }
-    }
-
-    private IHistoryReader? Resolve()
-    {
-        try
-        {
-            return Services.GetService(typeof(IHistoryReader)) as IHistoryReader;
-        }
-        catch (InvalidOperationException)
-        {
-            // A reader whose own state connection this head does not register cannot serve.
-            return null;
         }
     }
 }

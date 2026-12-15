@@ -82,6 +82,24 @@ public interface ILatticeTenantPolicyAdmin
         string tenantId, string ruleId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads one page of the change history of one of the tenant's tenant-tier rules,
+    /// oldest first. The history lives in the reserved policy tree, which the generic
+    /// state API never exposes; this is the supported, tenant-scoped way to read it.
+    /// </summary>
+    /// <param name="tenantId">The tenant whose rule to read. Must be a valid, non-empty tenant id.</param>
+    /// <param name="ruleId">The rule's tenant-local id. Must not be <c>null</c> or empty.</param>
+    /// <param name="limit">The maximum revisions to return; clamped to <c>1..200</c>.</param>
+    /// <param name="continuationToken">The cursor from a previous page, or <c>null</c> for the first page.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The history page. A rule that does not exist, or has no recorded history, reports <see cref="Orleans.Lattice.Api.State.StateQueryStatus.KeyNotFound"/>.</returns>
+    /// <exception cref="ArgumentException"><paramref name="tenantId"/> is not a valid tenant id, or <paramref name="ruleId"/> is <c>null</c> or empty.</exception>
+    /// <exception cref="TenantAccessAdministrationDisabledException">Delegated tenant access administration is disabled.</exception>
+    /// <exception cref="ReservedTenantOperationException"><paramref name="tenantId"/> is the reserved default tenant.</exception>
+    /// <exception cref="Orleans.Lattice.LatticeAuthorizationDeniedException">The caller is neither a platform operator nor an admin of the tenant.</exception>
+    Task<TenantAccessHistoryPage> GetRuleHistoryAsync(
+        string tenantId, string ruleId, int limit, string? continuationToken, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Removes one of the tenant's tenant-tier rules by its local id. Returns
     /// <see langword="true"/> when a rule was removed; removing a rule that does not
     /// exist is a no-op that returns <see langword="false"/>. A platform rule can

@@ -17,6 +17,7 @@ public sealed partial class LatticeTenantPolicyAdminTests
     [
         ("PutRule", (f, t) => f.PutRuleAsync(t, Draft())),
         ("GetRule", (f, t) => f.GetRuleAsync(t, "r1")),
+        ("GetRuleHistory", (f, t) => f.GetRuleHistoryAsync(t, "r1", 50, null)),
         ("RemoveRule", (f, t) => f.RemoveRuleAsync(t, "r1")),
         ("ListRules", (f, t) => f.ListRulesAsync(t, new TenantAccessPageRequest())),
         ("Explain", (f, t) => f.ExplainAsync(t, Member, "orders", null, LatticeOperation.Read)),

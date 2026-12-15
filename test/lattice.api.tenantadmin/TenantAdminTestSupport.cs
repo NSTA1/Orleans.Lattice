@@ -695,4 +695,22 @@ internal static class TenantAdminTestSupport
 
         public IDisposable? OnChange(Action<T, string?> listener) => null;
     }
+
+    /// <summary>
+    /// A tenant-access history reader returning a scripted page and recording every
+    /// read, so a test can assert which reserved tree and key a facade addressed.
+    /// </summary>
+    internal sealed class RecordingHistoryReader : ITenantAccessHistoryReader
+    {
+        public TenantAccessHistoryPage Page { get; set; } = new() { Status = Orleans.Lattice.Api.State.StateQueryStatus.Found };
+
+        public List<(string TreeId, string Key, int Limit, string? ContinuationToken)> Reads { get; } = [];
+
+        public Task<TenantAccessHistoryPage> ReadAsync(
+            string treeId, string key, int limit, string? continuationToken, CancellationToken cancellationToken)
+        {
+            Reads.Add((treeId, key, limit, continuationToken));
+            return Task.FromResult(Page);
+        }
+    }
 }
