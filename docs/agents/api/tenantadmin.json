@@ -2391,7 +2391,7 @@
         },
         {
           "error_id": "permission-denied",
-          "condition": "Caller is neither platform operator nor tenant admin."
+          "condition": "Caller is neither platform operator, tenant admin, nor (with delegated tenant access administration on) a live member of the listed tenant."
         },
         {
           "error_id": "unimplemented",
@@ -2409,7 +2409,7 @@
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantGrantAdmin.cs"
       },
       "concurrency": {
-        "rule": "Lists issued and received grants in every lifecycle state.",
+        "rule": "An operator or tenant admin sees issued and received grants in every lifecycle state; a tenant member admitted under delegated tenant access administration sees only the received grants that are Active, and no issued grants.",
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantGrantAdmin.cs"
       },
       "sources": [

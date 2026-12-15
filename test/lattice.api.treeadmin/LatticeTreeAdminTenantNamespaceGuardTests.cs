@@ -76,7 +76,7 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
         // No ambient active tenant: nothing legitimately composes a t/ id here.
         Assert.That(
             async () => await facade.CreateTreeAsync(treeId),
-            Throws.InstanceOf<ArgumentException>());
+            Throws.TypeOf<LatticeReservedTreeNamespaceException>());
     }
 
     [Test]
@@ -120,6 +120,7 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
             Assert.That(gate.CallCount, Is.GreaterThan(0), "the crossing must be decided by the gate");
             Assert.That(caught, Is.Not.InstanceOf<LatticeAuthorizationDeniedException>());
             Assert.That(caught, Is.Not.InstanceOf<ArgumentException>());
+            Assert.That(caught, Is.Not.InstanceOf<LatticeReservedTreeNamespaceException>());
         });
     }
 
@@ -162,7 +163,7 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
 
         Assert.That(
             async () => await facade.CreateTreeAsync("t/globex/secrets"),
-            Throws.InstanceOf<ArgumentException>());
+            Throws.TypeOf<LatticeReservedTreeNamespaceException>());
 
         Assert.That(factory.ReceivedCalls(), Is.Empty,
             "a reserved id is refused at the facade boundary, before any grain call");
@@ -179,7 +180,7 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
         // through this surface for anyone.
         Assert.That(
             async () => await facade.CreateTreeAsync("t/globex/secrets"),
-            Throws.InstanceOf<ArgumentException>());
+            Throws.TypeOf<LatticeReservedTreeNamespaceException>());
     }
 
     [TestCase("t/globex/secrets")]
@@ -190,7 +191,7 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
 
         Assert.That(
             async () => await facade.DeleteTreeAsync(treeId),
-            Throws.InstanceOf<ArgumentException>());
+            Throws.TypeOf<LatticeReservedTreeNamespaceException>());
     }
 
     [Test]
@@ -210,7 +211,7 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
         // not be able to mirror another tenant's tree into an ordinary readable one.
         Assert.That(
             async () => await facade.CreateViewAsync(ViewName, "t/globex/secrets", "provider-a", []),
-            Throws.InstanceOf<ArgumentException>());
+            Throws.TypeOf<LatticeReservedTreeNamespaceException>());
 
         viewFactory.DidNotReceive().CreateAsync(
             Arg.Any<ILattice>(),
@@ -240,7 +241,8 @@ public sealed class LatticeTreeAdminTenantNamespaceGuardTests
         }
 
         Assert.That(
-            caught is ArgumentException { Message: var m } && m.Contains("reserved", StringComparison.Ordinal),
+            caught is LatticeReservedTreeNamespaceException
+                || (caught is ArgumentException { Message: var m } && m.Contains("reserved", StringComparison.Ordinal)),
             Is.False,
             $"a bare tree id must not be rejected as reserved (got: {caught?.GetType().Name})");
     }

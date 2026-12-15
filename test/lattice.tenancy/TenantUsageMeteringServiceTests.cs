@@ -181,6 +181,91 @@ public sealed partial class TenantUsageMeteringServiceTests
     }
 
     [Test]
+    public async Task A_metering_cycle_does_not_count_a_resize_copy_as_a_second_tree()
+    {
+        var store = new RecordingStore();
+        var service = Create(
+            new FakeRegistry(Acme),
+            store,
+            GrainFactoryWith(["t/acme/orders", "t/acme/orders/resized/op1"], bytesPerTree: 100, keysPerTree: 10));
+
+        await service.MeterOnceAsync(CancellationToken.None);
+
+        // The logical tree's report already resolves through its alias to the copy
+        // it serves from, so counting the copy too doubled the tree and its bytes
+        // (issue #6343).
+        var local = store.Published.Single().LocalSample("cluster-a");
+        Assert.Multiple(() =>
+        {
+            Assert.That(local.TreeCount, Is.EqualTo(1));
+            Assert.That(local.Bytes, Is.EqualTo(100));
+            Assert.That(local.Keys, Is.EqualTo(10));
+        });
+    }
+
+    [Test]
+    public async Task A_metering_cycle_excludes_a_copy_whose_registry_entry_records_its_logical_tree()
+    {
+        var store = new RecordingStore();
+        var grainFactory = GrainFactoryWith(
+            ["t/acme/orders", "t/acme/orders-restore", "t/acme/ledger"],
+            bytesPerTree: 100,
+            keysPerTree: 10);
+        var registry = grainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        registry.GetEntriesAsync(Arg.Any<IReadOnlyList<string>>()).Returns(
+            Task.FromResult(new Dictionary<string, BPlusTree.State.TreeRegistryEntry>(StringComparer.Ordinal)
+            {
+                ["t/acme/orders"] = new() { PhysicalTreeId = "t/acme/orders-restore" },
+                ["t/acme/orders-restore"] = new() { RestoreShadowOfTreeId = "t/acme/orders" },
+                ["t/acme/ledger"] = new(),
+            }));
+        var service = Create(new FakeRegistry(Acme), store, grainFactory);
+
+        await service.MeterOnceAsync(CancellationToken.None);
+
+        var local = store.Published.Single().LocalSample("cluster-a");
+        Assert.Multiple(() =>
+        {
+            Assert.That(local.TreeCount, Is.EqualTo(2), "the restore shadow carries no name marker but its provenance excludes it");
+            Assert.That(local.Bytes, Is.EqualTo(200));
+        });
+    }
+
+    [Test]
+    public async Task A_derived_copy_provenance_naming_another_tree_excludes_the_copy()
+    {
+        var registry = Substitute.For<ILatticeRegistry>();
+        registry.GetEntriesAsync(Arg.Any<IReadOnlyList<string>>()).Returns(
+            Task.FromResult(new Dictionary<string, BPlusTree.State.TreeRegistryEntry>(StringComparer.Ordinal)
+            {
+                ["t/acme/orders"] = new() { DerivedFrom = "t/acme/orders" },
+                ["t/acme/copy"] = new() { DerivedFrom = "t/acme/orders" },
+            }));
+
+        var kept = await TenantUsageMeteringService.ExcludeDerivedCopiesAsync(
+            registry,
+            ["t/acme/orders", "t/acme/copy", "t/acme/stray/remediated/x"]);
+
+        // A self-referencing DerivedFrom is not a copy, and a remediated-shaped id
+        // whose logical tree is not enumerated is kept rather than guessed away.
+        Assert.That(kept, Is.EqualTo(new[] { "t/acme/orders", "t/acme/stray/remediated/x" }));
+    }
+
+    [Test]
+    public async Task A_failed_registry_entry_read_falls_back_to_the_copy_name_shape()
+    {
+        var registry = Substitute.For<ILatticeRegistry>();
+        registry.GetEntriesAsync(Arg.Any<IReadOnlyList<string>>())
+            .Returns<Task<Dictionary<string, BPlusTree.State.TreeRegistryEntry>>>(_ => throw new TimeoutException());
+
+        var kept = await TenantUsageMeteringService.ExcludeDerivedCopiesAsync(
+            registry,
+            ["t/acme/orders", "t/acme/orders/remediated/abc"]);
+
+        Assert.That(kept, Is.EqualTo(new[] { "t/acme/orders" }));
+    }
+
+    [Test]
     public async Task A_metering_cycle_counts_data_held_by_a_backfilled_tenant_tree()
     {
         var store = new RecordingStore();

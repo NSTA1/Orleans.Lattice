@@ -302,6 +302,21 @@ public sealed class LatticeTreeAdminGrpcServiceUnitTests
     }
 
     [Test]
+    public void InvokeAsync_maps_a_reserved_tree_namespace_refusal_to_InvalidArgument()
+    {
+        // #6819: the facade now throws the data plane's typed refusal for a t/ id. It
+        // derives from InvalidOperationException, so without its own arm it would be
+        // reported as FailedPrecondition rather than the InvalidArgument it always was.
+        var ex = MapFault(new LatticeReservedTreeNamespaceException("t/globex/x", "Tree id 't/globex/x' is reserved."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.StatusCode, Is.EqualTo(StatusCode.InvalidArgument));
+            Assert.That(ex.Status.Detail, Does.Contain("reserved"));
+        });
+    }
+
+    [Test]
     public void InvokeAsync_maps_a_write_fence_to_a_non_revealing_Unavailable()
     {
         // #6611: a cross-cluster write fence derives from InvalidOperationException but is

@@ -477,6 +477,11 @@ The cross-tenant grant surface. A grant is a two-step agreement: an offer create
 Each step is authorized for the platform operator or a live admin subject of one
 specific tenant: the **granting** tenant offers, the **grantee** tenant approves or
 rejects, **either** party may revoke, and a listing is the listed tenant's own.
+While delegated tenant access administration is enabled, a live member of a tenant
+(a member entry, or a member of one of its groups) may also list that tenant's
+grants, but sees only the received grants that are `Active`: the issued half and any
+pending, rejected or revoked grant stay visible only to the tenant's admins and the
+platform operator. Every mutation stays admin-only.
 `scope` names the granting tenant's data the grant covers. It is stored as supplied
 and matched against the full id of the tree a request names, so write it in the
 granting tenant's composed form - a tree id such as `t/acme/orders`, or a prefix of
