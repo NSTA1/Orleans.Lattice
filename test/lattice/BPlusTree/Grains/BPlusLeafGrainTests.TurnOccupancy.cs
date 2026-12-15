@@ -72,6 +72,45 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    // Issue #6745: a non-interleaving coverage-lag tick held the leaf's turn
+    // across grain calls and persists, so under failover every read queued
+    // behind it (the membership edge scan) hit the 30s response timeout.
+    [Test]
+    [NonParallelizable]
+    public async Task Coverage_lag_timer_registers_as_an_interleaving_timer()
+    {
+        BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        try
+        {
+            var registry = Substitute.For<ITimerRegistry>();
+            registry.RegisterGrainTimer(
+                Arg.Any<IGrainContext>(),
+                Arg.Any<Func<Func<CancellationToken, Task>, CancellationToken, Task>>(),
+                Arg.Any<Func<CancellationToken, Task>>(),
+                Arg.Any<GrainTimerCreationOptions>()).Returns(Substitute.For<IGrainTimer>());
+            var (grain, _, _, _) = CreateGrainWithMaterialiser(new GrowingWal().Coordinator,
+                treeId: UniqueStarvationDriveTree(), persistedCheckpoint: -1,
+                maxConcurrentReplays: TimerAdmissionCeiling, timerRegistry: registry);
+
+            await ActivateAsync(grain);
+
+            var coverageLag = registry.ReceivedCalls()
+                .Where(c => c.GetMethodInfo().Name == nameof(ITimerRegistry.RegisterGrainTimer))
+                .Select(c => c.GetArguments())
+                .Where(a => ((Delegate)a[2]!).Method.Name == nameof(BPlusLeafGrain.OnCoverageLagTimerFireAsync))
+                .ToArray();
+            Assert.That(coverageLag, Has.Length.EqualTo(1), "the coverage-lag timer is registered once on activation");
+            var options = (GrainTimerCreationOptions)coverageLag[0][3]!;
+            Assert.That(options.Interleave, Is.True,
+                "a tick awaits grain calls and persists; holding the turn starves every read behind it");
+            Assert.That(options.Period, Is.GreaterThan(TimeSpan.Zero), "it stays a periodic timer");
+        }
+        finally
+        {
+            BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        }
+    }
+
     [Test]
     [Category("Coyote")]
     [NonParallelizable]
