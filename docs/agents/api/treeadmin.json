@@ -6131,6 +6131,14 @@
       "source": "src/lattice.api.treeadmin.grpc/LatticeTreeAdminGrpcService.cs#ToRpcException"
     },
     {
+      "id": "reserved-tree-namespace",
+      "type": "LatticeReservedTreeNamespaceException",
+      "grpc_status": "InvalidArgument",
+      "retryable": false,
+      "meaning": "A mutating verb named a t/ tree id that is malformed or that no asserted tenant may compose; the same typed refusal the data plane raises (#6819).",
+      "source": "src/lattice.api.treeadmin.grpc/LatticeTreeAdminGrpcService.cs#ToRpcException"
+    },
+    {
       "id": "internal",
       "type": "Exception",
       "grpc_status": "Internal",

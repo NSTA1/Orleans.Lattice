@@ -1010,6 +1010,11 @@ internal sealed class LatticeTreeAdminGrpcService : LatticeTreeAdminGrpcServiceB
                 // Storage back-pressure is a deliberate "busy, retry later" refusal (#5723):
                 // report the retryable ResourceExhausted, not the precondition arm below.
                 return new RpcException(new Status(StatusCode.ResourceExhausted, "The store is busy (storage back-pressure) and the request was refused. Retry after a short backoff."));
+            case LatticeReservedTreeNamespaceException ex:
+                // A reserved, internally-composed tree id is a caller-side error, not a
+                // precondition: it derives from InvalidOperationException, so it is matched
+                // ahead of that arm and mapped to InvalidArgument like the data API (#6819).
+                return new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
             case LatticeWalQuiescingException:
                 // A WAL shard quiesced for a placement move refused the write without committing
                 // it (#5800). It derives from InvalidOperationException, so it is matched before

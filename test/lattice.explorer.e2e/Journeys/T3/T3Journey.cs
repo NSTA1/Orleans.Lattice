@@ -10,7 +10,6 @@ using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.A2;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T1;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T2;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.U1;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Sessions;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using static Microsoft.Playwright.Assertions;
@@ -167,12 +166,9 @@ public sealed class T3Journey : JourneyChapter
             {
                 await gia.Shell.GoToAreaAsync("data");
                 await gia.Shell.ExpectHeadingAsync("Data");
-                await new KnownDefect("#6382", "a grantee member cannot list its received grants, so the Data directory shows no shared row").ReproducesAsync(async () =>
-                {
-                    await Expect(gia.Shell.Content.Locator(".lt-skeleton")).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
-                    await Expect(new U1.DataDirectoryPage(gia).Row(Names.Trees.AcmeInventory)).ToHaveCountAsync(0);
-                });
-                await steps.ShotAsync(gia, "shared-tree", "gia's Data area: the grant listing is not hers to read, so she opens acme-inventory by its address");
+                await Expect(gia.Shell.Content.Locator(".lt-skeleton")).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+                await Expect(new U1.DataDirectoryPage(gia).Row(Names.Trees.AcmeInventory)).ToHaveCountAsync(1);
+                await steps.ShotAsync(gia, "shared-tree", "gia's Data area lists acme-inventory as shared with globex");
                 await entry.OpenAsync(sharedTree, item.Key);
                 // The state API hides a tree the caller may not read (TreeNotFound), so the
                 // fail-closed rendering is the absent entry, never a value.
@@ -198,12 +194,9 @@ public sealed class T3Journey : JourneyChapter
                 await gia.Shell.ExpectHeadingAsync("Data");
                 var directory = new U1.DataDirectoryPage(gia);
                 await directory.ShowAsync("Shared with this tenant");
-                await new KnownDefect("#6382", "a grantee member cannot list its received grants, so the shared filter lists nothing").ReproducesAsync(async () =>
-                {
-                    await Expect(gia.Shell.Content.Locator(".lt-skeleton")).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
-                    await Expect(directory.Row(Names.Trees.AcmeInventory)).ToHaveCountAsync(0);
-                });
-                await steps.ShotAsync(gia, "shared-filter", "Without the grant listing, the shared filter cannot list acme-inventory for gia");
+                await Expect(gia.Shell.Content.Locator(".lt-skeleton")).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+                await Expect(directory.Row(Names.Trees.AcmeInventory)).ToHaveCountAsync(1);
+                await steps.ShotAsync(gia, "shared-filter", "The shared filter lists acme-inventory for gia");
                 await entry.OpenAsync(sharedTree, item.Key);
                 await Expect(entry.Value).ToContainTextAsync(item.Key.Split('/')[^1]);
                 await steps.ShotAsync(gia, "read", "gia reads SKU-0001 from acme's tree");

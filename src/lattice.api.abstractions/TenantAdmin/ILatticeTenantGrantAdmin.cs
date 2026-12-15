@@ -75,14 +75,19 @@ public interface ILatticeTenantGrantAdmin
     /// <summary>
     /// Lists a tenant's cross-tenant grants in both directions - those it issued
     /// and those offered to it (a <b>tenant-admin</b> action on that tenant).
-    /// Read-only.
+    /// Read-only. A live member of an active tenant who is not its admin may also
+    /// call it, while delegated tenant access administration is enabled, and then
+    /// sees only the grants other tenants have made
+    /// <see cref="TenantGrantLifecycleState.Active"/> to that tenant: its
+    /// <see cref="TenantGrantReport.Issued"/> list is empty and pending, rejected
+    /// and revoked received grants are omitted.
     /// </summary>
     /// <param name="tenantId">The tenant id whose grants to list. Must be a valid, non-empty tenant id.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The tenant's issued and received grants, in every lifecycle state.</returns>
+    /// <returns>The tenant's issued and received grants, in every lifecycle state (for a member caller, its Active received grants only).</returns>
     /// <exception cref="ArgumentException"><paramref name="tenantId"/> is <c>null</c>, empty, or not a valid tenant id.</exception>
     /// <exception cref="TenantNotFoundException">The caller is a platform operator and no tenant with that id is registered.</exception>
-    /// <exception cref="Orleans.Lattice.LatticeAuthorizationDeniedException">The caller is neither a platform operator nor an admin subject of that tenant (also raised, rather than a not-found, when a non-operator names a tenant that does not exist).</exception>
+    /// <exception cref="Orleans.Lattice.LatticeAuthorizationDeniedException">The caller is neither a platform operator, an admin subject of that tenant, nor a member of that active tenant (also raised, rather than a not-found, when a non-operator names a tenant that does not exist).</exception>
     Task<TenantGrantReport> ListGrantsAsync(
         string tenantId, CancellationToken cancellationToken = default);
 

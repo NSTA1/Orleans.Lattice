@@ -264,17 +264,15 @@ linked to an open issue.
 
 ### Wrapper census at landing
 
-At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Most wrap only the failure branch they name, so a healthy run stays strict; the T2 wrapper runs only when the tenant holds `/resized/` copies. The T3 and T4 wrappers wrap the step itself, because the defect reproduces on every run:
+At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Most wrap only the failure branch they name, so a healthy run stays strict. The T4 wrapper wraps the step itself, because the defect reproduces on every run:
 
 | Issue | Where | Symptom the wrapper asserts |
 |---|---|---|
-| [#6343](https://github.com/NSTA1/Orleans.Lattice/issues/6343) | `Contracts/Fabrikam/T2Contract.cs` | The tenant tree-count meter counts a tree's physical `/resized/` copy as a second tree. |
 | [#6381](https://github.com/NSTA1/Orleans.Lattice/issues/6381) | `Journeys/C1/IncidentAndRecoveryStory.cs` | Reverting a restore under load times out in the per-shard redirect state-write fan-out. |
-| [#6382](https://github.com/NSTA1/Orleans.Lattice/issues/6382) | `Journeys/T3/T3Journey.cs` (two sites) | A grantee member cannot list its received grants, so the shared rows are missing. |
 | [#6384](https://github.com/NSTA1/Orleans.Lattice/issues/6384) | `Contracts/Contoso/A8Contract.cs` | A shrink reshard under load stalls because its consolidation folds time out behind shard-root purges and merges. |
 | [#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398) | `Journeys/T4/T4Journey.cs` | An operator inside a tenant cannot read the tenant's group and rule history. |
 
-That is six wrapper sites across five issues. The authoritative list for any
+That is three wrapper sites across three issues. The authoritative list for any
 run is the one `PendingWrapperGateTests` publishes in that run's job summary.
 
 ## Phase 2

@@ -111,13 +111,21 @@ internal sealed class LatticeTenantGrantAdmin : ILatticeTenantGrantAdmin
 
         // The authorizer returns the record, so the read that proved authority is
         // the same read the issued projection is built from - no second hit.
-        var record = await AuthorizeAsync(TenantAdminAudit.Read(tenant), tenant, cancellationToken).ConfigureAwait(false);
+        var (record, fullView) = await LatticeAdminAudit.AuthorizeAsync(
+                _audit,
+                TenantAdminAudit.Read(tenant),
+                ct => _authorizer.AuthorizeGrantReportReadAsync(tenant, GrantsAction, ct),
+                cancellationToken)
+            .ConfigureAwait(false);
 
+        // A member who is not an admin sees only the grants already in force for
+        // its tenant (#6382): what the tenant issued, and offers still pending,
+        // rejected or revoked, stay admin-only.
         return new TenantGrantReport
         {
             TenantId = tenant.Value,
-            Issued = ProjectIssued(tenant.Value, record),
-            Received = await CollectReceivedAsync(tenant, cancellationToken).ConfigureAwait(false),
+            Issued = fullView ? ProjectIssued(tenant.Value, record) : [],
+            Received = await CollectReceivedAsync(tenant, activeOnly: !fullView, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -466,7 +474,7 @@ internal sealed class LatticeTenantGrantAdmin : ILatticeTenantGrantAdmin
     /// tenants costs no allocation at all.
     /// </summary>
     private async Task<IReadOnlyList<TenantGrantDescriptor>> CollectReceivedAsync(
-        TenantId tenant, CancellationToken cancellationToken)
+        TenantId tenant, bool activeOnly, CancellationToken cancellationToken)
     {
         List<TenantGrantDescriptor>? received = null;
 
@@ -481,7 +489,8 @@ internal sealed class LatticeTenantGrantAdmin : ILatticeTenantGrantAdmin
             foreach (var grant in record.Grants)
             {
                 if (grant.GranteeKind != TenantGranteeKind.Tenant
-                    || !string.Equals(grant.Grantee, tenant.Value, StringComparison.Ordinal))
+                    || !string.Equals(grant.Grantee, tenant.Value, StringComparison.Ordinal)
+                    || (activeOnly && grant.State != TenantGrantState.Active))
                 {
                     continue;
                 }

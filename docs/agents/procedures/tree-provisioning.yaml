@@ -92,7 +92,7 @@ postconditions:
     source: "docs/lattice/tree-registry.md"
 failure_modes:
   - id: reserved-tree-id
-    signal: "ArgumentException (gRPC InvalidArgument) naming a reserved _lattice_ id, a malformed t/ id, or any t/ id when no tenant is asserted. A well-formed foreign t/{tenant}/{name} id is not rejected here: the tenancy access gate decides it against the owning tenant's delegated grants, and a crossing no gate can decide is refused with LatticeAuthorizationDeniedException (gRPC PermissionDenied)."
+    signal: "ArgumentException (gRPC InvalidArgument) naming a reserved _lattice_ id, or LatticeReservedTreeNamespaceException (gRPC InvalidArgument) for a malformed t/ id or any t/ id when no tenant is asserted. A well-formed foreign t/{tenant}/{name} id is not rejected here: the tenancy access gate decides it against the owning tenant's delegated grants, and a crossing no gate can decide is refused with LatticeAuthorizationDeniedException (gRPC PermissionDenied)."
     effect: "Nothing is registered or aliased."
     response: "Use an unqualified, non-reserved tree id; administer a tenant's tree through that tenant's own scope."
   - id: invalid-sizing
