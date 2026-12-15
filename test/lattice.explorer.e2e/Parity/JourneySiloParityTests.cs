@@ -67,6 +67,8 @@ public sealed class JourneySiloParityTests
     [
         ("AddLatticeSchemaEnforcement(options => options.StrictIngest = true)", "dead-letter feature coverage (#5389)"),
         ("AddLatticeWalStorageProvider(JourneyHostEnvironment.SecondaryWalProviderKey", "a WAL move target for the Cluster area's WAL tools (A8, A12)"),
+        ("config.GetSection(\"Wal:Accounts\")", "WAL capacity: a region's trees spread their WAL across its extra Azurite accounts through the per-tree WalStorageProvider resolver, since one Azurite process serves on one core (#6800)"),
+                ("silo.AddLatticeWalStorageProvider(JourneyHostEnvironment.SpreadWalProviderKey(index)", "WAL capacity: keyed providers across the region's accounts, so A8 can place a hot tree's partitions on different Azurite processes through the WAL placement API (#6800)"),
         ("JourneyBackupWriteHold.Decorate(silo.Services)", "fault seam, only with LATTICE_E2E_FAULTS=1: the harness can hold backup artifact writes so a capture is still running when A6 cancels it (#5377)"),
         ("JourneyHostEnvironment.FaultsEnabled ? new JourneyGatedWalStorageProvider(provider) : provider", "with the fault seams on, the move target's writes can be held per tree so a stop lands before the flip (A12)"),
         ("options.AccessAdministrationDelegationEnabled = true", "delegated access administration for the server-authority journey A9 (#5373)"),

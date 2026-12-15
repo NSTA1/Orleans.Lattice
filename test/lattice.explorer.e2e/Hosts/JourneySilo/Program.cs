@@ -64,6 +64,8 @@ using Orleans.Lattice.Tenancy;
 //   * The replication transport trusts the run-scoped CA, which a peer region's
 //     gateway certificate chains to.
 //   * Fault seams, enabled only by LATTICE_E2E_FAULTS=1.
+//   * WAL capacity. Trees spread their WAL across the region's extra Azurite
+//     accounts (Wal:Accounts), through the per-tree WalStorageProvider resolver.
 // ---------------------------------------------------------------------------
 
 var builder = WebApplication.CreateBuilder(args);
@@ -175,6 +177,48 @@ builder.Host.UseOrleans(silo =>
     silo.AddAzureTableWalStorage(options =>
         storage.ConfigureWal(options, config["Wal:TableName"] ?? "OrleansLatticeWal"));
 
+    // Not in the reference silo: extra WAL accounts (Wal:Accounts:<n>, #6800). One Azurite
+    // process serves a region's whole table load on one core, so the region's trees spread
+    // their WAL across these accounts through the documented per-tree resolver, as a
+    // deployment spreads WAL load across storage accounts. The pick is a stable hash of the
+    // tree id, so every silo routes a tree alike; bucket 0 returns null, which keeps the
+    // tree on the default provider. A tree pinned to a named key is routed by its pin.
+    var walAccounts = config.GetSection("Wal:Accounts").GetChildren()
+        .Select(account => account.Value)
+        .Where(account => !string.IsNullOrWhiteSpace(account))
+        .Select(account => account!)
+        .ToArray();
+    if (walAccounts.Length > 0)
+    {
+        silo.Services.AddSingleton<IPostConfigureOptions<LatticeOptions>>(services =>
+        {
+            var walTableName = config["Wal:TableName"] ?? "OrleansLatticeWal";
+            var providers = walAccounts
+                .Select(account => new Lazy<IWalStorageProvider>(() =>
+                {
+                    var options = new AzureTableWalStorageOptions { ConnectionString = account, TableName = walTableName };
+                    return new AzureTableWalStorageProvider(
+                        Options.Create(options),
+                        services.GetRequiredService<Orleans.Serialization.Serializer<WalRecord>>(),
+                        services.GetService<IWalSaturationSignal>(),
+                        services.GetServices<ILatticeCompressor>());
+                }))
+                .ToArray();
+            return new PostConfigureOptions<LatticeOptions>(null, options =>
+                options.WalStorageProvider ??= treeId =>
+                {
+                    var hash = 2166136261u;
+                    foreach (var b in System.Text.Encoding.UTF8.GetBytes(treeId))
+                    {
+                        hash = (hash ^ b) * 16777619u;
+                    }
+
+                    var bucket = (int)(hash % (uint)(providers.Length + 1));
+                    return bucket == 0 ? null! : providers[bucket - 1].Value;
+                });
+        });
+    }
+
     // Not in the reference silo: a second, keyed WAL provider on a table of its own, so a
     // tree's WAL partition can be moved off the default provider and its source reclaimed
     // (the Cluster area's WAL tools, A8 and A12). Every silo registers it, as the provider
@@ -192,6 +236,34 @@ builder.Host.UseOrleans(silo =>
         // A12 holds this provider's writes for one tree to stop a WAL move before its flip.
         return JourneyHostEnvironment.FaultsEnabled ? new JourneyGatedWalStorageProvider(provider) : provider;
     });
+
+    // Not in the reference silo: keyed WAL providers, one per account, so a hot tree's WAL
+    // partitions can be placed across the region's accounts through the documented
+    // per-partition placement (#6800), as a deployment provisions a hot tree. The per-tree
+    // resolver above routes a whole tree to one account, so a tree whose cold replay after a
+    // failover outruns one account (factory-telemetry, C2) is spread by partition instead.
+    for (var index = 0; index < JourneyHostEnvironment.SpreadWalProviderCount; index++)
+    {
+        var account = index == 0 || walAccounts.Length == 0 ? null : walAccounts[(index - 1) % walAccounts.Length];
+        var table = (config["Wal:TableName"] ?? "OrleansLatticeWal") + "Spread" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        silo.AddLatticeWalStorageProvider(JourneyHostEnvironment.SpreadWalProviderKey(index), services =>
+        {
+            var spread = new AzureTableWalStorageOptions();
+            storage.ConfigureWal(spread, table);
+            if (account is not null)
+            {
+                spread.ConnectionString = account;
+                spread.ServiceUri = null;
+                spread.TokenCredential = null;
+            }
+
+            return new AzureTableWalStorageProvider(
+                Options.Create(spread),
+                services.GetRequiredService<Orleans.Serialization.Serializer<WalRecord>>(),
+                services.GetService<IWalSaturationSignal>(),
+                services.GetServices<ILatticeCompressor>());
+        });
+    }
 
     silo.AddLatticeReplication(options =>
     {

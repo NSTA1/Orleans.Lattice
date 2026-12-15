@@ -360,6 +360,10 @@ jobs:
       LATTICE_E2E_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;QueueEndpoint=http://127.0.0.1:10001/devstoreaccount1;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;
       LATTICE_E2E_BACKUP_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:11000/devstoreaccount1;
       LATTICE_E2E_EAST_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:12000/devstoreaccount1;QueueEndpoint=http://127.0.0.1:12001/devstoreaccount1;TableEndpoint=http://127.0.0.1:12002/devstoreaccount1;
+      # Each region's WAL also spreads across two more table-only accounts (#6800):
+      # one Azurite process serves on one core, which the story estate saturates.
+      LATTICE_E2E_WAL_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:13002/devstoreaccount1;|DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:14002/devstoreaccount1;
+      LATTICE_E2E_EAST_WAL_STORAGE: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:15002/devstoreaccount1;|DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:16002/devstoreaccount1;
       LATTICE_E2E_REQUIRED: '1'
       LATTICE_E2E_HOSTS_DIR: ${{ github.workspace }}/.journey-hosts
       # The pool has no Docker daemon: there the harness runs the Prometheus binary
@@ -410,6 +414,11 @@ jobs:
             start azurite 10000 10001 10002
             start azurite-backup 11000 11001 11002
             start azurite-east 12000 12001 12002
+            # The regions' extra WAL accounts are Table only (#6800).
+            start azurite-wal-1 13000 13001 13002
+            start azurite-wal-2 14000 14001 14002
+            start azurite-east-wal-1 15000 15001 15002
+            start azurite-east-wal-2 16000 16001 16002
           else
             start() {
               local name="$1"; shift
@@ -419,6 +428,10 @@ jobs:
             start azurite -p 10000:10000 -p 10001:10001 -p 10002:10002
             start azurite-backup -p 11000:10000
             start azurite-east -p 12000:10000 -p 12001:10001 -p 12002:10002
+            start azurite-wal-1 -p 13002:10002
+            start azurite-wal-2 -p 14002:10002
+            start azurite-east-wal-1 -p 15002:10002
+            start azurite-east-wal-2 -p 16002:10002
           fi
 
       - name: Wait for Azurite
@@ -426,7 +439,7 @@ jobs:
           POOL: ${{ matrix.pool }}
         run: |
           set -euo pipefail
-          for port in 10000 10001 10002 11000 12000 12001 12002; do
+          for port in 10000 10001 10002 11000 12000 12001 12002 13002 14002 15002 16002; do
             for attempt in $(seq 1 60); do
               if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
                 echo "Azurite answers on port $port."

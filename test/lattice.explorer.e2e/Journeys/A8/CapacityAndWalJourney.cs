@@ -67,6 +67,10 @@ public sealed class CapacityAndWalJourney : JourneyChapter
         {
             SetDefaultExpectTimeout(PlaywrightDefaultExpectTimeoutMs);
         }
+
+        // Estate topology, not a UI step: the resize dropped the telemetry's WAL placement, so the
+        // region's accounts are provisioned for it again by partition before C2 fails a silo over.
+        await A8Contract.SpreadTelemetryWalAsync(Contracts.ContractFacades.Of(context).TreeAdmin);
     }
 
     // Each step commits its coverage hits on its own, so a later step's failure keeps the
