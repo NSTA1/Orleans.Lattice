@@ -40,10 +40,12 @@ public partial class BPlusLeafGrainTests
     {
         var decision = FallOffLogDecision.TailReplay;
         var staleClassifications = 0;
+        var walHead = 0L;
 
         var (grain, state, _, _) = CreateLeafForCoverageRepair(
             persistedCheckpoint: -1L,
             treeId: UniqueCoverageRepairTreeId("latched-hint-refused"),
+            walHead: () => walHead,
             detectorDecision: () =>
             {
                 if (decision == FallOffLogDecision.SnapshotThenWal)
@@ -57,6 +59,10 @@ public partial class BPlusLeafGrainTests
         await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
         SeedRow(grain);
         await ((ILeafProjection)grain).SetCheckpointOffsetAsync(4, CancellationToken.None);
+
+        // A prefix-lost WAL runs past the checkpoint: a drained one cannot be stale,
+        // and a drive that owes nothing skips classification (#6787).
+        walHead = 20;
         decision = FallOffLogDecision.SnapshotThenWal;
 
         Assert.ThrowsAsync<LeafProjectionStaleException>(() => grain.DriveStarvedCheckpointAsync());
@@ -127,10 +133,13 @@ public partial class BPlusLeafGrainTests
     {
         var staleFromNow = false;
 
+        // A prefix-lost WAL runs past the checkpoint: a drained one cannot be stale,
+        // and a drive that owes nothing skips classification (#6787).
         var (grain, state, _, _) = CreateLeafForCoverageRepair(
             persistedCheckpoint: -1L,
             walPartitions: 2,
             treeId: UniqueCoverageRepairTreeId("latched-hint-per-partition"),
+            walHead: () => staleFromNow ? 20 : 0,
             detectorDecisionForPartition: partition =>
                 staleFromNow && partition == 1
                     ? FallOffLogDecision.SnapshotThenWal
@@ -173,9 +182,12 @@ public partial class BPlusLeafGrainTests
     {
         var decision = FallOffLogDecision.TailReplay;
 
+        // A prefix-lost WAL runs past the checkpoint: a drained one cannot be stale,
+        // and a drive that owes nothing skips classification (#6787).
         var (grain, state, _, _) = CreateLeafForCoverageRepair(
             persistedCheckpoint: -1L,
             treeId: UniqueCoverageRepairTreeId("latched-hint-rearmed"),
+            walHead: () => decision == FallOffLogDecision.SnapshotThenWal ? 20 : 0,
             detectorDecision: () => decision);
 
         await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);

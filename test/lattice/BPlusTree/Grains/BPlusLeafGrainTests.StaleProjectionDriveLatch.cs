@@ -106,10 +106,12 @@ public partial class BPlusLeafGrainTests
         var treeId = UniqueCoverageRepairTreeId("stale-latch-direct");
         var decision = FallOffLogDecision.TailReplay;
         var staleClassifications = 0;
+        var walHead = 0L;
 
         var (grain, _, _, _) = CreateLeafForCoverageRepair(
             persistedCheckpoint: -1L,
             treeId: treeId,
+            walHead: () => walHead,
             detectorDecision: () =>
             {
                 if (decision == FallOffLogDecision.SnapshotThenWal)
@@ -123,6 +125,10 @@ public partial class BPlusLeafGrainTests
         await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
         SeedRow(grain);
         await ((ILeafProjection)grain).SetCheckpointOffsetAsync(4, CancellationToken.None);
+
+        // A prefix-lost WAL runs past the checkpoint: a drained one cannot be stale,
+        // and a drive that owes nothing skips classification (#6787).
+        walHead = 20;
         decision = FallOffLogDecision.SnapshotThenWal;
 
         Assert.ThrowsAsync<LeafProjectionStaleException>(
@@ -161,10 +167,12 @@ public partial class BPlusLeafGrainTests
         var treeId = UniqueCoverageRepairTreeId("stale-latch-rearm");
         var decision = FallOffLogDecision.TailReplay;
         var staleClassifications = 0;
+        var walHead = 0L;
 
         var (grain, _, _, _) = CreateLeafForCoverageRepair(
             persistedCheckpoint: -1L,
             treeId: treeId,
+            walHead: () => walHead,
             detectorDecision: () =>
             {
                 if (decision == FallOffLogDecision.SnapshotThenWal)
@@ -178,6 +186,10 @@ public partial class BPlusLeafGrainTests
         await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
         SeedRow(grain);
         await ((ILeafProjection)grain).SetCheckpointOffsetAsync(4, CancellationToken.None);
+
+        // A prefix-lost WAL runs past the checkpoint: a drained one cannot be stale,
+        // and a drive that owes nothing skips classification (#6787).
+        walHead = 20;
         decision = FallOffLogDecision.SnapshotThenWal;
 
         Assert.ThrowsAsync<LeafProjectionStaleException>(() => grain.DriveStarvedCheckpointAsync());
