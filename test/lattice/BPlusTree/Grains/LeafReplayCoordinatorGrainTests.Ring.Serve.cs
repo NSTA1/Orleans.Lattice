@@ -25,6 +25,9 @@ public partial class LeafReplayCoordinatorGrainTests
 
         public TaskCompletionSource? Gate { get; set; }
 
+        /// <summary>When set, every storage read throws it once released past <see cref="Gate"/>.</summary>
+        public Exception? Fault { get; set; }
+
         /// <summary>How many further storage reads hang until their token is cancelled, as a read stuck behind a lost silo does.</summary>
         public int HangingReads;
 
@@ -85,6 +88,8 @@ public partial class LeafReplayCoordinatorGrainTests
 
             if (Gate is { } gate)
                 await gate.Task;
+            if (Fault is { } fault)
+                throw fault;
             foreach (var entry in Entries.Where(e => e.Offset > fromExclusive).ToList())
                 yield return entry;
             await Task.Yield();
