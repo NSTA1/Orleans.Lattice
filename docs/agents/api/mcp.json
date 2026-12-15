@@ -10980,7 +10980,7 @@
         },
         {
           "name": "allowStrandingUnenrolledTrees",
-          "type": "boolean",
+          "type": "bool",
           "required": false,
           "notes": "Default false: draining an Online region is refused when a tenant tree not enrolled for replication would be stranded. Set true only to acknowledge that those trees lose their serving region."
         },
@@ -11020,7 +11020,7 @@
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantRegionAdmin.cs"
       },
       "concurrency": {
-        "rule": "The last-resident-region guard runs before the write and after the committed CRDT join. Added regions automatically advance Provisioning to Backfilling to Online only after every discovered tenant tree finishes bootstrap from an Online source, is unfenced and has no tenant_offline dead letters. Dropped regions automatically drain through Offline to Removed; an operator advance is an explicit data-in-place override.",
+        "rule": "The last-resident-region guard runs before the write and after the committed CRDT join. When the change drains an Online region, the stranded-tree guard also runs before the write and again on the committed record; a post-write refusal heals the removed regions back to their prior status before throwing. AllowStrandingUnenrolledTrees skips that guard. Added regions automatically advance Provisioning to Backfilling to Online only after every discovered tenant tree finishes bootstrap from an Online source, is unfenced and has no tenant_offline dead letters. Dropped regions automatically drain through Offline to Removed; an operator advance is an explicit data-in-place override.",
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantRegionAdmin.cs"
       },
       "sources": [
@@ -15411,7 +15411,7 @@
         "source": "src/lattice/BPlusTree/Grains/TreeDeletionGrain.cs#RecoverPhysicalAsync"
       },
       "concurrency": {
-        "rule": "Available within the soft-delete recovery window; on an aliased tree it recovers the live copy the delete pinned, and a live resized tree is not deleted, so recovering it is rejected.",
+        "rule": "Available within the soft-delete recovery window; on an aliased tree it recovers the live copy the delete pinned, and a live resized tree is not deleted, so recovering it is rejected. Accept-then-poll: a call can return a status with RecoverInProgress=true while the shard walk continues in the background; that is not a failure, and repeating the call (it joins the running recovery) or polling the deletion status until RecoverInProgress clears is safe.",
         "source": "src/lattice.api.abstractions/TreeAdmin/ILatticeTreeAdmin.cs#RecoverTreeAsync"
       },
       "sources": [

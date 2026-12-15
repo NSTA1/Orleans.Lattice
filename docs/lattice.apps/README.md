@@ -394,8 +394,8 @@ role, a binding names a group outside the installing tenant
 (`AppRoleBindingTenantMismatch`, reported ahead of any other compilation failure with
 the diagnostic code `role-binding-tenant-mismatch`), its UI requests a bridge grant
 that was never consented, or it has a tree ownership conflict - any rules left from an earlier
-activation are withdrawn; a replication, tree-provisioning or rule-write failure
-keeps the existing rules, so a retry is not an outage.
+activation are withdrawn; a replication, tree-provisioning or rule-write failure,
+or a transient `Saturated` or `TimedOut` failure, keeps the existing rules, so a retry is not an outage.
 
 **Disable** removes every rule the app owns and marks it `Disabled`; its trees and
 data stay in place, and their [replication](#replication-intent) keeps running.

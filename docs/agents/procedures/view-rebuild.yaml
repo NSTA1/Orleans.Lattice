@@ -51,7 +51,7 @@ failure_modes:
     effect: "No maintenance is performed."
     response: "Repair or recreate the view registration."
   - id: operation-runner-lost
-    signal: "Tracked view operation status becomes Failed after the accepting silo is lost or stops heartbeating."
+    signal: "Tracked view operation status becomes Failed after the accepting silo is lost, or stops heartbeating while its silo is no longer active or after cancellation was requested."
     effect: "The background rebuild or reconcile is not resumed."
     response: "Start a new tracked operation after confirming the previous status."
   - id: startup-declared-drop

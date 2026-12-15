@@ -101,7 +101,7 @@ failure_modes:
     effect: "The return value is not authoritative; the batch may have repaired leaves before the reply was lost."
     response: "Run the audit to learn the true state; re-running the repair is safe and cannot double-repair."
   - id: operation-runner-lost
-    signal: "Tracked operation status reads Failed after the accepting silo is lost or the operation stops heartbeating past its lease."
+    signal: "Tracked operation status reads Failed after the accepting silo is lost or the operation stops heartbeating past its lease while its silo is no longer active or after cancellation was requested."
     effect: "The pass is not resumed; leaves already repaired stay repaired."
     response: "Re-audit, then start a new tracked repair under a new operationId."
   - id: operation-id-conflict
