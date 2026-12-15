@@ -67,7 +67,8 @@ public partial class BPlusLeafGrainTests
         TimeSpan? driveBudget = null,
         Func<Task>? beforePinFlush = null,
         Action<string>? onCoordinatorLookup = null,
-        Action<long>? onDurablePinFlushed = null)
+        Action<long>? onDurablePinFlushed = null,
+        IReadOnlyList<ILeafReplayCoordinatorGrain>? partitionCoordinators = null)
     {
         var snapshotStub = snapshotStore ?? Substitute.For<ILeafSnapshotStorageGrain>();
         snapshotStub.LoadAsync(Arg.Any<CancellationToken>())
@@ -137,8 +138,11 @@ public partial class BPlusLeafGrainTests
         var grainFactory = Substitute.For<IGrainFactory>();
         grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(Arg.Any<string>()).Returns(call =>
         {
-            onCoordinatorLookup?.Invoke(call.ArgAt<string>(0));
-            return coordinator;
+            var key = call.ArgAt<string>(0);
+            onCoordinatorLookup?.Invoke(key);
+            return partitionCoordinators is null
+                ? coordinator
+                : partitionCoordinators[int.Parse(key[(key.LastIndexOf('/') + 1)..], System.Globalization.CultureInfo.InvariantCulture)];
         });
         grainFactory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(snapshotStub);
 

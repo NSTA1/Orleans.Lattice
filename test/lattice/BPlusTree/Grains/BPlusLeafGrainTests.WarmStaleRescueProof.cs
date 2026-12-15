@@ -12,7 +12,11 @@ public partial class BPlusLeafGrainTests
     [TestCase("second-partition-gap")]
     public async Task Warm_stale_rescue_requires_every_partition_to_be_proven(string scenario)
     {
+        // One WAL per partition, as production routes each partition to its own
+        // coordinator: only partition 1 grows after activation, so partition 0
+        // owes nothing and the drive skips classifying it (#6787).
         var wal = new GrowingWal();
+        var wal1 = new GrowingWal();
         var store = Substitute.For<ILeafSnapshotStorageGrain>();
         var detector = Substitute.For<ILatticeFallOffLogDetector>();
         var stale = false;
@@ -21,7 +25,8 @@ public partial class BPlusLeafGrainTests
             .Returns(call => Task.FromResult(stale && call.ArgAt<int>(1) == 1
                 ? FallOffLogDecision.SnapshotThenWal : FallOffLogDecision.TailReplay));
         var (grain, _, published, writes) =
-            CreateCoalescingLeafWithPinCapture(wal.Coordinator, detector, store, partitionCount: 2);
+            CreateCoalescingLeafWithPinCapture(wal.Coordinator, detector, store, partitionCount: 2,
+                partitionCoordinators: [wal.Coordinator, wal1.Coordinator]);
         if (scenario == "partial-snapshot")
             store.LoadAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<LeafSnapshotBlob?>(new()
             {
@@ -37,12 +42,13 @@ public partial class BPlusLeafGrainTests
             return Task.FromResult(LeafSnapshotSaveOutcome.Kept);
         });
         wal.GrowTo(3);
+        wal1.GrowTo(3);
         await ActivateAsync(grain);
         stale = true;
-        wal.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
-        var probes = 0;
-        wal.Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(_ =>
-            Task.FromResult(++probes == 2 && scenario == "second-partition-gap" ? 5L : 3L));
+        wal1.GrowTo(4); // A stale verdict needs a record the drained leaf still owes (#6787).
+        wal.Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(3L));
+        wal1.Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(
+            Task.FromResult(scenario == "second-partition-gap" ? 5L : 3L));
         writes.Clear();
         published.Clear();
         captured = null;
@@ -53,12 +59,15 @@ public partial class BPlusLeafGrainTests
             Assert.That(captured!.SnapshotOffsetsByPartition, Is.EqualTo(new[] { 3L, 3L }));
             Assert.That(published.Select(pin => pin.PublishedOffset), Is.All.EqualTo(3L));
             var (cold, _, _, _) =
-                CreateCoalescingLeafWithPinCapture(wal.Coordinator, detector, store, partitionCount: 2);
+                CreateCoalescingLeafWithPinCapture(wal.Coordinator, detector, store, partitionCount: 2,
+                    partitionCoordinators: [wal.Coordinator, wal1.Coordinator]);
             store.LoadAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<LeafSnapshotBlob?>(captured));
             stale = false;
             await ActivateAsync(cold);
-            Assert.That(cold.EntriesForTest.Keys, Is.EquivalentTo(new[] { "k1", "k2", "k3" }));
-            Assert.That(cold.GetCurrentCheckpointForPartition(1), Is.EqualTo(3L));
+            // The snapshot restores k1..k3; the cold replay starts at its offset 3
+            // and adds only the record partition 1 still owed.
+            Assert.That(cold.EntriesForTest.Keys, Is.EquivalentTo(new[] { "k1", "k2", "k3", "k4" }));
+            Assert.That(cold.GetCurrentCheckpointForPartition(1), Is.EqualTo(4L));
         }
         else
         {
