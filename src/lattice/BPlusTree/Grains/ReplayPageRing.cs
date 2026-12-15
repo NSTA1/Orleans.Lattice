@@ -185,15 +185,52 @@ internal sealed class ReplayPageRing
     }
 
     /// <summary>
+    /// Joins the fill whose window most closely precedes <paramref name="fromExclusive"/>
+    /// and is expected to read past it (issue #6806): one started from a lower offset,
+    /// within <paramref name="agingBoundTicks"/>, whose read ceiling lies above
+    /// <paramref name="fromExclusive"/> and whose budget would reach it were every
+    /// offset between occupied. Returns <see langword="null"/> when there is none. A
+    /// caller that joins must <see cref="LeaveFill"/> with the fill's own
+    /// <see cref="Fill.FromExclusive"/>, and must still check the page reaches past
+    /// its own low bound, since a sparse window can end the read short of it.
+    /// </summary>
+    public Fill? JoinCoveringFill(long fromExclusive, long now, long agingBoundTicks)
+    {
+        Fill? best = null;
+        foreach (var fill in _fills.Values)
+        {
+            if (fill.FromExclusive >= fromExclusive
+                || fill.ToInclusive <= fromExclusive
+                || fromExclusive - fill.FromExclusive >= fill.Budget
+                || now - fill.StartedAt > agingBoundTicks)
+            {
+                continue;
+            }
+
+            if (best is null || fill.FromExclusive > best.FromExclusive)
+                best = fill;
+        }
+
+        if (best is not null)
+            best.Waiters++;
+        return best;
+    }
+
+    /// <summary>
     /// Starts a fill from <paramref name="fromExclusive"/> on a token the fill
     /// owns, with the caller as its only waiter, and registers it so later
     /// requests from the same offset join it. The caller must
     /// <see cref="LeaveFill"/> once its wait ends.
     /// </summary>
-    public Fill StartFill(long fromExclusive, Func<CancellationToken, Task<ReplayPage?>> read, long now)
+    /// <param name="fromExclusive">The offset the fill reads after.</param>
+    /// <param name="read">The read, given the fill's own token.</param>
+    /// <param name="now">The <see cref="Stopwatch"/> timestamp the fill starts at.</param>
+    /// <param name="toInclusive">The highest offset the fill reads, for <see cref="JoinCoveringFill"/>.</param>
+    /// <param name="budget">The most entries the fill reads; 0 lets no request from a higher offset join it.</param>
+    public Fill StartFill(long fromExclusive, Func<CancellationToken, Task<ReplayPage?>> read, long now, long toInclusive = long.MaxValue, int budget = 0)
     {
         ArgumentNullException.ThrowIfNull(read);
-        var fill = new Fill(now);
+        var fill = new Fill(now) { FromExclusive = fromExclusive, ToInclusive = toInclusive, Budget = budget };
         fill.Task = read(fill.Cancellation.Token);
         if (!fill.Task.IsCompleted)
             _fills[fromExclusive] = fill;
@@ -244,6 +281,15 @@ internal sealed class ReplayPageRing
 
         /// <summary>The <see cref="Stopwatch"/> timestamp the fill started at.</summary>
         public long StartedAt { get; }
+
+        /// <summary>The offset the fill reads after; the key it is registered under.</summary>
+        public long FromExclusive { get; init; }
+
+        /// <summary>The highest offset the fill reads.</summary>
+        public long ToInclusive { get; init; } = long.MaxValue;
+
+        /// <summary>The most entries the fill reads.</summary>
+        public int Budget { get; init; }
 
         /// <summary>Cancels the read once every waiter has abandoned it.</summary>
         internal CancellationTokenSource Cancellation { get; } = new();
