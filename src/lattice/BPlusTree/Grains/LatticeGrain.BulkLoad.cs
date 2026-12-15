@@ -321,6 +321,12 @@ internal sealed partial class LatticeGrain
         ThrowIfSystemTree();
         ThrowIfProtectedView();
         cancellationToken.ThrowIfCancellationRequested();
+
+        // The budget runs from entry, not from acceptance: the caller's response
+        // timeout covers the whole call, so a slow accept (it registers the
+        // coordinator's keepalive reminder) must shorten the wait rather than
+        // add to it, and each poll is bounded by what is left (issue 6769).
+        var deadline = Environment.TickCount64 + (long)ResizeUndoWaitBudget.TotalMilliseconds;
         await EnforceWholeTreeAsync(LatticeOperation.TreeLifecycle, cancellationToken);
         var resize = grainFactory.GetGrain<ITreeResizeGrain>(TreeId);
 
@@ -335,10 +341,22 @@ internal sealed partial class LatticeGrain
             () => resize.RequestUndoAsync(),
             cancellationToken);
 
-        var deadline = Environment.TickCount64 + (long)ResizeUndoWaitBudget.TotalMilliseconds;
         while (true)
         {
-            var progress = await resize.GetUndoProgressAsync();
+            var remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0) return;
+
+            ResizeUndoProgress progress;
+            try
+            {
+                progress = await resize.GetUndoProgressAsync()
+                    .WaitAsync(TimeSpan.FromMilliseconds(remaining), cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                return;
+            }
+
             if (!progress.Pending)
             {
                 if (string.Equals(progress.FailedOperationId, operationId, StringComparison.Ordinal))
@@ -346,8 +364,11 @@ internal sealed partial class LatticeGrain
                 return;
             }
 
-            if (Environment.TickCount64 >= deadline) return;
-            await Task.Delay(ResizeUndoPollInterval, cancellationToken);
+            remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0) return;
+            await Task.Delay(
+                TimeSpan.FromMilliseconds(Math.Min(remaining, (long)ResizeUndoPollInterval.TotalMilliseconds)),
+                cancellationToken);
         }
     }
 
