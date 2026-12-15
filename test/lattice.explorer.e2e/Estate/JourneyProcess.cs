@@ -93,8 +93,6 @@ internal sealed class JourneyProcess : IAsyncDisposable
         }
 
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
-        process.OutputDataReceived += (_, line) => Write("out", line.Data);
-        process.ErrorDataReceived += (_, line) => Write("err", line.Data);
 
         lock (_gate)
         {
@@ -107,8 +105,7 @@ internal sealed class JourneyProcess : IAsyncDisposable
             Write("harness", $"--- start #{_starts}: dotnet {Path.GetFileName(_dll)} ---");
             _process?.Dispose();
             process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
+            JourneyOutputPump.Start(process, Name, line => Write("out", line), line => Write("err", line));
             _process = process;
         }
 
