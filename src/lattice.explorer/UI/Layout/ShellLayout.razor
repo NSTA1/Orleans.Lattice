@@ -172,9 +172,14 @@
         }
         else if (GatedArea is { } area)
         {
-            @if (!_location.CurrentLoaded && area.OpensWhileUncheckedAt(_location.Address))
+            @* The page renders from this one place whichever gate let it open, so a probe that answers while it is on screen never rebuilds it and loses what the user was doing (#6784). *@
+            @if (OpensPage(area, out var showsNotice))
             {
-                @* A page that gates itself does not wait for the area-wide probe to answer either: on a busy cluster that wait is the probe's whole time box (#6735). *@
+                @if (showsNotice)
+                {
+                    @* A page that gates itself on its own object opens while the area-wide probe is unanswered (#6708). *@
+                    <AreaRecheckNotice />
+                }
                 @TenantBody
             }
             else if (!_location.CurrentLoaded)
@@ -185,26 +190,16 @@
             {
                 <NotFoundPage />
             }
-            else if (entry.IsUnchecked && area.OpensWhileUncheckedAt(_location.Address))
-            {
-                @* A page that gates itself on its own object opens while the area-wide probe is unanswered (#6708). *@
-                <AreaRecheckNotice />
-                @TenantBody
-            }
             else if (entry.IsUnchecked)
             {
                 <h1 class="lt-shell-page-title">@area.DisplayName</h1>
                 <LtEmptyState Title="Could not be checked" HeadingLevel="2">@entry.Availability.Reason</LtEmptyState>
                 <AreaRecheckNotice />
             }
-            else if (!entry.IsVisible)
+            else
             {
                 <h1 class="lt-shell-page-title">@area.DisplayName</h1>
                 <LtEmptyState Title="Not available" HeadingLevel="2">@entry.Availability.Reason</LtEmptyState>
-            }
-            else
-            {
-                @TenantBody
             }
         }
         else

@@ -127,6 +127,55 @@ public sealed class ShellLayoutUncheckedAreaTests : ShellLayoutTestContext
         });
     }
 
+    [Test]
+    public void A_page_open_beneath_the_notice_is_kept_when_the_probe_answers()
+    {
+        AddFaultingArea(opensWhileUnchecked: address => address.Path.Count > 0);
+        Navigation.NavigateTo("access/orders");
+
+        var cut = Render<ShellLayout>(parameters => parameters.Add(
+            layout => layout.Body,
+            builder =>
+            {
+                builder.OpenComponent<StatefulPage>(0);
+                builder.CloseComponent();
+            }));
+
+        string? instance = null;
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("main [data-lt-area-recheck]"), Has.Count.EqualTo(1));
+            instance = cut.Find("main #page-body").GetAttribute("data-instance");
+        });
+
+        _fault = null;
+        cut.Find("main [data-lt-area-recheck] button").Click();
+
+        cut.WaitUntil(() =>
+        {
+            Assert.That(cut.FindAll("[data-lt-area-recheck]"), Is.Empty);
+            Assert.That(
+                cut.Find("main #page-body").GetAttribute("data-instance"),
+                Is.EqualTo(instance),
+                "the probe answering does not rebuild the page and lose what it holds (#6784)");
+        });
+    }
+
+    /// <summary>A page that marks which instance of it rendered.</summary>
+    public sealed class StatefulPage : Microsoft.AspNetCore.Components.ComponentBase
+    {
+        private readonly string _instance = Guid.NewGuid().ToString("N");
+
+        /// <inheritdoc />
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+        {
+            builder.OpenElement(0, "p");
+            builder.AddAttribute(1, "id", "page-body");
+            builder.AddAttribute(2, "data-instance", _instance);
+            builder.CloseElement();
+        }
+    }
+
     private void AddFaultingArea(Func<Orleans.Lattice.Explorer.UI.Navigation.Address.ExplorerAddress, bool>? opensWhileUnchecked = null) =>
         AddArea(new FakeArea("access", "Access", 1)
         {

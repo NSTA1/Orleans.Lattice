@@ -167,6 +167,31 @@ public partial class ShellLayout : IAsyncDisposable
 
     private IExplorerArea? GatedArea => Directory.Find(_location.Address.Area);
 
+    // Whether the gated area's page renders, and whether the recheck notice stands
+    // above it. A page that gates itself on its own object neither waits for the
+    // area-wide probe (#6735) nor stays closed while it is unanswered (#6708).
+    private bool OpensPage(IExplorerArea area, out bool showsNotice)
+    {
+        showsNotice = false;
+        if (!_location.CurrentLoaded)
+        {
+            return area.OpensWhileUncheckedAt(_location.Address);
+        }
+
+        if (_location.CurrentEntry is not { } entry)
+        {
+            return false;
+        }
+
+        if (entry.IsUnchecked)
+        {
+            showsNotice = area.OpensWhileUncheckedAt(_location.Address);
+            return showsNotice;
+        }
+
+        return entry.IsVisible;
+    }
+
     /// <summary>What a signed-in caller is told when their tenant could not be established.</summary>
     internal const string TenantUnresolvedReason =
         "Your tenant could not be established, so nothing scoped to a tenant is shown. Reload the page or sign in again to retry.";
