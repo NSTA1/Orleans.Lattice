@@ -443,13 +443,21 @@ ActivationLoss ==
 (* be seen, so its offset may be reissued. The TAIL commit fence then    *)
 (* keeps the reissue and the call from both landing: whichever commits   *)
 (* second finds TAIL moved and is refused (issue #5810).                 *)
+(* Resync does not wait for a flush still in flight either: a predecessor  *)
+(* of the failed batch is not awaited (its own failure handler would await *)
+(* this one), and may land after the tail read or still be writing when   *)
+(* the allocator is re-seeded. The re-seed starts above every in-flight    *)
+(* offset too (InFlightPredecessorEndLocked, issue #6342). Cross-silo, the *)
+(* re-seed still waits for the in-flight flushes: the fence's generation  *)
+(* moves on at the tail read, and the flag abstraction cannot tell a flush *)
+(* claimed before the read from one claimed after it.                     *)
 (***************************************************************************)
 ReseedNext == Max({RecoveredNext} \cup {o + 1 : o \in orphans \ hidden})
 
 Resync ==
     /\ resyncing = "resync"
-    /\ inflight = {}
-    /\ next' = ReseedNext
+    /\ WithCrossSiloMove => inflight = {}
+    /\ next' = Max({ReseedNext} \cup {o + 1 : o \in inflight})
     /\ resyncing' = "no"
     /\ UNCHANGED <<inflight, occ, tail, acked, orphans, hidden>>
     \* The re-seed's reconcile reads TAIL with its ETag (a refused conditional
