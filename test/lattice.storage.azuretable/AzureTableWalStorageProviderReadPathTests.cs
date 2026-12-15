@@ -492,6 +492,75 @@ public class AzureTableWalStorageProviderReadPathTests
     }
 
     [Test]
+    public async Task GetRetainedByteSizeAsync_repeated_reads_scan_the_manifest_once()
+    {
+        // Issue #6762: the GC sample and the shard's retained read each ask on
+        // every pass, and a full manifest scan per call saturated the table.
+        var (provider, table) = CreateProvider();
+        await using var _ = provider;
+
+        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None);
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+
+        var scans = CountFullManifestScans(table);
+        var first = await provider.GetRetainedByteSizeAsync(TreeId, ShardIndex, CancellationToken.None);
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.That(await provider.GetRetainedByteSizeAsync(TreeId, ShardIndex, CancellationToken.None), Is.EqualTo(first));
+        }
+
+        Assert.That(scans(), Is.EqualTo(1), "a fresh measured figure must be served without rescanning the manifest");
+    }
+
+    [Test]
+    public async Task GetRetainedByteSizeAsync_cached_figure_follows_own_appends_and_trims_exactly()
+    {
+        var (provider, table) = CreateProvider();
+        await using var _ = provider;
+
+        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None);
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+        await provider.GetRetainedByteSizeAsync(TreeId, ShardIndex, CancellationToken.None);
+
+        var scans = CountFullManifestScans(table);
+        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(3, 3), CancellationToken.None);
+        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+
+        Assert.That(
+            await provider.GetRetainedByteSizeAsync(TreeId, ShardIndex, CancellationToken.None),
+            Is.EqualTo(ManifestPayloadBytes(table)),
+            "a commit this instance landed is added to the cached figure");
+        Assert.That(scans(), Is.Zero, "an own commit is accounted without a rescan");
+
+        await provider.TrimAsync(TreeId, ShardIndex, 2L, CancellationToken.None);
+
+        Assert.That(
+            await provider.GetRetainedByteSizeAsync(TreeId, ShardIndex, CancellationToken.None),
+            Is.EqualTo(ManifestPayloadBytes(table)),
+            "a trim drops the cached figure, so the next read measures the surviving rows");
+    }
+
+    private static long ManifestPayloadBytes(InMemoryWalTable table) =>
+        table.Snapshot()
+            .Where(r => r.RowKey.StartsWith(AzureTableWalStorageProvider.ManifestRowKeyPrefix, StringComparison.Ordinal)
+                && r.RowKey != AzureTableWalStorageProvider.TailRowKey)
+            .Sum(r => r.PayloadBytes);
+
+    private static Func<int> CountFullManifestScans(InMemoryWalTable table)
+    {
+        var count = 0;
+        var fullScan = $"RowKey ge '{AzureTableWalStorageProvider.ManifestRowKeyPrefix}' and RowKey lt '{AzureTableWalStorageProvider.TailRowKey}'";
+        table.BeforeQuery = filter =>
+        {
+            if (filter.EndsWith(fullScan, StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref count);
+            }
+        };
+        return () => Volatile.Read(ref count);
+    }
+
+    [Test]
     public void Read_methods_reject_a_null_treeId()
     {
         var (provider, _) = CreateProvider();
