@@ -195,9 +195,13 @@ public partial class WalShardGrainTests
         await grain.AppendAsync(MakeEntry("a"), CancellationToken.None);
         await grain.AppendAsync(MakeEntry("b"), CancellationToken.None);
         await grain.AppendAsync(MakeEntry("c"), CancellationToken.None);
+
+        // A fresh activation has an empty tail read cache, so the backlog
+        // can only come from storage.
+        var cold = await CreateGrainAsync(provider);
         provider.ReadCount = 0;
 
-        var page = await grain.ReadShippingAsync(1L, 256, CancellationToken.None);
+        var page = await cold.ReadShippingAsync(1L, 256, CancellationToken.None);
 
         Assert.That(provider.ReadCount, Is.GreaterThan(0));
         Assert.That(page.Entries.Count, Is.EqualTo(2));
@@ -267,9 +271,13 @@ public partial class WalShardGrainTests
         await grain.AppendAsync(MakeEntry("a"), CancellationToken.None);
         await grain.AppendAsync(MakeEntry("b"), CancellationToken.None);
         await grain.AppendAsync(MakeEntry("c"), CancellationToken.None);
+
+        // A fresh activation has an empty tail read cache, so the backlog
+        // can only come from storage.
+        var cold = await CreateGrainAsync(provider);
         provider.ReadCount = 0;
 
-        var page = await grain.ReadAsync(1L, 256, CancellationToken.None);
+        var page = await cold.ReadAsync(1L, 256, CancellationToken.None);
 
         Assert.That(provider.ReadCount, Is.GreaterThan(0));
         Assert.That(page.Entries.Count, Is.EqualTo(2));

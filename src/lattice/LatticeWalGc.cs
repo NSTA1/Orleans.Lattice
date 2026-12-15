@@ -648,6 +648,28 @@ public sealed class LatticeWalGc(
         Func<long, Task>? ForcedTrimHold(int partition)
             => consumerOffsetFloors is null ? null : lastEligible => RecordForcedTrimHoldsAsync(treeName, partitions, partition, lastEligible, consumerRead);
 
+        // The WAL shard grain's tail read cache must stop serving an offset
+        // before storage drops it, or a cached read would hide the fall-off
+        // every offset consumer relies on to detect a trimmed gap (#6777).
+        Func<long, Task>? BeforeTrim(int partition)
+        {
+            var forced = ForcedTrimHold(partition);
+            if (GrainFactory is not { } factory)
+            {
+                return forced;
+            }
+
+            return async lastEligible =>
+            {
+                await factory.GetGrain<IWalShardGrain>($"{treeName}/{partition}")
+                    .NoteTrimPendingAsync(lastEligible, cancellationToken).ConfigureAwait(false);
+                if (forced is not null)
+                {
+                    await forced(lastEligible).ConfigureAwait(false);
+                }
+            };
+        }
+
         // Durability hold budget (issue #3300), decided once per pass against
         // the pre-trim footprint sampled above, exactly as the byte-pressure
         // trigger is.
@@ -754,7 +776,7 @@ public sealed class LatticeWalGc(
                     tenantTag);
             }
 
-            var shardScan = await TrimShardAsync(partitionProvider, treeName, partition, PartitionCursor(partition), PartitionTtlCeiling(partition), causalStable, blockedFloor, partitionOffsetFloor, PartitionOffsetAdmission(partition), ConsumerOffsetFloor(partition), holdHasBudget, trimHeadBounds[partition], cancellationToken, ForcedTrimHold(partition)).ConfigureAwait(false);
+            var shardScan = await TrimShardAsync(partitionProvider, treeName, partition, PartitionCursor(partition), PartitionTtlCeiling(partition), causalStable, blockedFloor, partitionOffsetFloor, PartitionOffsetAdmission(partition), ConsumerOffsetFloor(partition), holdHasBudget, trimHeadBounds[partition], cancellationToken, BeforeTrim(partition)).ConfigureAwait(false);
             totalTrimmed += shardScan.EligibleCount;
             retainedBacklog |= IsRetentionStop(shardScan.StopReason);
             RecordTrimStop(treeName, partition, shardScan.StopReason);

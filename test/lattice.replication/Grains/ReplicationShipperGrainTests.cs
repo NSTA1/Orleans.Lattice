@@ -255,6 +255,9 @@ public partial class ReplicationShipperGrainTests
             return GetTrimWatermarkAsync(cancellationToken);
         }
 
+        public Task NoteTrimPendingAsync(long trimmedThrough, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+
         /// <summary>
         /// Models a stale cached trim watermark above the stored trim point
         /// (issue #6036): a shipping read never returns a sequence at or below
