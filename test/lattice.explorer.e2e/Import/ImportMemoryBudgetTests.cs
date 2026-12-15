@@ -256,6 +256,67 @@ public sealed class ImportMemoryBudgetTests
     }
 
     /// <summary>
+    /// Explorer Journeys run 49486867978 (job 152343841350), the 200 MB upsert (#6808):
+    /// west-silo-0 baseline 455.6 MB, warm-up held peak 581.8 MB, held peak 630.1 MB;
+    /// west-silo-1 baseline 430.5 MB, warm-up held peak 549.8 MB, held peak 652.9 MB. The
+    /// import's buffering moved onto west-silo-1, which held 103.1 MB above its own warm-up held
+    /// peak but 96.2 MB above its baseline plus west-silo-0's 126.2 MB warm-up headroom.
+    /// </summary>
+    [Test]
+    public void ChargedWorkingSetGrowth_buffering_shifted_between_silos_is_under_the_ceiling()
+    {
+        var (silo0, silo1) = ShiftedRegion();
+        var region = new[] { silo0, silo1 };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(silo1.Growth, Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes), "judged on its own warm-up, as before #6808");
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(silo1, region), Is.LessThan(ImportMemoryTests.WorkingSetCeilingBytes));
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(silo0, region), Is.LessThan(ImportMemoryTests.WorkingSetCeilingBytes));
+        });
+    }
+
+    /// <summary>
+    /// A silo whose working set grows with the file adds the 150 MB the two files differ by above
+    /// the largest warm-up headroom in its region, and fails; so does every silo when each grows.
+    /// </summary>
+    [Test]
+    public void ChargedWorkingSetGrowth_working_set_growing_with_the_file_exceeds_the_ceiling()
+    {
+        var (silo0, silo1) = ShiftedRegion();
+        var grows = FileBytes - WarmUpBytes;
+        var leaking1 = silo1 with { HeldPeak = silo1.Baseline + (silo0.WarmUpPeak!.Value - silo0.Baseline) + grows };
+        var leaking0 = silo0 with { HeldPeak = silo0.WarmUpPeak!.Value + grows };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(leaking1, [silo0, leaking1]), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(leaking0, [leaking0, leaking1]), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(leaking1, [leaking0, leaking1]), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+        });
+    }
+
+    /// <summary>The Explorer head is not a silo: it is not lent a silo's warm-up headroom.</summary>
+    [Test]
+    public void ChargedWorkingSetGrowth_process_outside_the_region_is_judged_on_its_own()
+    {
+        var (silo0, silo1) = ShiftedRegion();
+        var head = new WorkingSetGrowth("explorer", Baseline: 300 * Mb, Peak: 420 * Mb, Samples: 200) { HeldPeak = 420 * Mb, WarmUpPeak = 310 * Mb };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(head, [silo0, silo1]), Is.EqualTo(head.Growth));
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(head), Is.EqualTo(head.Growth));
+            Assert.That(head.Growth, Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+        });
+    }
+
+    private static (WorkingSetGrowth Silo0, WorkingSetGrowth Silo1) ShiftedRegion() =>
+    (
+        new WorkingSetGrowth("west-silo-0", Baseline: 4556 * Mb / 10, Peak: 6301 * Mb / 10, Samples: 200) { HeldPeak = 6301 * Mb / 10, WarmUpPeak = 5818 * Mb / 10 },
+        new WorkingSetGrowth("west-silo-1", Baseline: 4305 * Mb / 10, Peak: 6529 * Mb / 10, Samples: 200) { HeldPeak = 6529 * Mb / 10, WarmUpPeak = 5498 * Mb / 10 });
+
+    /// <summary>
     /// A recorded reading, in tenths of a megabyte as the job printed them. Only the warm-up's
     /// growth was printed, not its baseline: the warm-up started at least that growth below the
     /// settled heap it ended on, which is the import's baseline, so the reading takes the

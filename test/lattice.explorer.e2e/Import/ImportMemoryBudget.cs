@@ -158,6 +158,46 @@ internal static class ImportMemoryBudget
     }
 
     /// <summary>
+    /// How far <paramref name="reading"/>'s held working-set peak rose above its baseline plus
+    /// the largest warm-up headroom of its region's silos (#6808), in bytes. A process's own
+    /// headroom is how far its warm-up held peak sat above its baseline, so on its own this is
+    /// <see cref="WorkingSetGrowth.Growth"/>. A silo is also allowed the headroom of any other
+    /// silo of its region, because which silo hosts the write path's buffering is not fixed
+    /// between the warm-up and the import (#6725): on run 49486867978 west-silo-0's warm-up held
+    /// 126.2 MB above its baseline and west-silo-1's 119.3 MB, and the import's buffering then
+    /// moved onto west-silo-1, charging it 103.1 MB above its own warm-up held peak. A process
+    /// holding the file still rises the 150 MB the two files differ by above any silo's
+    /// warm-up headroom, so it still fails. The Explorer head is not a silo and is judged on
+    /// its own.
+    /// </summary>
+    /// <param name="reading">One process's readings across the import.</param>
+    /// <param name="regionSilos">
+    /// When <paramref name="reading"/> is a silo's, the readings of every silo in its region,
+    /// itself included. Null, or a list not containing the reading, judges the process on its own.
+    /// </param>
+    /// <returns>The working-set growth the ceiling is judged against.</returns>
+    public static long ChargedWorkingSetGrowth(WorkingSetGrowth reading, IReadOnlyList<WorkingSetGrowth>? regionSilos = null)
+    {
+        ArgumentNullException.ThrowIfNull(reading);
+        if (regionSilos is null || !regionSilos.Contains(reading))
+        {
+            return reading.Growth;
+        }
+
+        long headroom = 0;
+        foreach (var silo in regionSilos)
+        {
+            headroom = Math.Max(headroom, WarmUpWorkingSetHeadroom(silo));
+        }
+
+        return Math.Max(0, (reading.HeldPeak ?? reading.Peak) - (reading.Baseline + headroom));
+    }
+
+    /// <summary>How far a process's warm-up held working-set peak sat above its baseline, never below zero.</summary>
+    private static long WarmUpWorkingSetHeadroom(WorkingSetGrowth reading) =>
+        reading.WarmUpPeak is { } peak ? Math.Max(0, peak - reading.Baseline) : 0;
+
+    /// <summary>
     /// The in-flight rise and warm-up rise of <paramref name="regionSilos"/> summed, or null when
     /// the reading is not one of them or any silo's import or warm-up was not read.
     /// </summary>

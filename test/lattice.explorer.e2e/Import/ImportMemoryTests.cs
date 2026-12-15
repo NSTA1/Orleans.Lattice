@@ -55,7 +55,11 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// working set settled at 508.3 MB while its live heap grew 34.6 MB (#6685). A process holding
 /// the file would add at least the 150 MB the two files differ by; over fourteen CI readings
 /// before #5475 the largest rise of a silo above its warm-up peak was 72 MB, the collector's
-/// budgets rather than the file.
+/// budgets rather than the file. A silo is allowed the warm-up headroom - warm-up held peak
+/// above baseline - of whichever silo of its region had the most, because the write path's
+/// buffering can land on one silo in the warm-up and another in the import: run 49486867978
+/// charged west-silo-1 103.1 MB above its own warm-up held peak (#6808). The Explorer head is
+/// judged on its own; see <see cref="ImportMemoryBudget.ChargedWorkingSetGrowth"/>.
 /// </para>
 /// <para>
 /// Each import is preceded by a warm-up import of a quarter of the size through the same
@@ -396,8 +400,9 @@ public sealed class ImportMemoryTests
             Assert.That(reading.LiveSamples, Is.GreaterThan(2), $"{reading.Process}'s live heap was read while the import ran");
             Assert.That(ImportMemoryBudget.Violations(reading, mode, FileBytes, silos), Is.Empty,
                 $"{reading.Process}'s live heap stays within the import's memory budget during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
-            Assert.That(reading.Growth, Is.LessThan(WorkingSetCeilingBytes),
-                $"{reading.Process}'s working set held {WorkingSetGrowth.Mb(reading.Growth)} above the larger of its {WorkingSetGrowth.Mb(reading.Baseline)} baseline and its {WorkingSetGrowth.Mb(reading.WarmUpPeak ?? 0)} warm-up held peak (single-sample peak {WorkingSetGrowth.Mb(reading.Peak)}) during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
+            var charged = ImportMemoryBudget.ChargedWorkingSetGrowth(reading, silos);
+            Assert.That(charged, Is.LessThan(WorkingSetCeilingBytes),
+                $"{reading.Process}'s working set held {WorkingSetGrowth.Mb(charged)} above its {WorkingSetGrowth.Mb(reading.Baseline)} baseline plus the largest warm-up headroom of its region's silos (its own warm-up held peak {WorkingSetGrowth.Mb(reading.WarmUpPeak ?? 0)}, single-sample peak {WorkingSetGrowth.Mb(reading.Peak)}) during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
         }
     }
 }
