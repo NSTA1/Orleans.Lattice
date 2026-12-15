@@ -2354,7 +2354,7 @@
       "errors": [
         {
           "error_id": "permission-denied",
-          "condition": "Active tenant assertion is not valid for the caller."
+          "condition": "The asserted active tenant was refused for the caller: it is unregistered or not active, or the caller is not an admitted member of it. Unlike get-current-tenant, a Suspended tenant is refused even for its admitted members. A caller with no asserted tenant resolves to the reserved default tenant and is not refused."
         }
       ],
       "retry": {
