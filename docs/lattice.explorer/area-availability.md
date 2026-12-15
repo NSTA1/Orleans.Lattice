@@ -18,7 +18,7 @@ cluster: may this caller see you, now?
 |---|---|---|
 | Visible | A normal stop, optionally with a short badge such as a count. | The area's page. |
 | Unavailable | A demoted stop showing a one-sentence reason, such as "Sign in to administer access on this cluster." | The area's name and the same reason under "Not available". |
-| Not checked | A demoted stop reading "Could not be checked: the cluster did not answer.", with a **Check again** button. | The area's name and the same sentence under "Could not be checked", with **Check again**. |
+| Not checked | A demoted stop reading "Could not be checked: the cluster did not answer.", with a **Check again** button. | The area's name and the same sentence under "Could not be checked", with **Check again**. Data pages and Schema tree pages open instead, under a recheck notice (see [Failing closed](#failing-closed)). |
 | Hidden | No stop at all. | The not-found page, exactly as for an address that does not exist. |
 
 **Unavailable** is for something you can act on or wait out: you are not signed
@@ -51,7 +51,13 @@ An area that cannot prove you may see it is not opened.
   connection settings and sign-in have loaded, so no probe runs as the wrong
   caller. Until then the content region shows a loading skeleton.
 - **No page before the answer.** An area's page renders only after its area has
-  answered Visible for the current navigation.
+  answered Visible for the current navigation. The page you opened waits only
+  for its own area's answer, not for every area's. Two kinds of page check
+  their own object and so do not wait: every Data page, and a Schema tree's
+  page (the Schema directory still waits). They open before the area answers,
+  and while it is not checked they open under a status line saying that some
+  areas could not be checked, with **Check again**; each still offers an action
+  only once its own check admits it.
 - **Asked again when things change.** The spine asks again on every navigation,
   and whenever sign-in, the connection or the connection settings change. Areas
   remember an answer for the current caller, so this stays cheap, and ask afresh
@@ -64,9 +70,9 @@ it did not answer at all - for example while a silo is leaving the cluster and
 the grain activations it held are being moved. The two need opposite handling,
 so the Explorer reads the gRPC status code of the failure rather than guessing.
 
-- **Transient.** `Unavailable`, `Internal`, `DeadlineExceeded` and `Aborted`,
-  a transport failure with no status (a reset connection, a timeout), and no
-  answer within the three-second bound. The question is still open.
+- **Transient.** `Unavailable`, `Internal`, `DeadlineExceeded`, `Aborted` and
+  `ResourceExhausted`, a transport failure with no status (a reset connection, a
+  timeout), and no answer within the three-second bound. The question is still open.
 - **Definite.** A denial (`PermissionDenied`, `Unauthenticated`, or a refusal
   anywhere in the fault), a facade the cluster does not serve (`Unimplemented`),
   and any fault the Explorer does not recognise. These hide the area as before.
@@ -75,9 +81,12 @@ so the Explorer reads the gRPC status code of the failure rather than guessing.
 After a transient fault the Explorer:
 
 - **Keeps the area listed.** With no earlier answer for you, the area is shown
-  as not checked, which cannot be opened. If this circuit already had a shown
+  as not checked, which cannot be opened (except the pages described under
+  [Failing closed](#failing-closed)). If this circuit already had a Visible
   answer for you, that answer is kept and marked stale ("Last known: not
-  rechecked yet."), so an area you were using a moment ago stays usable. An area
+  rechecked yet."), so an area you were using a moment ago stays usable. An
+  earlier Unavailable answer is not reused: the area is shown as not checked
+  until a check answers. An area
   that was hidden from you stays hidden: a fault never reveals one.
 - **Checks again on its own,** after 2, 4, 8, 16, 30 and 60 seconds, and stops
   there. A definite answer ends the rechecks at once.
@@ -111,7 +120,7 @@ against a placeholder name that is never read or written.
 
 | Area | Hidden when | Unavailable when |
 |---|---|---|
-| Data | No state-API reader is available, or the caller is refused the catalogue. | Before a catalogue is loaded, a disconnected endpoint or another catalogue-read failure is Unavailable with a reason. A successfully loaded catalogue is memoized for the current caller and endpoint and can keep the area Visible until that memo is invalidated or refreshed. |
+| Data | No state-API reader is available, or the caller is refused the catalogue. | Before a catalogue is loaded, an unconfigured connection or one that needs a sign-in, or a catalogue-read failure that is not transient, is Unavailable with a reason. A catalogue read the cluster did not answer is not checked, and is not remembered. A successfully loaded catalogue is memoized for the current caller and endpoint and can keep the area Visible until that memo is invalidated or refreshed. |
 | Apps | The caller has neither a workspace, catalogue access nor permission to list installed apps, and every probe that failed failed definitely. | Never. A capability probe the cluster did not answer leaves an area that shows nothing not checked, and is not remembered. |
 | Access | Neither cluster access administration nor delegated tenant access administration is served, or the caller is signed in and admitted by neither probe. | An anonymous caller is refused by the cluster-wide access probe: "Sign in to administer access on this cluster." A cluster probe the cluster did not answer is not checked, and is not remembered. |
 | Schema | The schema facade is not served, a signed-in caller holds no schema capability, or the probe faults definitely. | An anonymous caller holds no schema capability: "Sign in to manage schema on this cluster." A probe the cluster did not answer is not checked. |
@@ -119,7 +128,7 @@ against a placeholder name that is never read or written.
 | Replication | Neither replication facade is served, or neither the peer status read nor a replication configuration with at least one tree admits the caller, and neither read met a transient fault. | Never. When neither read admits and either one met no answer, the area is not checked, and that read is not reused. |
 | Backups | The backup control facade is not served, or the probe faults definitely. | The caller cannot list backups: "You do not hold a backup grant on this cluster. Ask an administrator for one." A probe the cluster did not answer is not checked. |
 | Telemetry | The telemetry catalogue read fails definitely. | Never. A catalogue read the cluster did not answer is not checked, and is read again on the next ask. |
-| Cluster | The tree administration facade is not registered, or the caller is refused the cluster-wide storage summary and holds no tree-lifecycle or tree-admin grant on any of the first 64 trees the catalogue lists. | The Explorer is disconnected, the cluster does not serve tree administration, or the probe did not answer. |
+| Cluster | The tree administration facade is not registered, or the caller is refused the cluster-wide storage summary and holds no tree-lifecycle or tree-admin grant on any of the first 64 trees the catalogue lists. | The Explorer is disconnected, the cluster does not serve tree administration, or the probe fails with a fault that is neither a refusal nor transient ("The cluster did not answer. Try again in a moment."). A probe the cluster did not answer, or a tree-grant check that has not answered yet, is not checked, and is not remembered. |
 
 The areas themselves are described in [The Explorer areas](areas.md).
 

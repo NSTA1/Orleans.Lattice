@@ -282,9 +282,12 @@ tenants in the same way.
 
 The switcher is absent, not disabled, unless every condition holds: you are
 signed in, tenancy is on for you, the operator-gated switcher proves you may
-switch, and there are at least two tenants to choose between. Any fault reads as
-"not offered". Its list is the same reachable-tenant list as the `t/` completions
-and the Tenancy directory, so for an operator it includes the reserved `default`
+switch, and there are at least two tenants to choose between. A fault reading the
+offer keeps the offer already read for the same caller and tenant (or none), so a
+transient fault never closes an open list, and the switch itself stays
+fail-closed. An offer that changes while the panel is open is shown once it
+closes; a withdrawn offer closes the panel. Its list is the same reachable-tenant
+list as the `t/` completions and the Tenancy directory, so for an operator it includes the reserved `default`
 tenant. It is read again on every navigation, so a sign-in, a sign-out or a new
 identity never shows the previous caller's tenants.
 
@@ -293,7 +296,9 @@ tenant-scoped address you go to the same address re-rooted at the chosen tenant,
 and a refusal redirects back with the usual warning. At a cluster-wide address,
 such as an Access page, you stay where you are while the tenant changes, and the
 Explorer announces "Scoped to tenant {tenant}." or, on a refusal, shows a warning
-toast saying it can't scope to that tenant.
+toast saying it can't scope to that tenant. Choosing `default` where the
+re-rooted address is not tenant-scoped (`/t/default/tenancy`, which canonicalises
+to `/tenancy`) switches in place in the same way and then moves to that address.
 
 ## Pickers
 

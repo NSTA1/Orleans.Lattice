@@ -85,6 +85,13 @@ It is idempotent, and shares the same high-privilege, fail-closed Restore grant 
 the rebuild. Scrubbing keeps a dead backup from ever being listed or offered as an
 incremental base or restore point only to fail later.
 
+A catalog walk that times out (a `TimeoutException`, for example while a catalog
+leaf replays its WAL) or is refused under saturation (a
+`LatticeSaturatedException`) does not fail the scrub at once: the walk restarts
+after a growing backoff and skips the rows it has already probed, up to five
+attempts in total. Only when those attempts are exhausted, or the scrub is
+cancelled, does the fault surface.
+
 ### Cold restore into a fresh cluster
 
 `StartColdRestoreAsync` on the backup operations facade is the operator-facing acid test that a backup is genuinely useful after cluster
