@@ -62,48 +62,8 @@ on:
       - '.github/workflows/run-playwright-install.py'
       - '.github/workflows/playwright_apt_mirrors.py'
 
-  # Integration-branch lane, mirroring ci.yml's push trigger (#2972). A pull
-  # request INTO a bucket was gated; the bucket itself was not, so its combined
-  # state went unevaluated until the epic's single pull request into `main`.
-  #
-  # ADVISORY, AND MUST NEVER BECOME BRANCH PROTECTION - the same constraint
-  # ci.yml states at length. A bucket exists so members merge in any order
-  # without invalidating each other.
-  #
-  # DISCLOSED LIMIT, because it is narrower than it looks: GitHub evaluates a
-  # `paths:` filter on a push against the PUSH diff, which on a bucket is the
-  # one member that just merged - not the bucket against `main`. So this lane
-  # runs on a push only when THAT merge touched Explorer UI files, and a bucket
-  # carrying such a change from an earlier member will not re-run it when a
-  # later unrelated member lands. That is weaker than ci.yml's push lane, which
-  # bypasses diff-scoping entirely. It is accepted rather than worked around:
-  # the alternative is provisioning a browser on every bucket merge, and this
-  # lane's value on the integration branch is the browser-driven signal that no
-  # other lane provides, which is worth having on the merges that touch it.
-  #
-  # The glob also matches MEMBER branches (`<type>/epic/<bucket>-<item>`), whose
-  # own pull_request run already gates them; the `plan` job below classifies
-  # the pushed ref and the suite skips on a member push (#4260).
-  push:
-    branches: ['*/epic/**']
-    paths:
-      - 'src/lattice.explorer/**'
-      - '!src/lattice.explorer/**/*.md'
-      # The Explorer UI links the documentation site's tokens, fonts and favicon
-      # at build time (epic #3807, E10), and the browser suite drives the
-      # task-board sample app, so a change to either changes what it renders.
-      - 'docs-site/template/public/tokens.css'
-      - 'docs-site/template/public/favicon.svg'
-      - 'docs-site/template/public/fonts/**'
-      - 'samples/Explorer/Apps/TaskBoard/**'
-      - '!samples/Explorer/Apps/TaskBoard/**/*.md'
-      - 'test/lattice.explorer.uitests/**'
-      - '!test/lattice.explorer.uitests/**/*.md'
-      - '.github/workflows/ui-tests.yml'
-      - '.github/workflows/ui-test-shards.json'
-      - '.github/workflows/install-playwright-browsers.sh'
-      - '.github/workflows/run-playwright-install.py'
-      - '.github/workflows/playwright_apt_mirrors.py'
+  # No push trigger on '*/epic/**' (#6848): an integration branch is gated by
+  # its member pull requests and by its own pull request into `main`.
 
 permissions:
   contents: read
@@ -116,79 +76,12 @@ env:
   UI_TEST_PROJECT: test/lattice.explorer.uitests/Orleans.Lattice.Explorer.UiTests.csproj
 
 jobs:
-  # Member-push classifier (#4260). The '*/epic/**' push trigger cannot tell a
-  # bucket `<type>/epic/<bucket>` from its member `<type>/epic/<bucket>-<item>`,
-  # and no glob can, so without this every push to a member pull request would
-  # re-run the whole browser suite on top of the pull_request run that already
-  # gates the same commit.
-  #
-  # The script is ci.yml's `pushref` step, which is the SOURCE OF TRUTH for the
-  # rule and documents it (and its one residual false positive) at length. Do
-  # not edit it here alone: CiIntegrationBranchTriggerTests fails the build
-  # when this copy and ci.yml's differ.
-  #
-  # On pull_request the steps do not run, the output is empty, and `!= 'true'`
-  # below lets the suite run exactly as before; a bucket (non-member) push
-  # classifies as `false` and also runs it.
-  plan:
-    name: Classify pushed ref
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      push_is_member: ${{ steps.pushref.outputs.member }}
-    steps:
-      # Only the remote's heads are read, so a one-commit sparse checkout
-      # suffices to give `git ls-remote` an `origin`.
-      - uses: actions/checkout@v5
-        if: github.event_name == 'push'
-        with:
-          fetch-depth: 1
-          sparse-checkout: .github
-
-      - name: Classify the pushed integration ref
-        id: pushref
-        if: github.event_name == 'push'
-        env:
-          BRANCH: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-
-          member=false
-          parent=""
-
-          while read -r _sha ref; do
-            branch="${ref#refs/heads/}"
-
-            # A proper prefix, and the very next character is the `-` separator.
-            case "$BRANCH" in
-              "$branch"-*)
-                if [ "$branch" != "$BRANCH" ]; then
-                  member=true
-                  parent="$branch"
-                fi
-                ;;
-            esac
-          done < <(git ls-remote --heads origin)
-
-          echo "member=$member" >> "$GITHUB_OUTPUT"
-          echo "parent=$parent" >> "$GITHUB_OUTPUT"
-
-          if [ "$member" = "true" ]; then
-            echo "Pushed ref '$BRANCH' extends integration branch '$parent'; treating it as a member."
-          else
-            echo "Pushed ref '$BRANCH' extends no existing branch; treating it as an integration branch."
-          fi
-
   # The shard definitions live in ui-test-shards.json rather than inline, because
   # the coverage lane has to split this suite exactly the same way and for exactly
   # the same reason (see below). Two hand-maintained copies of these filters would
   # drift, and a drifted complement filter fails silently by leaving cases unrun -
   # the one outcome the complement spelling exists to prevent.
-  #
-  # Skipped on a member push; `browser-ui` needs this job, so it skips too.
   shards:
-    needs: plan
-    if: needs.plan.outputs.push_is_member != 'true'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.load.outputs.matrix }}

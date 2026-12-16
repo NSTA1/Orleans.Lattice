@@ -5,76 +5,37 @@ using Orleans.Lattice.Testing.Hygiene;
 namespace Orleans.Lattice.Tests.Hygiene;
 
 /// <summary>
-/// The integration-branch trigger gate: a workflow that gates pull requests
-/// INTO an epic or bucket branch must also run ON that branch, and no step
-/// reachable on that push lane may read pull-request context without saying so.
+/// The integration-branch trigger gate: no workflow runs on a push to an epic
+/// or bucket branch, and no step reachable on a push lane may read
+/// pull-request context without saying so.
 /// <para>
-/// <b>The gap this closes.</b> <c>ci.yml</c> triggers on <c>pull_request</c> for
-/// <c>[main, '*/epic/**', 'release/**']</c>, which gates a pull request into a
-/// bucket. Nothing gated the bucket ITSELF: with no <c>push</c> trigger for
-/// <c>'*/epic/**'</c>, an integration branch's combined state is built and
-/// tested only through the epic's own pull request into <c>main</c>.
+/// <b>Why there is no integration-branch push lane (#6848).</b> An earlier
+/// revision required every workflow that gates pull requests INTO an
+/// integration branch to run ON it as well, so that a collision between two
+/// members was attributed to the merge that introduced it. In practice the
+/// epic coordinator cancelled every such run on every member merge, because
+/// CI is contended and the run blocked nothing. A lane that is always
+/// cancelled reports nothing, while still costing a runner per member merge
+/// and a member-push classifier in every workflow (the push glob
+/// <c>*/epic/**</c> matches member branches too). The integration branch is
+/// therefore gated by its member pull requests and by its own pull request
+/// into <c>main</c>, which is the cross-item gate.
 /// </para>
 /// <para>
-/// <b>That claim is weaker than it first appears, and the weaker version is the
-/// real one.</b> If the epic's pull request is already open - raised early as a
-/// draft, which is common - its head IS the bucket, so every merge fires a
-/// <c>synchronize</c> event and CI does run against the combined state. While
-/// such a pull request is open, this trigger is redundant with it. What is
-/// missing is not the coverage but the GUARANTEE: nothing requires that pull
-/// request to exist yet, and the documented convention is that the epic reaches
-/// <c>main</c> as a single fully-gated pull request once its integration item
-/// passes, which is to say at the END. A bucket run that way has no coverage for
-/// its entire working life, and the two cases are indistinguishable from the
-/// workflow configuration, which is the only artefact a reader can inspect.
-/// Apply the diagnostic question this repository uses for health fields - name
-/// the thing that can make "this bucket is sound" report false - and without
-/// this trigger the answer is "a draft pull request somebody happened to open",
-/// which is a fact about one bucket's process history rather than a property of
-/// CI.
+/// <b>What still pushes.</b> <c>ci.yml</c> keeps its <c>push</c> trigger on
+/// <c>release/**</c>, because Publish requires a successful
+/// <c>build-and-test</c> run for the exact tag SHA. Steps on that lane must
+/// still guard any read of pull-request context, which is empty on a push.
 /// </para>
 /// <para>
-/// <b>Why that matters and is not merely a thin spot.</b> A gate that
-/// quantifies over a structurally-derived set is only as current as the last run
-/// that evaluated it. Two changes are therefore individually safe and jointly
-/// unsafe when one ADDS A MEMBER to the set the other QUANTIFIES OVER, and
-/// textual mergeability cannot see it, because the two changes need share no
-/// file: the coupling runs entirely through the gate's own predicate. The worked
-/// near-miss is #2972. One pull request shipped a three-site inventory gate
-/// asserting that every WAL replay site constructs its reader with the
-/// configured slice budget; a sibling then added a new replay entry point. Had
-/// that entry point constructed its own reader it would have been a FOURTH
-/// replay site bypassing the budget while the three-site gate kept passing - the
-/// exact defect the gate was written to prevent, reintroduced by a green
-/// sibling. It was safe, and on that particular bucket the open draft epic pull
-/// request would in fact have caught it on its next synchronize; the point is
-/// that nobody could have known that from the workflow, and the manual source
-/// trace that actually settled it was run only because the adjacency happened to
-/// be noticed.
-/// </para>
-/// <para>
-/// <b>This is advisory and must never become branch protection.</b> A bucket
-/// exists so members merge in any order without invalidating each other. A
-/// <c>strict</c> required check on an integration branch would cost N(N+1)/2 CI
-/// cycles instead of N+1 and destroy the entire benefit. A push-triggered run
-/// blocks nothing: it REPORTS, so a collision is attributed to the merge that
-/// introduced it instead of surfacing late at the epic's pull request mixed with
-/// every other member's changes. This fixture asserts the trigger exists; it
-/// says nothing about protection, and nothing here should be read as asking for
-/// it.
-/// </para>
-/// <para>
-/// <b>Why the population is derived and not listed.</b> An inventory is a
-/// snapshot of what somebody remembered; it is not a detector. Both tests below
-/// quantify over a set read out of the workflow files themselves - the workflows
-/// that DECLARE epic coverage, and the steps that ACTUALLY read pull-request
-/// context - so the list is a report of the scan rather than a substitute for
-/// it. A workflow added later that gates epic pull requests is in the population
-/// the moment it exists, with no edit here.
+/// <b>Why the population is derived and not listed.</b> The tests below
+/// quantify over sets read out of the workflow files themselves, so a
+/// workflow added later is in the population the moment it exists, with no
+/// edit here.
 /// </para>
 /// </summary>
 [TestFixture]
-public sealed partial class CiIntegrationBranchTriggerTests
+public sealed class CiIntegrationBranchTriggerTests
 {
     /// <summary>
     /// The branch pattern that denotes an epic or bucket integration branch.
@@ -116,64 +77,53 @@ public sealed partial class CiIntegrationBranchTriggerTests
     /// </summary>
     private const int MinimumWorkflowCount = 5;
 
-    /// <summary>
-    /// The expression a push-lane job reads to tell a member push from an
-    /// integration-branch push: the <c>push_is_member</c> output of whichever job
-    /// carries the classifier step (<c>plan</c> in the advisory lanes,
-    /// <c>classify</c> in <c>ci.yml</c>). Derived per workflow rather than named,
-    /// so a classifier moved to another job cannot leave this gate checking a
-    /// flag nothing publishes.
-    /// </summary>
-    private static string MemberPushFlag(string workflowText) =>
-        Jobs(workflowText)
-            .Where(job => ClassifierStep(job.Block) is not null)
-            .Select(job => "needs." + job.Id + ".outputs." + ClassifierOutput)
-            .FirstOrDefault()
-        ?? "needs.<no classifier job>.outputs." + ClassifierOutput;
-
     [Test]
-    public void Every_workflow_gating_integration_branch_pull_requests_also_runs_on_push()
+    public void No_workflow_runs_on_a_push_to_an_integration_branch()
     {
         var declaring = new List<string>();
-        var missing = new List<string>();
+        var pushing = new List<string>();
+        var classifying = new List<string>();
 
         foreach (var workflow in Workflows())
         {
-            var on = OnBlock(File.ReadAllText(workflow.Path));
-            if (!BranchesOf(on, "pull_request").Contains(IntegrationBranchPattern))
+            var text = File.ReadAllText(workflow.Path);
+            var on = OnBlock(text);
+
+            if (BranchesOf(on, "pull_request").Contains(IntegrationBranchPattern))
             {
-                continue;
+                declaring.Add(workflow.Name);
             }
 
-            declaring.Add(workflow.Name);
-
-            if (!BranchesOf(on, "push").Contains(IntegrationBranchPattern))
+            if (BranchesOf(on, "push").Contains(IntegrationBranchPattern))
             {
-                missing.Add(workflow.Name);
+                pushing.Add(workflow.Name);
+            }
+
+            if (Regex.IsMatch(text, @"\bpush_is_member\b|^\s*id: pushref\b", RegexOptions.Multiline))
+            {
+                classifying.Add(workflow.Name);
             }
         }
 
-        // Anti-vacuity, both directions. A population that came back empty, or
-        // one that lost the workflow this gate was written for, would let the
-        // assertion below pass while checking nothing.
-        Assert.That(
-            declaring,
-            Is.Not.Empty,
-            "no workflow declares '" + IntegrationBranchPattern
-                + "' in its pull_request branch list; the scan is not matching and this gate is vacuous");
-
+        // Anti-vacuity: the integration pull-request gate must still be visible
+        // to the scan, or a broken trigger parse would also read as "no push".
         Assert.That(
             declaring,
             Does.Contain("ci.yml"),
-            "ci.yml is the workflow this gate exists for and it is not in the derived population; the scan is broken");
+            "ci.yml no longer declares '" + IntegrationBranchPattern
+                + "' under pull_request (or the scan stopped matching); member pull requests must still run CI");
 
         Assert.That(
-            missing,
+            pushing,
             Is.Empty,
-            "these workflows gate pull requests INTO an integration branch but never run ON one, so the branch's "
-                + "combined state is never evaluated: " + string.Join(", ", missing)
-                + ". Add a push trigger for '" + IntegrationBranchPattern
-                + "'. It is advisory and must not be added to a branch protection rule.");
+            "these workflows run on a push to '" + IntegrationBranchPattern + "', a lane removed by #6848 because "
+                + "it was cancelled on every member merge: " + string.Join(", ", pushing));
+
+        Assert.That(
+            classifying,
+            Is.Empty,
+            "these workflows still carry the member-push classifier (pushref / push_is_member), which exists only "
+                + "for the removed integration-branch push lane: " + string.Join(", ", classifying));
     }
 
     [Test]
@@ -197,7 +147,7 @@ public sealed partial class CiIntegrationBranchTriggerTests
         foreach (var workflow in Workflows())
         {
             var text = File.ReadAllText(workflow.Path);
-            if (!BranchesOf(OnBlock(text), "push").Contains(IntegrationBranchPattern))
+            if (BranchesOf(OnBlock(text), "push").Count == 0)
             {
                 continue;
             }
@@ -249,7 +199,7 @@ public sealed partial class CiIntegrationBranchTriggerTests
         Assert.That(
             unguarded,
             Is.Empty,
-            "these steps are reachable on the integration-branch push lane and read pull-request context, which is "
+            "these steps are reachable on a branch push lane and read pull-request context, which is "
                 + "EMPTY on a push - so they do not fail, they silently compare or diff against nothing: "
                 + string.Join("; ", unguarded)
                 + ". Condition the step (or its job) on \"" + EventGuard + "\".");
@@ -337,91 +287,6 @@ public sealed partial class CiIntegrationBranchTriggerTests
             Is.Empty,
             "these workflow mappings declare the same key twice. GitHub Actions fails the run at startup with no "
                 + "jobs and a generic message, while a YAML parser silently keeps the last occurrence: "
-                + string.Join("; ", offenders));
-    }
-
-    /// <summary>
-    /// A job that runs on an integration-branch push and reports regardless of
-    /// whether its dependencies ran must also exclude a member push.
-    /// <para>
-    /// The push lane cannot be kept off member branches by glob. The branch
-    /// convention makes a member <c>&lt;bucket&gt;-&lt;item&gt;</c>, so a bucket and its
-    /// members occupy the same path segment and <c>*/epic/**</c> matches both;
-    /// the lane therefore starts on a member push, classifies the ref, and skips
-    /// the test legs. A job conditioned on <c>always()</c> survives that skip by
-    /// construction - that is what <c>always()</c> is for - so it runs with every
-    /// leg skipped and publishes a green check on the member's own commit sha,
-    /// asserting an outcome it did not measure. Check runs are keyed by sha, not
-    /// by branch, so that green lands on the member's pull request beside the
-    /// real one and is not distinguishable from it.
-    /// </para>
-    /// <para>
-    /// The population is derived from the workflow text - every job whose
-    /// condition contains <c>always()</c> in a workflow carrying the
-    /// integration-branch push trigger - rather than from a list of job names.
-    /// A list would cover exactly the jobs somebody remembered to add to it,
-    /// which is the hand-maintained inventory the gate exists to replace. The
-    /// derivation also means a second <c>always()</c> job added later is
-    /// enrolled by existing, not by an edit here.
-    /// </para>
-    /// <para>
-    /// Scope, stated against interest: this arm grades the reporting shape it
-    /// can decide statically. A job that is NOT conditioned on <c>always()</c>
-    /// is outside this population; whether it runs on a member push at all is
-    /// graded by <see cref="Every_job_on_an_integration_push_lane_skips_on_a_member_push"/>,
-    /// which covers every job in the lane, <c>ci.yml</c>'s <c>content-gates</c>
-    /// included.
-    /// </para>
-    /// </summary>
-    [Test]
-    public void No_always_job_on_an_integration_push_reports_without_excluding_member_pushes()
-    {
-        var scanned = new List<string>();
-        var offenders = new List<string>();
-
-        foreach (var workflow in Workflows())
-        {
-            var text = File.ReadAllText(workflow.Path);
-
-            if (BranchesOf(OnBlock(text), "push").All(b => b != IntegrationBranchPattern))
-            {
-                continue;
-            }
-
-            var flag = MemberPushFlag(text);
-
-            foreach (var (id, block) in Jobs(text))
-            {
-                var condition = Condition(block, 4);
-
-                if (!condition.Contains("always()", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                scanned.Add(workflow.Name + ":" + id);
-
-                if (!condition.Contains(flag, StringComparison.Ordinal))
-                {
-                    offenders.Add(workflow.Name + ":" + id + " -> if: " + condition.Trim());
-                }
-            }
-        }
-
-        Assert.That(
-            scanned,
-            Is.Not.Empty,
-            "no job conditioned on always() was found in any workflow carrying the '" + IntegrationBranchPattern
-                + "' push trigger; the job or condition scan has stopped matching and a clean result would mean "
-                + "nothing");
-
-        Assert.That(
-            offenders,
-            Is.Empty,
-            "these jobs run on an integration-branch push and report regardless of upstream skips, without "
-                + "excluding a member push. On a member push every test leg is skipped, so the job publishes a "
-                + "green check on the member's commit sha that asserts an outcome nothing measured. The condition "
-                + "must also require that the classifier job's push_is_member output is not true: "
                 + string.Join("; ", offenders));
     }
 

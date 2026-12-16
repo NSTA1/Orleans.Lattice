@@ -58,7 +58,7 @@ These rules exist because CI is over-subscribed. Apply them on every tick and af
 
 - **Watch per job, cancel on the first failure.** Poll a run's jobs, not its overall status. When any job fails, cancel the rest of that run immediately (`gh run cancel`, or `gh api -X POST repos/<owner>/<repo>/actions/runs/<id>/force-cancel` when it sticks) unless the remaining legs are needed to diagnose it. The one exception is the final integration run: let it finish and use `gh run rerun --failed` on a flake you have attributed.
 - **Job logs arrive only when the whole run completes.** To read a failed job's log, cancel or force-cancel the run first, then `gh run view --job <id> --log`.
-- **Cancel the integration branch's push runs on every member merge.** Each squash-merge triggers `push` runs of every integration-branch workflow (CI, UI Tests, Docs, Explorer Journeys). Cancel all of them about 25 seconds after the merge, and cancel the `pull_request` runs the merge triggers on the integration pull request.
+- **Cancel the integration pull request runs each member merge triggers.** No workflow runs on a push to an integration branch (#6848), so a member merge creates no push runs; it does trigger `pull_request` runs on the integration pull request, and those are waste until it is ready (next rule).
 - **Cancel integration pull request runs until it is ready for `main`.** While items remain unmerged or the closing set is incomplete, every `pull_request` run on it is waste. The final run must be **fresh** - a rerun replays the original event payload, including a stale body, so a body-guard failure needs a new run, not a rerun.
 - **Do not serialise the pool on member CI.** Dispatch and review other lanes while a member's CI runs; merge members in whatever order they go green.
 - **Relevance gating.** A workflow runs only on a member whose diff matches that workflow's `paths:` filter: let a relevant one run and require it green before merge, and cancel an irrelevant one. Explorer Journeys is the expensive case. A targeted dispatch (for example `-f narrow=true` for a single story) is preferred to a full journeys run when one story is the gate.
@@ -99,7 +99,7 @@ Read the member's diff against the integration branch (`gh pr diff <n>`), re-rea
 ### Phase 5 - Merging a member
 
 1. `gh pr merge <n> --squash --subject "<title> (#<n>)" --body "Refs #N ..." --match-head-commit <sha>` - the explicit subject and body stop GitHub composing a `Co-authored-by:` trailer, and `--match-head-commit` stops you merging a head you did not review.
-2. About 25 seconds later, cancel the integration branch's push runs and the integration pull request runs the merge triggered.
+2. About 25 seconds later, cancel the integration pull request runs the merge triggered.
 3. Add the member to the integration pull request body and, if it resolves an admitted issue, a `Closes #N` line; write the body with `--body-file` and verify `closingIssuesReferences`.
 4. Tell children whose work depends on the new code that the integration branch moved and to merge it in before their next CI run.
 5. Archive the child once nothing more is needed from it, and update the ledger.

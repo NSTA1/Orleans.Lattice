@@ -200,7 +200,7 @@ class PlanTests(unittest.TestCase):
         cases = {
             "landing pull request": self.plan(base="main", changed=[f"{planner.JOURNEYS}/A3/x.cs"]),
             "release landing pull request": self.plan(base="release/1.2", changed=["src/x.cs"]),
-            "bucket push": self.plan(event="push", action="", base=""),
+            "push": self.plan(event="push", action="", base=""),
             "workflow_dispatch": self.plan(event="workflow_dispatch", action="", base=""),
         }
         for case, result in cases.items():
@@ -775,10 +775,10 @@ class WiringTests(unittest.TestCase):
         # needs it, directly or through the planner.
         gate = ("if: github.event_name != 'pull_request' || github.event.action != 'labeled'"
                 f" || github.event.label.name == '{planner.FULL_LABEL}'")
-        self.assertIn(gate, job(self.text, "plan"))
-        self.assertIn("needs: plan", job(self.text, "planner"))
+        self.assertIn(gate, job(self.text, "planner"))
+        self.assertNotRegex(job(self.text, "planner"), r"(?m)^    needs:")
         for name in ("legs", "coverage-gate", "provenance", "contract-conformance"):
-            self.assertRegex(job(self.text, name), r"(?m)^    needs: .*\bplan(ner)?\b", name)
+            self.assertRegex(job(self.text, name), r"(?m)^    needs: .*\bplanner\b", name)
 
     def test_the_planner_job_runs_both_self_tests_before_planning(self):
         block = job(self.text, "planner")
@@ -877,7 +877,7 @@ class WiringTests(unittest.TestCase):
 
     def test_the_coverage_gate_aggregates_every_leg(self):
         block = job(self.text, "coverage-gate")
-        self.assertIn("needs: [plan, planner, legs]", block)
+        self.assertIn("needs: [planner, legs]", block)
         self.assertIn("always()", block)
         self.assertIn("pattern: coverage-hits-*", block)
         self.assertIn('--filter "TestCategory=CoverageGate"', block)
@@ -915,17 +915,16 @@ class WiringTests(unittest.TestCase):
 
     def test_contract_conformance_is_a_matrix_over_the_plan(self):
         block = job(self.text, "contract-conformance")
-        self.assertIn("needs: [plan, planner]", block)
+        self.assertIn("needs: planner", block)
         condition = re.search(r"^    if: (.*)$", block, re.MULTILINE).group(1)
-        self.assertIn("needs.plan.outputs.push_is_member != 'true'", condition)
         self.assertIn("needs.planner.outputs.conformance != '[]'", condition)
         self.assertIn("storyline: ${{ fromJSON(needs.planner.outputs.conformance) }}", block)
         self.assertIn("${{ matrix.storyline }}ContractConformanceTests", block)
 
-    def test_both_triggers_watch_the_lane_scripts(self):
+    def test_the_pull_request_trigger_watches_the_lane_scripts(self):
         for name in ("explorer-journeys-plan*.py", "journey-screenshot-provenance*.py",
                      "install-playwright-browsers.sh", "runner-overflow.py"):
-            self.assertEqual(2, self.text.count(f"- '.github/workflows/{name}'"), name)
+            self.assertEqual(1, self.text.count(f"- '.github/workflows/{name}'"), name)
         for path in planner.LANE_FILES:
             self.assertTrue((REPOSITORY / path).is_file(), path)
 

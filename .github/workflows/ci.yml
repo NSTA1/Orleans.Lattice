@@ -25,62 +25,24 @@ on:
     # cutting the release merges only when it is green.
     branches: [main, '*/epic/**', 'release/**']
 
-  # The integration-branch lane. The `pull_request` trigger above gates a pull
-  # request INTO a bucket; nothing gated the bucket ITSELF, so its combined
-  # state is built and tested only through the epic's own pull request into
-  # `main`.
-  #
-  # READ THAT PRECISELY, BECAUSE THE OBVIOUS READING OVERSTATES IT. If the
-  # epic's pull request is already open - raised early as a draft, which is
-  # common - then its head IS the bucket, so every merge into the bucket fires
-  # a `synchronize` event and CI runs against the combined state, diffed
-  # against `main`. That is genuinely good coverage, and while such a pull
-  # request is open this push lane is redundant with it.
-  #
-  # The problem is that the coverage is INCIDENTAL RATHER THAN DECLARED.
-  # Nothing requires the epic's pull request to exist yet, and the documented
-  # convention is the opposite - the epic "reaches `main` as a single fully
-  # gated pull request once its integration item passes", i.e. at the END. A
-  # bucket run that way has NO coverage for its entire working life, and the
-  # difference between the two cases is invisible: both look identical from
-  # the workflow configuration, which is the only thing a reader can inspect.
-  # Ask the diagnostic question - name the thing that can make "this bucket is
-  # sound" report false - and without this trigger the answer is "a draft pull
-  # request somebody happened to open", which is a fact about one bucket's
-  # process history, not a property of CI.
-  #
-  # The defect class it protects against: a gate that quantifies over a
-  # structurally-derived set is only as current as the last run that evaluated
-  # it, so two changes are individually safe and jointly unsafe when one ADDS A
-  # MEMBER to the set the other QUANTIFIES OVER. Textual mergeability cannot
-  # see it, because the two changes need share no file - the coupling runs
-  # through the gate's own predicate. See #2972 for the worked near-miss (a
-  # three-site replay inventory gate, and a sibling adding a fourth replay
-  # entry point).
-  #
-  # THIS IS ADVISORY AND MUST NEVER BECOME BRANCH PROTECTION. A bucket exists
-  # so members merge in any order without invalidating each other; a `strict`
-  # required check would cost N(N+1)/2 CI cycles instead of N+1 and destroy the
-  # entire benefit. A push-triggered run BLOCKS NOTHING - it reports, so a
-  # collision is attributed to the merge that introduced it rather than
-  # surfacing on the epic's pull request mixed with every other member's
-  # changes. Do not add this branch pattern to a protection rule.
-  #
-  # KNOWN COST, stated rather than discovered: while the epic's pull request is
-  # open, a merge into the bucket now runs CI twice - once here and once as
-  # that pull request's `synchronize`. The two occupy different concurrency
-  # groups, so neither cancels the other. That is the price of making the
-  # coverage unconditional, and it falls to zero for any bucket whose pull
-  # request is raised at the end, which is the case this lane exists for.
-  #
-  # Release-line pushes are also included: the release workflow requires a
+  # Push runs on release lines only (#6848). The release workflow requires a
   # successful `build-and-test` run on the exact tag SHA, and tags are cut only
   # after those branch commits have been gated here.
+  #
+  # There is deliberately NO push trigger for `'*/epic/**'`. An integration
+  # branch's combined state is verified by its pull request into `main`, which
+  # is the fully gated required check; each member is verified by its own pull
+  # request into the integration branch. A push lane on the integration branch
+  # re-ran the whole suite after every member merge and was cancelled by the
+  # epic-coordination protocol on every merge anyway, so it bought CI load and
+  # no signal. The cost, stated: a joint defect between two members (#2972)
+  # surfaces on the integration branch's pull request into `main`, not at the
+  # merge that introduced it.
   push:
     # Release-line pushes receive the full suite and exhaustive TLC before tags
     # are cut from them. The final Publish gate also verifies this run at the
     # exact tag commit.
-    branches: ['*/epic/**', 'release/**']
+    branches: ['release/**']
 
   # A manual run of the full suite on any branch, evaluated like a push: every
   # package, every tier, exhaustive TLC. Its one input is the TLC verdict
@@ -106,108 +68,6 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # CLASSIFY. The only job that runs on a push to a MEMBER branch.
-  #
-  # A member branch (`<type>/epic/<bucket>-<item>`) matches the `'*/epic/**'`
-  # push filter exactly as its bucket does, and no branch filter can tell the
-  # two apart (see the step comment below), so a member push still CREATES a
-  # run. What this job decides is that the run costs one small job and nothing
-  # else: every other job either needs this one and excludes a member push in
-  # its own condition, or needs a job that does. A member push therefore runs no
-  # plan, no content gates, no test leg and no aggregate - its own pull request
-  # run already gates the same commit.
-  #
-  # Push-only, at the job level. On a pull request this job is SKIPPED before a
-  # runner is requested, so its output is the empty string, every downstream
-  # `!= 'true'` comparison holds, and nothing on the pull-request path waits on
-  # it. That is the property that lets `content-gates` carry a condition and
-  # still be unskippable on a pull request: the only input to its condition is
-  # a flag that a pull request cannot set. `CiContentGateWiringTests` pins both
-  # halves.
-  #
-  # If this job FAILS on a push, its output is empty and the downstream jobs
-  # run as for an integration branch. The failure direction is a redundant run,
-  # never a skipped one.
-  # ---------------------------------------------------------------------------
-  classify:
-    name: Classify pushed ref
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-
-    outputs:
-      push_is_member: ${{ steps.pushref.outputs.member }}
-
-    steps:
-      # Only the remote's heads are read. `fetch-depth: 0` is required of every
-      # checkout in this file (see `CiChangeDetectionDiffFormTests`), so the
-      # history is fetched TREELESS (`filter: tree:0`) and only `.github` is
-      # checked out: commits only, which is a small fraction of a full clone.
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          filter: tree:0
-          sparse-checkout: .github
-
-      # The integration-branch push filter `'*/epic/**'` CANNOT distinguish a
-      # bucket from one of its members, and no glob can. The convention names a
-      # bucket `<type>/epic/<bucket-slug>` and each member
-      # `<type>/epic/<bucket-slug>-<item-slug>` - a HYPHEN, not a slash, because
-      # git stores a branch as a file at `refs/heads/<name>` and so cannot hold
-      # both `refs/heads/X` and `refs/heads/X/y`. That rule is what makes the two
-      # shapes textually identical to a branch filter: both are three segments,
-      # and `*` does not match `/`.
-      #
-      # Left unhandled, this lane therefore fires a FULL matrix (all packages,
-      # via the no-match fallback) on every push to every member branch, on top
-      # of the pull-request run that already gates that member. Member pushes are
-      # the dominant CI volume during an epic, so that is a large cost for a run
-      # which duplicates a lane that already exists.
-      #
-      # The discriminator is derived from the naming convention rather than
-      # guessed: this ref is a MEMBER if some OTHER branch on the remote is a
-      # proper prefix of it followed by `-`, which is exactly the shape the
-      # convention mandates. Pure git, no API call and no extra token scope.
-      #
-      # Residual false positive, stated rather than hidden: two buckets whose
-      # slugs differ only by a `-<suffix>` would classify the longer as a member
-      # of the shorter. The failure direction is a skipped advisory run, never a
-      # blocked merge, and it is visible in the step's own output.
-      - name: Classify the pushed integration ref
-        id: pushref
-        if: github.event_name == 'push'
-        env:
-          BRANCH: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-
-          member=false
-          parent=""
-
-          while read -r _sha ref; do
-            branch="${ref#refs/heads/}"
-
-            # A proper prefix, and the very next character is the `-` separator.
-            case "$BRANCH" in
-              "$branch"-*)
-                if [ "$branch" != "$BRANCH" ]; then
-                  member=true
-                  parent="$branch"
-                fi
-                ;;
-            esac
-          done < <(git ls-remote --heads origin)
-
-          echo "member=$member" >> "$GITHUB_OUTPUT"
-          echo "parent=$parent" >> "$GITHUB_OUTPUT"
-
-          if [ "$member" = "true" ]; then
-            echo "Pushed ref '$BRANCH' extends integration branch '$parent'; treating it as a member."
-          else
-            echo "Pushed ref '$BRANCH' extends no existing branch; treating it as an integration branch."
-          fi
-
-
-  # ---------------------------------------------------------------------------
   # PLAN. The guards, the change detection, the package selection, and the
   # bin-packing that turns that selection into parallel legs. Cheap (about a
   # minute) because it compiles nothing: the legs build what they need.
@@ -218,12 +78,6 @@ jobs:
   # ---------------------------------------------------------------------------
   plan:
     name: Plan
-    needs: classify
-    # `!cancelled()` because `classify` is SKIPPED on every pull request, and a
-    # job whose dependency was skipped is itself skipped unless its condition
-    # says otherwise. On a pull request the flag is empty, so this always runs;
-    # it is false only on a push the classifier identified as a member branch.
-    if: ${{ !cancelled() && needs.classify.outputs.push_is_member != 'true' }}
     runs-on: ubuntu-latest
 
     # Job-level scopes REPLACE the workflow-level block rather than adding to
@@ -313,10 +167,9 @@ jobs:
         # Pull-request-only. Both halves are properties of a PROPOSED change:
         # `github.head_ref` names the source branch of a pull request and is
         # empty on a push, and the trailer scan walks the commits a pull request
-        # adds. On the integration-branch push lane the branch is the bucket
-        # itself and its commits have already passed this guard on the member
-        # pull requests that introduced them, so re-checking them would fail on
-        # an empty branch name and re-litigate settled history.
+        # adds. On a release-line push the commits have already passed this
+        # guard on the pull requests that introduced them, so re-checking them
+        # would fail on an empty branch name and re-litigate settled history.
         if: github.event_name == 'pull_request'
         env:
           BRANCH: ${{ github.head_ref }}
@@ -887,12 +740,8 @@ jobs:
       #
       # Every step from here to the package selector answers "what did THIS
       # BRANCH change", from a diff against the pull request's merge base. That
-      # question is meaningless on the integration-branch push lane and
-      # answering it there would defeat the lane's entire purpose: the diff of
-      # a push is the ONE member that just merged, so a diff-scoped run would
-      # re-test exactly what that member's own pull request already tested, at
-      # full cost, while remaining blind to the joint defects between it and
-      # every member already on the branch.
+      # question is meaningless on a push or manual dispatch, which evaluate
+      # the branch's state in full rather than one diff of it.
       #
       # So on push these steps are skipped outright and the selector is handed
       # an EMPTY changed-path list, which takes its documented no-match
@@ -1332,18 +1181,15 @@ jobs:
           set -euo pipefail
 
           # FIRST arm, and it has to be first. Every OTHER arm reads an output
-          # of a change-detection step, and all of those are skipped on the
-          # integration-branch push lane, so each of their variables is the
-          # empty string and control would fall all the way through to the
-          # final `else` - declining to test the very branch the lane exists to
-          # test, while reporting a reason ("nothing changed outside
+          # of a change-detection step, and all of those are skipped on a
+          # push or manual dispatch, so each of their variables is the empty
+          # string and control would fall all the way through to the final
+          # `else` - declining to test the very branch the run exists to test,
+          # while reporting a reason ("nothing changed outside
           # documentation") that is not something the run checked.
-          #
-          # A push reaching this job is never a member push: the `classify`
-          # job's flag keeps this whole job off a member branch.
           if [ "$EVENT" = "push" ] || [ "$EVENT" = "workflow_dispatch" ]; then
             run_tests=true
-            reason="integration branch push (#2972) or manual dispatch: the branch's combined state is evaluated in full, via an empty changed-path list and the selector's no-match fallback"
+            reason="release-line push or manual dispatch: the branch's combined state is evaluated in full, via an empty changed-path list and the selector's no-match fallback"
           elif [ "$LIGHTWEIGHT" = "true" ]; then
             run_tests=false
             reason="videos/workflows/instructions-only PR: lightweight guards run; .NET and formal suites do not"
@@ -1574,11 +1420,10 @@ jobs:
       # the event and changed paths.
       #
       # Nothing a member skips is lost. Its commits reach `main` only through
-      # the integration branch, whose push lane runs every tier after each
-      # member merge and whose pull request into `main` is the fully gated
-      # required check. What is lost is attribution: a Coyote or chaos
-      # regression surfaces on the bucket rather than on the member that
-      # introduced it.
+      # the integration branch, whose pull request into `main` runs every tier
+      # and is the fully gated required check. What is lost is attribution: a
+      # Coyote or chaos regression surfaces on the bucket's pull request rather
+      # than on the member that introduced it.
       #
       # Unconditional, and outside the `run_tests` gate, so the decision and
       # its reason are on every run's summary - a skip that is not announced
@@ -1770,27 +1615,23 @@ jobs:
   #
   # PULL-REQUEST-ONLY, DECLARED RATHER THAN INCIDENTAL (#2972). Every term of
   # the condition below reads an output of a change-detection step, and those
-  # steps are skipped on the integration-branch push lane, so this job would
-  # already skip there - by accident. That is the difference between a property
+  # steps are skipped on a push, so this job would already skip there - by
+  # accident. That is the difference between a property
   # the system HAS and a property the system STATES: nothing declared it, and a
   # later change to the `plan` job that gave those outputs a non-empty value on
   # push would have silently enabled a job whose steps read pull-request
   # context. The explicit event term makes the skip a decision rather than a
-  # side effect, and it is what lets the integration-branch gate treat this
+  # side effect, and it is what lets the pull-request-context gate treat this
   # job's steps as guarded.
   # ---------------------------------------------------------------------------
   extras:
     name: Samples, reference architecture, apps, benchmark
     needs: plan
     runs-on: ubuntu-latest
-    # `!cancelled() && needs.plan.result == 'success'` rather than the implicit
-    # `success()`, and the difference is not cosmetic. The implicit check
-    # covers every ANCESTOR job, not only `plan`, and `classify` is an ancestor
-    # that is skipped on every pull request - so the implicit form would skip
-    # this job on every pull request. Naming `plan`'s result keeps the real
-    # dependency (and so the member-push skip, which skips `plan`) without
-    # inheriting the classifier's pull-request skip. The `test` job carries the
-    # same pair of terms for the same reason.
+    # `!cancelled() && needs.plan.result == 'success'` names the one real
+    # dependency explicitly rather than relying on the implicit `success()`,
+    # which covers every ancestor job. The `test` job carries the same pair
+    # of terms.
     if: >-
       !cancelled()
       && needs.plan.result == 'success'
@@ -2252,9 +2093,8 @@ jobs:
     # version-bump-only change produces. The `build-and-test` gate below still
     # runs and still reports, so the required check never goes missing.
     #
-    # `!cancelled() && needs.plan.result == 'success'` replaces the implicit
-    # `success()`, which would also read the `classify` job's pull-request skip
-    # through `plan` and skip every leg; see the note on `extras`.
+    # `!cancelled() && needs.plan.result == 'success'` names the real
+    # dependency explicitly; see the note on `extras`.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.leg_count != '0' }}
     # Hosted or the self-hosted pool, as runner-overflow.py decided at plan time.
     runs-on: ${{ fromJSON(matrix.leg.runsOn || '"ubuntu-latest"') }}
@@ -2574,13 +2414,11 @@ jobs:
   # Where Content gates runs. It is one job, not a planned matrix, and it does
   # not wait for `plan` (that would add the plan's minutes to its own path), so
   # this small job runs the same router (runner-overflow.py) over a single-leg
-  # matrix. It carries Content gates' own condition, so it is skipped exactly
-  # where Content gates is. If it fails, Content gates still runs - its `if:`
-  # starts with `!cancelled()` - and falls back to a hosted runner.
+  # matrix. It carries no condition, exactly as Content gates does. If it
+  # fails, Content gates still runs - its `if:` is `!cancelled()` - and falls
+  # back to a hosted runner.
   route-content-gates:
     name: Route content gates
-    needs: classify
-    if: ${{ !cancelled() && needs.classify.outputs.push_is_member != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -2611,20 +2449,16 @@ jobs:
   content-gates:
     name: ${{ needs.route-content-gates.outputs.pool == 'true' && '[pool] ' || '' }}Content gates (formal, hygiene, docs)
     # The ONE condition this job may carry, and it cannot skip it on a pull
-    # request. `classify` is push-only, so on every pull request it is skipped
-    # and its flag is empty; `!cancelled()` stops that skip propagating, and
-    # the comparison holds. The job is therefore skipped only on a push the
-    # classifier identified as a member branch, where nothing reports a check
-    # (`build-and-test` is suppressed by the same flag) and the member's own
-    # pull request runs this job in full. `CiContentGateWiringTests` pins the
-    # exact condition, the single dependency, and the classifier's push-only
-    # guard. Lightweight PRs run video order here but skip the .NET fixtures
-    # at step level; the job must still succeed for the required verdict.
-    # `route-content-gates` only chooses the runner: because the condition
-    # starts with `!cancelled()`, its failure or skip cannot skip this job, and
-    # `runs-on` then falls back to a hosted runner.
-    needs: [classify, route-content-gates]
-    if: ${{ !cancelled() && needs.classify.outputs.push_is_member != 'true' }}
+    # request: `!cancelled()` only, so the job runs on every pull request and
+    # every push regardless of what `route-content-gates` reported.
+    # `CiContentGateWiringTests` pins the exact condition and the single
+    # dependency. Lightweight PRs run video order here but skip the .NET
+    # fixtures at step level; the job must still succeed for the required
+    # verdict. `route-content-gates` only chooses the runner: because the
+    # condition is `!cancelled()`, its failure or skip cannot skip this job,
+    # and `runs-on` then falls back to a hosted runner.
+    needs: route-content-gates
+    if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(needs.route-content-gates.outputs.runs_on || '"ubuntu-latest"') }}
 
     env:
@@ -2793,23 +2627,9 @@ jobs:
   # ---------------------------------------------------------------------------
   build-and-test:
     name: build-and-test
-    needs: [classify, plan, extras, test, content-gates]
+    needs: [plan, extras, test, content-gates]
     # `always()` so a docs-only change still reports, per the note above.
-    #
-    # The second term suppresses this aggregate on a member push, and it is a
-    # correctness term rather than a cost one. The push lane cannot be kept off
-    # member branches by glob (`*/epic/**` matches both a bucket and its
-    # `<bucket>-<item>` members), so it starts, classifies the ref, and skips
-    # every other job. Without this term the aggregate would then run with
-    # everything skipped and publish `build-and-test: success` - a check
-    # asserting a build and a test run when neither happened, on the same
-    # commit sha as the member's own pull request, where it is
-    # indistinguishable from that pull request's real result. A skipped job
-    # reports `skipped`, which does not read as a pass.
-    #
-    # An empty `push_is_member` (a pull request, or a failed classifier) does
-    # not match, so every path that should report still reports.
-    if: always() && needs.classify.outputs.push_is_member != 'true'
+    if: always()
     runs-on: ubuntu-latest
 
     steps:
@@ -2904,7 +2724,6 @@ jobs:
       # assumed. It is inspected separately below, and only `success` passes.
       - name: Verdict
         env:
-          CLASSIFY: ${{ needs.classify.result }}
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           SKIPPED_TIERS: ${{ needs.plan.outputs.skipped_tiers }}
@@ -2921,10 +2740,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "classify=$CLASSIFY plan=$PLAN extras=$EXTRAS test=$TEST content-gates=$CONTENT_GATES legs=$LEG_COUNT skipped-tiers=${SKIPPED_TIERS:-none}"
+          echo "plan=$PLAN extras=$EXTRAS test=$TEST content-gates=$CONTENT_GATES legs=$LEG_COUNT skipped-tiers=${SKIPPED_TIERS:-none}"
 
           ok=true
-          for pair in "classify:$CLASSIFY" "extras:$EXTRAS" "test:$TEST"; do
+          for pair in "extras:$EXTRAS" "test:$TEST"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             case "$result" in
@@ -2946,9 +2765,7 @@ jobs:
           # Tiered gating (tier-scope.py) may skip Coyote/chaos only on a member
           # pull request. Exhaustive TLC may be skipped on a member or `main`
           # pull request only when no TLC input changed; the base-model smoke
-          # shard is never skipped. Release lines and pushes remain exhaustive
-          # (an integration-branch push saves only through verdict receipts,
-          # which exist only for fingerprints that actually passed).
+          # shard is never skipped. Release lines and pushes remain exhaustive.
           case "$EVENT:$BASE_REF" in
             pull_request:main|pull_request:release/*) tiers_may_skip=false; tlc_may_skip=true ;;
             pull_request:*/epic/*) tiers_may_skip=true; tlc_may_skip=true ;;
@@ -3021,7 +2838,7 @@ jobs:
               echo ""
               echo "This green covers the tiers that ran and every guard and content"
               echo "gate. It asserts nothing about the tiers above, which run on the"
-              echo "integration branch's push lane and on its pull request into main."
+              echo "integration branch's pull request into main."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ -n "$SKIP_TLC_REASON" ]; then

@@ -22,16 +22,13 @@ namespace Orleans.Lattice.Tests.Hygiene;
 /// </para>
 /// <para>
 /// The fix is a <c>content-gates</c> job carrying no condition a pull request
-/// can trip. Its single condition reads the member-push flag of the push-only
-/// <c>classify</c> job, which is skipped - and so publishes an empty flag - on
-/// every pull request; it exists so a push to a MEMBER branch costs one small
-/// job rather than a full solution build (#4430). This fixture guards the three
+/// can trip. Its single condition is <c>!cancelled()</c>, so neither a failed
+/// nor a skipped runner-routing job can skip it. This fixture guards the three
 /// ways that fix can quietly rot:
 /// </para>
 /// <list type="number">
 /// <item>Any other condition (<c>if:</c> or <c>needs:</c>) gets added to the
-/// job, or the classifier stops being push-only, so the job can be SKIPPED on a
-/// pull request. Actions treats a skipped dependency as non-blocking, so the
+/// job, so the job can be SKIPPED on a pull request. Actions treats a skipped dependency as non-blocking, so the
 /// required check would go green having run nothing - the original defect,
 /// reintroduced one level up.</item>
 /// <item>The required check stops depending on it, or starts accepting
@@ -85,9 +82,6 @@ public sealed class CiContentGateWiringTests
         @"\[Category\(""(?<name>[^""]+)""\)\]",
         RegexOptions.Compiled);
 
-    /// <summary>The push-only job that publishes the member-push flag.</summary>
-    private const string ClassifierJob = "classify";
-
     /// <summary>
     /// The job that picks a runner for <c>content-gates</c> (hosted, or the
     /// self-hosted pool when hosted runners are busy). It may be a dependency only
@@ -109,21 +103,16 @@ public sealed class CiContentGateWiringTests
                 $"'{ContentGateJob}' must fall back to a hosted runner when '{RouterJob}' publishes nothing");
             Assert.That(PermittedCondition, Does.StartWith("${{ !cancelled()"),
                 $"without !cancelled(), a failed or skipped '{RouterJob}' would skip the gates");
-            Assert.That(router, Does.Match(@"(?m)^    needs: " + ClassifierJob + @"\r?$"),
-                $"'{RouterJob}' must need only the classifier");
-            Assert.That(router, Does.Contain("    if: " + PermittedCondition),
-                $"'{RouterJob}' must carry the gates' own condition, so it is skipped exactly where they are");
+            Assert.That(router, Does.Not.Match(@"(?m)^    (needs|if):"),
+                $"'{RouterJob}' must carry no job-level condition or dependency, so it runs on every event");
         });
     }
 
     /// <summary>
-    /// The only condition <c>content-gates</c> may carry. Every term is
-    /// load-bearing: <c>!cancelled()</c> stops the classifier's pull-request
-    /// skip from propagating, and the comparison is false only on a push the
-    /// classifier identified as a member branch.
+    /// The only condition <c>content-gates</c> may carry: <c>!cancelled()</c>
+    /// stops a failed or skipped router from propagating its skip.
     /// </summary>
-    private const string PermittedCondition =
-        "${{ !cancelled() && needs." + ClassifierJob + ".outputs.push_is_member != 'true' }}";
+    private const string PermittedCondition = "${{ !cancelled() }}";
 
     [Test]
     public void The_content_gate_job_cannot_be_skipped_on_a_pull_request()
@@ -138,38 +127,20 @@ public sealed class CiContentGateWiringTests
             .Select(match => (Key: match.Groups["key"].Value, Value: match.Groups["value"].Value))
             .ToArray();
 
-        var permitted = new[] { ("needs", "[" + ClassifierJob + ", " + RouterJob + "]"), ("if", PermittedCondition) };
+        var permitted = new[] { ("needs", RouterJob), ("if", PermittedCondition) };
 
         Assert.That(
             conditions,
             Is.EquivalentTo(permitted),
             $"the '{ContentGateJob}' job in {WorkflowPath} must run on every pull request without "
-            + $"exception. Its only permitted keys are 'needs: [{ClassifierJob}, {RouterJob}]' and 'if: {PermittedCondition}', "
-            + "which skip it on a member-branch push and nowhere else. Any other 'if:' or 'needs:' can SKIP "
+            + $"exception. Its only permitted keys are 'needs: {RouterJob}' and 'if: {PermittedCondition}'. "
+            + "Any other 'if:' or 'needs:' can SKIP "
             + "it on a pull request - by its own condition, or because an upstream job failed or was skipped - "
             + "and Actions does not treat a skipped dependency as blocking. That is precisely the defect this "
             + "job exists to close: a required check reporting green because the gates that would have failed "
             + "never ran."
             + Environment.NewLine
             + string.Join(Environment.NewLine, conditions.Select(c => c.Key + ": " + c.Value)));
-
-        // The permitted condition is safe ONLY because the classifier is
-        // skipped on a pull request, which empties the flag. A classifier that
-        // ran on pull requests could publish 'true' there.
-        var classifier = JobBlock(ClassifierJob);
-
-        Assert.That(
-            Regex.IsMatch(classifier, @"^    if:[ \t]*github\.event_name == 'push'[ \t]*\r?$", RegexOptions.Multiline),
-            Is.True,
-            $"the '{ClassifierJob}' job must be conditioned exactly on github.event_name == 'push' at the job "
-            + $"level. '{ContentGateJob}' reads its flag, and that is safe only while a pull request cannot "
-            + "run the classifier.");
-
-        Assert.That(
-            Regex.IsMatch(classifier, @"^    needs:", RegexOptions.Multiline),
-            Is.False,
-            $"the '{ClassifierJob}' job must need nothing: a dependency could skip or fail it on a push and "
-            + "change what the flag means.");
     }
 
     [Test]

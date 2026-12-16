@@ -377,8 +377,8 @@ TLC **is** run in CI. `TlcModelCheckTests` (`test/lattice/Formal/`, tagged
 `[Category("Tlc")]`) shells out to TLC, and CI provisions a Java runtime and a
 digest-pinned `tla2tools.jar` for it. Every routine pull request runs a TLC smoke
 check of one base specification; the exhaustive run below executes on a pull
-request only when it changes a TLC verdict input, and on release lines,
-integration-branch pushes and the nightly lane, skipping a module with a trusted
+request only when it changes a TLC verdict input, and on release lines
+and the nightly lane, skipping a module with a trusted
 verdict receipt except on release lines and nightly (see
 [Formal verification pipeline](formal-verification-pipeline.md)). The exhaustive
 fixture checks that the base specification holds and that each of the thirteen
