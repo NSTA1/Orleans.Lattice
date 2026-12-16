@@ -130,7 +130,7 @@ public sealed class WarmLeafCheckpointProgressIntegrationTests
             "without the timer, foreground writes alone must not fabricate a processed shared-WAL prefix");
         Assert.That(await controlSnapshot.LoadAsync(CancellationToken.None), Is.Null);
 
-        var services = ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+        var services = (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
         var gc = services.GetRequiredService<ILatticeWalGc>();
         Assert.That((await gc.RunOnceAsync(ControlTree)).EntriesTrimmed, Is.Zero,
             "the never-covered control must retain the sole durable copy of its accepted writes");

@@ -116,7 +116,7 @@ public sealed partial class LatticeLockGrainTests
         var reminder = Substitute.For<IGrainReminder>();
         var h = CreateGrain();
         h.ReminderRegistry.GetReminder(Arg.Any<GrainId>(), KeepaliveReminder)
-            .Returns(Task.FromResult(reminder));
+            .Returns(Task.FromResult<IGrainReminder?>(reminder));
 
         await h.Grain.AcquireAsync(Request(leaseSeconds: 30));
 
@@ -155,7 +155,7 @@ public sealed partial class LatticeLockGrainTests
         var reminder = Substitute.For<IGrainReminder>();
         var h = CreateGrain();
         h.ReminderRegistry.GetReminder(Arg.Any<GrainId>(), KeepaliveReminder)
-            .Returns(Task.FromResult(reminder));
+            .Returns(Task.FromResult<IGrainReminder?>(reminder));
 
         await h.Grain.AcquireAsync(Request(leaseSeconds: 30));
 
@@ -308,7 +308,7 @@ public sealed partial class LatticeLockGrainTests
         var h = CreateGrain();
         var lease = await h.Grain.AcquireAsync(Request());
         h.ReminderRegistry.GetReminder(Arg.Any<GrainId>(), KeepaliveReminder)
-            .Returns(Task.FromResult(reminder));
+            .Returns(Task.FromResult<IGrainReminder?>(reminder));
         h.ReminderRegistry.UnregisterReminder(Arg.Any<GrainId>(), reminder)
             .ThrowsAsync(new InvalidOperationException("reminder table unavailable"));
 

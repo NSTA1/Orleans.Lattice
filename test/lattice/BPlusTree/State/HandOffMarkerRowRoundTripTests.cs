@@ -30,7 +30,7 @@ public sealed class HandOffMarkerRowRoundTripTests
     {
         using var services = Services();
         var json = services.GetRequiredService<JsonGrainStorageSerializer>();
-        return json.Deserialize<T>(json.Serialize(value));
+        return json.Deserialize<T>(json.Serialize(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
     }
 
     private static T BinaryRoundTrip<T>(T value)
@@ -169,7 +169,7 @@ public sealed class HandOffMarkerRowRoundTripTests
         var text = json.Serialize(row).ToString();
         var stripped = System.Text.RegularExpressions.Regex.Replace(text, @",?\s*""LinkedGeneration""\s*:\s*13", string.Empty);
 
-        var read = json.Deserialize<LeafHandOffState>(BinaryData.FromString(stripped));
+        var read = json.Deserialize<LeafHandOffState>(BinaryData.FromString(stripped)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -193,7 +193,7 @@ public sealed class HandOffMarkerRowRoundTripTests
         var text = json.Serialize(row).ToString();
         var stripped = System.Text.RegularExpressions.Regex.Replace(text, @",?\s*""CarryResolvedAt""\s*:\s*(\{[^{}]*\}|\[[^\]]*\])", string.Empty);
 
-        var read = json.Deserialize<LeafHandOffState>(BinaryData.FromString(stripped));
+        var read = json.Deserialize<LeafHandOffState>(BinaryData.FromString(stripped)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

@@ -202,7 +202,7 @@ public sealed partial class AppManifestTests
             .BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer>();
         var source = UiManifest;
-        var copy = serializer.Deserialize<AppManifest>(serializer.SerializeToArray(source));
+        var copy = serializer.Deserialize<AppManifest>(serializer.SerializeToArray(source)) ?? throw new InvalidOperationException("Round-trip produced null.");
         AssertValid(copy);
         Assert.That(copy.Presentation!.DisplayName, Is.EqualTo(source.Presentation!.DisplayName));
         Assert.That(copy.Presentation.Icon, Is.EqualTo(source.Presentation.Icon));

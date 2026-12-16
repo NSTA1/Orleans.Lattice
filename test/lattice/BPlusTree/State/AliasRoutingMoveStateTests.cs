@@ -22,10 +22,10 @@ public class AliasRoutingMoveStateTests
             After = before with { PhysicalTreeId = "target", ShardMap = target, AliasRoutingOperationId = "op" },
             OperationId = "op",
         };
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(new Dictionary<string, AliasRoutingMoveState>
+        var decoded = (serializer.Deserialize(serializer.SerializeToArray(new Dictionary<string, AliasRoutingMoveState>
         {
             [move.TreeId] = move,
-        }))["logical"];
+        })) ?? throw new InvalidOperationException("Round-trip produced null."))["logical"];
         Assert.Multiple(() =>
         {
             Assert.That(decoded.TreeId, Is.EqualTo(move.TreeId));
@@ -53,7 +53,7 @@ public class AliasRoutingMoveStateTests
             AdditionalRetainedRedirects = new() { ["logical"] = redirect },
             PreviousRetainedRedirects = new() { ["pending"] = redirect },
         };
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(state));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(state)) ?? throw new InvalidOperationException("Round-trip produced null.");
         foreach (var copy in new[] { decoded.AdditionalRetainedRedirects!["logical"], decoded.PreviousRetainedRedirects!["pending"] })
         {
             Assert.Multiple(() =>

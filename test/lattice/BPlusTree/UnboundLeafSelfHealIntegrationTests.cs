@@ -181,7 +181,7 @@ public class UnboundLeafSelfHealIntegrationTests
         var row = new GrainState<LeafNodeState>();
         await storage.ReadStateAsync("leaf", leaf.GetGrainId(), row);
         Assert.That(row.RecordExists, Is.True, "precondition: the leaf has a row");
-        row.State.TreeId = null;
+        (row.State ?? throw new InvalidOperationException("The leaf row read returned no state.")).TreeId = null;
         await storage.WriteStateAsync("leaf", leaf.GetGrainId(), row);
     }
 

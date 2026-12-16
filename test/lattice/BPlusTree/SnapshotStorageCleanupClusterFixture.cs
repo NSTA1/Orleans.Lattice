@@ -34,7 +34,7 @@ public sealed class SnapshotStorageCleanupClusterFixture
         Cluster = builder.Build();
         await Cluster.DeployAsync();
 
-        Storage = (EnumerableMemoryGrainStorage)((InProcessSiloHandle)Cluster.Primary).SiloHost.Services
+        Storage = (EnumerableMemoryGrainStorage)((Cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo."))
             .GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
     }
 

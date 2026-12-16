@@ -211,7 +211,7 @@ public sealed class LatticeBackupEndToEndTests
         var all = new List<LwwEntry>();
         await foreach (var chunk in fixture.Sink.ReadArtifactAsync(descriptor.ArtifactId))
         {
-            all.AddRange(fixture.Serializer.Deserialize<LwwEntry[]>(chunk));
+            all.AddRange(fixture.Serializer.Deserialize<LwwEntry[]>(chunk) ?? throw new InvalidOperationException("Round-trip produced null."));
         }
 
         return all;
@@ -226,7 +226,7 @@ public sealed class LatticeBackupEndToEndTests
         var all = new List<LwwEntry>();
         await foreach (var chunk in fixture.Sink.ReadArtifactAsync(descriptor.ArtifactId))
         {
-            all.AddRange(fixture.Serializer.Deserialize<LwwEntry[]>(chunk));
+            all.AddRange(fixture.Serializer.Deserialize<LwwEntry[]>(chunk) ?? throw new InvalidOperationException("Round-trip produced null."));
         }
 
         return all;

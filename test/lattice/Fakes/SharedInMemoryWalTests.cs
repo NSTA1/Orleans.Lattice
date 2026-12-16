@@ -80,18 +80,18 @@ public sealed class SharedInMemoryWalTests
         try
         {
             var treeId = $"harness-isolation-{Guid.NewGuid():N}";
-            await Wal(first.Primary).AppendBatchAsync(treeId, 0, [Entry(treeId, 0, "only-in-first")], CancellationToken.None);
+            await Wal(Primary(first)).AppendBatchAsync(treeId, 0, [Entry(treeId, 0, "only-in-first")], CancellationToken.None);
 
             Assert.Multiple(async () =>
             {
-                Assert.That(Wal(second.Primary), Is.Not.SameAs(Wal(first.Primary)));
-                Assert.That(await ReadAllAsync(Wal(second.Primary), treeId), Is.Empty, "A second cluster must not see the first cluster's WAL.");
-                Assert.That(SharedInMemoryWal.IsLive(Options(first.Primary)), Is.True);
+                Assert.That(Wal(Primary(second)), Is.Not.SameAs(Wal(Primary(first))));
+                Assert.That(await ReadAllAsync(Wal(Primary(second)), treeId), Is.Empty, "A second cluster must not see the first cluster's WAL.");
+                Assert.That(SharedInMemoryWal.IsLive(Options(Primary(first))), Is.True);
             });
         }
         finally
         {
-            var firstOptions = Options(first.Primary);
+            var firstOptions = Options(Primary(first));
             await first.StopAllSilosAsync();
             await first.DisposeAsync();
             await second.StopAllSilosAsync();
@@ -109,6 +109,9 @@ public sealed class SharedInMemoryWalTests
         await cluster.DeployAsync();
         return cluster;
     }
+
+    private static SiloHandle Primary(TestCluster cluster) =>
+        cluster.Primary ?? throw new InvalidOperationException("The cluster has no primary silo.");
 
     private static IWalStorageProvider Wal(SiloHandle silo) =>
         ((InProcessSiloHandle)silo).SiloHost.Services.GetRequiredService<IWalStorageProvider>();

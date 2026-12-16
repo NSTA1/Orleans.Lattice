@@ -55,7 +55,7 @@ public partial class LatticeCrossTreeTxGrainTests
 
         var reminderRegistry = Substitute.For<IReminderRegistry>();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
 
         var optionsMonitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
         optionsMonitor.CurrentValue.Returns(new LatticeOptions());

@@ -351,7 +351,7 @@ public sealed partial class BackupSchedulerGrainUnitTests
         var reminders = Substitute.For<IReminderRegistry>();
         reminders
             .GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-            .Returns<Task<IGrainReminder>>(_ => throw new InvalidOperationException("reminder service unavailable"));
+            .Returns<Task<IGrainReminder?>>(_ => throw new InvalidOperationException("reminder service unavailable"));
 
         var state = new FakePersistentState<BackupSchedulerState>();
         var grain = CreateGrain(reminders: reminders, state: state);

@@ -24,6 +24,8 @@ public sealed class TwoSiloActivationProbeTests
 {
     private TestCluster _cluster = null!;
 
+    private SiloHandle Primary => _cluster.Primary ?? throw new InvalidOperationException("The cluster has no primary silo.");
+
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
@@ -45,7 +47,7 @@ public sealed class TwoSiloActivationProbeTests
     [Test]
     public async Task Grain_state_written_through_one_silos_storage_is_read_through_the_others()
     {
-        var primary = Storage(_cluster.Primary);
+        var primary = Storage(Primary);
         var secondary = Storage(_cluster.SecondarySilos[0]);
         Assert.That(primary, Is.Not.SameAs(secondary), "Each silo resolves its own provider instance.");
 
@@ -71,7 +73,7 @@ public sealed class TwoSiloActivationProbeTests
             var tags = new HashSet<string>(StringComparer.Ordinal)
             {
                 await _cluster.Client.GetGrain<IActivationIdentityProbeGrain>(id).GetActivationTagAsync(),
-                await Factory(_cluster.Primary).GetGrain<IActivationIdentityProbeGrain>(id).GetActivationTagAsync(),
+                await Factory(Primary).GetGrain<IActivationIdentityProbeGrain>(id).GetActivationTagAsync(),
                 await Factory(_cluster.SecondarySilos[0]).GetGrain<IActivationIdentityProbeGrain>(id).GetActivationTagAsync(),
             };
             Assert.That(tags, Has.Count.EqualTo(1), $"Grain id {id} answered from more than one activation.");
@@ -84,7 +86,7 @@ public sealed class TwoSiloActivationProbeTests
     public async Task Operation_progress_reported_on_one_silo_is_read_from_the_other_silo_and_the_client()
     {
         var runner = Runner(_cluster.SecondarySilos[0]);
-        var reader = Runner(_cluster.Primary);
+        var reader = Runner(Primary);
         var never = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var operationIds = new List<string>();
 
@@ -141,10 +143,10 @@ public sealed class TwoSiloActivationProbeTests
             .ToList();
 
         await Factory(_cluster.SecondarySilos[0]).GetGrain<ILattice>(treeId).SetManyAsync(entries);
-        await Factory(_cluster.Primary).GetGrain<ILattice>(treeId).SetManyAsync(entries[..1024]);
+        await Factory(Primary).GetGrain<ILattice>(treeId).SetManyAsync(entries[..1024]);
         await _cluster.Client.GetGrain<ILattice>(treeId).SetManyAsync(entries[1024..]);
 
-        foreach (var source in new[] { Factory(_cluster.Primary), Factory(_cluster.SecondarySilos[0]), _cluster.Client })
+        foreach (var source in new[] { Factory(Primary), Factory(_cluster.SecondarySilos[0]), _cluster.Client })
         {
             Assert.That(await source.GetGrain<ILattice>(treeId).CountAsync(), Is.EqualTo(entries.Count));
         }

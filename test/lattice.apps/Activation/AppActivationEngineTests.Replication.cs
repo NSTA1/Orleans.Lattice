@@ -331,7 +331,7 @@ public sealed partial class AppActivationEngineTests
         using var services = new ServiceCollection().AddSerializer(builder =>
             builder.AddAssembly(typeof(AppActivationStatus).Assembly)).BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer>();
-        var restoredStatus = serializer.Deserialize<AppActivationStatus>(serializer.SerializeToArray(pending));
+        var restoredStatus = serializer.Deserialize<AppActivationStatus>(serializer.SerializeToArray(pending)) ?? throw new InvalidOperationException("Round-trip produced null.");
         var restartedAuthority = new RecordingReplicationAuthority();
         foreach (var tree in authority.Trees)
             restartedAuthority.Trees.Add(tree.Key, tree.Value);

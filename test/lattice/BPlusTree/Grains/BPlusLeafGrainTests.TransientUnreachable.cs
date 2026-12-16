@@ -157,7 +157,7 @@ public partial class BPlusLeafGrainTests
             });
 
         Assert.That(state.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: the donor split");
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.Multiple(() =>
         {
             Assert.That(demoted, Is.True, "precondition: one unreachable verdict demoted the claimed leaf");

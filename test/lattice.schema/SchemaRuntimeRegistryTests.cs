@@ -76,7 +76,7 @@ public sealed class SchemaRuntimeRegistryTests
         await Grain(state).RegisterAsync(Registration());
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<SchemaRuntimeRegistryState>>();
-        var restored = serializer.Deserialize(serializer.SerializeToArray(state.State));
+        var restored = serializer.Deserialize(serializer.SerializeToArray(state.State)) ?? throw new InvalidOperationException("Round-trip produced null.");
         var fresh = Grain(new() { State = restored });
         var catalog = await fresh.GetAsync();
         var registry = SchemaRuntimeCatalog.Build(catalog, Transforms);

@@ -29,7 +29,7 @@ public sealed class WalAppendFenceRowRoundTripTests
     {
         using var services = Services();
         var json = services.GetRequiredService<JsonGrainStorageSerializer>();
-        return json.Deserialize<T>(json.Serialize(value));
+        return json.Deserialize<T>(json.Serialize(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
     }
 
     private static T BinaryRoundTrip<T>(T value)

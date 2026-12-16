@@ -208,7 +208,7 @@ public partial class TreeMergeGrainTests
     private static void SetupKeepalive(IReminderRegistry reminderRegistry)
     {
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "merge-keepalive")
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
     }
 
     // --- MergeAsync validation ---

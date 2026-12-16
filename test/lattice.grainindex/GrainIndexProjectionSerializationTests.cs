@@ -26,7 +26,7 @@ public class GrainIndexProjectionSerializationTests
     [OneTimeTearDown]
     public void OneTimeTearDown() => _services.Dispose();
 
-    private T RoundTrip<T>(T value) => _serializer.Deserialize<T>(_serializer.SerializeToArray(value));
+    private T RoundTrip<T>(T value) => _serializer.Deserialize<T>(_serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
     private static GrainIndexProjection Projection() =>
         IndexedTestIndex.Projector().Project("alice", new IndexedTestState

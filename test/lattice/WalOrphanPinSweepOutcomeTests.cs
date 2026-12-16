@@ -25,9 +25,9 @@ public sealed class WalOrphanPinSweepOutcomeTests
         };
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<WalOrphanPinSweepOutcome>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(original));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(original)) ?? throw new InvalidOperationException("Round-trip produced null.");
         var polymorphic = services.GetRequiredService<Serializer<object>>();
-        var aliased = (WalOrphanPinSweepOutcome)polymorphic.Deserialize(polymorphic.SerializeToArray(original));
+        var aliased = (WalOrphanPinSweepOutcome)(polymorphic.Deserialize(polymorphic.SerializeToArray(original)) ?? throw new InvalidOperationException("Round-trip produced null."));
 
         foreach (var result in new[] { decoded, aliased })
         {

@@ -36,7 +36,7 @@ public sealed class RepoIndexPacingTests
             },
         };
 
-        var copy = Serializer.Deserialize<RepoIndexProgress>(Serializer.SerializeToArray(progress));
+        var copy = Serializer.Deserialize<RepoIndexProgress>(Serializer.SerializeToArray(progress)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.Pacing, Is.EqualTo(progress.Pacing));
     }
@@ -46,7 +46,7 @@ public sealed class RepoIndexPacingTests
     {
         var progress = new RepoIndexProgress { RepoId = "acme", Status = RepoIndexStatus.Completed, Phase = RepoIndexPhase.Done };
 
-        var copy = Serializer.Deserialize<RepoIndexProgress>(Serializer.SerializeToArray(progress));
+        var copy = Serializer.Deserialize<RepoIndexProgress>(Serializer.SerializeToArray(progress)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.Pacing, Is.Null, "A job that is not being paced carries no snapshot.");
     }

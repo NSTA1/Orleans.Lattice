@@ -178,7 +178,7 @@ public sealed class CapturingClusterStampTests
         var entries = new List<(string, string, HybridLogicalClock, bool, long, string?)>();
         await foreach (var chunk in _fixture.Sink.ReadArtifactAsync(manifest.ContentDescriptors.Single().ArtifactId))
         {
-            foreach (var entry in _fixture.Serializer.Deserialize<LwwEntry[]>(chunk))
+            foreach (var entry in (_fixture.Serializer.Deserialize<LwwEntry[]>(chunk) ?? throw new InvalidOperationException("Round-trip produced null.")))
             {
                 entries.Add((
                     entry.Key,

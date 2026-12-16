@@ -235,7 +235,7 @@ public sealed partial class IncrementalDeltaCollectorTests
         var entries = new List<LwwEntry>();
         await foreach (var chunk in collector.StreamAsync(CancellationToken.None))
         {
-            entries.AddRange(_serializer.Deserialize<LwwEntry[]>(chunk));
+            entries.AddRange(_serializer.Deserialize<LwwEntry[]>(chunk) ?? throw new InvalidOperationException("Round-trip produced null."));
         }
 
         Assert.That(entries.Single(e => e.Key == "own").OriginClusterId, Is.Null);

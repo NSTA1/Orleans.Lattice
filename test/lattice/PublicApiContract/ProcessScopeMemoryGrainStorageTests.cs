@@ -26,17 +26,18 @@ public sealed class ProcessScopeMemoryGrainStorageTests
 
         var first = await ReadAsync(grainId);
         var second = await ReadAsync(grainId);
-        first.State.IsRegistered = true;
+        (first.State ?? throw new InvalidOperationException("No state.")).IsRegistered = true;
         await _storage.WriteStateAsync(StateName, grainId, first);
 
-        second.State.IsDeleted = true;
+        (second.State ?? throw new InvalidOperationException("No state.")).IsDeleted = true;
         Assert.ThrowsAsync<InconsistentStateException>(() => _storage.WriteStateAsync(StateName, grainId, second));
 
         var stored = await ReadAsync(grainId);
+        var storedState = stored.State ?? throw new InvalidOperationException("No state.");
         Assert.Multiple(() =>
         {
-            Assert.That(stored.State.IsRegistered, Is.True, "The newer write survives.");
-            Assert.That(stored.State.IsDeleted, Is.False, "The stale write is not applied.");
+            Assert.That(storedState.IsRegistered, Is.True, "The newer write survives.");
+            Assert.That(storedState.IsDeleted, Is.False, "The stale write is not applied.");
             Assert.That(stored.ETag, Is.EqualTo(first.ETag));
         });
     }
@@ -71,18 +72,19 @@ public sealed class ProcessScopeMemoryGrainStorageTests
         var grainId = NewGrainId();
         var written = State(isRegistered: true);
         await _storage.WriteStateAsync(StateName, grainId, written);
-        written.State.IsDeleted = true;
+        (written.State ?? throw new InvalidOperationException("No state.")).IsDeleted = true;
 
         var first = await ReadAsync(grainId);
         var second = await ReadAsync(grainId);
-        first.State.RootIsLeaf = true;
+        (first.State ?? throw new InvalidOperationException("No state.")).RootIsLeaf = true;
+        var secondState = second.State ?? throw new InvalidOperationException("No state.");
 
         Assert.Multiple(() =>
         {
             Assert.That(first.State, Is.Not.SameAs(written.State), "A read must not hand back the written instance.");
             Assert.That(first.State, Is.Not.SameAs(second.State), "Two reads must not share an instance.");
-            Assert.That(second.State.IsDeleted, Is.False, "Mutating the written instance after the write must not change the store.");
-            Assert.That(second.State.RootIsLeaf, Is.False, "Mutating one read must not change another.");
+            Assert.That(secondState.IsDeleted, Is.False, "Mutating the written instance after the write must not change the store.");
+            Assert.That(secondState.RootIsLeaf, Is.False, "Mutating one read must not change another.");
         });
     }
 
@@ -97,10 +99,11 @@ public sealed class ProcessScopeMemoryGrainStorageTests
         var corrupted = ProcessScopeMemoryGrainStorage.ForceRootIsLeafOverInternalRoot(internalRoot);
 
         var stored = await ReadAsync(grainId);
+        var storedState = stored.State ?? throw new InvalidOperationException("No state.");
         Assert.Multiple(() =>
         {
             Assert.That(corrupted, Is.EqualTo(1));
-            Assert.That(stored.State.RootIsLeaf, Is.True);
+            Assert.That(storedState.RootIsLeaf, Is.True);
             Assert.That(stored.ETag, Is.Not.EqualTo(written.ETag), "An out-of-band edit changes the record's ETag.");
         });
     }

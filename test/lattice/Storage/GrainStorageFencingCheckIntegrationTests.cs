@@ -103,7 +103,7 @@ public sealed class GrainStorageFencingCheckIntegrationTests
 
     private static GrainStorageFencingCheck ResolveCheck(TestCluster cluster)
     {
-        var services = ((InProcessSiloHandle)cluster.Primary).SiloHost.Services;
+        var services = (cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
         return services.GetServices<ILifecycleParticipant<ISiloLifecycle>>()
             .OfType<GrainStorageFencingCheck>()
             .Single();

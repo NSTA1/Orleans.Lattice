@@ -52,7 +52,7 @@ public class AbstractionsSerializationTests
         var instance = RuntimeHelpers.GetUninitializedObject(type);
 
         var bytes = _serializer.SerializeToArray(instance);
-        var roundTripped = _serializer.Deserialize<object>(bytes);
+        var roundTripped = _serializer.Deserialize<object>(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(roundTripped, Is.Not.Null,
             $"{type.FullName} deserialized to null.");

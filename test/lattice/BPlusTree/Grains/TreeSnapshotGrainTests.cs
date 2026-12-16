@@ -157,7 +157,7 @@ public partial class TreeSnapshotGrainTests
     private static void SetupKeepalive(IReminderRegistry reminderRegistry)
     {
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "snapshot-keepalive")
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
     }
 
     // --- SnapshotAsync validation ---

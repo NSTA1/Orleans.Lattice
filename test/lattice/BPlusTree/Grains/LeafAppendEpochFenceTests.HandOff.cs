@@ -127,7 +127,7 @@ public sealed partial class LeafAppendEpochFenceTests
 
             var issued = new GrainState<Orleans.Lattice.BPlusTree.State.LeafAppendEpochState>
             {
-                State = new Orleans.Lattice.BPlusTree.State.LeafAppendEpochState { Epoch = row.State.Epoch },
+                State = new Orleans.Lattice.BPlusTree.State.LeafAppendEpochState { Epoch = (row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch },
                 ETag = row.ETag,
                 RecordExists = row.RecordExists,
             };
@@ -202,7 +202,7 @@ public sealed partial class LeafAppendEpochFenceTests
         }
 
         storage.Gate = null;
-        var rowEpoch = (await WalAppendFenceRows.ReadLeafEpochAsync(storage, Leaf)).State.Epoch;
+        var rowEpoch = ((await WalAppendFenceRows.ReadLeafEpochAsync(storage, Leaf)).State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch;
         Assert.Multiple(() =>
         {
             Assert.That(overlapped, Is.EqualTo(1), "the refusal joins the close's bump instead of writing the row beside it");

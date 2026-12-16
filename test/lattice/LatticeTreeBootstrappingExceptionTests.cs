@@ -75,7 +75,7 @@ public class LatticeTreeBootstrappingExceptionTests
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<LatticeTreeBootstrappingException>>();
 
-        var copy = serializer.Deserialize(serializer.SerializeToArray(new LatticeTreeBootstrappingException("refused", "orders")));
+        var copy = serializer.Deserialize(serializer.SerializeToArray(new LatticeTreeBootstrappingException("refused", "orders"))) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

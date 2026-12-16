@@ -39,7 +39,7 @@ public sealed class WalAppendFenceIntegrationTests
     [OneTimeTearDown]
     public async Task OneTimeTearDown() => await _fixture.DisposeAsync();
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -68,7 +68,7 @@ public sealed class WalAppendFenceIntegrationTests
     private async Task<long> SupersedeAsync(string treeName, Guid leaf)
     {
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, leaf);
-        Assert.That(row.State.Epoch, Is.GreaterThan(0), "precondition: the live activation claimed an epoch with the gate open");
+        Assert.That((row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.GreaterThan(0), "precondition: the live activation claimed an epoch with the gate open");
         var superseding = row.State.Epoch + 1;
         row.State.Epoch = superseding;
         await WalAppendFenceRows.WriteAsync(Storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(leaf), row);
@@ -87,7 +87,7 @@ public sealed class WalAppendFenceIntegrationTests
     private async Task AssertSupersededActivationWasReplacedAsync(Guid leaf, long superseding)
     {
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, leaf);
-        Assert.That(row.State.Epoch, Is.GreaterThan(superseding),
+        Assert.That((row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.GreaterThan(superseding),
             "the seam's retry reached a fresh activation, which claimed above the superseding epoch");
     }
 
@@ -97,7 +97,7 @@ public sealed class WalAppendFenceIntegrationTests
         Assert.That(SiloServices.GetRequiredService<IWalAppendFenceGate>().IsOpen, Is.True);
         var (_, leaf) = await NewTreeAsync("fence-gate");
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, leaf);
-        Assert.That(row.State.Epoch, Is.GreaterThan(0), "a leaf claims its epoch eagerly before its first append");
+        Assert.That((row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.GreaterThan(0), "a leaf claims its epoch eagerly before its first append");
     }
 
     [Test]
@@ -194,7 +194,7 @@ public sealed class WalAppendFenceIntegrationTests
         const string Name = "fence-clear";
         var (_, leaf) = await NewTreeAsync(Name);
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, leaf);
-        Assert.That(row.State.Epoch, Is.GreaterThan(0), "precondition: the leaf claimed with the gate open");
+        Assert.That((row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.GreaterThan(0), "precondition: the leaf claimed with the gate open");
         var duplicateEpoch = row.State.Epoch + 1;
         row.State.Epoch = duplicateEpoch;
         await WalAppendFenceRows.WriteAsync(Storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(leaf), row);
@@ -208,7 +208,7 @@ public sealed class WalAppendFenceIntegrationTests
             var entry = await WalAppendFenceRows.ReadEntryAsync(Storage, Name, partition, leaf);
             Assert.Multiple(() =>
             {
-                Assert.That(floor.State.Floor, Is.GreaterThanOrEqualTo(duplicateEpoch),
+                Assert.That((floor.State ?? throw new InvalidOperationException("The row read returned no state.")).Floor, Is.GreaterThanOrEqualTo(duplicateEpoch),
                     $"partition {partition}'s floor covers the epoch row, not only the entries");
                 Assert.That(entry.RecordExists, Is.False, $"partition {partition}'s entry is deleted");
             });

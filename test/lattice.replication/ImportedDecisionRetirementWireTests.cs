@@ -77,7 +77,7 @@ public class ImportedDecisionRetirementWireTests
         state.Sources[Source] = new ImportedDecisionSet { ExportBoundary = Boundary, TransactionIds = [txid] };
         state.Sources["legacy"] = new ImportedDecisionSet { TransactionIds = [Guid.NewGuid()] };
 
-        var back = serializer.Deserialize(serializer.SerializeToArray(state));
+        var back = serializer.Deserialize(serializer.SerializeToArray(state)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

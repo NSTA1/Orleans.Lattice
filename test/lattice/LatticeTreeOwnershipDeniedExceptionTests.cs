@@ -13,7 +13,7 @@ public sealed class LatticeTreeOwnershipDeniedExceptionTests
         var serializer = services.GetRequiredService<Serializer<LatticeTreeOwnershipDeniedException>>();
         var original = new LatticeTreeOwnershipDeniedException("different owner");
 
-        var copy = serializer.Deserialize(serializer.SerializeToArray(original));
+        var copy = serializer.Deserialize(serializer.SerializeToArray(original)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.Reason, Is.EqualTo("different owner"));
         Assert.That(copy.Message, Is.EqualTo(original.Message).And.Contains("different owner"));
