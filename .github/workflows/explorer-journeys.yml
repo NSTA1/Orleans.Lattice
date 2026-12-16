@@ -53,10 +53,8 @@ name: Explorer Journeys
 # edit of a member pull request, `provenance` checks the `## Journey
 # screenshots` section against the run its markers name.
 #
-# BUCKET PUSHES. The coordinator cancels every run a push to the bucket
-# triggers (epic D11): the cross-item gate is the bucket-to-main pull request.
-# The push trigger stays because CiIntegrationBranchTriggerTests requires every
-# lane that gates integration pull requests to run on the integration branch.
+# BUCKET PUSHES. There is no push trigger on '*/epic/**' (#6848): the
+# cross-item gate is the bucket-to-main pull request.
 #
 # Like ui-tests.yml it is advisory: a required check that never reports would
 # leave a PR pending forever. The epic makes a green story run on the
@@ -78,41 +76,6 @@ on:
       - 'reference-architecture/hosts/**'
       - 'samples/Explorer/Apps/TaskBoard/**'
       # Every facade the Explorer calls, server and client side.
-      - 'src/lattice.api.abstractions/**'
-      - 'src/lattice.api.state*/**'
-      - 'src/lattice.api.data*/**'
-      - 'src/lattice.api.auth*/**'
-      - 'src/lattice.api.schema*/**'
-      - 'src/lattice.api.tenantadmin*/**'
-      - 'src/lattice.api.backup*/**'
-      - 'src/lattice.api.telemetry*/**'
-      - 'src/lattice.api.treeadmin*/**'
-      - 'src/lattice.api.replication*/**'
-      - 'src/lattice.api.apps*/**'
-      - '.github/workflows/explorer-journeys.yml'
-      - '.github/workflows/explorer-journeys-plan*.py'
-      - '.github/workflows/journey-screenshot-provenance*.py'
-      - '.github/workflows/install-playwright-browsers.sh'
-      - '.github/workflows/run-playwright-install.py'
-      - '.github/workflows/playwright_apt_mirrors.py'
-      - '.github/workflows/runner-overflow.py'
-      - '!test/lattice.explorer.e2e/**/*.md'
-      - '!src/lattice.explorer/**/*.md'
-      - '!reference-architecture/hosts/**/*.md'
-      - '!samples/Explorer/Apps/TaskBoard/**/*.md'
-      - '!src/lattice.api.*/**/*.md'
-
-  # Integration-branch lane, mirroring ui-tests.yml (and its disclosed limit:
-  # on a push the paths filter sees only the member that just merged). Every
-  # bucket-push run is cancelled by the coordinator (see BUCKET PUSHES above).
-  push:
-    branches: ['*/epic/**']
-    paths:
-      - 'test/lattice.explorer.e2e/**'
-      - 'src/lattice.explorer/**'
-      - 'docs/lattice.explorer/**'
-      - 'reference-architecture/hosts/**'
-      - 'samples/Explorer/Apps/TaskBoard/**'
       - 'src/lattice.api.abstractions/**'
       - 'src/lattice.api.state*/**'
       - 'src/lattice.api.data*/**'
@@ -167,7 +130,7 @@ permissions:
 # screenshot section or adding a label never cancels the legs of the push it
 # follows. Only `journeys-full` shares a label group; any other label gets a
 # group keyed by its own run id, so it never cancels or queues behind anything
-# (its run plans nothing: the plan job's `if` skips the whole graph, #5625).
+# (its run plans nothing: the planner job's `if` skips the whole graph, #5625).
 concurrency:
   group: explorer-journeys-${{ github.ref }}-${{ github.event.action == 'edited' && 'body' || github.event.action == 'labeled' && (github.event.label.name == 'journeys-full' && 'label-journeys-full' || format('label-other-{0}', github.run_id)) || 'code' }}
   cancel-in-progress: true
@@ -177,71 +140,17 @@ env:
   RESULTS: ${{ github.workspace }}/test-results
 
 jobs:
-  # Member-push classifier, as in ui-tests.yml. The script is ci.yml's
-  # `pushref` step, which is the SOURCE OF TRUTH for the rule. Do not edit it
-  # here alone: CiIntegrationBranchTriggerTests fails the build when this copy
-  # and ci.yml's differ, and requires this job to stay a checkout and the
-  # classifier step.
-  #
-  # A `labeled` event for any label but `journeys-full` skips this job, and
-  # with it every job that needs it, so adding other labels costs no runner
-  # (#5625; a pull request opened with ~30 labels once queued 29 runs).
-  plan:
-    name: Classify pushed ref
-    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'journeys-full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      push_is_member: ${{ steps.pushref.outputs.member }}
-    steps:
-      - uses: actions/checkout@v5
-        if: github.event_name == 'push'
-        with:
-          fetch-depth: 1
-          sparse-checkout: .github
-
-      - name: Classify the pushed integration ref
-        id: pushref
-        if: github.event_name == 'push'
-        env:
-          BRANCH: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-
-          member=false
-          parent=""
-
-          while read -r _sha ref; do
-            branch="${ref#refs/heads/}"
-
-            # A proper prefix, and the very next character is the `-` separator.
-            case "$BRANCH" in
-              "$branch"-*)
-                if [ "$branch" != "$BRANCH" ]; then
-                  member=true
-                  parent="$branch"
-                fi
-                ;;
-            esac
-          done < <(git ls-remote --heads origin)
-
-          echo "member=$member" >> "$GITHUB_OUTPUT"
-          echo "parent=$parent" >> "$GITHUB_OUTPUT"
-
-          if [ "$member" = "true" ]; then
-            echo "Pushed ref '$BRANCH' extends integration branch '$parent'; treating it as a member."
-          else
-            echo "Pushed ref '$BRANCH' extends no existing branch; treating it as an integration branch."
-          fi
-
   # Decides the legs and the journeys whose screenshots need a provenance
   # check, then routes the legs between hosted runners and the self-hosted
   # pool. Runs the planner's, the provenance check's and the router's
   # self-tests first: all pure Python, seconds.
+  #
+  # A `labeled` event for any label but `journeys-full` skips this job, and
+  # with it every job that needs it, so adding other labels costs no runner
+  # (#5625; a pull request opened with ~30 labels once queued 29 runs).
   planner:
     name: Plan legs
-    needs: plan
-    if: needs.plan.outputs.push_is_member != 'true'
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'journeys-full'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # actions: read lets runner-overflow.py count the hosted jobs in flight.
@@ -280,7 +189,7 @@ jobs:
             rm -f "$RUNNER_TEMP/changed.txt"
           fi
 
-      # Its own pull-request-only step, so the plan step (which a push runs too)
+      # Its own pull-request-only step, so the plan step (which a schedule or dispatch runs too)
       # reads no pull-request context. No file: the planner sees no label and
       # no head branch.
       - name: Record the pull request's labels and head branch
@@ -626,8 +535,8 @@ jobs:
   # none of them proved. Soft until I1 (#5400) makes CoverageGate.Hard true.
   coverage-gate:
     name: Coverage gate (all legs)
-    needs: [plan, planner, legs]
-    if: always() && needs.plan.outputs.push_is_member != 'true' && needs.planner.result == 'success' && needs.planner.outputs.legs != '[]'
+    needs: [planner, legs]
+    if: always() && needs.planner.result == 'success' && needs.planner.outputs.legs != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -685,8 +594,8 @@ jobs:
   # edit runs this check against the head.
   provenance:
     name: Screenshot provenance
-    needs: [plan, planner]
-    if: github.event_name == 'pull_request' && needs.plan.outputs.push_is_member != 'true' && needs.planner.outputs.provenance != '[]'
+    needs: planner
+    if: github.event_name == 'pull_request' && needs.planner.outputs.provenance != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -714,8 +623,8 @@ jobs:
   # body edit (see the LEGS comment at the top).
   contract-conformance:
     name: Contract conformance (${{ matrix.storyline }})
-    needs: [plan, planner]
-    if: needs.plan.outputs.push_is_member != 'true' && needs.planner.outputs.conformance != '[]'
+    needs: planner
+    if: needs.planner.outputs.conformance != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:

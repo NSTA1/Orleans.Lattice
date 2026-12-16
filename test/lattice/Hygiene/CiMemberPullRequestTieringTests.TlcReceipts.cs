@@ -13,8 +13,8 @@ namespace Orleans.Lattice.Tests.Hygiene;
 /// must leave the plan entirely, and every other TLC case must still be
 /// selected by exactly one running item. A receipt defect therefore fails here,
 /// toolchain-free, instead of skipping a verdict nobody notices. That the
-/// integration-branch push lane always plans exhaustive TLC with receipts is
-/// pinned beside them.
+/// integration-branch push arm (a fail-safe since #6848 removed the push
+/// trigger) always plans exhaustive TLC with receipts is pinned beside them.
 /// </summary>
 public sealed partial class CiMemberPullRequestTieringTests
 {

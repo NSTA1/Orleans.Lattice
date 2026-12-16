@@ -339,7 +339,7 @@ internal sealed partial class LatticeGrain
             && !cancellationToken.IsCancellationRequested)
         {
             logger.LogDebug(ex, "History view '{ViewName}' did not catch up before the read; serving its current rows.", viewName);
-                        return false;
+            return false;
         }
     }
 
