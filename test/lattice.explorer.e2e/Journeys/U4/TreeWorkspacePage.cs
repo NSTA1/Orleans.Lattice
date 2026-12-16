@@ -77,6 +77,9 @@ public sealed class TreeWorkspacePage(ShellPage shell)
     /// <summary>The Keys tab's key links. Only a key link carries a title: the tree header's owner link shares the class (#5509).</summary>
     public ILocator KeyLinks => Content.Locator("a.lt-data-key[title]");
 
+    /// <summary>The Keys tab's compact rows' keys: a compact row carries no key link.</summary>
+    public ILocator CompactKeys => Content.Locator(".lt-table-list .lt-compact-row__primary");
+
     /// <summary>The Keys panel's failure state, which offers <b>Try again</b>.</summary>
     public ILocator KeysDidNotLoad => Content.GetByRole(AriaRole.Heading, new() { Name = "The keys did not load", Exact = true });
 
@@ -87,7 +90,8 @@ public sealed class TreeWorkspacePage(ShellPage shell)
     /// <param name="drawn">What the Keys tab shows once the scan succeeds, or <see langword="null"/> for any key.</param>
     public async Task<bool> KeysSettledAsync(ILocator? drawn = null)
     {
-        await Expect((drawn ?? KeyLinks.First).Or(KeysDidNotLoad).First).ToBeVisibleAsync(ServerReadEnds);
+        drawn ??= await Shell.IsCompactAsync() ? CompactKeys.First : KeyLinks.First;
+        await Expect(drawn.Or(KeysDidNotLoad).First).ToBeVisibleAsync(ServerReadEnds);
         return !await KeysDidNotLoad.IsVisibleAsync();
     }
 
@@ -175,20 +179,32 @@ public sealed class TreeWorkspacePage(ShellPage shell)
         await search.FillAsync(prefix);
         await search.PressAsync("Enter");
         await Expect(Page).ToHaveURLAsync(new Regex("[?&]prefix="));
+        var compact = await Shell.IsCompactAsync();
         var link = Content.Locator($"a.lt-data-key[title=\"{key}\"]");
-        if (!await KeysSettledAsync(link))
+        var row = CompactKeys.GetByText(key, new() { Exact = true });
+        if (!await KeysSettledAsync(compact ? row : link))
         {
             Assert.Fail($"The Keys panel said the keys under '{prefix}' did not load: " + await KeysDidNotLoad.Locator("xpath=..").InnerTextAsync());
         }
 
-        if (await Shell.IsCompactAsync())
+        if (compact)
         {
-            await Content.GetByText(key, new() { Exact = true }).First.ClickAsync();
+            await row.First.ClickAsync();
             link = Page.GetByRole(AriaRole.Link, new() { Name = "Open entry", Exact = true });
         }
 
         await link.ClickAsync();
         await Expect(Page).ToHaveURLAsync(new Regex("[?&]key=" + Regex.Escape(Uri.EscapeDataString(key)).Replace("%2F", "(%2F|/)", StringComparison.Ordinal) + "(&|$)"));
+        if (compact)
+        {
+            // Open entry only changes the query string, so the key's detail sheet stays open over the entry panel.
+            var sheet = Page.GetByRole(AriaRole.Dialog);
+            if (await sheet.IsVisibleAsync())
+            {
+                await Journeys.A7.ReplicationTables.CloseDetailAsync(sheet);
+            }
+        }
+
         await Expect(Content.Locator("section.lt-data-entry .lt-data-entry__key")).ToHaveTextAsync(key, new() { Timeout = ServerReadBound });
         await Expect(Content.GetByRole(AriaRole.Link, new() { Name = "History of this key", Exact = true })).ToBeVisibleAsync();
     }

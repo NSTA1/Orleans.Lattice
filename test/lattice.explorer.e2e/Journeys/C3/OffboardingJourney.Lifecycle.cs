@@ -74,10 +74,11 @@ public sealed partial class OffboardingJourney
         }
 
         await olivia.Shell.GotoAsync("/data");
-        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = Names.Trees.FactoryOrders, Exact = true }).First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        var compactData = await olivia.Shell.IsCompactAsync();
+        await Expect(CatalogueEntry(olivia, Names.Trees.FactoryOrders, compactData).First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         foreach (var tree in SnapshotTrees)
         {
-            await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+            await Expect(CatalogueEntry(olivia, tree, compactData)).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         }
 
         await step.ShotAsync(olivia, "data-without-snapshots", "Data lists none of the purged snapshot trees");

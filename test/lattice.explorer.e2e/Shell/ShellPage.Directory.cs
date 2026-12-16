@@ -56,15 +56,19 @@ public sealed partial class ShellPage
     /// <param name="area">The area key.</param>
     public async Task GoToAreaAsync(string area)
     {
-        if (await IsCompactAsync())
+        var compact = await IsCompactAsync();
+        if (compact)
         {
             await OpenDirectoryAsync();
-            await Stop(area).ClickAsync();
-            await Expect(DirectorySheet).ToBeHiddenAsync();
         }
-        else
+
+        // The spine draws a skeleton until its areas load, which can outlast a click's bound
+        // on a loaded estate (just after a silo restart, say); allow it the spine's own bound.
+        await Expect(Stop(area)).ToBeVisibleAsync(new() { Timeout = 60_000 });
+        await Stop(area).ClickAsync();
+        if (compact)
         {
-            await Stop(area).ClickAsync();
+            await Expect(DirectorySheet).ToBeHiddenAsync();
         }
 
         if (area != "home")

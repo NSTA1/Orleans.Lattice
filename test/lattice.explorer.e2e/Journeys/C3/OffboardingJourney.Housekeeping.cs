@@ -4,6 +4,7 @@ using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.A7;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Sessions;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using static Microsoft.Playwright.Assertions;
@@ -30,13 +31,14 @@ public sealed partial class OffboardingJourney
         // The trees page reads the replication config once when it loads and never re-queries, so
         // a page that loaded before west's disable shipped stays on "Disable" however long it is
         // watched. Reload until east shows the converged state, within the panel bound overall.
-        var enable = oliviaEast.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Enable replication for {tree}", Exact = true });
+        var eastCompact = await oliviaEast.Shell.IsCompactAsync();
         var convergedBy = DateTime.UtcNow + PanelSettled.Bound;
         while (true)
         {
             await oliviaEast.Shell.GotoAsync("/replication/trees");
             try
             {
+                var enable = await ReplicationActionAsync(oliviaEast, eastCompact, $"Enable replication for {tree}");
                 await enable.WaitForAsync(new() { Timeout = 15_000 });
                 break;
             }
@@ -53,7 +55,8 @@ public sealed partial class OffboardingJourney
     {
         var tree = Names.Trees.FactoryOrders;
         await olivia.Shell.GotoAsync("/replication/trees");
-        var disable = olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Disable replication for {tree}", Exact = true });
+        var compact = await olivia.Shell.IsCompactAsync();
+        var disable = await ReplicationActionAsync(olivia, compact, $"Disable replication for {tree}");
         await Expect(disable).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, $"{region}-replicated", $"Replication in {region}: factory-orders is enrolled and enabled");
 
@@ -63,8 +66,38 @@ public sealed partial class OffboardingJourney
         await step.ShotAsync(olivia, $"{region}-confirm-disable", $"Disable replication in {region}: new changes stop shipping; data on peers is kept; olivia types factory-orders");
         await confirm.ConfirmAsync("Disable replication");
         await Expect(olivia.Shell.Toasts.Filter(new() { HasTextRegex = new Regex($"^Replication (was already )?disabled for {Regex.Escape(tree)}\\.$") })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
-        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Enable replication for {tree}", Exact = true })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        if (compact)
+        {
+            // The detail sheet the Disable came from may still be open over the list.
+            var sheets = olivia.Page.GetByRole(AriaRole.Dialog);
+            if (await sheets.CountAsync() > 0)
+            {
+                await ReplicationTables.CloseDetailAsync(sheets.First);
+            }
+
+            await Expect(ReplicationTables.CompactRow(olivia.Shell.Content, tree)).ToContainTextAsync("Disabled", new() { Timeout = PanelSettled.BoundMs });
+        }
+
+        var enable = await ReplicationActionAsync(olivia, compact, $"Enable replication for {tree}");
+        await Expect(enable).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, $"{region}-disabled", $"factory-orders' replication is disabled in {region}");
+    }
+
+    /// <summary>
+    /// The replication trees page's action button for <c>factory-orders</c>: in the table row at
+    /// the desktop width, or in the compact row's detail sheet, which this opens.
+    /// </summary>
+    private static async Task<ILocator> ReplicationActionAsync(PersonaSession persona, bool compact, string name)
+    {
+        if (!compact)
+        {
+            return persona.Shell.Content.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
+        }
+
+        var row = ReplicationTables.CompactRow(persona.Shell.Content, Names.Trees.FactoryOrders);
+        await Expect(row).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
+        var sheet = await ReplicationTables.OpenDetailAsync(row);
+        return sheet.GetByRole(AriaRole.Button, new() { Name = name, Exact = true }).First;
     }
 
     /// <summary>
@@ -80,9 +113,18 @@ public sealed partial class OffboardingJourney
 
         var baseline = Names.Backups.OrdersBaseline;
         await olivia.Shell.GotoAsync($"/backups?tree={Names.Trees.FactoryOrders}&name={baseline}");
-        var link = olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = baseline, Exact = true });
-        await Expect(link).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
-        await link.ClickAsync();
+        var compact = await olivia.Shell.IsCompactAsync();
+        var link = CatalogueEntry(olivia, baseline, compact);
+        await Expect(link.First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+        if (compact)
+        {
+            await Journeys.A7.ReplicationTables.FollowAsync(link, "Open backup");
+        }
+        else
+        {
+            await link.ClickAsync();
+        }
+
         await olivia.Shell.ExpectHeadingAsync(baseline);
         await olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = "Delete backup...", Exact = true }).ClickAsync();
         var confirm = new ConfirmDialog(olivia.Page, "Delete this backup?");
@@ -92,7 +134,7 @@ public sealed partial class OffboardingJourney
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Deleted backup {baseline}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
         await olivia.Shell.GotoAsync($"/backups?tree={Names.Trees.FactoryOrders}&name={baseline}");
         await Expect(olivia.Shell.Heading).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
-        await Expect(olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = baseline, Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+        await Expect(CatalogueEntry(olivia, baseline, compact)).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "baseline-deleted", "orders-baseline is no longer in the catalogue");
         Coverage.Hit("use-case:backups/delete");
         step.Complete();
@@ -207,4 +249,9 @@ public sealed partial class OffboardingJourney
         await Expect(olivia.Shell.Content.Locator(".lt-operation-progress").First)
             .ToHaveAttributeAsync("data-lt-operation-state", "Succeeded", new() { Timeout = (float)OperationPatience.TotalMilliseconds });
     }
+
+    /// <summary>A listed entry named <paramref name="name"/>: its row link, or its compact row, which carries no link.</summary>
+    private static ILocator CatalogueEntry(PersonaSession olivia, string name, bool compact) => compact
+        ? Journeys.A7.ReplicationTables.CompactRow(olivia.Shell.Content, name)
+        : olivia.Shell.Content.GetByRole(AriaRole.Link, new() { Name = name, Exact = true });
 }
