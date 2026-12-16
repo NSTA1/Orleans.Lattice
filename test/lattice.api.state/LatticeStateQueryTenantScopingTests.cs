@@ -343,6 +343,7 @@ public sealed class LatticeStateQueryTenantScopingTests
                 Revisions = [],
                 Source = EntryHistorySource.WalWindow,
                 Truncated = true,
+                ViewCatchingUp = true,
             }));
         var query = CreateQuery(factory, new AmbientTenantContextResolver());
 
@@ -353,6 +354,7 @@ public sealed class LatticeStateQueryTenantScopingTests
         }
 
         Assert.That(history.TreeId, Is.EqualTo(Tree));
+        Assert.That(history.ViewCatchingUp, Is.True);
         factory.Received().GetGrain<ILattice>(AcmeTree);
         factory.DidNotReceive().GetGrain<ILattice>(Tree);
     }

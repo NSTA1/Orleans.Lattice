@@ -505,6 +505,7 @@ Implemented by [`Orleans.Lattice.Api.State`](../lattice.api.state/README.md) and
 - `public string? ContinuationToken { get; init; }`
 - `public EntryHistoryBound Bound { get; init; }`
 - `public HybridLogicalClock EarliestAvailable { get; init; }`
+- `public bool ViewCatchingUp { get; init; }`
 - `public static EntryHistoryResult Found(string treeId, string key, IReadOnlyList<EntryRevisionRecord> revisions, string? continuationToken, EntryHistoryBound bound, HybridLogicalClock earliestAvailable)`
 - `public static EntryHistoryResult TreeNotFound(string treeId, string key)`
 - `public static EntryHistoryResult KeyNotFound(string treeId, string key)`

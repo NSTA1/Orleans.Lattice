@@ -50,6 +50,7 @@ public class HistoryReaderTests
                 Status = StateQueryStatus.Found,
                 Bound = EntryHistoryBound.Truncated,
                 EarliestAvailable = RevisionFactory.Hlc(5),
+                ViewCatchingUp = true,
                 ContinuationToken = "next",
                 Revisions = new[]
                 {
@@ -67,6 +68,7 @@ public class HistoryReaderTests
             Assert.That(page.Status, Is.EqualTo(StateQueryStatus.Found));
             Assert.That(page.Bound, Is.EqualTo(EntryHistoryBound.Truncated));
             Assert.That(page.EarliestAvailable.WallClockTicks, Is.EqualTo(5));
+            Assert.That(page.ViewCatchingUp, Is.True);
             Assert.That(page.ContinuationToken, Is.EqualTo("next"));
             Assert.That(page.Revisions, Has.Count.EqualTo(2));
             Assert.That(page.Revisions[0].RenderMode, Is.EqualTo(HistoryRowRenderMode.ValueDiff));

@@ -768,6 +768,7 @@ The following inventory includes directly declared public members and overloads,
 - `public string? ContinuationToken`
 - `public EntryHistoryBound Bound`
 - `public HybridLogicalClock EarliestAvailable`
+- `public bool ViewCatchingUp`
 - `public static EntryHistoryResult Found(string treeId, string key, IReadOnlyList<EntryRevisionRecord> revisions, string? continuationToken, EntryHistoryBound bound, HybridLogicalClock earliestAvailable)`
 - `public static EntryHistoryResult TreeNotFound(string treeId, string key)`
 - `public static EntryHistoryResult KeyNotFound(string treeId, string key)`

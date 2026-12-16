@@ -47,4 +47,15 @@ public sealed record EntryHistoryPage
 
     /// <summary>Which substrate produced this page.</summary>
     [Id(4)] public EntryHistorySource Source { get; init; }
+
+    /// <summary>
+    /// Whether the change-history view this page was read from could not be confirmed
+    /// caught up with its source before the read: the catch-up barrier on a first
+    /// (non-continuation) <see cref="EntryHistorySource.View"/> page timed out, was
+    /// refused, or does not apply (a replicated view consumer), so the page serves the
+    /// view's current rows and recent writes to the key may not appear yet. Reading
+    /// again later can return them. Always <see langword="false"/> on a continuation
+    /// page and on the <see cref="EntryHistorySource.WalWindow"/> path.
+    /// </summary>
+    [Id(5)] public bool ViewCatchingUp { get; init; }
 }

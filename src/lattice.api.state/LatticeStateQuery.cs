@@ -1946,7 +1946,10 @@ internal sealed class LatticeStateQuery(
             return EntryHistoryResult.KeyNotFound(request.TreeId, request.Key);
         }
 
-        return EntryHistoryResult.Found(request.TreeId, request.Key, records, page.Continuation, bound, earliest);
+        return EntryHistoryResult.Found(request.TreeId, request.Key, records, page.Continuation, bound, earliest) with
+        {
+            ViewCatchingUp = page.ViewCatchingUp,
+        };
     }
 
     /// <summary>

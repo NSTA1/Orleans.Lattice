@@ -291,4 +291,25 @@ public sealed class StateGrpcDtoSerializationTests
             Assert.That(copy.Revisions, Is.Empty);
         });
     }
+
+    [Test]
+    public void EntryHistoryResponse_round_trips_view_catching_up()
+    {
+        var original = new EntryHistoryResponse
+        {
+            Status = StateQueryStatus.Found,
+            TreeId = "tree-a",
+            Key = "k1",
+            Revisions = Array.Empty<EntryRevisionRecord>(),
+            Bound = EntryHistoryBound.BoundedByAge,
+            ViewCatchingUp = true,
+        };
+
+        var copy = RoundTrip(original);
+        Assert.Multiple(() =>
+        {
+            Assert.That(copy.Bound, Is.EqualTo(EntryHistoryBound.BoundedByAge));
+            Assert.That(copy.ViewCatchingUp, Is.True);
+        });
+    }
 }
