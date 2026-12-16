@@ -51,7 +51,7 @@ public sealed class LatticeOperationSiloLossChaosTests
         var secondary = _cluster.SecondarySilos[0];
         var secondaryRunner = ((InProcessSiloHandle)secondary).SiloHost.Services
             .GetRequiredService<LatticeOperationRunner>();
-        var primaryRunner = ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services
+        var primaryRunner = ((_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo."))
             .GetRequiredService<LatticeOperationRunner>();
 
         var operationId = LatticeOperationKey.NewId();

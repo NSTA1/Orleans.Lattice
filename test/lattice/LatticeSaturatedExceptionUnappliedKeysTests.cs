@@ -98,7 +98,7 @@ public sealed class LatticeSaturatedExceptionUnappliedKeysTests
     {
         var refusal = Refusal(["a", "b"]);
 
-        var decoded = _serializer.Deserialize(_serializer.SerializeToArray(refusal));
+        var decoded = _serializer.Deserialize(_serializer.SerializeToArray(refusal)) ?? throw new InvalidOperationException("Round-trip produced null.");
         var copier = _services.GetRequiredService<DeepCopier<LatticeSaturatedException>>();
 
         Assert.Multiple(() =>
@@ -113,9 +113,9 @@ public sealed class LatticeSaturatedExceptionUnappliedKeysTests
     [Test]
     public void A_refusal_crosses_a_rolling_upgrade_both_ways()
     {
-        var onOldSilo = _oldSerializer.Deserialize(_serializer.SerializeToArray(Refusal(["a", "b"])));
+        var onOldSilo = _oldSerializer.Deserialize(_serializer.SerializeToArray(Refusal(["a", "b"]))) ?? throw new InvalidOperationException("Round-trip produced null.");
         var fromOldSilo = _serializer.Deserialize(_oldSerializer.SerializeToArray(
-            new PreUnappliedKeysSaturatedException("old.", "tree", LatticeSaturationSource.WalAdmission)));
+            new PreUnappliedKeysSaturatedException("old.", "tree", LatticeSaturationSource.WalAdmission))) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -153,6 +153,6 @@ public sealed class LatticeSaturatedExceptionUnappliedKeysTests
     [RegisterCopier]
     internal sealed class PreUnappliedKeysSaturatedExceptionCopier : IDeepCopier<PreUnappliedKeysSaturatedException>
     {
-        public PreUnappliedKeysSaturatedException DeepCopy(PreUnappliedKeysSaturatedException input, CopyContext context) => input;
+        public PreUnappliedKeysSaturatedException? DeepCopy(PreUnappliedKeysSaturatedException? input, CopyContext context) => input;
     }
 }

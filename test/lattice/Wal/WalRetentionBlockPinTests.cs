@@ -52,7 +52,7 @@ public sealed class WalRetentionBlockPinTests
             var tree = first.Client.GetGrain<ILattice>(TreeName(retention));
             await tree.SetAsync("k", [7]);
 
-            var services = ((InProcessSiloHandle)first.Primary).SiloHost.Services;
+            var services = (first.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
             var pinKeys = WalMaterialiserPinRouting.EnumerateReadKeys(
                 TreeName(retention),
                 WalMaterialiserPinRouting.ResolveShardCount(services.GetService<Microsoft.Extensions.Options.IOptionsMonitor<LatticeOptions>>()));
@@ -82,7 +82,7 @@ public sealed class WalRetentionBlockPinTests
             }
 
             // The silo is lost before the leaf checkpoints or captures a snapshot.
-            await first.KillSiloAsync(first.Primary);
+            await first.KillSiloAsync(first.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {
@@ -120,7 +120,7 @@ public sealed class WalRetentionBlockPinTests
             var tree = first.Client.GetGrain<ILattice>(treeName);
             var (otherKey, key, q) = PickKeys(2);
             writeKey = key;
-            var services = ((InProcessSiloHandle)first.Primary).SiloHost.Services;
+            var services = (first.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
             // A write to the other partition, then a graceful deactivation, whose
             // barrier checkpoints and captures that write and publishes the leaf's
@@ -154,7 +154,7 @@ public sealed class WalRetentionBlockPinTests
                 .RunOnceAsync(treeName);
 
             // The silo is lost before the leaf checkpoints or captures a snapshot.
-            await first.KillSiloAsync(first.Primary);
+            await first.KillSiloAsync(first.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {

@@ -268,7 +268,7 @@ public sealed class LatticeGrainStorageSerializerTests
 
         public int DeserializeCalls { get; private set; }
 
-        public BinaryData Serialize<T>(T value)
+        public BinaryData Serialize<T>(T? value)
         {
             this.SerializeCalls++;
             return new BinaryData(Sentinel);

@@ -155,7 +155,7 @@ public class LatticeTransactionOutcomeUnavailableExceptionTests
         var original = LatticeTransactionOutcomeUnavailableException.Create(
             "orders", "k", 2, txids, new TimeoutException("response timeout"));
 
-        var restored = _serializer.Deserialize(_serializer.SerializeToArray(original));
+        var restored = _serializer.Deserialize(_serializer.SerializeToArray(original)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

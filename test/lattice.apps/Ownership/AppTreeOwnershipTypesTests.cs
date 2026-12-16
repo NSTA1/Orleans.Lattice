@@ -96,7 +96,7 @@ public sealed class AppTreeOwnershipTypesTests
             Released = true,
         };
 
-        var copy = serializer.Deserialize<AppTreeClaim>(serializer.SerializeToArray(claim));
+        var copy = serializer.Deserialize<AppTreeClaim>(serializer.SerializeToArray(claim)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy, Is.EqualTo(claim));
         Assert.That(copy.Owner, Is.EqualTo(new AppTreeOwner(TenantId.Parse("acme"), Crm, "contoso")));

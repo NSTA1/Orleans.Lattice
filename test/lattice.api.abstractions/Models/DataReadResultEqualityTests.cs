@@ -83,7 +83,7 @@ public sealed class DataReadResultEqualityTests
 
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<DataReadResult>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(result));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(result)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

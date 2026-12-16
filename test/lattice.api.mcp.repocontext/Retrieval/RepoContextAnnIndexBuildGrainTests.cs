@@ -314,7 +314,7 @@ public sealed partial class RepoContextAnnIndexBuildGrainTests
         using var process = durable.Start();
         process.Reminders
             .GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-            .Returns(Task.FromResult(reminder));
+            .Returns(Task.FromResult<IGrainReminder?>(reminder));
 
         await process.Grain.EnsureBuildingAsync(Space);
         var ticks = await PumpAsync(process);

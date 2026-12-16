@@ -70,7 +70,7 @@ public partial class BPlusLeafGrainTests
             ["new-key"] = LwwValue<byte[]>.Create(Encoding.UTF8.GetBytes("new"), clock),
         });
 
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         var narrowed = events.IndexOf("narrow");
         Assert.Multiple(async () =>
         {
@@ -79,7 +79,7 @@ public partial class BPlusLeafGrainTests
             Assert.That(events.Skip(narrowed + 1), Does.Contain("row"), "the split fence did not read the epoch row after the narrowing was durable");
             Assert.That(events.Take(narrowed + 1).Count(e => e == "row"), Is.Zero,
                 "the split fence read the epoch row before the narrowing was durable");
-            Assert.That((await WalAppendFenceRows.ReadLeafEpochAsync(rig.Storage, rig.LeafId)).State.Epoch, Is.EqualTo(2), "the split did not bump the row");
+            Assert.That(((await WalAppendFenceRows.ReadLeafEpochAsync(rig.Storage, rig.LeafId)).State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.EqualTo(2), "the split did not bump the row");
             Assert.That(marker.Open, Is.Empty, "the sibling's marker was not closed");
         });
     }
@@ -144,7 +144,7 @@ public partial class BPlusLeafGrainTests
             ["new-key"] = LwwValue<byte[]>.Create(Encoding.UTF8.GetBytes("new"), clock),
         });
 
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         var narrowed = events.IndexOf("narrow");
         var row = events.IndexOf("row", Math.Max(0, narrowed));
         var closed = events.LastIndexOf("close");
@@ -209,12 +209,12 @@ public partial class BPlusLeafGrainTests
             ["new-key"] = LwwValue<byte[]>.Create(Encoding.UTF8.GetBytes("new"), clock),
         });
         await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
-        var afterFailure = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+        var afterFailure = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         var keptObligation = state.State.UnlinkedSplitSiblingId;
 
         fenceFails = false;
         await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
-        var afterRedrive = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+        var afterRedrive = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
 
         Assert.Multiple(() =>
         {
@@ -277,12 +277,12 @@ public partial class BPlusLeafGrainTests
             ["new-key"] = LwwValue<byte[]>.Create(Encoding.UTF8.GetBytes("new"), clock),
         });
         await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
-        var afterFailure = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+        var afterFailure = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         var keptObligation = state.State.UnlinkedSplitSiblingId;
 
         closeFails = false;
         await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
-        var afterRedrive = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+        var afterRedrive = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
 
         Assert.Multiple(() =>
         {

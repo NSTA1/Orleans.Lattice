@@ -277,7 +277,7 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
     {
         var serializer = _serializers.GetRequiredService<Serializer<TenantAdminSetQuotasRequest>>();
 
-        var request = serializer.Deserialize(Convert.FromBase64String(PreEpicSetQuotasPayload));
+        var request = serializer.Deserialize(Convert.FromBase64String(PreEpicSetQuotasPayload)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -307,7 +307,7 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
         var serializer = _serializers.GetRequiredService<Serializer<TenantAdminSetQuotasRequest>>();
         var quotas = PreEpicQuotas with { MaxGroups = 10, MaxMembershipEdges = 20, MaxMemberSubjects = 30, MaxTenantRules = 40 };
 
-        var copy = serializer.Deserialize(serializer.SerializeToArray(new TenantAdminSetQuotasRequest { TenantId = "acme", Quotas = quotas }));
+        var copy = serializer.Deserialize(serializer.SerializeToArray(new TenantAdminSetQuotasRequest { TenantId = "acme", Quotas = quotas })) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.Quotas, Is.EqualTo(quotas));
     }

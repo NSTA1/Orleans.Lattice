@@ -128,7 +128,7 @@ public sealed partial class LiveCheckpointAdvanceIntegrationTests
         foreach (var leaf in leaves)
         {
             var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, leaf.GetGuidKey());
-            if (row.RecordExists && row.State.Epoch > 0)
+            if (row.RecordExists && (row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch > 0)
             {
                 claimed.Add(leaf);
             }

@@ -89,7 +89,7 @@ public sealed class LatticeAppRegistryStoreTests
 
         Assert.That(applied, Is.True);
         Assert.That(observedSystemOrigin, Is.True);
-        Assert.That(_serializer.Deserialize(written!).State, Is.EqualTo(AppRegistryLifecycleState.Installed));
+        Assert.That((_serializer.Deserialize(written!) ?? throw new InvalidOperationException("Round-trip produced null.")).State, Is.EqualTo(AppRegistryLifecycleState.Installed));
     }
 
     [Test]

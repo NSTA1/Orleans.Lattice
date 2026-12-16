@@ -37,7 +37,7 @@ public sealed class LeafDeleteResultTests
         Additional = [new SplitResult { PromotedKey = "q", NewSiblingId = GrainId.Create("leaf", "second"), ChildIsLeaf = true }],
     };
 
-    private T RoundTrip<T>(T value) => serializer.Deserialize<T>(serializer.SerializeToArray(value));
+    private T RoundTrip<T>(T value) => serializer.Deserialize<T>(serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
     [Test]
     public void LeafDeleteResult_round_trips_deleted_and_split()

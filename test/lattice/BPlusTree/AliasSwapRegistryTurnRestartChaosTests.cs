@@ -39,7 +39,7 @@ public sealed class AliasSwapRegistryTurnRestartChaosTests
 
     private TestCluster _cluster = null!;
 
-    private IGrainFactory Grains => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services.GetRequiredService<IGrainFactory>();
+    private IGrainFactory Grains => ((_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.")).GetRequiredService<IGrainFactory>();
 
     [SetUp]
     public async Task SetUpAsync()

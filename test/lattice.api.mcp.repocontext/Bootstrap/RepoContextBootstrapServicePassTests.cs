@@ -703,7 +703,7 @@ public sealed partial class RepoContextBootstrapServicePassTests
         {
             lock (Store)
             {
-                return _fileNodes.Deserialize(Store[RepoContextKeys.File(RepoId, relativePath)]);
+                return _fileNodes.Deserialize(Store[RepoContextKeys.File(RepoId, relativePath)]) ?? throw new InvalidOperationException("Round-trip produced null.");
             }
         }
 

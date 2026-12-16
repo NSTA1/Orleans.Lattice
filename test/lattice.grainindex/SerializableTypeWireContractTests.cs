@@ -132,7 +132,7 @@ public sealed class SerializableTypeWireContractTests
     {
         var instance = RuntimeHelpers.GetUninitializedObject(type);
 
-        var roundTripped = _serializer.Deserialize<object>(_serializer.SerializeToArray(instance));
+        var roundTripped = _serializer.Deserialize<object>(_serializer.SerializeToArray(instance)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

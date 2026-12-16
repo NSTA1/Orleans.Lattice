@@ -46,7 +46,7 @@ public partial class TombstoneCompactionGrainTests
         SetupShardWithLeaves(grainFactory, 0);
         SetupShardWithLeaves(grainFactory, 1);
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "compaction-keepalive")
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
 
         await grain.BeginCompactionStateAsync(startFromShard: 0);
         Assert.That(state.State.InProgress, Is.True);

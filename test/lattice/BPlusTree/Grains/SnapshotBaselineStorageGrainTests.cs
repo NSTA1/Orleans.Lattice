@@ -46,7 +46,7 @@ public sealed class SnapshotBaselineStorageGrainTests
 
         var reminders = Substitute.For<IReminderRegistry>();
         reminders.GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
         reminders.RegisterOrUpdateReminder(
                 Arg.Any<GrainId>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
             .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));

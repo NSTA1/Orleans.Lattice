@@ -47,13 +47,13 @@ public sealed partial class LeafAppendEpochFenceTests
                 LatticeTenantLabel.ForTree("tree"));
         }
 
-        public async Task<long> RowEpochAsync() => (await WalAppendFenceRows.ReadLeafEpochAsync(Storage, Leaf)).State.Epoch;
+        public async Task<long> RowEpochAsync() => ((await WalAppendFenceRows.ReadLeafEpochAsync(Storage, Leaf)).State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch;
 
         /// <summary>Another activation of the leaf claims: it bumps the epoch row behind this one's back.</summary>
         public async Task ClaimByAnotherActivationAsync()
         {
             var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, Leaf);
-            row.State.Epoch++;
+            (row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch++;
             await WalAppendFenceRows.WriteAsync(Storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(Leaf), row);
         }
     }

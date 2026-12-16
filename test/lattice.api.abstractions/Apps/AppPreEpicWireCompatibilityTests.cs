@@ -96,7 +96,7 @@ public sealed class AppPreEpicWireCompatibilityTests
     {
         var payload = Convert.FromBase64String(base64);
 
-        var read = _serializer.Deserialize<object>(payload);
+        var read = _serializer.Deserialize<object>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
         var rewritten = _serializer.SerializeToArray(read);
 
         Assert.Multiple(() =>
@@ -225,5 +225,5 @@ public sealed class AppPreEpicWireCompatibilityTests
     }
 
     private T Read<T>(string typeName) =>
-        _serializer.Deserialize<T>(Convert.FromBase64String(PreEpicPayloads.Single(p => p.Type == typeName).Base64));
+        _serializer.Deserialize<T>(Convert.FromBase64String(PreEpicPayloads.Single(p => p.Type == typeName).Base64)) ?? throw new InvalidOperationException("Round-trip produced null.");
 }

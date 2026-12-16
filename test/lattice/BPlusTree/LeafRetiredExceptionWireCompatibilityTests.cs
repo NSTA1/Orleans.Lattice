@@ -48,7 +48,7 @@ public sealed class LeafRetiredExceptionWireCompatibilityTests
         var leaf = Guid.NewGuid();
         var bytes = _serializer.SerializeToArray(LeafRetiredException.ForSupersededActivation(leaf, 7));
 
-        var decoded = _serializer.Deserialize(bytes);
+        var decoded = _serializer.Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -64,7 +64,7 @@ public sealed class LeafRetiredExceptionWireCompatibilityTests
         var leaf = Guid.NewGuid();
         var bytes = _serializer.SerializeToArray(LeafRetiredException.ForSupersededActivation(leaf, 7));
 
-        var old = _oldSerializer.Deserialize(bytes);
+        var old = _oldSerializer.Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -78,7 +78,7 @@ public sealed class LeafRetiredExceptionWireCompatibilityTests
     {
         var bytes = _oldSerializer.SerializeToArray(new PreFenceLeafRetiredException { LeafId = "leaf" });
 
-        var decoded = _serializer.Deserialize(bytes);
+        var decoded = _serializer.Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

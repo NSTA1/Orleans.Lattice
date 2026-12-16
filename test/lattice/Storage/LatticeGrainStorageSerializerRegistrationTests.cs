@@ -122,7 +122,7 @@ public sealed class LatticeGrainStorageSerializerRegistrationTests
 
     private sealed class StubGrainStorageSerializer : IGrainStorageSerializer
     {
-        public BinaryData Serialize<T>(T value) => new(Array.Empty<byte>());
+        public BinaryData Serialize<T>(T? value) => new(Array.Empty<byte>());
 
         public T Deserialize<T>(BinaryData input) => Activator.CreateInstance<T>();
     }

@@ -60,7 +60,7 @@ public partial class SagaWriteFenceGrainTests
         if (reminderRegistry is null)
         {
             reminders.GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-                .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+                .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
         }
 
         var shardCounts = RoutedShards(ShardCount);
@@ -285,7 +285,7 @@ public partial class SagaWriteFenceGrainTests
         context.GrainId.Returns(GrainId.Create("saga-write-fence", SagaId));
         var reminders = Substitute.For<IReminderRegistry>();
         reminders.GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
         var shardCounts = RoutedShards(ShardCount);
         var shard = Substitute.For<IShardRootGrain>();
         var factory = Substitute.For<IGrainFactory>();

@@ -53,7 +53,8 @@ public partial class BPlusLeafGrainTests
         // Rehydrate a separate clone from the already-consumed snapshot, now with a map.
         var cloneStore = new InMemorySnapshotStore(originalSnapshot);
         var cloneState = NewResumableState();
-        cloneState.State = stateSerializer.Deserialize(originalStateBytes);
+        cloneState.State = stateSerializer.Deserialize(originalStateBytes)
+            ?? throw new InvalidOperationException("Round-trip produced null.");
         var (lateMap, _) = BuildResumableLeaf(cloneState, coordinator, cloneStore.Stub,
             reclassifyEveryN: 1, registryShardMap: map);
         await ActivateAsync(lateMap);
@@ -96,7 +97,8 @@ public partial class BPlusLeafGrainTests
         Assert.That(rebuiltStore.Latest!.ScalarOffsetOrSentinel(), Is.EqualTo(evidence.Count));
         var verifiedStore = new InMemorySnapshotStore(rebuiltStore.Latest);
         var verifiedState = NewResumableState();
-        verifiedState.State = stateSerializer.Deserialize(stateSerializer.SerializeToArray(rebuiltState.State));
+        verifiedState.State = stateSerializer.Deserialize(stateSerializer.SerializeToArray(rebuiltState.State))
+            ?? throw new InvalidOperationException("Round-trip produced null.");
         var snapshotOnly = BuildChunkingCoordinator(evidence.Count + 1, sliceSize: 8, tail: evidence.Count + 1);
         var (reopened, _) = BuildResumableLeaf(verifiedState, snapshotOnly, verifiedStore.Stub,
             reclassifyEveryN: 1, registryShardMap: map);

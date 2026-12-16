@@ -233,7 +233,7 @@ public partial class LatticeCrossTreeTxGrainTests
         // must not attempt an unregister.
         var (grain, _, _, _) = CreateGrain(["orders"]);
         var reminders = ExtractReminderRegistry(grain);
-        reminders.GetReminder(Arg.Any<GrainId>(), KeepaliveReminder).Returns(Task.FromResult<IGrainReminder>(null!));
+        reminders.GetReminder(Arg.Any<GrainId>(), KeepaliveReminder).Returns(Task.FromResult<IGrainReminder?>(null));
 
         await grain.CommitAsync(Batches(("orders", "order:1", "A")));
 

@@ -85,8 +85,8 @@ public sealed class WalAppendEpochDirectoryTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(firstPage.State.Leaves, Has.Count.EqualTo(WalAppendEpochDirectory.PageCapacity), "a page never exceeds its capacity");
-            Assert.That(secondPage.State.Leaves, Has.Count.EqualTo(2));
+            Assert.That((firstPage.State ?? throw new InvalidOperationException("The row read returned no state.")).Leaves, Has.Count.EqualTo(WalAppendEpochDirectory.PageCapacity), "a page never exceeds its capacity");
+            Assert.That((secondPage.State ?? throw new InvalidOperationException("The row read returned no state.")).Leaves, Has.Count.EqualTo(2));
             Assert.That(listed.Keys, Is.EquivalentTo(leaves), "every page of the bucket is enumerated");
         });
 
@@ -99,8 +99,8 @@ public sealed class WalAppendEpochDirectoryTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(firstPage.State.Leaves, Does.Contain(newcomer));
-            Assert.That(secondPage.State.Leaves, Has.Count.EqualTo(2));
+            Assert.That((firstPage.State ?? throw new InvalidOperationException("The row read returned no state.")).Leaves, Does.Contain(newcomer));
+            Assert.That((secondPage.State ?? throw new InvalidOperationException("The row read returned no state.")).Leaves, Has.Count.EqualTo(2));
         });
     }
 
@@ -148,7 +148,7 @@ public sealed class WalAppendEpochDirectoryTests
         await WalAppendEpochDirectory.AddAsync(storage, Tree, Partition, leaves[^1], 2);
         var firstPage = await WalAppendFenceRows.ReadDirectoryPageAsync(storage, Tree, Partition, 9, 0);
 
-        Assert.That(firstPage.State.Leaves, Does.Not.Contain(leaves[^1]));
+        Assert.That((firstPage.State ?? throw new InvalidOperationException("The row read returned no state.")).Leaves, Does.Not.Contain(leaves[^1]));
     }
 
     [Test]

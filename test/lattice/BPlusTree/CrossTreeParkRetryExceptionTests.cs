@@ -40,7 +40,7 @@ public sealed class CrossTreeParkRetryExceptionTests
 
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<Exception>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(original));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(original)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(decoded, Is.TypeOf<CrossTreeParkRetryException>());
         Assert.Multiple(() =>

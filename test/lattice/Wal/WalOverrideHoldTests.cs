@@ -72,7 +72,7 @@ public sealed class WalOverrideHoldTests
             var report = await RunGcAsync(services, treeName, retention);
             Assert.That(report.BlockingConsumerIds, Is.Not.Null.And.Some.EndsWith("_" + WritePartition),
                 "the held partition is named to the blocked-leaf remedy, which drives it to coverage");
-            await first.KillSiloAsync(first.Primary);
+            await first.KillSiloAsync(first.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {
@@ -98,7 +98,7 @@ public sealed class WalOverrideHoldTests
                 treeName,
                 new TreeRegistryEntry { ShardCount = 1, WalPartitions = 2, MaxLeafKeys = 64, MaxInternalChildren = 4 });
             var tree = first.Client.GetGrain<ILattice>(treeName);
-            var services = ((InProcessSiloHandle)first.Primary).SiloHost.Services;
+            var services = (first.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
             await tree.SetAsync(victim, [1]);
             var leaf = first.Client.GetGrain<IBPlusLeafGrain>(await ReadLeafAsync(first, services, treeName));
@@ -129,7 +129,7 @@ public sealed class WalOverrideHoldTests
 
             Assert.That(await tree.GetAsync(victim), Is.Null, "the replicated delete removed the victim");
             await RunGcAsync(services, treeName, retention: false);
-            await first.KillSiloAsync(first.Primary);
+            await first.KillSiloAsync(first.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {
@@ -154,7 +154,7 @@ public sealed class WalOverrideHoldTests
             }
 
             // Lost before any GC pass and before the leaf covers the write.
-            await first.KillSiloAsync(first.Primary);
+            await first.KillSiloAsync(first.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {
@@ -164,7 +164,7 @@ public sealed class WalOverrideHoldTests
         var second = await DeployAsync();
         try
         {
-            var services = ((InProcessSiloHandle)second.Primary).SiloHost.Services;
+            var services = (second.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
             // The leaf has not reactivated: only its durable pin and hold speak for it.
             await RunGcAsync(services, treeName, retention: false);
@@ -231,7 +231,7 @@ public sealed class WalOverrideHoldTests
                 "the latch suppressed a second raise in the same activation");
             await RunGcAsync(services, treeName, retention: false);
             await RunGcAsync(services, treeName, retention: true);
-            await first.KillSiloAsync(first.Primary);
+            await first.KillSiloAsync(first.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {
@@ -267,7 +267,7 @@ public sealed class WalOverrideHoldTests
                 [new MaterialiserPinReport(consumer, HybridLogicalClock.Zero, -1)]);
 
             await RunGcAsync(services, treeName, retention: true);
-            await first.KillSiloAsync(first.Primary);
+            await first.KillSiloAsync(first.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {
@@ -288,7 +288,7 @@ public sealed class WalOverrideHoldTests
                 treeName,
                 new TreeRegistryEntry { ShardCount = 1, WalPartitions = 2, MaxLeafKeys = 64, MaxInternalChildren = 4 });
             await cluster.Client.GetGrain<ILattice>(treeName).SetAsync("seed", [1]);
-            var services = ((InProcessSiloHandle)cluster.Primary).SiloHost.Services;
+            var services = (cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
             var physical = await cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
                 .ResolveAsync(treeName);
             var shard = cluster.Client.GetGrain<IShardRootGrain>($"{physical}/0");
@@ -331,7 +331,7 @@ public sealed class WalOverrideHoldTests
         await cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).RegisterAsync(
             treeName,
             new TreeRegistryEntry { ShardCount = 1, WalPartitions = 2, MaxLeafKeys = 64, MaxInternalChildren = 4 });
-        var services = ((InProcessSiloHandle)cluster.Primary).SiloHost.Services;
+        var services = (cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
         await cluster.Client.GetGrain<ILattice>(treeName).SetAsync(otherKey, [1]);
         await cluster.Client.GetGrain<IBPlusLeafGrain>(await ReadLeafAsync(cluster, services, treeName)).ForceDeactivateAsync();
         await Task.Delay(250);

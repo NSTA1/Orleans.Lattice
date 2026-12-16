@@ -235,7 +235,7 @@ public sealed class DataApiSetManyStreamDefaultMemberTests
 
         public string Key => "bad";
 
-        public string Reason => reason;
+        public string Reason => Message;
     }
 
     private sealed class ListProgress<T>(List<T> values) : IProgress<T>

@@ -28,7 +28,7 @@ public partial class WalShardGrainTests
     }
 
     private static async Task<long> DurableEntryAsync(IGrainStorage storage, Guid leaf) =>
-        (await WalAppendFenceRows.ReadEntryAsync(storage, TreeId, ShardIndex, leaf)).State.Epoch;
+        ((await WalAppendFenceRows.ReadEntryAsync(storage, TreeId, ShardIndex, leaf)).State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch;
 
     [Test]
     public async Task A_stale_epoch_append_is_rejected_and_never_allocated()
@@ -172,7 +172,7 @@ public partial class WalShardGrainTests
         Assert.Multiple(() =>
         {
             Assert.That(storage.FloorConflicts, Is.Zero, "raises in one activation must not race on the floor row");
-            Assert.That(durable.State.Floor, Is.EqualTo(5), "the floor is the max of both raises");
+            Assert.That((durable.State ?? throw new InvalidOperationException("The row read returned no state.")).Floor, Is.EqualTo(5), "the floor is the max of both raises");
             Assert.That(grain.EpochFloorForTesting, Is.EqualTo(5));
         });
     }
@@ -306,7 +306,7 @@ public partial class WalShardGrainTests
         var oldEpochAtP0 = await p0.AppendStampedAsync(MakeEntry("a"), WalAppendStamp.ForLeaf(FenceLeaf, 1), CancellationToken.None);
         var liveAtP0 = await p0.AppendStampedAsync(MakeEntry("b"), firstAgain!.Value, CancellationToken.None);
         var liveAtP1 = await p1.AppendStampedAsync(MakeEntry("c"), second!.Value, CancellationToken.None);
-        var row = (await WalAppendFenceRows.ReadLeafEpochAsync(leafStorage, FenceLeaf)).State.Epoch;
+        var row = ((await WalAppendFenceRows.ReadLeafEpochAsync(leafStorage, FenceLeaf)).State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch;
 
         Assert.Multiple(() =>
         {
@@ -510,7 +510,7 @@ public partial class WalShardGrainTests
         // leaf's epoch row and floors at it, exactly as for a clear that read it.
         var storage = new EnumerableMemoryGrainStorage();
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf);
-        row.State.Epoch = 3;
+        (row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch = 3;
         await WalAppendFenceRows.WriteAsync(storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(FenceLeaf), row);
         var grain = await CreateFencedGrainAsync(storage);
 

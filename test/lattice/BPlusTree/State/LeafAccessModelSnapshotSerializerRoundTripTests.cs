@@ -32,7 +32,7 @@ public class LeafAccessModelSnapshotSerializerRoundTripTests
     private T RoundTrip<T>(T value)
     {
         var serializer = _services.GetRequiredService<Serializer<T>>();
-        return serializer.Deserialize(serializer.SerializeToArray(value));
+        return serializer.Deserialize(serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
     }
 
     private static LeafAccessModelSnapshot Populated() => new()

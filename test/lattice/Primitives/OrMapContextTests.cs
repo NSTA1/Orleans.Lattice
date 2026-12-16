@@ -164,7 +164,7 @@ public class OrMapContextTests
         m.Set("a", "r1", new PnCounter());
         m.Set("b", "r1", new PnCounter());
 
-        var roundTripped = serializer.Deserialize(serializer.SerializeToArray(m));
+        var roundTripped = serializer.Deserialize(serializer.SerializeToArray(m)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(roundTripped.Context["r1"], Is.EqualTo(2));
 

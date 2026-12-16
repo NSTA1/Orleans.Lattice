@@ -37,7 +37,7 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
     [OneTimeTearDown]
     public async Task OneTimeTearDown() => await _fixture.DisposeAsync();
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -106,7 +106,7 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
     }
 
     private Task<LeafHandOffState> MarkerAsync(GrainId leaf) =>
-        HandOffMarkerRows.ReadLeafAsync(Storage, leaf.GetGuidKey()).ContinueWith(t => t.Result.State, TaskScheduler.Default);
+        HandOffMarkerRows.ReadLeafAsync(Storage, leaf.GetGuidKey()).ContinueWith(t => t.Result.State ?? throw new InvalidOperationException("The row read returned no state."), TaskScheduler.Default);
 
     [Test]
     public async Task Every_split_opens_its_marker_at_the_siblings_birth_and_closes_it_by_the_modes_fence()
@@ -122,7 +122,7 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
         Assert.That(chain, Has.Count.GreaterThan(4), "precondition: the seed split the tree");
         var partitions = await SiloServices.GetRequiredService<LatticeOptionsResolver>().GetWalPartitionsAsync(Name);
         var physical = (await tree.GetRoutingAsync()).PhysicalTreeId;
-        var shardMarker = (await HandOffMarkerRows.ReadShardAsync(Storage, physical, 0)).State;
+        var shardMarker = (await HandOffMarkerRows.ReadShardAsync(Storage, physical, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
 
         foreach (var sibling in chain.Skip(1))
         {
@@ -157,7 +157,7 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
         var donorRow = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, chain[0].GetGuidKey());
         if (eagerClaims)
         {
-            Assert.That(donorRow.State.Epoch, Is.GreaterThan(1), "the leftmost leaf split, so its own epoch was bumped by the close");
+            Assert.That((donorRow.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.GreaterThan(1), "the leftmost leaf split, so its own epoch was bumped by the close");
         }
         else
         {
@@ -272,7 +272,7 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
             after[p] = await _cluster.GrainFactory.GetGrain<IWalShardGrain>($"{physical}/{p}").GetNextSequenceAsync(CancellationToken.None);
         }
 
-        var shardMarker = (await HandOffMarkerRows.ReadShardAsync(Storage, physical, 0)).State;
+        var shardMarker = (await HandOffMarkerRows.ReadShardAsync(Storage, physical, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var rdCloses = shardMarker.Closes.Where(c => c.Token.StartsWith("rd:", StringComparison.Ordinal)).ToList();
         Assert.That(rdCloses, Has.Count.EqualTo(1), "the range delete's close is recorded on the shard marker");
         var rdHeads = rdCloses[0].Heads;

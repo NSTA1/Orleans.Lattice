@@ -16,7 +16,7 @@ namespace Orleans.Lattice.Replication.Tests;
 /// </summary>
 public partial class CrossTreeImportBarrierIntegrationTests
 {
-    private IServiceProvider SiteBServices => ((InProcessSiloHandle)_siteB.Primary).SiloHost.Services;
+    private IServiceProvider SiteBServices => (_siteB.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     [Test]
     public async Task Decommissioning_the_source_keeps_an_imported_participant_on_its_original_view_until_re_added()

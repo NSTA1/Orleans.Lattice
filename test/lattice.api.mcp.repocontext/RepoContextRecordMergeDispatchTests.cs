@@ -38,7 +38,7 @@ public sealed class RepoContextRecordMergeDispatchTests
         var incoming = new RepoNode { RepoId = "acme", DisplayName = RepoContextValues.Lww("New", Clock(200)) };
 
         var merged = _serializer.Deserialize<RepoNode>(
-            merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming)));
+            merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming))) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(RepoContextValues.ReadString(merged.DisplayName), Is.EqualTo("New"));
     }
@@ -53,7 +53,7 @@ public sealed class RepoContextRecordMergeDispatchTests
         var incoming = new PackageNode { RepoId = "acme", Path = "src/pkg", Version = RepoContextValues.Lww("2.0", Clock(200)) };
 
         var merged = _serializer.Deserialize<PackageNode>(
-            merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming)));
+            merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming))) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(RepoContextValues.ReadString(merged.Version), Is.EqualTo("2.0"));
     }
@@ -78,7 +78,7 @@ public sealed class RepoContextRecordMergeDispatchTests
         };
 
         var merged = _serializer.Deserialize<SymbolRecord>(
-            merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming)));
+            merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming))) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(RepoContextValues.ReadString(merged.Signature), Is.EqualTo("int M()"));
     }
@@ -93,7 +93,7 @@ public sealed class RepoContextRecordMergeDispatchTests
         var incoming = new ContentRecord { RepoId = "acme", Path = "src/a.cs", Text = RepoContextValues.Lww("new body", Clock(200)) };
 
         var merged = _serializer.Deserialize<ContentRecord>(
-            merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming)));
+            merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming))) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(RepoContextValues.ReadString(merged.Text), Is.EqualTo("new body"));
     }
