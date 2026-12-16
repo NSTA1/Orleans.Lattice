@@ -36,7 +36,18 @@ internal sealed class SchemaComplianceView(PersonaSession session)
     /// <param name="tree">The tree id; it must have a policy.</param>
     public async Task StartScanAsync(string tree)
     {
-        await session.Shell.GoToAreaAsync("schema");
+        if (await session.Shell.IsCompactAsync())
+        {
+            // A fresh compact session just after a silo is lost can open its directory sheet
+            // before the spine has drawn its stops; the area is reached by its address instead.
+            await session.Shell.GotoAsync("/schema");
+            await Expect(session.Shell.Heading).ToBeVisibleAsync(new() { Timeout = 30_000 });
+        }
+        else
+        {
+            await session.Shell.GoToAreaAsync("schema");
+        }
+
         await Content.GetByRole(AriaRole.Button, new() { Name = "Scan compliance...", Exact = true }).ClickAsync();
         var dialog = Page.GetByRole(AriaRole.Dialog, new() { Name = "Scan compliance" });
         await Expect(dialog).ToBeVisibleAsync();

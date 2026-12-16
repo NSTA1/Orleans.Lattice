@@ -245,7 +245,11 @@ public sealed partial class OffboardingJourney
 
     private static async Task AwaitScrubAsync(PersonaSession olivia)
     {
-        await Expect(olivia.Page).ToHaveURLAsync(new Regex("/backups/operations/[^/?#]+$"), new() { Timeout = PanelSettled.BoundMs });
+        // The button first opens the circuit's staged operation (a numeric id), which
+        // succeeds as soon as the scrub is handed to the cluster and then redirects to
+        // the cluster's operation. Only the cluster operation's Succeeded means the
+        // scrub has finished, so wait for the redirect before reading the state.
+        await Expect(olivia.Page).ToHaveURLAsync(new Regex(@"/backups/operations/(?!\d+$)[^/?#]+$"), new() { Timeout = PanelSettled.BoundMs });
         await Expect(olivia.Shell.Content.Locator(".lt-operation-progress").First)
             .ToHaveAttributeAsync("data-lt-operation-state", "Succeeded", new() { Timeout = (float)OperationPatience.TotalMilliseconds });
     }
