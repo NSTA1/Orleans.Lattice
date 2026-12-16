@@ -2222,6 +2222,51 @@
       ]
     },
     {
+      "id": "get-tenant-group-history",
+      "in_process": "ILatticeTenantDirectoryAdmin.GetGroupHistoryAsync",
+      "grpc_method": "/orleans.lattice.api.tenantadmin/GetTenantGroupHistory",
+      "transport_scope": "both",
+      "request": "TenantAdminGroupHistoryRequest",
+      "response": "TenantAccessHistoryPage",
+      "errors": [
+        {
+          "error_id": "invalid-argument",
+          "condition": "Malformed tenant id, group name or continuation token."
+        },
+        {
+          "error_id": "permission-denied",
+          "condition": "Caller is neither a platform operator nor an admin of the target tenant (group-aware while delegated tenant access administration is enabled)."
+        },
+        {
+          "error_id": "failed-precondition",
+          "condition": "Delegated tenant access administration is disabled, or the target is the reserved default tenant."
+        },
+        {
+          "error_id": "unimplemented",
+          "condition": "The tenant directory or tenant policy facade is not registered on the host."
+        }
+      ],
+      "retry": {
+        "safe": true,
+        "policy": "Read-only tenant-tier operation.",
+        "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminApiGrpcClient.cs"
+      },
+      "idempotency": {
+        "idempotent": true,
+        "basis": "Paged read of the group revision history from the reserved membership tree, oldest first; limit clamped to 1..200; KeyNotFound when no history is recorded. The generic state API keeps hiding sys- trees.",
+        "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantDirectoryAdmin.cs"
+      },
+      "concurrency": {
+        "rule": "Pages reflect revisions committed at read time; revisions written between pages may appear on later pages.",
+        "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantDirectoryAdmin.cs"
+      },
+      "sources": [
+        "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantDirectoryAdmin.cs",
+        "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcMethods.cs",
+        "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+      ]
+    },
+    {
       "id": "get-tenant-quota-usage",
       "in_process": "ILatticeTenantQuotaUsage.GetQuotaUsageAsync",
       "grpc_method": "/orleans.lattice.api.tenantadmin/GetTenantQuotaUsage",
@@ -2345,6 +2390,51 @@
       ]
     },
     {
+      "id": "get-tenant-rule-history",
+      "in_process": "ILatticeTenantPolicyAdmin.GetRuleHistoryAsync",
+      "grpc_method": "/orleans.lattice.api.tenantadmin/GetTenantRuleHistory",
+      "transport_scope": "both",
+      "request": "TenantAdminRuleHistoryRequest",
+      "response": "TenantAccessHistoryPage",
+      "errors": [
+        {
+          "error_id": "invalid-argument",
+          "condition": "Malformed tenant id, rule id or continuation token."
+        },
+        {
+          "error_id": "permission-denied",
+          "condition": "Caller is neither a platform operator nor an admin of the target tenant (group-aware while delegated tenant access administration is enabled)."
+        },
+        {
+          "error_id": "failed-precondition",
+          "condition": "Delegated tenant access administration is disabled, or the target is the reserved default tenant."
+        },
+        {
+          "error_id": "unimplemented",
+          "condition": "The tenant directory or tenant policy facade is not registered on the host."
+        }
+      ],
+      "retry": {
+        "safe": true,
+        "policy": "Read-only tenant-tier operation.",
+        "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminApiGrpcClient.cs"
+      },
+      "idempotency": {
+        "idempotent": true,
+        "basis": "Paged read of the rule revision history from the reserved policy tree, oldest first; limit clamped to 1..200; KeyNotFound when no history is recorded. The generic state API keeps hiding sys- trees.",
+        "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantPolicyAdmin.cs"
+      },
+      "concurrency": {
+        "rule": "Pages reflect revisions committed at read time; revisions written between pages may appear on later pages.",
+        "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantPolicyAdmin.cs"
+      },
+      "sources": [
+        "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantPolicyAdmin.cs",
+        "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcMethods.cs",
+        "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+      ]
+    },
+    {
       "id": "list-accessible-tenants",
       "in_process": "ILatticeTenantSelfService.ListAccessibleTenantsAsync",
       "grpc_method": "/orleans.lattice.api.tenantadmin/ListAccessibleTenants",
@@ -2354,7 +2444,7 @@
       "errors": [
         {
           "error_id": "permission-denied",
-          "condition": "Active tenant assertion is not valid for the caller."
+          "condition": "The asserted active tenant was refused for the caller: it is unregistered or not active, or the caller is not an admitted member of it. Unlike get-current-tenant, a Suspended tenant is refused even for its admitted members. A caller with no asserted tenant resolves to the reserved default tenant and is not refused."
         }
       ],
       "retry": {
@@ -2391,7 +2481,7 @@
         },
         {
           "error_id": "permission-denied",
-          "condition": "Caller is neither platform operator nor tenant admin."
+          "condition": "Caller is neither platform operator, tenant admin, nor (with delegated tenant access administration on) a live member of the listed tenant."
         },
         {
           "error_id": "unimplemented",
@@ -2409,7 +2499,7 @@
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantGrantAdmin.cs"
       },
       "concurrency": {
-        "rule": "Lists issued and received grants in every lifecycle state.",
+        "rule": "An operator or tenant admin sees issued and received grants in every lifecycle state; a tenant member admitted under delegated tenant access administration sees only the received grants that are Active, and no issued grants.",
         "source": "src/lattice.api.abstractions/TenantAdmin/ILatticeTenantGrantAdmin.cs"
       },
       "sources": [
@@ -3771,6 +3861,30 @@
       "grpc_status": "Unavailable",
       "retryable": true,
       "meaning": "A WAL shard is briefly quiesced for a placement move: the write was refused without being applied, and the shard accepts writes again once the move lifts its fence. Retry after a short backoff (#5800).",
+      "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+    },
+    {
+      "id": "write-fenced",
+      "type": "LatticeWriteFencedException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "A cross-cluster operation (for example a restore) holds the tree's write fence: the write was refused without being applied, and the fence lifts at the operation's decision or its cutover deadline. Retry after a short backoff (#6611).",
+      "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+    },
+    {
+      "id": "purge-settling",
+      "type": "LatticeTreePurgeSettlingException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "A purge still holds the tree id: the write was refused without being applied. Retry after about a minute (#6611).",
+      "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
+    },
+    {
+      "id": "shutting-down",
+      "type": "LatticeShuttingDownException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "The serving silo is draining for shutdown and refused the operation without applying it. Retry, which reaches another silo or the restarted one (#6611).",
       "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
     },
     {

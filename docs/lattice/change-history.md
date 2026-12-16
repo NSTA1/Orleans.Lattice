@@ -79,6 +79,7 @@ foreach (EntryRevision revision in page.Revisions)
     // revision.Hlc    - the hybrid-logical-clock stamp (the timeline order key)
     // revision.Kind   - Set / Delete / CrdtDelta / RangeTombstone
     // revision.ValueHash / revision.ValuePreview / revision.Delta - per retention mode
+    // revision.Principal - the authenticated author, when a trusted writer recorded one
 }
 
 // page.Source reports where the data came from, and page.Truncated whether the

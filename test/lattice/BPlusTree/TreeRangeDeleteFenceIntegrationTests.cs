@@ -38,7 +38,7 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
     [OneTimeTearDown]
     public async Task OneTimeTearDown() => await _fixture.DisposeAsync();
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -103,7 +103,7 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
 
         for (var shard = 0; shard < Shards; shard++)
         {
-            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State;
+            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State ?? throw new InvalidOperationException("The row read returned no state.");
             var close = marker.Closes.Single(c => c.Token.StartsWith("rd:", StringComparison.Ordinal));
             Assert.Multiple(() =>
             {

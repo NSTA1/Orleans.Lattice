@@ -22,6 +22,7 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
     /// <param name="services">The silo's service collection.</param>
     static partial void AddTenantDirectoryAdmin(IServiceCollection services)
     {
+        services.TryAddSingleton<ITenantAccessHistoryReader, GrainTenantAccessHistoryReader>();
         services.TryAddSingleton<ITenantDirectoryStore>(sp => new MembershipTenantDirectoryStore(
             sp.GetRequiredService<ILatticeMembershipDirectory>(),
             sp.GetTenantScopedMembershipStore()));
@@ -50,8 +51,19 @@ public static partial class LatticeApiTenantAdminServiceCollectionExtensions
             sp.GetService<ILatticeIdentityDirectory>(),
             sp.GetService<IOptionsMonitor<LatticeIdentityDirectoryOptions>>(),
             sp.GetService<ILogger<LatticeTenantDirectoryAdmin>>(),
-            sp.GetService<ILatticeAdminAuditTrail>()));
+            sp.GetService<ILatticeAdminAuditTrail>(),
+            ResolveHistoryReader(sp),
+            sp.GetService<ILatticeMembershipContext>()));
     }
+
+    /// <summary>
+    /// The access-history reader the tenant facades read group and rule history
+    /// through: the registered reader in a silo host, or <see langword="null"/> where
+    /// no grain factory is registered, in which case every history read throws
+    /// rather than answering (fail-closed) and every other operation is unaffected.
+    /// </summary>
+    private static ITenantAccessHistoryReader? ResolveHistoryReader(IServiceProvider sp) =>
+        sp.GetService<IGrainFactory>() is null ? null : sp.GetService<ITenantAccessHistoryReader>();
 
     /// <summary>
     /// The live read of the delegated-access flag: the tenancy add-on's flag as a

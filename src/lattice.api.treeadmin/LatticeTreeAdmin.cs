@@ -2623,7 +2623,11 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
     /// cross-tenant crossing rather than a namespace misuse: it passes to the
     /// authorizer only when the tenancy gate will decide it against the owner's
     /// delegated grants, and is otherwise refused with
-    /// <see cref="LatticeAuthorizationDeniedException"/> (issue #6386).
+    /// <see cref="LatticeAuthorizationDeniedException"/> (issue #6386). A
+    /// <c>t/</c> id the caller may not name is refused with
+    /// <see cref="LatticeReservedTreeNamespaceException"/>, the same type the data
+    /// plane throws for it; the <see cref="LatticeConstants.SystemTreePrefix"/>
+    /// namespace is refused with <see cref="ArgumentException"/>.
     /// </remarks>
     /// <param name="treeId">The (already tenant-composed) tree id to guard.</param>
     /// <param name="paramName">
@@ -2672,11 +2676,14 @@ internal sealed partial class LatticeTreeAdmin : ILatticeTreeAdmin, ILatticeTree
             throw LatticeTenantCrossingGuard.CreateUndecidableCrossingDenial(treeId, LatticeOperation.Admin);
         }
 
-        throw new ArgumentException(
+        // Same exception type as the data plane's guard for the structural tenant
+        // namespace, so callers and the gRPC status mapping see one failure shape
+        // for one refusal (issue #6819).
+        throw new LatticeReservedTreeNamespaceException(
+            treeId,
             $"Tree id '{treeId}' is reserved: the '{LatticeTenantTrees.SegmentPrefix}' namespace is the structural "
             + "tenant namespace and is composed internally by the Lattice tenancy layer. Administer a tenant's tree "
-            + "through the tenant-scoped tree-administration surface, by its unqualified name.",
-            paramName);
+            + "through the tenant-scoped tree-administration surface, by its unqualified name.");
     }
 
     /// <summary>

@@ -90,7 +90,7 @@ public sealed class TenantAccessPreEpicContractTests
     [Test]
     public void Pre_epic_access_model_payload_reads_every_pre_epic_field_and_defaults_the_new_flag_off()
     {
-        var read = _serializer.Deserialize<AccessModelDescriptor>(Convert.FromBase64String(PreEpicAccessModelPayload));
+        var read = _serializer.Deserialize<AccessModelDescriptor>(Convert.FromBase64String(PreEpicAccessModelPayload)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

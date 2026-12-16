@@ -100,7 +100,7 @@ public sealed class LatticeCrossTreeTxGrainAdmissionSampleTests
 
         var reminderRegistry = Substitute.For<IReminderRegistry>();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
 
         var options = new LatticeOptions { MaxLiveKeys = 5, MaxEstimatedBytes = maxEstimatedBytes };
         var optionsMonitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();

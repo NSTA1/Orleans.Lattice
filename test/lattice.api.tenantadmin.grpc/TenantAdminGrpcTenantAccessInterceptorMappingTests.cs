@@ -52,6 +52,14 @@ public sealed class TenantAdminGrpcTenantAccessInterceptorMappingTests
             LatticeTenantAdminGrpcMethods.GetTenantAccessPostureMethodName,
             new TenantAdminTenantRequest { TenantId = "acme" },
             LatticeTenantAdminApiOperation.GetTenantAccessPosture);
+        yield return Case(
+            LatticeTenantAdminGrpcMethods.GetTenantGroupHistoryMethodName,
+            new TenantAdminGroupHistoryRequest { TenantId = "acme", GroupName = "ops", Limit = 10 },
+            LatticeTenantAdminApiOperation.GetTenantGroupHistory);
+        yield return Case(
+            LatticeTenantAdminGrpcMethods.GetTenantRuleHistoryMethodName,
+            new TenantAdminRuleHistoryRequest { TenantId = "acme", RuleId = "r", Limit = 10 },
+            LatticeTenantAdminApiOperation.GetTenantRuleHistory);
 
         static TestCaseData Case(string method, object request, LatticeTenantAdminApiOperation operation) =>
             new TestCaseData(method, request, operation).SetArgDisplayNames(method);

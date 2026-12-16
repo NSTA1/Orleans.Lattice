@@ -48,6 +48,18 @@ public sealed partial class LatticeTenantAdminApiGrpcClient : ILatticeTenantDire
     }
 
     /// <inheritdoc />
+    public Task<TenantAccessHistoryPage> GetGroupHistoryAsync(
+        string tenantId, string groupName, int limit, string? continuationToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenantId);
+        ArgumentException.ThrowIfNullOrEmpty(groupName);
+        return UnaryAsync(
+            _methods.GetTenantGroupHistory,
+            new TenantAdminGroupHistoryRequest { TenantId = tenantId, GroupName = groupName, Limit = limit, ContinuationToken = continuationToken },
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
     public Task<TenantGroupDescriptor> UpsertGroupAsync(
         string tenantId, TenantGroupDescriptor group, CancellationToken cancellationToken = default)
     {
@@ -161,6 +173,18 @@ public sealed partial class LatticeTenantAdminApiGrpcClient : ILatticeTenantDire
             new TenantAdminRuleRequest { TenantId = tenantId, RuleId = ruleId },
             cancellationToken).ConfigureAwait(false);
         return lookup.Rule;
+    }
+
+    /// <inheritdoc />
+    public Task<TenantAccessHistoryPage> GetRuleHistoryAsync(
+        string tenantId, string ruleId, int limit, string? continuationToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenantId);
+        ArgumentException.ThrowIfNullOrEmpty(ruleId);
+        return UnaryAsync(
+            _methods.GetTenantRuleHistory,
+            new TenantAdminRuleHistoryRequest { TenantId = tenantId, RuleId = ruleId, Limit = limit, ContinuationToken = continuationToken },
+            cancellationToken);
     }
 
     /// <inheritdoc />

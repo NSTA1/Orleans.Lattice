@@ -188,7 +188,7 @@ internal sealed partial class BPlusLeafGrain
                 var checkMarker = fence.IsDeferred || !IsPreArmGateOpen();
                 if (checkMarker && HandOffMarkerStorage() is { } reachedStorage)
                 {
-                    var reachedMarker = (await HandOffMarkerRows.ReadLeafAsync(reachedStorage, context.GrainId.GetGuidKey())).State;
+                    var reachedMarker = (await HandOffMarkerRows.ReadLeafAsync(reachedStorage, context.GrainId.GetGuidKey())).RequiredState();
                     if (HoldsPendingDonorBound(reachedMarker))
                     {
                         if (IsPreArmGateOpen())
@@ -214,7 +214,7 @@ internal sealed partial class BPlusLeafGrain
             var orphanRepair = false;
             if (HandOffMarkerStorage() is { } storage)
             {
-                var marker = (await HandOffMarkerRows.ReadLeafAsync(storage, context.GrainId.GetGuidKey())).State;
+                var marker = (await HandOffMarkerRows.ReadLeafAsync(storage, context.GrainId.GetGuidKey())).RequiredState();
                 if (marker.Open.Count > 0)
                 {
                     fence.OnReachabilityProven(markerChecked: true);

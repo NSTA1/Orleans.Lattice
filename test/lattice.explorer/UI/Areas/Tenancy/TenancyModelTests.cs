@@ -95,6 +95,10 @@ public sealed class TenancyModelTests
             Assert.That(TenancyFormat.AccessLabel(TenantGrantAccess.Write), Is.EqualTo("Write"));
             Assert.That(TenancyFormat.AccessLabel(TenantGrantAccess.ReadWrite), Is.EqualTo("Read and write"));
             Assert.That(TenancyFormat.AccessLabel(TenantGrantAccess.None), Is.EqualTo("Nothing"));
+            Assert.That(TenancyFormat.AccessLabel(TenantGrantAccess.Admin), Is.EqualTo("Admin"));
+            Assert.That(TenancyFormat.AccessLabel(TenantGrantAccess.Read | TenantGrantAccess.Admin), Is.EqualTo("Read and admin"));
+            Assert.That(TenancyFormat.AccessLabel(TenantGrantAccess.Write | TenantGrantAccess.Admin), Is.EqualTo("Write and admin"));
+            Assert.That(TenancyFormat.AccessLabel(TenantGrantAccess.ReadWrite | TenantGrantAccess.Admin), Is.EqualTo("Read, write and admin"));
             Assert.That(TenancyFormat.EnforcementLabel(TenantQuotaEnforcementScope.PerCluster), Is.EqualTo("Per cluster"));
             Assert.That(TenancyFormat.EnforcementLabel(TenantQuotaEnforcementScope.GlobalConverged), Is.EqualTo("Across every region (converged)"));
             Assert.That(TenancyFormat.EnforcementLabel((TenantQuotaEnforcementScope)9), Is.EqualTo("Unknown"));

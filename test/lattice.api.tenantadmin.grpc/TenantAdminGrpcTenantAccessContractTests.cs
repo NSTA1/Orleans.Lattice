@@ -149,7 +149,9 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
         var expected = PreEpicRpcs.Select(r => r.Name)
             .Concat(TenantAccessRpcs.Select(r => r.Name))
             .Append("AdvanceTenantRegion")
-            .Append("ListTenantAudit");
+            .Append("ListTenantAudit")
+            .Append("GetTenantGroupHistory")
+            .Append("GetTenantRuleHistory");
 
         Assert.That(methods.Values.Select(m => m.Name), Is.EquivalentTo(expected));
     }
@@ -252,7 +254,9 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
             Assert.That((int)LatticeTenantAdminApiOperation.GetTenantAccessPosture, Is.EqualTo(35));
             Assert.That((int)LatticeTenantAdminApiOperation.AdvanceTenantRegion, Is.EqualTo(36));
             Assert.That((int)LatticeTenantAdminApiOperation.ListTenantAudit, Is.EqualTo(37));
-            Assert.That(Enum.GetValues<LatticeTenantAdminApiOperation>(), Has.Length.EqualTo(38));
+            Assert.That((int)LatticeTenantAdminApiOperation.GetTenantGroupHistory, Is.EqualTo(38));
+            Assert.That((int)LatticeTenantAdminApiOperation.GetTenantRuleHistory, Is.EqualTo(39));
+            Assert.That(Enum.GetValues<LatticeTenantAdminApiOperation>(), Has.Length.EqualTo(40));
         });
     }
 
@@ -273,7 +277,7 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
     {
         var serializer = _serializers.GetRequiredService<Serializer<TenantAdminSetQuotasRequest>>();
 
-        var request = serializer.Deserialize(Convert.FromBase64String(PreEpicSetQuotasPayload));
+        var request = serializer.Deserialize(Convert.FromBase64String(PreEpicSetQuotasPayload)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -303,7 +307,7 @@ public sealed class TenantAdminGrpcTenantAccessContractTests
         var serializer = _serializers.GetRequiredService<Serializer<TenantAdminSetQuotasRequest>>();
         var quotas = PreEpicQuotas with { MaxGroups = 10, MaxMembershipEdges = 20, MaxMemberSubjects = 30, MaxTenantRules = 40 };
 
-        var copy = serializer.Deserialize(serializer.SerializeToArray(new TenantAdminSetQuotasRequest { TenantId = "acme", Quotas = quotas }));
+        var copy = serializer.Deserialize(serializer.SerializeToArray(new TenantAdminSetQuotasRequest { TenantId = "acme", Quotas = quotas })) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.Quotas, Is.EqualTo(quotas));
     }

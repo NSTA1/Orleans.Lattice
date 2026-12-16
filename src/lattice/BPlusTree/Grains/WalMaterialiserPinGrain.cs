@@ -378,8 +378,8 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
         }
 
         _bucketStates[0] = probeHolder;
-        MergeSlotContents(probeHolder.State, layoutWidth: 0);
-        var stamp = probeHolder.State.PersistedBucketCount;
+        MergeSlotContents(probeHolder.RequiredState(), layoutWidth: 0);
+        var stamp = probeHolder.RequiredState().PersistedBucketCount;
 
         // A stamp of one means the store was narrowed back to the legacy slot;
         // zero means no bucketed layout was ever recorded, so the configured
@@ -661,7 +661,7 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
                 }
 
                 _bucketStates[bucket] = holder;
-                MergeSlotContents(holder.State, layoutWidth: 0);
+                MergeSlotContents(holder.RequiredState(), layoutWidth: 0);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -768,7 +768,7 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
 
         foreach (var (bucket, holder) in _bucketStates)
         {
-            foreach (var consumerId in holder.State.Pins.Keys)
+            foreach (var consumerId in holder.RequiredState().Pins.Keys)
             {
                 if (SlotOf(consumerId, _bucketCount) != bucket)
                 {
@@ -776,7 +776,7 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
                 }
             }
 
-            if (holder.State.OverrideHolds is { } holds)
+            if (holder.RequiredState().OverrideHolds is { } holds)
             {
                 foreach (var consumerId in holds)
                 {

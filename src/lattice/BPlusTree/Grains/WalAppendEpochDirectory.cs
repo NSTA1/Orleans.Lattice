@@ -76,7 +76,7 @@ internal static class WalAppendEpochDirectory
                 for (var page = 0; ; page++)
                 {
                     var row = await WalAppendFenceRows.ReadDirectoryPageAsync(storage, treeId, partition, bucket, page).ConfigureAwait(true);
-                    var leaves = row.State.Leaves;
+                    var leaves = row.RequiredState().Leaves;
                     if (leaves.Contains(leafId))
                     {
                         return;
@@ -90,7 +90,7 @@ internal static class WalAppendEpochDirectory
                     if (!row.RecordExists || !await IsListedFurtherOnAsync(storage, treeId, partition, bucket, page, leafId).ConfigureAwait(true))
                     {
                         leaves.Add(leafId);
-                        row.State.AddedUtcTicks.Add(addedUtcTicks);
+                        row.RequiredState().AddedUtcTicks.Add(addedUtcTicks);
                         await WalAppendFenceRows.WriteAsync(
                             storage, WalAppendFenceRows.DirectoryPageGrainType, WalAppendFenceRows.DirectoryPageKey(treeId, partition, bucket, page), row).ConfigureAwait(true);
                     }
@@ -121,14 +121,14 @@ internal static class WalAppendEpochDirectory
                         return;
                     }
 
-                    var index = row.State.Leaves.IndexOf(leafId);
+                    var index = row.RequiredState().Leaves.IndexOf(leafId);
                     if (index < 0)
                     {
                         continue;
                     }
 
-                    row.State.Leaves.RemoveAt(index);
-                    row.State.AddedUtcTicks.RemoveAt(index);
+                    row.RequiredState().Leaves.RemoveAt(index);
+                    row.RequiredState().AddedUtcTicks.RemoveAt(index);
                     await WalAppendFenceRows.WriteAsync(
                         storage, WalAppendFenceRows.DirectoryPageGrainType, WalAppendFenceRows.DirectoryPageKey(treeId, partition, bucket, page), row).ConfigureAwait(true);
                     return;
@@ -161,8 +161,8 @@ internal static class WalAppendEpochDirectory
                     break;
                 }
 
-                var leaves = row.State.Leaves;
-                var added = row.State.AddedUtcTicks;
+                var leaves = row.RequiredState().Leaves;
+                var added = row.RequiredState().AddedUtcTicks;
                 for (var i = 0; i < leaves.Count; i++)
                 {
                     var ticks = i < added.Count ? added[i] : 0;
@@ -184,7 +184,7 @@ internal static class WalAppendEpochDirectory
                 return false;
             }
 
-            if (row.State.Leaves.Contains(leafId))
+            if (row.RequiredState().Leaves.Contains(leafId))
             {
                 return true;
             }

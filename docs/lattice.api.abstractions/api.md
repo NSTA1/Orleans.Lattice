@@ -549,6 +549,7 @@ Implemented by [`Orleans.Lattice.Api.State`](../lattice.api.state/README.md) and
 - `public IReadOnlyList<CrdtMemberChange> MemberChanges { get; init; }`
 - `public RevisionRetention Retention { get; init; }`
 - `public string? EndKey { get; init; }`
+- `public string? Principal { get; init; }`
 - `public bool Equals(EntryRevisionRecord? other)`
 - `public override int GetHashCode()`
 
@@ -2339,6 +2340,7 @@ Implemented by [`Orleans.Lattice.Api.TenantAdmin`](../lattice.api.tenantadmin/ap
 | `TenantAccessAdministrationDisabledException` | sealed class (exception) | Thrown by every operation of `ILatticeTenantDirectoryAdmin` and `ILatticeTenantPolicyAdmin` - except the posture probe `GetPostureAsync` - while delegated tenant access administration is disabled on the cluster (`LatticeTenancyOptions.DelegatedAccessAdministrationEnabled` is `false`, the default). |
 | `TenantAccessConfinementException` | sealed class (exception) | Thrown when a delegated tenant-access write would reach outside the tenant: a tenant group nested into a group the tenant does not own, an entry naming another tenant's group, or a tenant-tier rule on a tree or operation the tenant may not govern. |
 | `TenantAccessConfinementRule` | enum | The confinement rule a delegated tenant-access write violated, carried by `Rule` so a transport binding or a user interface can explain the refusal without parsing its message. |
+| `TenantAccessHistoryPage` | sealed record | One page of a tenant group's or rule's change history, returned by `GetGroupHistoryAsync` and `GetRuleHistoryAsync`: the read status, the revisions oldest first, a continuation token, and the retention bound. |
 | `TenantAccessPageRequest` | sealed record | Paging request for the paged listings of the delegated tenant-access surface (a tenant's groups, its member set, and its rules). |
 | `TenantAccessPosture` | sealed record | The result of `GetPostureAsync`: whether delegated tenant access administration is enabled, the caller's standing towards the tenant, and the tenant's per-tenant access caps with current usage. |
 | `TenantAdminSubjectChangeResult` | sealed record | The result of adding or removing a single tenant-admin subject: the tenant and subject the call targeted, whether the call actually wrote to the membership set, and the resulting live subject set. |

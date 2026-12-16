@@ -74,6 +74,7 @@ internal static class WalRecordConverter
             CrossTreeParticipants = mutation.CrossTreeParticipants,
             PrepareStampOriginal = mutation.PrepareStampOriginal,
             IsMigrated = mutation.IsMigrated,
+            Principal = mutation.Principal,
         };
     }
 
@@ -127,6 +128,7 @@ internal static class WalRecordConverter
             CrossTreeParticipants = entry.CrossTreeParticipants,
             PrepareStampOriginal = entry.PrepareStampOriginal,
             IsMigrated = entry.IsMigrated,
+            Principal = entry.Principal,
         };
     }
 }

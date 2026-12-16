@@ -50,7 +50,7 @@ and its mutations as the record each module took its own from.
 
 | Module | Invariants | Properties | Actions | Mutations | Behaviour rows | Distinct states |
 |--------|------------|------------|---------|-----------|----------------|-----------------|
-| `WalDurability` | 15 | 6 | 30 | 52 | 48 | 420,229 |
+| `WalDurability` | 15 | 6 | 30 | 53 | 48 | 420,733 |
 | `WalMove` | 5 | 2 | 13 | 18 | 18 | 1,617 |
 | `WalPinRetirement` | 3 | 3 | 25 | 31 | 30 | 284,019 |
 | `WalAppendEpoch` | 5 | 0 | 17 | 23 | 20 | 150,706 |
@@ -93,7 +93,7 @@ modules map to production, except the three WAL shard checks its edges rest on.
 `WalDurability` has a two-fault variant configuration, `WalDurability.TwoFaults.cfg`
 (see "Variant configurations" in [`../README.md`](../README.md)). It checks every
 invariant and all four action properties with a budget of two faults instead of one:
-3,237,411 distinct states to depth 42. The liveness properties stay at one fault,
+3,240,231 distinct states to depth 42. The liveness properties stay at one fault,
 because at two the full configuration is far past the TLC budget.
 
 Its second variant, `WalDurability.SnapshotLoss.cfg`, lets the environment destroy a

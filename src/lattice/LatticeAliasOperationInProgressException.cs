@@ -81,5 +81,5 @@ internal sealed class LatticeAliasOperationInProgressException : InvalidOperatio
 internal sealed class LatticeAliasOperationInProgressExceptionCopier : IDeepCopier<LatticeAliasOperationInProgressException>
 {
     /// <inheritdoc />
-    public LatticeAliasOperationInProgressException DeepCopy(LatticeAliasOperationInProgressException input, CopyContext context) => input;
+    public LatticeAliasOperationInProgressException? DeepCopy(LatticeAliasOperationInProgressException? input, CopyContext context) => input;
 }

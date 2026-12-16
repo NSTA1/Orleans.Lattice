@@ -45,7 +45,7 @@ public sealed class GrainIndexReportSerializationTests
     [OneTimeTearDown]
     public void OneTimeTearDown() => _services.Dispose();
 
-    private T RoundTrip<T>(T value) => _serializer.Deserialize<T>(_serializer.SerializeToArray(value));
+    private T RoundTrip<T>(T value) => _serializer.Deserialize<T>(_serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
     /// <summary>Fixed instants, so the fixture never depends on the clock.</summary>
     private static readonly DateTimeOffset Started = new(2026, 8, 31, 9, 45, 57, TimeSpan.FromHours(1));

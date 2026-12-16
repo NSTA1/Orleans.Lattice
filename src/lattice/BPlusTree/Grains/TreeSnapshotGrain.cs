@@ -281,6 +281,48 @@ internal sealed class TreeSnapshotGrain(
             maxLeafKeys,
             maxInternalChildren,
             derivedFrom: releasesShadowForwardOnCompletion ? null : logicalTreeId);
+
+        // Pin the physical tree the copy reads. A resized tree's logical id
+        // aliases its live data to the resized copy, while the shards under the
+        // logical id itself are the retired copy (in its rejecting phase, then
+        // soft-deleted and purged), so copying those would snapshot stale or
+        // empty data. A resize coordinator addresses this grain by an already
+        // resolved physical id, which resolves to itself. System trees never
+        // resolve aliases: the registry is itself a system tree.
+        // When no logical id was supplied the routing read above already fetched
+        // the source's own entry, and ResolveAsync is a projection of it
+        // (PhysicalTreeId ?? id), so that entry answers without a second
+        // registry round trip.
+        var sourceIsSystemTree = SourceTreeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal);
+        var sourcePhysicalTreeId = sourceIsSystemTree
+            ? SourceTreeId
+            : string.Equals(routingTreeId, SourceTreeId, StringComparison.Ordinal)
+                ? sourceEntry?.PhysicalTreeId ?? SourceTreeId
+                : await registry.ResolveAsync(SourceTreeId);
+        if (string.IsNullOrEmpty(sourcePhysicalTreeId)) sourcePhysicalTreeId = SourceTreeId;
+
+        // A resize copy becomes the tree's live physical tree once the alias
+        // swaps, and the swap clears the logical row's placement, so the copy
+        // must carry the source's WAL placement pin or every partition an
+        // operator moved silently falls back to the default provider. It is
+        // carried at registration because the shadow-forward writes the copy's
+        // WAL as soon as it is installed. Move fences are not carried: they
+        // belong to a move copying the source's own WAL. A standalone snapshot
+        // is an independent tree and keeps the default placement.
+        if (!releasesShadowForwardOnCompletion && !sourceIsSystemTree)
+        {
+            var sourcePin = string.Equals(sourcePhysicalTreeId, routingTreeId, StringComparison.Ordinal)
+                ? sourceEntry?.WalPlacement
+                : await registry.GetWalPlacementAsync(sourcePhysicalTreeId);
+            if (sourcePin is not null
+                && (sourcePin.Version != 0
+                    || sourcePin.Overrides is { Count: > 0 }
+                    || !string.Equals(sourcePin.DefaultProviderKey, IWalStorageProviderCatalog.DefaultProviderKey, StringComparison.Ordinal)))
+            {
+                entry = entry with { WalPlacement = sourcePin with { Fences = null } };
+            }
+        }
+
         if (requireNewDestination)
         {
             // The front door refuses an existing destination. Registering and
@@ -297,24 +339,6 @@ internal sealed class TreeSnapshotGrain(
         {
             await registry.RegisterAsync(destinationTreeId, entry);
         }
-
-        // Pin the physical tree the copy reads. A resized tree's logical id
-        // aliases its live data to the resized copy, while the shards under the
-        // logical id itself are the retired copy (in its rejecting phase, then
-        // soft-deleted and purged), so copying those would snapshot stale or
-        // empty data. A resize coordinator addresses this grain by an already
-        // resolved physical id, which resolves to itself. System trees never
-        // resolve aliases: the registry is itself a system tree.
-        // When no logical id was supplied the routing read above already fetched
-        // the source's own entry, and ResolveAsync is a projection of it
-        // (PhysicalTreeId ?? id), so that entry answers without a second
-        // registry round trip.
-        var sourcePhysicalTreeId = SourceTreeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal)
-            ? SourceTreeId
-            : string.Equals(routingTreeId, SourceTreeId, StringComparison.Ordinal)
-                ? sourceEntry?.PhysicalTreeId ?? SourceTreeId
-                : await registry.ResolveAsync(SourceTreeId);
-        if (string.IsNullOrEmpty(sourcePhysicalTreeId)) sourcePhysicalTreeId = SourceTreeId;
 
         // Snapshot every field the mutation set touches so a failing
         // WriteStateAsync leaves the activation observably equal to what
@@ -423,7 +447,7 @@ internal sealed class TreeSnapshotGrain(
         && !string.IsNullOrEmpty(state.State.LogicalTreeId)
         && !state.State.ReleasesShadowForwardOnCompletion
         && state.State.DestinationTreeId is { } copy
-            ? WalCopyLogHold.ArmAsync(grainFactory, copy, SourcePhysicalTreeId, logger)
+            ? WalCopyLogHold.ArmAsync(grainFactory, copy, SourcePhysicalTreeId, Logger)
             : Task.CompletedTask;
 
     /// <summary>
@@ -2024,7 +2048,7 @@ internal sealed class TreeSnapshotGrain(
         // An aborted copy is never cut over: release the hold on its log (#5471).
         if (prevDestinationTreeId is { } abortedCopy)
         {
-            await WalCopyLogHold.ReleaseAsync(grainFactory, abortedCopy, logger);
+            await WalCopyLogHold.ReleaseAsync(grainFactory, abortedCopy, Logger);
         }
 
         await CompleteCoordinatorAsync();

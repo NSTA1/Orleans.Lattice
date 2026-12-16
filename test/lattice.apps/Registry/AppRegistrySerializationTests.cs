@@ -49,7 +49,7 @@ public sealed class AppRegistrySerializationTests
             ConsentedBridge = AppUiBridgeRequest.Create([new AppUiBridgeGrant(AppUiBridgeOperations.DataRead, "records"), new AppUiBridgeGrant(AppUiBridgeOperations.UiNotify)]),
         };
 
-        var copy = serializer.Deserialize<AppRegistryRecord>(serializer.SerializeToArray(source));
+        var copy = serializer.Deserialize<AppRegistryRecord>(serializer.SerializeToArray(source)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.Isolation, Is.EqualTo(source.Isolation));
         Assert.That(copy.Slug, Is.EqualTo(source.Slug));
@@ -76,7 +76,7 @@ public sealed class AppRegistrySerializationTests
         using var _ = services;
         var source = AppRegistryTestData.Record(AppRegistryLifecycleState.Enabled);
 
-        var copy = serializer.Deserialize<AppRegistryRecord>(serializer.SerializeToArray(source));
+        var copy = serializer.Deserialize<AppRegistryRecord>(serializer.SerializeToArray(source)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(source.ConsentedBridge, Is.Null);
         Assert.That(copy.ConsentedBridge, Is.Null);
@@ -91,8 +91,8 @@ public sealed class AppRegistrySerializationTests
         var result = AppRegistryTransitionResult.Rejected(
             AppRegistryTestData.Record(AppRegistryLifecycleState.Installed), AppRegistryTransitionError.InvalidTransition, "nope");
 
-        var requestCopy = serializer.Deserialize<AppRegistryInstallRequest>(serializer.SerializeToArray(request));
-        var resultCopy = serializer.Deserialize<AppRegistryTransitionResult>(serializer.SerializeToArray(result));
+        var requestCopy = serializer.Deserialize<AppRegistryInstallRequest>(serializer.SerializeToArray(request)) ?? throw new InvalidOperationException("Round-trip produced null.");
+        var resultCopy = serializer.Deserialize<AppRegistryTransitionResult>(serializer.SerializeToArray(result)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(requestCopy.Tenant, Is.EqualTo(request.Tenant));
         Assert.That(requestCopy.ExpectedVersion, Is.EqualTo(AppRegistryTestData.V1));

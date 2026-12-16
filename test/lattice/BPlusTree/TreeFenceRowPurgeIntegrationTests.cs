@@ -42,7 +42,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
     [OneTimeTearDown]
     public async Task OneTimeTearDown() => await _fixture.DisposeAsync();
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -131,7 +131,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         for (var shard = 0; shard < Shards; shard++)
         {
             var row = await HandOffMarkerRows.ReadShardAsync(Storage, name, shard);
-            generations[shard] = row.RecordExists ? row.State.RoutingGeneration : -1;
+            generations[shard] = row.RecordExists ? (row.State ?? throw new InvalidOperationException("The row read returned no state.")).RoutingGeneration : -1;
         }
 
         return generations;
@@ -148,7 +148,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         var fenceBefore = await FenceStateAsync(Name);
         var highestBefore = Math.Max(
             Math.Max(markersBefore.Max(), generationRowsBefore.Values.DefaultIfEmpty(0).Max()),
-            Math.Max(fenceBefore.State.Generation, fenceBefore.State.ClaimedGeneration));
+            Math.Max((fenceBefore.State ?? throw new InvalidOperationException("The row read returned no state.")).Generation, fenceBefore.State.ClaimedGeneration));
         Assert.Multiple(() =>
         {
             Assert.That(markersBefore, Is.All.GreaterThan(0), "precondition: every shard root raised its generation");
@@ -163,7 +163,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         var markersAfter = await MarkerGenerationsAsync(Name);
         var generationRowsAfter = await GenerationRowsAsync(Name);
         var fenceAfter = await FenceStateAsync(Name);
-        var floors = (await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State;
+        var floors = (await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var floor = WalAppendFenceRows.FloorOf(floors, WalRoutingInitiator.ShardRoot(0));
         Assert.Multiple(() =>
         {
@@ -208,7 +208,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         var fencedAtInit = await GenerationRowsAsync(Name);
         for (var shard = 0; shard < Shards; shard++)
         {
-            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State;
+            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State ?? throw new InvalidOperationException("The row read returned no state.");
             var close = marker.Closes.SingleOrDefault(c => c.Token == ShardRootGrain.RecreationFenceToken(floor));
             Assert.Multiple(() =>
             {
@@ -318,13 +318,13 @@ public sealed class TreeFenceRowPurgeIntegrationTests
 
         await WriteAlphabetAsync(tree);
 
-        var floors = (await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State;
+        var floors = (await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var partitions = await PartitionsAsync(Name);
         var rows = await GenerationRowsAsync(Name);
         var lineage = (await _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetEntryAsync(Name))!.Lineage;
         for (var shard = 0; shard < Shards; shard++)
         {
-            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State;
+            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State ?? throw new InvalidOperationException("The row read returned no state.");
             var initiator = WalRoutingInitiator.ShardRoot(shard);
             var floor = WalAppendFenceRows.FloorOf(floors, initiator);
             Assert.Multiple(() =>
@@ -360,10 +360,10 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         var markersBefore = new ShardHandOffState[Shards];
         for (var shard = 0; shard < Shards; shard++)
         {
-            markersBefore[shard] = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State;
+            markersBefore[shard] = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State ?? throw new InvalidOperationException("The row read returned no state.");
         }
 
-        var floorsBefore = (await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State.Floors.ToDictionary(kv => kv.Key, kv => kv.Value);
+        var floorsBefore = ((await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State ?? throw new InvalidOperationException("The row read returned no state.")).Floors.ToDictionary(kv => kv.Key, kv => kv.Value);
 
         const string Other = Name + "-other";
         await registry.RegisterAsync(Other, new TreeRegistryEntry { MaxLeafKeys = 1024, MaxInternalChildren = 16, ShardCount = Shards });
@@ -393,10 +393,10 @@ public sealed class TreeFenceRowPurgeIntegrationTests
             Throws.Nothing,
             "the live tree's writes are admitted after the reactivation");
 
-        var floorsAfter = (await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State.Floors;
+        var floorsAfter = ((await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State ?? throw new InvalidOperationException("The row read returned no state.")).Floors;
         for (var shard = 0; shard < Shards; shard++)
         {
-            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State;
+            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State ?? throw new InvalidOperationException("The row read returned no state.");
             var before = markersBefore[shard];
             Assert.Multiple(() =>
             {
@@ -420,7 +420,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
             "floor 0: the first initialisation claims nothing extra, so the range-delete fence never claimed");
         for (var shard = 0; shard < Shards; shard++)
         {
-            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State;
+            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State ?? throw new InvalidOperationException("The row read returned no state.");
             Assert.Multiple(() =>
             {
                 Assert.That(marker.Initialised, Is.True);
@@ -452,7 +452,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
             Assert.That(markersAfter, Is.EqualTo(markersBefore), "the recovered tree keeps its shard markers");
             Assert.That(generationRowsAfter, Is.EquivalentTo(generationRowsBefore), "and its routing-generation entries");
             Assert.That(fenceAfter.RecordExists, Is.True, "and its range-delete fence's state");
-            Assert.That(fenceAfter.State.Generation, Is.EqualTo(fenceBefore.State.Generation));
+            Assert.That((fenceAfter.State ?? throw new InvalidOperationException("The row read returned no state.")).Generation, Is.EqualTo((fenceBefore.State ?? throw new InvalidOperationException("The row read returned no state.")).Generation));
             Assert.That(floor.RecordExists, Is.False, "nothing was retired, so no floor is written");
         });
     }

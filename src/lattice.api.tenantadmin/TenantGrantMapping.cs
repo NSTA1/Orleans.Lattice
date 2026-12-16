@@ -30,6 +30,10 @@ internal static class TenantGrantMapping
         {
             operations |= TenantGrantOperations.Write;
         }
+        if ((access & TenantGrantAccess.Admin) != 0)
+        {
+            operations |= TenantGrantOperations.Admin;
+        }
 
         return operations;
     }
@@ -48,6 +52,10 @@ internal static class TenantGrantMapping
         if ((operations & TenantGrantOperations.Write) != 0)
         {
             access |= TenantGrantAccess.Write;
+        }
+        if ((operations & TenantGrantOperations.Admin) != 0)
+        {
+            access |= TenantGrantAccess.Admin;
         }
 
         return access;

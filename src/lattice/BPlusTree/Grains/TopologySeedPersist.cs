@@ -262,7 +262,7 @@ internal static class TopologySeedPersist
     /// for a write that landed. Rethrowing it deactivates the grain mid-call and
     /// leaves every interleaved turn holding a stale etag, so a single transient
     /// fault wedges the tree. This re-reads the committed row without touching
-    /// <see cref="IPersistentState{TState}.State"/> and, only when it is
+    /// <see cref="IStorage{TState}.State"/> and, only when it is
     /// byte-identical to the state just written, adopts its etag.
     /// </summary>
     /// <remarks>

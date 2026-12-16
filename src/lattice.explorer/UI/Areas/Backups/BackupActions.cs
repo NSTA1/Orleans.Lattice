@@ -203,20 +203,38 @@ internal sealed class BackupActions
     // skips steps already applied), so a transient fault - a silo timing out a
     // per-shard step under load - is retried a bounded number of times rather than
     // failing the operation and leaving the reservation held until a manual retry.
-    private async Task RevertWithRetryAsync(LatticeRestoreResult result, CancellationToken cancellationToken)
+    private Task RevertWithRetryAsync(LatticeRestoreResult result, CancellationToken cancellationToken) =>
+        RevertWithRetryAsync(_control, result, RevertRetryDelay, TimeProvider.System, cancellationToken);
+
+    /// <summary>
+    /// Reverts <paramref name="result"/>, re-attempting up to <see cref="RevertAttempts"/>
+    /// times, <paramref name="delay"/> apart, while the cluster does not answer. Shared
+    /// by the single-tree revert and the backup-set revert (#6818).
+    /// </summary>
+    /// <param name="control">The backup facade.</param>
+    /// <param name="result">The restore to revert.</param>
+    /// <param name="delay">The pause before each re-attempt.</param>
+    /// <param name="time">The clock the pause is measured on.</param>
+    /// <param name="cancellationToken">Cancels the revert.</param>
+    internal static async Task RevertWithRetryAsync(
+        ILatticeBackupControl control,
+        LatticeRestoreResult result,
+        TimeSpan delay,
+        TimeProvider time,
+        CancellationToken cancellationToken)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                await _control.RevertRestoreAsync(result, cancellationToken).ConfigureAwait(false);
+                await control.RevertRestoreAsync(result, cancellationToken).ConfigureAwait(false);
                 return;
             }
             catch (Exception exception) when (attempt < RevertAttempts
                 && !cancellationToken.IsCancellationRequested
                 && AreaProbeFaults.IsTransient(exception))
             {
-                await Task.Delay(RevertRetryDelay, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
             }
         }
     }

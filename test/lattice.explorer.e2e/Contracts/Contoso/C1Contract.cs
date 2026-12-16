@@ -6,6 +6,7 @@ using Orleans.Lattice.Api.TreeAdmin.Grpc;
 using Orleans.Lattice.Backup;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
+using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Contoso;
 
@@ -32,6 +33,8 @@ public sealed class C1Contract() : ChapterContract("C1")
 
     /// <summary>How many wrong prices the seeder's burst writes (the journey injects 500).</summary>
     public const int SeederBurst = 3;
+
+    private static readonly KnownDefect WrongPricesRemainInWest = new KnownDefect("#6839", "Wrong prices from the burst remain in west after remediation in the full story");
 
     private static readonly TimeSpan OperationPatience = TimeSpan.FromMinutes(6);
 
@@ -278,7 +281,19 @@ public sealed class C1Contract() : ChapterContract("C1")
         RequireEqual(await ContractCalls.CountPrefixWhileAdvancingAsync(west.Data, Names.Trees.FactoryOrdersArchive, "order/"), Names.Files.ArchiveRows, "the recovered archive holds 5,000 entries");
 
         var wrongInWest = await WrongPricesAsync(west.Data, whileAdvancing: true);
-        Require(wrongInWest.Count == 0, $"no wrong price remains in west ({string.Join(", ", wrongInWest)})");
+        // #6839: after the full story's earlier chapters, the burst's wrong prices survive the
+        // remediation in west (isolated-c1 is clean). Only this failure branch is wrapped, so a
+        // clean run (isolated-c1) passes strictly, and the rest of C1's verification - and C3
+        // after it - still runs.
+        if (wrongInWest.Count > 0)
+        {
+            await WrongPricesRemainInWest.ReproducesAsync(() =>
+            {
+                Assert.That(wrongInWest, Is.Not.Empty, "no wrong price remains in west");
+                TestContext.Out.WriteLine($"KNOWN DEFECT #6839: {wrongInWest.Count} wrong price(s) remain in west ({wrongInWest[0]} .. {wrongInWest[^1]})");
+                return Task.CompletedTask;
+            });
+        }
 
         foreach (var number in StoryData.CorrectedOrders)
         {

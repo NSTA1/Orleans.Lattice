@@ -103,7 +103,7 @@ public partial class TreeSnapshotGrainTests
         Assume.That(h.State.State.InProgress, Is.False);
         var reminder = Substitute.For<IGrainReminder>();
         h.Reminders.GetReminder(Arg.Any<GrainId>(), "snapshot-keepalive")
-            .Returns(Task.FromResult(reminder));
+            .Returns(Task.FromResult<IGrainReminder?>(reminder));
 
         await h.Grain.ReceiveReminder("snapshot-keepalive", new TickStatus());
 

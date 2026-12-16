@@ -25,10 +25,6 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
     private const string Archive = Names.Trees.FactoryOrdersArchive;
     private const uint TargetVersion = 2;
 
-    private static readonly KnownDefect RevertTimesOutUnderLoad = new KnownDefect("#6381", "reverting a restore under load times out in MarkRetainedTreeRedirectAsync's per-shard state-write fan-out, so the cluster answers Unavailable");
-
-    private const string RevertUnreachable = "The cluster could not be reached. Retry after a short backoff.";
-
     private readonly C1Steps _steps = new();
     private PersonaSession? _olivia;
     private WrongPrice? _affected;
@@ -174,22 +170,7 @@ internal sealed class IncidentAndRecoveryStory(ChapterContext context)
         await BackupsRestorePage.TypeTreeAsync(confirmation, Orders, "Revert");
         await _steps.CaptureAsync(Olivia, "confirm", "Revert this restore?, confirmed by typing the tree's name");
 
-        try
-        {
-            await restore.ConfirmRevertAsync(confirmation, Orders);
-        }
-        catch (Microsoft.Playwright.PlaywrightException)
-        {
-            if (!await Olivia.Page.GetByText(RevertUnreachable).IsVisibleAsync())
-            {
-                throw;
-            }
-
-            await RevertTimesOutUnderLoad.ReproducesAsync(() =>
-                Expect(Olivia.Page.GetByText(RevertUnreachable)).ToBeVisibleAsync());
-            Assert.Ignore("KNOWN DEFECT #6381: the revert's per-shard retained-redirect writes timed out under load and the cluster answered Unavailable");
-        }
-
+        await restore.ConfirmRevertAsync(confirmation, Orders);
         await _steps.CaptureAsync(Olivia, "reverted", "The revert swaps factory-orders back to the copy it held before the restore");
 
         var west = new DataTreePage(Olivia);

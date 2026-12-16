@@ -95,5 +95,5 @@ public sealed class LatticeReplicationPeerStillConfiguredException : InvalidOper
 internal sealed class LatticeReplicationPeerStillConfiguredExceptionCopier : IDeepCopier<LatticeReplicationPeerStillConfiguredException>
 {
     /// <inheritdoc />
-    public LatticeReplicationPeerStillConfiguredException DeepCopy(LatticeReplicationPeerStillConfiguredException input, CopyContext context) => input;
+    public LatticeReplicationPeerStillConfiguredException? DeepCopy(LatticeReplicationPeerStillConfiguredException? input, CopyContext context) => input;
 }

@@ -36,6 +36,6 @@ internal sealed class OrleansGrainIndexSerializer<T> : ILatticeSerializer<T>
     public T Deserialize(byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);
-        return _serializer.Deserialize(bytes);
+        return (_serializer.Deserialize(bytes) ?? throw new InvalidOperationException("The stored value deserialized to null."));
     }
 }

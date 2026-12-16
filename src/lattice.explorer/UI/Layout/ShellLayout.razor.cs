@@ -59,6 +59,9 @@ public partial class ShellLayout : IAsyncDisposable
     private int _version;
     private bool _directoryOpen;
     private bool _menuOpen;
+    private bool _addressObserved;
+    private ExplorerAddress? _observedAddress;
+    private ExplorerAddress? _shellRedirect;
     private bool _overlayTookFocus;
     private ElementReference _root;
     private ElementReference _directory;
@@ -348,8 +351,23 @@ public partial class ShellLayout : IAsyncDisposable
     {
         var version = ++_version;
         var token = _lifetime.Token;
-        _directoryOpen = false;
-        _menuOpen = false;
+
+        // A sheet closes when the caller goes somewhere else, not on every
+        // re-sync: a session change re-syncs the same address, and the shell's
+        // own replace-redirect (for example / to /t/{tenant}) lands where the
+        // caller already was. Closing on those dismissed a sheet the caller had
+        // just opened, leaving it to reopen with an empty spine (#6841).
+        var observed = Navigator.Current;
+        var redirectedHere = _shellRedirect is { } expected && expected.Equals(observed);
+        _shellRedirect = null;
+        if (_addressObserved && !redirectedHere && !Equals(_observedAddress, observed))
+        {
+            _directoryOpen = false;
+            _menuOpen = false;
+        }
+
+        _addressObserved = true;
+        _observedAddress = observed;
 
         // Areas probe the circuit's connection and sign-in, so the persisted
         // configuration and any stored credential are loaded before the first
@@ -401,6 +419,7 @@ public partial class ShellLayout : IAsyncDisposable
             var canonical = Navigator.Canonicalize(arrived);
             if (!canonical.Equals(arrived))
             {
+                _shellRedirect = canonical;
                 Navigator.NavigateTo(canonical, replace: true);
                 return;
             }
@@ -446,6 +465,7 @@ public partial class ShellLayout : IAsyncDisposable
 
         if (resolution.RedirectTo is { } redirect)
         {
+            _shellRedirect = redirect;
             Navigator.NavigateTo(redirect, replace: true);
             return;
         }

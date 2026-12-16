@@ -116,7 +116,7 @@ internal sealed class RepoContextSessionStore
         var existing = await tree.GetAsync(key, cancellationToken).ConfigureAwait(false);
         var record = existing is null
             ? new RepoContextSessionRecord { SessionId = sessionId, RepoId = repoId }
-            : _serializer.Deserialize<RepoContextSessionRecord>(existing);
+            : _serializer.DeserializeRequired<RepoContextSessionRecord>(existing);
 
         for (var i = 0; i < receipts.Count && record.Receipts.Count < MaxSessionReceipts; i++)
         {

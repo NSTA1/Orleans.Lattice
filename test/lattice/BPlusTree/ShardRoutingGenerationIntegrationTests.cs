@@ -37,7 +37,7 @@ public sealed class ShardRoutingGenerationIntegrationTests
     [OneTimeTearDown]
     public async Task OneTimeTearDown() => await _fixture.DisposeAsync();
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -76,7 +76,7 @@ public sealed class ShardRoutingGenerationIntegrationTests
         await tree.DeleteAsync("a");
         await tree.GCounter("g").IncrementAsync("r", 1);
 
-        var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.Multiple(() =>
         {
             Assert.That(marker.RoutingGeneration, Is.EqualTo(1), "the shard raised its generation to 1 before its first admission");
@@ -178,7 +178,7 @@ public sealed class ShardRoutingGenerationIntegrationTests
         await tree.SetAsync("k", Encoding.UTF8.GetBytes("v")).WaitAsync(TimeSpan.FromSeconds(20));
         await tree.SetManyAsync([new("m", Encoding.UTF8.GetBytes("1"))]).WaitAsync(TimeSpan.FromSeconds(20));
 
-        var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var k = await tree.GetAsync("k");
         var m = await tree.GetAsync("m");
         Assert.Multiple(() =>
@@ -196,15 +196,15 @@ public sealed class ShardRoutingGenerationIntegrationTests
         var tree = await NewTreeAsync(Name, shards: 2);
         await tree.SetAsync("x", Encoding.UTF8.GetBytes("1"));
         var donor = _cluster.Client.GetGrain<IShardRootGrain>($"{Name}/0");
-        var before = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State.RoutingGeneration;
+        var before = ((await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State ?? throw new InvalidOperationException("The row read returned no state.")).RoutingGeneration;
 
         await donor.BeginSplitAsync(targetShardIndex: 1, movedSlots: [3], virtualShardCount: 64);
-        var opened = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 1)).State;
+        var opened = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 1)).State ?? throw new InvalidOperationException("The row read returned no state.");
         await donor.EnterRejectPhaseAsync();
         await donor.CompleteSplitAsync();
 
-        var target = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 1)).State;
-        var donorMarker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State;
+        var target = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 1)).State ?? throw new InvalidOperationException("The row read returned no state.");
+        var donorMarker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var partitions = await PartitionsAsync(Name);
         var close = target.Closes.SingleOrDefault(c => c.Token.StartsWith("migrate:0>1:", StringComparison.Ordinal));
         Assert.Multiple(() =>
@@ -242,9 +242,9 @@ public sealed class ShardRoutingGenerationIntegrationTests
         });
 
         await donor.EnterRejectPhaseAsync();
-        var resumed = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 1)).State;
+        var resumed = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 1)).State ?? throw new InvalidOperationException("The row read returned no state.");
         await donor.CompleteSplitAsync();
-        var completed = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 1)).State;
+        var completed = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 1)).State ?? throw new InvalidOperationException("The row read returned no state.");
 
         Assert.Multiple(() =>
         {
@@ -271,7 +271,7 @@ public sealed class ShardRoutingGenerationIntegrationTests
             await tree.SetAsync(string.Concat("k", i.ToString(System.Globalization.CultureInfo.InvariantCulture)), [1]);
         }
 
-        var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.Multiple(() =>
         {
             Assert.That(marker.RoutingGeneration, Is.GreaterThan(0), "precondition: the donor admitted stamped writes");

@@ -17,8 +17,9 @@ internal static class RoutingGenerationSlots
     internal static async Task<Slot> ReadAsync(IGrainStorage storage, string treeId, int partition, WalRoutingInitiator initiator)
     {
         var row = await WalAppendFenceRows.ReadGenerationsAsync(storage, treeId, partition);
-        var present = row.RecordExists && row.State.Generations.ContainsKey(WalAppendFenceRows.InitiatorTag(initiator));
-        return new Slot(present, WalAppendFenceRows.SlotOf(row.State, initiator));
+        var state = row.State ?? throw new InvalidOperationException("The row read returned no state.");
+        var present = row.RecordExists && state.Generations.ContainsKey(WalAppendFenceRows.InitiatorTag(initiator));
+        return new Slot(present, WalAppendFenceRows.SlotOf(state, initiator));
     }
 
     /// <summary>
@@ -28,7 +29,8 @@ internal static class RoutingGenerationSlots
     internal static async Task WriteAsync(IGrainStorage storage, string treeId, int partition, WalRoutingInitiator initiator, long generation)
     {
         var row = await WalAppendFenceRows.ReadGenerationsAsync(storage, treeId, partition);
-        row.State.Generations[WalAppendFenceRows.InitiatorTag(initiator)] = generation;
+        var state = row.State ?? throw new InvalidOperationException("The row read returned no state.");
+        state.Generations[WalAppendFenceRows.InitiatorTag(initiator)] = generation;
         await WalAppendFenceRows.WriteAsync(
             storage,
             WalAppendFenceRows.GenerationGrainType,
@@ -45,7 +47,8 @@ internal static class RoutingGenerationSlots
     {
         var row = await WalAppendFenceRows.ReadGenerationsAsync(storage, treeId, partition);
         var slots = new Dictionary<WalRoutingInitiator, long>();
-        foreach (var (tag, generation) in row.State.Generations)
+        var state = row.State ?? throw new InvalidOperationException("The row read returned no state.");
+        foreach (var (tag, generation) in state.Generations)
         {
             if (!WalAppendFenceRows.TryParseInitiatorTag(tag, out var initiator))
             {

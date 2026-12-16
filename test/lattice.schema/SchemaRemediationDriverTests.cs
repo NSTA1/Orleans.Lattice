@@ -379,6 +379,48 @@ public sealed class SchemaRemediationDriverTests
     }
 
     [Test]
+    public async Task DriveAsync_reruns_a_build_slice_whose_destination_write_hit_a_wal_offset_overlap()
+    {
+        // Issue #6342: the WAL overlap guard refused a destination append because an
+        // offset was reissued beneath a batch still in motion. The guard is correct and
+        // the slice banked its cursor; its writes are idempotent, so re-run it.
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        var calls = 0;
+        grain.RunSliceAsync(OperationId).Returns(_ => ++calls switch
+        {
+            1 => throw new InvalidOperationException(
+                "Append batch for 't/remediated/x/0' covering offsets 21..23 overlaps the batch starting at offset 22 "
+                + "(in motion on this instance); a WAL offset must not be written twice."),
+            2 => throw new Exception(
+                "slice failed",
+                new InvalidOperationException("Append batch for 't/remediated/x/0' overlaps an existing entry: offset 3 is already persisted.")),
+            _ => new SchemaRemediationSlice(Done, null),
+        });
+
+        var report = await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None, NoBackoff);
+
+        Assert.That(report, Is.EqualTo(Done), "a WAL offset overlap must not end the operation");
+        await grain.Received(3).RunSliceAsync(OperationId);
+    }
+
+    [Test]
+    public void DriveAsync_rethrows_the_wal_offset_overlap_once_the_bounded_consecutive_overlaps_are_exhausted()
+    {
+        var grain = Substitute.For<ILatticeSchemaRemediationGrain>();
+        var overlap = new InvalidOperationException(
+            "Append batch for 't/remediated/x/0' covering offsets 0..1 overlaps the batch starting at offset 1 "
+            + "(already written); a WAL offset must not be written twice.");
+        grain.RunSliceAsync(OperationId).Returns<SchemaRemediationSlice>(_ => throw overlap);
+
+        var thrown = Assert.ThrowsAsync<InvalidOperationException>(async () => await SchemaRemediationDriver.DriveAsync(
+            grain, InFlight(LatticeSchemaRemediationPhase.Build, 0), progress: null, CancellationToken.None, NoBackoff));
+
+        Assert.That(thrown, Is.SameAs(overlap));
+        _ = grain.Received(SchemaRemediationDriver.MaxConsecutiveSliceOverlaps).RunSliceAsync(OperationId);
+    }
+
+    [Test]
     public async Task DriveAsync_does_not_retry_a_slice_fault_that_is_not_saturation()
     {
         var grain = Substitute.For<ILatticeSchemaRemediationGrain>();

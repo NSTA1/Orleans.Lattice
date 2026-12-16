@@ -34,14 +34,25 @@ public sealed partial class AuditorsReviewChapter
         // The address changes before the Schema page replaces the previous area's content, which
         // also links factory-orders (to its Data workspace): wait for the Schema page first.
         await shell.ExpectHeadingAsync("Schema");
-        var link = content.GetByRole(AriaRole.Link, new() { Name = Names.Trees.FactoryOrders, Exact = true }).First;
-        await Expect(link).ToBeVisibleAsync();
-        await link.ClickAsync();
+        if (await shell.IsCompactAsync())
+        {
+            await new Journeys.A4.SchemaAreaPage(shell).OpenTreeFromDirectoryAsync(Names.Trees.FactoryOrders);
+        }
+        else
+        {
+            var link = content.GetByRole(AriaRole.Link, new() { Name = Names.Trees.FactoryOrders, Exact = true }).First;
+            await Expect(link).ToBeVisibleAsync();
+            await link.ClickAsync();
+        }
+
         await Expect(shell.Heading).ToHaveTextAsync(Names.Trees.FactoryOrders);
 
         var tab = (string title) => content.GetByRole(AriaRole.Tab, new() { Name = title, Exact = true });
         await Expect(tab("Policy")).ToHaveAttributeAsync("aria-selected", "true", new() { Timeout = Loads.Timeout });
-        await Expect(content.GetByRole(AriaRole.Columnheader, new() { Name = "Requirement", Exact = true })).ToBeVisibleAsync(Loads);
+        var compactPolicy = await shell.IsCompactAsync();
+        await Expect(compactPolicy
+            ? content.Locator("li.lt-table-list__row").First
+            : content.GetByRole(AriaRole.Columnheader, new() { Name = "Requirement", Exact = true })).ToBeVisibleAsync(Loads);
         await Expect(content.GetByRole(AriaRole.Button, new() { Name = "Edit policy", Exact = true })).ToHaveCountAsync(0);
         await Expect(content.GetByRole(AriaRole.Button, new() { Name = "Clear policy", Exact = true })).ToHaveCountAsync(0);
         await SnapAsync(dana, "6", "policy", "factory-orders' policy, readable, with no Edit policy or Clear policy");
@@ -121,15 +132,27 @@ public sealed partial class AuditorsReviewChapter
         var content = shell.Content;
         await shell.GoToAreaAsync("telemetry");
         await shell.ExpectHeadingAsync("Telemetry");
+        var compactBoards = await shell.IsCompactAsync();
         foreach (var board in new[] { "Throughput", "Latency", "Storage", "Pressure" })
         {
-            await Expect(content.GetByRole(AriaRole.Link, new() { Name = board, Exact = true })).ToBeVisibleAsync(Loads);
+            // Compact board-list rows carry no link: the board is named on the row's primary line.
+            await Expect(compactBoards
+                ? Journeys.A7.ReplicationTables.CompactRow(content, board).First
+                : content.GetByRole(AriaRole.Link, new() { Name = board, Exact = true })).ToBeVisibleAsync(Loads);
         }
 
         await Expect(content.GetByText(new Regex("^Not shown: "))).ToHaveCountAsync(0);
         await SnapAsync(dana, "9", "boards", "Telemetry: every board, none of its charts withheld");
 
-        await content.GetByRole(AriaRole.Link, new() { Name = "Throughput", Exact = true }).ClickAsync();
+        if (compactBoards)
+        {
+            await shell.GotoAsync("/telemetry/throughput");
+        }
+        else
+        {
+            await content.GetByRole(AriaRole.Link, new() { Name = "Throughput", Exact = true }).ClickAsync();
+        }
+
         await shell.ExpectHeadingAsync("Throughput");
         await Expect(content.Locator(".lt-telemetry-board").First).ToBeVisibleAsync(Loads);
         await Expect(content.GetByRole(AriaRole.Heading, new() { Name = NothingOnThisBoard, Exact = true })).ToHaveCountAsync(0);

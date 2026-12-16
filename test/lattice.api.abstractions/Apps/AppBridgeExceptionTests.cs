@@ -124,7 +124,7 @@ public sealed class AppBridgeExceptionTests
         var serializer = _services.GetRequiredService<Serializer>();
         var original = new AppBridgeException(failure, $"sanitised {failure}");
 
-        var copy = serializer.Deserialize<AppBridgeException>(serializer.SerializeToArray(original));
+        var copy = serializer.Deserialize<AppBridgeException>(serializer.SerializeToArray(original)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

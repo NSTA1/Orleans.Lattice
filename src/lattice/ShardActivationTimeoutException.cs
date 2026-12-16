@@ -103,5 +103,5 @@ public sealed class ShardActivationTimeoutException : TimeoutException, ILattice
 internal sealed class ShardActivationTimeoutExceptionCopier : IDeepCopier<ShardActivationTimeoutException>
 {
     /// <inheritdoc />
-    public ShardActivationTimeoutException DeepCopy(ShardActivationTimeoutException input, CopyContext context) => input;
+    public ShardActivationTimeoutException? DeepCopy(ShardActivationTimeoutException? input, CopyContext context) => input;
 }

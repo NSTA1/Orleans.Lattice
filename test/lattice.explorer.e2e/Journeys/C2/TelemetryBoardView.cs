@@ -29,8 +29,17 @@ internal sealed class TelemetryBoardView(PersonaSession session)
     /// <param name="title">The board's title, such as <c>Throughput</c>.</param>
     public async Task OpenAsync(string title)
     {
-        await session.Shell.GoToAreaAsync("telemetry");
-        await Content.GetByRole(AriaRole.Link, new() { Name = title, Exact = true }).First.ClickAsync();
+        if (await session.Shell.IsCompactAsync())
+        {
+            // Compact board-list rows carry no link; the board is reached by its address.
+            await session.Shell.GotoAsync($"/telemetry/{title.ToLowerInvariant()}");
+        }
+        else
+        {
+            await session.Shell.GoToAreaAsync("telemetry");
+            await Content.GetByRole(AriaRole.Link, new() { Name = title, Exact = true }).First.ClickAsync();
+        }
+
         await Expect(session.Shell.Heading).ToHaveTextAsync(title, new() { Timeout = 30_000 });
     }
 

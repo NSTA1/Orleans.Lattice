@@ -12,8 +12,9 @@ internal sealed class BackupSchedulesView(PersonaSession session)
 
     private ILocator Content => session.Shell.Content;
 
-    /// <summary>The Full schedule's row.</summary>
-    public ILocator FullRow => Content.Locator("table tbody tr").Filter(new() { Has = Page.Locator("th, td").GetByText("Full", new() { Exact = true }) });
+    /// <summary>The Full schedule's row: a table row at the desktop width, or a compact list item whose primary line is <c>Full</c>.</summary>
+    public ILocator FullRow => Content.Locator("table tbody tr").Filter(new() { Has = Page.Locator("th, td").GetByText("Full", new() { Exact = true }) })
+        .Or(Journeys.A7.ReplicationTables.CompactRow(Content, "Full"));
 
     /// <summary>Opens the Schedules page for <paramref name="tree"/>: Backups, then <b>Schedules</b>, then the tree.</summary>
     /// <param name="tree">The tree id.</param>
@@ -35,6 +36,12 @@ internal sealed class BackupSchedulesView(PersonaSession session)
         if (await WaitVisibleAsync(option, TimeSpan.FromSeconds(5)))
         {
             await option.First.ClickAsync();
+        }
+
+        // At compact width the suggestion list can still be open over Show schedules; Tab closes it and keeps the text.
+        if (await Page.GetByRole(AriaRole.Listbox).IsVisibleAsync())
+        {
+            await box.PressAsync("Tab");
         }
 
         // Straight after a silo is lost the backup store can refuse the read with a retryable
@@ -63,9 +70,22 @@ internal sealed class BackupSchedulesView(PersonaSession session)
 
     private static readonly TimeSpan RetryBackoff = TimeSpan.FromSeconds(5);
 
-    /// <summary>The Full row's cells, by column: Kind, Schedule, Interval, Last run, Last success.</summary>
-    public async Task<IReadOnlyList<string>> FullCellsAsync() =>
-        [.. (await FullRow.First.Locator("th, td").AllInnerTextsAsync()).Select(text => text.Trim())];
+    /// <summary>
+    /// The Full row's cells, by column: Kind, Schedule, Interval, Last run, Last success. A compact
+    /// row has no cells: its primary line is the kind, and its secondary line, which carries the
+    /// interval and the last success, stands in for every other column.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> FullCellsAsync()
+    {
+        var row = FullRow.First;
+        if (await row.Locator("th, td").CountAsync() > 0)
+        {
+            return [.. (await row.Locator("th, td").AllInnerTextsAsync()).Select(text => text.Trim())];
+        }
+
+        var secondary = (await row.Locator(".lt-compact-row__secondary").InnerTextAsync()).Trim();
+        return ["Full", secondary, secondary, secondary, secondary];
+    }
 
     /// <summary>Registers the Full schedule at <paramref name="every"/> through the form, and waits for its confirmation.</summary>
     /// <param name="every">The interval, in whole minutes.</param>

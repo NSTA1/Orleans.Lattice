@@ -1,7 +1,6 @@
 using Orleans.Lattice.Api.TenantAdmin;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Contoso;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using Names = Orleans.Lattice.Explorer.EndToEnd.Tests.Story.StoryNames.Fabrikam;
 
@@ -90,76 +89,31 @@ public sealed class T2Contract() : ChapterContract("T2")
     // Every tree under acme's prefix counts, app trees included: once T7 has installed the task
     // board, its one tree (under t/acme/a/) is acme's sixth, so expect exactly that on top of
     // the five ada created. The match is exact so a double-count cannot hide in a range.
-    // The meter also counts each physical /resized/ copy a tree has (#6343): a replicated tree
-    // bootstrapped into another region gets one, as the task board does once acme is
-    // multi-region. Those copies are counted exactly and the extra is a KnownDefect, so the
-    // wrapper fails loudly once #6343 is fixed. Returns null when at quota, else what was seen.
+    // A physical /resized/ copy a tree serves from (a replicated tree bootstrapped into another
+    // region gets one, as the task board does once acme is multi-region) is not a second tree
+    // and is not metered as one (#6343). Returns null when at quota, else what was seen.
     private static async Task<string?> AtQuotaAsync(ChapterContext context)
     {
         var hal = ContractFacades.Of(context, Personas.Hal.Id);
-        var adaInAcme = ContractFacades.Of(context, Personas.Ada.Id, tenant: Names.Tenants.Acme).TreeAdmin;
         var quota = FabrikamAccess.AcmeQuotas.MaxTreeCount;
-        string[] trees = context.IsProduced("T7")
-            ? [.. FabrikamAccess.AcmeExistingTrees, Names.Trees.AcmeInventory, A5Contract.TaskBoardTree]
-            : [.. FabrikamAccess.AcmeExistingTrees, Names.Trees.AcmeInventory];
         var logical = quota + (context.IsProduced("T7") ? TaskBoardTrees : 0);
         long? observed = null;
-        var copies = 0;
         try
         {
             await ContractWait.UntilAsync("acme's metered tree count to reach its quota", async () =>
             {
-                copies = await PhysicalCopiesAsync(adaInAcme, hal.TreeAdmin, trees);
                 var usage = await hal.TenantAdmin.GetTenantQuotaUsageAsync(Names.Tenants.Acme);
                 observed = usage.HasUsage ? usage.TreeCount.Usage : null;
-                return observed == logical + copies;
+                return observed == logical;
             }, MeterPatience);
         }
         catch (TimeoutException)
         {
-            return $"metered TreeCount {observed?.ToString() ?? "unsampled"}, expected {logical + copies} ({logical} logical + {copies} /resized/ copies; if it reads {logical} with copies present, #6343 is fixed)";
-        }
-
-        if (copies > 0)
-        {
-            await MeterCountsCopies.ReproducesAsync(() =>
-                observed == logical + copies ? Task.CompletedTask : throw new InvalidOperationException($"TreeCount {observed} excludes the {copies} /resized/ copies"));
+            return $"metered TreeCount {observed?.ToString() ?? "unsampled"}, expected {logical}";
         }
 
         return null;
     }
-
-    // ada holds no rule on an app-owned tree (the task board's), so a tree she is refused is
-    // resolved by the platform operator under its tenant-qualified name.
-    private static async Task<int> PhysicalCopiesAsync(
-        Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient adaInAcme,
-        Orleans.Lattice.Api.TreeAdmin.Grpc.LatticeTreeAdminApiGrpcClient operatorAdmin,
-        IEnumerable<string> trees)
-    {
-        var copies = 0;
-        foreach (var tree in trees)
-        {
-            string physical;
-            try
-            {
-                physical = (await adaInAcme.ResolveTreeAliasAsync(tree)).PhysicalTreeId;
-            }
-            catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.PermissionDenied)
-            {
-                physical = (await operatorAdmin.ResolveTreeAliasAsync(FabrikamAccess.Qualified(Names.Tenants.Acme, tree))).PhysicalTreeId;
-            }
-
-            if (physical.Contains("/resized/", StringComparison.Ordinal))
-            {
-                copies++;
-            }
-        }
-
-        return copies;
-    }
-
-    private static readonly KnownDefect MeterCountsCopies =
-        new("#6343", "the tenant tree-count meter counts a tree's physical /resized/ copy as a second tree");
 
     private static readonly TimeSpan MeterPatience = TimeSpan.FromMinutes(2);
 

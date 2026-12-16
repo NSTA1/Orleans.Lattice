@@ -40,8 +40,9 @@ public sealed class LeafReplayCoordinatorGrainInterleaveTests
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
         _cluster = builder.Build();
         await _cluster.DeployAsync();
-        _reader = (ParkingCommitLogReader)((InProcessSiloHandle)_cluster.Primary).SiloHost.Services
-            .GetRequiredService<ICommitLogReader>();
+        var services = (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services
+            ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
+        _reader = (ParkingCommitLogReader)services.GetRequiredService<ICommitLogReader>();
     }
 
     [OneTimeTearDown]

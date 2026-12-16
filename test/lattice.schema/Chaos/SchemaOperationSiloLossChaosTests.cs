@@ -72,7 +72,7 @@ public sealed class SchemaOperationSiloLossChaosTests
             LatticeValueTransform.SetMember("status", LatticeValueTransform.Const(LatticeConstant.Text("ok"))));
         var policy = new LatticeSchemaPolicy(new[] { LatticeSchemaRule.Json() });
         var secondary = _cluster.SecondarySilos[0];
-        var survivor = Services(_cluster.Primary).GetRequiredService<SchemaOperationService>();
+        var survivor = Services(_cluster.Primary ?? throw new InvalidOperationException("The cluster has no primary silo.")).GetRequiredService<SchemaOperationService>();
 
         HeldBuildWrite.Arm(treeId);
         var operationId = LatticeOperationKey.NewId();

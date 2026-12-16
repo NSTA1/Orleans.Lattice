@@ -1618,7 +1618,7 @@ internal sealed partial class LatticeBackupRestoreService(
                 await foreach (var chunk in sink.ReadArtifactAsync(descriptor.ArtifactId, cancellationToken)
                     .ConfigureAwait(false))
                 {
-                    var entries = serializer.Deserialize<LwwEntry[]>(chunk);
+                    var entries = (serializer.Deserialize<LwwEntry[]>(chunk) ?? throw new InvalidOperationException("The stored backup chunk deserialized to null."));
                     foreach (var entry in entries)
                     {
                         if (InRange(entry.Key, rangeStart, rangeEnd))

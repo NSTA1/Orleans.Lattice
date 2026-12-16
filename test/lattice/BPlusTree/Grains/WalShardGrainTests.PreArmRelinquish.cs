@@ -154,7 +154,7 @@ public partial class WalShardGrainTests
         // at no current epoch still supersedes.
         var (storage, wal, live, _) = await TwoDonorActivationsAsync(preArm: true);
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf);
-        row.State.Epoch = 2;
+        (row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch = 2;
         await WalAppendFenceRows.WriteAsync(storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(FenceLeaf), row);
         await ArmAtAsync(live, wal);
         Assert.That(live.Fence.Epoch, Is.EqualTo(3), "precondition");
@@ -275,7 +275,7 @@ public partial class WalShardGrainTests
             Assert.That(fenced!.ActivationSuperseded, Is.True, "refused with the shape every seam retries");
             Assert.That(live.Fence.IsStale, Is.False);
             Assert.That(live.Superseded, Is.Empty);
-            Assert.That((await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf)).State.Epoch, Is.EqualTo(1),
+            Assert.That(((await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf)).State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.EqualTo(1),
                 "the refusal of a round under the relinquished epoch bumped the row or claimed afresh");
         });
     }
@@ -298,7 +298,7 @@ public partial class WalShardGrainTests
         {
             Assert.That(reclaimed?.Epoch, Is.EqualTo(2), "precondition: a fresh claim above the relinquished epoch");
             Assert.That(bumped?.Epoch, Is.EqualTo(6), "a refusal at the current epoch did not bump");
-            Assert.That((await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf)).State.Epoch, Is.EqualTo(6));
+            Assert.That(((await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf)).State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.EqualTo(6));
             Assert.That(live.Fence.IsStale, Is.False);
             Assert.That(live.Superseded, Is.Empty);
         });
@@ -373,7 +373,7 @@ public partial class WalShardGrainTests
         var arm = ArmAtAsync(donor, wal);
         await WaitUntilAsync(() => gated.PendingWrites == 1);
         var other = await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf);
-        other.State.Epoch++;
+        (other.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch++;
         await WalAppendFenceRows.WriteAsync(storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(FenceLeaf), other);
         gated.Gate.SetResult();
 

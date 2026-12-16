@@ -8,8 +8,8 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// process references, read straight after a forced full compacting collection, so it does
 /// not depend on when the garbage collector last ran; it is what the proof gates on. The
 /// working set is what the operating system sees, and also carries whatever the server
-/// collector keeps committed for its allocation budgets; it is reported, and bounded only
-/// against the working set the same path already reached with the warm-up's smaller file.
+/// collector keeps committed for its allocation budgets; it is reported, and bounded through
+/// the net working set (<see cref="NetGrowth"/>), which leaves that commit out (#6808).
 /// </summary>
 /// <param name="Process">The process's name in the estate.</param>
 /// <param name="Baseline">Its working set before the import, once its memory was settled, in bytes.</param>
@@ -36,6 +36,31 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
 
     /// <summary>The held working-set peak (<see cref="HeldPeak"/>) the same process reached during the warm-up import, or <see langword="null"/>.</summary>
     public long? WarmUpPeak { get; init; }
+
+    /// <summary>
+    /// The net working set (<see cref="WorkingSetSampler.NetWorkingSet"/>) the settling
+    /// collection before the import read, in bytes; <see langword="null"/> when it was not read.
+    /// </summary>
+    public long? NetBaseline { get; init; }
+
+    /// <summary>The largest net working set a forced-collection reading found while the import ran, in bytes.</summary>
+    public long? NetPeak { get; init; }
+
+    /// <summary>
+    /// The highest net working set held across two consecutive forced-collection readings while
+    /// the import ran, never below <see cref="NetBaseline"/>, in bytes; <see langword="null"/>
+    /// when it was not computed. At or below <see cref="NetPeak"/>.
+    /// </summary>
+    public long? NetHeldPeak { get; init; }
+
+    /// <summary>
+    /// How far the net working set's held peak rose above <see cref="NetBaseline"/>, in bytes,
+    /// or <see langword="null"/> without both (#6808). It is the working set less the memory the
+    /// collector holds committed but does not reference, so a process holding the file - on the
+    /// managed heap or off it - is charged in full, and the server collector re-committing the
+    /// allocation budgets the settling collection returned is not charged at all.
+    /// </summary>
+    public long? NetGrowth => NetBaseline is { } baseline && NetHeldPeak is { } held ? Math.Max(0, held - baseline) : null;
 
     /// <summary>The live managed heap before the import, after its memory was settled, in bytes.</summary>
     public long? LiveBaseline { get; init; }
@@ -119,12 +144,12 @@ internal sealed record WorkingSetGrowth(string Process, long Baseline, long Peak
         var text = new StringBuilder();
         text.AppendLine(CultureInfo.InvariantCulture, $"### {title} ({Mb(fileBytes)} file)");
         text.AppendLine();
-        text.AppendLine("| Process | Live heap baseline | Live heap peak | Live heap held peak | Live heap settled | Live heap drained | Live growth | Live in flight | Warm-up live in flight | Warm-up live baseline | Kept across both imports | Warm-up live growth | Working set baseline | Warm-up working set held peak | Working set peak | Working set held peak | Working set growth | Working set settled | Samples (live / working set) | Collector |");
-        text.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|");
+        text.AppendLine("| Process | Live heap baseline | Live heap peak | Live heap held peak | Live heap settled | Live heap drained | Live growth | Live in flight | Warm-up live in flight | Warm-up live baseline | Kept across both imports | Warm-up live growth | Working set baseline | Warm-up working set held peak | Working set peak | Working set held peak | Working set growth | Working set settled | Net working set baseline | Net working set peak | Net working set held peak | Net working set growth | Samples (live / working set) | Collector |");
+        text.AppendLine("|---|" + string.Concat(Enumerable.Repeat("---:|", 21)) + "---|---|");
         foreach (var reading in readings)
         {
             text.AppendLine(CultureInfo.InvariantCulture,
-                $"| {reading.Process} | {Mb(reading.LiveBaseline)} | {Mb(reading.LivePeak)} | {Mb(reading.LiveHeldPeak)} | {Mb(reading.LiveAfter)} | {Mb(reading.LiveDrained)} | {Mb(reading.LiveGrowth)} | {Mb(reading.LiveInFlight)} | {Mb(reading.WarmUpLiveInFlight)} | {Mb(reading.WarmUpLiveBaseline)} | {Mb(reading.LiveKept)} | {Mb(reading.WarmUpLiveGrowth)} | {Mb(reading.Baseline)} | {Mb(reading.WarmUpPeak)} | {Mb(reading.Peak)} | {Mb(reading.HeldPeak)} | {Mb(reading.Growth)} | {Mb(reading.SettledAfter)} | {reading.LiveSamples} / {reading.Samples} | {reading.Collector ?? "-"} |");
+                $"| {reading.Process} | {Mb(reading.LiveBaseline)} | {Mb(reading.LivePeak)} | {Mb(reading.LiveHeldPeak)} | {Mb(reading.LiveAfter)} | {Mb(reading.LiveDrained)} | {Mb(reading.LiveGrowth)} | {Mb(reading.LiveInFlight)} | {Mb(reading.WarmUpLiveInFlight)} | {Mb(reading.WarmUpLiveBaseline)} | {Mb(reading.LiveKept)} | {Mb(reading.WarmUpLiveGrowth)} | {Mb(reading.Baseline)} | {Mb(reading.WarmUpPeak)} | {Mb(reading.Peak)} | {Mb(reading.HeldPeak)} | {Mb(reading.Growth)} | {Mb(reading.SettledAfter)} | {Mb(reading.NetBaseline)} | {Mb(reading.NetPeak)} | {Mb(reading.NetHeldPeak)} | {Mb(reading.NetGrowth)} | {reading.LiveSamples} / {reading.Samples} | {reading.Collector ?? "-"} |");
         }
 
         return text.ToString();

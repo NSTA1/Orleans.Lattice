@@ -398,5 +398,5 @@ public sealed class LatticeSaturatedException : InvalidOperationException, ILatt
 internal sealed class LatticeSaturatedExceptionCopier : IDeepCopier<LatticeSaturatedException>
 {
     /// <inheritdoc />
-    public LatticeSaturatedException DeepCopy(LatticeSaturatedException input, CopyContext context) => input;
+    public LatticeSaturatedException? DeepCopy(LatticeSaturatedException? input, CopyContext context) => input;
 }

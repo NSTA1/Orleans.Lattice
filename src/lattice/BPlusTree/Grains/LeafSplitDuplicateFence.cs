@@ -70,7 +70,7 @@ internal static class LeafSplitDuplicateFence
                 return null;
             }
 
-            row.State.Epoch++;
+            row.RequiredState().Epoch++;
             try
             {
                 await WalAppendFenceRows.WriteAsync(
@@ -93,7 +93,7 @@ internal static class LeafSplitDuplicateFence
         }
 
         onRaised?.Invoke(raised);
-        var epoch = raised.State.Epoch;
+        var epoch = raised.RequiredState().Epoch;
         var claims = new Task<long>[Math.Max(1, partitionCount)];
         for (var p = 0; p < claims.Length; p++)
         {

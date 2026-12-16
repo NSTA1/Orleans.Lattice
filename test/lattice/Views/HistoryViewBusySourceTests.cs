@@ -35,7 +35,7 @@ public class HistoryViewBusySourceTests
     private TestCluster _cluster = null!;
 
     private IServiceProvider SiloServices
-        => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+        => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     [OneTimeSetUp]
     public async Task OneTimeSetUp()

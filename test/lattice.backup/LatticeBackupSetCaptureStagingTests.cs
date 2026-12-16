@@ -150,7 +150,7 @@ public sealed class LatticeBackupSetCaptureStagingTests
         {
             await foreach (var chunk in _fixture.Sink.ReadArtifactAsync(descriptor.ArtifactId))
             {
-                all.AddRange(serializer.Deserialize<LwwEntry[]>(chunk));
+                all.AddRange(serializer.Deserialize<LwwEntry[]>(chunk) ?? throw new InvalidOperationException("Round-trip produced null."));
             }
         }
 

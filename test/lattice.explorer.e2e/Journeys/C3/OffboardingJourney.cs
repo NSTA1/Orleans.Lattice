@@ -86,11 +86,25 @@ public sealed partial class OffboardingJourney : JourneyChapter
 
         await olivia.Shell.GotoAsync($"/access/groups/{Names.Groups.DataStewards}");
         await olivia.Shell.ExpectHeadingAsync(Names.Groups.DataStewards);
-        var members = olivia.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "Direct members" });
+        var compactMembers = await olivia.Shell.IsCompactAsync();
+        var members = compactMembers
+            ? olivia.Shell.Content.GetByRole(AriaRole.Region, new() { Name = "Direct members" }).And(olivia.Page.Locator(".lt-table-list"))
+            : olivia.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "Direct members" });
         await Expect(members).ToContainTextAsync(Personas.Priya.Id, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "group-with-priya", "olivia opens data-stewards: priya is a direct member");
 
-        await olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Remove {Personas.Priya.Id}", Exact = true }).ClickAsync();
+        ILocator? memberSheet = null;
+        if (compactMembers)
+        {
+            // The compact list's rows carry no Remove button: it is the member sheet's action.
+            memberSheet = await Journeys.A7.ReplicationTables.OpenDetailAsync(Journeys.A7.ReplicationTables.CompactRow(members, Personas.Priya.Id));
+            await memberSheet.Locator(".lt-dialog__actions").GetByRole(AriaRole.Button, new() { Name = "Remove member", Exact = true }).First.ClickAsync();
+        }
+        else
+        {
+            await olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Remove {Personas.Priya.Id}", Exact = true }).ClickAsync();
+        }
+
         var confirm = new ConfirmDialog(olivia.Page, "Remove this member");
         await confirm.TypeAsync(Personas.Priya.Id);
         await step.ShotAsync(olivia, "confirm-remove", "Remove this member: olivia types priya to confirm");
@@ -98,6 +112,11 @@ public sealed partial class OffboardingJourney : JourneyChapter
         // The confirmation closes as soon as it is pressed, before the write behind it returns,
         // so the toast is bounded by the server write, not by Playwright's 5-second default.
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"{Personas.Priya.Id} removed from {Names.Groups.DataStewards}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
+        if (memberSheet is not null && await memberSheet.IsVisibleAsync())
+        {
+            await Journeys.A7.ReplicationTables.CloseDetailAsync(memberSheet);
+        }
+
         await Expect(members.GetByText(Personas.Priya.Id, new() { Exact = true })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "priya-removed", "priya is removed from data-stewards");
 
@@ -173,7 +192,7 @@ public sealed partial class OffboardingJourney : JourneyChapter
         {
             await priya.Shell.GotoAsync("/apps");
             await priya.Shell.ExpectHeadingAsync("Apps");
-            await Expect(yourApps.Locator(".lt-empty").Or(yourApps.GetByRole(AriaRole.Table)).First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+            await Expect(yourApps.Locator(".lt-empty").Or(yourApps.GetByRole(AriaRole.Table)).Or(yourApps.Locator(".lt-table-list")).First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
             return await yourApps.GetByText(TaskBoardName, new() { Exact = true }).CountAsync() == 0;
         });
         await step.ShotAsync(priya, "priya-apps", "Your apps no longer offers priya the task board");

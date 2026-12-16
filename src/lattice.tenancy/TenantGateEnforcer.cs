@@ -73,8 +73,9 @@ internal sealed class TenantGateEnforcer(
     /// <summary>
     /// The read-only operation capabilities. A request composed exclusively of
     /// these maps to a <see cref="TenantGrantOperations.Read"/> cross-tenant
-    /// grant requirement; anything else (a write, an admin verb, a lifecycle
-    /// verb, or an empty mask) maps to the stricter
+    /// grant requirement; an admin verb requires
+    /// <see cref="TenantGrantOperations.Admin"/>, and anything else (a write, a
+    /// lifecycle verb, or an empty mask) maps to the stricter
     /// <see cref="TenantGrantOperations.Write"/>.
     /// </summary>
     private const LatticeOperation ReadOnlyMask =
@@ -603,17 +604,39 @@ internal sealed class TenantGateEnforcer(
 
     /// <summary>
     /// Maps a data-plane <see cref="LatticeOperation"/> mask to the coarse
-    /// read/write capability a cross-tenant grant is expressed in. Fail-closed:
-    /// only a request composed exclusively of read capabilities maps to
-    /// <see cref="TenantGrantOperations.Read"/>; every other mask - including the
-    /// empty <see cref="LatticeOperation.None"/> - maps to the stricter
-    /// <see cref="TenantGrantOperations.Write"/>, so an unexpected mask can never
-    /// be admitted by a read-only grant.
+    /// capabilities a cross-tenant grant is expressed in. Fail-closed:
+    /// <see cref="LatticeOperation.Admin"/> requires the dedicated
+    /// <see cref="TenantGrantOperations.Admin"/> bit, which a delegated
+    /// <see cref="TenantGrantOperations.Write"/> never confers; the rest of the
+    /// mask maps to <see cref="TenantGrantOperations.Read"/> only when it is
+    /// composed exclusively of read capabilities and to the stricter
+    /// <see cref="TenantGrantOperations.Write"/> otherwise. The empty
+    /// <see cref="LatticeOperation.None"/> maps to <see cref="TenantGrantOperations.Write"/>,
+    /// so an unexpected mask can never be admitted by a read-only grant. Every
+    /// returned bit must be held by the grant.
     /// </summary>
-    private static TenantGrantOperations ToGrantOperations(LatticeOperation operation) =>
-        operation != LatticeOperation.None && (operation & ~ReadOnlyMask) == 0
+    internal static TenantGrantOperations ToGrantOperations(LatticeOperation operation)
+    {
+        if (operation == LatticeOperation.None)
+        {
+            return TenantGrantOperations.Write;
+        }
+
+        var required = TenantGrantOperations.None;
+        if ((operation & LatticeOperation.Admin) != 0)
+        {
+            required |= TenantGrantOperations.Admin;
+            operation &= ~LatticeOperation.Admin;
+            if (operation == LatticeOperation.None)
+            {
+                return required;
+            }
+        }
+
+        return required | ((operation & ~ReadOnlyMask) == 0
             ? TenantGrantOperations.Read
-            : TenantGrantOperations.Write;
+            : TenantGrantOperations.Write);
+    }
 
     /// <summary>
     /// <c>true</c> when <paramref name="decision"/> is the

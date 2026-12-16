@@ -159,8 +159,8 @@ public sealed class T2Journey : JourneyChapter
             var scratch = await rules.AuthorGroupRuleAsync(acme, ScratchGroup, ["Read"], ruleId: null);
             await rules.OpenDetailAsync(acme, scratch);
             await rules.ToggleOperationAsync(acme, scratch, "Range read");
-            await rules.ExpectHistoryOperatorOnlyAsync(acme, scratch);
-            await steps.ShotAsync("history", "History: the rule's revisions are kept in the policy store, which platform operators read");
+            await rules.ExpectHistoryLoadedAsync(acme, scratch);
+            await steps.ShotAsync("history", "History: the rule's revisions, newest first");
             await rules.DeleteFromDetailAsync(acme, scratch, () => steps.ShotAsync("delete-rule", "Delete this rule: the name must be typed"));
             Assert.That(await rules.ListsAsync(acme, scratch), Is.False, "the scratch rule is gone");
 

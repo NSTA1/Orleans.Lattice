@@ -300,6 +300,60 @@ public sealed class LatticeTreeAdminGrpcServiceUnitTests
             Assert.That(ex.Status.Detail, Does.Not.Contain("secret-tree"));
         });
     }
+
+    [Test]
+    public void InvokeAsync_maps_a_reserved_tree_namespace_refusal_to_InvalidArgument()
+    {
+        // #6819: the facade now throws the data plane's typed refusal for a t/ id. It
+        // derives from InvalidOperationException, so without its own arm it would be
+        // reported as FailedPrecondition rather than the InvalidArgument it always was.
+        var ex = MapFault(new LatticeReservedTreeNamespaceException("t/globex/x", "Tree id 't/globex/x' is reserved."));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.StatusCode, Is.EqualTo(StatusCode.InvalidArgument));
+            Assert.That(ex.Status.Detail, Does.Contain("reserved"));
+        });
+    }
+
+    [Test]
+    public void InvokeAsync_maps_a_write_fence_to_a_non_revealing_Unavailable()
+    {
+        // #6611: a cross-cluster write fence derives from InvalidOperationException but is
+        // transient, so it must be Unavailable rather than FailedPrecondition or Internal.
+        var ex = MapFault(new LatticeWriteFencedException("fenced by secret-saga", "secret-tree", "secret-saga"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.StatusCode, Is.EqualTo(StatusCode.Unavailable));
+            Assert.That(ex.Status.Detail, Does.Not.Contain("secret"));
+        });
+    }
+
+    [Test]
+    public void InvokeAsync_maps_a_settling_purge_to_a_non_revealing_Unavailable()
+    {
+        var ex = MapFault(new LatticeTreePurgeSettlingException("secret-tree purge settling", "secret-tree"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.StatusCode, Is.EqualTo(StatusCode.Unavailable));
+            Assert.That(ex.Status.Detail, Does.Not.Contain("secret"));
+        });
+    }
+
+    [Test]
+    public void InvokeAsync_maps_a_shutting_down_silo_to_a_non_revealing_Unavailable()
+    {
+        var ex = MapFault(new LatticeShuttingDownException("secret-silo is shutting down"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.StatusCode, Is.EqualTo(StatusCode.Unavailable));
+            Assert.That(ex.Status.Detail, Does.Not.Contain("secret"));
+        });
+    }
+
     [Test]
     public void InvokeAsync_maps_an_unexpected_fault_to_a_non_revealing_Internal()
     {

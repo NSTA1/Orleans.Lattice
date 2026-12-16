@@ -138,5 +138,5 @@ public sealed class LatticeReplicationModeChangeRejectedException : InvalidOpera
 internal sealed class LatticeReplicationModeChangeRejectedExceptionCopier : IDeepCopier<LatticeReplicationModeChangeRejectedException>
 {
     /// <inheritdoc />
-    public LatticeReplicationModeChangeRejectedException DeepCopy(LatticeReplicationModeChangeRejectedException input, CopyContext context) => input;
+    public LatticeReplicationModeChangeRejectedException? DeepCopy(LatticeReplicationModeChangeRejectedException? input, CopyContext context) => input;
 }

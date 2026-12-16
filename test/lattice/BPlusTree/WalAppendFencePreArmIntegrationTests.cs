@@ -35,7 +35,7 @@ public sealed class WalAppendFencePreArmIntegrationTests
     [OneTimeTearDown]
     public async Task OneTimeTearDown() => await _fixture.DisposeAsync();
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -128,7 +128,7 @@ public sealed class WalAppendFencePreArmIntegrationTests
         const string NeverArmed = "prearm-clear-never-armed";
         var (_, neverArmed, neverArmedPartitions) = await NewTreeAsync(NeverArmed);
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, leaf);
-        row.State.Epoch = 3;
+        (row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch = 3;
         await WalAppendFenceRows.WriteAsync(Storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(leaf), row);
 
         await _cluster.Client.GetGrain<IBPlusLeafGrain>(leaf).ClearGrainStateAsync();
@@ -137,7 +137,7 @@ public sealed class WalAppendFencePreArmIntegrationTests
         for (var partition = 0; partition < partitions; partition++)
         {
             var floor = await WalAppendFenceRows.ReadFloorAsync(Storage, Name, partition);
-            Assert.That(floor.State.Floor, Is.GreaterThanOrEqualTo(3), $"partition {partition}'s floor does not cover the duplicate's epoch row");
+            Assert.That((floor.State ?? throw new InvalidOperationException("The row read returned no state.")).Floor, Is.GreaterThanOrEqualTo(3), $"partition {partition}'s floor does not cover the duplicate's epoch row");
         }
 
         for (var partition = 0; partition < neverArmedPartitions; partition++)

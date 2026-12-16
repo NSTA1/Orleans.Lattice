@@ -156,6 +156,26 @@ public sealed partial class LatticeTenantGrantAdminTests
         });
     }
 
+    [TestCase(TenantGrantAccess.Admin, TenantGrantOperations.Admin)]
+    [TestCase(TenantGrantAccess.ReadWrite | TenantGrantAccess.Admin, TenantGrantOperations.ReadWrite | TenantGrantOperations.Admin)]
+    public async Task OfferGrantAsync_delegates_admin_explicitly_and_round_trips_it(
+        TenantGrantAccess access, TenantGrantOperations expectedEngine)
+    {
+        var registry = TwoTenantRegistry();
+        var admin = Admin(registry);
+
+        var result = await admin.OfferGrantAsync(Granter, Grantee, Scope, access);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Grant.Operations, Is.EqualTo(access));
+            var grantId = CrossTenantGrant
+                .Create(Grantee, TenantGranteeKind.Tenant, Scope, TenantGrantOperations.None).GrantId;
+            Assert.That(registry.Peek(Granter)!.TryGetGrant(grantId, out var stored), Is.True);
+            Assert.That(stored.Operations, Is.EqualTo(expectedEngine));
+        });
+    }
+
     [Test]
     public async Task OfferGrantAsync_writes_the_grant_to_the_granting_tenants_record()
     {

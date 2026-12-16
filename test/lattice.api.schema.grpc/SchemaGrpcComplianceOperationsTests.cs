@@ -207,7 +207,7 @@ public sealed class SchemaGrpcComplianceOperationsTests
             Assert.That(serializer.Deserialize<SchemaComplianceScanStartRequest>(serializer.SerializeToArray(start)), Is.EqualTo(start));
             Assert.That(serializer.Deserialize<SchemaComplianceOperationRequest>(serializer.SerializeToArray(request)), Is.EqualTo(request));
             Assert.That(
-                serializer.Deserialize<SchemaComplianceOperationStatusResponse>(serializer.SerializeToArray(response)).Status!.CompletedUnits,
+                (serializer.Deserialize<SchemaComplianceOperationStatusResponse>(serializer.SerializeToArray(response)) ?? throw new InvalidOperationException("Round-trip produced null.")).Status!.CompletedUnits,
                 Is.EqualTo(3));
         });
     }

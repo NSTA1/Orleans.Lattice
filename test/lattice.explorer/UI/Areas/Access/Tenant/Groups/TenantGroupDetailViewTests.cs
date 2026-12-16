@@ -1,6 +1,7 @@
 using Bunit;
 using Orleans.Lattice.Explorer.Tests.UI.Navigation;
 using NSubstitute;
+using Orleans.Lattice.Api.State;
 using Orleans.Lattice.Api.TenantAdmin;
 using Orleans.Lattice.Explorer.Core.History;
 using Orleans.Lattice.Explorer.UI.Areas.Access;
@@ -249,18 +250,14 @@ public sealed class TenantGroupDetailViewTests : TenantAccessPagesTestContext
     }
 
     [Test]
-    public void The_history_is_read_through_the_history_reader()
+    public void The_history_is_read_through_the_tenant_directory_newest_first()
     {
         TenantFacades.AsTenantAdmin().WithGroup("acme", "ops");
-        History.LoadAsync("sys-membership-groups", "t/acme/ops", Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(new HistoryPage
-            {
-                Revisions =
-                [
-                    new HistoryRevisionRow { Hlc = new HybridLogicalClock { WallClockTicks = new DateTimeOffset(2026, 9, 1, 10, 0, 0, TimeSpan.Zero).UtcTicks }, Kind = HistoryRowKind.Set },
-                    new HistoryRevisionRow { Hlc = new HybridLogicalClock { WallClockTicks = new DateTimeOffset(2026, 9, 2, 10, 0, 0, TimeSpan.Zero).UtcTicks }, Kind = HistoryRowKind.Set },
-                ],
-            });
+        TenantFacades.DirectoryFake.History.Seed("acme", "ops",
+        [
+            Revision(new DateTimeOffset(2026, 9, 1, 10, 0, 0, TimeSpan.Zero), HistoryRowKind.Set),
+            Revision(new DateTimeOffset(2026, 9, 2, 10, 0, 0, TimeSpan.Zero), HistoryRowKind.Set),
+        ]);
 
         var cut = RenderAt<AccessGroupPage>("t/acme/access/groups/ops");
 
@@ -271,33 +268,21 @@ public sealed class TenantGroupDetailViewTests : TenantAccessPagesTestContext
                 cut.FindAll("[data-lt-group-history] tbody tr").Select(row => row.QuerySelector("th, td")!.TextContent.Trim()),
                 Is.EqualTo(new[] { "2026-09-02 10:00:00 UTC", "2026-09-01 10:00:00 UTC" }));
             Assert.That(cut.Markup, Does.Not.Contain("sys-membership-groups"), "a physical tree id is never shown");
+            Assert.That(TenantFacades.Gate.Calls, Does.Contain(nameof(ILatticeTenantDirectoryAdmin.GetGroupHistoryAsync)));
         });
     }
 
     [Test]
-    public void A_caller_who_may_not_read_the_history_is_told_so()
-    {
-        AssertHistoryDenied(new Orleans.Lattice.LatticeAuthorizationDeniedException("no"));
-    }
-
-    [Test]
-    public void A_state_api_permission_denial_on_the_history_is_told_as_denied()
-    {
-        AssertHistoryDenied(new Orleans.Lattice.Explorer.Core.Connection.LatticeStateApiException("denied") { RequiresAuthentication = true, IsPermissionDenied = true });
-    }
-
-    private void AssertHistoryDenied(Exception denial)
+    public void A_group_with_no_recorded_history_shows_an_empty_timeline()
     {
         TenantFacades.AsTenantAdmin().WithGroup("acme", "ops");
-        History.LoadAsync(default!, default!, default, default, default).ReturnsForAnyArgs(
-            Task.FromException<HistoryPage>(denial));
 
         var cut = RenderAt<AccessGroupPage>("t/acme/access/groups/ops");
 
         cut.WaitUntil(() =>
         {
-            Assert.That(cut.Find("[data-lt-group-history]").GetAttribute("data-lt-group-history"), Is.EqualTo("unavailable"));
-            Assert.That(cut.Find("[data-lt-group-history]").TextContent, Does.Contain(TenantGroupHistory.DeniedText));
+            Assert.That(cut.Find("[data-lt-group-history]").GetAttribute("data-lt-group-history"), Is.EqualTo("ready"));
+            Assert.That(cut.FindAll("[data-lt-group-history] tbody tr"), Is.Empty);
         });
     }
 
@@ -385,4 +370,11 @@ public sealed class TenantGroupDetailViewTests : TenantAccessPagesTestContext
     private static List<string[]> MemberRows(IRenderedComponent<AccessGroupPage> cut) =>
         [.. cut.FindAll("section[aria-labelledby=lt-access-tenant-group-members] tbody tr")
             .Select(row => row.QuerySelectorAll("th, td").Take(2).Select(cell => cell.TextContent.Trim()).ToArray())];
+
+    private static EntryRevisionRecord Revision(DateTimeOffset at, HistoryRowKind kind) => new()
+    {
+        SourceKey = "ops",
+        Hlc = new HybridLogicalClock { WallClockTicks = at.UtcTicks },
+        Kind = kind,
+    };
 }

@@ -156,7 +156,7 @@ public sealed class VectorRecordTests
             Attributes = attrs,
         };
 
-        var copy = _serializer.Deserialize<VectorMetadataRecord>(_serializer.SerializeToArray(record));
+        var copy = _serializer.Deserialize<VectorMetadataRecord>(_serializer.SerializeToArray(record)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -174,7 +174,7 @@ public sealed class VectorRecordTests
         var bytes = Encoding.UTF8.GetBytes("vector-bytes");
         var payload = VectorPayloadRecord.Create("acme", "sha256:abc", Space(), bytes);
 
-        var payloadCopy = _serializer.Deserialize<VectorPayloadRecord>(_serializer.SerializeToArray(payload));
+        var payloadCopy = _serializer.Deserialize<VectorPayloadRecord>(_serializer.SerializeToArray(payload)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

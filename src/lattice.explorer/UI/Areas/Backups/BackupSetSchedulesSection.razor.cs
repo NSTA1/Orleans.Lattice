@@ -26,6 +26,9 @@ public partial class BackupSetSchedulesSection : IDisposable
     private const string AllTrees = "all";
     private const string NotServedSetRestore = "This connection does not serve restoring a whole set.";
 
+    // The same pause the single-tree revert takes before re-attempting (#6818).
+    private static readonly TimeSpan SetRevertRetryDelay = TimeSpan.FromSeconds(2);
+
     private const string NotRevertableMember = "the restore did not report the copy it replaced, so it cannot be reverted";
 
     private static readonly IReadOnlyList<LtSelectOption> MembershipOptions =
@@ -798,7 +801,7 @@ public partial class BackupSetSchedulesSection : IDisposable
 
                 try
                 {
-                    await Control.RevertRestoreAsync(ToRestoreResult(result), token);
+                    await BackupActions.RevertWithRetryAsync(Control, ToRestoreResult(result), SetRevertRetryDelay, Time, token);
                     if (token.IsCancellationRequested)
                     {
                         return;

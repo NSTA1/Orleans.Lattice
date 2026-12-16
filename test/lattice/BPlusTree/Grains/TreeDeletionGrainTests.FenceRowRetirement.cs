@@ -117,7 +117,7 @@ public partial class TreeDeletionGrainTests
         await fence.DidNotReceive().RetireForPurgeAsync();
         await factory.GetGrain<IWalShardGrain>($"{TreeId}/0").DidNotReceive()
             .RetireRoutingGenerationsAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
-        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, TreeId, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, TreeId, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var floor = await WalAppendFenceRows.ReadRoutingFloorAsync(storage, TreeId, WalRoutingInitiator.ShardRoot(0));
         Assert.Multiple(() =>
         {

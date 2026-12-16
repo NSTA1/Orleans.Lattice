@@ -65,6 +65,9 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
     private readonly long[] _livePeak;
     private readonly List<long>[] _liveSeries;
     private readonly string[] _collector;
+    private readonly long[] _netBaseline;
+    private readonly long[] _netPeak;
+    private readonly List<long>[] _netSeries;
     private readonly CancellationTokenSource _stop = new();
     private Task? _sampling;
     private Task? _liveSampling;
@@ -82,6 +85,9 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
         _livePeak = new long[processes.Count];
         _liveSeries = [.. processes.Select(_ => new List<long>())];
         _collector = new string[processes.Count];
+        _netBaseline = new long[processes.Count];
+        _netPeak = new long[processes.Count];
+        _netSeries = [.. processes.Select(_ => new List<long>())];
     }
 
     /// <summary>
@@ -102,6 +108,8 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
             sampler._liveBaseline[i] = settled[i].LiveHeapBytes;
             sampler._livePeak[i] = settled[i].LiveHeapBytes;
             sampler._collector[i] = settled[i].Collector;
+            sampler._netBaseline[i] = NetWorkingSet(settled[i]);
+            sampler._netPeak[i] = sampler._netBaseline[i];
         }
 
         const int Readings = 8;
@@ -157,6 +165,9 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
             LiveDrained = drained[i],
             SettledAfter = Read(process.ProcessId),
             Collector = _collector[i],
+            NetBaseline = _netBaseline[i],
+            NetPeak = _netPeak[i],
+            NetHeldPeak = HeldPeak(_netBaseline[i], _netSeries[i]),
         })];
     }
 
@@ -322,6 +333,9 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
             {
                 _livePeak[i] = Math.Max(_livePeak[i], readings[i].LiveHeapBytes);
                 _liveSeries[i].Add(readings[i].LiveHeapBytes);
+                var net = NetWorkingSet(readings[i]);
+                _netPeak[i] = Math.Max(_netPeak[i], net);
+                _netSeries[i].Add(net);
             }
 
             _liveSamples++;
@@ -330,6 +344,23 @@ internal sealed class WorkingSetSampler : IAsyncDisposable
                 return;
             }
         }
+    }
+
+    /// <summary>
+    /// A probe reading's working set less the memory its collector keeps committed but does not
+    /// reference - the committed bytes above the live heap, never less than nothing (#6808). The
+    /// probe reads all three inside the process, at one instant, straight after a forced
+    /// collection. What remains is the live heap plus everything outside the managed heap:
+    /// native buffers, code, stacks. The server collector's allocation budgets, free regions and
+    /// fragmentation are not in it, so it does not move with when the collector chooses to
+    /// commit or return memory.
+    /// </summary>
+    /// <param name="reading">The probe reading.</param>
+    /// <returns>The net working set, in bytes.</returns>
+    internal static long NetWorkingSet(JourneyMemoryReading reading)
+    {
+        ArgumentNullException.ThrowIfNull(reading);
+        return reading.WorkingSetBytes - Math.Max(0, reading.CommittedBytes - reading.LiveHeapBytes);
     }
 
     private static async Task<bool> PauseAsync(TimeSpan interval, CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -24,6 +25,9 @@ public partial class LeafReplayCoordinatorGrainTests
         public int Reads;
 
         public TaskCompletionSource? Gate { get; set; }
+
+        /// <summary>When set, every storage read throws it once released past <see cref="Gate"/>.</summary>
+        public Exception? Fault { get; set; }
 
         /// <summary>How many further storage reads hang until their token is cancelled, as a read stuck behind a lost silo does.</summary>
         public int HangingReads;
@@ -67,7 +71,7 @@ public partial class LeafReplayCoordinatorGrainTests
             return reader;
         }
 
-        private async IAsyncEnumerable<(long, LatticeMutation)> Feed(long fromExclusive, CancellationToken cancellationToken)
+        private async IAsyncEnumerable<(long, LatticeMutation)> Feed(long fromExclusive, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref Reads);
             if (Interlocked.Decrement(ref HangingReads) >= 0)
@@ -85,6 +89,8 @@ public partial class LeafReplayCoordinatorGrainTests
 
             if (Gate is { } gate)
                 await gate.Task;
+            if (Fault is { } fault)
+                throw fault;
             foreach (var entry in Entries.Where(e => e.Offset > fromExclusive).ToList())
                 yield return entry;
             await Task.Yield();

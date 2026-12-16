@@ -386,7 +386,7 @@ public sealed class LatticeBackupCaptureIntegrationTests
         var all = new List<LwwEntry>();
         await foreach (var chunk in _fixture.Sink.ReadArtifactAsync(descriptor.ArtifactId))
         {
-            all.AddRange(_fixture.Serializer.Deserialize<LwwEntry[]>(chunk));
+            all.AddRange(_fixture.Serializer.Deserialize<LwwEntry[]>(chunk) ?? throw new InvalidOperationException("Round-trip produced null."));
         }
 
         return all;

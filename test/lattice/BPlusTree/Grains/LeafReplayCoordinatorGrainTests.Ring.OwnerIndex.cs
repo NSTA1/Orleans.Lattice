@@ -24,7 +24,7 @@ public partial class LeafReplayCoordinatorGrainTests
             // marker does, including the one at offset 0.
             log[i] = log[i] with { Mutation = log[i].Mutation with { Timestamp = new HybridLogicalClock { WallClockTicks = log[i].Offset + 1 } } };
             if (rng.Next(12) == 0 && WalKeyFilter.IsKeyScoped(log[i].Mutation.Kind))
-                log[i] = log[i] with { Mutation = log[i].Mutation with { Key = null } };
+                log[i] = log[i] with { Mutation = log[i].Mutation with { Key = null! } };
         }
 
         return log;

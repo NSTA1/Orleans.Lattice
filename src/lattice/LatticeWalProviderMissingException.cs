@@ -89,5 +89,5 @@ public sealed class LatticeWalProviderMissingException : InvalidOperationExcepti
 internal sealed class LatticeWalProviderMissingExceptionCopier : IDeepCopier<LatticeWalProviderMissingException>
 {
     /// <inheritdoc />
-    public LatticeWalProviderMissingException DeepCopy(LatticeWalProviderMissingException input, CopyContext context) => input;
+    public LatticeWalProviderMissingException? DeepCopy(LatticeWalProviderMissingException? input, CopyContext context) => input;
 }

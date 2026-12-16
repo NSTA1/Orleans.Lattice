@@ -69,7 +69,7 @@ internal sealed partial class ShardRootGrain
         // must see every open and close made before its read (design note section 2).
         var storage = HandOffStorage();
         var row = await HandOffMarkerRows.ReadShardAsync(storage, TreeId, ShardIndex);
-        return row.State;
+        return row.RequiredState();
     }
 
     /// <inheritdoc />
@@ -452,7 +452,7 @@ internal sealed partial class ShardRootGrain
         try
         {
             var marker = await HandOffMarkerRows.ReadLeafAsync(storage, survivorKey);
-            if (!marker.State.Open.ContainsKey(token))
+            if (!marker.RequiredState().Open.ContainsKey(token))
             {
                 return;
             }
@@ -566,8 +566,8 @@ internal sealed partial class ShardRootGrain
         NoteHandOffMarkerRead(row);
         _handOffMarker = row.State;
         _handOffMarkerRow = row;
-        ArmBulkIdleCloseIfSwitchOpen(row.State);
-        return row.State;
+        ArmBulkIdleCloseIfSwitchOpen(row.RequiredState());
+        return row.RequiredState();
     }
 
     /// <summary>Records that this activation read its marker row, when the row exists (#5705).</summary>
@@ -576,7 +576,7 @@ internal sealed partial class ShardRootGrain
         if (row.RecordExists)
         {
             _handOffMarkerSeen = true;
-            _handOffMarkerSeenGeneration = Math.Max(_handOffMarkerSeenGeneration, row.State.RoutingGeneration);
+            _handOffMarkerSeenGeneration = Math.Max(_handOffMarkerSeenGeneration, row.RequiredState().RoutingGeneration);
         }
     }
 
@@ -648,13 +648,13 @@ internal sealed partial class ShardRootGrain
             for (var attempt = 1; ; attempt++)
             {
                 var row = await HandOffMarkerRows.ReadShardAsync(storage, TreeId, ShardIndex);
-                if (row.RecordExists ? IsCaughtUp(row.State) : !stamped)
+                if (row.RecordExists ? IsCaughtUp(row.RequiredState()) : !stamped)
                 {
                     break;
                 }
 
-                var floor = HoldsGeneration(row.State)
-                    ? await WalAppendFenceRows.RaiseRoutingFloorAsync(storage, TreeId, self, row.State.RoutingGeneration)
+                var floor = HoldsGeneration(row.RequiredState())
+                    ? await WalAppendFenceRows.RaiseRoutingFloorAsync(storage, TreeId, self, row.RequiredState().RoutingGeneration)
                     : 0;
                 var stored = await HandOffMarkerRows.UpdateShardAsync(storage, TreeId, ShardIndex, m =>
                 {
@@ -733,7 +733,7 @@ internal sealed partial class ShardRootGrain
             ETag = cached.ETag,
             RecordExists = cached.RecordExists,
         };
-        if (!mutate(row.State))
+        if (!mutate(row.RequiredState()))
         {
             return null;
         }
@@ -751,7 +751,7 @@ internal sealed partial class ShardRootGrain
         row.RecordExists = true;
         _handOffMarkerRow = row;
         _handOffMarkerSeen = true;
-        _handOffMarkerSeenGeneration = Math.Max(_handOffMarkerSeenGeneration, row.State.RoutingGeneration);
+        _handOffMarkerSeenGeneration = Math.Max(_handOffMarkerSeenGeneration, row.RequiredState().RoutingGeneration);
         _handOffMarker = row.State;
         return row.State;
     }

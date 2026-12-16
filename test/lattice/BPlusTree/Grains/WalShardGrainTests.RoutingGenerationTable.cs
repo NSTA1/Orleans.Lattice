@@ -102,7 +102,7 @@ public partial class WalShardGrainTests
         await grain.ClaimRoutingGenerationAsync(WalRoutingInitiator.ShardRoot(0), 3, CancellationToken.None);
 
         var highest = await grain.RetireRoutingGenerationsAsync(shardCount: 1, CancellationToken.None);
-        var floors = (await WalAppendFenceRows.ReadRoutingFloorAsync(storage, TreeId)).State;
+        var floors = (await WalAppendFenceRows.ReadRoutingFloorAsync(storage, TreeId)).State ?? throw new InvalidOperationException("The row read returned no state.");
 
         Assert.Multiple(() =>
         {

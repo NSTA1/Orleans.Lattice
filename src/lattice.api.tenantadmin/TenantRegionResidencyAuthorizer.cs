@@ -204,12 +204,88 @@ public sealed class TenantRegionResidencyAuthorizer
             return record;
         }
 
-        throw new LatticeAuthorizationDeniedException(
+        throw TenantAdminDenied(tenant, subject, action);
+    }
+
+    /// <summary>
+    /// Authorizes a read of <paramref name="tenant"/>'s cross-tenant grant report
+    /// and says which view the caller may see. A platform operator or an active
+    /// tenant's admin is authorized for the <b>full</b> report, exactly as
+    /// <see cref="AuthorizeTenantAdminAsync(TenantId, string, CancellationToken)"/>
+    /// would authorize it. A caller who is neither, but is a live member of the
+    /// active tenant (directly or through a resolved group), is authorized for the
+    /// <b>member</b> view only: the grants other tenants have made Active to that
+    /// tenant (#6382). Fail-closed: membership is evaluated against the registry
+    /// record, only while delegated tenant access administration is enabled
+    /// (member sets do not exist otherwise), never for an anonymous caller or a
+    /// non-active tenant, and every other caller is refused with the same denial
+    /// the admin check raises.
+    /// </summary>
+    /// <param name="tenant">The tenant whose grant report is read.</param>
+    /// <param name="action">The surface name interpolated into the denial message. Must not be <c>null</c>.</param>
+    /// <param name="cancellationToken">Cancels the authorization.</param>
+    /// <returns>The tenant's record, and <see langword="true"/> when the caller may see the full report.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <c>null</c>.</exception>
+    /// <exception cref="TenantNotFoundException">The caller is a platform operator but no tenant with that id is registered.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller is neither a platform operator, a tenant admin, nor a member of an active tenant.</exception>
+    internal async ValueTask<(TenantRecord Record, bool FullView)> AuthorizeGrantReportReadAsync(
+        TenantId tenant, string action, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (LatticeSystemOrigin.IsActive)
+        {
+            return (await LoadOrThrowAsync(tenant, cancellationToken).ConfigureAwait(false), true);
+        }
+
+        var subject = await ResolveSubjectAsync(cancellationToken).ConfigureAwait(false);
+        var isOperator = await IsPlatformOperatorAsync(subject, cancellationToken).ConfigureAwait(false);
+
+        var record = await _registry.GetAsync(tenant, cancellationToken).ConfigureAwait(false);
+
+        if (isOperator)
+        {
+            return (record ?? throw new TenantNotFoundException(tenant.Value), true);
+        }
+
+        if (record is not null)
+        {
+            if (IsActiveTenantAdmin(record, subject))
+            {
+                return (record, true);
+            }
+
+            if (IsActiveTenantMember(record, subject))
+            {
+                return (record, false);
+            }
+        }
+
+        throw TenantAdminDenied(tenant, subject, action);
+    }
+
+    private static LatticeAuthorizationDeniedException TenantAdminDenied(
+        TenantId tenant, in LatticeSubject subject, string action) =>
+        new(
             tenant.Value,
             LatticeOperation.Admin,
             subject.SubjectId,
             $"Administering a tenant's {action} requires platform-operator authority, or tenant-admin authority over an active tenant.");
-    }
+
+    /// <summary>
+    /// The member test behind the grant report's member view: an active tenant, a
+    /// non-anonymous caller, delegated access administration enabled (read live),
+    /// and the caller's id or one of its resolved groups a live admin or member
+    /// entry (<see cref="TenantRecord.IsMember"/>). Without the flag-aware
+    /// constructor, or with the flag off, it is always <see langword="false"/>.
+    /// Allocation-free.
+    /// </summary>
+    private bool IsActiveTenantMember(TenantRecord record, in LatticeSubject subject) =>
+        record.Status == TenantStatus.Active
+        && !subject.IsAnonymous
+        && _delegatedAccessEnabled is { } enabled
+        && enabled()
+        && record.IsMember(subject.SubjectId, subject.GroupIds ?? Array.Empty<string>());
 
     /// <summary>
     /// The non-throwing counterpart of

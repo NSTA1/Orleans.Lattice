@@ -344,7 +344,7 @@ public partial class TombstoneCompactionGrainTests
     {
         var (grain, state, reminderRegistry, _, _) = CreateGrain();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "compaction-keepalive")
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
 
         await grain.BeginCompactionStateAsync(startFromShard: 5);
         await grain.CompleteCompactionAsync();
@@ -360,7 +360,7 @@ public partial class TombstoneCompactionGrainTests
         var (grain, _, reminderRegistry, _, _) = CreateGrain();
         var mockReminder = Substitute.For<IGrainReminder>();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "compaction-keepalive")
-            .Returns(Task.FromResult(mockReminder));
+            .Returns(Task.FromResult<IGrainReminder?>(mockReminder));
 
         await grain.BeginCompactionStateAsync(startFromShard: 0);
         await grain.CompleteCompactionAsync();
@@ -374,7 +374,7 @@ public partial class TombstoneCompactionGrainTests
     {
         var (grain, state, reminderRegistry, _, _) = CreateGrain();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "compaction-keepalive")
-            .Returns(Task.FromResult<IGrainReminder>(null!));
+            .Returns(Task.FromResult<IGrainReminder?>(null));
 
         await grain.BeginCompactionStateAsync(startFromShard: 0);
         await grain.CompleteCompactionAsync();
@@ -404,7 +404,7 @@ public partial class TombstoneCompactionGrainTests
     {
         var (grain, state, reminderRegistry, grainFactory, _) = CreateGrain();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "compaction-keepalive")
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
         var leaf0 = GrainId.Create("leaf", Guid.NewGuid().ToString());
         var leaf1 = GrainId.Create("leaf", Guid.NewGuid().ToString());
         SetupShardWithLeaves(grainFactory, 0, leaf0);
@@ -437,7 +437,7 @@ public partial class TombstoneCompactionGrainTests
         var leaf1 = GrainId.Create("leaf", Guid.NewGuid().ToString());
         SetupShardWithLeaves(grainFactory, 1, leaf1);
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "compaction-keepalive")
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
 
         // Simulate: the keepalive fires, grain detects InProgress, resumes.
         await grain.BeginCompactionStateAsync(startFromShard: state.State.NextShardIndex);

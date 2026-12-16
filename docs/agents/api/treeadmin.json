@@ -6131,6 +6131,38 @@
       "source": "src/lattice.api.treeadmin.grpc/LatticeTreeAdminGrpcService.cs#ToRpcException"
     },
     {
+      "id": "reserved-tree-namespace",
+      "type": "LatticeReservedTreeNamespaceException",
+      "grpc_status": "InvalidArgument",
+      "retryable": false,
+      "meaning": "A mutating verb named a t/ tree id that is malformed or that no asserted tenant may compose; the same typed refusal the data plane raises (#6819).",
+      "source": "src/lattice.api.treeadmin.grpc/LatticeTreeAdminGrpcService.cs#ToRpcException"
+    },
+    {
+      "id": "write-fenced",
+      "type": "LatticeWriteFencedException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "A cross-cluster operation (for example a restore) holds the tree's write fence: the write was refused without being applied, and the fence lifts at the operation's decision or its cutover deadline. Retry after a short backoff (#6611).",
+      "source": "src/lattice.api.treeadmin.grpc/LatticeTreeAdminGrpcService.cs#ToRpcException"
+    },
+    {
+      "id": "purge-settling",
+      "type": "LatticeTreePurgeSettlingException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "A purge still holds the tree id: the write was refused without being applied. Retry after about a minute (#6611).",
+      "source": "src/lattice.api.treeadmin.grpc/LatticeTreeAdminGrpcService.cs#ToRpcException"
+    },
+    {
+      "id": "shutting-down",
+      "type": "LatticeShuttingDownException",
+      "grpc_status": "Unavailable",
+      "retryable": true,
+      "meaning": "The serving silo is draining for shutdown and refused the operation without applying it. Retry, which reaches another silo or the restarted one (#6611).",
+      "source": "src/lattice.api.treeadmin.grpc/LatticeTreeAdminGrpcService.cs#ToRpcException"
+    },
+    {
       "id": "internal",
       "type": "Exception",
       "grpc_status": "Internal",

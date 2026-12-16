@@ -538,6 +538,15 @@ public static class LatticeEventConstants
     internal const string AccessGateSystemOriginRequestContextKey = "ol.sysorig";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key carrying the authenticated principal a
+    /// trusted server-side writer resolved for the current write, so the leaf can
+    /// record it on the write's history revision (issue #6394). Internal - set
+    /// through <see cref="LatticeAuthorContext"/>, honoured only under a
+    /// system-origin scope, and stripped from external clients.
+    /// </summary>
+    internal const string AuthorPrincipalRequestContextKey = "ol.author";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key used to positively mark the current
     /// inbound grain call as originating from <em>inside</em> the cluster's trust
     /// boundary (a silo-to-silo / grain-to-grain hop) rather than from an external

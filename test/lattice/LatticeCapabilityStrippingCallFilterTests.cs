@@ -44,6 +44,7 @@ public sealed class LatticeCapabilityStrippingCallFilterTests
         LatticeEventConstants.PreparedRequestContextKey,
         LatticeEventConstants.RegistrySnapshotRequestContextKey,
         LatticeEventConstants.RegistrySnapshotUnavailableRequestContextKey,
+        LatticeEventConstants.AuthorPrincipalRequestContextKey,
     ];
 
     [TearDown]

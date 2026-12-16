@@ -87,6 +87,28 @@ public sealed class LatticeTenantAdminGrpcTenantPolicyTests
         Assert.That(view, Is.Null);
     }
 
+    [Test]
+    public async Task GetRuleHistory_round_trips_the_cursor_and_the_page()
+    {
+        var page = new TenantAccessHistoryPage
+        {
+            Status = Orleans.Lattice.Api.State.StateQueryStatus.Found,
+            Revisions = [new Orleans.Lattice.Api.State.EntryRevisionRecord { SourceKey = "acme/readers-read", Hlc = new HybridLogicalClock { WallClockTicks = 7 }, ValueLength = 3 }],
+            ContinuationToken = "next",
+        };
+        _h.Policy.GetRuleHistoryAsync("acme", "readers-read", 25, "cursor", Arg.Any<CancellationToken>()).Returns(page);
+
+        var result = await Client.GetRuleHistoryAsync("acme", "readers-read", 25, "cursor");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Status, Is.EqualTo(Orleans.Lattice.Api.State.StateQueryStatus.Found));
+            Assert.That(result.Revisions, Has.Count.EqualTo(1));
+            Assert.That(result.Revisions[0].SourceKey, Is.EqualTo("acme/readers-read"));
+            Assert.That(result.ContinuationToken, Is.EqualTo("next"));
+        });
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public async Task RemoveRule_round_trips_whether_a_rule_was_removed(bool removed)
@@ -245,6 +267,8 @@ public sealed class LatticeTenantAdminGrpcTenantPolicyTests
         yield return Case("PutRule tenant", c => c.PutRuleAsync("", Draft()));
         yield return Case("PutRule rule", c => c.PutRuleAsync("acme", null!));
         yield return Case("GetRule id", c => c.GetRuleAsync("acme", ""));
+        yield return Case("GetRuleHistory tenant", c => c.GetRuleHistoryAsync("", "r", 10, null));
+        yield return Case("GetRuleHistory id", c => c.GetRuleHistoryAsync("acme", null!, 10, null));
         yield return Case("RemoveRule tenant", c => c.RemoveRuleAsync(null!, "r"));
         yield return Case("RemoveRule id", c => c.RemoveRuleAsync("acme", null!));
         yield return Case("ListRules page", c => c.ListRulesAsync("acme", null!));
@@ -271,6 +295,7 @@ public sealed class LatticeTenantAdminGrpcTenantPolicyTests
         var page = new TenantAccessPageRequest();
         yield return Case("PutTenantRule", c => c.PutRuleAsync("acme", Draft()));
         yield return Case("GetTenantRule", c => c.GetRuleAsync("acme", "r"));
+        yield return Case("GetTenantRuleHistory", c => c.GetRuleHistoryAsync("acme", "r", 10, null));
         yield return Case("RemoveTenantRule", c => c.RemoveRuleAsync("acme", "r"));
         yield return Case("ListTenantRules", c => c.ListRulesAsync("acme", page));
         yield return Case("ExplainTenantAccess", c => c.ExplainAsync("acme", "bob", "orders", null, LatticeOperation.Read));

@@ -156,7 +156,7 @@ internal static class RepoContextMemoryCodec
     {
         try
         {
-            return serializer.Deserialize<MemoryRecord>(value);
+            return serializer.DeserializeRequired<MemoryRecord>(value);
         }
         catch (Exception ex) when (ex is not RepoContextRecordDecodeException)
         {

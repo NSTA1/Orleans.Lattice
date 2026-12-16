@@ -158,6 +158,29 @@ internal static class ImportMemoryBudget
     }
 
     /// <summary>
+    /// The working-set growth <paramref name="reading"/> is charged against the ceiling (#6808):
+    /// its net growth (<see cref="WorkingSetGrowth.NetGrowth"/>), the held rise of its working
+    /// set less the memory its collector holds committed but does not reference, or
+    /// <see cref="long.MaxValue"/> when that was never read, so an unread process fails rather
+    /// than passing unjudged. The raw working set is not charged: under the server collector it
+    /// rises and falls with the allocation budgets the collector re-commits after the settling
+    /// collection returned them. On run 49772895832 west-silo-1's held working set rose
+    /// 218 MB above its baseline while its live heap rose 35 MB, and it settled back within
+    /// 30 MB of where it started. Two earlier judges - the process's own warm-up peak (#6685)
+    /// and its region's largest warm-up headroom (#6834) - each bounded that commit by how
+    /// much of it an earlier phase happened to show, and each was exceeded on a later run.
+    /// Netting the commit out needs no such guess, and a process holding the file - live on
+    /// the managed heap or in native buffers - is still charged all of it.
+    /// </summary>
+    /// <param name="reading">One process's readings across the import.</param>
+    /// <returns>The working-set growth the ceiling is judged against, in bytes.</returns>
+    public static long ChargedWorkingSetGrowth(WorkingSetGrowth reading)
+    {
+        ArgumentNullException.ThrowIfNull(reading);
+        return reading.NetGrowth ?? long.MaxValue;
+    }
+
+    /// <summary>
     /// The in-flight rise and warm-up rise of <paramref name="regionSilos"/> summed, or null when
     /// the reading is not one of them or any silo's import or warm-up was not read.
     /// </summary>

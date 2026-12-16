@@ -26,7 +26,7 @@ public sealed partial class ViewCrossTreeCoordinatorGrainTests
         };
         var bytes = services.GetRequiredService<Serializer<LegacyViewCrossTreeCoordinatorState>>()
             .SerializeToArray(old);
-        return services.GetRequiredService<Serializer<ViewCrossTreeCoordinatorState>>().Deserialize(bytes);
+        return services.GetRequiredService<Serializer<ViewCrossTreeCoordinatorState>>().Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
     }
 
     [Test]

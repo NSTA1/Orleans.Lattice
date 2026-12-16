@@ -361,6 +361,37 @@ public sealed class TenantGateEnforcerTests
         engine.Received().ResolveCrossTenantGrant(Acme, Beta, BetaTree, TenantGrantOperations.Write);
     }
 
+    [Test]
+    public void Enforce_admin_operation_requests_the_dedicated_admin_grant_bit()
+    {
+        // Issue 6810: a delegated Write grant must not clear an Admin crossing,
+        // so the enforcer asks for the Admin bit rather than Write.
+        var engine = Substitute.For<ITenantPolicyEngine>();
+        engine.ValidateActiveTenant("alice", Acme).Returns(TenantAccessDecision.Allow());
+        engine.ResolveCrossTenantGrant(Acme, Beta, BetaTree, Arg.Any<TenantGrantOperations>())
+            .Returns(TenantAccessDecision.Allow());
+        var enforcer = CreateEnforcer(engine);
+        LatticeActiveTenantContext.Current = Acme;
+        var request = Request(BetaTree, LatticeOperation.Admin);
+
+        enforcer.Enforce(in request);
+
+        engine.Received().ResolveCrossTenantGrant(Acme, Beta, BetaTree, TenantGrantOperations.Admin);
+        engine.DidNotReceive().ResolveCrossTenantGrant(Acme, Beta, BetaTree, TenantGrantOperations.Write);
+    }
+
+    [TestCase(LatticeOperation.Read, TenantGrantOperations.Read)]
+    [TestCase(LatticeOperation.Write, TenantGrantOperations.Write)]
+    [TestCase(LatticeOperation.None, TenantGrantOperations.Write)]
+    [TestCase(LatticeOperation.Admin, TenantGrantOperations.Admin)]
+    [TestCase(LatticeOperation.Admin | LatticeOperation.Read, TenantGrantOperations.Admin | TenantGrantOperations.Read)]
+    [TestCase(LatticeOperation.Admin | LatticeOperation.Write, TenantGrantOperations.Admin | TenantGrantOperations.Write)]
+    public void ToGrantOperations_requires_every_capability_the_mask_carries(
+        LatticeOperation operation, TenantGrantOperations expected)
+    {
+        Assert.That(TenantGateEnforcer.ToGrantOperations(operation), Is.EqualTo(expected));
+    }
+
     // ---- (4) residency / online -----------------------------------------
 
     [Test]

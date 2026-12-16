@@ -186,7 +186,7 @@ public class LatticeAuthorizationDeniedExceptionTests
             reason: "range not fully authorized");
 
         var bytes = _serializer.SerializeToArray(original);
-        var restored = _serializer.Deserialize(bytes);
+        var restored = _serializer.Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

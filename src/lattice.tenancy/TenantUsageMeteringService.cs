@@ -320,9 +320,16 @@ internal sealed class TenantUsageMeteringService : IHostedService
 
         // Prefix-scoped: a bounded range scan over the tenant's own contiguous key
         // range rather than a read of the whole cluster catalog.
-        var treeIds = await registry
+        var listedTreeIds = await registry
             .GetAllTreeIdsAsync(LatticeTenantTrees.ComposePrefix(tenant))
             .ConfigureAwait(false);
+
+        // A tenant's quota counts logical trees, so the physical copies that back
+        // one (a resize's or replication bootstrap's {tree}/resized/{op}, schema
+        // remediation's {tree}/remediated/{op}, a restore shadow) are excluded:
+        // the logical id's report already resolves through its alias to the copy
+        // it serves from, so counting the copy too adds a tree and its bytes twice.
+        var treeIds = await ExcludeDerivedCopiesAsync(registry, listedTreeIds).ConfigureAwait(false);
 
         _lastKnownByTenant.TryGetValue(tenant.Value, out var lastKnown);
 
@@ -463,6 +470,74 @@ internal sealed class TenantUsageMeteringService : IHostedService
                     : (null, null, false);
             }
         }
+    }
+
+    /// <summary>
+    /// Removes the physical copies that back a logical tree from a tenant's
+    /// enumerated tree ids, leaving only the trees the tenant actually owns as
+    /// logical trees. A copy is recognised by its registry provenance
+    /// (<c>DerivedFrom</c> or <c>RestoreShadowOfTreeId</c> naming another tree),
+    /// and, for rows that predate that provenance or when the batched entry read
+    /// fails, by the derived-copy name shape: a <c>resized/</c> or
+    /// <c>remediated/</c> segment directly beneath another enumerated id.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>> ExcludeDerivedCopiesAsync(
+        ILatticeRegistry registry,
+        IReadOnlyList<string> treeIds)
+    {
+        if (treeIds.Count == 0)
+        {
+            return treeIds;
+        }
+
+        Dictionary<string, BPlusTree.State.TreeRegistryEntry>? entries = null;
+        try
+        {
+            entries = await registry.GetEntriesAsync(treeIds).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Provenance is a refinement: the name-shape test below still drops
+            // every resize and remediation copy, so a failed read degrades to it.
+        }
+
+        var listed = new HashSet<string>(treeIds, StringComparer.Ordinal);
+        var kept = new List<string>(treeIds.Count);
+        foreach (var treeId in treeIds)
+        {
+            if (!IsDerivedCopy(treeId, entries, listed))
+            {
+                kept.Add(treeId);
+            }
+        }
+
+        return kept;
+    }
+
+    private static bool IsDerivedCopy(
+        string treeId,
+        Dictionary<string, BPlusTree.State.TreeRegistryEntry>? entries,
+        HashSet<string> listed)
+    {
+        if (entries is not null && entries.TryGetValue(treeId, out var entry))
+        {
+            if (IsOtherTree(entry.DerivedFrom, treeId) || IsOtherTree(entry.RestoreShadowOfTreeId, treeId))
+            {
+                return true;
+            }
+        }
+
+        return HasDerivedCopySegment(treeId, "/resized/", listed)
+            || HasDerivedCopySegment(treeId, "/remediated/", listed);
+
+        static bool IsOtherTree(string? logicalTreeId, string treeId) =>
+            !string.IsNullOrEmpty(logicalTreeId) && !string.Equals(logicalTreeId, treeId, StringComparison.Ordinal);
+    }
+
+    private static bool HasDerivedCopySegment(string treeId, string marker, HashSet<string> listed)
+    {
+        var index = treeId.LastIndexOf(marker, StringComparison.Ordinal);
+        return index > 0 && listed.Contains(treeId[..index]);
     }
 
     /// <summary>

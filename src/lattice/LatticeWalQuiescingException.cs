@@ -75,5 +75,5 @@ public sealed class LatticeWalQuiescingException : InvalidOperationException, IL
 internal sealed class LatticeWalQuiescingExceptionCopier : IDeepCopier<LatticeWalQuiescingException>
 {
     /// <inheritdoc />
-    public LatticeWalQuiescingException DeepCopy(LatticeWalQuiescingException input, CopyContext context) => input;
+    public LatticeWalQuiescingException? DeepCopy(LatticeWalQuiescingException? input, CopyContext context) => input;
 }

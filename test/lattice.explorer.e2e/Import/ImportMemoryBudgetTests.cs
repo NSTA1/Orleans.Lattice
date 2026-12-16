@@ -1,3 +1,5 @@
+using Orleans.Lattice.Explorer.EndToEnd.HostContract;
+
 namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 
 /// <summary>
@@ -253,6 +255,77 @@ public sealed class ImportMemoryBudgetTests
         var reading = new WorkingSetGrowth("west-silo-0", Baseline: 400 * Mb, Peak: 420 * Mb, Samples: 90);
 
         Assert.That(ImportMemoryBudget.Violations(reading, "upsert", FileBytes), Is.Not.Empty);
+    }
+
+    /// <summary>
+    /// Explorer Journeys run 49772895832, the 200 MB upsert (#6808): west-silo-1's working set
+    /// held 218 MB above its 451.1 MB baseline while its live heap rose 35 MB. Modelled as the
+    /// server collector re-committing about 183 MB of allocation budget it holds but does not
+    /// reference, the raw working set would be charged over the ceiling and the net figure is not.
+    /// </summary>
+    [Test]
+    public void ChargedWorkingSetGrowth_collector_commit_is_not_charged()
+    {
+        var settled = new JourneyMemoryReading(LiveHeapBytes: 120 * Mb, CommittedBytes: 140 * Mb, WorkingSetBytes: 4511 * Mb / 10, Collector: "server");
+        var held = new JourneyMemoryReading(LiveHeapBytes: 155 * Mb, CommittedBytes: 358 * Mb, WorkingSetBytes: 6691 * Mb / 10, Collector: "server");
+        var reading = Silo(settled, held, held);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reading.Growth, Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes), "the raw working set charges the commit");
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(reading), Is.EqualTo(35 * Mb));
+        });
+    }
+
+    /// <summary>
+    /// A process holding the file is charged all of it, whether it holds it on the managed heap
+    /// or in native buffers the collector does not see.
+    /// </summary>
+    [Test]
+    public void ChargedWorkingSetGrowth_holding_the_file_exceeds_the_ceiling()
+    {
+        var settled = new JourneyMemoryReading(120 * Mb, 140 * Mb, 450 * Mb, "server");
+        var managed = new JourneyMemoryReading(120 * Mb + FileBytes, 140 * Mb + FileBytes, 450 * Mb + FileBytes, "server");
+        var native = new JourneyMemoryReading(120 * Mb, 140 * Mb, 450 * Mb + FileBytes, "server");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(Silo(settled, managed, managed)), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(Silo(settled, native, native)), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+        });
+    }
+
+    /// <summary>A rise only one forced-collection reading caught is not held, and is not charged.</summary>
+    [Test]
+    public void ChargedWorkingSetGrowth_a_single_reading_spike_is_not_charged()
+    {
+        var settled = new JourneyMemoryReading(120 * Mb, 140 * Mb, 450 * Mb, "server");
+        var spike = new JourneyMemoryReading(120 * Mb, 140 * Mb, 450 * Mb + FileBytes, "server");
+
+        Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(Silo(settled, spike, settled)), Is.Zero);
+    }
+
+    /// <summary>A process whose net working set was never read fails rather than passing unjudged.</summary>
+    [Test]
+    public void ChargedWorkingSetGrowth_unread_net_working_set_fails()
+    {
+        var reading = new WorkingSetGrowth("west-silo-0", Baseline: 400 * Mb, Peak: 410 * Mb, Samples: 200) { HeldPeak = 410 * Mb };
+
+        Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(reading), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+    }
+
+    private static WorkingSetGrowth Silo(JourneyMemoryReading settled, params JourneyMemoryReading[] series)
+    {
+        var netBaseline = WorkingSetSampler.NetWorkingSet(settled);
+        var net = series.Select(WorkingSetSampler.NetWorkingSet).ToList();
+        var raw = series.Select(r => r.WorkingSetBytes).ToList();
+        return new WorkingSetGrowth("west-silo-1", Baseline: settled.WorkingSetBytes, Peak: raw.Max(), Samples: 200)
+        {
+            HeldPeak = WorkingSetSampler.HeldPeak(settled.WorkingSetBytes, raw),
+            NetBaseline = netBaseline,
+            NetPeak = Math.Max(netBaseline, net.Max()),
+            NetHeldPeak = WorkingSetSampler.HeldPeak(netBaseline, net),
+        };
     }
 
     /// <summary>

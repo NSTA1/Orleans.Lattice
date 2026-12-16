@@ -116,6 +116,9 @@ internal sealed class LatticeTenantAdminGrpcMethods
     /// <summary>The unary, read-only tenant-directory group lookup RPC method name.</summary>
     public const string GetTenantGroupMethodName = "GetTenantGroup";
 
+    /// <summary>The unary, read-only tenant-directory group change-history RPC method name.</summary>
+    public const string GetTenantGroupHistoryMethodName = "GetTenantGroupHistory";
+
     /// <summary>The unary tenant-directory group create-or-replace RPC method name.</summary>
     public const string UpsertTenantGroupMethodName = "UpsertTenantGroup";
 
@@ -148,6 +151,9 @@ internal sealed class LatticeTenantAdminGrpcMethods
 
     /// <summary>The unary, read-only tenant-tier rule lookup RPC method name.</summary>
     public const string GetTenantRuleMethodName = "GetTenantRule";
+
+    /// <summary>The unary, read-only tenant-tier rule change-history RPC method name.</summary>
+    public const string GetTenantRuleHistoryMethodName = "GetTenantRuleHistory";
 
     /// <summary>The unary tenant-tier rule removal RPC method name.</summary>
     public const string RemoveTenantRuleMethodName = "RemoveTenantRule";
@@ -220,8 +226,14 @@ internal sealed class LatticeTenantAdminGrpcMethods
         Serializer<TenantEffectivePermissions> effectivePermissionsSerializer,
         Serializer<TenantAccessPosture> accessPostureSerializer,
         Serializer<TenantAdminAuditListRequest> auditListRequestSerializer,
-        Serializer<AdminAuditPage> auditPageSerializer)
+        Serializer<AdminAuditPage> auditPageSerializer,
+        Serializer<TenantAdminGroupHistoryRequest> groupHistoryRequestSerializer,
+        Serializer<TenantAdminRuleHistoryRequest> ruleHistoryRequestSerializer,
+        Serializer<TenantAccessHistoryPage> historyPageSerializer)
     {
+        ArgumentNullException.ThrowIfNull(groupHistoryRequestSerializer);
+        ArgumentNullException.ThrowIfNull(ruleHistoryRequestSerializer);
+        ArgumentNullException.ThrowIfNull(historyPageSerializer);
         ArgumentNullException.ThrowIfNull(tenantRequestSerializer);
         ArgumentNullException.ThrowIfNull(createRequestSerializer);
         ArgumentNullException.ThrowIfNull(creationResultSerializer);
@@ -426,6 +438,7 @@ internal sealed class LatticeTenantAdminGrpcMethods
 
         ListTenantGroups = Unary(ListTenantGroupsMethodName, accessListRequestSerializer, groupPageSerializer);
         GetTenantGroup = Unary(GetTenantGroupMethodName, groupRequestSerializer, groupLookupSerializer);
+        GetTenantGroupHistory = Unary(GetTenantGroupHistoryMethodName, groupHistoryRequestSerializer, historyPageSerializer);
         UpsertTenantGroup = Unary(UpsertTenantGroupMethodName, groupUpsertRequestSerializer, groupDescriptorSerializer);
         RemoveTenantGroup = Unary(RemoveTenantGroupMethodName, groupRequestSerializer, groupRemovalResultSerializer);
         ListTenantGroupMembers = Unary(ListTenantGroupMembersMethodName, groupRequestSerializer, groupMemberListSerializer);
@@ -437,6 +450,7 @@ internal sealed class LatticeTenantAdminGrpcMethods
         ResolveTenantSubject = Unary(ResolveTenantSubjectMethodName, memberRequestSerializer, subjectResolutionSerializer);
         PutTenantRule = Unary(PutTenantRuleMethodName, rulePutRequestSerializer, ruleViewSerializer);
         GetTenantRule = Unary(GetTenantRuleMethodName, ruleRequestSerializer, ruleLookupSerializer);
+        GetTenantRuleHistory = Unary(GetTenantRuleHistoryMethodName, ruleHistoryRequestSerializer, historyPageSerializer);
         RemoveTenantRule = Unary(RemoveTenantRuleMethodName, ruleRequestSerializer, ruleRemovalSerializer);
         ListTenantRules = Unary(ListTenantRulesMethodName, accessListRequestSerializer, rulePageSerializer);
         ExplainTenantAccess = Unary(ExplainTenantAccessMethodName, explainRequestSerializer, explanationSerializer);
@@ -530,6 +544,9 @@ internal sealed class LatticeTenantAdminGrpcMethods
     /// <summary>The unary, read-only tenant-directory group lookup RPC.</summary>
     public Method<TenantAdminGroupRequest, TenantAdminGroupLookup> GetTenantGroup { get; }
 
+    /// <summary>The unary, read-only tenant-directory group change-history RPC.</summary>
+    public Method<TenantAdminGroupHistoryRequest, TenantAccessHistoryPage> GetTenantGroupHistory { get; }
+
     /// <summary>The unary tenant-directory group create-or-replace RPC.</summary>
     public Method<TenantAdminGroupUpsertRequest, TenantGroupDescriptor> UpsertTenantGroup { get; }
 
@@ -562,6 +579,9 @@ internal sealed class LatticeTenantAdminGrpcMethods
 
     /// <summary>The unary, read-only tenant-tier rule lookup RPC.</summary>
     public Method<TenantAdminRuleRequest, TenantAdminRuleLookup> GetTenantRule { get; }
+
+    /// <summary>The unary, read-only tenant-tier rule change-history RPC.</summary>
+    public Method<TenantAdminRuleHistoryRequest, TenantAccessHistoryPage> GetTenantRuleHistory { get; }
 
     /// <summary>The unary tenant-tier rule removal RPC.</summary>
     public Method<TenantAdminRuleRequest, TenantAdminRuleRemoval> RemoveTenantRule { get; }
@@ -642,7 +662,10 @@ internal sealed class LatticeTenantAdminGrpcMethods
             serializerProvider.GetRequiredService<Serializer<TenantEffectivePermissions>>(),
             serializerProvider.GetRequiredService<Serializer<TenantAccessPosture>>(),
             serializerProvider.GetRequiredService<Serializer<TenantAdminAuditListRequest>>(),
-            serializerProvider.GetRequiredService<Serializer<AdminAuditPage>>());
+            serializerProvider.GetRequiredService<Serializer<AdminAuditPage>>(),
+            serializerProvider.GetRequiredService<Serializer<TenantAdminGroupHistoryRequest>>(),
+            serializerProvider.GetRequiredService<Serializer<TenantAdminRuleHistoryRequest>>(),
+            serializerProvider.GetRequiredService<Serializer<TenantAccessHistoryPage>>());
     }
 }
 

@@ -47,6 +47,7 @@ internal sealed partial class LatticeTenantPolicyAdmin
             Detail: RuleDetail(rule));
         var record = await AuthorizeAsync(request, tenant, nameof(PutRuleAsync), answersWhileDisabled: false, cancellationToken)
             .ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
         var scope = TenantPolicyScope.For(tenant);
 
         // The anchor is the stored rule, known only once the draft has been mapped;
@@ -212,6 +213,46 @@ internal sealed partial class LatticeTenantPolicyAdmin
     }
 
     /// <inheritdoc />
+    public async Task<TenantAccessHistoryPage> GetRuleHistoryAsync(
+        string tenantId,
+        string ruleId,
+        int limit,
+        string? continuationToken,
+        CancellationToken cancellationToken = default)
+    {
+        var tenant = TenantAdminArguments.ParseTenantId(tenantId);
+        ArgumentException.ThrowIfNullOrEmpty(ruleId);
+
+        await AuthorizeAsync(tenant, nameof(GetRuleHistoryAsync), answersWhileDisabled: false, cancellationToken)
+            .ConfigureAwait(false);
+        var reader = TenantAccessHistory.Require(_history);
+        var scope = TenantPolicyScope.For(tenant);
+
+        // Only a tenant:{T}: id is ever addressed, so a platform rule's history can never
+        // be read through this surface. The stored copy names the tree the key lives under.
+        string key;
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            var census = await CensusAsync(scope, scope.ComposeRuleId(ruleId), cancellationToken).ConfigureAwait(false);
+            if (census.Matches.Count == 0)
+            {
+                return new TenantAccessHistoryPage { Status = Orleans.Lattice.Api.State.StateQueryStatus.KeyNotFound };
+            }
+
+            key = CatalogKey(census.Matches[0]);
+        }
+
+        return await reader
+            .ReadAsync(
+                LatticeAuthReservedTrees.PolicyTreeId,
+                key,
+                TenantAccessHistory.ClampLimit(limit),
+                continuationToken,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async Task<bool> RemoveRuleAsync(
         string tenantId, string ruleId, CancellationToken cancellationToken = default)
     {
@@ -224,6 +265,7 @@ internal sealed partial class LatticeTenantPolicyAdmin
             LatticeAdminAuditTargetKind.Rule,
             ruleId);
         await AuthorizeAsync(audit, tenant, nameof(RemoveRuleAsync), answersWhileDisabled: false, cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
 
         return await LatticeAdminAudit
             .RunAsync(

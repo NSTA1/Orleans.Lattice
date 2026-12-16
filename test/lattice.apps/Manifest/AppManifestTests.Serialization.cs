@@ -14,7 +14,7 @@ public sealed partial class AppManifestTests
             .BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer>();
         var source = Manifest;
-        var copy = serializer.Deserialize<AppManifest>(serializer.SerializeToArray(source));
+        var copy = serializer.Deserialize<AppManifest>(serializer.SerializeToArray(source)) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(AppManifestValidator.Validate(copy).IsValid, Is.True);
         Assert.That(copy.Identity, Is.EqualTo(source.Identity));
         Assert.That(copy.Trees, Is.EqualTo(source.Trees));

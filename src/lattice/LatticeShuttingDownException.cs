@@ -118,5 +118,5 @@ public sealed class LatticeShuttingDownException : InvalidOperationException, IL
 internal sealed class LatticeShuttingDownExceptionCopier : IDeepCopier<LatticeShuttingDownException>
 {
     /// <inheritdoc />
-    public LatticeShuttingDownException DeepCopy(LatticeShuttingDownException input, CopyContext context) => input;
+    public LatticeShuttingDownException? DeepCopy(LatticeShuttingDownException? input, CopyContext context) => input;
 }

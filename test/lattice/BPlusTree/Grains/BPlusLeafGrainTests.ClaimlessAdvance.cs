@@ -218,7 +218,7 @@ public partial class BPlusLeafGrainTests
         // closes its sibling's window at the split's heads, not at the partition's head.
         var (_, state, _, rig) = await PreArmSplitAsync(new WalSplitCut(Head: 2, ForeignHigh: -1, UnstampedWatermark: -1), frontier: -1);
         Assert.That(state.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: the donor split");
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
 
         var closes = marker.Closes.Where(c => c.DonorLeaf == rig.LeafId).ToList();
         Assert.Multiple(() =>
@@ -443,7 +443,7 @@ public partial class BPlusLeafGrainTests
                 };
             });
 
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.Multiple(() =>
         {
             Assert.That(narrowed, Is.True, "precondition: the split narrowed");
@@ -475,7 +475,7 @@ public partial class BPlusLeafGrainTests
                 s.OnWriteState = written => narrowed |= written.UnlinkedSplitSiblingId is not null;
             });
 
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, state.State.UnlinkedSplitSiblingId!.Value.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.Multiple(() =>
         {
             Assert.That(marker.Closes.Count(c => c.DonorLeaf == rig.LeafId), Is.EqualTo(1), "precondition: the close landed");
@@ -522,7 +522,7 @@ public partial class BPlusLeafGrainTests
         {
             ["new-key"] = LwwValue<byte[]>.Create(Encoding.UTF8.GetBytes("new"), clock),
         });
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
 
         Assert.Multiple(() =>
         {

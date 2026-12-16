@@ -264,7 +264,7 @@ public sealed partial class RepoContextLockAttributingGrainStorageTests
 
     private sealed class Utf8StringSerializer : IGrainStorageSerializer
     {
-        public BinaryData Serialize<T>(T input) => BinaryData.FromString((string)(object)input!);
+        public BinaryData Serialize<T>(T? input) => BinaryData.FromString((string)(object)input!);
 
         public T Deserialize<T>(BinaryData input) => (T)(object)input.ToString();
     }

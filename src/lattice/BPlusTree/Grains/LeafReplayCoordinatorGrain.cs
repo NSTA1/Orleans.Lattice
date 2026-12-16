@@ -698,28 +698,35 @@ internal sealed class LeafReplayCoordinatorGrain(
     {
         var now = Stopwatch.GetTimestamp();
         var agingTicks = (long)(ReplayPageFillAgingBound.TotalSeconds * Stopwatch.Frequency);
-        var fill = ring.JoinFill(fromExclusive, now, agingTicks)
-            ?? ring.StartFill(fromExclusive, token => FillAsync(ring, fromExclusive, toInclusive, budget, token), now);
-
         var epoch = ring.Epoch;
-        ReplayPage? page;
-        var abandoned = false;
-        try
+
+        // Issue #6806: after a failover many cold leaves replay one partition from
+        // nearby but distinct offsets. One whose offset lies inside another's fill
+        // window waits on that read and takes the suffix past its own offset, rather
+        // than issuing an overlapping range read of its own.
+        var fill = ring.JoinFill(fromExclusive, now, agingTicks);
+        if (fill is null && ring.JoinCoveringFill(fromExclusive, now, agingTicks) is { } covering)
         {
-            page = await fill.Task.WaitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // Issue #6695: a fill nobody waits on is cancelled rather than left
-            // for the next request to join until its aging bound.
-            abandoned = true;
-            throw;
-        }
-        finally
-        {
-            ring.LeaveFill(fromExclusive, fill, abandoned);
+            var shared = await AwaitFillAsync(ring, covering, cancellationToken);
+            if (ring.Epoch != epoch)
+                return (null, true);
+
+            // The shared read reached past this request's offset: the suffix above it
+            // is a contiguous page of its own. Otherwise the shared window either held
+            // nothing (and so neither does this one, when the shared ceiling is no
+            // lower), or its budget ran out short of this offset and it must read for itself.
+            if (shared is not null && shared.Entries[^1].Offset > fromExclusive)
+                return (Reroot(shared, fromExclusive, toInclusive, budget), false);
+            if (shared is null && covering.ToInclusive >= toInclusive)
+                return (null, false);
+
+            now = Stopwatch.GetTimestamp();
+            fill = ring.JoinFill(fromExclusive, now, agingTicks);
         }
 
+        fill ??= ring.StartFill(fromExclusive, token => FillAsync(ring, fromExclusive, toInclusive, budget, token), now, toInclusive, budget);
+
+        var page = await AwaitFillAsync(ring, fill, cancellationToken);
         if (ring.Epoch != epoch)
             return (null, true);
 
@@ -732,6 +739,45 @@ internal sealed class LeafReplayCoordinatorGrain(
         }
 
         return (page, false);
+    }
+
+    /// <summary>
+    /// Waits on <paramref name="fill"/> and leaves it under its own key; a wait the
+    /// caller abandons cancels the fill once nobody else waits on it (issue #6695).
+    /// </summary>
+    private static async Task<ReplayPage?> AwaitFillAsync(ReplayPageRing ring, ReplayPageRing.Fill fill, CancellationToken cancellationToken)
+    {
+        var abandoned = false;
+        try
+        {
+            return await fill.Task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            abandoned = true;
+            throw;
+        }
+        finally
+        {
+            ring.LeaveFill(fill.FromExclusive, fill, abandoned);
+        }
+    }
+
+    /// <summary>
+    /// Projects the part of <paramref name="shared"/> above <paramref name="fromExclusive"/>,
+    /// through <paramref name="toInclusive"/> and at most <paramref name="budget"/> entries,
+    /// as a page of its own: the shared page is contiguous, so is any suffix of it.
+    /// </summary>
+    private static ReplayPage? Reroot(ReplayPage shared, long fromExclusive, long toInclusive, int budget)
+    {
+        var entries = shared.Entries;
+        var start = 0;
+        while (entries[start].Offset <= fromExclusive)
+            start++;
+        var end = start;
+        while (end < entries.Length && end - start < budget && entries[end].Offset <= toInclusive)
+            end++;
+        return end == start ? null : new ReplayPage(fromExclusive, entries[start..end], shared.Incarnation);
     }
 
     /// <summary>Reads one page through <see cref="ReplayPageRing.FillAsync"/>, logging a failed read.</summary>

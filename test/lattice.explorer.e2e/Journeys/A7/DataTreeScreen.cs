@@ -31,16 +31,34 @@ internal sealed class DataTreeScreen(ShellPage shell)
         await Shell.ExpectHeadingAsync("Data");
     }
 
-    /// <summary>The directory's link to <paramref name="treeId"/>.</summary>
+    /// <summary>
+    /// The directory's entry for <paramref name="treeId"/>: its link in the table, or, below the
+    /// compact width, the open button of the list row whose primary line is the tree's name.
+    /// </summary>
     /// <param name="treeId">The tree id.</param>
-    public ILocator TreeLink(string treeId) => Shell.Content.GetByRole(AriaRole.Link, new() { Name = treeId, Exact = true }).First;
+    public ILocator TreeLink(string treeId) => Shell.Content.GetByRole(AriaRole.Link, new() { Name = treeId, Exact = true })
+        .Or(Shell.Content.Locator("li.lt-table-list__row button.lt-table-list__open")
+            .Filter(new() { Has = Page.Locator(".lt-compact-row__primary", new() { HasTextRegex = new Regex("^\\s*" + Regex.Escape(treeId) + "\\s*$") }) }))
+        .First;
 
     /// <summary>Opens <paramref name="treeId"/> from the directory and waits for its live-key count.</summary>
     /// <param name="treeId">The tree id.</param>
     public async Task OpenTreeAsync(string treeId)
     {
         await Expect(TreeLink(treeId)).ToBeVisibleAsync(new() { Timeout = 60_000 });
-        await TreeLink(treeId).ClickAsync();
+        if (await Shell.IsCompactAsync())
+        {
+            // A compact row carries no link: it opens a detail sheet whose footer opens the tree.
+            await Shell.DismissToastsAsync();
+            await TreeLink(treeId).ClickAsync();
+            var sheet = Page.GetByRole(AriaRole.Dialog);
+            await sheet.Locator(".lt-dialog__actions").GetByRole(AriaRole.Link, new() { Name = "Open " + treeId, Exact = true }).ClickAsync();
+        }
+        else
+        {
+            await TreeLink(treeId).ClickAsync();
+        }
+
         await Shell.ExpectHeadingAsync(treeId);
         await Expect(LiveKeys).ToBeVisibleAsync(new() { Timeout = 60_000 });
     }

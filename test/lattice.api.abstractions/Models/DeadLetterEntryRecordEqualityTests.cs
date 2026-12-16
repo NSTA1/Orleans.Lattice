@@ -87,7 +87,7 @@ public sealed class DeadLetterEntryRecordEqualityTests
 
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<DeadLetterEntryRecord>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(record));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(record)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

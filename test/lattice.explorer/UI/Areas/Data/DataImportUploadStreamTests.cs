@@ -14,7 +14,7 @@ public sealed class DataImportUploadStreamTests
     {
         var upload = new TrackingStream(new byte[100_000]);
         var stream = new DataImportUploadStream(upload);
-        await stream.ReadAsync(new byte[10]);
+        await stream.ReadExactlyAsync(new byte[10]);
 
         await stream.DisposeAsync();
         await stream.Drain!.WaitAsync(TimeSpan.FromSeconds(10));
