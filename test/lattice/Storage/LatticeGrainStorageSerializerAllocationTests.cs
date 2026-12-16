@@ -175,7 +175,7 @@ public sealed class LatticeGrainStorageSerializerAllocationTests
         var sut = this.CreateSerializer();
         var blob = BuildBlob(rowCount: 4, valueBytes: 256 * 1024);
 
-        var round = sut.Deserialize<LeafSnapshotBlob>(sut.Serialize(blob));
+        var round = sut.Deserialize<LeafSnapshotBlob>(sut.Serialize(blob)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

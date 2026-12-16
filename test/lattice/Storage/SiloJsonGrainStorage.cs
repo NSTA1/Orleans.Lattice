@@ -49,7 +49,7 @@ internal sealed class SiloJsonGrainStorage : IDisposable
     public LatticeGrainStorageSerializer Lattice { get; }
 
     /// <summary>Writes then reads <paramref name="value"/> through <see cref="Lattice"/>.</summary>
-    public T RoundTrip<T>(T value) => this.Lattice.Deserialize<T>(this.Lattice.Serialize(value));
+    public T RoundTrip<T>(T value) => this.Lattice.Deserialize<T>(this.Lattice.Serialize(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
     public void Dispose() => this.provider.Dispose();
 }

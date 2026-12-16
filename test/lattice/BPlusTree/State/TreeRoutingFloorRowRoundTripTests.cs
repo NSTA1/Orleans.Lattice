@@ -33,7 +33,7 @@ public sealed class TreeRoutingFloorRowRoundTripTests
         var row = new TreeRoutingFloorState { Floors = { ["s0"] = 17, ["t0"] = 4 } };
 
         var payload = binary.Serialize(row);
-        var fromBinary = binary.Deserialize<TreeRoutingFloorState>(payload);
+        var fromBinary = binary.Deserialize<TreeRoutingFloorState>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
         var fromJson = json.Deserialize<TreeRoutingFloorState>(json.Serialize(row)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>

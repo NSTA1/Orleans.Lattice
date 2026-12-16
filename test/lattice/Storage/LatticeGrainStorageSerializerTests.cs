@@ -109,7 +109,7 @@ public sealed class LatticeGrainStorageSerializerTests
         var subject = this.CreateSerializer();
         var original = new MarkedState { Offset = 42, Payload = [1, 2, 3, 4, 5] };
 
-        var restored = subject.Deserialize<MarkedState>(subject.Serialize(original));
+        var restored = subject.Deserialize<MarkedState>(subject.Serialize(original)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -145,7 +145,7 @@ public sealed class LatticeGrainStorageSerializerTests
         this.serializer.Serialize(new UnmarkedState { Offset = 9 }, writer);
 
         var restored = this.CreateSerializer(fallback)
-            .Deserialize<UnmarkedState>(new BinaryData(writer.WrittenMemory));
+            .Deserialize<UnmarkedState>(new BinaryData(writer.WrittenMemory)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
