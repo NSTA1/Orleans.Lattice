@@ -240,9 +240,27 @@ internal sealed class BackupsArea(ShellPage shell)
         var link = row.GetByRole(AriaRole.Link, new() { Name = name, Exact = true });
         if (await link.CountAsync() == 0)
         {
-            // The compact list opens a row's details sheet, whose action opens the backup.
-            await row.ClickAsync();
-            link = Page.GetByRole(AriaRole.Dialog, new() { Name = name }).GetByRole(AriaRole.Link, new() { Name = "Open backup", Exact = true });
+            // The compact list opens a row's details sheet, whose action opens the backup. A click
+            // straight after navigation can land before the page is interactive, or the sheet can be
+            // closed by the location re-sync that follows it, so retry until the sheet stays open.
+            var dialog = Page.GetByRole(AriaRole.Dialog, new() { Name = name });
+            link = dialog.GetByRole(AriaRole.Link, new() { Name = "Open backup", Exact = true });
+            for (var attempt = 1; ; attempt++)
+            {
+                await row.GetByRole(AriaRole.Button).First.ClickAsync();
+                try
+                {
+                    await Expect(link).ToBeVisibleAsync(new() { Timeout = 5_000 });
+                    break;
+                }
+                catch (PlaywrightException) when (attempt < 5)
+                {
+                    if (await Page.GetByRole(AriaRole.Dialog).CountAsync() > 0)
+                    {
+                        await Page.Keyboard.PressAsync("Escape");
+                    }
+                }
+            }
         }
 
         await link.ClickAsync();

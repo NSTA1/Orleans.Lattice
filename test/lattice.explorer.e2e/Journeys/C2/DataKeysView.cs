@@ -27,7 +27,21 @@ internal sealed class DataKeysView(PersonaSession session)
     public async Task OpenTreeAsync(string tree)
     {
         await session.Shell.GoToAreaAsync("data");
-        await Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }).First.ClickAsync();
+        if (await session.Shell.IsCompactAsync())
+        {
+            // Below the compact width a directory row opens its detail sheet, whose footer links the tree.
+            await session.Shell.DismissToastsAsync();
+            await Content.Locator("li.lt-table-list__row button.lt-table-list__open")
+                .Filter(new() { Has = Content.Page.Locator(".lt-compact-row__primary", new() { HasTextRegex = new Regex("^\\s*" + Regex.Escape(tree) + "\\s*$") }) })
+                .First.ClickAsync();
+            var sheet = Page.GetByRole(AriaRole.Dialog);
+            await sheet.Locator(".lt-dialog__actions").GetByRole(AriaRole.Link, new() { Name = "Open " + tree, Exact = true }).ClickAsync();
+        }
+        else
+        {
+            await Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }).First.ClickAsync();
+        }
+
         await Expect(Page).ToHaveURLAsync(new Regex($"/data/{Regex.Escape(tree)}(\\?|$)"));
         await Expect(Content.GetByLabel("Key prefix")).ToBeVisibleAsync();
     }

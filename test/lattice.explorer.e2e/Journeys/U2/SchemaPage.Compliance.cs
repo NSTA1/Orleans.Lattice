@@ -82,7 +82,7 @@ internal sealed partial class SchemaPage
         await Expect(Definition(ScanResult, "Non-compliant")).ToHaveTextAsync(Values(nonCompliant), new() { Timeout = patience });
 
         var reasons = new List<(string, int)>();
-        var rows = ScanResult.Locator("table tbody tr");
+        var rows = ScanResult.Locator("table tbody tr, .lt-table-list li.lt-table-list__row");
         if (nonCompliant == 0)
         {
             await Expect(rows).ToHaveCountAsync(0);
@@ -90,9 +90,20 @@ internal sealed partial class SchemaPage
         }
 
         await Expect(rows).Not.ToHaveCountAsync(0);
+        var compact = await Shell.IsCompactAsync();
         for (var index = 0; index < await rows.CountAsync(); index++)
         {
-            var cells = rows.Nth(index).Locator("th, td");
+            var row = rows.Nth(index);
+            if (compact)
+            {
+                var count = (await row.Locator(".lt-compact-row__secondary").InnerTextAsync()).Trim();
+                reasons.Add((
+                    (await row.Locator(".lt-compact-row__primary").InnerTextAsync()).Trim(),
+                    int.Parse(count[..count.IndexOf(' ')], NumberStyles.AllowThousands, CultureInfo.InvariantCulture)));
+                continue;
+            }
+
+            var cells = row.Locator("th, td");
             reasons.Add((
                 (await cells.First.InnerTextAsync()).Trim(),
                 int.Parse(await cells.Last.InnerTextAsync(), NumberStyles.AllowThousands, CultureInfo.InvariantCulture)));

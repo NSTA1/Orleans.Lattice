@@ -136,13 +136,19 @@ public sealed partial class DataStewardJourney
         await _priya.Shell.GotoAsync($"/data/{orders}?tab=views");
         // A full navigation draws the tabs only once the tree's read ends, which a loaded estate holds past 5 s.
         await Expect(_tree.Tab("Views")).ToHaveAttributeAsync("aria-selected", "true", new() { Timeout = PanelSettled.BoundMs });
-        var row = content.Locator("tbody tr.lt-table__row").Filter(new() { HasText = view });
+        var compact = await _priya.Shell.IsCompactAsync();
+        var row = content.Locator("tbody tr.lt-table__row, li.lt-table-list__row").Filter(new() { HasText = view });
 
         // The reconcile runs on the cluster; the panel toasts once it ends. It can run for minutes,
         // so the wait follows the operation itself while it advances.
+        ILocator? rowDialog = null;
         await StartAndWaitForOperationAsync(Api.TreeAdmin.TreeAdminOperationKinds.ViewReconcile, $"the reconcile of {view}", async () =>
         {
-            await row.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
+            // At compact widths a row carries no actions: they sit in the row's detail dialog.
+            // The dialog's definition list repeats the Actions column, so act from its footer.
+            rowDialog = compact ? await OpenCompactRowAsync(row, view) : null;
+            var actions = rowDialog?.Locator(".lt-dialog__actions") ?? row;
+            await actions.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
             var confirm = await _tree.TypeConfirmationAsync("Reconcile this view?", view);
             await confirm.GetByRole(AriaRole.Button, new() { Name = "Reconcile", Exact = true }).ClickAsync();
         });
@@ -152,16 +158,42 @@ public sealed partial class DataStewardJourney
         Coverage.Hit("use-case:data/view-reconcile");
         await CheckpointAsync("12", "view-reconciled", "Reconcile... runs on the cluster and reports its outcome");
 
+        // The row's detail sheet outlives the confirmation and covers the tab strip; close it first.
+        // The modal sheet sits above the toast layer, so the toasts are dismissed only once it is gone.
+        if (rowDialog is not null && await rowDialog.IsVisibleAsync())
+        {
+            await rowDialog.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).First.ClickAsync();
+            await Expect(rowDialog).ToBeHiddenAsync();
+            await _priya.Shell.DismissToastsAsync();
+        }
+
         // The tag index the line feed owns: the shipped orders, a page at a time.
         await _tree.OpenTabAsync("Tag indexes", "tag-indexes");
-        await content.GetByRole(AriaRole.Link, new() { Name = Names.TagIndexes.OrderStatus, Exact = true }).First.ClickAsync();
+        if (compact)
+        {
+            var indexRow = content.Locator("li.lt-table-list__row").Filter(new() { HasText = Names.TagIndexes.OrderStatus });
+            var detail = await OpenCompactRowAsync(indexRow, Names.TagIndexes.OrderStatus);
+            await detail.GetByRole(AriaRole.Link, new() { Name = "Open " + Names.TagIndexes.OrderStatus, Exact = true }).ClickAsync();
+
+            // The link only changes the panel's query, so the sheet stays mounted over the index; close it.
+            await Expect(_priya.Page).ToHaveURLAsync(new Regex("[?&]index=" + Regex.Escape(Names.TagIndexes.OrderStatus) + "(&|$)"));
+            if (await detail.IsVisibleAsync())
+            {
+                await detail.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).First.ClickAsync();
+                await Expect(detail).ToBeHiddenAsync();
+            }
+        }
+        else
+        {
+            await content.GetByRole(AriaRole.Link, new() { Name = Names.TagIndexes.OrderStatus, Exact = true }).First.ClickAsync();
+        }
         await Expect(_priya.Page).ToHaveURLAsync(new Regex("[?&]index=" + Regex.Escape(Names.TagIndexes.OrderStatus) + "(&|$)"));
         Coverage.Hit("query:data.index");
         var tag = content.Locator("a.lt-data-tag", new() { HasTextRegex = Exactly(ShippedTag) });
         await tag.ClickAsync();
         await Expect(_priya.Page).ToHaveURLAsync(new Regex("[?&]tag=" + ShippedTag + "(&|$)"));
         Coverage.Hit("query:data.tag");
-        var members = content.GetByRole(AriaRole.Table, new() { Name = "Keys tagged " + ShippedTag }).Locator("tbody tr.lt-table__row");
+        var members = content.GetByRole(AriaRole.Region, new() { Name = "Keys tagged " + ShippedTag }).Locator("tbody tr.lt-table__row, li.lt-table-list__row");
         await PanelSettled.ExpectDrawnAsync(members.Nth(49), _tree.PanelFailed, $"the keys tagged {ShippedTag}");
         await Expect(members).ToHaveCountAsync(50);
         var loadMore = content.GetByRole(AriaRole.Button, new() { Name = "Load more keys", Exact = true });
@@ -186,11 +218,22 @@ public sealed partial class DataStewardJourney
         await CheckpointAsync("12", "reconciled", "The tag-index reconcile runs on the cluster and reports what it scanned and removed");
 
         await _tree.OpenTabAsync("Metrics", "metrics");
-        var hotness = content.GetByRole(AriaRole.Table, new() { Name = "Shard hotness" });
+        var hotness = content.GetByRole(AriaRole.Region, new() { Name = "Shard hotness" });
         await PanelSettled.ExpectDrawnAsync(hotness, _tree.PanelFailed, "the metrics");
-        await Expect(hotness.GetByRole(AriaRole.Columnheader, new() { Name = "Live keys" })).ToBeVisibleAsync();
-        await Expect(hotness.GetByRole(AriaRole.Columnheader, new() { Name = "Operations per second" })).ToBeVisibleAsync();
-        await Expect(hotness.Locator("tbody tr").First).ToBeVisibleAsync();
+        if (compact)
+        {
+            // The compact list names each figure beside its value rather than in a column header.
+            var shard = hotness.Locator("li.lt-table-list__row").First;
+            await Expect(shard).ToBeVisibleAsync();
+            await Expect(shard).ToContainTextAsync("Live keys");
+            await Expect(shard).ToContainTextAsync("Operations per second");
+        }
+        else
+        {
+            await Expect(hotness.GetByRole(AriaRole.Columnheader, new() { Name = "Live keys" })).ToBeVisibleAsync();
+            await Expect(hotness.GetByRole(AriaRole.Columnheader, new() { Name = "Operations per second" })).ToBeVisibleAsync();
+            await Expect(hotness.Locator("tbody tr").First).ToBeVisibleAsync();
+        }
         Coverage.Hit("use-case:data/metrics");
         await CheckpointAsync("12", "metrics", "Metrics: each shard's live keys and operations per second");
     }
@@ -211,6 +254,16 @@ public sealed partial class DataStewardJourney
         await Expect(_priya.Shell.Content.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^Restore") })).ToHaveCountAsync(0);
         await Expect(_priya.Shell.Content.GetByRole(AriaRole.Link, new() { NameRegex = new Regex("^Restore") })).ToHaveCountAsync(0);
         await CheckpointAsync("13", "no-restore", "Backups offers her no restore");
+    }
+
+    /// <summary>Opens a compact list row's detail dialog, titled <paramref name="title"/>, and returns it.</summary>
+    private async Task<ILocator> OpenCompactRowAsync(ILocator row, string title)
+    {
+        await _priya.Shell.DismissToastsAsync();
+        await row.Locator("button.lt-table-list__open").ClickAsync();
+        var dialog = _priya.Page.GetByRole(AriaRole.Dialog, new() { Name = title, Exact = true });
+        await Expect(dialog).ToBeVisibleAsync();
+        return dialog;
     }
 
     /// <summary>Opens <paramref name="key"/> in the view <paramref name="view"/>'s workspace.</summary>

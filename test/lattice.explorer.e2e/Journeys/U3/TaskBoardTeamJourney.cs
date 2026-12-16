@@ -56,7 +56,7 @@ public sealed class TaskBoardTeamJourney : JourneyChapter
             await priyaApps.ExpectTaskBoardRolesAsync(StoryNames.Contoso.Apps.EditorRole);
             await Capture(priya, "u3-1", "your-apps", "priya's Apps: the task board is among her apps, and she holds its editor role");
 
-            board = await TaskBoardWindow.OpenNewWindowAsync(priya, estate, () => priyaApps.OpenTaskBoard.ClickAsync());
+            board = await TaskBoardWindow.OpenNewWindowAsync(priya, estate, () => priyaApps.OpenTaskBoardAsync());
             await board.WaitForBoardAsync();
             await board.ExpectStandaloneAsync();
             await board.ExpectEditorAsync();
@@ -119,7 +119,7 @@ public sealed class TaskBoardTeamJourney : JourneyChapter
             await danaApps.ExpectTaskBoardRolesAsync(StoryNames.Contoso.Apps.ViewerRole);
             await Capture(dana, "u3-3", "your-apps", "dana's Apps: the task board, where she holds the viewer role");
 
-            var danaBoard = await TaskBoardWindow.OpenNewWindowAsync(dana, estate, () => danaApps.OpenTaskBoard.ClickAsync());
+            var danaBoard = await TaskBoardWindow.OpenNewWindowAsync(dana, estate, () => danaApps.OpenTaskBoardAsync());
             await danaBoard.WaitForBoardAsync();
             await danaBoard.ExpectReadOnlyAsync();
             await danaBoard.ExpectCountsAsync(2, 0, 1);
@@ -147,7 +147,7 @@ public sealed class TaskBoardTeamJourney : JourneyChapter
             await samApps.ExpectTaskBoardRolesAsync(StoryNames.Contoso.Apps.ViewerRole);
             await Capture(sam, "u3-4", "your-apps", "sam's Apps: the task board, where he holds the viewer role");
 
-            var samBoard = await TaskBoardWindow.OpenNewWindowAsync(sam, estate, () => samApps.OpenTaskBoard.ClickAsync());
+            var samBoard = await TaskBoardWindow.OpenNewWindowAsync(sam, estate, () => samApps.OpenTaskBoardAsync());
             await samBoard.WaitForBoardAsync();
             await samBoard.ExpectReadOnlyAsync();
             await samBoard.ExpectCountsAsync(2, 0, 1);

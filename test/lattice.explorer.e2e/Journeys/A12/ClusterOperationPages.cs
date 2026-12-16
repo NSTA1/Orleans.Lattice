@@ -57,6 +57,8 @@ internal sealed class ClusterOperationPages(ShellPage shell)
     /// <param name="tree">The tree.</param>
     public async Task ComposeReshardConfirmationAsync(string tree)
     {
+        // The grow that preceded this leaves a "Reshard complete" toast over the review's button.
+        await shell.DismissToastsAsync();
         await Review.GetByRole(AriaRole.Button, new() { Name = "Reshard..." }).ClickAsync();
         await ClusterParts.TypeConfirmationAsync(shell, "Reshard tree", tree, "Reshard");
     }

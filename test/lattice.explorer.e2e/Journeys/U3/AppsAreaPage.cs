@@ -15,17 +15,52 @@ internal sealed class AppsAreaPage(PersonaSession session)
     /// <summary>The task board's name, as its manifest presents it.</summary>
     public const string TaskBoard = "Task board";
 
-    /// <summary>The Your apps table.</summary>
-    public ILocator YourApps => session.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "Your apps" });
+    /// <summary>The Your apps table, or below the compact breakpoint the Your apps list region.</summary>
+    public ILocator YourApps => session.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "Your apps" })
+        .Or(session.Shell.Content.GetByRole(AriaRole.Region, new() { Name = "Your apps" }).Locator(".lt-table-list__rows"));
 
-    /// <summary>The task board's row in Your apps.</summary>
-    public ILocator TaskBoardRow => YourApps.GetByRole(AriaRole.Row).Filter(new() { HasText = TaskBoard });
+    /// <summary>The task board's row in Your apps: a table row, or a compact list row.</summary>
+    public ILocator TaskBoardRow => session.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "Your apps" }).GetByRole(AriaRole.Row).Filter(new() { HasText = TaskBoard })
+        .Or(session.Shell.Content.GetByRole(AriaRole.Region, new() { Name = "Your apps" }).Locator("li.lt-table-list__row").Filter(new() { HasText = TaskBoard }));
 
     /// <summary>The Your roles cell of the task board's row: after the App row header, the Version cell, then Your roles.</summary>
     public ILocator TaskBoardRoles => TaskBoardRow.Locator("td").Nth(1);
 
-    /// <summary>The task board's Open control in Your apps, which opens its window in a new browser window.</summary>
-    public ILocator OpenTaskBoard => TaskBoardRow.GetByRole(AriaRole.Link, new() { Name = $"Open {TaskBoard} in a new window", Exact = true });
+    /// <summary>The details dialog a compact Your apps row opens for the task board.</summary>
+    private ILocator TaskBoardDialog => session.Page.GetByRole(AriaRole.Dialog, new() { Name = TaskBoard, Exact = true });
+
+    /// <summary>The Open control's accessible name.</summary>
+    private const string OpenTaskBoardName = $"Open {TaskBoard} in a new window";
+
+    /// <summary>Opens the task board row's details dialog at compact widths.</summary>
+    private async Task<ILocator> OpenTaskBoardDetailAsync()
+    {
+        await session.Shell.DismissToastsAsync();
+        await TaskBoardRow.GetByRole(AriaRole.Button).First.ClickAsync();
+        await Expect(TaskBoardDialog).ToBeVisibleAsync();
+        return TaskBoardDialog;
+    }
+
+    /// <summary>
+    /// Follows the task board's Open control in Your apps, which opens its window in a new browser
+    /// window. At compact widths the control sits in the row's details dialog.
+    /// </summary>
+    public async Task OpenTaskBoardAsync()
+    {
+        if (await session.Shell.IsCompactAsync())
+        {
+            var dialog = await OpenTaskBoardDetailAsync();
+            await dialog.Locator(".lt-dialog__actions").GetByRole(AriaRole.Link, new() { Name = OpenTaskBoardName, Exact = true }).ClickAsync();
+
+            // The board opens in a new window, so the row's sheet stays open here; close it so it
+            // does not cover the page when the persona comes back.
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).First.ClickAsync();
+            await Expect(dialog).ToBeHiddenAsync();
+            return;
+        }
+
+        await TaskBoardRow.GetByRole(AriaRole.Link, new() { Name = OpenTaskBoardName, Exact = true }).ClickAsync();
+    }
 
     /// <summary>
     /// Opens <c>/apps</c> through the directory spine. A role grant reaches the workspace a moment
@@ -72,6 +107,17 @@ internal sealed class AppsAreaPage(PersonaSession session)
     /// <param name="roles">The roles, as the column writes them.</param>
     public async Task ExpectTaskBoardRolesAsync(string roles)
     {
+        if (await session.Shell.IsCompactAsync())
+        {
+            // A compact row has no columns: its details dialog lists each column as a term.
+            var dialog = await OpenTaskBoardDetailAsync();
+            var term = dialog.Locator(".lt-dl__row").Filter(new() { Has = session.Page.Locator("dt", new() { HasTextRegex = new Regex("^\\s*Your roles\\s*$") }) });
+            await Expect(term.Locator("dd")).ToHaveTextAsync(roles);
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+            await Expect(TaskBoardDialog).ToBeHiddenAsync();
+            return;
+        }
+
         await Expect(YourApps.GetByRole(AriaRole.Columnheader, new() { Name = "Your roles", Exact = true })).ToBeVisibleAsync();
         await Expect(TaskBoardRoles).ToHaveTextAsync(roles);
     }

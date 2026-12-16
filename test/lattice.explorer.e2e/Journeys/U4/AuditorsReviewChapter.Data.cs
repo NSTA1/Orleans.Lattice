@@ -232,8 +232,12 @@ public sealed partial class AuditorsReviewChapter
         await SnapAsync(dana, "5", "tag-indexes-read-only", "Tag indexes: no Reconcile");
 
         await dana.Shell.GoToAreaAsync("data");
-        // The tree's own row links it, and so does the Source cell of each view over it.
-        await Expect(dana.Shell.Content.GetByRole(Microsoft.Playwright.AriaRole.Row, new() { NameRegex = new Regex("^" + Regex.Escape(Names.Trees.FactoryOrders) + " Tree ") })).ToBeVisibleAsync();
+        // The tree's own row links it, and so does the Source cell of each view over it. A compact
+        // list row carries the tree's name as its primary text instead.
+        var directoryRow = await dana.Shell.IsCompactAsync()
+            ? Journeys.A7.ReplicationTables.CompactRow(dana.Shell.Content, Names.Trees.FactoryOrders).First
+            : dana.Shell.Content.GetByRole(Microsoft.Playwright.AriaRole.Row, new() { NameRegex = new Regex("^" + Regex.Escape(Names.Trees.FactoryOrders) + " Tree ") });
+        await Expect(directoryRow).ToBeVisibleAsync();
         await Expect(content.Locator("[data-lt-data-new-from-file]")).ToHaveCountAsync(0);
         await SnapAsync(dana, "5", "directory-read-only", "The Data directory: the trees she reads, and no New tree from file");
     }

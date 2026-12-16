@@ -8,13 +8,13 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.U2;
 /// <summary>The Schema directory: governed trees, every tree, the filter, and the compliance picker.</summary>
 internal sealed partial class SchemaPage
 {
-    /// <summary>The directory's table rows.</summary>
-    public ILocator DirectoryRows => Content.Locator("table tbody tr");
+    /// <summary>The directory's rows: table rows at full width, list rows at compact width.</summary>
+    public ILocator DirectoryRows => Content.Locator("table tbody tr, .lt-table-list li.lt-table-list__row");
 
     /// <summary>The directory row of <paramref name="tree"/>.</summary>
     /// <param name="tree">The tree.</param>
     public ILocator DirectoryRow(string tree) =>
-        DirectoryRows.Filter(new() { Has = Page.Locator("a.lt-schema-tree-link", new() { HasTextRegex = new Regex($"^{Regex.Escape(tree)}$") }) });
+        DirectoryRows.Filter(new() { Has = Page.Locator("a.lt-schema-tree-link, .lt-compact-row__primary", new() { HasTextRegex = new Regex($"^{Regex.Escape(tree)}$") }) });
 
     /// <summary>Opens the directory as it opens by default: the trees under schema.</summary>
     public async Task OpenDirectoryAsync()
@@ -36,6 +36,16 @@ internal sealed partial class SchemaPage
     /// <param name="compliance">The Compliance column's text.</param>
     public async Task ExpectDirectoryRowAsync(string tree, string policy, string versioning, string compliance)
     {
+        if (await Shell.IsCompactAsync())
+        {
+            var row = DirectoryRow(tree);
+            var secondary = row.Locator(".lt-compact-row__secondary");
+            await Expect(secondary).ToContainTextAsync($"Policy: {policy}");
+            await Expect(secondary).ToContainTextAsync($"Versioning: {versioning}");
+            await Expect(row.Locator(".lt-pill__text")).ToHaveTextAsync(compliance);
+            return;
+        }
+
         var cells = DirectoryRow(tree).Locator("td, th");
         await Expect(cells.Nth(1)).ToContainTextAsync(policy);
         await Expect(cells.Nth(2)).ToContainTextAsync(versioning);

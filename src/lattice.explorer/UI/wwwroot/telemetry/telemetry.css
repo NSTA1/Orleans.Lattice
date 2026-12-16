@@ -340,6 +340,16 @@
   font-size: var(--lt-text-sm);
 }
 
+/* A legend link is a touch target in its own right: at least 24px tall, to meet
+   WCAG 2.2 target size (axe target-size) where the legend wraps at narrow widths. */
+a.lt-telemetry-legend__name,
+a.lt-telemetry-legend__data {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 1.5rem;
+  min-inline-size: 1.5rem;
+}
+
 /* 5. Compact band - below the breakpoint layer's small width */
 
 @container lt-viewport (width < 768px) {

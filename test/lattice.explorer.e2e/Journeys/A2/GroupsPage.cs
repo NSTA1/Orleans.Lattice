@@ -108,6 +108,8 @@ internal sealed class GroupsPage(PersonaSession session)
     public async Task SubmitCreateAsync(string groupId)
     {
         await CreateDialog.GetByRole(AriaRole.Button, new() { Name = "Create group", Exact = true }).ClickAsync();
+        // A closing dialog's backdrop briefly covers the area navigation; axe then reports its links as obscured.
+        await Expect(CreateDialog).ToBeHiddenAsync();
         await ExpectGroupPageAsync(groupId);
         await A2Pickers.ExpectToastAsync(session.Shell.Toasts, $"Group {groupId} created.");
     }

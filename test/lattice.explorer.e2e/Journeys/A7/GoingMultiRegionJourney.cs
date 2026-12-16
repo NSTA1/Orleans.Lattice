@@ -87,9 +87,16 @@ public sealed class GoingMultiRegionJourney : JourneyChapter
             Coverage.Hit("subroute:replication/trees");
             var taskBoard = westTrees.Row(A5TaskBoardTree, westCompact);
             await Expect(taskBoard).ToContainTextAsync("Enabled");
-            await Expect(taskBoard.GetByRole(AriaRole.Link, new() { Name = "Managed by " + Names.Apps.TaskBoard, Exact = true })).ToBeVisibleAsync();
-            if (!westCompact)
+            if (westCompact)
             {
+                // Below the compact width the row's action is in its sheet.
+                var sheet = await ReplicationTables.OpenDetailAsync(taskBoard);
+                await Expect(sheet.GetByRole(AriaRole.Link, new() { Name = "Managed by " + Names.Apps.TaskBoard, Exact = true })).ToBeVisibleAsync();
+                await ReplicationTables.CloseDetailAsync(sheet);
+            }
+            else
+            {
+                await Expect(taskBoard.GetByRole(AriaRole.Link, new() { Name = "Managed by " + Names.Apps.TaskBoard, Exact = true })).ToBeVisibleAsync();
                 Assert.That(await ReplicationTables.CellAsync(taskBoard, "Owner"), Is.EqualTo("App " + Names.Apps.TaskBoard));
             }
 
@@ -112,10 +119,18 @@ public sealed class GoingMultiRegionJourney : JourneyChapter
             await eastTrees.ExpectLoadedAsync();
             var lines = eastTrees.Row(Names.Trees.FactoryLines, eastCompact);
             await Expect(lines).ToContainTextAsync("Static");
-            await Expect(lines).ToContainTextAsync("Declared at deployment");
-            await Expect(lines.GetByRole(AriaRole.Button)).ToHaveCountAsync(0);
-            if (!eastCompact)
+            if (eastCompact)
             {
+                // The compact row is itself a button; its sheet carries the action, which has no toggle.
+                var sheet = await ReplicationTables.OpenDetailAsync(lines);
+                await Expect(sheet).ToContainTextAsync("Declared at deployment");
+                await Expect(sheet.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^(Enable|Disable)") })).ToHaveCountAsync(0);
+                await ReplicationTables.CloseDetailAsync(sheet);
+            }
+            else
+            {
+                await Expect(lines).ToContainTextAsync("Declared at deployment");
+                await Expect(lines.GetByRole(AriaRole.Button)).ToHaveCountAsync(0);
                 Assert.That(await ReplicationTables.CellAsync(lines, "Enrolment"), Is.EqualTo("Static"));
             }
 
@@ -207,8 +222,16 @@ public sealed class GoingMultiRegionJourney : JourneyChapter
             using (var step = Coverage.BeginScope("A7.5"))
             {
                 var tree = new ReplicationTreeScreen(west.Shell);
-                var rowHeader = westEstate.LinkRows(orders, westCompact).First.GetByRole(AriaRole.Link, new() { Name = orders, Exact = true });
-                await rowHeader.ClickAsync();
+                if (westCompact)
+                {
+                    var sheet = await ReplicationTables.OpenDetailAsync(westEstate.LinkRows(orders, westCompact).First);
+                    await sheet.GetByRole(AriaRole.Link, new() { Name = "Open tree", Exact = true }).ClickAsync();
+                }
+                else
+                {
+                    var rowHeader = westEstate.LinkRows(orders, westCompact).First.GetByRole(AriaRole.Link, new() { Name = orders, Exact = true });
+                    await rowHeader.ClickAsync();
+                }
                 await tree.ExpectLoadedAsync(orders);
                 await Expect(tree.Lede).ToContainTextAsync($"Replicated - {MergeModeLabel} - Runtime enrolment");
                 await tree.ExpectRefreshingAsync();

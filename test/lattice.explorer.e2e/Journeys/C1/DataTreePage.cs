@@ -58,7 +58,12 @@ internal sealed class DataTreePage(PersonaSession session)
     /// <summary>The Keys tab's row for <paramref name="key"/>.</summary>
     /// <param name="key">The key.</param>
     public ILocator KeyRow(string key) =>
-        Page.GetByRole(AriaRole.Row).Filter(new() { Has = Page.GetByRole(AriaRole.Link, new() { Name = key, Exact = true }) });
+        Page.GetByRole(AriaRole.Row).Filter(new() { Has = Page.GetByRole(AriaRole.Link, new() { Name = key, Exact = true }) })
+            .Or(Page.Locator("li.lt-table-list__row").Filter(new()
+            {
+                // Below the compact width the Keys tab is a list whose rows lead with the key and carry its value inline.
+                Has = Page.Locator(".lt-compact-row__primary", new() { HasTextRegex = new Regex("^\\s*" + Regex.Escape(key) + "\\s*$") }),
+            }));
 
     /// <summary>
     /// Waits until the Keys tab, filtered to <paramref name="key"/>, lists it with a value carrying
@@ -127,7 +132,8 @@ internal sealed class DataTreePage(PersonaSession session)
     {
         await session.Shell.GotoAsync($"data/{tree}?tab=dead-letters");
         await Expect(Page.GetByRole(AriaRole.Tab, new() { Name = "Dead letters", Exact = true })).ToHaveAttributeAsync("aria-selected", "true");
-        var table = Page.GetByRole(AriaRole.Table, new() { Name = "Dead letters", Exact = true });
+        var table = Page.GetByRole(AriaRole.Table, new() { Name = "Dead letters", Exact = true })
+            .Or(Page.GetByRole(AriaRole.Region, new() { Name = "Dead letters", Exact = true }).And(Page.Locator(".lt-table-list")));
         await Expect(table).ToBeVisibleAsync();
         return table;
     }

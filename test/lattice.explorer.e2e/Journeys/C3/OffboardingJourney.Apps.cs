@@ -31,7 +31,7 @@ public sealed partial class OffboardingJourney
 
         await olivia.Shell.GotoAsync("/apps");
         await olivia.Shell.ExpectHeadingAsync("Apps");
-        await olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Disable {TaskBoardName}", Exact = true }).ClickAsync();
+        await PressInstalledActionAsync(olivia, "Disable");
         var disable = olivia.Page.GetByRole(AriaRole.Dialog, new() { Name = $"Disable {TaskBoardName}?" });
         await Expect(disable).ToContainTextAsync("Its access rules are withdrawn at once");
         await step.ShotAsync(olivia, "confirm-disable", "Disable Task board?: its rules are withdrawn at once, its trees kept");
@@ -67,7 +67,7 @@ public sealed partial class OffboardingJourney
         await step.ShotAsync(dana, "dana-reopens", "Reopening it, dana finds no task board to open while it is disabled");
 
         await olivia.Shell.GotoAsync("/apps");
-        await olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = $"Uninstall {TaskBoardName}", Exact = true }).ClickAsync();
+        await PressInstalledActionAsync(olivia, "Uninstall");
         var uninstall = new ConfirmDialog(olivia.Page, $"Uninstall {TaskBoardName}?");
         await uninstall.TypeAsync(Names.Apps.TaskBoard);
         await Expect(uninstall.Dialog).ToContainTextAsync(context.Recall(StoryKeys.TaskBoardTree));
@@ -86,7 +86,9 @@ public sealed partial class OffboardingJourney
         // A replicated uninstall may outlast the facade's 20 s answer and come back pending (#5482);
         // the run carries on, so follow it until the app leaves the list. An error is final. A pending
         // uninstall keeps the row but hides its Uninstall button, so wait on the row itself.
-        var installed = olivia.Shell.Content.Locator($"[data-lt-installed-app=\"{Names.Apps.TaskBoard}\"]");
+        var installed = await olivia.Shell.IsCompactAsync()
+            ? Journeys.A7.ReplicationTables.CompactRow(InstalledSection(olivia), TaskBoardName)
+            : olivia.Shell.Content.Locator($"[data-lt-installed-app=\"{Names.Apps.TaskBoard}\"]");
         var deadline = DateTime.UtcNow + OperationPatience;
         do
         {
@@ -115,5 +117,26 @@ public sealed partial class OffboardingJourney
         await step.ShotAsync(olivia, "app-rules-gone", "Access: searching for task-board finds none of its app-owned rules");
         Coverage.Hit("use-case:apps/disable-and-uninstall");
         step.Complete();
+    }
+    /// <summary>The Apps page's installed-apps section.</summary>
+    private static ILocator InstalledSection(PersonaSession olivia) =>
+        olivia.Shell.Content.Locator("section[aria-labelledby=lt-apps-installed]");
+
+    /// <summary>
+    /// Presses the task board's <paramref name="verb"/> action on the installed list: in its row,
+    /// or, when the list is compact, in the row's detail sheet (a compact row carries no actions).
+    /// </summary>
+    private static async Task PressInstalledActionAsync(PersonaSession olivia, string verb)
+    {
+        var name = $"{verb} {TaskBoardName}";
+        if (await olivia.Shell.IsCompactAsync())
+        {
+            var sheet = await Journeys.A7.ReplicationTables.OpenDetailAsync(Journeys.A7.ReplicationTables.CompactRow(InstalledSection(olivia), TaskBoardName).First);
+            // The sheet repeats the row's action in its field list and its action bar; either one works.
+            await sheet.GetByRole(AriaRole.Button, new() { Name = name, Exact = true }).First.ClickAsync();
+            return;
+        }
+
+        await olivia.Shell.Content.GetByRole(AriaRole.Button, new() { Name = name, Exact = true }).ClickAsync();
     }
 }

@@ -38,8 +38,6 @@ public sealed class A8Contract() : ChapterContract("A8")
 
     private const string ReshardWhat = "the telemetry reshard";
 
-    private static readonly KnownDefect ReshardShrinkStalls = new KnownDefect("#6384", "a shrink reshard under load stops committing shard maps, or commits them too slowly to finish by the ceiling, because its consolidation folds time out behind shard-root purges and merges");
-
     /// <inheritdoc />
     public override async Task EstablishAsync(ChapterContext context)
     {
@@ -68,35 +66,17 @@ public sealed class A8Contract() : ChapterContract("A8")
                 return true;
             }, StructuralPatience);
             TreeReshardStatus? last = null;
-            try
-            {
-                await ContractWait.UntilAdvancingAsync(
-                    ReshardWhat,
-                    async () =>
-                    {
-                        last = await admin.GetReshardStatusAsync(telemetry);
-                        return !last.InProgress && last.CurrentPhysicalShardCount == TelemetryShardCount;
-                    },
-                    () => last?.MapVersion ?? -1,
-                    ReshardStall,
-                    ReshardCeiling,
-                    () => $"started {Describe(started)}; last {Describe(last)}");
-            }
-            catch (TimeoutException ex) when (ex.Message.Contains($"{ReshardWhat} made no progress", StringComparison.Ordinal)
-                || ex.Message.Contains($"{ReshardWhat} was still advancing after the", StringComparison.Ordinal))
-            {
-                // While #6384 is open a shrink under load can stop committing shard maps, or commit
-                // them too slowly to finish by the ceiling: its folds time out behind shard-root
-                // purges and merges.
-                await ReshardShrinkStalls.ReproducesAsync(() =>
+            await ContractWait.UntilAdvancingAsync(
+                ReshardWhat,
+                async () =>
                 {
-                    Assert.That(last, Is.Not.Null, "the reshard status was read");
-                    Assert.That(last!.InProgress, Is.True, "the shrink is still in progress");
-                    Assert.That(last.CurrentPhysicalShardCount, Is.GreaterThan(TelemetryShardCount), "the shrink has not reached its target");
-                    return Task.CompletedTask;
-                });
-                Assert.Ignore($"KNOWN DEFECT #6384: the factory-telemetry shrink reshard stalled or did not finish by the ceiling: {ex.Message}");
-            }
+                    last = await admin.GetReshardStatusAsync(telemetry);
+                    return !last.InProgress && last.CurrentPhysicalShardCount == TelemetryShardCount;
+                },
+                () => last?.MapVersion ?? -1,
+                ReshardStall,
+                ReshardCeiling,
+                () => $"started {Describe(started)}; last {Describe(last)}");
         }
 
         // A resize start that reports DeadlineExceeded has an unknown outcome, so each retry first
