@@ -41,7 +41,7 @@ public sealed class WalAppendFenceRowRoundTripTests
         var payload = binary.Serialize(value);
         Assert.That(payload.ToArray().AsSpan(0, 4).ToArray(), Is.EqualTo("LGB1"u8.ToArray()),
             $"{typeof(T).Name} is marked ILatticeBinaryPersistedState, so it is written in binary");
-        return binary.Deserialize<T>(payload);
+        return binary.Deserialize<T>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
     }
 
     [Test]

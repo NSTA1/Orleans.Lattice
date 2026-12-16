@@ -168,7 +168,7 @@ public sealed class LeafSnapshotHydrationAmplificationTests
         // buffer is live for the whole deserialize and is part of what one
         // hydration costs.
         var column = new BinaryData(stored.AsSpan().ToArray());
-        var blob = this.lattice.Deserialize<LeafSnapshotBlob>(column);
+        var blob = this.lattice.Deserialize<LeafSnapshotBlob>(column) ?? throw new InvalidOperationException("Round-trip produced null.");
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         AssertRoundTripped(blob);
@@ -245,7 +245,7 @@ public sealed class LeafSnapshotHydrationAmplificationTests
 
         sampler.Start();
         sampling.Wait();
-        var blob = this.lattice.Deserialize<LeafSnapshotBlob>(column);
+        var blob = this.lattice.Deserialize<LeafSnapshotBlob>(column) ?? throw new InvalidOperationException("Round-trip produced null.");
         Volatile.Write(ref done, 1);
         sampler.Join();
 
@@ -259,7 +259,7 @@ public sealed class LeafSnapshotHydrationAmplificationTests
     }
 
     private void Warm(byte[] stored)
-        => AssertRoundTripped(this.lattice.Deserialize<LeafSnapshotBlob>(new BinaryData(stored.AsSpan().ToArray())));
+        => AssertRoundTripped(this.lattice.Deserialize<LeafSnapshotBlob>(new BinaryData(stored.AsSpan().ToArray())) ?? throw new InvalidOperationException("Round-trip produced null."));
 
     private static void AssertRoundTripped(LeafSnapshotBlob blob)
         => Assert.That(blob.EncodedRows, Has.Length.EqualTo(FrameBytes),

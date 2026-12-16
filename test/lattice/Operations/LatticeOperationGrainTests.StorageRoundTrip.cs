@@ -97,7 +97,7 @@ public sealed partial class LatticeOperationGrainTests
         Assert.That(payload.ToString(), Does.Contain("<>z__ReadOnly"),
             "The row must carry the compiler-synthesized type names, or this test proves nothing.");
 
-        var reloaded = storage.Lattice.Deserialize<LatticeOperationGrainState>(payload);
+        var reloaded = storage.Lattice.Deserialize<LatticeOperationGrainState>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
