@@ -44,22 +44,25 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 /// to a 399.9 MB baseline and then peaked at 516.4 MB, and was charged with 116.5 MB.
 /// </para>
 /// <para>
-/// The working set is still bounded, as a sanity bound: its held peak - the highest working
-/// set it kept across <see cref="WorkingSetSampler.HeldWindow"/> consecutive samples, two
-/// seconds - may not rise more than <see cref="WorkingSetCeilingBytes"/> - half the file -
-/// above the larger of its baseline and the held peak the same process reached during the
-/// warm-up's quarter-size file. Both sides are held peaks because a single sample can catch
-/// the server collector committing allocation budget on every heap at once, and a
-/// single-sample maximum grows with the number of samples taken, which the measured import
-/// takes four times as many of: run 48928555192 charged a silo with a 651.5 MB sample whose
-/// working set settled at 508.3 MB while its live heap grew 34.6 MB (#6685). A process holding
-/// the file would add at least the 150 MB the two files differ by; over fourteen CI readings
-/// before #5475 the largest rise of a silo above its warm-up peak was 72 MB, the collector's
-/// budgets rather than the file. A silo is allowed the warm-up headroom - warm-up held peak
-/// above baseline - of whichever silo of its region had the most, because the write path's
-/// buffering can land on one silo in the warm-up and another in the import: run 49486867978
-/// charged west-silo-1 103.1 MB above its own warm-up held peak (#6808). The Explorer head is
-/// judged on its own; see <see cref="ImportMemoryBudget.ChargedWorkingSetGrowth"/>.
+/// The working set is still bounded, as a sanity bound, but net of the collector's commit:
+/// each forced-collection reading takes the process's working set less the memory its
+/// collector holds committed above the live heap (<see cref="WorkingSetSampler.NetWorkingSet"/>),
+/// and the highest of those held across two consecutive readings may not rise more than
+/// <see cref="WorkingSetCeilingBytes"/> - half the file - above the same figure the settling
+/// collection read before the import. What is left out is only memory the collector keeps
+/// committed but does not reference, which the server collector re-commits for its
+/// allocation budgets on every heap after the settling collection returns it; the live heap
+/// and everything outside the managed heap stay in, so a process holding the file - managed
+/// or native - is still charged all of it. Bounding the raw working set instead failed three
+/// ways. Against the import's own baseline it charged the commit (#6685: run 48928555192
+/// charged a silo with a 651.5 MB sample whose working set settled at 508.3 MB while its
+/// live heap grew 34.6 MB). Against the process's warm-up held peak it failed when the
+/// write path's buffering moved to another silo between the warm-up and the import (run
+/// 49486867978, #6808). Against its region's largest warm-up headroom (#6834) it failed when
+/// the commit simply came out larger than any warm-up had shown: run 49772895832 charged
+/// west-silo-1 102.1 MB, its held working set 218 MB above its baseline while its live heap
+/// rose 35 MB, settling back within 30 MB of where it started. The raw working set is still
+/// sampled and reported. See <see cref="ImportMemoryBudget.ChargedWorkingSetGrowth"/>.
 /// </para>
 /// <para>
 /// Each import is preceded by a warm-up import of a quarter of the size through the same
@@ -400,9 +403,9 @@ public sealed class ImportMemoryTests
             Assert.That(reading.LiveSamples, Is.GreaterThan(2), $"{reading.Process}'s live heap was read while the import ran");
             Assert.That(ImportMemoryBudget.Violations(reading, mode, FileBytes, silos), Is.Empty,
                 $"{reading.Process}'s live heap stays within the import's memory budget during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
-            var charged = ImportMemoryBudget.ChargedWorkingSetGrowth(reading, silos);
+            var charged = ImportMemoryBudget.ChargedWorkingSetGrowth(reading);
             Assert.That(charged, Is.LessThan(WorkingSetCeilingBytes),
-                $"{reading.Process}'s working set held {WorkingSetGrowth.Mb(charged)} above its {WorkingSetGrowth.Mb(reading.Baseline)} baseline plus the largest warm-up headroom of its region's silos (its own warm-up held peak {WorkingSetGrowth.Mb(reading.WarmUpPeak ?? 0)}, single-sample peak {WorkingSetGrowth.Mb(reading.Peak)}) during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
+                $"{reading.Process}'s net working set held {(charged == long.MaxValue ? "an unread rise" : WorkingSetGrowth.Mb(charged))} above its {(reading.NetBaseline is { } netBaseline ? WorkingSetGrowth.Mb(netBaseline) : "unread")} settled baseline (net held peak {(reading.NetHeldPeak is { } netHeld ? WorkingSetGrowth.Mb(netHeld) : "unread")}; raw working set baseline {WorkingSetGrowth.Mb(reading.Baseline)}, held peak {WorkingSetGrowth.Mb(reading.HeldPeak ?? reading.Peak)}, single-sample peak {WorkingSetGrowth.Mb(reading.Peak)}) during a {mode} of a {WorkingSetGrowth.Mb(FileBytes)} file");
         }
     }
 }

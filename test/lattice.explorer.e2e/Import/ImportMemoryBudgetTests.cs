@@ -1,3 +1,5 @@
+using Orleans.Lattice.Explorer.EndToEnd.HostContract;
+
 namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 
 /// <summary>
@@ -256,65 +258,75 @@ public sealed class ImportMemoryBudgetTests
     }
 
     /// <summary>
-    /// Explorer Journeys run 49486867978 (job 152343841350), the 200 MB upsert (#6808):
-    /// west-silo-0 baseline 455.6 MB, warm-up held peak 581.8 MB, held peak 630.1 MB;
-    /// west-silo-1 baseline 430.5 MB, warm-up held peak 549.8 MB, held peak 652.9 MB. The
-    /// import's buffering moved onto west-silo-1, which held 103.1 MB above its own warm-up held
-    /// peak but 96.2 MB above its baseline plus west-silo-0's 126.2 MB warm-up headroom.
+    /// Explorer Journeys run 49772895832, the 200 MB upsert (#6808): west-silo-1's working set
+    /// held 218 MB above its 451.1 MB baseline while its live heap rose 35 MB. Modelled as the
+    /// server collector re-committing about 183 MB of allocation budget it holds but does not
+    /// reference, the raw working set would be charged over the ceiling and the net figure is not.
     /// </summary>
     [Test]
-    public void ChargedWorkingSetGrowth_buffering_shifted_between_silos_is_under_the_ceiling()
+    public void ChargedWorkingSetGrowth_collector_commit_is_not_charged()
     {
-        var (silo0, silo1) = ShiftedRegion();
-        var region = new[] { silo0, silo1 };
+        var settled = new JourneyMemoryReading(LiveHeapBytes: 120 * Mb, CommittedBytes: 140 * Mb, WorkingSetBytes: 4511 * Mb / 10, Collector: "server");
+        var held = new JourneyMemoryReading(LiveHeapBytes: 155 * Mb, CommittedBytes: 358 * Mb, WorkingSetBytes: 6691 * Mb / 10, Collector: "server");
+        var reading = Silo(settled, held, held);
 
         Assert.Multiple(() =>
         {
-            Assert.That(silo1.Growth, Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes), "judged on its own warm-up, as before #6808");
-            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(silo1, region), Is.LessThan(ImportMemoryTests.WorkingSetCeilingBytes));
-            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(silo0, region), Is.LessThan(ImportMemoryTests.WorkingSetCeilingBytes));
+            Assert.That(reading.Growth, Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes), "the raw working set charges the commit");
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(reading), Is.EqualTo(35 * Mb));
         });
     }
 
     /// <summary>
-    /// A silo whose working set grows with the file adds the 150 MB the two files differ by above
-    /// the largest warm-up headroom in its region, and fails; so does every silo when each grows.
+    /// A process holding the file is charged all of it, whether it holds it on the managed heap
+    /// or in native buffers the collector does not see.
     /// </summary>
     [Test]
-    public void ChargedWorkingSetGrowth_working_set_growing_with_the_file_exceeds_the_ceiling()
+    public void ChargedWorkingSetGrowth_holding_the_file_exceeds_the_ceiling()
     {
-        var (silo0, silo1) = ShiftedRegion();
-        var grows = FileBytes - WarmUpBytes;
-        var leaking1 = silo1 with { HeldPeak = silo1.Baseline + (silo0.WarmUpPeak!.Value - silo0.Baseline) + grows };
-        var leaking0 = silo0 with { HeldPeak = silo0.WarmUpPeak!.Value + grows };
+        var settled = new JourneyMemoryReading(120 * Mb, 140 * Mb, 450 * Mb, "server");
+        var managed = new JourneyMemoryReading(120 * Mb + FileBytes, 140 * Mb + FileBytes, 450 * Mb + FileBytes, "server");
+        var native = new JourneyMemoryReading(120 * Mb, 140 * Mb, 450 * Mb + FileBytes, "server");
 
         Assert.Multiple(() =>
         {
-            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(leaking1, [silo0, leaking1]), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
-            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(leaking0, [leaking0, leaking1]), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
-            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(leaking1, [leaking0, leaking1]), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(Silo(settled, managed, managed)), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(Silo(settled, native, native)), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
         });
     }
 
-    /// <summary>The Explorer head is not a silo: it is not lent a silo's warm-up headroom.</summary>
+    /// <summary>A rise only one forced-collection reading caught is not held, and is not charged.</summary>
     [Test]
-    public void ChargedWorkingSetGrowth_process_outside_the_region_is_judged_on_its_own()
+    public void ChargedWorkingSetGrowth_a_single_reading_spike_is_not_charged()
     {
-        var (silo0, silo1) = ShiftedRegion();
-        var head = new WorkingSetGrowth("explorer", Baseline: 300 * Mb, Peak: 420 * Mb, Samples: 200) { HeldPeak = 420 * Mb, WarmUpPeak = 310 * Mb };
+        var settled = new JourneyMemoryReading(120 * Mb, 140 * Mb, 450 * Mb, "server");
+        var spike = new JourneyMemoryReading(120 * Mb, 140 * Mb, 450 * Mb + FileBytes, "server");
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(head, [silo0, silo1]), Is.EqualTo(head.Growth));
-            Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(head), Is.EqualTo(head.Growth));
-            Assert.That(head.Growth, Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
-        });
+        Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(Silo(settled, spike, settled)), Is.Zero);
     }
 
-    private static (WorkingSetGrowth Silo0, WorkingSetGrowth Silo1) ShiftedRegion() =>
-    (
-        new WorkingSetGrowth("west-silo-0", Baseline: 4556 * Mb / 10, Peak: 6301 * Mb / 10, Samples: 200) { HeldPeak = 6301 * Mb / 10, WarmUpPeak = 5818 * Mb / 10 },
-        new WorkingSetGrowth("west-silo-1", Baseline: 4305 * Mb / 10, Peak: 6529 * Mb / 10, Samples: 200) { HeldPeak = 6529 * Mb / 10, WarmUpPeak = 5498 * Mb / 10 });
+    /// <summary>A process whose net working set was never read fails rather than passing unjudged.</summary>
+    [Test]
+    public void ChargedWorkingSetGrowth_unread_net_working_set_fails()
+    {
+        var reading = new WorkingSetGrowth("west-silo-0", Baseline: 400 * Mb, Peak: 410 * Mb, Samples: 200) { HeldPeak = 410 * Mb };
+
+        Assert.That(ImportMemoryBudget.ChargedWorkingSetGrowth(reading), Is.GreaterThanOrEqualTo(ImportMemoryTests.WorkingSetCeilingBytes));
+    }
+
+    private static WorkingSetGrowth Silo(JourneyMemoryReading settled, params JourneyMemoryReading[] series)
+    {
+        var netBaseline = WorkingSetSampler.NetWorkingSet(settled);
+        var net = series.Select(WorkingSetSampler.NetWorkingSet).ToList();
+        var raw = series.Select(r => r.WorkingSetBytes).ToList();
+        return new WorkingSetGrowth("west-silo-1", Baseline: settled.WorkingSetBytes, Peak: raw.Max(), Samples: 200)
+        {
+            HeldPeak = WorkingSetSampler.HeldPeak(settled.WorkingSetBytes, raw),
+            NetBaseline = netBaseline,
+            NetPeak = Math.Max(netBaseline, net.Max()),
+            NetHeldPeak = WorkingSetSampler.HeldPeak(netBaseline, net),
+        };
+    }
 
     /// <summary>
     /// A recorded reading, in tenths of a megabyte as the job printed them. Only the warm-up's

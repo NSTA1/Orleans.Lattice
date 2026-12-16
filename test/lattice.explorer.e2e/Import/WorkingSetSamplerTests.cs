@@ -1,3 +1,5 @@
+using Orleans.Lattice.Explorer.EndToEnd.HostContract;
+
 namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Import;
 
 /// <summary>
@@ -165,6 +167,20 @@ public sealed class WorkingSetSamplerTests
             Assert.That(settles, Is.EqualTo(3));
             Assert.That(drained, Is.EqualTo(new[] { 243 * Mb }), "a heap that keeps state is still read as keeping it");
             Assert.That(settled, Is.EqualTo(new[] { 246 * Mb }), "the settled reading the in-flight bound uses is not changed");
+        });
+    }
+
+    /// <summary>
+    /// The net working set leaves out only committed memory above the live heap; a collector
+    /// reporting less committed than live leaves the working set whole.
+    /// </summary>
+    [Test]
+    public void NetWorkingSet_subtracts_only_committed_memory_above_the_live_heap()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(WorkingSetSampler.NetWorkingSet(new JourneyMemoryReading(100 * Mb, 300 * Mb, 500 * Mb, "server")), Is.EqualTo(300 * Mb));
+            Assert.That(WorkingSetSampler.NetWorkingSet(new JourneyMemoryReading(100 * Mb, 90 * Mb, 500 * Mb, "server")), Is.EqualTo(500 * Mb));
         });
     }
 }
