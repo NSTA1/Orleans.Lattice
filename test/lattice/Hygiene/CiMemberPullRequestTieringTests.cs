@@ -187,8 +187,8 @@ public sealed partial class CiMemberPullRequestTieringTests
                 .And.Contain("--max-legs \"$MAX_LEGS\""),
             "the matrix step must take its skipped tiers and leg cap from the tier-scope decision");
 
-        // The release gate runs before a package reaches NuGet, and is never a
-        // member pull request.
+        // The publish test legs run before a package reaches NuGet, and are
+        // never a member pull request.
         Assert.That(
             Read(PublishWorkflow),
             Does.Not.Contain("--skip-tiers"),

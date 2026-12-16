@@ -1276,7 +1276,8 @@ exhaustive shards run, a module whose fingerprint has a trusted verdict receipt
 does not run again (see `spec/README.md`, CI decision); release lines never use
 receipts.
 `Publish` verifies that the exact tag SHA has a successful release-line
-`build-and-test` run before it can publish, so its per-package test matrix can
+`build-and-test` run, and a successful `Durable active-active release gate` job
+in that run (#6849), before it can publish, so its per-package test matrix can
 skip repeating TLC. `docs/lattice/formal-verification-pipeline.md` describes every
 lane that runs formal checks, with diagrams.
 

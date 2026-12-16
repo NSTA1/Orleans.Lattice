@@ -2289,11 +2289,13 @@ jobs:
     # lane at all: it has no src/ counterpart, so select-test-packages.sh -
     # which discovered packages only from src/* - left it owned by no package
     # and it was never planned onto a leg. Its only execution site was the
-    # post-merge release gate in publish.yml, which is why epic #2368 could
+    # post-merge release gate (then in publish.yml), which is why epic #2368 could
     # rework WAL cursor durability and merge fully green while the one suite
     # exercising sender-restart cursor behaviour never ran on it. It now reaches
-    # a leg via the TEST_ONLY_PACKAGES allow-list in select-test-packages.sh;
-    # publish.yml keeps its gate as a post-merge backstop.
+    # a leg via the TEST_ONLY_PACKAGES allow-list in select-test-packages.sh.
+    # The post-merge backstop is the `release-gate` job below, which runs once
+    # per release-line commit and which publish.yml verifies rather than
+    # re-running per package tag (#6849).
     #
     # The non-zero executed-test assertion that keeps this lane honest lives in
     # summarise-test-legs.py's vacuity check, invoked by the aggregate step of
@@ -2778,6 +2780,71 @@ jobs:
             **/text-gates.trx
           retention-days: 7
           if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
+  # RELEASE GATE (#6849). The durable active-active suite in
+  # test/lattice.integration is a release-wide gate: it spans core, replication
+  # and Azure WAL concerns rather than belonging to one package. It used to run
+  # inside publish.yml, once per package tag, so a release wave of N packages
+  # paid for the same suite N times on the same commit. It now runs here,
+  # exactly once per release-line push, and every publish.yml run verifies that
+  # this job succeeded on the tag's exact SHA (in the same run as
+  # `build-and-test`) instead of running it again. A tag whose SHA has no
+  # successful gate does not publish.
+  #
+  # The job NAME is the contract publish.yml's `verify-release-ci` matches on;
+  # rename the two together.
+  #
+  # `needs: plan` with no status function keeps the implicit success(), so the
+  # gate inherits `plan`'s skip on any push that is not evaluated in full.
+  # ---------------------------------------------------------------------------
+  release-gate:
+    name: Durable active-active release gate
+    needs: plan
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    services:
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite:3.36.0
+        ports:
+          - 10000:10000
+          - 10001:10001
+          - 10002:10002
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore test/lattice.integration/Orleans.Lattice.Integration.Tests.csproj
+
+      - name: Build durable active-active release gate
+        run: dotnet build test/lattice.integration/Orleans.Lattice.Integration.Tests.csproj --no-restore --configuration Release
+
+      # Ensure Azurite is accepting connections before the
+      # AzureStorageEmulator tests run (they self-skip on a connection failure).
+      - name: Wait for Azurite
+        run: |
+          for port in 10000 10001 10002; do
+            for i in $(seq 1 30); do
+              if (echo > "/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
+                echo "Azurite port ${port} ready"; break
+              fi
+              if [ "$i" -eq 30 ]; then echo "::error::Azurite port ${port} not ready after 30s"; exit 1; fi
+              sleep 1
+            done
+          done
+
+      - name: Test durable active-active release gate
+        run: dotnet test test/lattice.integration/Orleans.Lattice.Integration.Tests.csproj --no-build --configuration Release --filter "TestCategory=AzureStorageEmulator&TestCategory!=Chaos" --blame-hang --blame-hang-timeout 10m --blame-hang-dump-type full
 
   # ---------------------------------------------------------------------------
   # THE REQUIRED CHECK.
