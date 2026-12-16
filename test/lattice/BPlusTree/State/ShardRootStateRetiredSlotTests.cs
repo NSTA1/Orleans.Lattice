@@ -24,7 +24,7 @@ public sealed class ShardRootStateRetiredSlotTests
             State = new LegacyShardRootState { IsDeleted = true, IsPurged = false, BootstrapReadFenced = true, LeafClearsBegun = true },
         });
 
-        var current = serializer.Deserialize<CurrentHolder>(bytes);
+        var current = serializer.Deserialize<CurrentHolder>(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

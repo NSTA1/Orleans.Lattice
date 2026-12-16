@@ -164,6 +164,18 @@
                                 }
                             </LtColumn>
                         </ChildContent>
+                        <CompactRow Context="member">
+                            <LtCompactRow Mono="true">
+                                <Primary>@DataKeysPanel.Clip(member.Key)</Primary>
+                                <Secondary>@(member.Tree is { } tree ? tree.DisplayName : "A tree you cannot see")</Secondary>
+                            </LtCompactRow>
+                        </CompactRow>
+                        <DetailActions Context="member">
+                            @if (member.Tree is { } tree)
+                            {
+                                <a class="lt-btn" href="@Workspace.Href(tree.Address.WithQuery(ExplorerAddress.KeyQuery, member.Key))">Open entry</a>
+                            }
+                        </DetailActions>
                         <EmptyContent><span>No key carries this tag.</span></EmptyContent>
                     </LtTable>
                     @if (_membersContinuation is not null)

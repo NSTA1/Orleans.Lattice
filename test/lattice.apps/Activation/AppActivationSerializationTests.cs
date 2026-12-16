@@ -42,7 +42,7 @@ public sealed class AppActivationSerializationTests
         using var _ = services;
         var source = Outcome();
 
-        var copy = serializer.Deserialize<AppActivationOutcome>(serializer.SerializeToArray(source));
+        var copy = serializer.Deserialize<AppActivationOutcome>(serializer.SerializeToArray(source)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.Tenant, Is.EqualTo(source.Tenant));
         Assert.That(copy.Slug, Is.EqualTo(source.Slug));
@@ -74,7 +74,7 @@ public sealed class AppActivationSerializationTests
             },
         };
 
-        var copy = serializer.Deserialize<AppActivationStatus>(serializer.SerializeToArray(source));
+        var copy = serializer.Deserialize<AppActivationStatus>(serializer.SerializeToArray(source)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.Tenant, Is.EqualTo(source.Tenant));
         Assert.That(copy.Slug, Is.EqualTo(source.Slug));
@@ -91,7 +91,7 @@ public sealed class AppActivationSerializationTests
         using var _ = services;
         var source = new AppActivationStatus { Tenant = TenantId.Default, Slug = AppSlug.Parse("notes"), LastOutcome = Outcome() };
 
-        var copy = serializer.Deserialize<AppActivationStatus>(serializer.SerializeToArray(source));
+        var copy = serializer.Deserialize<AppActivationStatus>(serializer.SerializeToArray(source)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.AppliedManifest, Is.Null);
         Assert.That(copy.ReplicationTrees, Is.Empty);

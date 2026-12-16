@@ -17,10 +17,31 @@ internal sealed class AccessForAppsPage(ShellPage shell)
 
     private ILocator Content => shell.Content;
 
-    /// <summary>The rules table's rows owned by the app <paramref name="slug"/>.</summary>
+    /// <summary>
+    /// The rules table's rows owned by the app <paramref name="slug"/>: on a desktop those whose
+    /// owner links to the app; on a phone, where a list row carries no link, those whose rule id
+    /// starts with the app's owned prefix <c>app:{slug}:</c>.
+    /// </summary>
     /// <param name="slug">The app slug.</param>
     public ILocator AppRuleRows(string slug) =>
-        Content.Locator("table tbody tr").Filter(new() { Has = Page.GetByRole(AriaRole.Link, new() { Name = $"app {slug}", Exact = true }) });
+        Content.Locator("table tbody tr").Filter(new() { Has = Page.GetByRole(AriaRole.Link, new() { Name = $"app {slug}", Exact = true }) })
+            .Or(Content.Locator(".lt-table-list__row").Filter(new()
+            {
+                Has = Page.Locator(".lt-compact-row__primary", new() { HasTextRegex = new Regex("^\\s*app:" + Regex.Escape(slug) + ":") }),
+            }));
+
+    /// <summary>The details dialog a compact rule row opens.</summary>
+    private ILocator RuleDialog => Page.GetByRole(AriaRole.Dialog).Filter(new() { Has = Page.GetByRole(AriaRole.Link, new() { Name = "Open rule", Exact = true }) });
+
+    /// <summary>Opens the details dialog of the first compact row <paramref name="slug"/> owns.</summary>
+    /// <param name="slug">The app slug.</param>
+    private async Task<ILocator> OpenFirstCompactRuleAsync(string slug)
+    {
+        await shell.DismissToastsAsync();
+        await AppRuleRows(slug).First.GetByRole(AriaRole.Button).First.ClickAsync();
+        await Expect(RuleDialog).ToBeVisibleAsync();
+        return RuleDialog;
+    }
 
     /// <summary>
     /// Opens the rules list filtered to app-owned rules and asserts <paramref name="slug"/>'s are
@@ -35,7 +56,16 @@ internal sealed class AccessForAppsPage(ShellPage shell)
         {
             await shell.GotoAsync("/access/rules");
             await shell.ExpectHeadingAsync("Access");
-            await Content.GetByRole(AriaRole.Group, new() { Name = "Show", Exact = true }).GetByRole(AriaRole.Button, new() { Name = "App-owned", Exact = true }).ClickAsync();
+            if (await shell.IsCompactAsync())
+            {
+                // Below the compact breakpoint the filter's button group is a Show select.
+                await Content.GetByLabel("Show", new() { Exact = true }).SelectOptionAsync(new SelectOptionValue { Label = "App-owned" });
+            }
+            else
+            {
+                await Content.GetByRole(AriaRole.Group, new() { Name = "Show", Exact = true }).GetByRole(AriaRole.Button, new() { Name = "App-owned", Exact = true }).ClickAsync();
+            }
+
             var more = Content.GetByRole(AriaRole.Button, new() { Name = "Load more rules", Exact = true });
             for (var page = 0; page < 5 && await rows.CountAsync() == 0 && await more.IsVisibleAsync(); page++)
             {
@@ -54,8 +84,20 @@ internal sealed class AccessForAppsPage(ShellPage shell)
             }
         }
 
-        var owners = rows.GetByRole(AriaRole.Link, new() { Name = $"app {slug}", Exact = true });
-        await Expect(owners.First).ToHaveAttributeAsync("href", new Regex($"/apps/{Regex.Escape(slug)}/roles$"));
+        if (await shell.IsCompactAsync())
+        {
+            // A compact row names no owner: its details dialog does, as every column's value.
+            var dialog = await OpenFirstCompactRuleAsync(slug);
+            await Expect(dialog.GetByRole(AriaRole.Link, new() { Name = $"app {slug}", Exact = true })).ToHaveAttributeAsync("href", new Regex($"/apps/{Regex.Escape(slug)}/roles$"));
+            await Page.Keyboard.PressAsync("Escape");
+            await Expect(RuleDialog).ToHaveCountAsync(0);
+        }
+        else
+        {
+            var owners = rows.GetByRole(AriaRole.Link, new() { Name = $"app {slug}", Exact = true });
+            await Expect(owners.First).ToHaveAttributeAsync("href", new Regex($"/apps/{Regex.Escape(slug)}/roles$"));
+        }
+
         Coverage.Hit("route:/access/rules");
         Coverage.Hit("subroute:access/rules");
     }
@@ -64,7 +106,16 @@ internal sealed class AccessForAppsPage(ShellPage shell)
     /// <param name="slug">The app slug.</param>
     public async Task OpenAppOwnedRuleAsync(string slug)
     {
-        await AppRuleRows(slug).First.Locator("a").First.ClickAsync();
+        if (await shell.IsCompactAsync())
+        {
+            var dialog = await OpenFirstCompactRuleAsync(slug);
+            await dialog.GetByRole(AriaRole.Link, new() { Name = "Open rule", Exact = true }).ClickAsync();
+        }
+        else
+        {
+            await AppRuleRows(slug).First.Locator("a").First.ClickAsync();
+        }
+
         var notice = Content.Locator("[data-lt-app-owned=true]");
         await Expect(notice).ToContainTextAsync("This rule is owned by");
         await Expect(notice).ToContainTextAsync("so it is read-only here");
@@ -112,5 +163,5 @@ internal sealed class AccessForAppsPage(ShellPage shell)
     }
 
     /// <summary>The rows of the direct members table.</summary>
-    public ILocator DirectMembers => Content.Locator("section[aria-labelledby=lt-access-group-members] table tbody tr");
+    public ILocator DirectMembers => Content.Locator("section[aria-labelledby=lt-access-group-members]").Locator("table tbody tr, li.lt-table-list__row");
 }

@@ -112,6 +112,12 @@ else
                     <LtButton Variant="LtButtonVariant.Quiet" Disabled="@(_exporting is not null)" OnClick="() => ExportAsync(context.ArtifactId)" aria-label="@("Export artifact " + context.ArtifactId)">@(_exporting == context.ArtifactId ? "Exporting" : "Export")</LtButton>
                 </LtColumn>
             </ChildContent>
+            <CompactRow>
+                <LtCompactRow Mono="true">
+                    <Primary>@context.ArtifactId</Primary>
+                    <Secondary>@BackupsFormat.Bytes(context.ByteLength) - @context.ChunkCount chunks</Secondary>
+                </LtCompactRow>
+            </CompactRow>
             <DetailActions>
                 <LtButton Disabled="@(_exporting is not null)" OnClick="() => ExportAsync(context.ArtifactId)">Export artifact</LtButton>
             </DetailActions>

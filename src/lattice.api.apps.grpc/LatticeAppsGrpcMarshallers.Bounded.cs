@@ -38,14 +38,14 @@ internal static partial class LatticeAppsGrpcMarshallers
                 if (sequence.Length > maxMessageBytes)
                     throw TooLarge();
                 if (sequence.IsSingleSegment)
-                    return serializer.Deserialize(sequence.First.Span);
+                    return serializer.Deserialize(sequence.First.Span) ?? throw new InvalidOperationException("The gRPC message payload deserialized to null.");
 
                 var length = (int)sequence.Length;
                 var buffer = ArrayPool<byte>.Shared.Rent(length);
                 try
                 {
                     sequence.CopyTo(buffer);
-                    return serializer.Deserialize(buffer.AsSpan(0, length));
+                    return serializer.Deserialize(buffer.AsSpan(0, length)) ?? throw new InvalidOperationException("The gRPC message payload deserialized to null.");
                 }
                 finally
                 {

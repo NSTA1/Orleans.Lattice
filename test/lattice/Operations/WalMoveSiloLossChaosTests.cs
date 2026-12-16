@@ -67,7 +67,7 @@ public sealed class WalMoveSiloLossChaosTests
 
         var secondary = _cluster.SecondarySilos[0];
         var runner = ((InProcessSiloHandle)secondary).SiloHost.Services.GetRequiredService<LatticeOperationRunner>();
-        var survivor = ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services.GetRequiredService<LatticeOperationRunner>();
+        var survivor = ((_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.")).GetRequiredService<LatticeOperationRunner>();
         var operationId = LatticeOperationKey.NewId();
         var ticket = LatticeOperationTicket.For("default", operationId);
         var grainFactory = ((InProcessSiloHandle)secondary).SiloHost.Services.GetRequiredService<IGrainFactory>();

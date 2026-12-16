@@ -33,8 +33,8 @@ public sealed class TreeRoutingFloorRowRoundTripTests
         var row = new TreeRoutingFloorState { Floors = { ["s0"] = 17, ["t0"] = 4 } };
 
         var payload = binary.Serialize(row);
-        var fromBinary = binary.Deserialize<TreeRoutingFloorState>(payload);
-        var fromJson = json.Deserialize<TreeRoutingFloorState>(json.Serialize(row));
+        var fromBinary = binary.Deserialize<TreeRoutingFloorState>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
+        var fromJson = json.Deserialize<TreeRoutingFloorState>(json.Serialize(row)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -42,7 +42,7 @@ public sealed class TreeRoutingFloorRowRoundTripTests
                 "the floor is marked ILatticeBinaryPersistedState, so it is written in binary");
             Assert.That(fromBinary.Floors, Is.EquivalentTo(row.Floors));
             Assert.That(fromJson.Floors, Is.EquivalentTo(row.Floors));
-            Assert.That(json.Deserialize<TreeRoutingFloorState>(json.Serialize(new TreeRoutingFloorState())).Floors, Is.Empty);
+            Assert.That((json.Deserialize<TreeRoutingFloorState>(json.Serialize(new TreeRoutingFloorState())) ?? throw new InvalidOperationException("Round-trip produced null.")).Floors, Is.Empty);
         });
     }
 }

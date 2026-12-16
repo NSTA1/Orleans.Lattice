@@ -155,7 +155,7 @@ public sealed class RepoContextPortabilityRoundTripTests
         var countAfterThird = await target.CountAsync(TestContext.CurrentContext.CancellationToken);
         var bytesAfterThird = await target.GetAsync(
             RepoContextKeys.File("acme", "src/file01.cs"), TestContext.CurrentContext.CancellationToken);
-        var converged = serializer.Deserialize<FileNode>(bytesAfterThird!);
+        var converged = serializer.Deserialize<FileNode>(bytesAfterThird!) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

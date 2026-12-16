@@ -136,7 +136,7 @@ public sealed class EntryRecordEqualityTests
 
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<EntryRecord>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(record));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(record)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

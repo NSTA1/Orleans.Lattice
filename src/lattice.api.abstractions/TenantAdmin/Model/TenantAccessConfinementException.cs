@@ -63,5 +63,5 @@ public sealed class TenantAccessConfinementException : ArgumentException, ILatti
 internal sealed class TenantAccessConfinementExceptionCopier : IDeepCopier<TenantAccessConfinementException>
 {
     /// <inheritdoc />
-    public TenantAccessConfinementException DeepCopy(TenantAccessConfinementException input, CopyContext context) => input;
+    public TenantAccessConfinementException? DeepCopy(TenantAccessConfinementException? input, CopyContext context) => input;
 }

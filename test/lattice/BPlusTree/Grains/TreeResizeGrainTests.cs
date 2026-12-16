@@ -283,7 +283,7 @@ public partial class TreeResizeGrainTests
         var (grain, _, reminderRegistry, _, _) = CreateGrain();
         var mockReminder = Substitute.For<IGrainReminder>();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "resize-keepalive")
-            .Returns(Task.FromResult(mockReminder));
+            .Returns(Task.FromResult<IGrainReminder?>(mockReminder));
 
         await grain.CompleteResizeAsync();
 
@@ -479,6 +479,6 @@ public partial class TreeResizeGrainTests
     private static void SetupKeepalive(IReminderRegistry reminderRegistry)
     {
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "resize-keepalive")
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
     }
 }

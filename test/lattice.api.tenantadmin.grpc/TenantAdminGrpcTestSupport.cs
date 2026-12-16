@@ -574,7 +574,7 @@ internal sealed class LoopbackCallInvoker(LatticeTenantAdminGrpcServiceBase serv
     private T RoundTrip<T>(T value)
     {
         var serializer = serializers.GetRequiredService<Serializer<T>>();
-        return serializer.Deserialize(serializer.SerializeToArray(value));
+        return serializer.Deserialize(serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
     }
 
     public override TResponse BlockingUnaryCall<TRequest, TResponse>(

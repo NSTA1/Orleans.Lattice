@@ -42,7 +42,7 @@ public partial class SagaWriteFenceGrainTests
         context.GrainId.Returns(GrainId.Create("saga-write-fence", SagaId));
         var reminders = Substitute.For<IReminderRegistry>();
         reminders.GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
 
         // The pinned count stays 2 throughout: the defect was trusting it.
         var shardCounts = Substitute.For<IShardCountProvider>();

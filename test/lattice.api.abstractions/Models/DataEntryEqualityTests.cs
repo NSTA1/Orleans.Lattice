@@ -80,7 +80,7 @@ public sealed class DataEntryEqualityTests
 
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<DataEntry>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(entry));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(entry)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

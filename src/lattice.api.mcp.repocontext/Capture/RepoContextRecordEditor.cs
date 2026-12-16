@@ -84,7 +84,7 @@ internal static class RepoContextRecordEditor
         IReadOnlyList<string>? addTags, IReadOnlyList<string>? removeTags,
         HybridLogicalClock clock, Serializer serializer)
     {
-        var current = serializer.Deserialize<RepoNode>(existing);
+        var current = serializer.DeserializeRequired<RepoNode>(existing);
         var delta = new RepoNode { RepoId = key.RepoId };
         var updated = 0;
         foreach (var (name, value) in Enumerate(fields))
@@ -110,7 +110,7 @@ internal static class RepoContextRecordEditor
         IReadOnlyList<string>? addTags, IReadOnlyList<string>? removeTags,
         HybridLogicalClock clock, Serializer serializer)
     {
-        var current = serializer.Deserialize<PackageNode>(existing);
+        var current = serializer.DeserializeRequired<PackageNode>(existing);
         var delta = new PackageNode { RepoId = key.RepoId, Path = key.Path ?? string.Empty };
         var updated = 0;
         foreach (var (name, value) in Enumerate(fields))
@@ -136,7 +136,7 @@ internal static class RepoContextRecordEditor
         IReadOnlyList<string>? addTags, IReadOnlyList<string>? removeTags,
         HybridLogicalClock clock, Serializer serializer)
     {
-        var current = serializer.Deserialize<FileNode>(existing);
+        var current = serializer.DeserializeRequired<FileNode>(existing);
         var delta = new FileNode { RepoId = key.RepoId, Path = key.Path ?? string.Empty };
         var updated = 0;
         foreach (var (name, value) in Enumerate(fields))
@@ -163,7 +163,7 @@ internal static class RepoContextRecordEditor
         IReadOnlyList<string>? addTags, IReadOnlyList<string>? removeTags,
         HybridLogicalClock clock, Serializer serializer)
     {
-        var current = serializer.Deserialize<SymbolRecord>(existing);
+        var current = serializer.DeserializeRequired<SymbolRecord>(existing);
         var delta = new SymbolRecord { RepoId = key.RepoId, FullyQualifiedName = key.FullyQualifiedName ?? string.Empty };
         var updated = 0;
         foreach (var (name, value) in Enumerate(fields))
@@ -194,7 +194,7 @@ internal static class RepoContextRecordEditor
         IReadOnlyDictionary<string, string>? capturedLinkDigests,
         HybridLogicalClock clock, Serializer serializer)
     {
-        var current = serializer.Deserialize<MemoryRecord>(existing);
+        var current = serializer.DeserializeRequired<MemoryRecord>(existing);
         var delta = new MemoryRecord { RepoId = key.RepoId, Topic = key.Topic ?? string.Empty, Id = key.Id ?? string.Empty };
         var updated = 0;
         foreach (var (name, value) in Enumerate(fields))

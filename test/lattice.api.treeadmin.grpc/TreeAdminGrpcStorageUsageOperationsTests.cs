@@ -157,7 +157,7 @@ public sealed class TreeAdminGrpcStorageUsageOperationsTests
             Assert.That(serializer.Deserialize<TreeAdminStorageUsageRefreshRequest>(serializer.SerializeToArray(start)), Is.EqualTo(start));
             Assert.That(serializer.Deserialize<TreeAdminStorageUsageOperationRequest>(serializer.SerializeToArray(request)), Is.EqualTo(request));
             Assert.That(
-                serializer.Deserialize<TreeAdminStorageUsageOperationStatusResponse>(serializer.SerializeToArray(response)).Status!.TotalUnits,
+                (serializer.Deserialize<TreeAdminStorageUsageOperationStatusResponse>(serializer.SerializeToArray(response)) ?? throw new InvalidOperationException("Round-trip produced null.")).Status!.TotalUnits,
                 Is.EqualTo(5));
         });
     }

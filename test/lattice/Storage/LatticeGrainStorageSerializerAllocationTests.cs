@@ -72,7 +72,7 @@ public sealed class LatticeGrainStorageSerializerAllocationTests
     /// </summary>
     private sealed class ThrowingFallbackSerializer : IGrainStorageSerializer
     {
-        public BinaryData Serialize<T>(T value)
+        public BinaryData Serialize<T>(T? value)
             => throw new InvalidOperationException(
                 $"{typeof(T)} was routed to the fallback serializer, so it is not marked "
                 + "ILatticeBinaryPersistedState and this fixture is not measuring the binary path.");
@@ -175,7 +175,7 @@ public sealed class LatticeGrainStorageSerializerAllocationTests
         var sut = this.CreateSerializer();
         var blob = BuildBlob(rowCount: 4, valueBytes: 256 * 1024);
 
-        var round = sut.Deserialize<LeafSnapshotBlob>(sut.Serialize(blob));
+        var round = sut.Deserialize<LeafSnapshotBlob>(sut.Serialize(blob)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

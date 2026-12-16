@@ -49,7 +49,7 @@ public sealed class RepoContextRecordEditorStructuralPatchTests
             },
             ticks: 100);
 
-        var merged = Serializer.Deserialize<RepoNode>(result.Merged);
+        var merged = Serializer.Deserialize<RepoNode>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.Multiple(() =>
         {
             Assert.That(result.FieldsUpdated, Is.EqualTo(3));
@@ -86,7 +86,7 @@ public sealed class RepoContextRecordEditorStructuralPatchTests
             },
             ticks: 100);
 
-        var merged = Serializer.Deserialize<PackageNode>(result.Merged);
+        var merged = Serializer.Deserialize<PackageNode>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.Multiple(() =>
         {
             Assert.That(result.FieldsUpdated, Is.EqualTo(3));
@@ -126,7 +126,7 @@ public sealed class RepoContextRecordEditorStructuralPatchTests
             },
             ticks: 100);
 
-        var merged = Serializer.Deserialize<SymbolRecord>(result.Merged);
+        var merged = Serializer.Deserialize<SymbolRecord>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.Multiple(() =>
         {
             Assert.That(result.FieldsUpdated, Is.EqualTo(5));
@@ -159,7 +159,7 @@ public sealed class RepoContextRecordEditorStructuralPatchTests
         var result = Patch(
             key, existing, new Dictionary<string, string> { ["lastIngested"] = "2024-03-03" }, ticks: 100);
 
-        var merged = Serializer.Deserialize<FileNode>(result.Merged);
+        var merged = Serializer.Deserialize<FileNode>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(RepoContextValues.ReadString(merged.LastIngested), Is.EqualTo("2024-03-03"));
     }
 }

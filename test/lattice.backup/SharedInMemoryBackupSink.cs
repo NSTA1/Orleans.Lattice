@@ -161,7 +161,7 @@ public sealed class SharedInMemoryBackupSink : ILatticeBackupSink
             cancellationToken.ThrowIfCancellationRequested();
             if (_store.Manifests.TryGetValue(id, out var bytes))
             {
-                yield return _serializer.Deserialize<BackupManifest>(bytes);
+                yield return _serializer.Deserialize<BackupManifest>(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
             }
         }
 
@@ -195,7 +195,7 @@ public sealed class SharedInMemoryBackupSink : ILatticeBackupSink
             return Task.FromResult(new BackupSinkResolution(backupId, manifestPresent: false, Array.Empty<string>()));
         }
 
-        var manifest = _serializer.Deserialize<BackupManifest>(bytes);
+        var manifest = _serializer.Deserialize<BackupManifest>(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
         var missing = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var descriptor in manifest.ContentDescriptors)

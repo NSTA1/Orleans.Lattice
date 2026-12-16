@@ -111,7 +111,7 @@ internal sealed class RepoContextGraphService
             };
         }
 
-        var node = _serializer.Deserialize<FileNode>(nodeBytes);
+        var node = _serializer.DeserializeRequired<FileNode>(nodeBytes);
         var tokenCount = await FullReadTokenCountAsync(repoId, path, node, cancellationToken).ConfigureAwait(false);
 
         var declared = DeclaredSymbolNames.Decode(RepoContextValues.ReadString(node.DeclaredSymbols));
@@ -127,7 +127,7 @@ internal sealed class RepoContextGraphService
                 continue;
             }
 
-            var record = _serializer.Deserialize<SymbolRecord>(recordBytes);
+            var record = _serializer.DeserializeRequired<SymbolRecord>(recordBytes);
             symbols.Add(new RepoContextOutlineSymbol
             {
                 FullyQualifiedName = fqName,
@@ -382,7 +382,7 @@ internal sealed class RepoContextGraphService
             };
         }
 
-        var node = _serializer.Deserialize<FileNode>(nodeBytes);
+        var node = _serializer.DeserializeRequired<FileNode>(nodeBytes);
         var declared = DeclaredSymbolNames.Decode(RepoContextValues.ReadString(node.DeclaredSymbols));
         var ownFqNames = new HashSet<string>(declared, StringComparer.Ordinal);
 
@@ -398,7 +398,7 @@ internal sealed class RepoContextGraphService
                 .ConfigureAwait(false);
             if (recordBytes is not null)
             {
-                var record = _serializer.Deserialize<SymbolRecord>(recordBytes);
+                var record = _serializer.DeserializeRequired<SymbolRecord>(recordBytes);
                 foreach (var reference in record.References.Elements())
                 {
                     imports.Add(Encoding.UTF8.GetString(reference));
@@ -427,7 +427,7 @@ internal sealed class RepoContextGraphService
                 continue;
             }
 
-            var xref = _serializer.Deserialize<CrossReferenceNode>(xrefBytes);
+            var xref = _serializer.DeserializeRequired<CrossReferenceNode>(xrefBytes);
 
             foreach (var referrer in xref.Referrers.Elements())
             {
@@ -498,7 +498,7 @@ internal sealed class RepoContextGraphService
             return null;
         }
 
-        var text = RepoContextValues.ReadString(_serializer.Deserialize<ContentRecord>(contentBytes).Text);
+        var text = RepoContextValues.ReadString(_serializer.DeserializeRequired<ContentRecord>(contentBytes).Text);
         return text is null ? null : _tokenCounter.CountTokens(text);
     }
 
@@ -544,7 +544,7 @@ internal sealed class RepoContextGraphService
                 continue;
             }
 
-            var xref = _serializer.Deserialize<CrossReferenceNode>(xrefBytes);
+            var xref = _serializer.DeserializeRequired<CrossReferenceNode>(xrefBytes);
             foreach (var referrer in xref.Referrers.Elements())
             {
                 var referrerFq = Encoding.UTF8.GetString(referrer);
@@ -593,7 +593,7 @@ internal sealed class RepoContextGraphService
             .ConfigureAwait(false);
         if (recordBytes is not null)
         {
-            var record = _serializer.Deserialize<SymbolRecord>(recordBytes);
+            var record = _serializer.DeserializeRequired<SymbolRecord>(recordBytes);
             file = RepoContextValues.ReadString(record.FilePath);
             if (file is null)
             {
@@ -629,7 +629,7 @@ internal sealed class RepoContextGraphService
                 continue;
             }
 
-            var node = _serializer.Deserialize<FileNode>(entry.Value);
+            var node = _serializer.DeserializeRequired<FileNode>(entry.Value);
             var digest = RepoContextValues.ReadString(node.Digest);
             if (digest is not null)
             {

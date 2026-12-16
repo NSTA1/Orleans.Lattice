@@ -43,7 +43,7 @@ public sealed class RepoContextRecordEditorTests
             new Dictionary<string, string> { ["language"] = "csharp", ["digest"] = "abc" },
             addTags: null, removeTags: null, addLinks: null, removeLinks: null, Clock(100), Serializer);
 
-        var merged = Serializer.Deserialize<FileNode>(result.Merged);
+        var merged = Serializer.Deserialize<FileNode>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.Multiple(() =>
         {
             Assert.That(result.FieldsUpdated, Is.EqualTo(2));
@@ -63,7 +63,7 @@ public sealed class RepoContextRecordEditorTests
             new Dictionary<string, string> { ["sizeBytes"] = "4096" },
             addTags: null, removeTags: null, addLinks: null, removeLinks: null, Clock(100), Serializer);
 
-        var merged = Serializer.Deserialize<FileNode>(result.Merged);
+        var merged = Serializer.Deserialize<FileNode>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(RepoContextValues.ReadInt64(merged.SizeBytes), Is.EqualTo(4096));
     }
 
@@ -111,7 +111,7 @@ public sealed class RepoContextRecordEditorTests
             addLinks: null, removeLinks: null,
             Clock(100), Serializer);
 
-        var merged = Serializer.Deserialize<MemoryRecord>(result.Merged);
+        var merged = Serializer.Deserialize<MemoryRecord>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.Multiple(() =>
         {
             Assert.That(result.TagsAdded, Is.EqualTo(2));
@@ -154,8 +154,8 @@ public sealed class RepoContextRecordEditorTests
             key, late.Merged, new Dictionary<string, string> { ["language"] = "csharp" },
             null, null, null, null, Clock(100), Serializer);
 
-        var forwardLanguage = RepoContextValues.ReadString(Serializer.Deserialize<FileNode>(forward.Merged).Language);
-        var backwardLanguage = RepoContextValues.ReadString(Serializer.Deserialize<FileNode>(backward.Merged).Language);
+        var forwardLanguage = RepoContextValues.ReadString((Serializer.Deserialize<FileNode>(forward.Merged) ?? throw new InvalidOperationException("Round-trip produced null.")).Language);
+        var backwardLanguage = RepoContextValues.ReadString((Serializer.Deserialize<FileNode>(backward.Merged) ?? throw new InvalidOperationException("Round-trip produced null.")).Language);
         Assert.Multiple(() =>
         {
             Assert.That(forwardLanguage, Is.EqualTo("fsharp"));
@@ -263,7 +263,7 @@ public sealed class RepoContextRecordEditorTests
             addLinks: new Dictionary<string, IReadOnlyList<string>> { ["narrower"] = new[] { target } },
             removeLinks: null, Clock(100), Serializer);
 
-        var merged = Serializer.Deserialize<MemoryRecord>(result.Merged);
+        var merged = Serializer.Deserialize<MemoryRecord>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.Multiple(() =>
         {
             Assert.That(result.LinksAdded, Is.EqualTo(1));
@@ -425,7 +425,7 @@ public sealed class RepoContextRecordEditorTests
             removeLinks: null, Clock(100), Serializer,
             capturedLinkDigests: new Dictionary<string, string> { [target] = "abc123" });
 
-        var merged = Serializer.Deserialize<MemoryRecord>(result.Merged);
+        var merged = Serializer.Deserialize<MemoryRecord>(result.Merged) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(RepoContextValues.ReadString(merged.LinkDigests.Get(target)!), Is.EqualTo("abc123"));
     }
 }

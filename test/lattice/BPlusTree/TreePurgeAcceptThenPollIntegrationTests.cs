@@ -57,7 +57,7 @@ public sealed class TreePurgeAcceptThenPollIntegrationTests
         _cluster = builder.Build();
         await _cluster.DeployAsync();
 
-        var services = ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+        var services = (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
         _siloGrains = services.GetRequiredService<IGrainFactory>();
         _siloTimeout = SiloResponseTimeout.Resolve(services);
         Assert.That(_siloTimeout.Current, Is.EqualTo(ResponseTimeout), "precondition: the silo starts at the short timeout");

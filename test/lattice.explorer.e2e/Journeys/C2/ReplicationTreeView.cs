@@ -32,7 +32,8 @@ internal sealed partial class ReplicationTreeView(PersonaSession session)
           for (const row of document.querySelectorAll('main#lt-shell-content li, main#lt-shell-content [role=row]')) {
             const text = row.textContent.replace(/\s+/g, ' ').trim();
             if (text.includes(lead + peer + ' - ')) {
-              const health = (text.match(/\b(Healthy|Lagging|Stalled|Unknown)\b/) ?? [''])[0];
+              const pill = row.querySelector('.lt-pill__text');
+              const health = pill ? pill.textContent.replace(/\s+/g, ' ').trim() : ((text.match(/(Healthy|Lagging|Stalled|Unknown)/) ?? [''])[0]);
               const behind = text.includes('Caught up') ? '0' : ((text.match(/([\d,]+) entr/) ?? ['', ''])[1]);
               return { health, behind, stall: '', errors: '', text };
             }
@@ -50,7 +51,20 @@ internal sealed partial class ReplicationTreeView(PersonaSession session)
         await session.Shell.GoToAreaAsync("replication");
         await Content.GetByRole(AriaRole.Link, new() { Name = "Enrolled trees", Exact = true }).ClickAsync();
         await Expect(session.Page).ToHaveURLAsync(new Regex("/replication/trees(\\?|$)"), new() { Timeout = 30_000 });
-        await Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }).First.ClickAsync();
+        if (await session.Shell.IsCompactAsync())
+        {
+            var row = Content.Locator(".lt-table-list li.lt-table-list__row").Filter(new()
+            {
+                Has = session.Page.Locator(".lt-compact-row__primary", new() { HasTextRegex = new Regex($"^{Regex.Escape(tree)}$") }),
+            });
+            var sheet = await Journeys.A7.ReplicationTables.OpenDetailAsync(row.First);
+            await sheet.Locator(".lt-dialog__actions").GetByRole(AriaRole.Link, new() { Name = "Open tree", Exact = true }).First.ClickAsync();
+        }
+        else
+        {
+            await Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }).First.ClickAsync();
+        }
+
         await Expect(session.Page).ToHaveURLAsync(new Regex($"/replication/trees/{Regex.Escape(tree)}(\\?|$)"), new() { Timeout = 30_000 });
     }
 

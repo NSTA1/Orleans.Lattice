@@ -33,6 +33,8 @@ public sealed class ViewCatalogStaleRegistrationTests
 
     private TestCluster _cluster = null!;
 
+    private SiloHandle Primary => _cluster.Primary ?? throw new InvalidOperationException("The cluster has no primary silo.");
+
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
@@ -60,11 +62,11 @@ public sealed class ViewCatalogStaleRegistrationTests
         await oldSource.SetAsync("old", [1]);
         await newSource.SetAsync("new", [2]);
 
-        var view = await ViewFactory(_cluster.Primary).CreateAsync(
+        var view = await ViewFactory(Primary).CreateAsync(
             oldSource, viewName, new LatticeRuntimeViewProjectionDescriptor(Provider, []));
         await view.WaitForSourceHeadAsync(Barrier);
         Assert.That(await view.GetAsync("old"), Is.EqualTo(new byte[] { 1 }));
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
+        await AssertMaintainerOnAsync(viewName, Primary);
 
         // Delete and re-create through the other silo's factory, as any client
         // routed to that silo would.
@@ -72,12 +74,12 @@ public sealed class ViewCatalogStaleRegistrationTests
 
         // A read handle (or the keepalive, or the activation service) wakes the
         // maintainer on the silo that created the deleted definition.
-        await GrainFactory(_cluster.Primary).GetGrain<IViewMaintainerGrain>(viewName).GetActiveTreeIdAsync();
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
+        await GrainFactory(Primary).GetGrain<IViewMaintainerGrain>(viewName).GetActiveTreeIdAsync();
+        await AssertMaintainerOnAsync(viewName, Primary);
 
         var recreated = await ViewFactory(_cluster.SecondarySilos[0]).CreateAsync(
             newSource, viewName, new LatticeRuntimeViewProjectionDescriptor(Provider, []));
-        await GrainFactory(_cluster.Primary).GetGrain<IViewMaintainerGrain>(viewName).EnsureActiveAsync();
+        await GrainFactory(Primary).GetGrain<IViewMaintainerGrain>(viewName).EnsureActiveAsync();
         await recreated.WaitForSourceHeadAsync(Barrier);
 
         Assert.Multiple(async () =>
@@ -94,18 +96,18 @@ public sealed class ViewCatalogStaleRegistrationTests
         var source = _cluster.Client.GetGrain<ILattice>("stale-catalog-resurrect-src");
         await source.SetAsync("a", [1]);
 
-        var view = await ViewFactory(_cluster.Primary).CreateAsync(
+        var view = await ViewFactory(Primary).CreateAsync(
             source, viewName, new LatticeRuntimeViewProjectionDescriptor(Provider, []));
         await view.WaitForSourceHeadAsync(Barrier);
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
+        await AssertMaintainerOnAsync(viewName, Primary);
 
         await ViewFactory(_cluster.SecondarySilos[0]).DeleteAsync(viewName);
 
         // The activation service, a keepalive or a stale read handle starts the
         // maintainer again on the silo that created the view.
-        var maintainer = GrainFactory(_cluster.Primary).GetGrain<IViewMaintainerGrain>(viewName);
+        var maintainer = GrainFactory(Primary).GetGrain<IViewMaintainerGrain>(viewName);
         await maintainer.EnsureActiveAsync();
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
+        await AssertMaintainerOnAsync(viewName, Primary);
         await source.SetAsync("b", [2]);
         await maintainer.DrainAsync();
 
@@ -127,20 +129,20 @@ public sealed class ViewCatalogStaleRegistrationTests
         var source = _cluster.Client.GetGrain<ILattice>("stale-catalog-pending-src");
         await source.SetAsync("a", [1]);
 
-        var catalog = Services(_cluster.Primary).GetRequiredService<IViewCatalog>();
+        var catalog = Services(Primary).GetRequiredService<IViewCatalog>();
         var registration = new ViewRegistration(
             viewName, "stale-catalog-pending-src", new IdentityProjection(), ProjectionProviderKey: Provider);
         catalog.MarkDurablyPending(registration);
         catalog.Register(registration);
 
-        await GrainFactory(_cluster.Primary).GetGrain<IViewMaintainerGrain>(viewName).EnsureActiveAsync();
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
+        await GrainFactory(Primary).GetGrain<IViewMaintainerGrain>(viewName).EnsureActiveAsync();
+        await AssertMaintainerOnAsync(viewName, Primary);
 
         Assert.That(
             catalog.TryGet(viewName),
             Is.SameAs(registration),
             "A registry record still being persisted is not evidence of a delete.");
-        var view = await ViewFactory(_cluster.Primary).GetAsync(viewName);
+        var view = await ViewFactory(Primary).GetAsync(viewName);
         Assert.That(view, Is.Not.Null);
         await view!.WaitForSourceHeadAsync(Barrier);
         Assert.That(await view.GetAsync("a"), Is.EqualTo(new byte[] { 1 }));
@@ -153,15 +155,15 @@ public sealed class ViewCatalogStaleRegistrationTests
         var source = _cluster.Client.GetGrain<ILattice>("stale-catalog-failed-absent-src");
         await source.SetAsync("a", [1]);
 
-        var catalog = Services(_cluster.Primary).GetRequiredService<IViewCatalog>();
+        var catalog = Services(Primary).GetRequiredService<IViewCatalog>();
         var registration = new ViewRegistration(
             viewName, "stale-catalog-failed-absent-src", new IdentityProjection(), ProjectionProviderKey: Provider);
         catalog.MarkDurablyPending(registration);
         catalog.Register(registration);
         catalog.MarkDurablePersistFailed(registration);
 
-        await GrainFactory(_cluster.Primary).GetGrain<IViewMaintainerGrain>(viewName).EnsureActiveAsync();
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
+        await GrainFactory(Primary).GetGrain<IViewMaintainerGrain>(viewName).EnsureActiveAsync();
+        await AssertMaintainerOnAsync(viewName, Primary);
 
         Assert.That(
             catalog.TryGet(viewName),
@@ -183,7 +185,7 @@ public sealed class ViewCatalogStaleRegistrationTests
         await oldSource.SetAsync("old", [1]);
         await newSource.SetAsync("new", [2]);
 
-        var catalog = Services(_cluster.Primary).GetRequiredService<IViewCatalog>();
+        var catalog = Services(Primary).GetRequiredService<IViewCatalog>();
         var stale = new ViewRegistration(
             viewName, "stale-catalog-failed-old-src", new IdentityProjection(), ProjectionProviderKey: Provider);
         catalog.MarkDurablyPending(stale);
@@ -200,16 +202,16 @@ public sealed class ViewCatalogStaleRegistrationTests
             ProjectionProviderPayload = [],
         });
 
-        var maintainer = GrainFactory(_cluster.Primary).GetGrain<IViewMaintainerGrain>(viewName);
+        var maintainer = GrainFactory(Primary).GetGrain<IViewMaintainerGrain>(viewName);
         await maintainer.EnsureActiveAsync();
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
+        await AssertMaintainerOnAsync(viewName, Primary);
 
         var current = catalog.TryGet(viewName);
         Assert.That(current, Is.Not.Null.And.Not.SameAs(stale));
         Assert.That(current!.SourceTreeId, Is.EqualTo("stale-catalog-failed-new-src"));
         Assert.That(catalog.GetDurability(stale), Is.EqualTo(ViewCatalogDurability.Settled), "Replacing an entry discards its mark.");
 
-        var view = await ViewFactory(_cluster.Primary).GetAsync(viewName);
+        var view = await ViewFactory(Primary).GetAsync(viewName);
         Assert.That(view, Is.Not.Null);
         await view!.WaitForSourceHeadAsync(Barrier);
         Assert.Multiple(async () =>
@@ -234,12 +236,12 @@ public sealed class ViewCatalogStaleRegistrationTests
         await source.SetAsync("low", [3]);
         await source.SetAsync("high", [7]);
 
-        var view = await ViewFactory(_cluster.Primary).CreateAsync(
+        var view = await ViewFactory(Primary).CreateAsync(
             source, viewName, new LatticeRuntimeViewProjectionDescriptor(ThresholdProvider, [5]));
         await view.WaitForSourceHeadAsync(Barrier);
         Assert.That(await view.GetAsync("low"), Is.Null, "Precondition: threshold 5 excludes the low key.");
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
-        var catalog = Services(_cluster.Primary).GetRequiredService<IViewCatalog>();
+        await AssertMaintainerOnAsync(viewName, Primary);
+        var catalog = Services(Primary).GetRequiredService<IViewCatalog>();
         var stale = catalog.TryGet(viewName);
         Assert.That(stale, Is.Not.Null);
 
@@ -254,12 +256,12 @@ public sealed class ViewCatalogStaleRegistrationTests
             ProjectionProviderPayload = [1],
         });
 
-        var maintainer = GrainFactory(_cluster.Primary).GetGrain<IViewMaintainerGrain>(viewName);
+        var maintainer = GrainFactory(Primary).GetGrain<IViewMaintainerGrain>(viewName);
         await maintainer.EnsureActiveAsync();
-        await AssertMaintainerOnAsync(viewName, _cluster.Primary);
+        await AssertMaintainerOnAsync(viewName, Primary);
         Assert.That(catalog.TryGet(viewName), Is.Not.Null.And.Not.SameAs(stale), "The deleted payload's entry must be replaced by the durable re-create.");
 
-        var recreated = await ViewFactory(_cluster.Primary).GetAsync(viewName);
+        var recreated = await ViewFactory(Primary).GetAsync(viewName);
         Assert.That(recreated, Is.Not.Null);
         await recreated!.WaitForSourceHeadAsync(Barrier);
         Assert.Multiple(async () =>
@@ -272,7 +274,7 @@ public sealed class ViewCatalogStaleRegistrationTests
     [Test]
     public void A_rehydrated_entry_is_bound_to_the_full_durable_record_it_was_built_from()
     {
-        var services = Services(_cluster.Primary);
+        var services = Services(Primary);
         var record = new RuntimeViewRegistration
         {
             ViewName = "stale-catalog-binding",
@@ -302,7 +304,7 @@ public sealed class ViewCatalogStaleRegistrationTests
     public async Task A_failed_background_persist_moves_the_factorys_entry_to_persist_failed()
     {
         const string viewName = "stale-catalog-factory-persist-fails";
-        var services = Services(_cluster.Primary);
+        var services = Services(Primary);
         var registry = Substitute.For<IViewRegistryGrain>();
         registry.RegisterAsync(Arg.Any<RuntimeViewRegistration>())
             .Returns(Task.FromException(new InvalidOperationException("registry unavailable")));

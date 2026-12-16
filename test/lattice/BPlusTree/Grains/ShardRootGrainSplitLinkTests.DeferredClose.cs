@@ -30,7 +30,7 @@ public sealed partial class ShardRootGrainSplitLinkTests
 
         await h.Grain.SetAsync("c", [1]);
 
-        var raised = (await HandOffMarkerRows.ReadShardAsync(storage, PreArmTreeId, 0)).State.RoutingGeneration;
+        var raised = ((await HandOffMarkerRows.ReadShardAsync(storage, PreArmTreeId, 0)).State ?? throw new InvalidOperationException("The row read returned no state.")).RoutingGeneration;
         Assert.That(h.Grain.AdmissionRoutingStamp().Generation, Is.GreaterThanOrEqualTo(raised),
             "a write the shard root admits after the raise carries a generation below it");
         await wal.DidNotReceive().ClaimRoutingGenerationAsync(Arg.Any<WalRoutingInitiator>(), Arg.Any<long>(), Arg.Any<CancellationToken>());
@@ -180,7 +180,7 @@ public sealed partial class ShardRootGrainSplitLinkTests
                 foreach (var close in witnessed.Closes.Where(c => c.LinkedGeneration > 0))
                 {
                     var shard = await HandOffMarkerRows.ReadShardAsync(inner, treeId, 0);
-                    LinkWitnessWrites.Add((close.LinkedGeneration, shard.State.RoutingGeneration));
+                    LinkWitnessWrites.Add((close.LinkedGeneration, (shard.State ?? throw new InvalidOperationException("The row read returned no state.")).RoutingGeneration));
                 }
             }
 
@@ -189,7 +189,7 @@ public sealed partial class ShardRootGrainSplitLinkTests
                 foreach (var close in leaf.Closes.Where(c => c.DeferredGeneration > 0))
                 {
                     var shard = await HandOffMarkerRows.ReadShardAsync(inner, treeId, close.DeferredShard);
-                    DeferredCloseWrites.Add((close.DeferredShard, close.DeferredGeneration, shard.State.RoutingGeneration));
+                    DeferredCloseWrites.Add((close.DeferredShard, close.DeferredGeneration, (shard.State ?? throw new InvalidOperationException("The row read returned no state.")).RoutingGeneration));
                 }
             }
 

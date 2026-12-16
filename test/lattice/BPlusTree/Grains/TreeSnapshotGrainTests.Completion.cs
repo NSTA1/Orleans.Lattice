@@ -34,7 +34,7 @@ public partial class TreeSnapshotGrainTests
         var (grain, state, reminderRegistry, _, _) = CreateGrain();
         var mockReminder = Substitute.For<IGrainReminder>();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), "snapshot-keepalive")
-            .Returns(Task.FromResult(mockReminder));
+            .Returns(Task.FromResult<IGrainReminder?>(mockReminder));
 
         state.State.DestinationTreeId = DestTreeId;
 

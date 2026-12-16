@@ -472,7 +472,7 @@ internal sealed partial class BPlusLeafGrain
             if (openedRow is null)
             {
                 var marker = await HandOffMarkerRows.ReadLeafAsync(storage, siblingKey);
-                if (!marker.State.Open.ContainsKey(token))
+                if (!marker.RequiredState().Open.ContainsKey(token))
                 {
                     return true;
                 }
@@ -569,7 +569,7 @@ internal sealed partial class BPlusLeafGrain
 
         try
         {
-            var leafMarker = (await HandOffMarkerRows.ReadLeafAsync(storage, context.GrainId.GetGuidKey())).State;
+            var leafMarker = (await HandOffMarkerRows.ReadLeafAsync(storage, context.GrainId.GetGuidKey())).RequiredState();
             var view = await LiveAdvanceShardRoot(treeId, shardIndex)
                 .GetLiveAdvanceViewAsync(context.GrainId, state.State.LowKeyInclusive, state.State.HighKeyExclusive);
             if (view.Reachable && !view.ReachabilityUndecided && !view.OrphanRepairInProgress)

@@ -63,6 +63,7 @@ public sealed partial class ShellPage
     public async Task ChooseAppearanceAsync(params string[] commands)
     {
         ArgumentNullException.ThrowIfNull(commands);
+        var compact = await IsCompactAsync();
         foreach (var command in commands)
         {
             var control = Page.Locator($"button[data-lt-command=\"{command}\"]");
@@ -72,9 +73,14 @@ public sealed partial class ShellPage
             }
 
             await control.ClickAsync();
-            if (await control.IsVisibleAsync())
+            if (compact)
             {
-                // Compact, the Menu sheet closes as soon as anything in it is activated.
+                // The Menu sheet closes as soon as anything in it is activated, so the control
+                // detaches; probing its visibility here races the close animation.
+                await Expect(control).ToBeHiddenAsync();
+            }
+            else
+            {
                 await Expect(control).ToHaveAttributeAsync("aria-pressed", "true");
             }
 

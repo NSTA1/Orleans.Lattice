@@ -17,7 +17,7 @@ internal sealed partial class SchemaPage
     public ILocator Composer => RuleBuilder.Locator("section.lt-schema-composer");
 
     /// <summary>The rules of the saved policy, as the Policy tab's table lists them.</summary>
-    public ILocator PolicyRules => Panel.Locator("table tbody tr");
+    public ILocator PolicyRules => Panel.Locator("table tbody tr, .lt-table-list li.lt-table-list__row");
 
     /// <summary>
     /// Opens the rule builder with <b>Edit policy</b>, or <b>Set a policy</b> on a tree with

@@ -76,8 +76,8 @@ internal static class RepoContextRecordMerge
         byte[] incoming,
         Func<T, T, T> merge)
     {
-        var left = serializer.Deserialize<T>(existing);
-        var right = serializer.Deserialize<T>(incoming);
+        var left = serializer.DeserializeRequired<T>(existing);
+        var right = serializer.DeserializeRequired<T>(incoming);
         return serializer.SerializeToArray(merge(left, right));
     }
 }

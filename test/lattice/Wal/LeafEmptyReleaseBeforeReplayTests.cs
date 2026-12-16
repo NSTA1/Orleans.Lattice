@@ -79,7 +79,7 @@ public sealed class LeafEmptyReleaseBeforeReplayTests
             await tree.SetAsync(otherKeys[0], [1]);
 
             leaf = await LeafOfAsync(first);
-            await first.KillSiloAsync(first.Primary);
+            await first.KillSiloAsync(first.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {
@@ -93,7 +93,7 @@ public sealed class LeafEmptyReleaseBeforeReplayTests
         var second = await DeployAsync();
         try
         {
-            var services = ((InProcessSiloHandle)second.Primary).SiloHost.Services;
+            var services = (second.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
             // Activates the leaf without waiting on its replay, so the leaf stays
             // free to serve the pin store while the held partition's replay waits.
             var activation = second.Client.GetGrain<IBPlusLeafGrain>(leaf).GetTreeIdAsync();
@@ -122,7 +122,7 @@ public sealed class LeafEmptyReleaseBeforeReplayTests
                     new FixedLatticeOptionsMonitor(new LatticeOptions { WalDurabilityHoldCeilingBytes = 0 }))
                 .RunOnceAsync(_tree);
 
-            await second.KillSiloAsync(second.Primary);
+            await second.KillSiloAsync(second.Primary ?? throw new InvalidOperationException("The cluster has no primary silo."));
         }
         finally
         {
@@ -173,7 +173,7 @@ public sealed class LeafEmptyReleaseBeforeReplayTests
 
     private async Task<Guid> LeafOfAsync(TestCluster cluster)
     {
-        var services = ((InProcessSiloHandle)cluster.Primary).SiloHost.Services;
+        var services = (cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
         var pinKeys = WalMaterialiserPinRouting.EnumerateReadKeys(
             _tree,
             WalMaterialiserPinRouting.ResolveShardCount(services.GetService<Microsoft.Extensions.Options.IOptionsMonitor<LatticeOptions>>()));

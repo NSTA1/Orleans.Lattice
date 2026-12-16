@@ -138,7 +138,7 @@ internal sealed class ExactKnnSemanticIndex : IRepoContextSemanticIndex
                     continue;
                 }
 
-                var metadata = _serializer.Deserialize<VectorMetadataRecord>(record.Value);
+                var metadata = _serializer.DeserializeRequired<VectorMetadataRecord>(record.Value);
                 if (!VectorSpaceGuard.Matches(metadata.Space, querySpace))
                 {
                     continue;

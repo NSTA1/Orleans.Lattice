@@ -232,17 +232,17 @@ public sealed partial class BulkAppendExistingRowsIntegrationTests(int replayCei
     /// </summary>
     private async Task AssertSwitchesClosedAsync(string treeId, params string[] tokens)
     {
-        var storage = ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services
+        var storage = ((_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo."))
             .GetRequiredKeyedService<Orleans.Storage.IGrainStorage>(LatticeOptions.StorageProviderName);
 
         // A bulk append leaves its switch for the run's fence, which the shard closes
         // once no chunk has reached it for the idle interval (review C1 of #5702).
         var deadline = DateTime.UtcNow + ShardRootGrain.BulkSwitchIdleClose + TimeSpan.FromSeconds(20);
-        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, treeId, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, treeId, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         while (marker.Open.Count > 0 && DateTime.UtcNow < deadline)
         {
             await Task.Delay(250);
-            marker = (await HandOffMarkerRows.ReadShardAsync(storage, treeId, 0)).State;
+            marker = (await HandOffMarkerRows.ReadShardAsync(storage, treeId, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         }
 
         var closed = marker.Closes.Select(c => c.Token).ToList();

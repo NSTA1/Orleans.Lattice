@@ -20,7 +20,8 @@ internal sealed partial class TelemetryBoardPage(PersonaSession session)
     private IPage Page => session.Page;
 
     /// <summary>The write-operations chart's table of readings.</summary>
-    public ILocator WriteOperations => Page.GetByRole(AriaRole.Table, new() { NameRegex = WriteOperationsCaption() });
+    public ILocator WriteOperations => Page.GetByRole(AriaRole.Table, new() { NameRegex = WriteOperationsCaption() })
+        .Or(Page.GetByRole(AriaRole.Region, new() { NameRegex = WriteOperationsCaption() }).And(Page.Locator(".lt-table-list")));
 
     /// <summary>Opens the Throughput board narrowed to <paramref name="tree"/> as tables.</summary>
     /// <param name="tree">The tree id.</param>
@@ -71,7 +72,13 @@ internal sealed partial class TelemetryBoardPage(PersonaSession session)
     private async Task<IReadOnlyList<double>> ReadingsAsync()
     {
         var readings = new List<double>();
-        foreach (var cell in await WriteOperations.Locator("tbody td").AllInnerTextsAsync())
+        // At the compact width the table is a list whose readings are the row's secondary
+        // fields, each led by its series' term, so the term is stripped before parsing.
+        var cells = await session.Shell.IsCompactAsync()
+            ? await WriteOperations.Locator(".lt-compact-row__field").EvaluateAllAsync<string[]>(
+                "fields => fields.map(f => { const t = f.querySelector('.lt-compact-row__term'); return t ? f.textContent.replace(t.textContent, '') : f.textContent; })")
+            : (await WriteOperations.Locator("tbody td").AllInnerTextsAsync()).ToArray();
+        foreach (var cell in cells)
         {
             var match = Reading().Match(cell);
             if (match.Success && double.TryParse(match.Groups["n"].Value.Replace(",", string.Empty, StringComparison.Ordinal), NumberStyles.Float, CultureInfo.InvariantCulture, out var value))

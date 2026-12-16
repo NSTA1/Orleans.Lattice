@@ -150,7 +150,7 @@ internal sealed class LatticeTransactionOutcomeUnavailableExceptionCopier
     : IDeepCopier<LatticeTransactionOutcomeUnavailableException>
 {
     /// <inheritdoc />
-    public LatticeTransactionOutcomeUnavailableException DeepCopy(
-        LatticeTransactionOutcomeUnavailableException input,
+    public LatticeTransactionOutcomeUnavailableException? DeepCopy(
+        LatticeTransactionOutcomeUnavailableException? input,
         CopyContext context) => input;
 }

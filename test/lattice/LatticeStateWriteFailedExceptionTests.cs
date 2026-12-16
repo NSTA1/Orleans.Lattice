@@ -87,7 +87,7 @@ public sealed class LatticeStateWriteFailedExceptionTests
         var decoded = serializer.Deserialize(serializer.SerializeToArray(original));
 
         Assert.That(decoded, Is.TypeOf<LatticeStateWriteFailedException>());
-        var typed = (LatticeStateWriteFailedException)decoded;
+        var typed = (LatticeStateWriteFailedException)(decoded ?? throw new InvalidOperationException("Round-trip produced null."));
         Assert.Multiple(() =>
         {
             Assert.That(typed.GrainType, Is.EqualTo(original.GrainType));

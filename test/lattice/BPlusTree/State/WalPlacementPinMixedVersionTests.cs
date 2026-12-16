@@ -29,7 +29,7 @@ public sealed class WalPlacementPinMixedVersionTests
         var serializer = services.GetRequiredService<Serializer>();
         var bytes = serializer.SerializeToArray(new CurrentPinHolder { Pin = FencedPin() });
 
-        var legacy = serializer.Deserialize<LegacyPinHolder>(bytes);
+        var legacy = serializer.Deserialize<LegacyPinHolder>(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

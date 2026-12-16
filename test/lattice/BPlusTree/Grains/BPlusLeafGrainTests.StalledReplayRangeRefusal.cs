@@ -112,7 +112,8 @@ public partial class BPlusLeafGrainTests
         using var leaf = new WedgedReplayLeaf(configureOptions: o => o.LeafReplayBarrierWaitBudget = WaitBudgetForTest);
         await leaf.ActivateAndParkAsync();
 
-        var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.CountAndNextSiblingAsync(null, null));
+        var refusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.CountAndNextSiblingAsync(null, null))
+            ?? throw new InvalidOperationException("The refusal was not captured.");
 
         Assert.That(ShardActivationRetry.IsRetryableSaturation(refusal), Is.True,
             "the shard count fan-out retries only this refusal; a timeout fails the whole count");

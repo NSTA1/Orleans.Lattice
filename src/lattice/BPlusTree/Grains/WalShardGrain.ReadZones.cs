@@ -442,7 +442,7 @@ internal sealed partial class WalShardGrain
             // The stamped shard rides with the marker: a reader that judges by it rejects
             // the marker as it would the record, where a defaulted index could match its own.
             ref readonly var last = ref zones[found];
-            marker = new WalRecord { TreeId = last.LastTreeId, Op = last.LastOp, Key = last.LastKey, ShardIndex = last.LastShardIndex };
+            marker = new WalRecord { TreeId = last.LastTreeId, Op = last.LastOp, Key = last.LastKey ?? throw new InvalidOperationException("A read zone that kept a record has no last key."), ShardIndex = last.LastShardIndex };
             keptBy = KeptByNone;
         }
 

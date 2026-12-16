@@ -1310,7 +1310,7 @@ internal sealed partial class RepoContextStore
             // a just-reset repository from a never-onboarded one. Authored metadata
             // (display name, default branch, tags) is not index-derived, so it is
             // carried across untouched.
-            var node = _serializer.Deserialize<RepoNode>(markerBytes) with
+            var node = _serializer.DeserializeRequired<RepoNode>(markerBytes) with
             {
                 LastIngested = new BoundedRegister(),
                 FileCount = new BoundedRegister(),
@@ -1774,7 +1774,7 @@ internal sealed partial class RepoContextStore
             .ConfigureAwait(false);
         if (markerBytes is not null)
         {
-            var node = _serializer.Deserialize<RepoNode>(markerBytes);
+            var node = _serializer.DeserializeRequired<RepoNode>(markerBytes);
             lastIngested = RepoContextValues.ReadString(node.LastIngested);
             fileCount = RepoContextValues.ReadInt64(node.FileCount);
             indexedCommit = RepoContextValues.ReadString(node.IndexedCommit);

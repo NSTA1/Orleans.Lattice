@@ -84,7 +84,7 @@ public sealed class GetOrSetResultEqualityTests
 
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<GetOrSetResult>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(value));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

@@ -65,7 +65,7 @@ public sealed class WalAppendFenceReplicationApplyTests(bool eagerClaims)
         }
     }
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -140,7 +140,7 @@ public sealed class WalAppendFenceReplicationApplyTests(bool eagerClaims)
             Assert.That(applied is null ? null : Encoding.UTF8.GetString(applied), Is.EqualTo("v"));
             if (eagerClaims)
             {
-                Assert.That(row.State.Epoch, Is.GreaterThan(superseding),
+                Assert.That((row.State ?? throw new InvalidOperationException("The leaf epoch row carried no state.")).Epoch, Is.GreaterThan(superseding),
                     "anti-vacuity: the apply met the superseded activation, and its seam retry reached a fresh one");
             }
             else
@@ -186,9 +186,10 @@ public sealed class WalAppendFenceReplicationApplyTests(bool eagerClaims)
     private async Task<long> SupersedeAsync(string treeName, Guid leaf)
     {
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, leaf);
-        Assert.That(row.State.Epoch, Is.GreaterThan(0), "precondition: the live activation claimed an epoch with the gate open");
-        var superseding = row.State.Epoch + 1;
-        row.State.Epoch = superseding;
+        var state = row.State ?? throw new InvalidOperationException("The leaf epoch row carried no state.");
+        Assert.That(state.Epoch, Is.GreaterThan(0), "precondition: the live activation claimed an epoch with the gate open");
+        var superseding = state.Epoch + 1;
+        state.Epoch = superseding;
         await WalAppendFenceRows.WriteAsync(Storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(leaf), row);
 
         var partitions = await SiloServices.GetRequiredService<LatticeOptionsResolver>().GetWalPartitionsAsync(treeName);

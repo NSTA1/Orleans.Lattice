@@ -115,5 +115,5 @@ public sealed class LatticeIdempotencyKeyMismatchException : InvalidOperationExc
 internal sealed class LatticeIdempotencyKeyMismatchExceptionCopier : IDeepCopier<LatticeIdempotencyKeyMismatchException>
 {
     /// <inheritdoc />
-    public LatticeIdempotencyKeyMismatchException DeepCopy(LatticeIdempotencyKeyMismatchException input, CopyContext context) => input;
+    public LatticeIdempotencyKeyMismatchException? DeepCopy(LatticeIdempotencyKeyMismatchException? input, CopyContext context) => input;
 }

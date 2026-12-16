@@ -94,5 +94,5 @@ public sealed class LeafProjectionStaleException : InvalidOperationException, IL
 internal sealed class LeafProjectionStaleExceptionCopier : IDeepCopier<LeafProjectionStaleException>
 {
     /// <inheritdoc />
-    public LeafProjectionStaleException DeepCopy(LeafProjectionStaleException input, CopyContext context) => input;
+    public LeafProjectionStaleException? DeepCopy(LeafProjectionStaleException? input, CopyContext context) => input;
 }

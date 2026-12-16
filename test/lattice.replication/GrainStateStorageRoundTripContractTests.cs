@@ -42,5 +42,5 @@ public sealed class GrainStateStorageRoundTripContractTests : GrainStateStorageR
     protected override Assembly PackageAssembly => typeof(LatticeReplicationPreconditionFailedException).Assembly;
 
     /// <inheritdoc />
-    protected override T RoundTrip<T>(T state) => this.storage.Deserialize<T>(this.storage.Serialize(state));
+    protected override T RoundTrip<T>(T state) => this.storage.Deserialize<T>(this.storage.Serialize(state)) ?? throw new InvalidOperationException("Round-trip produced null.");
 }

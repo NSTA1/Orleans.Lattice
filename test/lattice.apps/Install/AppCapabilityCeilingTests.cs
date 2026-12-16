@@ -44,7 +44,7 @@ public sealed class AppCapabilityCeilingTests
                     LatticeScope.Key("legacy-tree", "key"),
                 },
             };
-        var copy = serializer.Deserialize<AppCapabilityCeiling>(serializer.SerializeToArray(source));
+        var copy = serializer.Deserialize<AppCapabilityCeiling>(serializer.SerializeToArray(source)) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(copy.AllowedOperations, Is.EqualTo(source.AllowedOperations));
         Assert.That(copy.ApprovedExceptionScopes, Is.EqualTo(source.ApprovedExceptionScopes));
     }

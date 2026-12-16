@@ -121,7 +121,7 @@ public partial class TreeShardSplitGrainTests
         // would also pass against a coordinator that never arms a timer at all.
         var (grain, state, reminderRegistry, timerRegistry, _) = CreateCoordinatorGrain();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), SplitKeepaliveReminder)
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
         state.State.InProgress = false;
 
         await grain.ReceiveReminder(SplitKeepaliveReminder, new TickStatus());

@@ -218,5 +218,5 @@ public sealed class ScanPageStalledException : TimeoutException, ILatticeDomainF
 internal sealed class ScanPageStalledExceptionCopier : IDeepCopier<ScanPageStalledException>
 {
     /// <inheritdoc />
-    public ScanPageStalledException DeepCopy(ScanPageStalledException input, CopyContext context) => input;
+    public ScanPageStalledException? DeepCopy(ScanPageStalledException? input, CopyContext context) => input;
 }

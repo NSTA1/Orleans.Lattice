@@ -120,5 +120,5 @@ public sealed class LatticeCrdtShapeNotRegisteredException : InvalidOperationExc
 internal sealed class LatticeCrdtShapeNotRegisteredExceptionCopier : IDeepCopier<LatticeCrdtShapeNotRegisteredException>
 {
     /// <inheritdoc />
-    public LatticeCrdtShapeNotRegisteredException DeepCopy(LatticeCrdtShapeNotRegisteredException input, CopyContext context) => input;
+    public LatticeCrdtShapeNotRegisteredException? DeepCopy(LatticeCrdtShapeNotRegisteredException? input, CopyContext context) => input;
 }

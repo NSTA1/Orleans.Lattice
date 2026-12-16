@@ -35,7 +35,7 @@ public partial class CrossClusterSagaParticipantGrainTests
         if (reminderRegistry is null)
         {
             reminders.GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-                .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+                .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
         }
 
         var optionsMonitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();

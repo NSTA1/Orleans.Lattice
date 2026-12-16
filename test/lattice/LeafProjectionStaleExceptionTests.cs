@@ -114,7 +114,7 @@ public class LeafProjectionStaleExceptionTests
             inner);
 
         var bytes = _serializer.SerializeToArray(original);
-        var restored = _serializer.Deserialize(bytes);
+        var restored = _serializer.Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

@@ -147,5 +147,5 @@ public sealed class LatticeAuthorizationDeniedException : UnauthorizedAccessExce
 internal sealed class LatticeAuthorizationDeniedExceptionCopier : IDeepCopier<LatticeAuthorizationDeniedException>
 {
     /// <inheritdoc />
-    public LatticeAuthorizationDeniedException DeepCopy(LatticeAuthorizationDeniedException input, CopyContext context) => input;
+    public LatticeAuthorizationDeniedException? DeepCopy(LatticeAuthorizationDeniedException? input, CopyContext context) => input;
 }

@@ -90,7 +90,21 @@ internal sealed class SchemaWorkshopPage(ShellPage shell)
     {
         await Shell.GoToAreaAsync("schema");
         await Shell.ExpectHeadingAsync("Schema");
-        await Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }).First.ClickAsync();
+        if (await Shell.IsCompactAsync())
+        {
+            // A compact directory row has no link: its sheet's Open schema action opens the workspace.
+            var row = Content.Locator(".lt-table-list li.lt-table-list__row").Filter(new()
+            {
+                Has = Page.Locator(".lt-compact-row__primary", new() { HasTextRegex = new Regex("^" + Regex.Escape(tree) + "$") }),
+            });
+            var sheet = await Journeys.A7.ReplicationTables.OpenDetailAsync(row.First);
+            await sheet.Locator(".lt-dialog__actions").GetByRole(AriaRole.Link, new() { Name = "Open schema", Exact = true }).First.ClickAsync();
+        }
+        else
+        {
+            await Content.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }).First.ClickAsync();
+        }
+
         await Shell.ExpectHeadingAsync(tree);
         await Expect(Tab("Policy")).ToHaveAttributeAsync("aria-selected", "true");
     }

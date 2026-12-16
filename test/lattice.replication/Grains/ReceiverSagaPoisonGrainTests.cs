@@ -25,7 +25,7 @@ public sealed class ReceiverSagaPoisonGrainTests
         state.OnAfterWrite = written => stored = StateSerializer.SerializeToArray(written);
         return (state, () => new ReceiverSagaPoisonGrain(new FakePersistentState<ReceiverSagaPoisonState>
         {
-            State = stored is null ? new ReceiverSagaPoisonState() : StateSerializer.Deserialize(stored),
+            State = stored is null ? new ReceiverSagaPoisonState() : (StateSerializer.Deserialize(stored) ?? throw new InvalidOperationException("Round-trip produced null.")),
         }));
     }
 

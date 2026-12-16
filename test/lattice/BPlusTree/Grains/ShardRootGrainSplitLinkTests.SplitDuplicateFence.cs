@@ -23,11 +23,11 @@ public sealed partial class ShardRootGrainSplitLinkTests
         // L1 (which settles #5840's S1).
         var (h, storage, _, donor, sibling) = await CreatePreArmSplitHarnessAsync(preArmView, gateOpen);
         ReturnSplit(h, donor, sibling);
-        var before = (await HandOffMarkerRows.ReadShardAsync(storage, PreArmTreeId, 0)).State.RoutingGeneration;
+        var before = ((await HandOffMarkerRows.ReadShardAsync(storage, PreArmTreeId, 0)).State ?? throw new InvalidOperationException("The row read returned no state.")).RoutingGeneration;
 
         await h.Grain.SetAsync("c", [1]);
 
-        var after = (await HandOffMarkerRows.ReadShardAsync(storage, PreArmTreeId, 0)).State.RoutingGeneration;
+        var after = ((await HandOffMarkerRows.ReadShardAsync(storage, PreArmTreeId, 0)).State ?? throw new InvalidOperationException("The row read returned no state.")).RoutingGeneration;
         Assert.That(after, Is.EqualTo(before + 1), "the link batch did not raise exactly once");
         await h.Leaf(donor).Received().AcknowledgeSplitLinkRecordedAsync(sibling);
     }
@@ -51,8 +51,8 @@ public sealed partial class ShardRootGrainSplitLinkTests
 
         await h.Grain.SetAsync("c", [1]);
 
-        var raised = (await HandOffMarkerRows.ReadShardAsync(storage, PreArmTreeId, 0)).State.RoutingGeneration;
-        var close = (await HandOffMarkerRows.ReadLeafAsync(storage, sibling.GetGuidKey())).State.Closes.Single(c => c.DonorLeaf == donor.GetGuidKey());
+        var raised = ((await HandOffMarkerRows.ReadShardAsync(storage, PreArmTreeId, 0)).State ?? throw new InvalidOperationException("The row read returned no state.")).RoutingGeneration;
+        var close = ((await HandOffMarkerRows.ReadLeafAsync(storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.")).Closes.Single(c => c.DonorLeaf == donor.GetGuidKey());
         Assert.Multiple(() =>
         {
             Assert.That(storage.DeferredCloseWrites, Is.Empty, "the link closed the sibling's marker");
@@ -83,7 +83,7 @@ public sealed partial class ShardRootGrainSplitLinkTests
 
         storage.FailLeafMarkerWrites = false;
         var pending = new List<WalPendingClose>();
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(storage, sibling.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(storage, sibling.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.That(HandOffMarkerCore.CollectPendingDonorBounds(marker, null, null, pending), Is.EqualTo(1), "a failed witness resolved the bound");
         await h.Leaf(donor).DidNotReceive().AcknowledgeSplitLinkRecordedAsync(sibling);
     }

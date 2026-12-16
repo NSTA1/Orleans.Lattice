@@ -29,7 +29,7 @@ public class CrdtMemberValueSerializerRoundTripTests
     {
         var serializer = _services.GetRequiredService<Serializer<T>>();
         var bytes = serializer.SerializeToArray(value);
-        return serializer.Deserialize(bytes);
+        return serializer.Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
     }
 
     [Test]

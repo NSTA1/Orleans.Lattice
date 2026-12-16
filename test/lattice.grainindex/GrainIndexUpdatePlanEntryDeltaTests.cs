@@ -105,7 +105,7 @@ public sealed class GrainIndexUpdatePlanEntryDeltaTests
     {
         var plan = GrainIndexUpdatePlan.Between(GrainIndexProjection.Empty(GrainKey), Projection(30));
 
-        var round = _serializer.Deserialize<GrainIndexUpdatePlan>(_serializer.SerializeToArray(plan));
+        var round = _serializer.Deserialize<GrainIndexUpdatePlan>(_serializer.SerializeToArray(plan)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(round.EntryDelta, Is.EqualTo(plan.EntryDelta));
     }

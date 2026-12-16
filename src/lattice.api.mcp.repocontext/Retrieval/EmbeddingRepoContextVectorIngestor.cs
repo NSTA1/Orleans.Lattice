@@ -1040,7 +1040,7 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
                     continue;
                 }
 
-                var text = BuildSymbolText(_serializer.Deserialize<SymbolRecord>(record.Value));
+                var text = BuildSymbolText(_serializer.DeserializeRequired<SymbolRecord>(record.Value));
                 if (string.IsNullOrWhiteSpace(text))
                 {
                     continue;

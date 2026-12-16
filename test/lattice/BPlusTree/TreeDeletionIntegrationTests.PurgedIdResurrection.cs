@@ -204,7 +204,7 @@ public partial class TreeDeletionIntegrationTests
 
     private async Task<bool> HasReminderAsync(IAddressable grain, string reminderName)
     {
-        var silo = (InProcessSiloHandle)_cluster.Primary;
+        var silo = _cluster.Primary as InProcessSiloHandle ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
         var table = silo.SiloHost.Services.GetRequiredService<IReminderTable>();
         return await table.ReadRow(grain.GetGrainId(), reminderName) is not null;
     }
