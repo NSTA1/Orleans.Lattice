@@ -282,14 +282,18 @@ public sealed class C1Contract() : ChapterContract("C1")
 
         var wrongInWest = await WrongPricesAsync(west.Data, whileAdvancing: true);
         // #6839: after the full story's earlier chapters, the burst's wrong prices survive the
-        // remediation in west (isolated-c1 is clean). Only this assertion is wrapped, so the rest
-        // of C1's verification - and C3 after it - still runs.
-        await WrongPricesRemainInWest.ReproducesAsync(() =>
+        // remediation in west (isolated-c1 is clean). Only this failure branch is wrapped, so a
+        // clean run (isolated-c1) passes strictly, and the rest of C1's verification - and C3
+        // after it - still runs.
+        if (wrongInWest.Count > 0)
         {
-            Assert.That(wrongInWest, Is.Not.Empty, "no wrong price remains in west");
-            TestContext.Out.WriteLine($"KNOWN DEFECT #6839: {wrongInWest.Count} wrong price(s) remain in west ({wrongInWest[0]} .. {wrongInWest[^1]})");
-            return Task.CompletedTask;
-        });
+            await WrongPricesRemainInWest.ReproducesAsync(() =>
+            {
+                Assert.That(wrongInWest, Is.Not.Empty, "no wrong price remains in west");
+                TestContext.Out.WriteLine($"KNOWN DEFECT #6839: {wrongInWest.Count} wrong price(s) remain in west ({wrongInWest[0]} .. {wrongInWest[^1]})");
+                return Task.CompletedTask;
+            });
+        }
 
         foreach (var number in StoryData.CorrectedOrders)
         {
