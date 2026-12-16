@@ -179,5 +179,7 @@ Pull-request CI selects this project like
 any other package, through the test-only package allow-list in
 `.github/workflows/select-test-packages.sh`, so a change to the suite or to a
 project it references plans it onto a test leg that runs an Azurite service. The
-nightly coverage workflow runs it as well, and `publish.yml` runs it once more
-as a post-merge gate before package publication.
+nightly coverage workflow runs it as well, and the `release-gate` job in `ci.yml`
+runs it once more on every `release/**` push as the pre-publication gate;
+`publish.yml` verifies that gate passed on the tag's exact SHA rather than
+re-running it for each package tag.

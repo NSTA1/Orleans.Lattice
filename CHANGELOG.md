@@ -16,6 +16,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Changed
 
+- **CI - Release gate runs once per release commit.** The durable active-active Azurite gate now runs once on each `release/**` push instead of in every package's publish run; publishing still refuses a tag whose commit has no green gate. ([#6849](https://github.com/NSTA1/Orleans.Lattice/issues/6849)) (`repository-wide`)
 - **Performance - Lifecycle reservations made once per activation.** Schema remediation and tree resize now reserve the tree lifecycle once per grain activation instead of once per slice or phase tick, removing a redundant grain call from every subsequent step. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)
 - **Performance - Audit retention deletes expired runs in one call.** Admin audit retention removes each run of consecutive expired records in a scope with a single range delete instead of one delete per record. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice.Auth`)
 - **Performance - Replication reads saga verdicts in batches.** Bootstrap stale-pending clearing and snapshot capture read each tree's transaction verdicts in one batched registry call instead of one call per saga, and a drain reuses settled verdicts across physical trees. ([#6320](https://github.com/NSTA1/Orleans.Lattice/pull/6320)) (`Orleans.Lattice`, `Orleans.Lattice.Replication`)
