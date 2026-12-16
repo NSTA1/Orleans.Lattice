@@ -30,6 +30,7 @@ public sealed class EntryRevisionEqualityTests
         RetentionShape = HistoryRetentionMode.Hybrid,
         EndKey = "z",
         VectorClock = null,
+        Principal = "ada",
     };
 
     [Test]
@@ -76,6 +77,8 @@ public sealed class EntryRevisionEqualityTests
             Assert.That(a.Equals(a with { SourceKey = "other" }), Is.False);
             Assert.That(a.Equals(a with { ValueLength = 10 }), Is.False);
             Assert.That(a.Equals(a with { Kind = HistoryRowKind.Set }), Is.False);
+            Assert.That(a.Equals(a with { Principal = "grace" }), Is.False);
+            Assert.That(a.Equals(a with { Principal = null }), Is.False);
         });
     }
 

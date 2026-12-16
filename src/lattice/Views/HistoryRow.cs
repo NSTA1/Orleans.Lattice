@@ -97,6 +97,13 @@ public readonly record struct HistoryRow
     [Id(10)] public string? EndKey { get; init; }
 
     /// <summary>
+    /// The authenticated principal that authored the revision, carried from the
+    /// committed write (see <see cref="EntryRevision.Principal"/>);
+    /// <see langword="null"/> when none was recorded and on range-tombstone markers.
+    /// </summary>
+    [Id(11)] public string? Principal { get; init; }
+
+    /// <summary>
     /// Compares two rows by value: every scalar field plus the <see cref="Value"/>
     /// and <see cref="Delta"/> bytes compared by content. The compiler-generated
     /// record-struct equality compares those arrays with
@@ -116,6 +123,7 @@ public readonly record struct HistoryRow
         && Mode == other.Mode
         && RetentionShape == other.RetentionShape
         && string.Equals(EndKey, other.EndKey, StringComparison.Ordinal)
+        && string.Equals(Principal, other.Principal, StringComparison.Ordinal)
         && ByteArrayEquality.ContentEquals(Value, other.Value)
         && ByteArrayEquality.ContentEquals(Delta, other.Delta);
 
@@ -132,6 +140,7 @@ public readonly record struct HistoryRow
         hash.Add(Mode);
         hash.Add(RetentionShape);
         hash.Add(EndKey, StringComparer.Ordinal);
+        hash.Add(Principal, StringComparer.Ordinal);
         if (Value is { } value)
         {
             hash.AddBytes(value);

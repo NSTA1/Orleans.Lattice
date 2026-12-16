@@ -56,6 +56,7 @@ internal static class WalRecordBuilder
             AtomicBatchIndex = batch?.Index ?? 0,
             IsPrepared = isPrepared,
             ShardIndex = shardIndex,
+            Principal = LatticeAuthorContext.CurrentTrusted,
             IsMigrated = committed.IsMigrated,
         };
     }
@@ -91,6 +92,7 @@ internal static class WalRecordBuilder
             AtomicBatchIndex = batch?.Index ?? 0,
             IsPrepared = isPrepared,
             ShardIndex = shardIndex,
+            Principal = LatticeAuthorContext.CurrentTrusted,
             IsMigrated = tombstone.IsMigrated,
         };
     }
@@ -127,6 +129,7 @@ internal static class WalRecordBuilder
             Category = LatticeMaintenanceContext.Current,
             Delta = delta,
             ShardIndex = shardIndex,
+            Principal = LatticeAuthorContext.CurrentTrusted,
             MatchedKeys = matchedKeys,
         };
     }
@@ -185,6 +188,7 @@ internal static class WalRecordBuilder
             AtomicBatchIndex = batch?.Index ?? 0,
             IsPrepared = false,
             ShardIndex = shardIndex,
+            Principal = LatticeAuthorContext.CurrentTrusted,
         };
     }
 }

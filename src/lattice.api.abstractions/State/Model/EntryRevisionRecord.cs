@@ -105,6 +105,16 @@ public sealed record EntryRevisionRecord
     [Id(13)] public string? EndKey { get; init; }
 
     /// <summary>
+    /// The authenticated principal that authored the source mutation, when the
+    /// write path recorded one, or <see langword="null"/> for an unattributed
+    /// write. Only trusted server-side writers (for example the authorization and
+    /// membership administration surfaces) record a principal; it is never taken
+    /// from a caller-supplied or wire-supplied value, and a replicated revision
+    /// reports <see langword="null"/>.
+    /// </summary>
+    [Id(14)] public string? Principal { get; init; }
+
+    /// <summary>
     /// Compares two revisions by value, with <see cref="ValuePreview"/>,
     /// <see cref="Delta"/>, and the <see cref="MemberChanges"/> sequence compared
     /// by content. The compiler-generated record equality compares the
@@ -127,6 +137,7 @@ public sealed record EntryRevisionRecord
         && Mode == other.Mode
         && Retention.Equals(other.Retention)
         && string.Equals(EndKey, other.EndKey, StringComparison.Ordinal)
+        && string.Equals(Principal, other.Principal, StringComparison.Ordinal)
         && ByteArrayEquality.ContentEquals(ValuePreview, other.ValuePreview)
         && ByteArrayEquality.ContentEquals(Delta, other.Delta)
         && MemberChangesEqual(MemberChanges, other.MemberChanges);
@@ -146,6 +157,7 @@ public sealed record EntryRevisionRecord
         hash.Add(Mode);
         hash.Add(Retention);
         hash.Add(EndKey, StringComparer.Ordinal);
+        hash.Add(Principal, StringComparer.Ordinal);
         if (ValuePreview is { } preview)
         {
             hash.AddBytes(preview);

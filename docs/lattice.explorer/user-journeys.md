@@ -264,14 +264,13 @@ linked to an open issue.
 
 ### Wrapper census at landing
 
-At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Most wrap only the failure branch they name, so a healthy run stays strict. The T4 wrapper wraps the step itself, because the defect reproduces on every run:
+At the phase 2 landing (epic [#5585](https://github.com/NSTA1/Orleans.Lattice/issues/5585)) the journeys and chapter contracts carry no `KnownGap` wrappers, no chapter-level `KnownDefectIssues` entries, and the following `KnownDefect` wrappers. Each wraps only the failure branch it names, so a healthy run stays strict:
 
 | Issue | Where | Symptom the wrapper asserts |
 |---|---|---|
 | [#6839](https://github.com/NSTA1/Orleans.Lattice/issues/6839) | `Contracts/Contoso/C1Contract.cs` | After the full story, wrong prices from the burst remain in west after remediation. |
-| [#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398) | `Journeys/T4/T4Journey.cs` | An operator inside a tenant cannot read the tenant's group and rule history. |
 
-That is two wrapper sites across two issues. The authoritative list for any
+That is one wrapper site across one issue. The authoritative list for any
 run is the one `PendingWrapperGateTests` publishes in that run's job summary.
 
 ## Phase 2

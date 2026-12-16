@@ -8,7 +8,6 @@ using Orleans.Lattice.Explorer.EndToEnd.Tests.Estate;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.FeatureCoverage;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T1;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.T2;
-using Orleans.Lattice.Explorer.EndToEnd.Tests.Pending;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Sessions;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Story;
 using static Microsoft.Playwright.Assertions;
@@ -87,24 +86,23 @@ public sealed class T4Journey : JourneyChapter
 
         await steps.RunAsync(3, "The history of what ada built in T2", async () =>
         {
-            // Intended: the group history settles "ready" listing ari, and the rule history
-            // "loaded" with ada's revisions. Today the tenant-scoped history read of the sys-
-            // stores is refused (PermissionDenied / TreeNotFound), so both sections settle
-            // "unavailable" with the denied reason. Only that exact signature is tolerated.
-            await new KnownDefect("#6398", "An operator inside a tenant cannot read the tenant's group and rule history").ReproducesAsync(async () =>
-            {
-                await groups.OpenDetailAsync(acme, analysts);
-                var groupHistory = groups.Detail(acme, analysts).Locator("section[data-lt-group-history]");
-                await Expect(groupHistory).ToHaveAttributeAsync("data-lt-group-history", "unavailable", new() { Timeout = PanelSettled.BoundMs });
-                await Expect(groupHistory).ToContainTextAsync("membership store, which only a platform operator may read");
-                await steps.ShotAsync("group-history", "acme-analysts' history is refused to the tenant-scoped read (#6398)");
+            // The tenant-scoped history reads of the tenant directory and policy facades (#6398)
+            // serve the reserved membership and policy stores' revisions to hal as an operator, and
+            // each revision names the authenticated principal that wrote it (#6394): ada, in T2.
+            await groups.OpenDetailAsync(acme, analysts);
+            var groupHistory = groups.Detail(acme, analysts).Locator("section[data-lt-group-history]");
+            await Expect(groupHistory).ToHaveAttributeAsync("data-lt-group-history", "ready", new() { Timeout = PanelSettled.BoundMs });
+            await Expect(groupHistory).ToContainTextAsync("Created or changed");
+            await Expect(groupHistory).Not.ToContainTextAsync("No revision of this group is retained.");
+            await Expect(groupHistory).ToContainTextAsync($"by {Personas.Ada.Id}");
+            await steps.ShotAsync("group-history", "acme-analysts' history: the revisions ada made in T2");
 
-                await rules.GotoDetailAsync(acme, ruleId);
-                var ruleHistory = rules.Detail(acme, ruleId).Locator("section[data-lt-rule-history]");
-                await Expect(ruleHistory).ToHaveAttributeAsync("data-lt-rule-history", "unavailable", new() { Timeout = PanelSettled.BoundMs });
-                await Expect(ruleHistory).ToContainTextAsync("kept in the cluster's policy store, which platform operators may read");
-                await steps.ShotAsync("rule-history", "The acme-analysts rule's revisions are refused to the tenant-scoped read (#6398)");
-            });
+            await rules.GotoDetailAsync(acme, ruleId);
+            var ruleHistory = rules.Detail(acme, ruleId).Locator("section[data-lt-rule-history]");
+            await Expect(ruleHistory).ToHaveAttributeAsync("data-lt-rule-history", "loaded", new() { Timeout = PanelSettled.BoundMs });
+            await Expect(ruleHistory.Locator("li.lt-access-history__rev").First).ToContainTextAsync("Saved");
+            await Expect(ruleHistory.Locator("li.lt-access-history__rev").First).ToContainTextAsync($"by {Personas.Ada.Id}");
+            await steps.ShotAsync("rule-history", "The acme-analysts rule's revisions, newest first");
         });
 
         await steps.RunAsync(4, "A member cap reached for a moment, then restored", async () =>

@@ -62,6 +62,32 @@ internal sealed partial class LatticeTenantDirectoryAdmin
     }
 
     /// <inheritdoc />
+    public async Task<TenantAccessHistoryPage> GetGroupHistoryAsync(
+        string tenantId,
+        string groupName,
+        int limit,
+        string? continuationToken,
+        CancellationToken cancellationToken = default)
+    {
+        var tenant = TenantAdminArguments.ParseTenantId(tenantId);
+        ValidateGroupName(groupName, nameof(groupName));
+
+        await AuthorizeAsync(tenant, "get-group-history", cancellationToken).ConfigureAwait(false);
+
+        // The key is composed from the authorized tenant, so the read can never reach
+        // another tenant's (or a cluster) group.
+        return await TenantAccessHistory
+            .Require(_history)
+            .ReadAsync(
+                MembershipConstants.GroupsTree,
+                LatticeTenantGroupId.Compose(tenant, groupName).Value,
+                TenantAccessHistory.ClampLimit(limit),
+                continuationToken,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async Task<TenantGroupDescriptor> UpsertGroupAsync(
         string tenantId, TenantGroupDescriptor group, CancellationToken cancellationToken = default)
     {
@@ -76,6 +102,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
             group.Name,
             TenantAdminAudit.TenantGroupId(tenant, group.Name) is { } id ? MembershipAuditAnchors.Group(id) : null);
         var record = await AuthorizeAsync(audit, tenant, "upsert-group", cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
 
         return await LatticeAdminAudit
             .RunAsync(
@@ -138,6 +165,7 @@ internal sealed partial class LatticeTenantDirectoryAdmin
             groupName,
             TenantAdminAudit.TenantGroupId(tenant, groupName) is { } id ? MembershipAuditAnchors.Group(id) : null);
         var record = await AuthorizeAsync(audit, tenant, "remove-group", cancellationToken).ConfigureAwait(false);
+        using var author = LatticeAuthorContext.Enter(await ResolveAuthorAsync(cancellationToken).ConfigureAwait(false));
 
         // Committed only when this call's cascade itself removed the group record: a
         // concurrent removal can pre-empt it between the existence check and the delete.

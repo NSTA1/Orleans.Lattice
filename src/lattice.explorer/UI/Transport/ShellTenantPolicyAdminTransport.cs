@@ -41,6 +41,19 @@ internal sealed class ShellTenantPolicyAdminTransport(ShellTransportChannel chan
     }
 
     /// <inheritdoc />
+    public Task<TenantAccessHistoryPage> GetRuleHistoryAsync(
+        string tenantId, string ruleId, int limit, string? continuationToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenantId);
+        ArgumentException.ThrowIfNullOrEmpty(ruleId);
+        return CallAsync(
+            (TenantId: tenantId, RuleId: ruleId, Limit: limit, Continuation: continuationToken),
+            static (client, state, ct) => client.GetRuleHistoryAsync(state.TenantId, state.RuleId, state.Limit, state.Continuation, ct),
+            tenantId,
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
     public Task<bool> RemoveRuleAsync(string tenantId, string ruleId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(tenantId);

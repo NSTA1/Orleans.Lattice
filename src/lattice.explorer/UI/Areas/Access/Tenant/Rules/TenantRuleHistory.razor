@@ -3,8 +3,8 @@
 
 @*
     A tenant rule's history (D19): its revisions in the cluster's policy store,
-    read through the state API with the Explorer's existing history reader and
-    timeline, newest first, each a node on the timeline with its time and what
+    read through the tenant policy facade's tenant-scoped history read and the
+    Explorer's timeline, newest first, each a node on the timeline with its time and what
     changed. Nothing new is audited: the policy store keeps the history already.
 *@
 <section class="lt-access-section" aria-labelledby="@_headingId" data-lt-rule-history="@State">
@@ -30,6 +30,10 @@
                     <LtNode Kind="@(row.Kind == HistoryRowKind.Delete ? LtNodeKind.Hollow : LtNodeKind.Filled)" />
                     <span class="lt-access-history__time">@DataFormat.Time(row.Hlc)</span>
                     <span>@(row.Kind == HistoryRowKind.Delete ? "Removed" : "Saved")</span>
+                    @if (!string.IsNullOrEmpty(row.Principal))
+                    {
+                        <span class="lt-access-history__author">by <span class="lt-access-mono">@row.Principal</span></span>
+                    }
                     @if (row.OriginClusterId is { } origin)
                     {
                         <span>from <span class="lt-access-mono">@origin</span></span>

@@ -53,6 +53,18 @@ internal sealed class FakeTenantDirectoryAdmin(FakeTenantAccessGate? gate = null
         return Task.FromResult(FindGroup(tenantId, groupName));
     }
 
+    /// <summary>The seeded group histories <see cref="GetGroupHistoryAsync"/> reads, keyed by tenant and group name.</summary>
+    public FakeTenantAccessHistory History { get; } = new();
+
+    /// <inheritdoc />
+    public Task<TenantAccessHistoryPage> GetGroupHistoryAsync(
+        string tenantId, string groupName, int limit, string? continuationToken, CancellationToken cancellationToken = default)
+    {
+        Gate.Check(tenantId, nameof(GetGroupHistoryAsync));
+        ArgumentException.ThrowIfNullOrEmpty(groupName);
+        return Task.FromResult(History.Read(tenantId, groupName, limit, continuationToken));
+    }
+
     /// <inheritdoc />
     public Task<TenantGroupDescriptor> UpsertGroupAsync(
         string tenantId, TenantGroupDescriptor group, CancellationToken cancellationToken = default)

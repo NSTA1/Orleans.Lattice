@@ -190,6 +190,18 @@ public enum LatticeTenantAdminApiOperation
     /// which reads one page of a tenant's admin audit trail.
     /// </summary>
     ListTenantAudit = 37,
+
+    /// <summary>
+    /// The read-only, <b>operator-or-tenant-admin</b> <c>GetTenantGroupHistory</c>
+    /// RPC, which reads one page of the change history of one of a tenant's groups.
+    /// </summary>
+    GetTenantGroupHistory = 38,
+
+    /// <summary>
+    /// The read-only, <b>operator-or-tenant-admin</b> <c>GetTenantRuleHistory</c>
+    /// RPC, which reads one page of the change history of one of a tenant's rules.
+    /// </summary>
+    GetTenantRuleHistory = 39,
 }
 
 /// <summary>

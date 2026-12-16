@@ -41,6 +41,19 @@ internal sealed class ShellTenantDirectoryAdminTransport(ShellTransportChannel c
     }
 
     /// <inheritdoc />
+    public Task<TenantAccessHistoryPage> GetGroupHistoryAsync(
+        string tenantId, string groupName, int limit, string? continuationToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenantId);
+        ArgumentException.ThrowIfNullOrEmpty(groupName);
+        return CallAsync(
+            (TenantId: tenantId, GroupName: groupName, Limit: limit, Continuation: continuationToken),
+            static (client, state, ct) => client.GetGroupHistoryAsync(state.TenantId, state.GroupName, state.Limit, state.Continuation, ct),
+            tenantId,
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
     public Task<TenantGroupDescriptor> UpsertGroupAsync(string tenantId, TenantGroupDescriptor group, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(tenantId);

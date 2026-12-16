@@ -10,6 +10,10 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ## Unreleased
 
+### Added
+
+- **Auth - History records who made each access change.** Group, membership and rule revisions written through the access administration surfaces now carry the authenticated author, readable as `Principal` on history revisions and shown as "by <author>" in the Explorer group and rule history views. ([#6394](https://github.com/NSTA1/Orleans.Lattice/issues/6394)) (`Orleans.Lattice`, `Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.Auth`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Api.State`, `Orleans.Lattice.Explorer`)
+
 ### Changed
 
 - **Performance - Lifecycle reservations made once per activation.** Schema remediation and tree resize now reserve the tree lifecycle once per grain activation instead of once per slice or phase tick, removing a redundant grain call from every subsequent step. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)
@@ -19,6 +23,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer - Tenant group and rule history readable live.** Tenant admins and operators can read a tenant group's or rule's change history through new tenant-scoped `GetGroupHistoryAsync` and `GetRuleHistoryAsync` endpoints, so the history views no longer show unavailable. ([#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398)) (`Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Api.TenantAdmin.Grpc`, `Orleans.Lattice.Explorer`)
 - **Core - Retiring a consolidated shard no longer waits for its storage to be cleared.** A shard-root retire now returns once the retired flag is durable and clears the donor's leaves on a later timer turn, retried with backoff and resumed on reactivation, so a slow leaf purge no longer holds the consolidation fold or the shard root and a shrink under load converges. ([#6384](https://github.com/NSTA1/Orleans.Lattice/issues/6384)) (`Orleans.Lattice`)
 - **Core - A WAL shard no longer reissues an offset still being written.** When a flush failed while an earlier batch on the same shard was still being written, the shard's recovery could hand out that batch's offsets again, and the storage overlap guard then refused the next write. Recovery now resumes after every offset still in motion. Schema remediation also retries a slice that the overlap guard refuses, up to five times in a row, instead of failing the whole remediation. ([#6342](https://github.com/NSTA1/Orleans.Lattice/issues/6342)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)
 - **Formal - The WAL durability model checks the resync re-seed above flushes still in flight.** `WalDurability.tla`'s `Resync` no longer waits for every in-flight flush outside the cross-silo variant; it re-seeds the allocator above them, as `WalShardGrain.HandleFlushFailureAsync` does, and a new mutation shows the pre-#6342 re-seed violates `OffsetContiguity`. ([#6342](https://github.com/NSTA1/Orleans.Lattice/issues/6342))

@@ -43,6 +43,13 @@ public sealed record HistoryRevisionRow
     /// <summary>Identifier of the cluster that authored the source mutation, or <see langword="null"/> for a local write.</summary>
     public string? OriginClusterId { get; init; }
 
+    /// <summary>
+    /// The authenticated principal that authored the source mutation, when the write
+    /// path recorded one; <see langword="null"/> for an unattributed write and for
+    /// a live-tail row (the change feed carries no author).
+    /// </summary>
+    public string? Principal { get; init; }
+
     /// <summary>The full byte length of the source LWW value, or <c>0</c> when the revision carried no value.</summary>
     public int ValueLength { get; init; }
 
@@ -142,6 +149,7 @@ public sealed record HistoryRevisionRow
             Mode = record.Mode,
             IsSnapshot = renderMode == HistoryRowRenderMode.CrdtMembers && record.Kind == HistoryRowKind.Set,
             OriginClusterId = record.OriginClusterId,
+            Principal = record.Principal,
             ValueLength = record.ValueLength,
             ValueHash = record.ValueHash,
             Truncated = record.Truncated,

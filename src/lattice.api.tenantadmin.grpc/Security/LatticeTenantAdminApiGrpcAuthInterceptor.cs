@@ -229,6 +229,8 @@ internal sealed class LatticeTenantAdminApiGrpcAuthInterceptor : Interceptor
             LatticeTenantAdminGrpcMethods.GetTenantEffectivePermissionsMethodName => LatticeTenantAdminApiOperation.GetTenantEffectivePermissions,
             LatticeTenantAdminGrpcMethods.GetTenantAccessPostureMethodName => LatticeTenantAdminApiOperation.GetTenantAccessPosture,
             LatticeTenantAdminGrpcMethods.ListTenantAuditMethodName => LatticeTenantAdminApiOperation.ListTenantAudit,
+            LatticeTenantAdminGrpcMethods.GetTenantGroupHistoryMethodName => LatticeTenantAdminApiOperation.GetTenantGroupHistory,
+            LatticeTenantAdminGrpcMethods.GetTenantRuleHistoryMethodName => LatticeTenantAdminApiOperation.GetTenantRuleHistory,
             _ => LatticeTenantAdminApiOperation.Unknown,
         };
 
@@ -255,6 +257,8 @@ internal sealed class LatticeTenantAdminApiGrpcAuthInterceptor : Interceptor
             TenantAdminExplainRequest e => e.TenantId,
             TenantAdminEffectivePermissionsRequest ep => ep.TenantId,
             TenantAdminAuditListRequest a => a.TenantId,
+            TenantAdminGroupHistoryRequest gh => gh.TenantId,
+            TenantAdminRuleHistoryRequest rh => rh.TenantId,
             _ => null,
         };
 

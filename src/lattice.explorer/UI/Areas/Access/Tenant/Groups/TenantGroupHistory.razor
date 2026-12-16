@@ -3,8 +3,9 @@
 
 @*
     A tenant group's history (D19): the revisions of its record in the cluster's
-    membership store, read through the Explorer's existing history reader, newest
-    first. A caller who may not read that history is told so; nothing is guessed.
+    membership store, read through the tenant directory facade's tenant-scoped
+    history read, newest first. A caller who may not read that history is told
+    so; nothing is guessed.
 *@
 
 <section class="lt-access-section" aria-labelledby="lt-access-group-history" data-lt-group-history="@HistoryState">
@@ -23,12 +24,13 @@
             <ChildContent>
                 <LtColumn TItem="HistoryRevisionRow" Title="When" RowHeader="true" Mono="true" Value="@(row => When(row))" />
                 <LtColumn TItem="HistoryRevisionRow" Title="Change" Value="@(row => ChangeText(row))" />
+                <LtColumn TItem="HistoryRevisionRow" Title="By" Value="@(row => AuthorText(row))" />
             </ChildContent>
             <EmptyContent><span>No revision of this group is retained.</span></EmptyContent>
             <CompactRow>
                 <LtCompactRow Mono="true">
                     <Primary>@When(context)</Primary>
-                    <Secondary>@ChangeText(context)</Secondary>
+                    <Secondary>@ChangeText(context) @AuthorText(context)</Secondary>
                 </LtCompactRow>
             </CompactRow>
         </LtTable>
