@@ -272,7 +272,7 @@ public partial class WalShardGrainTests
 
         Assert.Multiple(async () =>
         {
-            Assert.That((await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf)).State.Epoch, Is.EqualTo(2), "the split did not bump the row");
+            Assert.That(((await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf)).State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch, Is.EqualTo(2), "the split did not bump the row");
             Assert.That(await DurableEntryAsync(storage, FenceLeaf), Is.EqualTo(2), "the split did not raise the leaf's entry");
             Assert.That(wal.EpochFloorForTesting, Is.Zero, "the split raised the partition's shared floor");
             Assert.That(other.Accepted, Is.True, "another leaf's claim was refused after the split");

@@ -134,10 +134,10 @@ public sealed class AppUiBridgeRequestTests
             .BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer>();
         var request = R(G("context.user"), G("data.read", "a"), G("data.delete"));
-        var copy = serializer.Deserialize<AppUiBridgeRequest>(serializer.SerializeToArray(request));
+        var copy = serializer.Deserialize<AppUiBridgeRequest>(serializer.SerializeToArray(request)) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(copy, Is.EqualTo(request));
         Assert.That(copy.Covers(G("data.delete", "x")), Is.True);
-        Assert.That(serializer.Deserialize<AppUiBridgeRequest>(serializer.SerializeToArray(AppUiBridgeRequest.Empty)).IsEmpty, Is.True);
+        Assert.That((serializer.Deserialize<AppUiBridgeRequest>(serializer.SerializeToArray(AppUiBridgeRequest.Empty)) ?? throw new InvalidOperationException("Round-trip produced null.")).IsEmpty, Is.True);
         var copier = services.GetRequiredService<DeepCopier>();
         Assert.That(copier.Copy(request), Is.EqualTo(request));
     }

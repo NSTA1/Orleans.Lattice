@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -70,7 +71,7 @@ public partial class LeafReplayCoordinatorGrainTests
             return reader;
         }
 
-        private async IAsyncEnumerable<(long, LatticeMutation)> Feed(long fromExclusive, CancellationToken cancellationToken)
+        private async IAsyncEnumerable<(long, LatticeMutation)> Feed(long fromExclusive, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref Reads);
             if (Interlocked.Decrement(ref HangingReads) >= 0)

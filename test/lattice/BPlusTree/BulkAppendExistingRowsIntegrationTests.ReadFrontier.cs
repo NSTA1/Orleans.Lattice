@@ -178,5 +178,5 @@ public sealed partial class BulkAppendExistingRowsIntegrationTests
         });
     }
 
-    private IServiceProvider SiloServices() => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices() => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 }

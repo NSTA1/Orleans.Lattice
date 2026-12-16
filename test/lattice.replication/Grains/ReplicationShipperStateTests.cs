@@ -96,7 +96,7 @@ public class ReplicationShipperStateTests
         original.PartitionCursors[2] = 4242;
 
         var bytes = serializer.SerializeToArray(original);
-        var roundTripped = serializer.Deserialize(bytes);
+        var roundTripped = serializer.Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -138,7 +138,7 @@ public class ReplicationShipperStateTests
             // same wire shape a legacy blob produces.
         };
         var bytes = serializer.SerializeToArray(original);
-        var roundTripped = serializer.Deserialize(bytes);
+        var roundTripped = serializer.Deserialize(bytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

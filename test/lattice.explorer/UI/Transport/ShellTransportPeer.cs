@@ -51,7 +51,7 @@ internal sealed class ShellTransportPeer : HttpMessageHandler
         Assert.That(BinaryPrimitives.ReadUInt32BigEndian(request.Body.AsSpan(1, 4)),
             Is.EqualTo(request.Body.Length - 5), "The captured frame must contain exactly one complete message.");
         return Serializers!.GetRequiredService<Orleans.Serialization.Serializer<TRequest>>()
-            .Deserialize(request.Body.AsSpan(5));
+            .Deserialize(request.Body.AsSpan(5)) ?? throw new InvalidOperationException("Round-trip produced null.");
     }
 
     /// <summary>Answers every later call with a trailers-only <paramref name="status"/>.</summary>

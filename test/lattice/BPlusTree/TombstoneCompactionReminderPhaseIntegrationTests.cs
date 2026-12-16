@@ -91,9 +91,9 @@ public sealed class TombstoneCompactionReminderPhaseIntegrationTests
         });
     }
 
-    private Task<ReminderEntry> ReadReminderAsync(GrainId grainId)
+    private Task<ReminderEntry?> ReadReminderAsync(GrainId grainId)
     {
-        var silo = (InProcessSiloHandle)_cluster.Primary;
+        var silo = _cluster.Primary as InProcessSiloHandle ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
         var table = silo.SiloHost.Services.GetRequiredService<IReminderTable>();
         return table.ReadRow(grainId, ReminderName);
     }

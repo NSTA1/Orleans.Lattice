@@ -61,6 +61,6 @@ public sealed class LatticeReplicationEngineNotHostedException : InvalidOperatio
 internal sealed class LatticeReplicationEngineNotHostedExceptionCopier
     : IDeepCopier<LatticeReplicationEngineNotHostedException>
 {
-    public LatticeReplicationEngineNotHostedException DeepCopy(
-        LatticeReplicationEngineNotHostedException input, CopyContext context) => input;
+    public LatticeReplicationEngineNotHostedException? DeepCopy(
+        LatticeReplicationEngineNotHostedException? input, CopyContext context) => input;
 }

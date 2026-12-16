@@ -127,5 +127,5 @@ public sealed class LatticeWriteFencedException : InvalidOperationException, ILa
 internal sealed class LatticeWriteFencedExceptionCopier : IDeepCopier<LatticeWriteFencedException>
 {
     /// <inheritdoc />
-    public LatticeWriteFencedException DeepCopy(LatticeWriteFencedException input, CopyContext context) => input;
+    public LatticeWriteFencedException? DeepCopy(LatticeWriteFencedException? input, CopyContext context) => input;
 }

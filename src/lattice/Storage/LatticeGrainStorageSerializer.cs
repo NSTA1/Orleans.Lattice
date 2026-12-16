@@ -93,7 +93,7 @@ public sealed class LatticeGrainStorageSerializer : IGrainStorageSerializer
     /// </summary>
     /// <typeparam name="T">The persisted state type.</typeparam>
     /// <param name="value">The state to serialize.</param>
-    public BinaryData Serialize<T>(T value)
+    public BinaryData Serialize<T>(T? value)
     {
         if (!WritesBinary(typeof(T)))
         {
@@ -160,7 +160,7 @@ public sealed class LatticeGrainStorageSerializer : IGrainStorageSerializer
     /// </summary>
     /// <typeparam name="T">The persisted state type.</typeparam>
     /// <param name="input">The stored payload.</param>
-    public T Deserialize<T>(BinaryData input)
+    public T? Deserialize<T>(BinaryData input)
     {
         ArgumentNullException.ThrowIfNull(input);
 

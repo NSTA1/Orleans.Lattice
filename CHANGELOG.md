@@ -145,6 +145,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Security
 
+- **Dependencies - Patched vulnerable transitive packages.** `Microsoft.Bcl.Cryptography` and `Microsoft.Extensions.Validation` now resolve to patched 10.0.16 releases. ([#6823](https://github.com/NSTA1/Orleans.Lattice/issues/6823)) (`Orleans.Lattice.Membership`, `Orleans.Lattice.Membership.Oidc`, `Orleans.Lattice.Membership.Entra`, `Orleans.Lattice.Explorer`)
 - **Tenancy - Admin needs its own cross-tenant grant.** A delegated `Write` grant no longer clears administrative operations; grant the new `Admin` access explicitly. ([#6810](https://github.com/NSTA1/Orleans.Lattice/issues/6810)) (`Orleans.Lattice.Tenancy`, `Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Explorer`)
 - **Security - Negative lockout duration still locks.** A negative gRPC credential `LockoutDuration` now takes the 1-minute default instead of disabling the brute-force lockout or throwing on a failed attempt. ([#6321](https://github.com/NSTA1/Orleans.Lattice/pull/6321)) (`Orleans.Lattice.Api.State.Grpc`)
 - **Backup - Restore hides which backups exist.** Restore, cold restore, the admission probe and shadow builds now authorize before answering, so a caller without the grant gets one denial naming no tree whether or not the backup id exists. ([#6315](https://github.com/NSTA1/Orleans.Lattice/pull/6315)) (`Orleans.Lattice.Backup`, `Orleans.Lattice.Api.Backup`)

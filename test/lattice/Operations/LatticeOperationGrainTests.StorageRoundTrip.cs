@@ -26,7 +26,7 @@ public sealed partial class LatticeOperationGrainTests
         await grain.CompleteAsync(LatticeOperationCompletion.Succeeded("b1", new Dictionary<string, string> { ["backupId"] = "b1" }));
         using var storage = new SiloJsonGrainStorage();
 
-        var reloaded = storage.Json.Deserialize<LatticeOperationGrainState>(storage.Json.Serialize(_state.State)).Record!;
+        var reloaded = (storage.Json.Deserialize<LatticeOperationGrainState>(storage.Json.Serialize(_state.State)) ?? throw new InvalidOperationException("Round-trip produced null.")).Record!;
 
         Assert.Multiple(() =>
         {
@@ -48,7 +48,7 @@ public sealed partial class LatticeOperationGrainTests
         await grain.BeginAsync(Begin("test.kind", "only"));
         using var storage = new SiloJsonGrainStorage();
 
-        var reloaded = storage.Json.Deserialize<LatticeOperationGrainState>(storage.Json.Serialize(_state.State)).Record!;
+        var reloaded = (storage.Json.Deserialize<LatticeOperationGrainState>(storage.Json.Serialize(_state.State)) ?? throw new InvalidOperationException("Round-trip produced null.")).Record!;
 
         Assert.Multiple(() =>
         {
@@ -97,7 +97,7 @@ public sealed partial class LatticeOperationGrainTests
         Assert.That(payload.ToString(), Does.Contain("<>z__ReadOnly"),
             "The row must carry the compiler-synthesized type names, or this test proves nothing.");
 
-        var reloaded = storage.Lattice.Deserialize<LatticeOperationGrainState>(payload);
+        var reloaded = storage.Lattice.Deserialize<LatticeOperationGrainState>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

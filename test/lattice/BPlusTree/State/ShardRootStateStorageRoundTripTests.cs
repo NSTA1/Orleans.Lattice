@@ -105,7 +105,7 @@ public sealed class ShardRootStateStorageRoundTripTests
         var serializer = CreateStorageSerializer();
         var payload = serializer.Serialize(InternalRootedState());
 
-        var reloaded = serializer.Deserialize<ShardRootState>(payload);
+        var reloaded = serializer.Deserialize<ShardRootState>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -135,7 +135,7 @@ public sealed class ShardRootStateStorageRoundTripTests
         baked.RootIsLeaf = true;
         var payload = serializer.Serialize(baked);
 
-        var reloaded = serializer.Deserialize<ShardRootState>(payload);
+        var reloaded = serializer.Deserialize<ShardRootState>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -163,7 +163,7 @@ public sealed class ShardRootStateStorageRoundTripTests
         owed.PendingLeafClears.Add(first);
         owed.PendingLeafClears.Add(second);
 
-        var reloaded = serializer.Deserialize<ShardRootState>(serializer.Serialize(owed));
+        var reloaded = serializer.Deserialize<ShardRootState>(serializer.Serialize(owed)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(reloaded.PendingLeafClears, Is.EqualTo(new[] { first, second }));
     }
@@ -183,7 +183,7 @@ public sealed class ShardRootStateStorageRoundTripTests
             "the current serializer must write the member, or removing it proves nothing");
         var legacy = blob.ToJsonString();
 
-        var reloaded = serializer.Deserialize<ShardRootState>(BinaryData.FromString(legacy));
+        var reloaded = serializer.Deserialize<ShardRootState>(BinaryData.FromString(legacy)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

@@ -35,7 +35,7 @@ public sealed class ClaimlessSplitIntegrationTests
     [OneTimeTearDown]
     public async Task OneTimeTearDown() => await _fixture.DisposeAsync();
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -86,7 +86,7 @@ public sealed class ClaimlessSplitIntegrationTests
         await SplitOnceAsync(tree);
         var sibling = await _cluster.Client.GetGrain<IBPlusLeafGrain>(donor).GetNextSiblingAsync();
         Assert.That(sibling, Is.Not.Null, "precondition: the donor split");
-        var marker = (await HandOffMarkerRows.ReadLeafAsync(Storage, sibling!.Value.GetGuidKey())).State;
+        var marker = (await HandOffMarkerRows.ReadLeafAsync(Storage, sibling!.Value.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         var close = marker.Closes.SingleOrDefault(c => c.DonorLeaf == donor);
 
         Assert.Multiple(() =>

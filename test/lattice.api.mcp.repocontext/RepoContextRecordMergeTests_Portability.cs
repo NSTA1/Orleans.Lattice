@@ -48,7 +48,7 @@ public sealed class RepoContextRecordMergeTests_Portability
         };
 
         var mergedBytes = merge(key, _serializer.SerializeToArray(existing), _serializer.SerializeToArray(incoming));
-        var merged = _serializer.Deserialize<FileNode>(mergedBytes);
+        var merged = _serializer.Deserialize<FileNode>(mergedBytes) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         // LWW: the later clock (200) wins.
         Assert.That(RepoContextValues.ReadString(merged.Language), Is.EqualTo("fsharp"));

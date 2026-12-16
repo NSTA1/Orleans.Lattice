@@ -32,7 +32,7 @@ public sealed class ReadOnlyDictionaryJsonConverterTests
             ImmutableBehindInterface = ImmutableDictionary<string, string>.Empty.Add("f", "6"),
         };
 
-        var reloaded = this.storage.Json.Deserialize<Holder>(this.storage.Json.Serialize(holder));
+        var reloaded = this.storage.Json.Deserialize<Holder>(this.storage.Json.Serialize(holder)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -56,7 +56,7 @@ public sealed class ReadOnlyDictionaryJsonConverterTests
         var payload = this.storage.Json.Serialize(holder);
         Assert.That(payload.ToString(), Does.Contain("$ref"), "The second member must be written as a reference, or this test proves nothing.");
 
-        var reloaded = this.storage.Json.Deserialize<Holder>(payload);
+        var reloaded = this.storage.Json.Deserialize<Holder>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(reloaded.ImmutableBehindInterface, Is.SameAs(reloaded.BehindInterface));
     }

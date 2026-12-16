@@ -377,7 +377,7 @@ public partial class TreeReshardGrainTests
     {
         var (grain, state, reminderRegistry, timerRegistry, _) = CreateCoordinatorGrain();
         reminderRegistry.GetReminder(Arg.Any<GrainId>(), ReshardKeepaliveReminder)
-            .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+            .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
         state.State.InProgress = false;
 
         await grain.ReceiveReminder(ReshardKeepaliveReminder, new TickStatus());

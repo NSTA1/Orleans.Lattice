@@ -141,5 +141,5 @@ public sealed class LatticeWriteRejectedException : InvalidOperationException, I
 internal sealed class LatticeWriteRejectedExceptionCopier : IDeepCopier<LatticeWriteRejectedException>
 {
     /// <inheritdoc />
-    public LatticeWriteRejectedException DeepCopy(LatticeWriteRejectedException input, CopyContext context) => input;
+    public LatticeWriteRejectedException? DeepCopy(LatticeWriteRejectedException? input, CopyContext context) => input;
 }

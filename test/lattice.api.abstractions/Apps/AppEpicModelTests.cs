@@ -139,7 +139,7 @@ public sealed class AppEpicModelTests
             SourceKey = "in-image", Slug = "inventory", NewestVersion = "1.0.0", InstalledState = state,
         };
 
-        var copy = _serializer.Deserialize<AvailableAppSummary>(_serializer.SerializeToArray(summary));
+        var copy = _serializer.Deserialize<AvailableAppSummary>(_serializer.SerializeToArray(summary)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(copy.InstalledState, Is.EqualTo(state));
     }
@@ -280,7 +280,7 @@ public sealed class AppEpicModelTests
         };
 
         var payload = _serializer.SerializeToArray(asset);
-        var copy = _serializer.Deserialize<AppUiAsset>(payload);
+        var copy = _serializer.Deserialize<AppUiAsset>(payload) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -297,7 +297,7 @@ public sealed class AppEpicModelTests
         Assert.That(RoundTrip(value).Value.ToArray(), Is.EqualTo(new byte[] { 0, 255, 7 }));
     }
 
-    private T RoundTrip<T>(T value) => _serializer.Deserialize<T>(_serializer.SerializeToArray(value));
+    private T RoundTrip<T>(T value) => _serializer.Deserialize<T>(_serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
     private static HashSet<Type> Reachable(params Type[] roots)
     {

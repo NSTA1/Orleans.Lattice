@@ -64,7 +64,7 @@ internal static class HandOffMarkerRows
         for (var attempt = 1; ; attempt++)
         {
             var row = await ReadAsync<LeafHandOffState>(storage, LeafGrainType, key).ConfigureAwait(true);
-            if (!mutate(row.State))
+            if (!mutate(row.RequiredState()))
             {
                 return null;
             }
@@ -94,16 +94,16 @@ internal static class HandOffMarkerRows
     {
         ArgumentNullException.ThrowIfNull(written);
         ArgumentNullException.ThrowIfNull(mutate);
-        var copy = new GrainState<LeafHandOffState>(Copy(written.State)) { ETag = written.ETag, RecordExists = written.RecordExists };
-        if (!mutate(copy.State))
+        var copy = new GrainState<LeafHandOffState>(Copy(written.RequiredState())) { ETag = written.ETag, RecordExists = written.RecordExists };
+        if (!mutate(copy.RequiredState()))
         {
-            return copy.State;
+            return copy.RequiredState();
         }
 
         try
         {
             await storage.WriteStateAsync(LeafGrainType, RowId(LeafGrainType, LeafKey(leafId)), copy).ConfigureAwait(true);
-            return copy.State;
+            return copy.RequiredState();
         }
         catch (InconsistentStateException)
         {
@@ -185,7 +185,7 @@ internal static class HandOffMarkerRows
                 return null;
             }
 
-            if (!mutate(row.State))
+            if (!mutate(row.RequiredState()))
             {
                 return row.State;
             }
@@ -234,15 +234,15 @@ internal static class HandOffMarkerRows
         for (var attempt = 1; ; attempt++)
         {
             var row = await ReadAsync<T>(storage, grainType, key).ConfigureAwait(true);
-            if (!mutate(row.State))
+            if (!mutate(row.RequiredState()))
             {
-                return row.State;
+                return row.RequiredState();
             }
 
             try
             {
                 await storage.WriteStateAsync(grainType, RowId(grainType, key), row).ConfigureAwait(true);
-                return row.State;
+                return row.RequiredState();
             }
             catch (InconsistentStateException) when (attempt < MaxUpdateAttempts)
             {

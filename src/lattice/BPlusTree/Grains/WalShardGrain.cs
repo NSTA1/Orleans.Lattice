@@ -1645,10 +1645,10 @@ internal sealed partial class WalShardGrain(
 
     private static async Task UntilNothingCanLandAsync(Task work)
     {
-        await work.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await work.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
         if (UnsettledOutcomeOf(work) is { } settled)
         {
-            await settled.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await settled.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
         }
     }
 

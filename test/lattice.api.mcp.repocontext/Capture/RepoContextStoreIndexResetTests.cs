@@ -338,7 +338,7 @@ public sealed class RepoContextStoreIndexResetTests
             .GetAsync(RepoContextKeys.Repo("acme"), Ct);
         Assert.That(markerBytes, Is.Not.Null);
 
-        var node = harness.Services.GetRequiredService<Serializer<RepoNode>>().Deserialize(markerBytes!);
+        var node = harness.Services.GetRequiredService<Serializer<RepoNode>>().Deserialize(markerBytes!) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

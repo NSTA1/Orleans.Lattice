@@ -76,7 +76,7 @@ public sealed partial class LiveCheckpointAdvanceIntegrationTests(bool eagerClai
         await _cluster.DisposeAsync();
     }
 
-    private IServiceProvider SiloServices => ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services;
+    private IServiceProvider SiloServices => (_cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo.");
 
     private IGrainStorage Storage => SiloServices.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
@@ -122,8 +122,9 @@ public sealed partial class LiveCheckpointAdvanceIntegrationTests(bool eagerClai
         // its claim at the partition - and appends an acknowledged write there before the
         // live activation's first append claims.
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(Storage, leafId);
-        Assert.That(row.State.Epoch, Is.Zero, "precondition: the live activation has not claimed yet");
-        row.State.Epoch = 1;
+        var state = row.State ?? throw new InvalidOperationException("The row read returned no state.");
+        Assert.That(state.Epoch, Is.Zero, "precondition: the live activation has not claimed yet");
+        state.Epoch = 1;
         await WalAppendFenceRows.WriteAsync(Storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(leafId), row);
         var wal = _cluster.Client.GetGrain<IWalShardGrain>($"{DuplicateTree}/0");
         Assert.That((await wal.ClaimAppendEpochAsync(leafId, 1, CancellationToken.None)).Accepted, Is.True);
@@ -242,7 +243,7 @@ public sealed partial class LiveCheckpointAdvanceIntegrationTests(bool eagerClai
         var deadline = DateTime.UtcNow + ShardRootGrain.BulkSwitchIdleClose + TimeSpan.FromSeconds(20);
         while (DateTime.UtcNow < deadline)
         {
-            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, tree, 0)).State;
+            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, tree, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
             if (marker.Open.Count == 0 && marker.BulkBirthHints.Count == 0)
             {
                 return;

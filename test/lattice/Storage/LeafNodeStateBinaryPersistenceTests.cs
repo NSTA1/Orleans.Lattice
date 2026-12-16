@@ -98,7 +98,7 @@ public sealed class LeafNodeStateBinaryPersistenceTests
             Is.True,
             "the round trip under test must be the binary one");
 
-        AssertMatchesPopulatedState(this.lattice.Deserialize<LeafNodeState>(payload));
+        AssertMatchesPopulatedState(this.lattice.Deserialize<LeafNodeState>(payload) ?? throw new InvalidOperationException("Round-trip produced null."));
     }
 
     /// <summary>
@@ -119,7 +119,7 @@ public sealed class LeafNodeStateBinaryPersistenceTests
             Is.False,
             "sanity: the legacy row must not carry the binary magic, or this proves nothing");
 
-        AssertMatchesPopulatedState(this.lattice.Deserialize<LeafNodeState>(legacy));
+        AssertMatchesPopulatedState(this.lattice.Deserialize<LeafNodeState>(legacy) ?? throw new InvalidOperationException("Round-trip produced null."));
     }
 
     /// <summary>
@@ -199,11 +199,11 @@ public sealed class LeafNodeStateBinaryPersistenceTests
         _ = this.lattice.Deserialize<LeafNodeState>(binaryRow);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var fromJson = this.lattice.Deserialize<LeafNodeState>(legacyRow);
+        var fromJson = this.lattice.Deserialize<LeafNodeState>(legacyRow) ?? throw new InvalidOperationException("Round-trip produced null.");
         var jsonAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         before = GC.GetAllocatedBytesForCurrentThread();
-        var fromBinary = this.lattice.Deserialize<LeafNodeState>(binaryRow);
+        var fromBinary = this.lattice.Deserialize<LeafNodeState>(binaryRow) ?? throw new InvalidOperationException("Round-trip produced null.");
         var binaryAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         TestContext.Out.WriteLine(

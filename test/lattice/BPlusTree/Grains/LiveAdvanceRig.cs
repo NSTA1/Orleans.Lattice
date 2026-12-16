@@ -154,7 +154,7 @@ internal sealed class LiveAdvanceRig
 
     /// <summary>Reads the leaf's own hand-off marker row.</summary>
     public async Task<LeafHandOffState> LeafMarkerAsync() =>
-        (await HandOffMarkerRows.ReadLeafAsync(Storage, LeafId)).State;
+        (await HandOffMarkerRows.ReadLeafAsync(Storage, LeafId)).State ?? throw new InvalidOperationException("The row read returned no state.");
 
     /// <summary>The storage the leaf resolves: <see cref="Storage"/>, with <see cref="AfterNextLeafMarkerRead"/> applied.</summary>
     private sealed class HookedStorage(LiveAdvanceRig rig) : IGrainStorage

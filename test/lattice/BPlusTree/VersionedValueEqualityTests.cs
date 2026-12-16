@@ -94,7 +94,7 @@ public sealed class VersionedValueEqualityTests
 
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<VersionedValue>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(value));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -124,7 +124,7 @@ public sealed class VersionedValueEqualityTests
         };
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var serializer = services.GetRequiredService<Serializer<VersionedValue>>();
-        var decoded = serializer.Deserialize(serializer.SerializeToArray(value));
+        var decoded = serializer.Deserialize(serializer.SerializeToArray(value)) ?? throw new InvalidOperationException("Round-trip produced null.");
         var copied = services.GetRequiredService<DeepCopier<VersionedValue>>().Copy(value);
         foreach (var result in new[] { decoded, copied })
         {
@@ -144,7 +144,7 @@ public sealed class VersionedValueEqualityTests
         var decoded = serializer.Deserialize(new byte[]
         {
             (byte)Orleans.Serialization.WireProtocol.WireType.TagDelimited, 0xe0,
-        });
+        }) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(decoded.LeafRoutingEpoch, Is.EqualTo(Guid.Empty));
         Assert.That(decoded.LeafRoutingGeneration, Is.Zero);
     }

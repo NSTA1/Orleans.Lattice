@@ -121,7 +121,7 @@ public sealed class TreeAdminGrpcWalReclamationTests
         var serializer = _serializerProvider.GetRequiredService<Serializer>();
         var report = Wedged();
 
-        var copy = serializer.Deserialize<TreeWalReclamationReport>(serializer.SerializeToArray(report));
+        var copy = serializer.Deserialize<TreeWalReclamationReport>(serializer.SerializeToArray(report)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

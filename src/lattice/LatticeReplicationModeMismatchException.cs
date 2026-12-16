@@ -142,5 +142,5 @@ public sealed class LatticeReplicationModeMismatchException : InvalidOperationEx
 internal sealed class LatticeReplicationModeMismatchExceptionCopier : IDeepCopier<LatticeReplicationModeMismatchException>
 {
     /// <inheritdoc />
-    public LatticeReplicationModeMismatchException DeepCopy(LatticeReplicationModeMismatchException input, CopyContext context) => input;
+    public LatticeReplicationModeMismatchException? DeepCopy(LatticeReplicationModeMismatchException? input, CopyContext context) => input;
 }

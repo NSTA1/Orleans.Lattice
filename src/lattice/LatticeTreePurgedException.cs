@@ -58,5 +58,5 @@ internal sealed class LatticeTreePurgedException : InvalidOperationException, IL
 internal sealed class LatticeTreePurgedExceptionCopier : IDeepCopier<LatticeTreePurgedException>
 {
     /// <inheritdoc />
-    public LatticeTreePurgedException DeepCopy(LatticeTreePurgedException input, CopyContext context) => input;
+    public LatticeTreePurgedException? DeepCopy(LatticeTreePurgedException? input, CopyContext context) => input;
 }

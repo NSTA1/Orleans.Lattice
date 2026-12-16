@@ -61,7 +61,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
     }
 
     private static async Task<ShardHandOffState> ShardMarkerAsync(HintRig rig) =>
-        (await HandOffMarkerRows.ReadShardAsync(rig.Storage, TreeId, 0)).State;
+        (await HandOffMarkerRows.ReadShardAsync(rig.Storage, TreeId, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
 
     private static long[]? HintAppliedTo(IBPlusLeafGrain leaf) =>
         leaf.ReceivedCalls()
@@ -162,7 +162,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
 
         // #6166: the narrowed leaf, which no bulk append bore, is held by the switch's own
         // close rather than by the shard's folded bulk closes.
-        var narrowedMarker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, existing.GetGuidKey())).State;
+        var narrowedMarker = (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, existing.GetGuidKey())).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.Multiple(() =>
         {
             Assert.That(narrowedMarker.BulkBirthClose, Is.EqualTo(LeafHandOffState.BulkBirthCloseRecorded),

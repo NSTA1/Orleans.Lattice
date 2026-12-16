@@ -80,5 +80,5 @@ public sealed class LatticeTreePurgeSettlingException : InvalidOperationExceptio
 internal sealed class LatticeTreePurgeSettlingExceptionCopier : IDeepCopier<LatticeTreePurgeSettlingException>
 {
     /// <inheritdoc />
-    public LatticeTreePurgeSettlingException DeepCopy(LatticeTreePurgeSettlingException input, CopyContext context) => input;
+    public LatticeTreePurgeSettlingException? DeepCopy(LatticeTreePurgeSettlingException? input, CopyContext context) => input;
 }

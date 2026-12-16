@@ -54,7 +54,7 @@ public partial class AtomicWriteGrainTests
 
             Reminders = Substitute.For<IReminderRegistry>();
             Reminders.GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-                .Returns(Task.FromResult(Substitute.For<IGrainReminder>()));
+                .Returns(Task.FromResult<IGrainReminder?>(Substitute.For<IGrainReminder>()));
 
             var options = new LatticeOptions { TxRegistryShardCount = 1 };
             Options = Substitute.For<IOptionsMonitor<LatticeOptions>>();

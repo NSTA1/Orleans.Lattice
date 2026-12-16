@@ -131,7 +131,7 @@ public class ScanPageStalledExceptionTests
             TimeoutSeconds = 30d,
         };
 
-        var restored = _serializer.Deserialize(_serializer.SerializeToArray(original));
+        var restored = _serializer.Deserialize(_serializer.SerializeToArray(original)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

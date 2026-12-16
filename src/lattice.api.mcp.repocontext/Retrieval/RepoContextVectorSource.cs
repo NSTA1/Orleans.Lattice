@@ -136,7 +136,7 @@ internal sealed class RepoContextVectorSource : IRepoContextVectorSource
                     continue;
                 }
 
-                var metadata = _serializer.Deserialize<VectorMetadataRecord>(record.Value);
+                var metadata = _serializer.DeserializeRequired<VectorMetadataRecord>(record.Value);
                 if (!VectorSpaceGuard.Matches(metadata.Space, _space))
                 {
                     continue;
@@ -382,7 +382,7 @@ internal sealed class RepoContextVectorSource : IRepoContextVectorSource
         var resolved = new Dictionary<string, string>(fetched.Count, StringComparer.Ordinal);
         foreach (var (_, value) in fetched)
         {
-            var metadata = _serializer.Deserialize<VectorMetadataRecord>(value);
+            var metadata = _serializer.DeserializeRequired<VectorMetadataRecord>(value);
 
             // The store of record settles every disagreement: a record whose space no
             // longer matches, or that carries no source key, is simply not resolved,

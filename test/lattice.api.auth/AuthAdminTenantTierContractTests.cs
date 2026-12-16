@@ -151,7 +151,7 @@ public sealed class AuthAdminTenantTierContractTests
         // distinct from "no rule decided".
         var platform = Read<AuthExplanation>(PreEpicExplanationPayload) with { DecidingLayer = TenantRuleLayer.Platform };
 
-        var read = _serializer.Deserialize<AuthExplanation>(_serializer.SerializeToArray(platform));
+        var read = _serializer.Deserialize<AuthExplanation>(_serializer.SerializeToArray(platform)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.That(read.DecidingLayer, Is.EqualTo(TenantRuleLayer.Platform));
     }
@@ -196,7 +196,7 @@ public sealed class AuthAdminTenantTierContractTests
         });
     }
 
-    private T Read<T>(string payload) => _serializer.Deserialize<T>(Convert.FromBase64String(payload));
+    private T Read<T>(string payload) => _serializer.Deserialize<T>(Convert.FromBase64String(payload)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
     /// <summary>
     /// Asserts that re-writing the pre-epic payload reproduces every pre-epic field
@@ -207,9 +207,9 @@ public sealed class AuthAdminTenantTierContractTests
     {
         var payload = Convert.FromBase64String(payloadBase64);
         var rewritten = _serializer.SerializeToArray(_serializer.Deserialize<T>(payload));
-        var extended = extend(_serializer.Deserialize<T>(payload));
+        var extended = extend(_serializer.Deserialize<T>(payload) ?? throw new InvalidOperationException("Round-trip produced null."));
         var written = _serializer.SerializeToArray(extended);
-        var read = _serializer.Deserialize<T>(written);
+        var read = _serializer.Deserialize<T>(written) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

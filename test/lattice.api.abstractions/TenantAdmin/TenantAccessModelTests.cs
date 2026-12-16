@@ -144,7 +144,7 @@ public sealed class TenantAccessModelTests
     [TestCaseSource(nameof(PopulatedSamples))]
     public void Populated_dto_round_trips_with_every_member(object sample)
     {
-        var read = _serializer.Deserialize<object>(_serializer.SerializeToArray(sample));
+        var read = _serializer.Deserialize<object>(_serializer.SerializeToArray(sample)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {
@@ -293,7 +293,7 @@ public sealed class TenantAccessModelTests
     {
         var withheld = new TenantRuleView { RuleId = "*-deny", Origin = TenantRuleOrigin.PlatformWide, Effect = LatticeEffect.Deny };
 
-        var read = _serializer.Deserialize<TenantRuleView>(_serializer.SerializeToArray(withheld));
+        var read = _serializer.Deserialize<TenantRuleView>(_serializer.SerializeToArray(withheld)) ?? throw new InvalidOperationException("Round-trip produced null.");
 
         Assert.Multiple(() =>
         {

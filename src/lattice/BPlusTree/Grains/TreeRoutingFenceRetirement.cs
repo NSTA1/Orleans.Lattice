@@ -110,7 +110,7 @@ internal static class TreeRoutingFenceRetirement
             shardCount,
             BoundedFanOut.DefaultWidth,
             shard => HandOffMarkerRows.ReadShardAsync(storage, treeId, shard)).ConfigureAwait(true);
-        return rows.Where(r => r.RecordExists).Select(r => r.State.RoutingGeneration).DefaultIfEmpty(0).Max();
+        return rows.Where(r => r.RecordExists).Select(r => r.RequiredState().RoutingGeneration).DefaultIfEmpty(0).Max();
     }
 
     private static async Task<long> HighestPartitionGenerationAsync(IGrainStorage storage, string treeId, int partitions)
@@ -120,7 +120,7 @@ internal static class TreeRoutingFenceRetirement
             partitions,
             BoundedFanOut.DefaultWidth,
             partition => WalAppendFenceRows.ReadGenerationsAsync(storage, treeId, partition)).ConfigureAwait(true);
-        return rows.Where(r => r.RecordExists).SelectMany(r => r.State.Generations.Values).DefaultIfEmpty(0).Max();
+        return rows.Where(r => r.RecordExists).SelectMany(r => r.RequiredState().Generations.Values).DefaultIfEmpty(0).Max();
     }
 
     /// <summary>
@@ -184,7 +184,7 @@ internal static class TreeRoutingFenceRetirement
                 ? new Dictionary<WalRoutingInitiator, long>()
                 : new Dictionary<WalRoutingInitiator, long>(alsoCover);
             var covered = new List<WalRoutingInitiator>();
-            foreach (var (tag, generation) in row.State.Generations)
+            foreach (var (tag, generation) in row.RequiredState().Generations)
             {
                 if (!WalAppendFenceRows.TryParseInitiatorTag(tag, out var initiator))
                 {
@@ -304,7 +304,7 @@ internal static class TreeRoutingFenceRetirement
         {
             if (rows[i].RecordExists)
             {
-                cover[initiators[i]] = Math.Max(cover.GetValueOrDefault(initiators[i]), generationOf(rows[i].State));
+                cover[initiators[i]] = Math.Max(cover.GetValueOrDefault(initiators[i]), generationOf(rows[i].RequiredState()));
             }
         }
 
@@ -327,7 +327,7 @@ internal static class TreeRoutingFenceRetirement
                         return;
                     }
 
-                    var generation = generationOf(row.State);
+                    var generation = generationOf(row.RequiredState());
                     if (generation > floors.Of(initiators[i]))
                     {
                         var raised = await WalAppendFenceRows.RaiseRoutingFloorsAsync(

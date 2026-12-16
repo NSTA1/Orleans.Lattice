@@ -448,7 +448,7 @@ public sealed class RepoContextSearchToolTests
         foreach (var key in payloadKeys)
         {
             var bytes = await payloadTree.GetAsync(key, Ct);
-            var payload = serializer.Deserialize<VectorPayloadRecord>(bytes!);
+            var payload = serializer.Deserialize<VectorPayloadRecord>(bytes!) ?? throw new InvalidOperationException("Round-trip produced null.");
             Assert.That(payload.Payload.Count, Is.EqualTo(1),
                 "One vector per key: a payload value never accumulates multiple embeddings.");
         }

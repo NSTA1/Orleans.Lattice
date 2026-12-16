@@ -92,7 +92,7 @@ public partial class WalShardGrainTests
     private static async Task DuplicateRowWriteAsync(IGrainStorage storage)
     {
         var row = await WalAppendFenceRows.ReadLeafEpochAsync(storage, FenceLeaf);
-        row.State.Epoch++;
+        (row.State ?? throw new InvalidOperationException("The row read returned no state.")).Epoch++;
         await WalAppendFenceRows.WriteAsync(storage, WalAppendFenceRows.LeafEpochGrainType, WalAppendFenceRows.LeafEpochKey(FenceLeaf), row);
     }
 }

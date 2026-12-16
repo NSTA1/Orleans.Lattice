@@ -73,7 +73,7 @@ public sealed class ShardRootPurgedIncarnationTests
 
         Assert.That(async () => await retry, Throws.InvalidOperationException.With.Message.Contains("deleted"),
             "the straddling write surfaces the deleted-tree outcome");
-        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.That(marker.RoutingGeneration, Is.EqualTo(floor + 1), "the re-created incarnation's marker is untouched");
     }
 
@@ -123,7 +123,7 @@ public sealed class ShardRootPurgedIncarnationTests
 
         await grain.OpenShardMarkerAsync("split:after-loss", "a", "m");
 
-        var marker = (await HandOffMarkerRows.ReadShardAsync(inner, Tree, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(inner, Tree, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         Assert.That(marker.Open.Keys, Does.Contain("split:after-loss"));
     }
 
@@ -138,7 +138,7 @@ public sealed class ShardRootPurgedIncarnationTests
 
         await grain.RetirePredatingHandOffMarkerForTestingAsync(Tombstone);
 
-        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var floor = await WalAppendFenceRows.ReadRoutingFloorAsync(storage, Tree, ShardZero);
         Assert.Multiple(() =>
         {
@@ -158,7 +158,7 @@ public sealed class ShardRootPurgedIncarnationTests
 
         await grain.RetirePredatingHandOffMarkerForTestingAsync(Tombstone);
 
-        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var floor = await WalAppendFenceRows.ReadRoutingFloorAsync(storage, Tree, ShardZero);
         Assert.Multiple(() =>
         {
@@ -211,7 +211,7 @@ public sealed class ShardRootPurgedIncarnationTests
 
         await d2.RetirePredatingHandOffMarkerForTestingAsync(Tombstone);
 
-        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var floor = await WalAppendFenceRows.ReadRoutingFloorAsync(storage, Tree, ShardZero);
         Assert.Multiple(() =>
         {
@@ -238,7 +238,7 @@ public sealed class ShardRootPurgedIncarnationTests
         // Purged again on a 10.2.0 silo, which retires nothing: a new tombstone is lifted.
         await CreateGrain(storage).RetirePredatingHandOffMarkerForTestingAsync(NextIncarnation);
 
-        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State;
+        var marker = (await HandOffMarkerRows.ReadShardAsync(storage, Tree, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
         var floor = await WalAppendFenceRows.ReadRoutingFloorAsync(storage, Tree, ShardZero);
         Assert.Multiple(() =>
         {

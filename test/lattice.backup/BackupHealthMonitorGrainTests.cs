@@ -415,7 +415,7 @@ public sealed class BackupHealthMonitorGrainTests
         var reminders = Substitute.For<IReminderRegistry>();
         reminders
             .GetReminder(Arg.Any<GrainId>(), Arg.Any<string>())
-            .Returns<Task<IGrainReminder>>(_ => throw new InvalidOperationException("simulated"));
+            .Returns<Task<IGrainReminder?>>(_ => throw new InvalidOperationException("simulated"));
         var grain = CreateGrain(
             new FakeCatalog(), new FakeHealthStore(), new FakeHealthService(),
             durable: false, reminders: reminders);

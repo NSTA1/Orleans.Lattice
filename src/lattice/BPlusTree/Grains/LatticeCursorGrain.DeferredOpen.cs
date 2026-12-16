@@ -185,6 +185,6 @@ internal sealed partial class LatticeCursorGrain
             return;
         }
 
-        context.ActivationServices.GetService<IGrainRuntime>()?.DelayDeactivation(context, span);
+        GrainContext.ActivationServices.GetService<IGrainRuntime>()?.DelayDeactivation(GrainContext, span);
     }
 }

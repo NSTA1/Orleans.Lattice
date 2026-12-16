@@ -215,7 +215,7 @@ public sealed class LeafSnapshotBinaryPersistenceIntegrationTests
             LastLeafSnapshotPayload = null;
         }
 
-        public BinaryData Serialize<T>(T value)
+        public BinaryData Serialize<T>(T? value)
         {
             Inner = inner;
             var data = inner.Serialize(value);
@@ -227,6 +227,6 @@ public sealed class LeafSnapshotBinaryPersistenceIntegrationTests
             return data;
         }
 
-        public T Deserialize<T>(BinaryData input) => inner.Deserialize<T>(input);
+        public T? Deserialize<T>(BinaryData input) => inner.Deserialize<T>(input);
     }
 }

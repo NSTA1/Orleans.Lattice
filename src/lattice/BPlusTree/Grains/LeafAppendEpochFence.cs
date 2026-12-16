@@ -1131,7 +1131,7 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
                             // The epoch and the close count move in one step, so a stamp
                             // carrying the raised epoch is never read alongside the old count.
                             _row = row;
-                            _epoch = row.State.Epoch;
+                            _epoch = row.RequiredState().Epoch;
                             Volatile.Write(ref _handOffCloses, _handOffCloses + 1);
                         }
                     }
@@ -1140,7 +1140,7 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
                 {
                     lock (_sync)
                     {
-                        if (!_stale && _row is { } row && _epoch == row.State.Epoch)
+                        if (!_stale && _row is { } row && _epoch == row.RequiredState().Epoch)
                         {
                             var p = PartitionLocked(partition);
                             if (p.ClaimedEpoch <= _epoch)
@@ -1789,10 +1789,10 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
         try
         {
             var row = await WalAppendFenceRows.ReadLeafEpochAsync(_storage, _leafId).ConfigureAwait(false);
-            row.State.Epoch++;
+            row.RequiredState().Epoch++;
             lock (_sync)
             {
-                _claimingEpoch = row.State.Epoch;
+                _claimingEpoch = row.RequiredState().Epoch;
             }
 
             row = await WriteRowOrSupersedeAsync(row).ConfigureAwait(false);
@@ -1806,10 +1806,10 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
             if (_loadedStateCurrent is { } current && !await current().ConfigureAwait(false))
             {
                 MarkStale();
-                throw LeafRetiredException.ForSupersededActivation(_leafId, row.State.Epoch);
+                throw LeafRetiredException.ForSupersededActivation(_leafId, row.RequiredState().Epoch);
             }
 
-            var epoch = row.State.Epoch;
+            var epoch = row.RequiredState().Epoch;
             lock (_sync)
             {
                 _claimingEpoch = 0;
@@ -1884,10 +1884,10 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
                 row = _row!;
             }
 
-            row.State.Epoch = Math.Max(refusal, epoch) + 1;
+            row.RequiredState().Epoch = Math.Max(refusal, epoch) + 1;
             lock (_sync)
             {
-                _bumpingEpoch = row.State.Epoch;
+                _bumpingEpoch = row.RequiredState().Epoch;
             }
 
             row = await WriteRowOrSupersedeAsync(row, relinquishOnConflict: true).ConfigureAwait(false);
@@ -1898,7 +1898,7 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
                 if (_epoch == epoch)
                 {
                     _row = row;
-                    _epoch = row.State.Epoch;
+                    _epoch = row.RequiredState().Epoch;
                 }
             }
         }
@@ -1945,7 +1945,7 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
                     RelinquishLocked();
                     LatticeMetrics.WalAppendFenceSelfFenced.Add(1, _treeTag, _tenantTag);
                     LatticeMetrics.WalAppendFenceReclaimAllowance.Add(1, _treeTag, _tenantTag, LatticeMetrics.ReclaimAllowanceSpentRowConflict);
-                    throw LeafRetiredException.ForSupersededActivation(_leafId, row.State.Epoch);
+                    throw LeafRetiredException.ForSupersededActivation(_leafId, row.RequiredState().Epoch);
                 }
 
                 if (relinquishOnConflict && !_stale && _closeCounted)
@@ -1957,7 +1957,7 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
             }
 
             MarkStale();
-            throw LeafRetiredException.ForSupersededActivation(_leafId, row.State.Epoch);
+            throw LeafRetiredException.ForSupersededActivation(_leafId, row.RequiredState().Epoch);
         }
     }
     private void MarkStale()

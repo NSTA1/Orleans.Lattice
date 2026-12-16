@@ -66,7 +66,7 @@ public sealed class TxRegistryWriteFailedExceptionTests
         var decoded = serializer.Deserialize(serializer.SerializeToArray(original));
 
         Assert.That(decoded, Is.TypeOf<TxRegistryWriteFailedException>());
-        var typed = (TxRegistryWriteFailedException)decoded;
+        var typed = (TxRegistryWriteFailedException)(decoded ?? throw new InvalidOperationException("Round-trip produced null."));
         Assert.Multiple(() =>
         {
             Assert.That(typed.RegistryKey, Is.EqualTo(original.RegistryKey));

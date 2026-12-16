@@ -223,7 +223,7 @@ public sealed class AppSerializationTests
     [TestCaseSource(nameof(RoundTripCases))]
     public void Round_trip_preserves_populated_members(object original)
     {
-        var copy = _serializer.Deserialize<object>(_serializer.SerializeToArray(original));
+        var copy = _serializer.Deserialize<object>(_serializer.SerializeToArray(original)) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(copy.GetType(), Is.EqualTo(original.GetType()));
         Assert.That(JsonSerializer.Serialize(copy, copy.GetType()),
             Is.EqualTo(JsonSerializer.Serialize(original, original.GetType())));
@@ -248,7 +248,7 @@ public sealed class AppSerializationTests
         {
             Slug = "inventory", Version = "1.0.0", Provenance = Provenance, State = state,
         };
-        var copy = _serializer.Deserialize<AppDescriptor>(_serializer.SerializeToArray(result));
+        var copy = _serializer.Deserialize<AppDescriptor>(_serializer.SerializeToArray(result)) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(copy.State, Is.EqualTo(state));
     }
 
@@ -260,7 +260,7 @@ public sealed class AppSerializationTests
     public void Round_trip_preserves_self_app_scopes(LatticeScopeKind kind, string? key)
     {
         var scope = new AppRoleScope { Tree = "orders", Kind = kind, KeyOrPrefix = key };
-        var copy = _serializer.Deserialize<AppRoleScope>(_serializer.SerializeToArray(scope));
+        var copy = _serializer.Deserialize<AppRoleScope>(_serializer.SerializeToArray(scope)) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.That(copy, Is.EqualTo(scope));
         Assert.That(copy.App, Is.Null);
     }
@@ -273,7 +273,7 @@ public sealed class AppSerializationTests
             State = AppLifecycleState.NotInstalled, Ceiling = null, RoleBindings = [],
             Trees = [new() { Name = "orders" }],
         };
-        var copy = _serializer.Deserialize<AppDescriptor>(_serializer.SerializeToArray(available));
+        var copy = _serializer.Deserialize<AppDescriptor>(_serializer.SerializeToArray(available)) ?? throw new InvalidOperationException("Round-trip produced null.");
         Assert.Multiple(() =>
         {
             Assert.That(copy.State, Is.EqualTo(AppLifecycleState.NotInstalled));
