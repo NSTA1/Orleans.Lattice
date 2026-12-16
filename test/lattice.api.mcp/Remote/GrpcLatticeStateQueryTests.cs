@@ -189,6 +189,7 @@ public sealed class GrpcLatticeStateQueryTests
             Revisions = Array.Empty<EntryRevisionRecord>(),
             ContinuationToken = "c",
             Bound = EntryHistoryBound.Truncated,
+            ViewCatchingUp = true,
         };
         var request = new EntryHistoryRequest { TreeId = "tree", Key = "k" };
 
@@ -201,6 +202,7 @@ public sealed class GrpcLatticeStateQueryTests
             Assert.That(result.Revisions, Is.SameAs(response.Revisions));
             Assert.That(result.ContinuationToken, Is.EqualTo("c"));
             Assert.That(result.Bound, Is.EqualTo(EntryHistoryBound.Truncated));
+            Assert.That(result.ViewCatchingUp, Is.True);
         });
     }
 

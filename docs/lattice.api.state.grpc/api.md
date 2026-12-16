@@ -192,6 +192,7 @@ The following inventory includes directly declared public members and overloads,
 - `public string? ContinuationToken`
 - `public EntryHistoryBound Bound`
 - `public HybridLogicalClock EarliestAvailable`
+- `public bool ViewCatchingUp`
 
 ### `Orleans.Lattice.Api.State.Grpc.EntryScanCancelResponse`
 

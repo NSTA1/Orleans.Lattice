@@ -37,6 +37,9 @@ internal sealed class FakeStateClient : ILatticeStateClient
     /// <summary>Each key's history bound and earliest retained revision, when not <c>EntryHistoryBound.Complete</c>.</summary>
     public Dictionary<(string Tree, string Key), (EntryHistoryBound Bound, HybridLogicalClock Earliest)> HistoryBounds { get; } = [];
 
+    /// <summary>The keys whose view-sourced history reports the view as catching up on its first page.</summary>
+    public HashSet<(string Tree, string Key)> HistoryCatchingUp { get; } = [];
+
     /// <summary>Each tree's dead letters.</summary>
     public Dictionary<string, List<DeadLetterEntryRecord>> DeadLetters { get; } = new(StringComparer.Ordinal);
 
@@ -286,6 +289,7 @@ internal sealed class FakeStateClient : ILatticeStateClient
             ContinuationToken = next,
             Bound = bound.Bound,
             EarliestAvailable = bound.Earliest,
+            ViewCatchingUp = request.ContinuationToken is null && HistoryCatchingUp.Contains((request.TreeId, request.Key)),
         });
     }
 

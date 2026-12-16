@@ -347,6 +347,7 @@ internal sealed class LatticeStateGrpcService : LatticeStateGrpcServiceBase
                 ContinuationToken = result.ContinuationToken,
                 Bound = result.Bound,
                 EarliestAvailable = result.EarliestAvailable,
+                ViewCatchingUp = result.ViewCatchingUp,
             };
         });
 

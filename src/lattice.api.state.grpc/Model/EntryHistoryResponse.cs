@@ -40,4 +40,11 @@ public sealed record EntryHistoryResponse
     /// otherwise.
     /// </summary>
     [Id(6)] public HybridLogicalClock EarliestAvailable { get; init; }
+
+    /// <summary>
+    /// On a first page read from a change-history view, whether the view could not be
+    /// confirmed caught up with its source before the read, so recent writes may not
+    /// appear yet. See <see cref="EntryHistoryResult.ViewCatchingUp"/>.
+    /// </summary>
+    [Id(7)] public bool ViewCatchingUp { get; init; }
 }

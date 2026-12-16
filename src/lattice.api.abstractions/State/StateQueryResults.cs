@@ -291,6 +291,15 @@ public sealed record EntryHistoryResult
     /// </summary>
     public HybridLogicalClock EarliestAvailable { get; init; }
 
+    /// <summary>
+    /// On a first page read from a change-history view
+    /// (<see cref="EntryHistoryBound.BoundedByAge"/>), whether the view could not be
+    /// confirmed caught up with its source before the read, so recent writes to the
+    /// key may not appear yet and reading again later can return them.
+    /// <see langword="false"/> on every other page.
+    /// </summary>
+    public bool ViewCatchingUp { get; init; }
+
     /// <summary>Builds a found page.</summary>
     public static EntryHistoryResult Found(
         string treeId,

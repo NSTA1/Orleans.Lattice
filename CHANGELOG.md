@@ -24,6 +24,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer - History says when its view is behind.** A key's history read from a change-history view now says recent changes may not appear yet, and offers Read again, only when the view could not be confirmed caught up. ([#5740](https://github.com/NSTA1/Orleans.Lattice/issues/5740)) (`Orleans.Lattice`, `Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Explorer.UI`)
 - **Explorer - Directory sheet stays open while the shell settles.** On a narrow viewport, a Directory sheet opened while the shell redirects to the tenant address, or while the session refreshes, now stays open. ([#6841](https://github.com/NSTA1/Orleans.Lattice/issues/6841)) (`Orleans.Lattice.Explorer`)
 - **Explorer - Narrow screens: legend links meet target size, compact rows added.** Telemetry legend links are now at least 24px tall, and backup artifacts and tag-index members get compact rows. ([#6334](https://github.com/NSTA1/Orleans.Lattice/issues/6334)) (`Orleans.Lattice.Explorer`)
 - **Explorer - Tenant group and rule history readable live.** Tenant admins and operators can read a tenant group's or rule's change history through new tenant-scoped `GetGroupHistoryAsync` and `GetRuleHistoryAsync` endpoints, so the history views no longer show unavailable. ([#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398)) (`Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Api.TenantAdmin.Grpc`, `Orleans.Lattice.Explorer`)

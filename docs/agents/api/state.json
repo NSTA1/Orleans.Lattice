@@ -477,6 +477,11 @@
           "name": "EarliestAvailable",
           "type": "HybridLogicalClock",
           "required": false
+        },
+        {
+          "name": "ViewCatchingUp",
+          "type": "bool",
+          "required": false
         }
       ],
       "source": "src/lattice.api.state.grpc/Model/EntryHistoryResponse.cs#EntryHistoryResponse"
@@ -517,6 +522,11 @@
         {
           "name": "EarliestAvailable",
           "type": "HybridLogicalClock",
+          "required": false
+        },
+        {
+          "name": "ViewCatchingUp",
+          "type": "bool",
           "required": false
         }
       ],

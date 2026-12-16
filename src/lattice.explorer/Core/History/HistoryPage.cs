@@ -23,6 +23,12 @@ public sealed record HistoryPage
     /// <summary>On a truncated page, the oldest still-readable revision's clock; <see cref="HybridLogicalClock.Zero"/> otherwise.</summary>
     public HybridLogicalClock EarliestAvailable { get; init; }
 
+    /// <summary>
+    /// On a first page read from a change-history view, whether the view could not be
+    /// confirmed caught up with its source, so recent changes may not appear yet.
+    /// </summary>
+    public bool ViewCatchingUp { get; init; }
+
     /// <summary>The continuation token for the next page, or <see langword="null"/> when fully drained.</summary>
     public string? ContinuationToken { get; init; }
 }
