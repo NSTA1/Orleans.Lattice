@@ -75,7 +75,7 @@ public sealed partial class CiMemberPullRequestTieringTests
             decision["skipped_tiers"],
             Is.Empty,
             "only a member pull request into an integration branch may skip tiers. The integration-branch push "
-                + "lane in particular is where a member's skipped tiers run, so it must skip nothing. "
+                + "arm is a fail-safe (no workflow push-triggers there since #6848), so it must skip nothing. "
                 + Describe(eventName + " " + baseRef, decision));
         Assert.That(decision["scope"], Is.EqualTo("full"));
     }

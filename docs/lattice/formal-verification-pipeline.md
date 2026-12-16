@@ -154,12 +154,10 @@ flowchart TD
 
 For a release-line pull request, `tier-scope.py` plans exhaustive TLC whatever
 the diff touches, once the run selects `test/lattice` and is neither lightweight
-nor a version bump. Integration-branch and release-line pushes, and a `ci.yml`
-dispatch, select every package and always plan exhaustive TLC, as does the
-nightly lane. An integration-branch push is never skipped by its own diff, because the run for the previous push may
-have failed or been cancelled by this push's concurrency group, so its verdict
-cannot be assumed. It saves only through receipts, which exist only for
-fingerprints that actually passed.
+nor a version bump. A release-line push and a `ci.yml` dispatch select every
+package and always plan exhaustive TLC, as does the nightly lane. No workflow
+runs on a push to an integration branch (#6848); its combined state is gated by
+its pull request into `main`.
 
 ## Fingerprints and verdict receipts
 
@@ -389,8 +387,8 @@ CI gate; see [the spike report](../../spec/atomic-commit/TraceValidation.md).
   refinement row or abstraction gap names is told so in its job summary, and is
   free to merge.
 - **A member pull request skips the Coyote and chaos tiers.** Detectors that only
-  those tiers run are exercised on the integration branch's push lane and on its
-  pull request into `main`, not on the member.
+  those tiers run are exercised on the integration branch's pull request into
+  `main`, not on the member.
 - **A pull request that does not select `test/lattice` runs no TLC**, not even
   the smoke case. Its diff touches neither a specification nor anything the
   core test project builds from.
