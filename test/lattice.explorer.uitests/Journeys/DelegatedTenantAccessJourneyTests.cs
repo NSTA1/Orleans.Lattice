@@ -44,7 +44,7 @@ public sealed class DelegatedTenantAccessJourneyTests : UiTestBase
         await content.GetByRole(AriaRole.Combobox, new() { Name = "Member kind", Exact = true }).SelectOptionAsync("user");
         await content.GetByRole(AriaRole.Combobox, new() { Name = "Member", Exact = true }).FillAsync(WorldIdentities.Dave);
         await content.GetByRole(AriaRole.Button, new() { Name = "Add member", Exact = true }).ClickAsync();
-        await Expect(content.Locator("table tbody")).ToContainTextAsync(WorldIdentities.Dave);
+        await Expect(content.GetByRole(AriaRole.Table, new() { Name = "Direct members", Exact = true }).Locator("tbody")).ToContainTextAsync(WorldIdentities.Dave);
 
         // Add the group to the tenant's members.
         await Shell.GotoAsync(page, world.Head, $"/t/{ExplorerWorld.Globex}/access/members");

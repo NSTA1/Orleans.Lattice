@@ -681,6 +681,16 @@
   overflow-wrap: anywhere;
 }
 
+/* The registration disclosure's toggle; a bare summary renders below the 24px touch-target floor where fonts are tight. */
+
+.lt-schema-registry-toggle {
+  display: flex;
+  align-items: center;
+  min-block-size: 1.5rem;
+  padding-block: var(--lt-space-1);
+  cursor: pointer;
+}
+
 /* A card's details. */
 
 .lt-schema-details {

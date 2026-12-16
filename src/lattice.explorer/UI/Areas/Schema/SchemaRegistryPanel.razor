@@ -71,7 +71,7 @@ else if (Workspace is { Grants.SupportsRuntimeRegistration: true, Grants.ViewVer
         @if (Workspace.Grants.ManageVersion)
         {
             <details>
-                <summary>Register versions and migration paths</summary>
+                <summary class="lt-schema-registry-toggle">Register versions and migration paths</summary>
                 <p id="lt-schema-registry-hint" class="lt-schema-note">Append a JSON definition. A descriptor names a version; what differs between two versions is the transform of the hop between them, which is listed above once registered. A hop must specify either a declarative transform or one advertised transformId. Validation rules stay on the Policy tab and apply to every version alike. Register prerequisites in every serving region before advancing a replicated tree.</p>
                 <div class="lt-field">
                     <label class="lt-field__label" for="lt-schema-registry-json">Registration JSON</label>
