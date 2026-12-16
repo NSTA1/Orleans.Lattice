@@ -130,6 +130,13 @@ public sealed class TreeWorkspacePage(ShellPage shell)
         await Shell.GoToAreaAsync("data");
         await Expect(Shell.Heading).ToHaveTextAsync("Data");
         await Content.GetByLabel("Filter trees and views").FillAsync(tree);
+        if (await Shell.IsCompactAsync())
+        {
+            await Journeys.A7.ReplicationTables.FollowAsync(Journeys.A7.ReplicationTables.CompactRow(Content, tree), "Open " + tree);
+            await ExpectOpenAsync(tree);
+            return;
+        }
+
         // The tree's own row: until the filter applies, the views it feeds link to it from their Source column too.
         var link = Content.GetByRole(AriaRole.Row, new() { NameRegex = new Regex("^" + Regex.Escape(tree) + " ") })
             .GetByRole(AriaRole.Link, new() { Name = tree, Exact = true });

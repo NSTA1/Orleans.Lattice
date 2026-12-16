@@ -50,6 +50,9 @@ internal sealed class ClusterWalPage(ShellPage shell) : A8PageObject(shell)
     {
         var box = Content.GetByRole(AriaRole.Form, new() { Name = "Choose a tree" }).GetByRole(AriaRole.Combobox, new() { Name = "Tree" });
         await box.FillAsync(tree);
+        // The suggestion list can overlap the Audit button at narrow widths; leaving the box closes it.
+        await box.PressAsync("Tab");
+        await Expect(box).ToHaveValueAsync(tree);
         await Content.GetByRole(AriaRole.Button, new() { Name = "Audit", Exact = true }).ClickAsync();
         await Expect(Page).ToHaveURLAsync(new Regex("/cluster/wal\\?(.*&)?tree=" + Regex.Escape(tree) + "(&|$)"));
         await Expect(Audit.Locator("h2")).ToHaveTextAsync("Audit of " + tree);

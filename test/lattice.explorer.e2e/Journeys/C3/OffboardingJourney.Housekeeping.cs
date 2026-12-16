@@ -101,9 +101,17 @@ public sealed partial class OffboardingJourney
     private static async Task CancelSchedulesAsync(C3Step step, PersonaSession olivia, string tree, string label)
     {
         await olivia.Shell.GotoAsync($"/backups/schedules?tree={tree}");
-        var table = olivia.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "The tree's schedules" });
+        var compact = await olivia.Shell.IsCompactAsync();
+        var table = compact
+            ? olivia.Shell.Content.GetByRole(AriaRole.Region, new() { Name = "The tree's schedules" }).And(olivia.Page.Locator(".lt-table-list"))
+            : olivia.Shell.Content.GetByRole(AriaRole.Table, new() { Name = "The tree's schedules" });
         await Expect(table).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
-        var cancel = table.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^Cancel schedule, (full|incremental)$") });
+
+        // At compact width a registered schedule's Cancel is its detail sheet's action, so the
+        // registered rows are counted by their status pill instead.
+        var cancel = compact
+            ? table.Locator("li.lt-table-list__row").Filter(new() { Has = olivia.Page.GetByText("Registered", new() { Exact = true }) })
+            : table.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^Cancel schedule, (full|incremental)$") });
         await Expect(cancel.First).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, $"{label}-schedules", $"Schedules of {tree}: a schedule is registered");
 
@@ -111,7 +119,17 @@ public sealed partial class OffboardingJourney
         while (await cancel.CountAsync() > 0)
         {
             var registered = await cancel.CountAsync();
-            await cancel.First.ClickAsync();
+            ILocator? sheet = null;
+            if (compact)
+            {
+                sheet = await Journeys.A7.ReplicationTables.OpenDetailAsync(cancel.First);
+                await sheet.Locator(".lt-dialog__actions").GetByRole(AriaRole.Button, new() { Name = "Cancel schedule", Exact = true }).First.ClickAsync();
+            }
+            else
+            {
+                await cancel.First.ClickAsync();
+            }
+
             var dialog = olivia.Page.GetByRole(AriaRole.Alertdialog, new() { Name = "Cancel this schedule?" });
             await Expect(dialog).ToContainTextAsync(tree);
             if (first)
@@ -122,6 +140,11 @@ public sealed partial class OffboardingJourney
 
             await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel schedule", Exact = true }).ClickAsync();
             await Expect(olivia.Shell.Content.GetByRole(AriaRole.Status).Filter(new() { HasTextRegex = new Regex("^Cancelled the (full|incremental) schedule\\.$") })).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
+            if (sheet is not null && await sheet.IsVisibleAsync())
+            {
+                await Journeys.A7.ReplicationTables.CloseDetailAsync(sheet);
+            }
+
             await Expect(cancel).ToHaveCountAsync(registered - 1, new() { Timeout = PanelSettled.BoundMs });
         }
 

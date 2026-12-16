@@ -29,8 +29,16 @@ internal sealed class BackupsRestorePage(PersonaSession session)
     {
         await session.Shell.GotoAsync($"backups?name={Uri.EscapeDataString(name)}");
         await session.Shell.ExpectHeadingAsync("Backups");
-        var table = Page.GetByRole(AriaRole.Table, new() { Name = "Backups, newest first", Exact = true });
-        await table.GetByRole(AriaRole.Link, new() { Name = name, Exact = true }).First.ClickAsync();
+        if (await session.Shell.IsCompactAsync())
+        {
+            await Journeys.A7.ReplicationTables.FollowAsync(Journeys.A7.ReplicationTables.CompactRow(Page.Locator("main#lt-shell-content"), name), "Open backup");
+        }
+        else
+        {
+            var table = Page.GetByRole(AriaRole.Table, new() { Name = "Backups, newest first", Exact = true });
+            await table.GetByRole(AriaRole.Link, new() { Name = name, Exact = true }).First.ClickAsync();
+        }
+
         await session.Shell.ExpectHeadingAsync(name);
         await Expect(Page.GetByRole(AriaRole.Heading, new() { Name = "Restore", Exact = true })).ToBeVisibleAsync();
     }

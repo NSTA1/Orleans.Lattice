@@ -40,8 +40,21 @@ internal sealed class ClusterLifecyclePage(PersonaSession session)
         var filter = Page.GetByLabel("Filter trees");
         await filter.FillAsync(tree);
         await filter.PressAsync("Enter");
-        var table = Page.GetByRole(AriaRole.Table, new() { Name = "Trees" });
-        var row = table.GetByRole(AriaRole.Row).Filter(new() { HasTextString = tree });
+        ILocator row;
+        if (await session.Shell.IsCompactAsync())
+        {
+            // Below the compact width the tree list is a list of two-line rows headed by the tree id.
+            row = Page.Locator("main#lt-shell-content .lt-table-list li.lt-table-list__row").Filter(new()
+            {
+                Has = Page.Locator(".lt-compact-row__primary", new() { HasTextRegex = new System.Text.RegularExpressions.Regex($"^{System.Text.RegularExpressions.Regex.Escape(tree)}$") }),
+            });
+        }
+        else
+        {
+            var table = Page.GetByRole(AriaRole.Table, new() { Name = "Trees" });
+            row = table.GetByRole(AriaRole.Row).Filter(new() { HasTextString = tree });
+        }
+
         await Expect(row).ToHaveCountAsync(1);
         return row;
     }
@@ -51,7 +64,17 @@ internal sealed class ClusterLifecyclePage(PersonaSession session)
     /// <param name="tree">The tree id.</param>
     public async Task OpenLifecycleFromRowAsync(ILocator row, string tree)
     {
-        await row.GetByRole(AriaRole.Link).Filter(new() { HasTextString = tree }).First.ClickAsync();
+        if (await session.Shell.IsCompactAsync())
+        {
+            // A compact row has no link of its own: it opens a sheet whose action administers the tree.
+            var sheet = await Journeys.A7.ReplicationTables.OpenDetailAsync(row.First);
+            await sheet.Locator(".lt-dialog__actions").GetByRole(AriaRole.Link, new() { Name = "Administer this tree", Exact = true }).First.ClickAsync();
+        }
+        else
+        {
+            await row.GetByRole(AriaRole.Link).Filter(new() { HasTextString = tree }).First.ClickAsync();
+        }
+
         await session.Shell.ExpectHeadingAsync(tree);
         await Page.GetByRole(AriaRole.Tab, new() { Name = "Lifecycle", Exact = true }).ClickAsync();
         await Expect(Deletion).ToBeVisibleAsync();

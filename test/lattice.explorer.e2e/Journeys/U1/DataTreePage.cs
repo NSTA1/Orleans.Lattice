@@ -63,11 +63,11 @@ internal sealed class DataTreePage(PersonaSession session)
 
     // ----- Keys table and pager -----
 
-    /// <summary>The keys table.</summary>
-    public ILocator KeysTable => Content.GetByRole(AriaRole.Table, new() { NameRegex = new Regex("^Keys of ") });
+    /// <summary>The keys table: the region framing the table, or the compact list at narrow widths.</summary>
+    public ILocator KeysTable => Content.GetByRole(AriaRole.Region, new() { NameRegex = new Regex("^Keys of ") });
 
-    /// <summary>The key links of the rows on the page.</summary>
-    public ILocator KeyLinks => KeysTable.Locator("tbody tr.lt-table__row a.lt-data-key");
+    /// <summary>The keys of the rows on the page: the key links, or the compact rows' primary text.</summary>
+    public ILocator KeyLinks => KeysTable.Locator("tbody tr.lt-table__row a.lt-data-key, li.lt-table-list__row .lt-compact-row__primary");
 
     /// <summary>What the Keys tab shows in place of the table when a scope holds no keys.</summary>
     public ILocator EmptyKeys => Content.Locator(".lt-table-empty .lt-table__empty");

@@ -67,7 +67,8 @@ internal sealed class SchemaTreePage(PersonaSession session)
         var load = Page.GetByRole(AriaRole.Button, new() { Name = "Load dead letters", Exact = true });
         await Expect(load).ToBeEnabledAsync();
         await load.ClickAsync();
-        var table = Page.GetByRole(AriaRole.Table, new() { Name = $"Dead letters of {tree}", Exact = true });
+        var table = Page.GetByRole(AriaRole.Table, new() { Name = $"Dead letters of {tree}", Exact = true })
+            .Or(Page.GetByRole(AriaRole.Region, new() { Name = $"Dead letters of {tree}", Exact = true }).And(Page.Locator(".lt-table-list")));
         await Expect(table).ToBeVisibleAsync();
         return table;
     }

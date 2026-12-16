@@ -95,15 +95,45 @@ public sealed partial class OffboardingJourney
         var view = Names.Views.OrdersByStatus;
         var content = olivia.Shell.Content;
         await olivia.Shell.GotoAsync($"/data/{Names.Trees.FactoryOrders}?tab=views");
-        var row = content.Locator("tbody tr").Filter(new() { HasText = view });
+        var compact = await olivia.Shell.IsCompactAsync();
+        ILocator ViewRow(string name) => compact
+            ? Journeys.A7.ReplicationTables.CompactRow(content, name)
+            : content.Locator("tbody tr").Filter(new() { HasText = name });
+
+        // At compact width a view's actions are its detail sheet's: the sheet is opened for the
+        // action and closed again once the confirmation it raises has been answered.
+        ILocator? sheet = null;
+        async Task<ILocator> ActionAsync(string name, string action)
+        {
+            if (!compact)
+            {
+                return ViewRow(name).GetByRole(AriaRole.Button, new() { Name = action, Exact = true });
+            }
+
+            sheet = await Journeys.A7.ReplicationTables.OpenDetailAsync(ViewRow(name));
+            return sheet.Locator(".lt-dialog__actions").GetByRole(AriaRole.Button, new() { Name = action, Exact = true }).First;
+        }
+
+        async Task CloseSheetAsync()
+        {
+            if (sheet is not null && await sheet.IsVisibleAsync())
+            {
+                await Journeys.A7.ReplicationTables.CloseDetailAsync(sheet);
+            }
+
+            sheet = null;
+        }
+
+        var row = ViewRow(view);
         await Expect(row).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "views-tab", "factory-orders' Views tab lists orders-by-status");
 
-        await row.GetByRole(AriaRole.Button, new() { Name = "Rebuild", Exact = true }).ClickAsync();
+        await (await ActionAsync(view, "Rebuild")).ClickAsync();
         var confirmRebuild = new ConfirmDialog(olivia.Page, "Rebuild this view?");
         await confirmRebuild.TypeAsync(view);
         await step.ShotAsync(olivia, "confirm-rebuild", "Rebuild this view?: a new generation is built from every source key; olivia types its name");
         await confirmRebuild.ConfirmAsync("Rebuild");
+        await CloseSheetAsync();
 
         var progress = content.Locator("[data-lt-data-operation]");
         var stop = progress.GetByRole(AriaRole.Button, new() { Name = "Stop", Exact = true });
@@ -114,7 +144,7 @@ public sealed partial class OffboardingJourney
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Stopped the rebuild of {view}." })).ToHaveCountAsync(1, new() { Timeout = (float)OperationPatience.TotalMilliseconds });
         await step.ShotAsync(olivia, "rebuild-stopped", "olivia stops the rebuild; the view keeps its current generation");
 
-        var drop = row.GetByRole(AriaRole.Button, new() { Name = "Drop view...", Exact = true });
+        var drop = await ActionAsync(view, "Drop view...");
         await Expect(drop).ToBeEnabledAsync(new() { Timeout = PanelSettled.BoundMs });
         await drop.ClickAsync();
         var confirmDrop = new ConfirmDialog(olivia.Page, "Drop this view?");
@@ -122,19 +152,21 @@ public sealed partial class OffboardingJourney
         await step.ShotAsync(olivia, "confirm-drop", "Drop this view?: its maintenance stops and every generation is deleted; the source is untouched");
         await confirmDrop.ConfirmAsync("Drop view");
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Dropped view {view}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
-        await Expect(content.Locator("tbody tr").Filter(new() { HasText = view })).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
+        await CloseSheetAsync();
+        await Expect(ViewRow(view)).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "view-dropped", "orders-by-status is dropped: only orders-history remains over factory-orders");
 
         // The C3 outcome (C3Contract) drops orders-history too, so no view outlives the offboarding.
         var history = Names.Views.OrdersHistory;
-        var historyRow = content.Locator("tbody tr").Filter(new() { HasText = history });
-        var dropHistory = historyRow.GetByRole(AriaRole.Button, new() { Name = "Drop view...", Exact = true });
+        var historyRow = ViewRow(history);
+        var dropHistory = await ActionAsync(history, "Drop view...");
         await Expect(dropHistory).ToBeEnabledAsync(new() { Timeout = PanelSettled.BoundMs });
         await dropHistory.ClickAsync();
         var confirmHistory = new ConfirmDialog(olivia.Page, "Drop this view?");
         await confirmHistory.TypeAsync(history);
         await confirmHistory.ConfirmAsync("Drop view");
         await Expect(olivia.Shell.Toasts.Filter(new() { HasText = $"Dropped view {history}." })).ToHaveCountAsync(1, new() { Timeout = PanelSettled.BoundMs });
+        await CloseSheetAsync();
         await Expect(historyRow).ToHaveCountAsync(0, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "history-dropped", "orders-history is dropped: factory-orders has no view");
         Coverage.Hit("use-case:data/view-rebuild-stop-drop");

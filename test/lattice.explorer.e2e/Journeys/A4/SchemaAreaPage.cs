@@ -27,10 +27,16 @@ internal sealed class SchemaAreaPage(ShellPage shell)
     /// <summary>The directory's status line, once the trees have been read.</summary>
     private ILocator DirectoryStatus => Content.GetByRole(AriaRole.Status).Filter(new() { HasTextRegex = new Regex("under schema") });
 
-    /// <summary>The directory row of <paramref name="tree"/>, matched on its link's exact name.</summary>
+    /// <summary>
+    /// The directory row of <paramref name="tree"/>, matched on its link's exact name or, below the
+    /// compact breakpoint where a row has no link, on its primary line.
+    /// </summary>
     /// <param name="tree">The tree id.</param>
     public ILocator DirectoryRow(string tree) =>
-        Rows.Filter(new() { Has = Page.GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }) });
+        Rows.Filter(new()
+        {
+            Has = Page.Locator("a.lt-schema-tree-link, .lt-compact-row__primary", new() { HasTextRegex = new Regex("^\\s*" + Regex.Escape(tree) + "\\s*$") }),
+        });
 
     /// <summary>Opens the directory, showing the trees under schema, and waits until it has read them.</summary>
     public async Task OpenDirectoryAsync()
@@ -79,7 +85,17 @@ internal sealed class SchemaAreaPage(ShellPage shell)
     /// <param name="tree">The tree id.</param>
     public async Task OpenTreeFromDirectoryAsync(string tree)
     {
-        await DirectoryRow(tree).GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }).ClickAsync();
+        if (await shell.IsCompactAsync())
+        {
+            await shell.DismissToastsAsync();
+            await DirectoryRow(tree).GetByRole(AriaRole.Button).First.ClickAsync();
+            await Page.GetByRole(AriaRole.Dialog, new() { Name = tree }).GetByRole(AriaRole.Link, new() { Name = "Open schema", Exact = true }).ClickAsync();
+        }
+        else
+        {
+            await DirectoryRow(tree).GetByRole(AriaRole.Link, new() { Name = tree, Exact = true }).ClickAsync();
+        }
+
         await Expect(Page).ToHaveURLAsync(new Regex("/schema/" + Regex.Escape(tree) + @"(\?|$)"));
         await shell.ExpectHeadingAsync(tree);
         await Expect(Tab("Policy")).ToHaveAttributeAsync("aria-selected", "true");

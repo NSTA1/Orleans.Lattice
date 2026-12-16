@@ -253,7 +253,10 @@ internal sealed class BackupsAreaPage(PersonaSession session)
             await Row(artifactId).GetByRole(AriaRole.Button).ClickAsync();
             var export = Page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Button, new() { Name = "Export artifact", Exact = true });
             download = await Page.RunAndWaitForDownloadAsync(() => export.ClickAsync(), new() { Timeout = OperationTimeout });
-            await Page.Keyboard.PressAsync("Escape");
+            // The download can take focus out of the sheet, so Escape alone does not always close it.
+            var sheet = Page.GetByRole(AriaRole.Dialog);
+            await sheet.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+            await Expect(sheet).ToBeHiddenAsync();
         }
         else
         {
@@ -355,8 +358,12 @@ internal sealed class BackupsAreaPage(PersonaSession session)
         var text = (await row.InnerTextAsync()).Trim();
         if (await Shell.IsCompactAsync())
         {
-            var succeeded = !text.Contains("last success Never", StringComparison.Ordinal);
-            return (succeeded, succeeded, text);
+            // textContent, not innerText: the secondary line is a flex container, so its layout can
+            // split "last success" from its value. Success is read positively: a value that is not Never.
+            var raw = Regex.Replace(await row.Locator(".lt-compact-row__secondary").TextContentAsync() ?? string.Empty, "\\s+", " ");
+            var match = Regex.Match(raw, "last success (\\S+)", RegexOptions.IgnoreCase);
+            var succeeded = match.Success && !match.Groups[1].Value.Equals("Never", StringComparison.OrdinalIgnoreCase);
+            return (succeeded, succeeded, raw.Trim());
         }
 
         var cells = row.Locator("td");

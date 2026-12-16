@@ -288,8 +288,21 @@ public sealed class AccessInDepthJourney : JourneyChapter
             foreach (var tree in new[] { ScratchTreeA, ScratchTreeB })
             {
                 var row = Tables.Rows(page, shell.Content, ScratchShared, tree);
-                await Expect(row.GetByRole(AriaRole.Link, new() { Name = ScratchShared, Exact = true })).ToHaveAttributeAsync("href", new Regex($"\\?tree={tree}$"));
-                await row.GetByRole(AriaRole.Link, new() { Name = ScratchShared, Exact = true }).ClickAsync();
+                if (await shell.IsCompactAsync())
+                {
+                    // Below the compact breakpoint a row is a button raising a details sheet, whose Open rule link carries the tree.
+                    await shell.DismissToastsAsync();
+                    await row.GetByRole(AriaRole.Button).ClickAsync();
+                    var open = page.GetByRole(AriaRole.Dialog, new() { Name = ScratchShared }).GetByRole(AriaRole.Link, new() { Name = "Open rule" });
+                    await Expect(open).ToHaveAttributeAsync("href", new Regex($"\\?tree={tree}$"));
+                    await open.ClickAsync();
+                }
+                else
+                {
+                    await Expect(row.GetByRole(AriaRole.Link, new() { Name = ScratchShared, Exact = true })).ToHaveAttributeAsync("href", new Regex($"\\?tree={tree}$"));
+                    await row.GetByRole(AriaRole.Link, new() { Name = ScratchShared, Exact = true }).ClickAsync();
+                }
+
                 await Expect(page).ToHaveURLAsync(new Regex($"/access/rules/{ScratchShared}\\?tree={tree}$"));
                 await rule.ExpectAsync(ScratchShared, group, tree, "Read");
                 await steps.SubstepAsync($"shared-id-{(tree == ScratchTreeA ? "first" : "second")}-tree", $"?tree={tree} opens the rule on {tree}");

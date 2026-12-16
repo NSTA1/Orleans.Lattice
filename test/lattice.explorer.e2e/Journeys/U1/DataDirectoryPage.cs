@@ -13,7 +13,7 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.U1;
 /// <param name="session">The persona's session.</param>
 internal sealed class DataDirectoryPage(PersonaSession session)
 {
-    private const string NameCell = "th:first-child, td:first-child";
+    private const string NameCell = "th:first-child, td:first-child, .lt-compact-row__primary";
 
     private ILocator Content => session.Shell.Content;
 
@@ -29,8 +29,8 @@ internal sealed class DataDirectoryPage(PersonaSession session)
     /// <summary>The New tree from file... control.</summary>
     public ILocator NewTreeFromFile => Content.Locator("[data-lt-data-new-from-file]");
 
-    /// <summary>The listing's rows.</summary>
-    public ILocator Rows => Content.Locator("tbody tr.lt-table__row");
+    /// <summary>The listing's rows: table rows, or the compact list's rows at narrow widths.</summary>
+    public ILocator Rows => Content.Locator("tbody tr.lt-table__row, li.lt-table-list__row");
 
     /// <summary>Opens the directory from the spine and waits for its listing.</summary>
     public async Task OpenAsync()
@@ -64,6 +64,14 @@ internal sealed class DataDirectoryPage(PersonaSession session)
     /// <param name="kind">The kind's label.</param>
     public async Task ShowAsync(string kind)
     {
+        if (await Kinds.CountAsync() == 0)
+        {
+            var select = Content.GetByLabel("Show", new() { Exact = true });
+            await select.SelectOptionAsync(new SelectOptionValue { Label = kind });
+            await Expect(select.Locator("option:checked")).ToHaveTextAsync(kind);
+            return;
+        }
+
         var button = Kinds.GetByRole(AriaRole.Button, new() { Name = kind, Exact = true });
         await button.ClickAsync();
         await Expect(button).ToHaveAttributeAsync("aria-pressed", "true");

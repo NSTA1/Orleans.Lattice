@@ -24,8 +24,12 @@ public sealed partial class OffboardingJourney
 
         await olivia.Shell.GotoAsync($"/access/rules/{rule}");
         await olivia.Shell.ExpectHeadingAsync(rule);
-        var candidates = content.GetByRole(AriaRole.Table, new() { Name = "Rules with this id" });
-        await Expect(candidates.Locator("tbody tr")).ToHaveCountAsync(records, new() { Timeout = PanelSettled.BoundMs });
+        var compact = await olivia.Shell.IsCompactAsync();
+        var candidates = compact
+            ? content.GetByRole(AriaRole.Region, new() { Name = "Rules with this id" }).And(olivia.Page.Locator(".lt-table-list"))
+            : content.GetByRole(AriaRole.Table, new() { Name = "Rules with this id" });
+        var candidateRows = candidates.Locator(compact ? "li.lt-table-list__row" : "tbody tr");
+        await Expect(candidateRows).ToHaveCountAsync(records, new() { Timeout = PanelSettled.BoundMs });
         await step.ShotAsync(olivia, "rule-records", $"stewards-factory governs {records} trees, one record each: olivia chooses each in turn");
 
         for (var deleted = 0; deleted < records; deleted++)
@@ -35,8 +39,15 @@ public sealed partial class OffboardingJourney
             var delete = content.GetByRole(AriaRole.Button, new() { Name = "Delete rule", Exact = true });
             if (records - deleted > 1)
             {
-                await Expect(candidates.Locator("tbody tr")).ToHaveCountAsync(records - deleted, new() { Timeout = PanelSettled.BoundMs });
-                await candidates.Locator("tbody tr").First.GetByRole(AriaRole.Link).First.ClickAsync();
+                await Expect(candidateRows).ToHaveCountAsync(records - deleted, new() { Timeout = PanelSettled.BoundMs });
+                if (compact)
+                {
+                    await Journeys.A7.ReplicationTables.FollowAsync(candidateRows.First, "Open rule");
+                }
+                else
+                {
+                    await candidateRows.First.GetByRole(AriaRole.Link).First.ClickAsync();
+                }
             }
 
             await Expect(delete).ToBeVisibleAsync(new() { Timeout = PanelSettled.BoundMs });
