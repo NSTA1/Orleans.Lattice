@@ -202,22 +202,22 @@ internal static class WalAppendFenceRows
             foreach (var (initiator, value) in atLeast)
             {
                 var tag = InitiatorTag(initiator);
-                if (value > 0 && (!row.State.Floors.TryGetValue(tag, out var current) || current < value))
+                if (value > 0 && (!row.RequiredState().Floors.TryGetValue(tag, out var current) || current < value))
                 {
-                    row.State.Floors[tag] = value;
+                    row.RequiredState().Floors[tag] = value;
                     changed = true;
                 }
             }
 
             if (!changed)
             {
-                return row.State;
+                return row.RequiredState();
             }
 
             try
             {
                 await WriteAsync(storage, RoutingFloorGrainType, key, row).ConfigureAwait(true);
-                return row.State;
+                return row.RequiredState();
             }
             catch (InconsistentStateException) when (attempt < WalShardGrain.MaxFenceRowAttempts)
             {
@@ -237,7 +237,7 @@ internal static class WalAppendFenceRows
 
     /// <summary>Reads <paramref name="initiator"/>'s routing floor under <paramref name="treeId"/>; 0 when none is stored.</summary>
     internal static async Task<long> ReadRoutingFloorAsync(IGrainStorage storage, string treeId, WalRoutingInitiator initiator) =>
-        FloorOf((await ReadRoutingFloorAsync(storage, treeId).ConfigureAwait(true)).State, initiator);
+        FloorOf((await ReadRoutingFloorAsync(storage, treeId).ConfigureAwait(true)).RequiredState(), initiator);
     /// <summary>Reads the row of <paramref name="grainType"/> under <paramref name="key"/>; an absent row reads as a new state.</summary>
     internal static Task<GrainState<T>> ReadRowAsync<T>(IGrainStorage storage, string grainType, string key)
         where T : new() =>

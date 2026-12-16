@@ -38,7 +38,7 @@ internal static class LatticeTreeAdminGrpcMarshallers
         var sequence = context.PayloadAsReadOnlySequence();
         if (sequence.IsSingleSegment)
         {
-            return serializer.Deserialize(sequence.First.Span);
+            return serializer.Deserialize(sequence.First.Span) ?? throw new InvalidOperationException("The gRPC message payload deserialized to null.");
         }
 
         var length = checked((int)sequence.Length);
@@ -46,7 +46,7 @@ internal static class LatticeTreeAdminGrpcMarshallers
         try
         {
             sequence.CopyTo(rented);
-            return serializer.Deserialize(new ReadOnlySpan<byte>(rented, 0, length));
+            return serializer.Deserialize(new ReadOnlySpan<byte>(rented, 0, length)) ?? throw new InvalidOperationException("The gRPC message payload deserialized to null.");
         }
         finally
         {

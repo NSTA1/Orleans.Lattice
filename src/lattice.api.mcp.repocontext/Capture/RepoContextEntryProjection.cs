@@ -52,16 +52,16 @@ internal static class RepoContextEntryProjection
             switch (key.Kind)
             {
                 case RepoContextRecordKind.Repo:
-                    ProjectRepo(serializer.Deserialize<RepoNode>(value), fields, tags);
+                    ProjectRepo(serializer.DeserializeRequired<RepoNode>(value), fields, tags);
                     break;
                 case RepoContextRecordKind.Package:
-                    ProjectPackage(serializer.Deserialize<PackageNode>(value), fields, tags);
+                    ProjectPackage(serializer.DeserializeRequired<PackageNode>(value), fields, tags);
                     break;
                 case RepoContextRecordKind.File:
-                    ProjectFile(serializer.Deserialize<FileNode>(value), fields, tags);
+                    ProjectFile(serializer.DeserializeRequired<FileNode>(value), fields, tags);
                     break;
                 case RepoContextRecordKind.Symbol:
-                    ProjectSymbol(serializer.Deserialize<SymbolRecord>(value), fields, tags);
+                    ProjectSymbol(serializer.DeserializeRequired<SymbolRecord>(value), fields, tags);
                     break;
                 case RepoContextRecordKind.Memory:
                     // The memory value is an MvRegister blob whose concurrent values
@@ -78,7 +78,7 @@ internal static class RepoContextEntryProjection
 
                     break;
                 case RepoContextRecordKind.Content:
-                    ProjectContent(serializer.Deserialize<ContentRecord>(value), fields);
+                    ProjectContent(serializer.DeserializeRequired<ContentRecord>(value), fields);
                     break;
                 default:
                     break;

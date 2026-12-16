@@ -95,5 +95,5 @@ public sealed class LatticeReservedTreeNamespaceException : InvalidOperationExce
 internal sealed class LatticeReservedTreeNamespaceExceptionCopier : IDeepCopier<LatticeReservedTreeNamespaceException>
 {
     /// <inheritdoc />
-    public LatticeReservedTreeNamespaceException DeepCopy(LatticeReservedTreeNamespaceException input, CopyContext context) => input;
+    public LatticeReservedTreeNamespaceException? DeepCopy(LatticeReservedTreeNamespaceException? input, CopyContext context) => input;
 }

@@ -114,5 +114,5 @@ public sealed class LatticeReplicationPreconditionFailedException : InvalidOpera
 internal sealed class LatticeReplicationPreconditionFailedExceptionCopier : IDeepCopier<LatticeReplicationPreconditionFailedException>
 {
     /// <inheritdoc />
-    public LatticeReplicationPreconditionFailedException DeepCopy(LatticeReplicationPreconditionFailedException input, CopyContext context) => input;
+    public LatticeReplicationPreconditionFailedException? DeepCopy(LatticeReplicationPreconditionFailedException? input, CopyContext context) => input;
 }

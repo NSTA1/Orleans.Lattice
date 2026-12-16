@@ -937,7 +937,7 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             var leafKey = context.GrainId.GetGuidKey();
-            var leafMarker = (await HandOffMarkerRows.ReadLeafAsync(storage, leafKey)).State;
+            var leafMarker = (await HandOffMarkerRows.ReadLeafAsync(storage, leafKey)).RequiredState();
             var low = state.State.LowKeyInclusive;
             var high = state.State.HighKeyExclusive;
             var view = await LiveAdvanceShardRoot(treeId, shardIndex)

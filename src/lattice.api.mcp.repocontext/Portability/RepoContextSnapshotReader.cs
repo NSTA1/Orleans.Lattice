@@ -53,7 +53,7 @@ internal sealed class RepoContextSnapshotReader
                 yield break;
             }
 
-            yield return _serializer.Deserialize<RepoContextSnapshotRecord>(payload);
+            yield return _serializer.DeserializeRequired<RepoContextSnapshotRecord>(payload);
         }
     }
 }

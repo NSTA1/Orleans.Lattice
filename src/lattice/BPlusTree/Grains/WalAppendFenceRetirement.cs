@@ -70,7 +70,7 @@ internal static class WalAppendFenceRetirement
         {
             retirements[partition] = grainFactory
                 .GetGrain<IWalShardGrain>($"{treeId}/{partition}")
-                .RetireAppendEpochAsync(leafId, row.State.Epoch, CancellationToken.None);
+                .RetireAppendEpochAsync(leafId, row.RequiredState().Epoch, CancellationToken.None);
         }
 
         // The epoch row goes only once every partition has retired its entry.

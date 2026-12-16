@@ -236,8 +236,8 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
                 WalAppendFenceRows.EntryGrainType,
                 key,
                 () => WalAppendFenceRows.ReadEntryAsync(storage, _treeId, _shardIndex, leafId),
-                static row => row.State.Epoch,
-                static (row, value) => row.State.Epoch = value,
+                static row => row.RequiredState().Epoch,
+                static (row, value) => row.RequiredState().Epoch = value,
                 EpochEntries(),
                 leafId,
                 epoch,
@@ -332,13 +332,13 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
                     var row = await Bound(WalAppendFenceRows.ReadGenerationsAsync(storage, _treeId, _shardIndex), bound).ConfigureAwait(true);
                     lock (_stateGate)
                     {
-                        RefreshGenerationRowLocked(row.State);
+                        RefreshGenerationRowLocked(row.RequiredState());
                     }
 
                     return row;
                 },
-                row => WalAppendFenceRows.SlotOf(row.State, initiator),
-                (row, value) => WalAppendFenceRows.RaiseSlot(row.State, initiator, value),
+                row => WalAppendFenceRows.SlotOf(row.RequiredState(), initiator),
+                (row, value) => WalAppendFenceRows.RaiseSlot(row.RequiredState(), initiator, value),
                 GenerationEntries(),
                 initiator,
                 generation,
@@ -507,7 +507,7 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
                 return 0;
             }
 
-            rowEpoch = row.State.Epoch;
+            rowEpoch = row.RequiredState().Epoch;
         }
 
         await EnsureEpochFloorLoadedAsync(storage).ConfigureAwait(true);
@@ -659,7 +659,7 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
         var row = await WalAppendFenceRows.ReadRoutingFloorAsync(storage, _treeId).ConfigureAwait(true);
         lock (_stateGate)
         {
-            MergeGenerationFloorsLocked(row.State);
+            MergeGenerationFloorsLocked(row.RequiredState());
         }
     }
 
@@ -729,7 +729,7 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
     private async Task<IReadOnlyDictionary<string, long>> ReadGenerationRowAsync(IGrainStorage storage)
     {
         var row = await WalAppendFenceRows.ReadGenerationsAsync(storage, _treeId, _shardIndex).ConfigureAwait(true);
-        return new Dictionary<string, long>(row.State.Generations, StringComparer.Ordinal);
+        return new Dictionary<string, long>(row.RequiredState().Generations, StringComparer.Ordinal);
     }
 
     private bool HasLoadedEpochEntry(Guid leafId)
@@ -756,7 +756,7 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
                     // persisted its row but has not yet written its entry here must be
                     // refused at its entry write, or it would share the re-created
                     // incarnation's epoch once the clear deletes the row.
-                    retired = Math.Max(row.State.Epoch, Math.Max(rowEpoch, 0));
+                    retired = Math.Max(row.RequiredState().Epoch, Math.Max(rowEpoch, 0));
                     if (_epochEntries is not null && _epochEntries.TryGetValue(leafId, out var loaded))
                     {
                         retired = Math.Max(retired, Math.Max(loaded.Memory, loaded.DurableSeen));
@@ -1413,7 +1413,7 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
         var row = await WalAppendFenceRows.ReadFloorAsync(storage, _treeId, _shardIndex).ConfigureAwait(true);
         lock (_stateGate)
         {
-            _epochFloor = Math.Max(_epochFloor, row.State.Floor);
+            _epochFloor = Math.Max(_epochFloor, row.RequiredState().Floor);
             _epochFloorLoaded = true;
         }
     }
@@ -1449,9 +1449,9 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
         for (var attempt = 1; ; attempt++)
         {
             var row = await WalAppendFenceRows.ReadFloorAsync(storage, _treeId, _shardIndex).ConfigureAwait(true);
-            if (row.State.Floor < atLeast)
+            if (row.RequiredState().Floor < atLeast)
             {
-                row.State.Floor = atLeast;
+                row.RequiredState().Floor = atLeast;
                 try
                 {
                     await WalAppendFenceRows.WriteAsync(storage, WalAppendFenceRows.FloorGrainType, key, row).ConfigureAwait(true);
@@ -1464,7 +1464,7 @@ internal sealed partial class WalShardGrain : IWalAppendFenceCapable, IWalAppend
 
             lock (_stateGate)
             {
-                _epochFloor = Math.Max(_epochFloor, row.State.Floor);
+                _epochFloor = Math.Max(_epochFloor, row.RequiredState().Floor);
                 _epochFloorLoaded = true;
             }
 

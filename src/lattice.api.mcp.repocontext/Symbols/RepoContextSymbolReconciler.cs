@@ -287,7 +287,7 @@ internal sealed class RepoContextSymbolReconciler
                 continue;
             }
 
-            SeedRecordEdges(_symbolSerializer.Deserialize(existing), referrerAdds, testAdds);
+            SeedRecordEdges(_symbolSerializer.DeserializeRequired(existing), referrerAdds, testAdds);
         }
 
         await ApplyCrossReferenceChangesAsync(
@@ -372,7 +372,7 @@ internal sealed class RepoContextSymbolReconciler
             SymbolRecord record;
             if (existing is not null)
             {
-                record = _symbolSerializer.Deserialize(existing);
+                record = _symbolSerializer.DeserializeRequired(existing);
             }
             else if (isUpsert)
             {
@@ -515,7 +515,7 @@ internal sealed class RepoContextSymbolReconciler
             var key = RepoContextKeys.CrossReference(repoId, name);
             var existing = await tree.GetAsync(key, cancellationToken).ConfigureAwait(false);
             var node = existing is not null
-                ? _crossReferenceSerializer.Deserialize(existing)
+                ? _crossReferenceSerializer.DeserializeRequired(existing)
                 : new CrossReferenceNode { RepoId = repoId, Name = name };
 
             ApplyEdges(node.Referrers, referrerAdds, referrerRemoves, name);

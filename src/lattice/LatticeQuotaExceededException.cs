@@ -204,5 +204,5 @@ public sealed class LatticeQuotaExceededException : InvalidOperationException, I
 internal sealed class LatticeQuotaExceededExceptionCopier : IDeepCopier<LatticeQuotaExceededException>
 {
     /// <inheritdoc />
-    public LatticeQuotaExceededException DeepCopy(LatticeQuotaExceededException input, CopyContext context) => input;
+    public LatticeQuotaExceededException? DeepCopy(LatticeQuotaExceededException? input, CopyContext context) => input;
 }

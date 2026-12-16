@@ -119,5 +119,5 @@ public sealed class LatticeSchemaViolationException : InvalidOperationException,
 internal sealed class LatticeSchemaViolationExceptionCopier : IDeepCopier<LatticeSchemaViolationException>
 {
     /// <inheritdoc />
-    public LatticeSchemaViolationException DeepCopy(LatticeSchemaViolationException input, CopyContext context) => input;
+    public LatticeSchemaViolationException? DeepCopy(LatticeSchemaViolationException? input, CopyContext context) => input;
 }

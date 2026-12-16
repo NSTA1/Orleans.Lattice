@@ -80,7 +80,7 @@ internal sealed class LatticeAppTreeLedgerStore : IAppTreeLedgerStore
             .ScanEntriesAsync(Ledger, null, null, _delay, cancellationToken)
             .ConfigureAwait(false))
         {
-            yield return new(entry.Key, _serializer.Deserialize(entry.Value));
+            yield return new(entry.Key, (_serializer.Deserialize(entry.Value) ?? throw new InvalidOperationException("The stored app tree claim deserialized to null.")));
         }
     }
 }
