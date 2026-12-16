@@ -39,8 +39,9 @@ internal static class LatticeDataApiGrpcMarshallers
         // rental returned to the shared pool from every core stays parked
         // there after the import drains (#6150).
         var sequence = context.PayloadAsReadOnlySequence();
-        return sequence.IsSingleSegment
+        var value = sequence.IsSingleSegment
             ? serializer.Deserialize(sequence.First.Span)
             : serializer.Deserialize(sequence);
+        return value ?? throw new InvalidOperationException("The gRPC message payload deserialized to null.");
     }
 }

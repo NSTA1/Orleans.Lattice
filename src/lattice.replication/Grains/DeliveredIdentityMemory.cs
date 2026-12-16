@@ -203,7 +203,6 @@ internal sealed class DeliveredIdentityMemory
         /// <returns><see langword="true"/> when re-shipping the row cannot change the peer.</returns>
         public bool IsDelivered(WalRecord record)
         {
-            ArgumentNullException.ThrowIfNull(record);
             return _owner._memory.TryGetValue(_key, out var held)
                 && TryRangeOf(record.Key, out var range, out _)
                 && held.Ranges.TryGetValue(range, out var memory)

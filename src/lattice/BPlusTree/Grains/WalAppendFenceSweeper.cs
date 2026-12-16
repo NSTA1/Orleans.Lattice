@@ -146,12 +146,12 @@ internal sealed class WalAppendFenceSweeper(
 
         var now = _time.GetUtcNow().UtcTicks;
         var claim = await WalAppendFenceRows.ReadSweepAsync(storage, treeId).ConfigureAwait(false);
-        if (claim.RecordExists && now - claim.State.LastStartedUtcTicks < Interval.Ticks)
+        if (claim.RecordExists && now - claim.RequiredState().LastStartedUtcTicks < Interval.Ticks)
         {
             return false;
         }
 
-        claim.State.LastStartedUtcTicks = now;
+        claim.RequiredState().LastStartedUtcTicks = now;
         try
         {
             await WalAppendFenceRows.WriteAsync(storage, WalAppendFenceRows.SweepGrainType, WalAppendFenceRows.SweepKey(treeId), claim)
@@ -194,9 +194,9 @@ internal sealed class WalAppendFenceSweeper(
 
         candidates.Sort(SweepOrder);
         var start = 0;
-        if (claim.State.ResumeAfter != Guid.Empty)
+        if (claim.RequiredState().ResumeAfter != Guid.Empty)
         {
-            var at = candidates.BinarySearch(claim.State.ResumeAfter, SweepOrder);
+            var at = candidates.BinarySearch(claim.RequiredState().ResumeAfter, SweepOrder);
             start = at >= 0 ? at + 1 : ~at;
         }
 
@@ -236,7 +236,7 @@ internal sealed class WalAppendFenceSweeper(
         // Record where to resume: after the last leaf examined, or at the beginning
         // once every candidate has been examined. A conflict means another silo has
         // claimed a later sweep, which records its own.
-        claim.State.ResumeAfter = toExamine < candidates.Count
+        claim.RequiredState().ResumeAfter = toExamine < candidates.Count
             ? candidates[(start + toExamine - 1) % candidates.Count]
             : Guid.Empty;
         try

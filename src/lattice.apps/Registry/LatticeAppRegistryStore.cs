@@ -85,7 +85,7 @@ internal sealed class LatticeAppRegistryStore : IAppRegistryStore
             .ScanEntriesAsync(Registry, startInclusive, endExclusive, _delay, cancellationToken)
             .ConfigureAwait(false))
         {
-            yield return _serializer.Deserialize(entry.Value);
+            yield return (_serializer.Deserialize(entry.Value) ?? throw new InvalidOperationException("The stored app registry record deserialized to null."));
         }
     }
 }

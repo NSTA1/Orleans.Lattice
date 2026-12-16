@@ -274,7 +274,7 @@ internal sealed class AzureBlobLatticeBackupSink : ILatticeBackupSink
             try
             {
                 var response = await blob.DownloadContentAsync(cancellationToken).ConfigureAwait(false);
-                manifest = _serializer.Deserialize(response.Value.Content.ToMemory());
+                manifest = (_serializer.Deserialize(response.Value.Content.ToMemory()) ?? throw new InvalidOperationException("The stored backup manifest deserialized to null."));
             }
             catch (RequestFailedException ex) when (ex.Status == 404)
             {

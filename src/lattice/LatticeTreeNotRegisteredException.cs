@@ -93,5 +93,5 @@ public sealed class LatticeTreeNotRegisteredException : KeyNotFoundException, IL
 internal sealed class LatticeTreeNotRegisteredExceptionCopier : IDeepCopier<LatticeTreeNotRegisteredException>
 {
     /// <inheritdoc />
-    public LatticeTreeNotRegisteredException DeepCopy(LatticeTreeNotRegisteredException input, CopyContext context) => input;
+    public LatticeTreeNotRegisteredException? DeepCopy(LatticeTreeNotRegisteredException? input, CopyContext context) => input;
 }

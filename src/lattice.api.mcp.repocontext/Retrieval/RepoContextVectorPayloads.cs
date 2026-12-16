@@ -24,7 +24,7 @@ internal static class RepoContextVectorPayloads
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(payloadBytes);
 
-        var payload = serializer.Deserialize<VectorPayloadRecord>(payloadBytes);
+        var payload = serializer.DeserializeRequired<VectorPayloadRecord>(payloadBytes);
         var encoded = FirstElement(payload.Payload);
         return encoded is null ? null : VectorCodec.Decode(encoded);
     }

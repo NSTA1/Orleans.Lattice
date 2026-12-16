@@ -884,7 +884,7 @@ internal sealed class RepoContextBundleService
                 .ConfigureAwait(false);
             var count = nodeBytes is null
                 ? null
-                : RepoContextValues.ReadInt64(serializer.Deserialize<FileNode>(nodeBytes).TokenCount);
+                : RepoContextValues.ReadInt64(serializer.DeserializeRequired<FileNode>(nodeBytes).TokenCount);
 
             _storedTokenCount = count is { } value ? (int)value : null;
             _storedTokenResolved = true;
@@ -907,7 +907,7 @@ internal sealed class RepoContextBundleService
                 .ConfigureAwait(false);
             _body = contentBytes is null
                 ? null
-                : RepoContextValues.ReadString(serializer.Deserialize<ContentRecord>(contentBytes).Text);
+                : RepoContextValues.ReadString(serializer.DeserializeRequired<ContentRecord>(contentBytes).Text);
             _bodyResolved = true;
             return _body;
         }

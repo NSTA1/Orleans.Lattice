@@ -1703,7 +1703,7 @@ internal sealed class RepoContextBootstrapService : IDisposable
                 continue;
             }
 
-            var node = _fileNodeSerializer.Deserialize(entry.Value);
+            var node = _fileNodeSerializer.DeserializeRequired(entry.Value);
             var digest = RepoContextValues.ReadString(node.Digest);
             if (digest is not null)
             {

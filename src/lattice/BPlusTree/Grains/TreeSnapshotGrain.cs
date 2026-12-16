@@ -447,7 +447,7 @@ internal sealed class TreeSnapshotGrain(
         && !string.IsNullOrEmpty(state.State.LogicalTreeId)
         && !state.State.ReleasesShadowForwardOnCompletion
         && state.State.DestinationTreeId is { } copy
-            ? WalCopyLogHold.ArmAsync(grainFactory, copy, SourcePhysicalTreeId, logger)
+            ? WalCopyLogHold.ArmAsync(grainFactory, copy, SourcePhysicalTreeId, Logger)
             : Task.CompletedTask;
 
     /// <summary>
@@ -2048,7 +2048,7 @@ internal sealed class TreeSnapshotGrain(
         // An aborted copy is never cut over: release the hold on its log (#5471).
         if (prevDestinationTreeId is { } abortedCopy)
         {
-            await WalCopyLogHold.ReleaseAsync(grainFactory, abortedCopy, logger);
+            await WalCopyLogHold.ReleaseAsync(grainFactory, abortedCopy, Logger);
         }
 
         await CompleteCoordinatorAsync();

@@ -695,7 +695,7 @@ internal sealed class RepoContextVectorWriter
                     };
 
                     var merged = existing.TryGetValue(key, out var prior) && prior is not null
-                        ? VectorMetadataRecord.Merge(record, _serializer.Deserialize<VectorMetadataRecord>(prior))
+                        ? VectorMetadataRecord.Merge(record, _serializer.DeserializeRequired<VectorMetadataRecord>(prior))
                         : record;
 
                     entries.Add(new KeyValuePair<string, byte[]>(key, _serializer.SerializeToArray(merged)));
