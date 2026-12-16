@@ -3,6 +3,9 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using Orleans.Lattice.Explorer.Core.Authentication;
+using Orleans.Lattice.Explorer.Tests.UI.Session;
 using Orleans.Lattice.Explorer.UI.Design.Components;
 using Orleans.Lattice.Explorer.UI.Design.Tokens;
 using Orleans.Lattice.Explorer.UI.Layout;
@@ -172,6 +175,52 @@ public sealed class ShellLayoutCompactTests : ShellLayoutTestContext
         cut.FindAll(".lt-shell-header button").Single(button => button.TextContent.Trim() == "Directory").Click();
 
         cut.Find(".lt-dialog--sheet [data-lt-command='go.data']").Click();
+
+        Assert.That(cut.FindAll(".lt-dialog--sheet"), Is.Empty);
+    }
+
+    [Test]
+    public async Task The_shells_own_redirect_leaves_an_open_directory_sheet_open()
+    {
+        // #6841: on a fresh circuit the shell rewrites "/" to the tenant-rooted home
+        // with a replace navigation. The router re-rendering the layout for that
+        // rewrite closed a sheet the user had opened meanwhile, so the Directory
+        // sheet vanished while its stops were still loading.
+        UseTenancy("default");
+        Switcher!.IsOperatorAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<bool>(true));
+        AddArea(new FakeArea("data", "Data"));
+        var cut = RenderLayout();
+        await SetBandAsync(cut, 0);
+        cut.WaitForAssertion(() => Assert.That(Navigation.Uri, Is.EqualTo(Navigation.BaseUri + "t/default")));
+        OpenDirectorySheet(cut);
+
+        cut.Render(parameters => parameters.Add(layout => layout.Body, PageBody));
+
+        cut.WaitForAssertion(() => Assert.That(cut.Find(".lt-dialog--sheet.lt-dialog--start [data-lt-command='go.data']"), Is.Not.Null));
+    }
+
+    [Test]
+    public async Task A_session_change_leaves_an_open_directory_sheet_open()
+    {
+        AddArea(new FakeArea("data", "Data"));
+        var cut = RenderLayout();
+        await SetBandAsync(cut, 0);
+        OpenDirectorySheet(cut);
+
+        ((FakeAuthSession)Services.GetRequiredService<IExplorerAuthSession>()).SignIn("explorer-admin");
+
+        cut.WaitForAssertion(() => Assert.That(cut.Find(".lt-dialog--sheet.lt-dialog--start [data-lt-command='go.data']"), Is.Not.Null));
+    }
+
+    [Test]
+    public async Task A_navigation_elsewhere_closes_an_open_directory_sheet()
+    {
+        AddArea(new FakeArea("data", "Data"));
+        var cut = RenderLayout();
+        await SetBandAsync(cut, 0);
+        OpenDirectorySheet(cut);
+
+        NavigateAndRender(cut, "data");
 
         Assert.That(cut.FindAll(".lt-dialog--sheet"), Is.Empty);
     }
@@ -388,6 +437,12 @@ public sealed class ShellLayoutCompactTests : ShellLayoutTestContext
         ((ElementReference)typeof(ShellLayout).GetField("_menuToggle", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(cut.Instance)!).Id;
 
     /// <summary>The header's compact controls (Directory and Menu): its own buttons, never the wide controls' buttons.</summary>
+    private static void OpenDirectorySheet(IRenderedComponent<ShellLayout> cut)
+    {
+        cut.FindAll(".lt-shell-header button").Single(button => button.TextContent.Trim() == "Directory").Click();
+        Assert.That(cut.FindAll(".lt-dialog--sheet.lt-dialog--start"), Has.Count.EqualTo(1));
+    }
+
     private static IReadOnlyList<AngleSharp.Dom.IElement> CompactControls(IRenderedComponent<ShellLayout> cut) =>
         cut.FindAll(".lt-shell-header > button, .lt-shell-header__end > button");
 
