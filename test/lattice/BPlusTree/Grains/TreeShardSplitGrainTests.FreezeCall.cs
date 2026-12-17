@@ -23,7 +23,6 @@ public partial class TreeShardSplitGrainTests
 
         await source.Received(1).SealMovedSlotsAndEnterRejectAsync(
             Arg.Is<int[]>(slots => slots.SequenceEqual(new[] { 2, 4, 6 })), 8);
-        await source.DidNotReceive().MarkLeavesMovedAwayAsync(Arg.Any<int[]>(), Arg.Any<int>());
         await source.DidNotReceive().EnterRejectPhaseAsync();
         Received.InOrder(() =>
         {

@@ -2,6 +2,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.Primitives;
 using System.Text;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -47,14 +48,14 @@ public partial class LeafCacheGrainTests
         var foldedKey = KeyForVirtualSlot(2, "folded-");
         var keptKey = KeyForVirtualSlot(3, "kept-");
 
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(
                 (foldedKey, Encoding.UTF8.GetBytes("v1")),
                 (keptKey, Encoding.UTF8.GetBytes("v2"))));
         await grain.GetAsync(foldedKey);
 
         // Slot 2 splits away: the cache seals it.
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MovedAwayDelta(new[] { 2 }, MovedAwayVsc));
         await grain.GetAsync(keptKey);
         Assert.That(async () => await grain.GetAsync(foldedKey),
@@ -63,11 +64,11 @@ public partial class LeafCacheGrainTests
 
         // A consolidation folds slot 2 back. The primary reports its stamp
         // with no sealed slot, and re-delivers the reclaimed key.
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(SealLiftDelta(MovedAwayVsc, (foldedKey, Encoding.UTF8.GetBytes("v1"))));
         await grain.GetAsync(keptKey);
 
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
         var value = await grain.GetAsync(foldedKey);
 
         Assert.That(value, Is.Not.Null,
@@ -87,18 +88,18 @@ public partial class LeafCacheGrainTests
         var movedKey = KeyForVirtualSlot(2, "still-moved-");
         var keptKey = KeyForVirtualSlot(3, "still-kept-");
 
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(
                 (movedKey, Encoding.UTF8.GetBytes("v1")),
                 (keptKey, Encoding.UTF8.GetBytes("v2"))));
         await grain.GetAsync(movedKey);
 
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MovedAwayDelta(new[] { 2 }, MovedAwayVsc));
         await grain.GetAsync(keptKey);
 
         // Several ordinary refreshes carrying no moved-away metadata at all.
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
         await grain.GetAsync(keptKey);
         await grain.GetAsync(keptKey);
 

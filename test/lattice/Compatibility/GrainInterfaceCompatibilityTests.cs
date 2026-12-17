@@ -14,8 +14,11 @@ namespace Orleans.Lattice.Tests.Compatibility;
 /// The baseline, <c>GrainInterfaces.lattice-v10.2.0.txt</c> beside this file, was
 /// generated from the tagged build. The only methods absent today are the ones
 /// #5217 removed deliberately because 10.2.0 never calls them (their calls were
-/// elided before that release); they are listed in <see cref="RemovedByIssue5217"/>,
-/// and the test fails if that list stops matching what is actually absent.
+/// elided before that release), listed in <see cref="RemovedByIssue5217"/>, and
+/// the ones #5216 removed once a release that no longer calls them (10.3) had
+/// shipped, listed in <see cref="RemovedByIssue5216"/>. A rolling upgrade to a
+/// release without the #5216 methods starts from 10.3 or later. The test fails if
+/// those lists stop matching what is actually absent.
 /// </remarks>
 [TestFixture]
 public sealed class GrainInterfaceCompatibilityTests
@@ -32,6 +35,17 @@ public sealed class GrainInterfaceCompatibilityTests
         "Orleans.Lattice.BPlusTree.IShardRootGrain::GetHotnessAsync()->System.Threading.Tasks.Task`1[Orleans.Lattice.BPlusTree.ShardHotness]",
         "Orleans.Lattice.BPlusTree.IShardRootGrain::HasPendingBulkOperationAsync()->System.Threading.Tasks.Task`1[System.Boolean]",
         "Orleans.Lattice.BPlusTree.ITxRegistryGrain::HasUndecidedParticipantsAsync(System.Guid)->System.Threading.Tasks.Task`1[System.Boolean]",
+    };
+
+    private static readonly string[] RemovedByIssue5216 =
+    {
+        "Orleans.Lattice.BPlusTree.IBPlusInternalGrain::InitializeWithChildrenAsync(System.Collections.Generic.List`1[System.String],System.Collections.Generic.List`1[Orleans.Runtime.GrainId],System.Boolean)->System.Threading.Tasks.Task",
+        "Orleans.Lattice.BPlusTree.IBPlusLeafGrain::DiscardPendingTransactionAsync(System.Guid)->System.Threading.Tasks.Task",
+        "Orleans.Lattice.BPlusTree.IBPlusLeafGrain::GetDeltaSinceCursorAsync(Orleans.Lattice.Primitives.LeafDeliveryCursor)->System.Threading.Tasks.Task`1[Orleans.Lattice.Primitives.StateDelta]",
+        "Orleans.Lattice.BPlusTree.IBPlusLeafGrain::GetLiveRawEntriesAsync()->System.Threading.Tasks.Task`1[System.Collections.Generic.List`1[Orleans.Lattice.BPlusTree.LwwEntry]]",
+        "Orleans.Lattice.BPlusTree.IBPlusLeafGrain::GetPendingKeysAsync()->System.Threading.Tasks.Task`1[System.Collections.Generic.List`1[System.String]]",
+        "Orleans.Lattice.BPlusTree.IBPlusLeafGrain::SetShardIndexAsync(System.Int32)->System.Threading.Tasks.Task",
+        "Orleans.Lattice.BPlusTree.IShardRootGrain::MarkLeavesMovedAwayAsync(System.Int32[],System.Int32)->System.Threading.Tasks.Task`1[System.Int32]",
     };
 
     private static IReadOnlyList<string> Baseline()
@@ -99,7 +113,10 @@ public sealed class GrainInterfaceCompatibilityTests
     public void Every_lattice_10_2_0_grain_interface_method_still_exists_with_its_signature()
     {
         var current = Current();
-        var missing = Baseline().Where(s => !current.Contains(s)).Except(RemovedByIssue5217, StringComparer.Ordinal).ToList();
+        var missing = Baseline().Where(s => !current.Contains(s))
+            .Except(RemovedByIssue5217, StringComparer.Ordinal)
+            .Except(RemovedByIssue5216, StringComparer.Ordinal)
+            .ToList();
 
         Assert.That(missing, Is.Empty,
             "A grain interface method shipped in lattice 10.2.0 is gone or changed signature; a 10.2.0 silo in a "
@@ -117,6 +134,20 @@ public sealed class GrainInterfaceCompatibilityTests
         {
             Assert.That(RemovedByIssue5217, Is.SubsetOf(baseline), "every listed removal shipped in 10.2.0");
             Assert.That(RemovedByIssue5217.Where(current.Contains), Is.Empty,
+                "a listed removal is present again: drop it from the list");
+        });
+    }
+
+    [Test]
+    public void The_issue_5216_removals_are_exactly_the_methods_absent_today()
+    {
+        var current = Current();
+        var baseline = Baseline();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(RemovedByIssue5216, Is.SubsetOf(baseline), "every listed removal shipped in 10.2.0");
+            Assert.That(RemovedByIssue5216.Where(current.Contains), Is.Empty,
                 "a listed removal is present again: drop it from the list");
         });
     }

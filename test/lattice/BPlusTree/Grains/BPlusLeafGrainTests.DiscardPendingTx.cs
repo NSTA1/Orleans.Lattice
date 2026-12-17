@@ -12,7 +12,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     [Test]
-    public async Task DiscardPendingTransactionAsync_reactivation_does_not_rebuild_discarded_prepare_without_registry_decision()
+    public async Task DiscardPendingTransactionsAndGetNextSiblingAsync_reactivation_does_not_rebuild_discarded_prepare_without_registry_decision()
     {
         var state = new FakePersistentState<LeafNodeState>();
         var grain = CreateGrain(state);
@@ -25,14 +25,14 @@ public partial class BPlusLeafGrainTests
             projection.Apply(prepared);
         }
 
-        Assert.That(await grain.GetPendingKeysAsync(), Is.EqualTo(new[] { "poisoned" }),
+        Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EqualTo(new[] { "poisoned" }),
             "precondition: the replayed prepare staged a pending bucket");
 
-        await grain.DiscardPendingTransactionAsync(txid);
+        await grain.DiscardPendingTransactionsAndGetNextSiblingAsync([txid]);
 
         Assert.Multiple(async () =>
         {
-            Assert.That(await grain.GetPendingKeysAsync(), Is.Empty,
+            Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.Empty,
                 "discard must clear the live activation's bucket");
             Assert.That(state.State.DiscardedSagaPrepares?.Select(e => e.TransactionId),
                 Does.Contain(txid),
@@ -50,7 +50,7 @@ public partial class BPlusLeafGrainTests
 
         Assert.Multiple(async () =>
         {
-            Assert.That(await reactivated.GetPendingKeysAsync(), Is.Empty,
+            Assert.That(await reactivated.GetPendingKeysViaCacheRefreshAsync(), Is.Empty,
                 "reactivation replay must skip the discarded prepare even without a receiver registry decision");
             Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(5L),
                 "the freed prepare clamp must allow the partition checkpoint to pass the discarded prepare");
@@ -60,7 +60,7 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task DiscardPendingTransactionAsync_refuses_a_routed_prepare_of_the_discarded_saga_that_arrives_later()
+    public async Task DiscardPendingTransactionsAndGetNextSiblingAsync_refuses_a_routed_prepare_of_the_discarded_saga_that_arrives_later()
     {
         // Issue #4689: a saga discards its prepares on a copy it re-bound away
         // from before it decides. A routed prepare of that saga still on the wire
@@ -71,10 +71,10 @@ public partial class BPlusLeafGrainTests
         var txid = Guid.NewGuid();
         await PreparePendingSetAsync(grain, txid, "k1", Encoding.UTF8.GetBytes("v1"));
 
-        await grain.DiscardPendingTransactionAsync(txid);
+        await grain.DiscardPendingTransactionsAndGetNextSiblingAsync([txid]);
         await PreparePendingSetAsync(grain, txid, "k2", Encoding.UTF8.GetBytes("v2"));
 
-        Assert.That(await grain.GetPendingKeysAsync(), Is.Empty,
+        Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.Empty,
             "a prepare of a saga this leaf discarded is refused, as a prepare behind a terminal is");
     }
 }

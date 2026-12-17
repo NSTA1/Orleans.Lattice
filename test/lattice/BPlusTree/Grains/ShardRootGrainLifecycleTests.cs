@@ -98,7 +98,6 @@ public class ShardRootGrainLifecycleTests
         var rootLeaf = Substitute.For<IBPlusLeafGrain, IGrainBase>();
         ((IGrainBase)rootLeaf).GrainContext.Returns(leafGrainContext);
         rootLeaf.SetTreeIdAsync(Arg.Any<string>()).Returns(Task.CompletedTask);
-        rootLeaf.SetShardIndexAsync(Arg.Any<int>()).Returns(Task.CompletedTask);
         rootLeaf.CountAsync().Returns(Task.FromResult(0));
 
         var registry = Substitute.For<ILatticeRegistry>();

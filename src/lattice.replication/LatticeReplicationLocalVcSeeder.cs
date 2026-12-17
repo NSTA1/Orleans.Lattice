@@ -9,8 +9,7 @@ namespace Orleans.Lattice.Replication;
 /// Default <see cref="IReplicationLocalVcSeeder"/> implementation.
 /// Walks every shard of the named tree via
 /// <see cref="IShardRootGrain.GetLeftmostLeafIdAsync"/> +
-/// <see cref="IBPlusLeafGrain.GetLiveRawEntriesAsync"/> +
-/// <see cref="IBPlusLeafGrain.GetNextSiblingAsync"/>, accumulates the
+/// <see cref="IBPlusLeafGrain.GetLiveRawEntriesAndNextSiblingAsync"/>, accumulates the
 /// pointwise-max <see cref="VersionVector"/> across every non-null
 /// <see cref="LwwEntry.VectorClock"/> slot, then pins the computed
 /// frontier on the per-tree

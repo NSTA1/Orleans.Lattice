@@ -31,10 +31,10 @@ public partial class BPlusLeafGrainTests
         // exactly the shape a cross-process epoch collision produces, where a
         // surviving cache presents a high sequence from the previous
         // activation against a fresh activation that restarted at zero.
-        var current = (await grain.GetDeltaSinceCursorAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
+        var current = (await grain.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
         var forged = current with { Sequence = current.Sequence + 1_000 };
 
-        var delta = await grain.GetDeltaSinceCursorAsync(forged);
+        var delta = await grain.GetDeltaViaCacheRefreshAsync(forged);
 
         Assert.Multiple(() =>
         {
@@ -58,8 +58,8 @@ public partial class BPlusLeafGrainTests
         var grain = CreateGrain();
         await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
 
-        var current = (await grain.GetDeltaSinceCursorAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
-        var delta = await grain.GetDeltaSinceCursorAsync(current);
+        var current = (await grain.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
+        var delta = await grain.GetDeltaViaCacheRefreshAsync(current);
 
         Assert.That(delta.IsEmpty, Is.True);
     }
@@ -71,10 +71,10 @@ public partial class BPlusLeafGrainTests
         var grain = CreateGrain();
         await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
 
-        var afterFirst = (await grain.GetDeltaSinceCursorAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
+        var afterFirst = (await grain.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
         await grain.SetAsync("b", Encoding.UTF8.GetBytes("2"));
 
-        var delta = await grain.GetDeltaSinceCursorAsync(afterFirst);
+        var delta = await grain.GetDeltaViaCacheRefreshAsync(afterFirst);
 
         Assert.Multiple(() =>
         {
@@ -94,7 +94,7 @@ public partial class BPlusLeafGrainTests
         var grain = CreateGrain();
         await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
 
-        var cursor = (await grain.GetDeltaSinceCursorAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
+        var cursor = (await grain.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
 
         Assert.Multiple(() =>
         {
@@ -113,9 +113,9 @@ public partial class BPlusLeafGrainTests
         var grain = CreateGrain();
         await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
 
-        var first = (await grain.GetDeltaSinceCursorAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
+        var first = (await grain.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
         await grain.SetAsync("b", Encoding.UTF8.GetBytes("2"));
-        var second = (await grain.GetDeltaSinceCursorAsync(first)).DeliveryCursor;
+        var second = (await grain.GetDeltaViaCacheRefreshAsync(first)).DeliveryCursor;
 
         Assert.That(second.Epoch, Is.EqualTo(first.Epoch));
     }
@@ -128,11 +128,11 @@ public partial class BPlusLeafGrainTests
         // starting point.
         var first = CreateGrain();
         await first.SetAsync("a", Encoding.UTF8.GetBytes("1"));
-        var firstCursor = (await first.GetDeltaSinceCursorAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
+        var firstCursor = (await first.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
 
         var second = CreateGrain(new FakePersistentState<LeafNodeState>());
         await second.SetAsync("a", Encoding.UTF8.GetBytes("1"));
-        var secondCursor = (await second.GetDeltaSinceCursorAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
+        var secondCursor = (await second.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
 
         Assert.That(secondCursor.Epoch, Is.Not.EqualTo(firstCursor.Epoch));
     }

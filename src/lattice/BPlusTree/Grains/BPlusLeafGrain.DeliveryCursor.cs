@@ -5,7 +5,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <summary>
 /// Activation-scoped delivery-cursor partial for <see cref="Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain"/>.
 /// Implements the in-memory sequence map consumed by
-/// <see cref="LeafCacheGrain"/> through <see cref="BPlusLeafGrain.GetDeltaSinceCursorAsync"/>.
+/// <see cref="LeafCacheGrain"/> through <see cref="BPlusLeafGrain.GetCacheRefreshAsync"/>.
 /// <para>
 /// The cursor is intentionally non-persistent: a leaf re-activation
 /// produces a fresh <see cref="_deliveryEpoch"/>, every cache holding
@@ -123,7 +123,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Snapshot of the leaf's current cursor. Useful for the
     /// full-snapshot branch in
-    /// <see cref="BPlusLeafGrain.GetDeltaSinceCursorAsync"/> and for
+    /// <see cref="BPlusLeafGrain.GetCacheRefreshAsync"/> and for
     /// unit tests asserting cursor advancement.
     /// </summary>
     internal LeafDeliveryCursor CurrentDeliveryCursor
@@ -137,15 +137,6 @@ internal sealed partial class BPlusLeafGrain
                 Sequence = _deliverySequence,
             };
         }
-    }
-
-    /// <inheritdoc cref="Orleans.Lattice.BPlusTree.IBPlusLeafGrain.GetDeltaSinceCursorAsync"/>
-    public async Task<StateDelta> GetDeltaSinceCursorAsync(LeafDeliveryCursor sinceCursor)
-    {
-        await AwaitReplayBarrierAsync();
-
-        EnsureInternalOrigin(LatticeOperation.RangeRead);
-        return GetDeltaSinceCursorCore(sinceCursor);
     }
 
     /// <inheritdoc />

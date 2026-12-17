@@ -150,7 +150,7 @@ public partial class TreeSnapshotGrainTests
         await grainFactory.GetGrain<IShardRootGrain>($"{DestTreeId}/0").Received(1).BulkLoadRawAsync(
             "test-op-snapshot-0",
             Arg.Is<List<LwwEntry>>(e => e.Count == 2 && e.All(x => x.Key.StartsWith("live-"))));
-        await grainFactory.GetGrain<IBPlusLeafGrain>(retiredLeaf).DidNotReceive().GetLiveRawEntriesAsync();
+        await grainFactory.GetGrain<IBPlusLeafGrain>(retiredLeaf).DidNotReceive().GetLiveRawEntriesAndNextSiblingAsync();
     }
 
     [Test]

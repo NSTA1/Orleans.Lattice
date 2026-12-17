@@ -314,7 +314,7 @@ public partial class BPlusLeafGrainTests
             projection.Apply(BuildPreparedSet(txB, "b", Encoding.UTF8.GetBytes("vb"), treeId: "discard-tree"));
         }
         await grain.SetNextSiblingAsync(CombinedPageSibling);
-        Assert.That(await grain.GetPendingKeysAsync(), Is.EquivalentTo(new[] { "a", "b" }),
+        Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "a", "b" }),
             "precondition: both replayed prepares staged a pending bucket");
         var writesBefore = state.WriteCount;
 
@@ -323,7 +323,7 @@ public partial class BPlusLeafGrainTests
         Assert.Multiple(async () =>
         {
             Assert.That(next, Is.EqualTo(CombinedPageSibling));
-            Assert.That(await grain.GetPendingKeysAsync(), Is.Empty);
+            Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.Empty);
             Assert.That(state.State.DiscardedSagaPrepares?.Select(e => e.TransactionId),
                 Is.EquivalentTo(new[] { txA, txB }),
                 "every discarded saga leaves its durable replay backstop");

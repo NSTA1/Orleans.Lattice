@@ -1120,24 +1120,6 @@ internal interface IShardRootGrain : IGrainWithStringKey
     Task ApplyCrdtDeltaManyAsync(List<KeyValuePair<string, byte[]>> deltas, LatticeMergeMode mode);
 
     /// <summary>
-    /// Records that ownership of the given <paramref name="sortedMovedSlots"/>
-    /// has migrated away from this shard. Walks the leaf chain
-    /// (starting from <see cref="GetLeftmostLeafIdAsync"/>) and calls
-    /// <see cref="Orleans.Lattice.BPlusTree.IBPlusLeafGrain.MarkSlotsMovedAwayAsync"/> on every
-    /// leaf so the leaf-side read gate and the cache-coherence prune
-    /// pass both observe the moved-slot set. Called by
-    /// <c>TreeShardSplitGrain.SwapAsync</c> on the source shard
-    /// immediately before <c>EnterRejectPhaseAsync</c>, so no read
-    /// crosses the Swap boundary observing an unmarked leaf under a
-    /// Reject-phase shard. Returns the total count of leaves that
-    /// recorded at least one new moved slot (best-effort - tests use
-    /// this for assertions; production paths ignore the value).
-    /// </summary>
-    /// <param name="sortedMovedSlots">Sorted, distinct virtual-slot indices that have moved away.</param>
-    /// <param name="virtualShardCount">The virtual shard count in force at the moment of the move.</param>
-    Task<int> MarkLeavesMovedAwayAsync(int[] sortedMovedSlots, int virtualShardCount);
-
-    /// <summary>
     /// Routes <paramref name="keys"/> to their owning leaves and
     /// invokes <see cref="Orleans.Lattice.BPlusTree.IBPlusLeafGrain.MarkSagaShadowAsync"/> on
     /// each leaf with the subset of keys it owns. Used by the split

@@ -29,4 +29,13 @@ internal interface ILeafSeparateCalls
 
     /// <summary>The projection reset of an operator rebuild.</summary>
     Task RebuildProjectionFromWalAsync();
+
+    /// <summary>The cursor-addressed delta half of a cache refresh.</summary>
+    Task<StateDelta> GetDeltaSinceCursorAsync(LeafDeliveryCursor sinceCursor);
+
+    /// <summary>The pending-key half of a cache refresh.</summary>
+    Task<List<string>> GetPendingKeysAsync();
+
+    /// <summary>The live raw entries of a leaf-chain copy walk.</summary>
+    Task<List<LwwEntry>> GetLiveRawEntriesAsync();
 }

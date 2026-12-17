@@ -96,7 +96,7 @@ internal sealed partial class BPlusLeafGrain
             // While a slot was sealed, every LeafCacheGrain refresh pruned its
             // cached rows for that slot, yet kept advancing its delivery cursor
             // past their recorded sequences. Clearing the seal changes no row, so
-            // without a fresh sequence per key GetDeltaSinceCursorAsync would never
+            // without a fresh sequence per key GetCacheRefreshAsync would never
             // deliver those rows again: the cache would stop refusing the keys but
             // hold nothing for them, and answer null / false for keys this leaf
             // owns and serves. Recording each one restores the cache/leaf

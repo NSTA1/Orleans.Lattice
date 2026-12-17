@@ -144,7 +144,7 @@ public partial class PublicApiContractTests
 
                 separators.RemoveAt(i);
                 children.RemoveAt(i);
-                await node.InitializeWithChildrenAsync(separators, children, childrenAreLeaves: true);
+                await node.InitializeWithChildrenForTreeAsync((await node.GetTreeIdAsync())!, separators, children, childrenAreLeaves: true);
 
                 var rewritten = await node.GetRoutingTableAsync();
                 Assert.That(rewritten.ChildIds, Does.Not.Contain(table.ChildIds[i]),

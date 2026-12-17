@@ -286,7 +286,7 @@ public partial class BPlusLeafGrainTests
         Assert.That(state.State.Clock.CompareTo(prepared.Timestamp), Is.GreaterThan(0));
 
         await grain.ApplyTxTerminalAsync(tx, committed: true);
-        var delta = await grain.GetDeltaSinceCursorAsync(cursor);
+        var delta = await grain.GetDeltaViaCacheRefreshAsync(cursor);
 
         Assert.That(delta.Entries.ContainsKey("k"), Is.True);
         Assert.That(delta.Entries["k"].Timestamp, Is.EqualTo(prepared.Timestamp));

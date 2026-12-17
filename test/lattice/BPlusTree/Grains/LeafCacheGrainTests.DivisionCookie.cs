@@ -4,6 +4,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.Primitives;
 using Orleans.Runtime;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -95,7 +96,7 @@ public partial class LeafCacheGrainTests
         // Snapshot the primary. This read must take the cross-grain path
         // because the cache has not seen a cookie yet.
         await cache.GetAsync("any");
-        await mockPrimary.Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
 
         await InvokeDivisionAsync(registryPopulator);
 
@@ -120,6 +121,6 @@ public partial class LeafCacheGrainTests
 
         await cache.GetAsync("any");
 
-        await mockPrimary.Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 }

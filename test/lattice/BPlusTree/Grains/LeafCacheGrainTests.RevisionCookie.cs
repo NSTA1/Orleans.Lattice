@@ -74,9 +74,9 @@ public partial class LeafCacheGrainTests
         // on. Default behaviour returns an empty delta and a tree id;
         // tests can override via .Returns(...) before exercising the
         // cache.
-        var mockPrimary = Substitute.For<IBPlusLeafGrain>().ComposeCacheRefresh();
+        var mockPrimary = LeafSubstituteCombinedCalls.CreateCacheRefreshComposed();
         mockPrimary.GetTreeIdAsync().Returns("test-tree");
-        mockPrimary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        mockPrimary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
 
         var cacheContext = Substitute.For<IGrainContext>();
         cacheContext.GrainId.Returns(GrainId.Create("cache", leafId.ToString()));
@@ -111,7 +111,7 @@ public partial class LeafCacheGrainTests
         // unchanged, the gate is satisfied, RPC must be elided.
         await cache.GetAsync("any");
 
-        await mockPrimary.Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 
     [Test]
@@ -125,7 +125,7 @@ public partial class LeafCacheGrainTests
         await registryPopulator.SetAsync("k2", Encoding.UTF8.GetBytes("v2")); // cookie advances
         await cache.GetAsync("any");                                  // RPC #2: cookie advanced
 
-        await mockPrimary.Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 
     [Test]
@@ -140,9 +140,9 @@ public partial class LeafCacheGrainTests
         var unique = $"crosssilo-{Guid.NewGuid():N}";
         var leafId = GrainId.Create("leaf", unique);
 
-        var mockPrimary = Substitute.For<IBPlusLeafGrain>().ComposeCacheRefresh();
+        var mockPrimary = LeafSubstituteCombinedCalls.CreateCacheRefreshComposed();
         mockPrimary.GetTreeIdAsync().Returns("test-tree");
-        mockPrimary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        mockPrimary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
 
         var cacheContext = Substitute.For<IGrainContext>();
         cacheContext.GrainId.Returns(GrainId.Create("cache", leafId.ToString()));
@@ -164,7 +164,7 @@ public partial class LeafCacheGrainTests
         await cache.GetAsync("any");
         await cache.GetAsync("any");
 
-        await mockPrimary.Received(3).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(3).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 
     [Test]
@@ -188,9 +188,9 @@ public partial class LeafCacheGrainTests
         var leafId = GrainId.Create("leaf", unique);
 
         var first = BPlusLeafGrainTests.CreateLeafGrainForCrossFixtureUse(replicaId: unique);
-        var mockPrimary = Substitute.For<IBPlusLeafGrain>().ComposeCacheRefresh();
+        var mockPrimary = LeafSubstituteCombinedCalls.CreateCacheRefreshComposed();
         mockPrimary.GetTreeIdAsync().Returns("test-tree");
-        mockPrimary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        mockPrimary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
 
         var cacheContext = Substitute.For<IGrainContext>();
         cacheContext.GrainId.Returns(GrainId.Create("cache", leafId.ToString()));
@@ -212,7 +212,7 @@ public partial class LeafCacheGrainTests
         }
         await cache.GetAsync("any");                  // RPC #1: snapshots cookie = 5
         await cache.GetAsync("any");                  // skip: cookie unchanged
-        await mockPrimary.Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
 
         // Deactivate the first activation and verify the registry
         // entry was pruned so the next bump runs against a fresh box.
@@ -230,7 +230,7 @@ public partial class LeafCacheGrainTests
         await second.SetAsync("kfirst", Encoding.UTF8.GetBytes("v"));
 
         await cache.GetAsync("any");                  // RPC #2: cookie diverges
-        await mockPrimary.Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 
     [Test]
@@ -257,9 +257,9 @@ public partial class LeafCacheGrainTests
         var unique = $"aba-{Guid.NewGuid():N}";
         var leafId = GrainId.Create("leaf", unique);
 
-        var mockPrimary = Substitute.For<IBPlusLeafGrain>().ComposeCacheRefresh();
+        var mockPrimary = LeafSubstituteCombinedCalls.CreateCacheRefreshComposed();
         mockPrimary.GetTreeIdAsync().Returns("test-tree");
-        mockPrimary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        mockPrimary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
 
         var cacheContext = Substitute.For<IGrainContext>();
         cacheContext.GrainId.Returns(GrainId.Create("cache", leafId.ToString()));
@@ -280,7 +280,7 @@ public partial class LeafCacheGrainTests
 
         await cache.GetAsync("any");   // RPC #1: stamps the activation-A cookie.
         await cache.GetAsync("any");   // skip: cookie unchanged.
-        await mockPrimary.Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
 
         await ((IGrainBase)first).OnDeactivateAsync(
             new DeactivationReason(DeactivationReasonCode.ShuttingDown, "test"),
@@ -295,7 +295,7 @@ public partial class LeafCacheGrainTests
             "precondition: activation B must not republish activation A's cookie value");
 
         await cache.GetAsync("any");
-        await mockPrimary.Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 
     [Test]
@@ -324,9 +324,9 @@ public partial class LeafCacheGrainTests
         var unique = $"replaypublish-{Guid.NewGuid():N}";
         var leafId = GrainId.Create("leaf", unique);
 
-        var mockPrimary = Substitute.For<IBPlusLeafGrain>().ComposeCacheRefresh();
+        var mockPrimary = LeafSubstituteCombinedCalls.CreateCacheRefreshComposed();
         mockPrimary.GetTreeIdAsync().Returns("test-tree");
-        mockPrimary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        mockPrimary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
 
         var cacheContext = Substitute.For<IGrainContext>();
         cacheContext.GrainId.Returns(GrainId.Create("cache", leafId.ToString()));
@@ -346,7 +346,7 @@ public partial class LeafCacheGrainTests
 
         await cache.GetAsync("any");   // RPC #1: stamps the activation-A cookie.
         await cache.GetAsync("any");   // skip: cookie unchanged.
-        await mockPrimary.Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
 
         await ((IGrainBase)first).OnDeactivateAsync(
             new DeactivationReason(DeactivationReasonCode.ShuttingDown, "test"),
@@ -365,7 +365,7 @@ public partial class LeafCacheGrainTests
         // revision branch is not taken, and the TTL gate returns early for
         // the rest of the window (issue #2151 defect 1).
         await cache.GetAsync("any");
-        await mockPrimary.Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(2).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 
     [Test]
@@ -391,6 +391,6 @@ public partial class LeafCacheGrainTests
             await cache.GetAsync("any");
         }
 
-        await mockPrimary.Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await mockPrimary.Separate().Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 }

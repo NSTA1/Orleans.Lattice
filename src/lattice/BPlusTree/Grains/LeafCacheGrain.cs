@@ -63,7 +63,7 @@ internal sealed class LeafCacheGrain(
     ///   <item><b>Resync</b> (first refresh, leaf reactivation, a stale
     ///   cursor): <see cref="LeafPayloadCache.Clear"/> then a full snapshot that
     ///   the leaf builds from every row it holds
-    ///   (<c>BPlusLeafGrain.GetDeltaSinceCursorAsync</c>).</item>
+    ///   (<c>BPlusLeafGrain.GetCacheRefreshAsync</c>).</item>
     ///   <item><b>Incremental delta</b>: every leaf row mutation funnels through
     ///   <c>StoreEntry</c> / <c>RemoveEntry</c>, which record a fresh per-key
     ///   delivery sequence, so everything newer than the cursor ships; a
@@ -124,7 +124,7 @@ internal sealed class LeafCacheGrain(
     /// Keys this cache currently knows are covered by a pending-tx
     /// prepare on the primary leaf. Refreshed whenever we take the
     /// cross-grain refresh path in <see cref="RefreshAsync"/> by
-    /// calling <see cref="Orleans.Lattice.BPlusTree.IBPlusLeafGrain.GetPendingKeysAsync"/>.
+    /// calling <see cref="Orleans.Lattice.BPlusTree.IBPlusLeafGrain.GetCacheRefreshAsync"/>.
     /// Reads that hit a key in this set are delegated to the primary
     /// leaf so the per-tree <see cref="ITxRegistryGrain"/> can apply
     /// the strict atomic-visibility verdict; the cache cannot make
@@ -594,7 +594,7 @@ internal sealed class LeafCacheGrain(
             }
         }
 
-        // Capture the revision cookie BEFORE issuing GetDeltaSinceCursorAsync.
+        // Capture the revision cookie BEFORE issuing GetCacheRefreshAsync.
         // The cookie is monotonically increasing on every leaf state
         // change; recording it BEFORE the cross-grain RPC means
         // _lastSeenPrimaryRevision is a sound lower bound on the state
@@ -666,7 +666,7 @@ internal sealed class LeafCacheGrain(
         // existing contents WITHOUT the eviction below - leaving keys the
         // leaf has since deleted visible in the cache's read view. Keep
         // this condition in lockstep with the leaf-side guard in
-        // BPlusLeafGrain.GetDeltaSinceCursorAsync.
+        // BPlusLeafGrain.GetCacheRefreshAsync.
         var resynced = priorCursor.Epoch != delta.DeliveryCursor.Epoch
             || priorCursor.Sequence > delta.DeliveryCursor.Sequence;
 

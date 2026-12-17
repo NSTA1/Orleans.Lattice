@@ -16,6 +16,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Changed
 
+- **Core - Remaining orphaned grain methods removed.** Internal grain methods no production code has called since 10.3.0 are removed or folded into the combined calls that replaced them. A rolling upgrade from 10.3.0 or later is unaffected; upgrade from 10.2.0 through a later release first. ([#5216](https://github.com/NSTA1/Orleans.Lattice/issues/5216)) (`Orleans.Lattice`)
 - **CI - Release gate runs once per release commit.** The durable active-active Azurite gate now runs once on each `release/**` push instead of in every package's publish run; publishing still refuses a tag whose commit has no green gate. ([#6849](https://github.com/NSTA1/Orleans.Lattice/issues/6849)) (`repository-wide`)
 - **Performance - Lifecycle reservations made once per activation.** Schema remediation and tree resize now reserve the tree lifecycle once per grain activation instead of once per slice or phase tick, removing a redundant grain call from every subsequent step. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)
 - **Performance - Audit retention deletes expired runs in one call.** Admin audit retention removes each run of consecutive expired records in a scope with a single range delete instead of one delete per record. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice.Auth`)

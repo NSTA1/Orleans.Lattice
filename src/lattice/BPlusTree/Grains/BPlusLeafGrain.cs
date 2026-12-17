@@ -2967,7 +2967,16 @@ internal sealed partial class BPlusLeafGrain(
         return Task.FromResult(state.State.TreeId);
     }
 
-    public async Task SetShardIndexAsync(int shardIndex)
+    /// <summary>
+    /// Persists the logical chain-shard index this leaf belongs to - the
+    /// <c>shardIndex</c> half of the owning shard root's
+    /// <c>{treeId}/{shardIndex}</c> grain key. Idempotent: a later call is a
+    /// no-op once the slot has been seeded. The persisted value is stamped onto
+    /// every mutation the leaf commits to the WAL and consulted at activation
+    /// time to filter out records authored by sibling chain shards sharing a WAL
+    /// partition. The core of the leaf's binding calls; not a grain call.
+    /// </summary>
+    internal async Task SetShardIndexAsync(int shardIndex)
     {
         using var routingMutation = EnterLeafRoutingMutation();
         _warmCacheTopologyChanged = true;
@@ -4741,8 +4750,13 @@ internal sealed partial class BPlusLeafGrain(
         return result;
     }
 
-    /// <inheritdoc />
-    public async Task<List<LwwEntry>> GetLiveRawEntriesAsync()
+    /// <summary>
+    /// Every live (non-tombstoned, non-expired) entry in this leaf as a raw
+    /// <see cref="LwwEntry"/>, preserving its version and absolute expiry. The
+    /// core of <see cref="GetLiveRawEntriesAndNextSiblingAsync"/> and the
+    /// bootstrap reads; not a grain call.
+    /// </summary>
+    internal async Task<List<LwwEntry>> GetLiveRawEntriesAsync()
     {
         await AwaitReplayBarrierAsync();
 

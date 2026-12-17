@@ -1,4 +1,5 @@
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -30,7 +31,7 @@ public partial class BPlusLeafGrainTests
 
         await PreparedSetAsync(grain, txid, "k", [11]);
         await PreparedSetAsync(grain, txid, "fresh", [12]);
-        var pendingKeys = await grain.GetPendingKeysAsync();
+        var pendingKeys = await grain.GetPendingKeysViaCacheRefreshAsync();
 
         Assert.Multiple(() =>
         {
@@ -100,7 +101,7 @@ public partial class BPlusLeafGrainTests
         await grain.ApplyTxTerminalAsync(terminalled, committed: true, committedValues: null);
 
         await PreparedSetAsync(grain, inFlight, "k", [11]);
-        var inFlightKeys = await grain.GetPendingKeysAsync();
+        var inFlightKeys = await grain.GetPendingKeysViaCacheRefreshAsync();
 
         Assert.Multiple(() =>
         {

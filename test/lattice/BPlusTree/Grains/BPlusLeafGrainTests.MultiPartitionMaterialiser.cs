@@ -334,7 +334,6 @@ public partial class BPlusLeafGrainTests
 
         var siblingMock = Substitute.For<IBPlusLeafGrain>();
         siblingMock.SetTreeIdAsync(Arg.Any<string>()).Returns(Task.CompletedTask);
-        siblingMock.SetShardIndexAsync(Arg.Any<int>()).Returns(Task.CompletedTask);
         siblingMock.SetKeyRangeAsync(Arg.Any<string>(), Arg.Any<string?>()).Returns(Task.CompletedTask);
         siblingMock.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
             .Returns(Task.CompletedTask);

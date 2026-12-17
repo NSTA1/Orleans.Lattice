@@ -77,7 +77,6 @@ public class ShardRootGrainScanPageBoundsTests
         var leaf = Substitute.For<IBPlusLeafGrain, IGrainBase, ILeafSeparateCalls>();
         ((IGrainBase)leaf).GrainContext.Returns(leafGrainContext);
         leaf.SetTreeIdAsync(Arg.Any<string>()).Returns(Task.CompletedTask);
-        leaf.SetShardIndexAsync(Arg.Any<int>()).Returns(Task.CompletedTask);
         leaf.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
             .Returns(Task.FromResult<SplitResult?>(null));
         leaf.GetNextSiblingAsync().Returns(_ =>

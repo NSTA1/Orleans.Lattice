@@ -373,7 +373,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
         await h.DestinationLeaf.ApplyTxTerminalAsync(txid, committed: true, committedValues: null);
 
         await PreparedShardSetAsync(h.Source, txid, "k", [11]);
-        var pendingKeys = await h.DestinationLeaf.GetPendingKeysAsync();
+        var pendingKeys = await h.DestinationLeaf.GetPendingKeysViaCacheRefreshAsync();
 
         Assert.Multiple(() =>
         {

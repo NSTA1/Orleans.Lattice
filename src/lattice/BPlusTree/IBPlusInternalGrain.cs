@@ -126,16 +126,11 @@ internal interface IBPlusInternalGrain : IGrainWithGuidKey
     Task<string?> GetTreeIdAsync();
 
     /// <summary>
-    /// Initialises this internal node with a pre-built list of children.
+    /// Binds the tree then initializes a pre-built child list in one grain call.
+    /// Retains the separate durable binding and topology writes, in that order.
     /// Used by bulk load to construct internal nodes in a single call.
     /// <paramref name="separatorKeys"/> and <paramref name="childIds"/> must have equal length.
     /// The first separator key must be <c>null</c> (leftmost catch-all).
-    /// </summary>
-    Task InitializeWithChildrenAsync(List<string?> separatorKeys, List<GrainId> childIds, bool childrenAreLeaves);
-
-    /// <summary>
-    /// Binds the tree then initializes a pre-built child list in one grain call.
-    /// Retains the separate durable binding and topology writes, in that order.
     /// </summary>
     Task InitializeWithChildrenForTreeAsync(string treeId, List<string?> separatorKeys, List<GrainId> childIds, bool childrenAreLeaves);
 
