@@ -2348,6 +2348,7 @@ invariants:
       - "A non-transient provider fault is translated into a retryable refusal."
       - "A flush abandoned at WalFlushTimeout reaches a write caller as a bare System.TimeoutException."
       - "A WAL drain, flush-preflight, writer admission or writer dispatch deadline reaches a write caller as a bare System.TimeoutException (#6865)."
+      - "A point read or write whose leaf replay-barrier wait outlives LeafReplayBarrierWaitBudget reaches the caller as a bare System.TimeoutException (#6865)."
       - "An append the WAL never handed to storage is reported as outcome unknown, or one whose call was in flight is reported as not written."
     detection_signals:
       - type: exception

@@ -3913,7 +3913,11 @@ public class LatticeOptions
 
     /// <summary>
     /// The longest one leaf data operation waits for its activation's WAL replay
-    /// barrier before it fails with a <see cref="TimeoutException"/>. Defaults to
+    /// barrier before it fails with a retryable <see cref="LatticeSaturatedException"/>
+    /// (<see cref="LatticeSaturationSource.ReplayPermitAdmission"/>). A point operation's
+    /// refusal carries the budget's <see cref="TimeoutException"/> as its inner exception;
+    /// nothing was applied, because every leaf write awaits the barrier first (issue #6865).
+    /// Defaults to
     /// <see cref="DefaultLeafReplayBarrierWaitBudget"/> (15 seconds).
     /// <para>
     /// Every leaf read and write awaits the replay barrier, and leaf calls do not

@@ -14,6 +14,7 @@ public class ShardRootGrainStorageFaultRetryTests
     [TestCase(LatticeSaturationSource.WalStorageFault)]
     [TestCase(LatticeSaturationSource.WalShardRefusal)]
     [TestCase(LatticeSaturationSource.WalAdmission)]
+    [TestCase(LatticeSaturationSource.ReplayPermitAdmission)]
     public void A_wal_deadline_refusal_is_retried_as_its_timeout_was(LatticeSaturationSource source)
         => Assert.That(
             ShardRootGrain.IsRetriedStorageFault(new LatticeSaturatedException("refused", "t", source, new TimeoutException("deadline"))),
@@ -34,6 +35,9 @@ public class ShardRootGrainStorageFaultRetryTests
             // would re-fan a batch into a saturated tree (#3348).
             Assert.That(ShardRootGrain.IsRetriedStorageFault(
                 new LatticeSaturatedException("refused", "t", LatticeSaturationSource.WalAdmission)), Is.False);
+            Assert.That(ShardRootGrain.IsRetriedStorageFault(
+                new LatticeSaturatedException("refused", "t", LatticeSaturationSource.ReplayPermitAdmission)), Is.False,
+                "a replay admission refusal with no deadline inside is retried by the shard-dispatch envelope, not here");
             Assert.That(ShardRootGrain.IsRetriedStorageFault(
                 new LatticeShuttingDownException("shutting down", new TimeoutException("drain"))), Is.False);
             Assert.That(ShardRootGrain.IsRetriedStorageFault(new LatticeSaturatedException(

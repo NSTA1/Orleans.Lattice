@@ -449,7 +449,8 @@ internal sealed partial class ShardRootGrain(
     /// refused-before-work WAL shard refusal (issue #6865) whose cause this retry already
     /// covered before the WAL shard began translating it: a
     /// <see cref="TimeoutException"/>, such as the issue #5810 phase-2 refusal, the flush,
-    /// drain or preflight deadline, or an <see cref="IOException"/>. Translating the fault for
+    /// drain or preflight deadline, a leaf's replay-barrier wait budget
+    /// (<see cref="LatticeSaturationSource.ReplayPermitAdmission"/> with the deadline inside), or an <see cref="IOException"/>. Translating the fault for
     /// callers changes what they see, not how often the shard root retries it. A host
     /// shutdown is reported as <see cref="LatticeShuttingDownException"/> instead and is not
     /// retried here, because the caller should abandon the silo.
@@ -459,7 +460,8 @@ internal sealed partial class ShardRootGrain(
         {
             SaturationSource: LatticeSaturationSource.WalStorageFault
                 or LatticeSaturationSource.WalShardRefusal
-                or LatticeSaturationSource.WalAdmission,
+                or LatticeSaturationSource.WalAdmission
+                or LatticeSaturationSource.ReplayPermitAdmission,
             InnerException: TimeoutException or IOException,
         };
 
