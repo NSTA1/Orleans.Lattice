@@ -135,11 +135,11 @@ public partial class BPlusLeafGrainTests
         "DeleteStampedAsync", "DeleteTrackedStampedAsync", "DeleteRangeAndNextSiblingStampedAsync",
         // Range and enumeration reads.
         "CountAsync", "CountAndNextSiblingAsync", "GetAppendTailAsync", "CopyRowsForBulkLoadAsync", "GetStatsAsync", "GetStatsAndNextSiblingAsync", "GetKeysAsync", "GetKeysAndNextSiblingAsync", "GetEntriesAsync",
-        "GetLiveEntriesAsync", "GetLiveRawEntriesAsync", "GetLiveRawEntriesAndNextSiblingAsync",
+        "GetLiveEntriesAsync", "GetLiveRawEntriesAndNextSiblingAsync",
         "GetBootstrapCaptureAsync", "GetLiveRawEntriesAndPendingAsync",
         // Replication and delta seams.
-        "GetDeltaSinceAsync", "GetDeltaSinceAndNextSiblingAsync", "GetDeltaSinceCursorAsync", "GetCacheRefreshAsync", "GetDeltaSinceForSlotsAndNextSiblingAsync",
-        "GetPendingKeysAsync", "GetPendingMutationsForSlotsAsync", "GetPendingMutationsForSlotsAndNextSiblingAsync",
+        "GetDeltaSinceAsync", "GetDeltaSinceAndNextSiblingAsync", "GetCacheRefreshAsync", "GetDeltaSinceForSlotsAndNextSiblingAsync",
+        "GetPendingMutationsForSlotsAsync", "GetPendingMutationsForSlotsAndNextSiblingAsync",
         "GetOriginalPrepareStampsAsync",
         "MergeEntriesAsync", "MergeEntriesStampedAsync", "MergeBulkSeedAsync", "MergeManyAsync", "MergeManyStampedAsync", "GetClockAsync", "GetClockAndNextSiblingAsync",
         // Digests and topology views computed FROM the projection.
@@ -149,7 +149,7 @@ public partial class BPlusLeafGrainTests
         "ApplyTxTerminalAsync", "ApplyPreparedReplayCommitAsync", "MarkSagaShadowAsync",
         // Drops replayed pending buckets and records the discard marker that
         // replay consults, so it must run against the fully replayed buckets.
-        "DiscardPendingTransactionAsync", "DiscardPendingTransactionsAndGetNextSiblingAsync",
+        "DiscardPendingTransactionsAndGetNextSiblingAsync",
         // Maintenance that reads the projection.
         "CompactTombstonesAsync", "CompactTombstonesBelowAsync", "CompactTombstonesAndNextSiblingAsync", "FreezeProjectionAndNextSiblingAsync", "FoldTailOntoFrozenAsync", "FoldTailOntoFrozenGatedAsync",
         "GetReclaimProbeAsync", "TryBeginRetirementAsync", "TryUnlinkSuccessorAsync",
@@ -166,7 +166,7 @@ public partial class BPlusLeafGrainTests
         // key range and the suffix under another. Gating is also
         // behaviour-preserving for them, because their callers already blocked on
         // activation before this change.
-        "SetShardIndexAsync", "SetKeyRangeAsync", "SetTreeIdAsync", "SetBindingAsync",
+        "SetKeyRangeAsync", "SetTreeIdAsync", "SetBindingAsync",
         "InitializeSiblingAsync", "SetCheckpointOffsetHintsAsync", "SetParentAsync", "NarrowHighKeyAsync",
         // Drops relocated rows from the projection (issue #5610).
         "DropRelocatedRowsAsync",
@@ -757,6 +757,8 @@ public partial class BPlusLeafGrainTests
                 + "absent series rather than a measured zero");
             Assert.That(outcomes, Does.Contain("canceled"),
                 "the canceled arm must be primed at arming time, for the same reason");
+            Assert.That(outcomes, Does.Contain("slice_read_deadline"),
+                "the slice_read_deadline arm (issue #6026) must be primed at arming time, for the same reason");
         });
     }
 

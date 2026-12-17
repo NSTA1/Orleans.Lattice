@@ -203,6 +203,19 @@ internal sealed class MaterialisedViewClusterFixture
                 CrossTreePriorRegistrationSourceTreeId,
                 o => o.WalRetention = TimeSpan.FromSeconds(2));
 
+            // Issue #6861: MaterialisedViewDecisionBeforeTerminalTests holds a committed
+            // terminal unapplied with LeafTerminalFaultFilter, but the coverage-lag
+            // timer's starved-checkpoint drive replays the TxCommit already in the WAL
+            // without a grain call, so it bypasses the filter and drains the leaves
+            // whenever a tick lands inside the hold. Turn the timer off for those
+            // source trees only.
+            for (var caseId = 0; caseId < 4; caseId++)
+            {
+                siloBuilder.ConfigureLattice(
+                    DecisionBeforeTerminalSourceTreeId(caseId),
+                    o => o.LeafSnapshotMaxCoverageLagSeconds = 0);
+            }
+
             // A reserved view name with a deliberately tiny cross-tree readiness
             // timeout so the joint-flip liveness path (degrade to per-tree-slice
             // atomicity when a participant view never becomes ready) is exercised
@@ -373,6 +386,12 @@ internal sealed class MaterialisedViewClusterFixture
     /// <c>WalRetention</c> so a re-read un-terminated batch trips the retention backstop.
     /// </summary>
     public const string CrossTreePriorRegistrationSourceTreeId = "mv-xt-prior-reg-a-src";
+
+    /// <summary>
+    /// Source tree of a <c>MaterialisedViewDecisionBeforeTerminalTests</c> case, configured
+    /// with the coverage-lag timer off so its held terminal stays unapplied (issue #6861).
+    /// </summary>
+    public static string DecisionBeforeTerminalSourceTreeId(int caseId) => $"mv-dbt-{caseId}-src";
 
     /// <summary>
     /// View name pre-configured with a tiny <c>CrossTreeReadinessTimeout</c> so

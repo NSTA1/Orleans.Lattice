@@ -4573,6 +4573,8 @@ internal sealed partial class BPlusLeafGrain
                 var reason = ex is LatticeSaturatedException
                         && _replayAdmissionPhase == ReplayAdmissionPhase.RefusedAdmission
                     ? LatticeMetrics.ActivationFailureRefusedReplayAdmission
+                    : ex is ReplaySliceReadDeadlineExceededException
+                    ? LatticeMetrics.ActivationFailureSliceReadDeadline
                     : ex is not OperationCanceledException
                     ? LatticeMetrics.ActivationFailureFaulted
                     : _replayAdmissionPhase switch

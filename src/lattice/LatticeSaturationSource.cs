@@ -37,6 +37,13 @@ namespace Orleans.Lattice;
 ///   <see cref="LatticeOptions.TxRegistryShardCount"/> above one the retry
 ///   mints a fresh transaction id routed to a uniformly chosen shard, which
 ///   may have capacity.</description></item>
+///   <item><description><see cref="WalStorageFault"/> is not an admission
+///   refusal at all: a transient storage fault failed a write the provider had
+///   already been asked to make, so its outcome is unknown and the write may
+///   have landed. Back off, then retry an idempotent write.</description></item>
+///   <item><description><see cref="WalShardRefusal"/> refuses appends the WAL
+///   shard never handed to the store, so nothing was written; back off briefly,
+///   then retry.</description></item>
 /// </list>
 /// <para>
 /// Retrying the wrong member is therefore not merely wasteful, it amplifies:
@@ -66,7 +73,7 @@ public enum LatticeSaturationSource
     /// take no source - including the framework-contract parameterless
     /// overload - and by any exception deserialised from a host that predates
     /// source attribution. Treat as <b>not</b> automatically retryable: it is
-    /// the conservative reading, because six of the seven known seams are not
+    /// the conservative reading, because eight of the nine known seams are not
     /// automatically retryable and an unattributed refusal could be any of them.
     /// </summary>
     Unspecified = 0,
@@ -88,6 +95,13 @@ public enum LatticeSaturationSource
     /// spent, so a retry is a second full attempt at work the tree just
     /// declined. On a batch write it re-offers every entry across every shard;
     /// see issue #3348.
+    /// </para>
+    /// <para>
+    /// The writer also reports its admission deadline under this source (issue
+    /// #6865): an append that waited <see cref="LatticeOptions.WalAppendDispatchTimeout"/>
+    /// for a free slot in its partition's pending-append tracker and got none. It
+    /// was never dispatched, so nothing was written, and the deadline's
+    /// <see cref="TimeoutException"/> is the inner exception.
     /// </para>
     /// </summary>
     WalAdmission = 1,
@@ -255,4 +269,63 @@ public enum LatticeSaturationSource
     /// </para>
     /// </summary>
     SetManyEnvelope = 7,
+
+    /// <summary>
+    /// A transient storage fault failed a WAL append (issue #6863): the WAL
+    /// storage provider classified the fault it raised as transient through
+    /// <see cref="IWalStorageProvider.IsTransientAppendFault"/>. Examples on the
+    /// Azure Table provider are a <c>500 OperationTimedOut</c> or <c>503
+    /// ServerBusy</c> on the entry-group transaction, and the issue #5810
+    /// refusal of a phase-2 commit whose batches overlap a commit made since.
+    /// The provider's own exception is the
+    /// <see cref="Exception.InnerException"/>; non-transient provider faults are
+    /// not translated and keep surfacing as they are. A flush that outlives
+    /// <see cref="LatticeOptions.WalFlushTimeout"/> while the provider call is
+    /// still in flight is reported the same way, with the deadline's
+    /// <see cref="TimeoutException"/> as the inner exception. So are a flush the
+    /// deactivation drain cancels or force-faults while its provider call is in
+    /// flight, and a WAL shard call that outlives the writer's
+    /// <see cref="LatticeOptions.WalAppendDispatchTimeout"/> (issue #6865).
+    /// <para>
+    /// <b>The outcome is unknown.</b> Unlike the admission seams, this one does
+    /// not refuse before any work: the write reached the storage provider, and a
+    /// storage request that timed out can still commit after the fault surfaced.
+    /// The write may have been applied in whole, in part, or not at all, and if
+    /// it landed it becomes visible once the WAL shard's resync settles. It is
+    /// never reported as known not applied, even for appends refused while that
+    /// resync runs, because a batch call can span flushes that did land.
+    /// </para>
+    /// <para>
+    /// <b>Not automatically retryable inside the library</b>, on the same terms
+    /// as <see cref="WalAdmission"/>: an immediate retry re-offers the write to
+    /// a storage account that has just stalled. Back off, then retry.
+    /// Re-issuing the same write is safe when the write is idempotent - a set of
+    /// a key to a value, a batch of sets, or an atomic write re-issued under the
+    /// same operation id. A write that is not idempotent, such as a read-modify-
+    /// write increment, should re-read the key before it retries, because the
+    /// first attempt may have landed.
+    /// </para>
+    /// </summary>
+    WalStorageFault = 8,
+
+    /// <summary>
+    /// The WAL shard refused appends it had not handed to the storage provider
+    /// (issue #6865): the flush that would have carried them never started its
+    /// provider call, because the activation's scheduler did not resume the flush
+    /// within <see cref="LatticeOptions.WalFlushPreflightTimeout"/>, or because the
+    /// shard was draining for deactivation or a WAL move and
+    /// <see cref="LatticeOptions.WalDrainBudget"/> ran out before they were
+    /// dispatched. The shard's own <see cref="TimeoutException"/> is the
+    /// <see cref="Exception.InnerException"/>.
+    /// <para>
+    /// <b>The outcome is known: nothing was written.</b> A retry re-sends the
+    /// write to a shard that is recovering or, after a deactivation, to a fresh
+    /// activation, so back off briefly, then retry. A shard draining because the
+    /// host is shutting down raises <see cref="LatticeShuttingDownException"/> for
+    /// these appends instead. Appends whose provider call was already in flight
+    /// when the drain or a deadline gave up on them may have landed, and are
+    /// reported as <see cref="WalStorageFault"/>.
+    /// </para>
+    /// </summary>
+    WalShardRefusal = 9,
 }

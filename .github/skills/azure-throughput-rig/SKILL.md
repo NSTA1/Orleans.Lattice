@@ -589,7 +589,7 @@ rate vars are set for you by `run-cohort.ps1`'s `-Vehicles` / `-TickHz` / `-Dura
 
 | Var | Default | Effect |
 |-----|---------|--------|
-| `BENCH_RESPONSE_TIMEOUT_SEC` | 30 | Orleans Silo + Client `ResponseTimeout` (s). **Raise to 180 when saturating** so a slow worst-partition flush doesn't trip the deadline and trigger a producer reconnect/retransmit storm. `ladder.ps1` pins this to 180. |
+| `BENCH_RESPONSE_TIMEOUT_SEC` | 30 | Orleans Silo + Client `ResponseTimeout` (s). **Raise to 180 when saturating** so a slow worst-partition flush doesn't trip the deadline and trigger a producer reconnect/retransmit storm. `ladder.ps1` pins this to 180. Only an Orleans messaging-layer response timeout is logged as `[silo] grain-rpc-deadline`; any other flush failure, including a transient storage fault (`LatticeSaturatedException`, source `WalStorageFault`, issue #6863), is logged as `[silo] flush of N failed (mode=...) <type>: <message>`, which this knob does not fix. |
 | `BENCH_TOTAL_DURATION_SEC` | 600 | Server-side watchdog: after this many seconds the silo triggers a graceful shutdown even if the cohort runner died. `0` disables. |
 | `BENCH_EXPECTED_SILOS` | 0 (off; `run-cohort-aca.ps1` sets the replica count) | Each silo holds its startup warm-up until its cluster manifest lists this many silos. Ungated, warm-up during cluster formation pinned every shard root and WAL partition onto the first silos to join (#3348). |
 | `BENCH_WARMUP_GATE_TIMEOUT_SEC` | 300 | Bound on the `BENCH_EXPECTED_SILOS` wait; the silo fails loudly rather than warming a partial cluster. |

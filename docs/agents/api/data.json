@@ -1923,7 +1923,7 @@
       "type": "LatticeSaturatedException",
       "grpc_status": "ResourceExhausted",
       "retryable": true,
-      "meaning": "The tree is busy under storage back-pressure and the caller should back off.",
+      "meaning": "The tree is busy under storage back-pressure and the caller should back off; the write was refused and a retry after a short backoff is safe. A transient storage fault on a WAL append (LatticeSaturationSource.WalStorageFault, #6863) maps to the same status with a detail saying the write's outcome is unknown: it may have been applied, so after a short backoff retry an idempotent write such as a set or a batch of sets, retry an atomic write under the same operationId, and re-read before retrying a write that is not idempotent. The same holds for a WAL deadline that gave up on an in-flight call (#6865: the flush, deactivation-drain and writer-dispatch deadlines). A WAL refusal before dispatch (WalShardRefusal from the flush-preflight or drain-budget deadline, or WalAdmission from the writer's admission deadline) was not written and keeps the refused detail. A storage fault or WAL deadline never surfaces as Internal or as DeadlineExceeded for a bare timeout.",
       "source": "src/lattice.api.data.grpc/LatticeDataApiGrpcService.cs#InvokeAsync"
     },
     {

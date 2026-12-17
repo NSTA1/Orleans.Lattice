@@ -12,7 +12,7 @@ namespace Orleans.Lattice.BPlusTree;
 [Immutable]
 internal readonly record struct LeafLiveRawEntriesPage
 {
-    /// <summary>The leaf's live raw entries, as <see cref="IBPlusLeafGrain.GetLiveRawEntriesAsync"/> returns them.</summary>
+    /// <summary>The leaf's live (non-tombstoned, non-expired) entries, with their versions and absolute expiries.</summary>
     [Id(0)] public List<LwwEntry> Entries { get; init; }
 
     /// <summary>The leaf's right sibling, as <see cref="IBPlusLeafGrain.GetNextSiblingAsync"/> returns it.</summary>

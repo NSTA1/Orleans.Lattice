@@ -68,7 +68,7 @@ internal readonly record struct LeafDeliveryCursor
     /// <summary>
     /// The sentinel cursor used by a freshly-activated cache (or any
     /// caller that has never spoken to this leaf). Triggers a full
-    /// snapshot on the next <c>GetDeltaSinceCursorAsync</c>.
+    /// snapshot on the next <c>GetCacheRefreshAsync</c>.
     /// </summary>
     public static LeafDeliveryCursor Empty => default;
 }

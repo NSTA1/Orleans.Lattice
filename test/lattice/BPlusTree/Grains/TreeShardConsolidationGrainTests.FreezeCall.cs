@@ -17,7 +17,6 @@ public partial class TreeShardConsolidationGrainTests
 
         await h.Donor.Received(1).SealMovedSlotsAndEnterRejectAsync(
             Arg.Is<int[]>(slots => slots.SequenceEqual(h.State.State.DonorSlots)), VirtualShardCount);
-        await h.Donor.DidNotReceive().MarkLeavesMovedAwayAsync(Arg.Any<int[]>(), Arg.Any<int>());
         await h.Donor.DidNotReceive().EnterRejectPhaseAsync();
         Received.InOrder(() =>
         {

@@ -86,8 +86,6 @@ public partial class LatticeBootstrapCoordinatorGrainTests
             await leaf.DidNotReceive().GetDeltaSinceAsync(Arg.Any<VersionVector>());
             await leaf.Received(1).GetLiveRawEntriesAndPendingAsync(
                 Arg.Is<int[]>(slots => slots.Length == 4096 && slots[0] == 0 && slots[4095] == 4095), 4096);
-            await leaf.DidNotReceive().GetLiveRawEntriesAsync();
-            await leaf.DidNotReceive().DiscardPendingTransactionAsync(Arg.Any<Guid>());
             if (!failDiscard || i == 0)
                 await leaf.Received(1).DiscardPendingTransactionsAndGetNextSiblingAsync(
                     Arg.Is<Guid[]>(txs => txs.Length == 2 && txs.Contains(stale[i][0]) && txs.Contains(stale[i][1])));

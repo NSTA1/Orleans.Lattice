@@ -69,7 +69,6 @@ public class ShardRootGrainActivationReadyDeadlineTests
         var leaf = Substitute.For<IBPlusLeafGrain, IGrainBase>();
         ((IGrainBase)leaf).GrainContext.Returns(leafGrainContext);
         leaf.SetTreeIdAsync(Arg.Any<string>()).Returns(Task.CompletedTask);
-        leaf.SetShardIndexAsync(Arg.Any<int>()).Returns(Task.CompletedTask);
         leaf.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
             .Returns(Task.FromResult<SplitResult?>(null));
         factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(leaf);

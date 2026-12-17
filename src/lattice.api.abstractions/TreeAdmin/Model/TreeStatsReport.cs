@@ -37,8 +37,13 @@ public sealed record TreeStatsReport
     [Id(7)] public long WalRetainedBytes { get; init; }
 
     /// <summary>
-    /// Total persisted bytes for the tree: the sum of <see cref="LeafStateBytes"/>,
-    /// <see cref="SnapshotBytes"/>, and <see cref="WalRetainedBytes"/>.
+    /// Total storage bytes for the tree: physical WAL bytes plus
+    /// <see cref="SnapshotBytes"/> plus <see cref="LeafStateBytes"/>. The WAL term is
+    /// the <i>physical</i> WAL occupancy (framing and trimmed-but-not-yet-reclaimed
+    /// bytes included; the retained figure for a provider that reports no physical
+    /// size), not <see cref="WalRetainedBytes"/>, so this total can exceed the sum of
+    /// the three published byte fields. The physical WAL figure is not published as
+    /// a separate field.
     /// </summary>
     [Id(8)] public long TotalBytes { get; init; }
 

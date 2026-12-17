@@ -89,7 +89,6 @@ public partial class BPlusLeafGrainTests
     {
         var sibling = Substitute.For<IBPlusLeafGrain>();
         sibling.SetTreeIdAsync(Arg.Any<string>()).Returns(Task.CompletedTask);
-        sibling.SetShardIndexAsync(Arg.Any<int>()).Returns(Task.CompletedTask);
         sibling.SetKeyRangeAsync(Arg.Any<string>(), Arg.Any<string?>()).Returns(Task.CompletedTask);
         sibling.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>()).Returns(Task.CompletedTask);
         sibling.SetNextSiblingAsync(Arg.Any<GrainId?>()).Returns(Task.CompletedTask);

@@ -146,7 +146,7 @@ public partial class WalShardGrainTests
             Assert.That(first.Quiesced, Is.False, "a tail with a write still landing is not stable");
             Assert.That(first.DrainIncomplete, Is.True);
         });
-        Assert.That(async () => await append, Throws.InstanceOf<TimeoutException>(),
+        Assert.That(async () => await append, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault),
             "the force-faulted append is never acknowledged");
 
         gated.Release();

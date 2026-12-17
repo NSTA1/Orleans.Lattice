@@ -231,11 +231,11 @@ internal sealed partial class LatticeTenantAdminGrpcService
         {
             throw ToResourceExhausted(ex);
         }
-        catch (LatticeSaturatedException)
+        catch (LatticeSaturatedException saturatedEx)
         {
             // Storage back-pressure is a deliberate "busy, retry later" refusal (#5723):
             // report the retryable ResourceExhausted, not a precondition or server fault.
-            throw new RpcException(new Status(StatusCode.ResourceExhausted, "The store is busy (storage back-pressure) and the request was refused. Retry after a short backoff."));
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, saturatedEx.WriteOutcomeUnknown ? "A transient storage fault failed the request, so the outcome of any write it made is unknown: it may have been applied. Retry after a short backoff." : "The store is busy (storage back-pressure) and the request was refused. Retry after a short backoff."));
         }
         catch (LatticeWalQuiescingException ex)
         {

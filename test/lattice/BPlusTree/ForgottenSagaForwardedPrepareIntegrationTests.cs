@@ -4,6 +4,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.TestingHost;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -79,7 +80,7 @@ public sealed class ForgottenSagaForwardedPrepareIntegrationTests
             var leaf = grains.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
             Assert.Multiple(async () =>
             {
-                Assert.That(await leaf.GetPendingKeysAsync(), Is.Empty,
+                Assert.That(await leaf.GetPendingKeysViaCacheRefreshAsync(), Is.Empty,
                     "a late forward of a forgotten saga must not leave a bucket that nothing will ever settle");
                 Assert.That(await registry.GetParticipantsAsync(txid), Is.Empty,
                     "the late forward must not resurrect the forgotten saga's participant row");
@@ -108,7 +109,7 @@ public sealed class ForgottenSagaForwardedPrepareIntegrationTests
             var leaf = grains.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
             Assert.Multiple(async () =>
             {
-                Assert.That(await leaf.GetPendingKeysAsync(), Is.EqualTo(new[] { "k" }),
+                Assert.That(await leaf.GetPendingKeysViaCacheRefreshAsync(), Is.EqualTo(new[] { "k" }),
                     "a forwarded prepare of a live saga is a prepare its terminal will drain");
                 Assert.That(await registry.GetParticipantsAsync(txid), Is.EqualTo(new[] { 0, 1 }),
                     "the destination must join the live saga's participant row so its terminal reaches it");
@@ -134,7 +135,7 @@ public sealed class ForgottenSagaForwardedPrepareIntegrationTests
             await ForwardedPrepareSetAsync(shard, tree, txid, "k", Encoding.UTF8.GetBytes("replicated"));
 
             var leaf = grains.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
-            Assert.That(await leaf.GetPendingKeysAsync(), Is.EqualTo(new[] { "k" }));
+            Assert.That(await leaf.GetPendingKeysViaCacheRefreshAsync(), Is.EqualTo(new[] { "k" }));
         }
     }
 
@@ -170,11 +171,11 @@ public sealed class ForgottenSagaForwardedPrepareIntegrationTests
 
             var leaf = grains.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
             var copyPending = await copyShard.GetLeftmostLeafIdAsync() is { } copyLeafId
-                ? await grains.GetGrain<IBPlusLeafGrain>(copyLeafId).GetPendingKeysAsync()
+                ? await grains.GetGrain<IBPlusLeafGrain>(copyLeafId).GetPendingKeysViaCacheRefreshAsync()
                 : [];
             Assert.Multiple(async () =>
             {
-                Assert.That(await leaf.GetPendingKeysAsync(), Is.Empty);
+                Assert.That(await leaf.GetPendingKeysViaCacheRefreshAsync(), Is.Empty);
                 Assert.That(copyPending, Is.Empty,
                     "nothing of the refused forward may be mirrored to the resize copy");
             });

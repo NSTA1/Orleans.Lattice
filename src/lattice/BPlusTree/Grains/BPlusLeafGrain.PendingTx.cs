@@ -2226,15 +2226,6 @@ internal sealed partial class BPlusLeafGrain
         _discardedSagaPrepares = null;
     }
 
-    /// <inheritdoc />
-    public async Task<List<string>> GetPendingKeysAsync()
-    {
-        await AwaitReplayBarrierAsync();
-
-        EnsureInternalOrigin(LatticeOperation.RangeRead);
-        return GetPendingKeysCore();
-    }
-
     private List<string> GetPendingKeysCore()
     {
         if (_pendingTx is null || _pendingTx.Count == 0)
@@ -2312,18 +2303,6 @@ internal sealed partial class BPlusLeafGrain
         }
 
         return result;
-    }
-
-    /// <inheritdoc />
-    public async Task DiscardPendingTransactionAsync(Guid transactionId)
-    {
-        await AwaitReplayBarrierAsync();
-
-        EnsureInternalOrigin(LatticeOperation.Admin);
-        if (DiscardPendingTransactionInMemory(transactionId))
-        {
-            await PersistAsync();
-        }
     }
 
     /// <inheritdoc />

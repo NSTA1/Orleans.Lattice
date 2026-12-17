@@ -139,7 +139,6 @@ public sealed class ShardRootGrainSeedOnReadTests
         var leaf = Substitute.For<IBPlusLeafGrain, IGrainBase>();
         ((IGrainBase)leaf).GrainContext.Returns(leafGrainContext);
         leaf.SetTreeIdAsync(Arg.Any<string>()).Returns(Task.CompletedTask);
-        leaf.SetShardIndexAsync(Arg.Any<int>()).Returns(Task.CompletedTask);
         leaf.CountAsync().Returns(Task.FromResult((int)LeafSentinel));
         leaf.GetProjectionDigestAsync().Returns(Task.FromResult(new LeafProjectionDigest
         {

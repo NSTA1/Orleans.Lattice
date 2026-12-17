@@ -62,7 +62,7 @@ public class MaterialisedViewDecisionBeforeTerminalTests
     {
         using var viewReadScope = ViewReadContext.BeginScope();
         var caseId = (deleted ? 1 : 0) + (olderOrdinary ? 2 : 0);
-        var tree = $"mv-dbt-{caseId}-src";
+        var tree = MaterialisedViewClusterFixture.DecisionBeforeTerminalSourceTreeId(caseId);
         var view = $"mv-dbt-{caseId}-view";
         var source = _fixture.Cluster.Client.GetGrain<ILattice>(tree);
         var serverGrains = _fixture.SiloServices.GetRequiredService<IGrainFactory>();

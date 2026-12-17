@@ -1,6 +1,7 @@
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -27,7 +28,7 @@ public partial class LeafCacheGrainTests
         // Static option unbounded (null); the registry pins a 20-byte cap. The
         // resolved budget must come from the override, evicting the LRU payload.
         var (grain, leaf) = CreateGrain(options: null, registryOverrideMaxCacheValueBytes: 20);
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
 
         await grain.GetAsync("e3");
@@ -44,7 +45,7 @@ public partial class LeafCacheGrainTests
         // the override pins a tighter 20-byte cap. The override must win, so one
         // payload is evicted.
         var (grain, leaf) = CreateGrain(BudgetOptions(1000), registryOverrideMaxCacheValueBytes: 20);
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
 
         await grain.GetAsync("e3");
@@ -59,7 +60,7 @@ public partial class LeafCacheGrainTests
         // No registry override: the resolved budget must equal the static option
         // exactly (20 bytes), reproducing the pre-override eviction behaviour.
         var (grain, leaf) = CreateGrain(BudgetOptions(20), registryOverrideMaxCacheValueBytes: null);
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
 
         await grain.GetAsync("e3");
@@ -73,7 +74,7 @@ public partial class LeafCacheGrainTests
     {
         // No override and no static cap: the mirror stays a faithful 1:1 copy.
         var (grain, leaf) = CreateGrain(options: null, registryOverrideMaxCacheValueBytes: null);
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
 
         await grain.GetAsync("e1");

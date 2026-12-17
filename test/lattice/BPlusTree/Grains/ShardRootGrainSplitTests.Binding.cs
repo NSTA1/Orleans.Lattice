@@ -43,7 +43,6 @@ public partial class ShardRootGrainSplitTests
         Assert.That(attempts, Is.EqualTo(2));
         await h.Leaf.Received(1).SetBindingAsync(TreeId, 0);
         await h.Leaf.DidNotReceive().SetTreeIdAsync(Arg.Any<string>());
-        await h.Leaf.DidNotReceive().SetShardIndexAsync(Arg.Any<int>());
     }
 
     [TestCase(false, false)]

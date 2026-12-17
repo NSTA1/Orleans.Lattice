@@ -3,6 +3,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.TestingHost;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -81,7 +82,7 @@ public sealed class PreparedBucketSweepIndeterminateIntegrationTests
 
             var firstLeaf = await source.GetLeftmostLeafIdAsync();
             Assert.That(firstLeaf, Is.Not.Null);
-            Assert.That(await grains.GetGrain<IBPlusLeafGrain>(firstLeaf!.Value).GetPendingKeysAsync(), Does.Contain("k"),
+            Assert.That(await grains.GetGrain<IBPlusLeafGrain>(firstLeaf!.Value).GetPendingKeysViaCacheRefreshAsync(), Does.Contain("k"),
                 "precondition: the prepare is still pending on the source, not settled there by the leaf itself");
 
             var slots = Enumerable.Range(0, LatticeConstants.DefaultVirtualShardCount).ToArray();

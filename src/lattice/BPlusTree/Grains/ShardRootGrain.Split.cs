@@ -813,8 +813,17 @@ internal sealed partial class ShardRootGrain
             && existing.MovedSlots.Length == movedSlots.Length
             && SlotsEqual(existing.MovedSlots, movedSlots);
 
-    /// <inheritdoc />
-    public async Task<int> MarkLeavesMovedAwayAsync(int[] sortedMovedSlots, int virtualShardCount)
+    /// <summary>
+    /// Records that ownership of <paramref name="sortedMovedSlots"/> (sorted,
+    /// distinct virtual-slot indices) has migrated away from this shard: walks
+    /// the leaf chain and calls
+    /// <see cref="IBPlusLeafGrain.MarkSlotsMovedAwayAsync"/> on every leaf, so
+    /// the leaf-side read gate and the cache-coherence prune both observe the
+    /// moved-slot set. Returns the count of leaves that recorded at least one new
+    /// moved slot. The core of <see cref="SealMovedSlotsAndEnterRejectAsync"/>
+    /// and the shard's lifecycle paths; not a grain call.
+    /// </summary>
+    internal async Task<int> MarkLeavesMovedAwayAsync(int[] sortedMovedSlots, int virtualShardCount)
     {
         ArgumentNullException.ThrowIfNull(sortedMovedSlots);
         if (virtualShardCount <= 0)

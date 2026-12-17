@@ -11,10 +11,22 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 // would back-pressure behind a flush that can never complete (a
 // steady-state stall with no fault and no activation recycle). The
 // LatticeOptions.WalFlushTimeout deadline converts that hang into a
-// recoverable TimeoutException routed through the normal failure
-// handler. The base fixture lives in WalShardGrainTests.cs.
+// recoverable failure routed through the normal failure handler. The
+// abandoned call may still land, so callers receive it as a
+// LatticeSaturatedException (WalStorageFault) carrying the deadline's
+// TimeoutException (issue #6863). The base fixture lives in
+// WalShardGrainTests.cs.
 public partial class WalShardGrainTests
 {
+    /// <summary>
+    /// The refusal an append abandoned at the flush deadline surfaces as (issue #6863):
+    /// outcome unknown, with the deadline's <see cref="TimeoutException"/> inside.
+    /// </summary>
+    private static NUnit.Framework.Constraints.IResolveConstraint ThrowsFlushDeadlineRefusal()
+        => Throws.TypeOf<LatticeSaturatedException>()
+            .With.Property(nameof(LatticeSaturatedException.SaturationSource)).EqualTo(LatticeSaturationSource.WalStorageFault)
+            .And.InnerException.TypeOf<TimeoutException>();
+
     [Test]
     public async Task AppendAsync_hung_provider_flush_faults_with_timeout_when_deadline_elapses()
     {
@@ -31,7 +43,7 @@ public partial class WalShardGrainTests
 
         Assert.That(
             async () => await grain.AppendAsync(MakeEntry("a"), CancellationToken.None),
-            Throws.TypeOf<TimeoutException>());
+            ThrowsFlushDeadlineRefusal());
     }
 
     [Test]
@@ -55,7 +67,7 @@ public partial class WalShardGrainTests
         // faults - the slot is removed and the tail is resynced.
         Assert.That(
             async () => await grain.AppendAsync(MakeEntry("a"), CancellationToken.None),
-            Throws.TypeOf<TimeoutException>());
+            ThrowsFlushDeadlineRefusal());
 
         // The chain has drained; the next append flows through to the
         // (now un-gated) inner provider. The hung call observes the deadline's
@@ -154,7 +166,7 @@ public partial class WalShardGrainTests
         Assert.That(
             async () => await grain.AppendAsync(MakeEntry("a"), CancellationToken.None)
                 .WaitAsync(TimeSpan.FromSeconds(5)),
-            Throws.TypeOf<TimeoutException>());
+            ThrowsFlushDeadlineRefusal());
     }
 
     [Test]
@@ -179,7 +191,7 @@ public partial class WalShardGrainTests
         Assert.That(
             async () => await grain.AppendAsync(MakeEntry("a"), CancellationToken.None)
                 .WaitAsync(TimeSpan.FromSeconds(5)),
-            Throws.TypeOf<TimeoutException>());
+            ThrowsFlushDeadlineRefusal());
 
         // The chain has drained even though the first provider call is
         // still hung; the next append flows through to the inner provider.

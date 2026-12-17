@@ -65,7 +65,7 @@ public partial class WalShardGrainTests
 
         await Task.WhenAny(append, Task.Delay(TimeSpan.FromSeconds(5)));
         Assert.That(append.IsCompleted, Is.True, "drain settles the caller without any Healthy signal edge");
-        Assert.That(async () => await append, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await append, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
         Assert.That(signal.ReceivedCalls(), Is.Empty);
     }
 }

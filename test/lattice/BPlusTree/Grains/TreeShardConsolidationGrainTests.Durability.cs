@@ -2,6 +2,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -80,7 +81,7 @@ public partial class TreeShardConsolidationGrainTests
         var h = await RunCompleteFoldAsync();
 
         await h.Donor.Received().BeginSplitAsync(0, Arg.Any<int[]>(), VirtualShardCount);
-        await h.Donor.Received().MarkLeavesMovedAwayAsync(Arg.Any<int[]>(), VirtualShardCount);
+        await h.Donor.Separate().Received().MarkLeavesMovedAwayAsync(Arg.Any<int[]>(), VirtualShardCount);
         await h.Donor.Received().EnterRejectPhaseAsync();
         await h.Donor.Received().CompleteSplitAsync();
         await h.Donor.Received(1).RetireAsync();

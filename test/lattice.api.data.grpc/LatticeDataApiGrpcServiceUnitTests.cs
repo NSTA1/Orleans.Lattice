@@ -198,6 +198,28 @@ public sealed partial class LatticeDataApiGrpcServiceUnitTests
     }
 
     [Test]
+    public void Set_maps_a_storage_fault_to_resource_exhausted_with_an_outcome_unknown_detail()
+    {
+        // Issue #6863: the write reached the store and may have landed, so the detail
+        // must not say it was refused. An atomic saga wraps the storage fault.
+        var storageFault = new LatticeSaturatedException(
+            "failed", "t", LatticeSaturationSource.WalStorageFault, new IOException("500 OperationTimedOut"));
+        _api.SetAsync("t", "k", Arg.Any<byte[]>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new LatticeSaturatedException(
+                "saga stopped", "t", LatticeSaturationSource.AtomicWriteSaga, storageFault)));
+
+        var ex = Assert.ThrowsAsync<RpcException>(
+            () => _service.Set(new DataSetRequest { TreeId = "t", Key = "k", Value = [1] }, Context()));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.StatusCode, Is.EqualTo(StatusCode.ResourceExhausted));
+            Assert.That(ex.Status.Detail, Does.Contain("outcome is unknown"));
+            Assert.That(ex.Status.Detail, Does.Not.Contain("refused"));
+        });
+    }
+
+    [Test]
     public void Get_maps_a_bootstrap_read_fence_to_unavailable()
     {
         // Issue #4526: a tree being bootstrapped from a snapshot refuses reads

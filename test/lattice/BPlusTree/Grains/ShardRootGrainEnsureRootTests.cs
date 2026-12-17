@@ -98,7 +98,6 @@ public class ShardRootGrainEnsureRootTests
         var leaf = Substitute.For<IBPlusLeafGrain, IGrainBase>();
         ((IGrainBase)leaf).GrainContext.Returns(leafGrainContext);
         leaf.SetTreeIdAsync(Arg.Any<string>()).Returns(Task.CompletedTask);
-        leaf.SetShardIndexAsync(Arg.Any<int>()).Returns(Task.CompletedTask);
         configureLeaf?.Invoke(leaf);
         leaf.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
             .Returns(Task.FromResult<SplitResult?>(null));
@@ -150,7 +149,6 @@ public class ShardRootGrainEnsureRootTests
 
         await leaf.Received(1).SetBindingAsync(TreeId, 0);
         await leaf.DidNotReceive().SetTreeIdAsync(Arg.Any<string>());
-        await leaf.DidNotReceive().SetShardIndexAsync(Arg.Any<int>());
         Assert.That(state.State.RootNodeId, Is.EqualTo(leaf.GetGrainId()));
     }
 

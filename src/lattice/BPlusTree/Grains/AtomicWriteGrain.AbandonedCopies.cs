@@ -21,7 +21,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// touched there and every shard a split of them leads to, every leaf of each.
 /// The calls are addressed to the physical copy directly, with no routed-logical
 /// stamp, so a retained redirect admits them as it admits a direct terminal.
-/// <see cref="IBPlusLeafGrain.DiscardPendingTransactionAsync"/> drops the bucket
+/// <see cref="IBPlusLeafGrain.DiscardPendingTransactionsAndGetNextSiblingAsync"/> drops the bucket
 /// without recording a decision or logging a terminal, remembers the
 /// transaction as terminal so a routed prepare of it still on the wire is
 /// refused, and durably marks a leaf that held a bucket so a replay does not

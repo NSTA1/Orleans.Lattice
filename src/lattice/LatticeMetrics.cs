@@ -390,6 +390,16 @@ public static class LatticeMetrics
     public static readonly KeyValuePair<string, object?> ActivationFailureFaulted = new(TagReason, "faulted");
 
     /// <summary>
+    /// <see cref="TagReason"/> = <c>slice_read_deadline</c> on
+    /// <see cref="LeafActivationFailures"/>: a WAL slice read outlived its
+    /// per-read deadline and was given up as a transient storage stall
+    /// (issue #6026). Not a replay fault: the absorbed prefix is banked and the
+    /// next data operation re-arms the replay from it (issue #6767).
+    /// </summary>
+    public static readonly KeyValuePair<string, object?> ActivationFailureSliceReadDeadline =
+        new(TagReason, "slice_read_deadline");
+
+    /// <summary>
     /// <see cref="TagReason"/> = <c>refused_replay_admission</c> on
     /// <see cref="LeafActivationFailures"/>: the activation was refused a place
     /// in the WAL replay permit queue because the admitted-waiter bound derived
@@ -4499,7 +4509,7 @@ public static class LatticeMetrics
     /// </summary>
     public static readonly Counter<long> LeafActivationFailures =
         Meter.CreateCounter<long>("orleans.lattice.leaf.activation.failures", unit: "{activation}",
-            description: "Leaf activations that threw out of OnActivateAsync, tagged by tree, activation temperature and reason (canceled/canceled_awaiting_permit/canceled_resolving_options/canceled_rehydrating_snapshot/faulted/refused_replay_admission). LOWER BOUND: faults raised before the guarded replay region, and outright process kills, are not counted.");
+            description: "Leaf activations that threw out of OnActivateAsync, tagged by tree, activation temperature and reason (canceled/canceled_awaiting_permit/canceled_resolving_options/canceled_rehydrating_snapshot/faulted/refused_replay_admission/slice_read_deadline). LOWER BOUND: faults raised before the guarded replay region, and outright process kills, are not counted.");
 
     /// <summary>
     /// Counter of leaf activations cancelled while COLD that carried the leaf's
@@ -8168,7 +8178,7 @@ public static class LatticeMetrics
     /// </summary>
     public static readonly Counter<long> LeafReplayBarrierOutcomes =
         Meter.CreateCounter<long>("orleans.lattice.leaf.replay_barrier_outcomes", unit: "{replay}",
-            description: "Terminal states of a leaf's deferred WAL replay (issue #2871), tagged by tree and outcome (completed/faulted/canceled). All outcomes share one instrument and each is zero-primed per tree when a barrier is armed, so a zero on 'faulted' is a measured zero and not an unpublished series. Since replay no longer runs on the activation path, a failure here does NOT surface as an activation failure - this series is the signal that replaces it.");
+            description: "Terminal states of a leaf's deferred WAL replay (issue #2871), tagged by tree and outcome (completed/faulted/canceled/slice_read_deadline). All outcomes share one instrument and each is zero-primed per tree when a barrier is armed, so a zero on 'faulted' is a measured zero and not an unpublished series. Since replay no longer runs on the activation path, a failure here does NOT surface as an activation failure - this series is the signal that replaces it.");
 
     /// <summary>Canonical name of <see cref="LeafReplayBarrierOutcomes"/>.</summary>
     public const string LeafReplayBarrierOutcomesName = "orleans.lattice.leaf.replay_barrier_outcomes";
@@ -8201,6 +8211,16 @@ public static class LatticeMetrics
         new(TagOutcome, "canceled");
 
     /// <summary>
+    /// <see cref="TagOutcome"/> value on <see cref="LeafReplayBarrierOutcomes"/> for
+    /// a replay whose WAL slice read outlived its per-read deadline (issue #6026).
+    /// A transient storage stall, not a fault: the waiting request fails with
+    /// retryable saturation, the absorbed prefix is banked (issue #6767), and the
+    /// next data operation re-arms the replay from it.
+    /// </summary>
+    public static readonly KeyValuePair<string, object?> ReplayBarrierSliceReadDeadline =
+        new(TagOutcome, "slice_read_deadline");
+
+    /// <summary>
     /// Zero-primes every arm of <see cref="LeafReplayBarrierOutcomes"/> for
     /// <paramref name="treeId"/>, at the moment a barrier is armed and so before any
     /// outcome is known.
@@ -8221,6 +8241,7 @@ public static class LatticeMetrics
         LeafReplayBarrierOutcomes.Add(0, treeTag, ReplayBarrierCompleted, tenantTag);
         LeafReplayBarrierOutcomes.Add(0, treeTag, ReplayBarrierFaulted, tenantTag);
         LeafReplayBarrierOutcomes.Add(0, treeTag, ReplayBarrierCanceled, tenantTag);
+        LeafReplayBarrierOutcomes.Add(0, treeTag, ReplayBarrierSliceReadDeadline, tenantTag);
     }
 
     /// <summary>
@@ -10626,6 +10647,8 @@ public static class LatticeMetrics
             LatticeSaturationSource.SetManyFanOut => "set_many_fan_out",
             LatticeSaturationSource.SetManyEnvelope => "set_many_envelope",
             LatticeSaturationSource.TxRegistryCapacity => "tx_registry_capacity",
+            LatticeSaturationSource.WalStorageFault => "wal_storage_fault",
+            LatticeSaturationSource.WalShardRefusal => "wal_shard_refusal",
             _ => throw new ArgumentOutOfRangeException(
                 nameof(source),
                 source,

@@ -228,4 +228,15 @@ public class ShardActivationRetrySaturationTests
         => Assert.That(
             ShardActivationRetry.IsRetryableSaturation(Refusal(LatticeSaturationSource.TxRegistryCapacity)),
             Is.False);
+
+    /// <summary>
+    /// A transient storage fault (issue #6863) has an unknown outcome and re-offers the
+    /// batch to a store that has just stalled, so the shard-dispatch envelope leaves it to
+    /// the caller, after back-off.
+    /// </summary>
+    [Test]
+    public void IsRetryableSaturation_is_false_for_a_wal_storage_fault()
+        => Assert.That(
+            ShardActivationRetry.IsRetryableSaturation(Refusal(LatticeSaturationSource.WalStorageFault)),
+            Is.False);
 }

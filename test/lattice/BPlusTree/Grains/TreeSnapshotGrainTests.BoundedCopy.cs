@@ -189,7 +189,7 @@ public partial class TreeSnapshotGrainTests
         var rightHalf = GrainId.Create("leaf", "snap-src-leaf-1-right");
         var rightHalfLeaf = LeafSubstituteCombinedCalls.CreateComposed();
         h.Factory.GetGrain<IBPlusLeafGrain>(rightHalf).Returns(rightHalfLeaf);
-        rightHalfLeaf.GetLiveRawEntriesAsync().Returns(Task.FromResult(new List<LwwEntry>
+        rightHalfLeaf.Separate().GetLiveRawEntriesAsync().Returns(Task.FromResult(new List<LwwEntry>
         {
             new("entry-01-right", LwwValue<byte[]>.Create([9], default)),
         }));

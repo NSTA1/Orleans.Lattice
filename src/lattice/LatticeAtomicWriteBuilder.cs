@@ -233,6 +233,9 @@ public sealed class LatticeAtomicWriteBuilder
     /// <see cref="LatticeCrossTreeAtomicWriteExtensions.SetManyAtomicAsync"/>
     /// for the outcome and idempotency contract.
     /// </summary>
+    /// <exception cref="InvalidOperationException">A participating tree failed to prepare - including when its storage
+    /// layer is back-pressured or a transient storage fault (<see cref="LatticeSaturationSource.WalStorageFault"/>) failed a
+    /// WAL append while it staged - so the whole batch aborted and nothing committed.</exception>
     public Task<CrossTreeAtomicWriteOutcome> CommitAsync(CancellationToken cancellationToken = default)
     {
         var batches = new List<LatticeTreeBatch>(_slices.Count);

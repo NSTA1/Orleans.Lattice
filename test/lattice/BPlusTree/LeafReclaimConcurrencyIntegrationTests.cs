@@ -2,6 +2,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.TestingHost;
 using System.Text;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -306,7 +307,7 @@ public class LeafReclaimConcurrencyIntegrationTests
     /// <c>lww.Timestamp &gt; callerClock</c> filter in
     /// <c>BPlusLeafGrain.GetDeltaSinceAsync</c>. That theory is withdrawn:
     /// <c>LeafCacheGrain</c> refreshes through
-    /// <c>GetDeltaSinceCursorAsync</c>, not <c>GetDeltaSinceAsync</c>, so that
+    /// <c>GetCacheRefreshAsync</c>, not <c>GetDeltaSinceAsync</c>, so that
     /// filter is not on the cache's code path at all. The timestamps were
     /// real; the label was an interpretation the probe never measured. The
     /// revision cookie below is the value that does gate the cache.
@@ -496,7 +497,7 @@ public class LeafReclaimConcurrencyIntegrationTests
         {
             var delta = await _cluster.GrainFactory
                 .GetGrain<IBPlusLeafGrain>(leafId)
-                .GetDeltaSinceCursorAsync(default);
+                .GetDeltaViaCacheRefreshAsync(default);
             if (delta.SplitKey is not null) carriedBefore++;
         }
 
@@ -509,7 +510,7 @@ public class LeafReclaimConcurrencyIntegrationTests
         {
             var leaf = _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(leafId);
             var range = (await leaf.GetKeyRangeAndNextSiblingAsync()).KeyRange;
-            var delta = await leaf.GetDeltaSinceCursorAsync(default);
+            var delta = await leaf.GetDeltaViaCacheRefreshAsync(default);
 
             if (delta.SplitKey is null) continue;
 

@@ -11,6 +11,28 @@ namespace Orleans.Lattice.Tests;
 public class LatticeSaturatedExceptionTests
 {
     [Test]
+    public void WriteOutcomeUnknown_is_true_only_for_a_storage_fault_in_the_chain()
+    {
+        // Issue #6863: a transient storage fault's write may have landed, and an atomic
+        // saga carries it inside its own refusal.
+        var storageFault = new LatticeSaturatedException(
+            "storage fault", "t", LatticeSaturationSource.WalStorageFault, new IOException("500 OperationTimedOut"));
+        var sagaOverStorageFault = new LatticeSaturatedException(
+            "saga stopped", "t", LatticeSaturationSource.AtomicWriteSaga, storageFault);
+        var sagaOverAdmission = new LatticeSaturatedException(
+            "saga stopped", "t", LatticeSaturationSource.AtomicWriteSaga,
+            new LatticeSaturatedException("refused", "t", LatticeSaturationSource.WalAdmission));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(storageFault.WriteOutcomeUnknown, Is.True);
+            Assert.That(sagaOverStorageFault.WriteOutcomeUnknown, Is.True);
+            Assert.That(sagaOverAdmission.WriteOutcomeUnknown, Is.False);
+            Assert.That(new LatticeSaturatedException().WriteOutcomeUnknown, Is.False);
+        });
+    }
+
+    [Test]
     public void Parameterless_constructor_initialises_with_no_message_or_inner_and_empty_treeId()
     {
         var ex = new LatticeSaturatedException();

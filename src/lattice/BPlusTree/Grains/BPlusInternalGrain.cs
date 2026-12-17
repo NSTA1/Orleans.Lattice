@@ -188,7 +188,14 @@ internal sealed partial class BPlusInternalGrain(
         await SeedChildrenAsync([leftChild, rightChild], childrenAreLeaves);
     }
 
-    public async Task InitializeWithChildrenAsync(List<string?> separatorKeys, List<GrainId> childIds, bool childrenAreLeaves)
+    /// <summary>
+    /// Initialises this internal node with a pre-built list of children.
+    /// <paramref name="separatorKeys"/> and <paramref name="childIds"/> must have
+    /// equal length, and the first separator key must be <see langword="null"/>
+    /// (leftmost catch-all). The core of
+    /// <see cref="InitializeWithChildrenForTreeAsync"/>; not a grain call.
+    /// </summary>
+    internal async Task InitializeWithChildrenAsync(List<string?> separatorKeys, List<GrainId> childIds, bool childrenAreLeaves)
     {
         // See InitializeAsync for why this runs under _splitGate.
         await _splitGate.WaitAsync().ConfigureAwait(true);

@@ -41,12 +41,14 @@ public interface ILatticeBackupRestoreService
 
     /// <summary>
     /// Restores every tree in the captured backup <b>set</b> identified by
-    /// <paramref name="setId"/> as a single unit. When any member tree is currently
+    /// <paramref name="setId"/>. When any member tree is currently
     /// replicated the restore runs as one all-or-nothing coordinated saga across the
     /// union of the replicated members' peer sets, so every member tree flips
     /// together on every participating cluster or none does; when no member tree is
     /// replicated (or the backup package is deployed single-cluster) it runs as a
-    /// plain local per-member restore. Each member is restored via
+    /// plain local per-member restore: the members are restored one at a time, and a
+    /// member already restored is not undone if a later member fails. Each member is
+    /// restored via
     /// <see cref="LatticeRestoreMode.ShadowCutover"/>. Re-running the same set
     /// restore converges to the same state.
     /// </summary>

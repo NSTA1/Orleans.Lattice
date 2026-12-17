@@ -21,7 +21,5 @@ public partial class LeafCacheGrainTests
 
         await leaf.Received(1).GetCacheRefreshAsync(LeafDeliveryCursor.Empty);
         await leaf.Received(1).GetAsync("k");
-        await leaf.DidNotReceive().GetPendingKeysAsync();
-        await leaf.DidNotReceive().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 }

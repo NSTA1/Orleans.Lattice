@@ -74,8 +74,8 @@ public partial class TreeSnapshotGrainTests
                 foreach (var leafId in leafIds)
                 {
                     var leaf = factory.GetGrain<IBPlusLeafGrain>(leafId);
-                    var raw = leaf.GetLiveRawEntriesAsync().Result;
-                    leaf.GetLiveRawEntriesAsync().Returns(_ => DelayedAsync(raw, leafReadDelay));
+                    var raw = leaf.Separate().GetLiveRawEntriesAsync().Result;
+                    leaf.Separate().GetLiveRawEntriesAsync().Returns(_ => DelayedAsync(raw, leafReadDelay));
                 }
             }
 
@@ -289,7 +289,7 @@ public partial class TreeSnapshotGrainTests
         var options = new LatticeOptions { MaxConcurrentDrains = 2 };
         var rig = CreateSlicingSnapshot(2, 2, TimeSpan.Zero, options);
         var failingLeaf = rig.Factory.GetGrain<IBPlusLeafGrain>(GrainId.Create("leaf", "slice-src-1-leaf-0"));
-        failingLeaf.GetLiveRawEntriesAsync()
+        failingLeaf.Separate().GetLiveRawEntriesAsync()
             .Returns(Task.FromException<List<LwwEntry>>(new InvalidOperationException("leaf unavailable")));
 
         Assert.ThrowsAsync<InvalidOperationException>(async () => await rig.Grain.RunSnapshotSliceAsync());

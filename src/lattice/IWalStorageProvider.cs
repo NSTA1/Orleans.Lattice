@@ -169,6 +169,42 @@ public interface IWalStorageProvider
     bool IsRemote => false;
 
     /// <summary>
+    /// Whether <paramref name="fault"/>, raised by
+    /// <see cref="AppendBatchAsync"/> or <see cref="AppendEncodedBatchAsync"/>,
+    /// is a <b>transient</b> storage fault: one the store may stop raising once
+    /// it recovers, such as a request timeout, throttling or a temporarily
+    /// unavailable server, as opposed to a fault that will recur on every retry
+    /// (a malformed or oversized request, an authorization failure) (issue
+    /// #6863).
+    /// <para>
+    /// The WAL shard surfaces a transient fault to every write it fails as a
+    /// <see cref="LatticeSaturatedException"/> whose
+    /// <see cref="LatticeSaturatedException.SaturationSource"/> is
+    /// <see cref="LatticeSaturationSource.WalStorageFault"/>, with
+    /// <paramref name="fault"/> as its inner exception, so a caller can tell a
+    /// retryable storage stall from a real failure without knowing the WAL
+    /// backend or parsing its error codes. A fault this method does not
+    /// classify as transient reaches the caller unchanged. The append's
+    /// recovery inside the WAL shard (the sticky failure, the resync from the
+    /// store, and any unknown-outcome fence) is unchanged either way.
+    /// </para>
+    /// <para>
+    /// The default returns <see langword="false"/>, so a provider that does not
+    /// override it keeps surfacing its faults as before. An override must not
+    /// throw for a non-null fault, must answer from the exception alone without
+    /// I/O, and must not
+    /// classify a cancellation the caller asked for as transient. The Azure
+    /// Table provider classifies its timeouts, its 408, 429 and 5xx answers
+    /// (including the <c>OperationTimedOut</c> and <c>ServerBusy</c> table error
+    /// codes), transport failures, and its own retryable refusals (issue #5810
+    /// and #6689) as transient.
+    /// </para>
+    /// </summary>
+    /// <param name="fault">The exception an append raised.</param>
+    /// <returns><see langword="true"/> when the fault is transient.</returns>
+    bool IsTransientAppendFault(Exception fault) => false;
+
+    /// <summary>
     /// Completes once every entry whose <see cref="AppendBatchAsync"/> or
     /// <see cref="AppendEncodedBatchAsync"/> call on this provider instance had
     /// already returned when this call began is readable through

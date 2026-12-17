@@ -2330,6 +2330,42 @@ invariants:
       - "docs/lattice/verified-wal.md"
       - "docs/lattice/wal.md"
       - "docs/lattice.replication/observability.md"
+  - id: wal-storage-fault-typed-refusal
+    name: "Transient WAL storage faults reach writers as a typed refusal"
+    description: "A transient storage fault on a WAL append reaches the caller of every data-plane write as LatticeSaturatedException with SaturationSource WalStorageFault and the storage provider's exception as InnerException, whatever the WAL backend; never as a raw provider type or a bare System.TimeoutException. Its outcome is unknown: the write may have been applied."
+    scope:
+      packages:
+        - "Orleans.Lattice"
+        - "Orleans.Lattice.Storage.AzureTable"
+      components:
+        - "WalShardGrain"
+        - "IWalStorageProvider"
+        - "AzureTableWalStorageProvider"
+    violation_modes:
+      - "A write caller receives Azure.Data.Tables.TableTransactionFailedException or another provider type for a fault the provider classifies as transient."
+      - "A write caller receives a bare System.TimeoutException for a provider refusal, indistinguishable from an Orleans response timeout."
+      - "A WalStorageFault refusal is treated as proof that the write was not applied, and a non-idempotent write is re-issued blindly."
+      - "A non-transient provider fault is translated into a retryable refusal."
+      - "A flush abandoned at WalFlushTimeout reaches a write caller as a bare System.TimeoutException."
+      - "A WAL drain, flush-preflight, writer admission or writer dispatch deadline reaches a write caller as a bare System.TimeoutException (#6865)."
+      - "A point read or write whose leaf replay-barrier wait outlives LeafReplayBarrierWaitBudget reaches the caller as a bare System.TimeoutException (#6865)."
+      - "An append the WAL never handed to storage is reported as outcome unknown, or one whose call was in flight is reported as not written."
+    detection_signals:
+      - type: exception
+        name: "LatticeSaturatedException"
+        source: "src/lattice/LatticeSaturatedException.cs#LatticeSaturatedException.WriteOutcomeUnknown"
+      - type: metric
+        name: "orleans.lattice.saturation.refusals"
+        source: "src/lattice/LatticeMetrics.cs#SaturationRefusals"
+    remediation:
+      - step: "Back off, then retry an idempotent write (a set, a batch of sets, or an atomic write under the same operation id); re-read before retrying a write that is not idempotent."
+        source: "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource.WalStorageFault"
+      - step: "A custom WAL provider classifies its transient faults by overriding IWalStorageProvider.IsTransientAppendFault."
+        source: "src/lattice/IWalStorageProvider.cs#IWalStorageProvider.IsTransientAppendFault"
+    sources:
+      - "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource"
+      - "docs/lattice/api.md"
+      - "docs/lattice/wal-storage-providers.md"
   - id: wal-trim-watermark-exactness
     name: "WAL trim watermark exactness"
     description: "A WAL storage provider infers its trim watermark only from committed state, so a watermark never covers a batch that is accepted but not yet committed; a reader that sees an offset jump the watermark says was not trimmed re-derives the watermark from storage and re-reads before reading past the range as a hole."

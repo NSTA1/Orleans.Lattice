@@ -1,6 +1,7 @@
 using System.Text;
 using Orleans.Lattice.BPlusTree;
 using Orleans.TestingHost;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -108,7 +109,7 @@ public class ReshardAtomicWriteStructureTests
                 var leaf = _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(id);
                 var range = (await leaf.GetKeyRangeAndNextSiblingAsync()).KeyRange;
                 var lk = await leaf.GetKeysAsync();
-                var pending = await leaf.GetPendingKeysAsync();
+                var pending = await leaf.GetPendingKeysViaCacheRefreshAsync();
                 var owners = string.Join(",", lk.Select(k => $"{k}->{routing.Map.Resolve(k)}"));
                 TestContext.Out.WriteLine($"  leaf {id} range={range} count={await leaf.CountAsync()} keys=[{owners}] pending=[{string.Join(",", pending)}]");
                 leafId = await leaf.GetNextSiblingAsync();

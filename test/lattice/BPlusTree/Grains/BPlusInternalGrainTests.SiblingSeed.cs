@@ -46,7 +46,5 @@ public partial class BPlusInternalGrainTests
             Arg.Any<string>(), Arg.Any<GrainId>(), Arg.Any<GrainId>(), Arg.Any<bool>());
         await sibling.DidNotReceive().AcceptSplitAsync(Arg.Any<string>(), Arg.Any<GrainId>());
         await sibling.DidNotReceive().SetTreeIdAsync(Arg.Any<string>());
-        await sibling.DidNotReceive().InitializeWithChildrenAsync(
-            Arg.Any<List<string?>>(), Arg.Any<List<GrainId>>(), Arg.Any<bool>());
     }
 }
