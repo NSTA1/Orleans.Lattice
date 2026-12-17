@@ -68,12 +68,15 @@ How it is measured: [Layer 1 methodology](performance-methodology-layer1.md).
   running the call back to back with nothing else to do. A silo also pays for
   grain messaging, the WAL and storage, so what it sustains is the much lower
   Layer 2 figure.
-- **Batching amortises the fixed cost.** `SetManyAsync` writes 1,000 keys in
-  about 0.98 ms, roughly 5 times the per-key rate of `SetAsync`.
-- **Atomicity costs more per call.** A 2-key `SetManyAtomicAsync` takes about
-  96 us against about 4.9 us for `SetAsync`, and spanning two trees roughly
-  doubles a 2-key saga's cost (about 209 us).
-- **Read the `GetManyAsync` row with care.** The 4-key batch reads about 11 us per call here, against about 1.6 us for a single `GetAsync`.
+- **Batching amortises the fixed cost.** `SetManyAsync` spreads one call's
+  fixed cost over many keys, so its per-key cost is several times lower than
+  `SetAsync`'s.
+- **Atomicity costs more per call.** A 2-key `SetManyAtomicAsync` costs well
+  over an order of magnitude more than a `SetAsync`, and spanning two trees
+  roughly doubles a 2-key saga's cost again.
+- **Read the `GetManyAsync` row with care.** A small batch costs several times
+  a single `GetAsync` per call, so at this size it costs more per key than
+  reading the keys one at a time.
 
 ## Layer 2: sustained throughput, one silo on Azure Tables
 
@@ -82,13 +85,13 @@ How it is measured: [Layer 2 methodology](performance-methodology-layer2.md).
 <!-- perf-table:layer2:start
   schema=v1
   batchSize=4096
-  cohortN=2/3
-  dotnet=10.0.115
-  gitSha=7e054a633
+  cohortN=3
+  dotnet=10.0.116
+  gitSha=0deb9f3ef
   host=Standard_D4as_v5
   region=westus2
   responseTimeoutSec=180
-  rowsMeasured=2026-12-04
+  rowsMeasured=2026-12-17
   rung=4000 vehicles / 5 Hz / 45s
   walMaxPendingBatches=16
   walPartitions=8
@@ -98,22 +101,22 @@ How it is measured: [Layer 2 methodology](performance-methodology-layer2.md).
 
 | Operation                                | Sustained throughput | Per-call p50  | Per-call p75  | Per-call p90  | Per-call p99  |
 |------------------------------------------|---------------------:|--------------:|--------------:|--------------:|--------------:|
-| `GetAsync` (point read) | **>= ~19.7 k keys/s** | ~20 us | ~20 us | ~40 us | ~750 us |
-| `SetAsync` (point write, 200 veh/5 Hz) | **>= 966 keys/s** | ~21.54 ms | ~29.73 ms | ~55.1 ms | ~119.79 ms |
-| `SetAsync` (point write + async materialised view, 200 veh/5 Hz) | **>= ~1 k keys/s** | ~24.3 ms | ~36.11 ms | ~61.17 ms | ~106.06 ms |
-| `GetManyAsync` (4,096 keys/call) | **>= ~19.9 k keys/s** | ~5.12 ms | ~7.28 ms | ~12.88 ms | ~54.82 ms |
-| `SetManyAsync` (4,096 keys/call, 1200 veh/5 Hz) | **>= ~5.9 k keys/s** | ~312.79 ms | ~449.69 ms | ~632.29 ms | ~1078.43 ms |
-| `SetManyAtomicAsync` (64 keys/saga, 100 veh/5 Hz) | **>= 495 keys/s** | ~52.91 ms | ~76.59 ms | ~98.41 ms | ~210.96 ms |
-| `SetManyAtomicAsync` (2 keys/saga, single-tree, 20 veh/5 Hz) | **86 keys/s** | ~13.17 ms | ~23.51 ms | ~31.27 ms | ~91.54 ms |
-| `BeginAtomicWrite` cross-tree (2 keys/saga, 2 trees, 8 veh/5 Hz) | **>= 40 keys/s** | ~10.06 ms | ~14.23 ms | ~25.82 ms | ~96.93 ms |
-| `BeginAtomicWrite` cross-tree (64 keys/saga, 2 trees, 150 veh/5 Hz) | **>= 748 keys/s** | ~81.21 ms | ~104.94 ms | ~141.48 ms | ~252.58 ms |
+| `GetAsync` (point read) | **>= ~20 k keys/s** | ~20 us | ~30 us | ~50 us | ~1.23 ms |
+| `SetAsync` (point write, 200 veh/5 Hz) | **889 keys/s** | ~16.88 ms | ~25 ms | ~43.16 ms | ~99.28 ms |
+| `SetAsync` (point write + async materialised view, 200 veh/5 Hz) | **>= ~1 k keys/s** | ~21.7 ms | ~35.31 ms | ~60.46 ms | ~124.14 ms |
+| `GetManyAsync` (4,096 keys/call) | **>= ~19.5 k keys/s** | ~5.16 ms | ~6.77 ms | ~13.15 ms | ~61.6 ms |
+| `SetManyAsync` (4,096 keys/call, 1200 veh/5 Hz) | **>= ~6.1 k keys/s** | ~174.61 ms | ~273.03 ms | ~391.76 ms | ~950.28 ms |
+| `SetManyAtomicAsync` (64 keys/saga, 100 veh/5 Hz) | **>= 497 keys/s** | ~38.17 ms | ~59.23 ms | ~83.98 ms | ~170.72 ms |
+| `SetManyAtomicAsync` (2 keys/saga, single-tree, 20 veh/5 Hz) | **>= 97 keys/s** | ~11.85 ms | ~19.42 ms | ~29.31 ms | ~114.87 ms |
+| `BeginAtomicWrite` cross-tree (2 keys/saga, 2 trees, 8 veh/5 Hz) | **>= 40 keys/s** | ~8.4 ms | ~13.96 ms | ~27.22 ms | ~121.03 ms |
+| `BeginAtomicWrite` cross-tree (64 keys/saga, 2 trees, 150 veh/5 Hz) | **>= 748 keys/s** | ~60.63 ms | ~78.01 ms | ~98.3 ms | ~180.21 ms |
 
 
 Cells marked >= completed (nearly) all of the load they were offered, so they measure that offered load, not the silo's ceiling: each is a lower bound on what one silo sustains.
 
 <!-- perf-table:layer2:end -->
 
-> Measured 2026-12-04 on Standard_D4as_v5 in westus2 (.NET 10.0.115) at git sha 7e054a633, n=2/3 cohorts. Read workloads were driven at 4000 vehicles / 5 Hz / 45s; each write workload was driven at its own lower, fixed offered load (annotated in its operation label).
+> Measured 2026-12-17 on Standard_D4as_v5 in westus2 (.NET 10.0.116) at git sha 0deb9f3ef, n=3 cohorts. Read workloads were driven at 4000 vehicles / 5 Hz / 45s; each write workload was driven at its own lower, fixed offered load (annotated in its operation label).
 
 **Reading it.**
 
@@ -122,29 +125,29 @@ Cells marked >= completed (nearly) all of the load they were offered, so they me
   a sustained rate at that load. Rows offered different loads should be
   compared by latency, not throughput. A row marked
   `>=` kept up with all of its load.
-- **Call shape is the biggest lever.** `SetManyAsync` sustains at least 5.9 k
-  keys/s at its load against at least 966 keys/s for `SetAsync`, because one call
-  carries 4,096 keys through a single round of WAL and Azure work. The price
-  is per-call latency: a median of about 313 ms and a p99 of about 1,078 ms. If
+- **Call shape is the biggest lever.** `SetManyAsync` sustains several times
+  the key rate of `SetAsync`, because one call carries 4,096 keys through a
+  single round of WAL and Azure work. The price is per-call latency, which runs
+  to hundreds of milliseconds at the median and about a second at the tail. If
   your writes can be batched, batch them.
+- **`SetAsync` fell just short of its load.** Point writes ran slightly below
+  their offered load, with a few stalled seconds, while their per-call latency
+  stayed low. Their row is a sustained rate, not a lower bound.
 - **An asynchronous materialised view showed no material write-path cost.** With a
-  view attached, the same point writes at the same load sustain at least 1 k keys/s
-  against at least 966 without one, with a slightly higher median (about 24.3 ms against 21.5 ms)
-  but a lower p99 (about 106 ms against 120 ms). Both rows kept up with their load;
-  the view's own writes still land on the account, so budget for them.
+  view attached, the same point writes at the same load kept up with their load,
+  with per-call latency close to the plain writes'. The view's own writes still
+  land on the account, so budget for them.
 - **Atomic sagas pay for all-or-nothing.** Each saga makes a chain of durable
-  writes, so its sustainable rate is a small fraction of a plain batch's:
-  86 keys/s for 2-key sagas and at least 495 for 64-key sagas, against at least
-  5.9 k for `SetManyAsync`. Use them when you need atomicity across keys.
+  writes, so its sustainable rate is a small fraction of a plain batch's, and a
+  2-key saga's is a small fraction of a 64-key saga's. Use them when you need
+  atomicity across keys.
 - **The read rows measure a hot working set.** They read the same 4,000
-  pre-written keys over and over, so every read is answered from memory:
-  `GetAsync` in about 20 us and a 4,096-key `GetManyAsync` in about 5.1 ms,
-  well below one Azure Tables round trip. Both rows ran at a fixed 20,000
-  keys/s offered load and completed at least 19.7 k and 19.9 k keys/s. They are
-  not read ceilings: one silo in the
-  [multi-silo sweep](performance-multi-silo.md) read about 52.5 k keys/s with
-  `GetAsync` and 235 k with `GetManyAsync`. A workload whose keys are not in
-  memory reads more slowly; see
+  pre-written keys over and over, so every read is answered from memory, in
+  microseconds for `GetAsync` and a few milliseconds for a 4,096-key
+  `GetManyAsync`, well below one Azure Tables round trip. Both rows kept up with
+  their fixed offered load, so they are not read ceilings: one silo in the
+  [multi-silo sweep](performance-multi-silo.md) reads several times faster with
+  either call. A workload whose keys are not in memory reads more slowly; see
   [how Layer 2 is measured](performance-methodology-layer2.md#the-read-keyspace).
 
 ## What these numbers do not tell you

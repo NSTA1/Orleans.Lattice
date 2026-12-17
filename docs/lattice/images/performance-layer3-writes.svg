@@ -28,24 +28,24 @@
 <line x1="74" y1="58" x2="74" y2="388" stroke="#57606a" stroke-width="1"/>
 <text x="435" y="428" font-size="13" fill="#1f2328" text-anchor="middle">Silos</text>
 <text x="18" y="223" font-size="13" fill="#1f2328" text-anchor="middle" transform="rotate(-90 18 223)">Thousand keys/s</text>
-<polyline points="74,328.6 177.1,333.7 383.4,288.8 589.7,284.7 796,256.7" fill="none" stroke="#0072B2" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>SetAsync (point write)</title></polyline>
-<circle cx="74" cy="328.6" r="4" fill="#0072B2"/>
-<circle cx="177.1" cy="333.7" r="4" fill="#0072B2"/>
-<circle cx="383.4" cy="288.8" r="4" fill="#0072B2"/>
-<circle cx="589.7" cy="284.7" r="4" fill="#0072B2"/>
-<circle cx="796" cy="256.7" r="4" fill="#0072B2"/>
-<polyline points="74,332.4 177.1,309.8 383.4,267.9 589.7,250.4 796,200.6" fill="none" stroke="#D55E00" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>SetAsync (point write + async materialised view)</title></polyline>
-<rect x="70" y="328.4" width="8" height="8" fill="#D55E00"/>
-<rect x="173.1" y="305.8" width="8" height="8" fill="#D55E00"/>
-<rect x="379.4" y="263.9" width="8" height="8" fill="#D55E00"/>
-<rect x="585.7" y="246.4" width="8" height="8" fill="#D55E00"/>
-<rect x="792" y="196.6" width="8" height="8" fill="#D55E00"/>
-<polyline points="74,169.2 177.1,252.7 383.4,168.4 589.7,166.1 796,127.5" fill="none" stroke="#009E73" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>SetManyAsync (4,096 keys/call)</title></polyline>
-<polygon points="74,164.2 69,173.2 79,173.2" fill="#009E73"/>
-<polygon points="177.1,247.7 172.1,256.7 182.1,256.7" fill="#009E73"/>
-<polygon points="383.4,163.4 378.4,172.4 388.4,172.4" fill="#009E73"/>
-<polygon points="589.7,161.1 584.7,170.1 594.7,170.1" fill="#009E73"/>
-<polygon points="796,122.5 791,131.5 801,131.5" fill="#009E73"/>
+<polyline points="74,325 177.1,306.8 383.4,254 589.7,240.5 796,201.1" fill="none" stroke="#0072B2" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>SetAsync (point write)</title></polyline>
+<circle cx="74" cy="325" r="4" fill="#0072B2"/>
+<circle cx="177.1" cy="306.8" r="4" fill="#0072B2"/>
+<circle cx="383.4" cy="254" r="4" fill="#0072B2"/>
+<circle cx="589.7" cy="240.5" r="4" fill="#0072B2"/>
+<circle cx="796" cy="201.1" r="4" fill="#0072B2"/>
+<polyline points="74,329.9 177.1,311.3 383.4,261.3 589.7,255 796,251.2" fill="none" stroke="#D55E00" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>SetAsync (point write + async materialised view)</title></polyline>
+<rect x="70" y="325.9" width="8" height="8" fill="#D55E00"/>
+<rect x="173.1" y="307.3" width="8" height="8" fill="#D55E00"/>
+<rect x="379.4" y="257.3" width="8" height="8" fill="#D55E00"/>
+<rect x="585.7" y="251" width="8" height="8" fill="#D55E00"/>
+<rect x="792" y="247.2" width="8" height="8" fill="#D55E00"/>
+<polyline points="74,149.2 177.1,210 383.4,187.7 589.7,173.3 796,77.1" fill="none" stroke="#009E73" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#plot)"><title>SetManyAsync (4,096 keys/call)</title></polyline>
+<polygon points="74,144.2 69,153.2 79,153.2" fill="#009E73"/>
+<polygon points="177.1,205 172.1,214 182.1,214" fill="#009E73"/>
+<polygon points="383.4,182.7 378.4,191.7 388.4,191.7" fill="#009E73"/>
+<polygon points="589.7,168.3 584.7,177.3 594.7,177.3" fill="#009E73"/>
+<polygon points="796,72.1 791,81.1 801,81.1" fill="#009E73"/>
 <line x1="74" y1="450" x2="104" y2="450" stroke="#0072B2" stroke-width="2.2"/>
 <circle cx="89" cy="450" r="4" fill="#0072B2"/>
 <text class="legend" x="112" y="450" font-size="12" fill="#1f2328" dominant-baseline="middle">SetAsync (point write)</text>
