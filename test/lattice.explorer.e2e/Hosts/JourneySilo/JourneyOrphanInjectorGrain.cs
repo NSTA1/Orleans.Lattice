@@ -52,7 +52,7 @@ internal sealed class JourneyOrphanInjectorGrain : Grain, IJourneyOrphanInjector
             throw new InvalidOperationException($"The second leaf of shard {shardIndex} of '{treeId}' declares no leading bound.");
         }
 
-        var rows = await donor.GetLiveRawEntriesAsync();
+        var rows = (await donor.GetLiveRawEntriesAndNextSiblingAsync()).Entries;
         if (rows.Count == 0)
         {
             throw new InvalidOperationException($"The second leaf of shard {shardIndex} of '{treeId}' holds no rows to shadow.");

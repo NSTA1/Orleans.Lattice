@@ -61,7 +61,7 @@ public partial class TreeShardSplitGrainTests
         Assert.That(state.State.Phase, Is.EqualTo(ShardSplitPhase.None));
         // Detected before the freeze, so the replaced tree's source is restored
         // rather than sealed: an undo of the cutover finds it unchanged.
-        await source.DidNotReceive().MarkLeavesMovedAwayAsync(Arg.Any<int[]>(), Arg.Any<int>());
+        await source.DidNotReceive().SealMovedSlotsAndEnterRejectAsync(Arg.Any<int[]>(), Arg.Any<int>());
         await source.DidNotReceive().EnterRejectPhaseAsync();
         await source.Received(1).AbortSplitAsync();
     }

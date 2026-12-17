@@ -2,6 +2,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.TestingHost;
 using System.Text;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -295,7 +296,7 @@ public class LeafReclaimSplitRaceIntegrationTests
         {
             var leaf = Leaf(leafId);
             var range = (await leaf.GetKeyRangeAndNextSiblingAsync()).KeyRange;
-            var delta = await leaf.GetDeltaSinceCursorAsync(default);
+            var delta = await leaf.GetDeltaViaCacheRefreshAsync(default);
 
             if (delta.SplitKey is null) continue;
 
@@ -318,7 +319,7 @@ public class LeafReclaimSplitRaceIntegrationTests
     {
         foreach (var leafId in await WalkChainAsync(shard))
         {
-            if ((await Leaf(leafId).GetDeltaSinceCursorAsync(default)).SplitKey is not null)
+            if ((await Leaf(leafId).GetDeltaViaCacheRefreshAsync(default)).SplitKey is not null)
                 return true;
         }
         return false;

@@ -25,8 +25,6 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
                 Arg.Is<List<GrainId>>(ids => ids.Count == 4),
                 true);
             await node.DidNotReceive().SetTreeIdAsync(Arg.Any<string>());
-            await node.DidNotReceive().InitializeWithChildrenAsync(
-                Arg.Any<List<string?>>(), Arg.Any<List<GrainId>>(), Arg.Any<bool>());
         }
         Assert.That(h.State.State.LastCompletedBulkOperationId, Is.EqualTo("bound-nodes"));
     }

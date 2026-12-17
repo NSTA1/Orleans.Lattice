@@ -44,9 +44,9 @@ public partial class LeafCacheGrainTests
         var leafId = GrainId.Create("leaf", unique);
         var cookieSource = BPlusLeafGrainTests.CreateLeafGrainForCrossFixtureUse(replicaId: unique);
 
-        var primary = Substitute.For<IBPlusLeafGrain>().ComposeCacheRefresh();
+        var primary = LeafSubstituteCombinedCalls.CreateCacheRefreshComposed();
         primary.GetTreeIdAsync().Returns("test-tree");
-        primary.GetPendingKeysAsync().Returns(new List<string>());
+        primary.Separate().GetPendingKeysAsync().Returns(new List<string>());
 
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("cache", leafId.ToString()));
@@ -110,7 +110,7 @@ public partial class LeafCacheGrainTests
 
         // Arm the same-silo revision cookie, then take the first (resync) refresh.
         await cookieSource.SetAsync("cookie", [1]);
-        primary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        primary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MirrorDelta(MirrorEpochA, 3, "k1", "k2", "k3"));
         var before = await cache.GetManyAsync(keys);
         Assert.That(before.Keys, Is.EquivalentTo(keys), "precondition: the initial mirror is complete");
@@ -118,7 +118,7 @@ public partial class LeafCacheGrainTests
         // The primary reactivates (fresh epoch, so a full-snapshot resync) and
         // its revision cookie advances. The budget read for this refresh faults.
         await cookieSource.SetAsync("cookie", [2]);
-        primary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        primary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MirrorDelta(MirrorEpochB, 3, "k1", "k2", "k3"));
         fault.Armed = true;
         Assert.That(async () => await cache.GetManyAsync(keys), Throws.InstanceOf<TimeoutException>(),
@@ -134,7 +134,7 @@ public partial class LeafCacheGrainTests
         Assert.That(after.Keys, Is.EquivalentTo(keys),
             "a key the primary leaf holds was silently omitted: the faulted refresh left the mirror "
             + "incomplete while the revision cookie claimed it was fresh");
-        await primary.Received(3).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await primary.Separate().Received(3).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 
     [Test]
@@ -145,14 +145,14 @@ public partial class LeafCacheGrainTests
         var keys = new List<string> { "k1", "k2" };
 
         await cookieSource.SetAsync("cookie", [1]);
-        primary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        primary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MirrorDelta(MirrorEpochA, 1, "k1"));
         var before = await cache.GetManyAsync(keys);
         Assert.That(before.Keys, Is.EquivalentTo(new[] { "k1" }), "precondition: only k1 exists yet");
 
         // k2 is written on the primary: same epoch, so an incremental delta.
         await cookieSource.SetAsync("cookie", [2]);
-        primary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        primary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MirrorDelta(MirrorEpochA, 2, "k2"));
         fault.Armed = true;
         Assert.That(async () => await cache.GetManyAsync(keys), Throws.InstanceOf<TimeoutException>());
@@ -173,12 +173,12 @@ public partial class LeafCacheGrainTests
             nameof(Point_read_after_a_resync_whose_budget_read_faulted_still_finds_a_key_the_leaf_holds) + verb);
 
         await cookieSource.SetAsync("cookie", [1]);
-        primary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        primary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MirrorDelta(MirrorEpochA, 1, "k1"));
         Assert.That(await ReadAsync(cache, verb, "k1"), Is.True, "precondition: the initial mirror holds k1");
 
         await cookieSource.SetAsync("cookie", [2]);
-        primary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        primary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MirrorDelta(MirrorEpochB, 1, "k1"));
         fault.Armed = true;
         Assert.That(async () => await ReadAsync(cache, verb, "k1"), Throws.InstanceOf<TimeoutException>());
@@ -198,7 +198,7 @@ public partial class LeafCacheGrainTests
         // round trip to a refresh that ships nothing: a permanently faulting
         // registry is harmless while every delta is empty.
         await cookieSource.SetAsync("cookie", [1]);
-        primary.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        primary.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(MirrorDelta(MirrorEpochA, 0));
         fault.Armed = true;
 
@@ -206,7 +206,7 @@ public partial class LeafCacheGrainTests
 
         Assert.That(result, Is.Empty);
         Assert.That(fault.Reads, Is.Zero, "an empty delta applies no budget, so it must not read one");
-        await primary.Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
+        await primary.Separate().Received(1).GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>());
     }
 
     private static async Task<bool> ReadAsync(LeafCacheGrain cache, string verb, string key) => verb switch

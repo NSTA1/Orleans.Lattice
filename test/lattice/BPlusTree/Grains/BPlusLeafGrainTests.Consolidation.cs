@@ -119,10 +119,10 @@ public partial class BPlusLeafGrainTests
         await grain.MarkSlotsMovedAwayAsync([1, 3], ConsolidationVirtualShardCount);
 
         // Catch a reader up to head, as a warm LeafCacheGrain would be.
-        var atHead = (await grain.GetDeltaSinceCursorAsync(default)).DeliveryCursor;
+        var atHead = (await grain.GetDeltaViaCacheRefreshAsync(default)).DeliveryCursor;
 
         await grain.UnmarkSlotsMovedAwayAsync([1, 3], ConsolidationVirtualShardCount);
-        var afterLift = await grain.GetDeltaSinceCursorAsync(atHead);
+        var afterLift = await grain.GetDeltaViaCacheRefreshAsync(atHead);
 
         Assert.That(afterLift.MovedAwaySlots, Is.Null,
             "The leaf holds no sealed slot after the lift.");
@@ -168,11 +168,11 @@ public partial class BPlusLeafGrainTests
         await grain.SetAsync(unsealedKey, Encoding.UTF8.GetBytes("u"));
         await grain.MarkSlotsMovedAwayAsync([1, 3], ConsolidationVirtualShardCount);
 
-        var atHead = (await grain.GetDeltaSinceCursorAsync(default)).DeliveryCursor;
+        var atHead = (await grain.GetDeltaViaCacheRefreshAsync(default)).DeliveryCursor;
 
         // Slot 5 is in the request but was never sealed, so no cache pruned it.
         await grain.UnmarkSlotsMovedAwayAsync([1, 5], ConsolidationVirtualShardCount);
-        var afterLift = await grain.GetDeltaSinceCursorAsync(atHead);
+        var afterLift = await grain.GetDeltaViaCacheRefreshAsync(atHead);
 
         Assert.That(afterLift.Entries.Keys, Is.EquivalentTo(new[] { reclaimedKey }),
             "Exactly the keys in slots that were sealed and are now reclaimed are re-shipped.");
@@ -187,10 +187,10 @@ public partial class BPlusLeafGrainTests
         var grain = CreateGrain(state);
         await grain.SetAsync(KeyInConsolidationSlot(3, "elsewhere-"), Encoding.UTF8.GetBytes("v"));
         await grain.MarkSlotsMovedAwayAsync([1], ConsolidationVirtualShardCount);
-        var atHead = (await grain.GetDeltaSinceCursorAsync(default)).DeliveryCursor;
+        var atHead = (await grain.GetDeltaViaCacheRefreshAsync(default)).DeliveryCursor;
 
         await grain.UnmarkSlotsMovedAwayAsync([1], ConsolidationVirtualShardCount);
-        var afterLift = await grain.GetDeltaSinceCursorAsync(atHead);
+        var afterLift = await grain.GetDeltaViaCacheRefreshAsync(atHead);
 
         Assert.That(afterLift.Entries, Is.Empty);
         Assert.That(afterLift.DeliveryCursor.Sequence, Is.EqualTo(atHead.Sequence + 1),

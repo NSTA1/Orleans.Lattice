@@ -2,6 +2,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.Primitives;
 using System.Text;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -30,7 +31,7 @@ public partial class LeafCacheGrainTests
         // Budget fits two 10-byte payloads; a three-entry delta evicts the LRU
         // key ("e1") down to the metadata sentinel.
         var (grain, leaf) = CreateGrain(BudgetOptions(20));
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
         leaf.GetAsync("e1").Returns(Encoding.UTF8.GetBytes("authoritative-e1"));
 
@@ -43,7 +44,7 @@ public partial class LeafCacheGrainTests
         Assert.That(grain.DebugFootprint().ValueBytes, Is.EqualTo(20));
 
         // No further delta on the read of the evicted key.
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
 
         var result = await grain.GetAsync("e1");
 
@@ -57,12 +58,12 @@ public partial class LeafCacheGrainTests
     public async Task GetAsync_resident_key_serves_from_cache_without_delegating()
     {
         var (grain, leaf) = CreateGrain(BudgetOptions(20));
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
 
         await grain.GetAsync("e3");
 
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
         leaf.ClearReceivedCalls();
 
         // "e3" is the most-recently-used key and stays resident.
@@ -77,12 +78,12 @@ public partial class LeafCacheGrainTests
     public async Task ExistsAsync_reports_true_for_evicted_payload_without_delegating()
     {
         var (grain, leaf) = CreateGrain(BudgetOptions(20));
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
 
         await grain.GetAsync("e3");
 
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
         leaf.ClearReceivedCalls();
 
         // "e1" was evicted to the metadata sentinel; existence is answerable
@@ -98,7 +99,7 @@ public partial class LeafCacheGrainTests
     public async Task GetManyAsync_delegates_evicted_keys_and_serves_resident_keys()
     {
         var (grain, leaf) = CreateGrain(BudgetOptions(20));
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
         leaf.GetManyAsync(Arg.Any<List<string>>())
             .Returns(_ => new Dictionary<string, byte[]>
@@ -108,7 +109,7 @@ public partial class LeafCacheGrainTests
 
         await grain.GetManyAsync(new List<string> { "e1", "e2", "e3" });
 
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
         leaf.ClearReceivedCalls();
 
         var result = await grain.GetManyAsync(new List<string> { "e1", "e3" });
@@ -128,7 +129,7 @@ public partial class LeafCacheGrainTests
     public async Task Evicted_key_stops_delegating_after_a_higher_hlc_rewrite_repopulates_it()
     {
         var (grain, leaf) = CreateGrain(BudgetOptions(20));
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
 
         await grain.GetAsync("e3"); // evicts "e1"
@@ -149,7 +150,7 @@ public partial class LeafCacheGrainTests
             },
             Version = version
         };
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(reship);
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(reship);
         leaf.ClearReceivedCalls();
 
         var result = await grain.GetAsync("e1");
@@ -166,7 +167,7 @@ public partial class LeafCacheGrainTests
         // With no budget configured (the default), the mirror is a faithful 1:1
         // copy and no read delegates for capacity reasons.
         var (grain, leaf) = CreateGrain();
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("e1", TenBytesA), ("e2", TenBytesB), ("e3", TenBytesC)));
 
         await grain.GetAsync("e1");
@@ -174,7 +175,7 @@ public partial class LeafCacheGrainTests
         Assert.That(grain.DebugFootprint().ValueBytes, Is.EqualTo(30),
             "Every payload stays resident when unbounded.");
 
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(EmptyDelta());
         leaf.ClearReceivedCalls();
 
         var result = await grain.GetAsync("e1");

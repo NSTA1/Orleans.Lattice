@@ -182,7 +182,7 @@ public partial class ReceiverSagaPoisonReseedIntegrationTests
         var pending = new List<string>();
         foreach (var leaf in await LeavesAsync(cluster, tree))
         {
-            pending.AddRange(await leaf.GetPendingKeysAsync());
+            pending.AddRange((await leaf.GetCacheRefreshAsync(LeafDeliveryCursor.Empty)).PendingKeys);
         }
 
         return pending;

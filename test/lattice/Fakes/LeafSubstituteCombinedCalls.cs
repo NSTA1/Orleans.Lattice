@@ -34,13 +34,26 @@ internal static class LeafSubstituteCombinedCalls
         ?? throw new InvalidOperationException(
             "This leaf substitute has no separate facets; create it with LeafSubstituteCombinedCalls.CreateComposed().");
 
-    /// <summary>Preserves existing cache arrangements; call-budget tests override this composition.</summary>
+    /// <summary>
+    /// Creates a leaf substitute that also implements <see cref="ILeafSeparateCalls"/>,
+    /// with <see cref="IBPlusLeafGrain.GetCacheRefreshAsync"/> composed by
+    /// <see cref="ComposeCacheRefresh"/>.
+    /// </summary>
+    public static IBPlusLeafGrain CreateCacheRefreshComposed() =>
+        Substitute.For<IBPlusLeafGrain, ILeafSeparateCalls>().ComposeCacheRefresh();
+
+    /// <summary>
+    /// Composes <see cref="IBPlusLeafGrain.GetCacheRefreshAsync"/> from the separate
+    /// <see cref="ILeafSeparateCalls.GetPendingKeysAsync"/> and
+    /// <see cref="ILeafSeparateCalls.GetDeltaSinceCursorAsync"/> stubs, pending keys
+    /// first as the leaf reads them; call-budget tests override this composition.
+    /// </summary>
     internal static IBPlusLeafGrain ComposeCacheRefresh(this IBPlusLeafGrain leaf)
     {
         leaf.GetCacheRefreshAsync(Arg.Any<LeafDeliveryCursor>()).Returns(async call =>
         {
-            var pending = await leaf.GetPendingKeysAsync();
-            return (pending, await leaf.GetDeltaSinceCursorAsync(call.Arg<LeafDeliveryCursor>()));
+            var pending = await leaf.Separate().GetPendingKeysAsync();
+            return (pending, await leaf.Separate().GetDeltaSinceCursorAsync(call.Arg<LeafDeliveryCursor>()));
         });
         return leaf;
     }
@@ -107,7 +120,7 @@ internal static class LeafSubstituteCombinedCalls
         });
         leaf.GetLiveRawEntriesAndNextSiblingAsync().Returns(async _ =>
         {
-            var entries = await leaf.GetLiveRawEntriesAsync();
+            var entries = await leaf.Separate().GetLiveRawEntriesAsync();
             var link = await leaf.GetKeyRangeAndNextSiblingAsync();
             return new LeafLiveRawEntriesPage { Entries = entries, NextSibling = link.NextSibling, KeyRange = link.KeyRange };
         });

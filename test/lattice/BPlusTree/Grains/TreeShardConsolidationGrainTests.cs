@@ -146,14 +146,14 @@ public partial class TreeShardConsolidationGrainTests
             return persistedMap;
         }
 
-        var donor = Substitute.For<IShardRootGrain>().ComposeMigrationFreeze();
+        var donor = ShardSubstituteCombinedCalls.CreateComposed();
         var survivor = Substitute.For<IShardRootGrain>();
 
         donor.IsSplittingAsync().Returns(Task.FromResult(false));
         survivor.IsSplittingAsync().Returns(Task.FromResult(false));
         donor.BeginSplitAsync(Arg.Any<int>(), Arg.Any<int[]>(), Arg.Any<int>())
             .Returns(_ => { log.Record("donor.BeginSplit"); return Task.CompletedTask; });
-        donor.MarkLeavesMovedAwayAsync(Arg.Any<int[]>(), Arg.Any<int>())
+        donor.Separate().MarkLeavesMovedAwayAsync(Arg.Any<int[]>(), Arg.Any<int>())
             .Returns(_ => { log.Record("donor.MarkLeavesMovedAway"); return Task.FromResult(1); });
         donor.EnterRejectPhaseAsync()
             .Returns(_ => { log.Record("donor.EnterReject"); return Task.CompletedTask; });

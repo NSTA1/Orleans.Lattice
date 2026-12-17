@@ -146,14 +146,14 @@ public partial class LatticeReplicationLocalVcSeederTests
     }
 
     // ==================================================================
-    // T-3 - GetLiveRawEntriesAsync failure propagation
+    // T-3 - GetLiveRawEntriesAndNextSiblingAsync failure propagation
     // ==================================================================
 
     [Test]
     public void SeedFromTreeAsync_propagates_leaf_read_failure_and_does_not_pin()
     {
         // Manual setup so we can throw from the leaf's
-        // GetLiveRawEntriesAsync without re-using the helper's
+        // GetLiveRawEntriesAndNextSiblingAsync without re-using the helper's
         // pre-canned shape.
         var factory = Substitute.For<IGrainFactory>();
         var resolver = Substitute.For<ILatticeMergeModeResolver>();
@@ -363,7 +363,6 @@ public partial class LatticeReplicationLocalVcSeederTests
             var leaf = factory.GetGrain<IBPlusLeafGrain>(GrainId.Create("test-leaf", $"0-{i}"));
             await leaf.Received(1).GetLiveRawEntriesAndNextSiblingAsync();
             await leaf.DidNotReceive().GetNextSiblingAsync();
-            await leaf.DidNotReceive().GetLiveRawEntriesAsync();
         }
     }
 }

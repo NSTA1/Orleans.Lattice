@@ -3,6 +3,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
 using System.Text;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -31,7 +32,7 @@ public partial class LeafCacheGrainTests
         var (grain, leaf) = CreateGrain();
         var a = Encoding.UTF8.GetBytes("value-a");   // 7 bytes
         var b = Encoding.UTF8.GetBytes("bb");        // 2 bytes
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(DeltaWith(("k1", a), ("k2", b)));
 
         await grain.GetAsync("k1");
@@ -49,7 +50,7 @@ public partial class LeafCacheGrainTests
         // A tombstone carries a null Value, so it contributes to EntryCount but
         // adds zero to the summed payload bytes.
         var clock = HybridLogicalClock.Tick(default);
-        leaf.GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>())
             .Returns(TombstoneDelta("gone", clock));
 
         await grain.GetAsync("gone");

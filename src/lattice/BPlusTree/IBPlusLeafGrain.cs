@@ -789,20 +789,6 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     Task<ShardTopologyNode> GetTopologyNodeAsync();
 
     /// <summary>
-    /// Persists the logical chain-shard index this leaf belongs to -
-    /// the <c>shardIndex</c> half of the owning
-    /// <c>ShardRootGrain</c>'s <c>{treeId}/{shardIndex}</c> grain key.
-    /// Called once by the shard root after creating the grain (next to
-    /// <see cref="SetTreeIdAsync"/>). Idempotent: subsequent calls are
-    /// no-ops once the slot has been seeded. The persisted value is
-    /// stamped onto every <see cref="LatticeMutation"/> the leaf
-    /// commits to the WAL and consulted at activation time to filter
-    /// out records authored by sibling chain shards sharing a WAL
-    /// partition.
-    /// </summary>
-    Task SetShardIndexAsync(int shardIndex);
-
-    /// <summary>
     /// Persists the [<paramref name="lowKeyInclusive"/>,
     /// <paramref name="highKeyExclusive"/>) ownership range for this
     /// leaf. Called exactly once at sibling-birth time by
@@ -924,7 +910,7 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// sibling in a single round-trip: tree id, shard index, ownership
     /// key range, and the next/prev sibling pointers. Replaces the five
     /// separate gated setter RPCs (<see cref="SetTreeIdAsync"/>,
-    /// <see cref="SetShardIndexAsync"/>, <see cref="SetKeyRangeAsync"/>,
+    /// <c>SetShardIndexAsync</c>, <see cref="SetKeyRangeAsync"/>,
     /// <see cref="SetNextSiblingAsync"/>, <see cref="SetPrevSiblingAsync"/>)
     /// the donor used to issue serially, each behind its own gate acquire
     /// and its own <c>WriteStateAsync</c>. Carries the same idempotent
@@ -1071,61 +1057,33 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     Task<LeafDeltaPage> GetDeltaSinceAndNextSiblingAsync(VersionVector sinceVersion);
 
     /// <summary>
-    /// Returns a <see cref="StateDelta"/> containing every entry the
-    /// caller has not yet observed, addressed by an activation-scoped
-    /// <see cref="LeafDeliveryCursor"/> rather than the LWW
-    /// <see cref="VersionVector"/>. The cursor decouples delivery from
-    /// LWW HLC ordering so cross-cluster applies whose source HLC is
-    /// below the destination leaf's published clock are still
-    /// delivered correctly.
-    /// <para>
-    /// Behavior:
-    /// <list type="bullet">
-    ///   <item>
-    ///     If <paramref name="sinceCursor"/>'s
-    ///     <see cref="LeafDeliveryCursor.Epoch"/> does not match the
-    ///     leaf activation's epoch (i.e. <see cref="LeafDeliveryCursor.Empty"/>
-    ///     from a fresh cache, or a stale cursor from a previous
-    ///     leaf activation), the leaf returns a full snapshot of every
-    ///     live entry and stamps <see cref="StateDelta.DeliveryCursor"/>
-    ///     with the leaf's current cursor for the caller to adopt.
-    ///   </item>
-    ///   <item>
-    ///     Otherwise the leaf scans its per-key sequence map and
-    ///     returns only entries whose sequence is strictly greater
-    ///     than <paramref name="sinceCursor"/>'s
-    ///     <see cref="LeafDeliveryCursor.Sequence"/>, with
-    ///     <see cref="StateDelta.DeliveryCursor"/> set to the leaf's
-    ///     current cursor.
-    ///   </item>
-    /// </list>
-    /// </para>
-    /// </summary>
-    Task<StateDelta> GetDeltaSinceCursorAsync(LeafDeliveryCursor sinceCursor);
-
-    /// <summary>
     /// Captures pending keys before the cursor delta in one leaf turn, so a
     /// cache refresh cannot pair a post-terminal pending set with pre-terminal rows.
-    /// </summary>
-    Task<(List<string> PendingKeys, StateDelta Delta)> GetCacheRefreshAsync(LeafDeliveryCursor sinceCursor);
-
-    /// <summary>
-    /// Returns the set of keys that currently have a pending-tx mutation
-    /// on this leaf (the saga has prepared a write but the registry has
-    /// not yet recorded a terminal decision, OR the terminal has been
-    /// recorded but the leaf has not yet drained the pending bucket).
-    /// Returns an empty list when the leaf has no pending-tx activity.
     /// <para>
-    /// Used by <see cref="Orleans.Lattice.BPlusTree.ILeafCacheGrain"/> to identify keys whose
-    /// cached <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/> may differ from the strict
-    /// atomic-visibility outcome - those reads bypass the cache and
-    /// dial back to the primary leaf, whose read paths consult the
-    /// per-tree <see cref="ITxRegistryGrain"/> for the recorded saga
-    /// outcome. Lightweight: returns the in-memory pending-key set
-    /// without touching persistent state or doing any merge work.
+    /// <c>PendingKeys</c> is the set of keys that currently have a pending-tx
+    /// mutation on this leaf (the saga has prepared a write but the registry has
+    /// not yet recorded a terminal decision, OR the terminal has been recorded but
+    /// the leaf has not yet drained the pending bucket), empty when the leaf has no
+    /// pending-tx activity. <see cref="Orleans.Lattice.BPlusTree.ILeafCacheGrain"/>
+    /// uses it to identify keys whose cached value may differ from the strict
+    /// atomic-visibility outcome; those reads bypass the cache and dial back to the
+    /// primary leaf.
+    /// </para>
+    /// <para>
+    /// <c>Delta</c> holds every entry the caller has not yet observed, addressed by
+    /// an activation-scoped <see cref="LeafDeliveryCursor"/> rather than the LWW
+    /// <see cref="VersionVector"/>, so cross-cluster applies whose source HLC is
+    /// below the destination leaf's published clock are still delivered. If
+    /// <paramref name="sinceCursor"/>'s <see cref="LeafDeliveryCursor.Epoch"/> does
+    /// not match the leaf activation's epoch (<see cref="LeafDeliveryCursor.Empty"/>
+    /// from a fresh cache, or a stale cursor from a previous activation), the delta
+    /// is a full snapshot of every live entry; otherwise it carries only entries
+    /// whose sequence is strictly greater than <paramref name="sinceCursor"/>'s
+    /// <see cref="LeafDeliveryCursor.Sequence"/>. Either way
+    /// <see cref="StateDelta.DeliveryCursor"/> is the leaf's current cursor.
     /// </para>
     /// </summary>
-    Task<List<string>> GetPendingKeysAsync();
+    Task<(List<string> PendingKeys, StateDelta Delta)> GetCacheRefreshAsync(LeafDeliveryCursor sinceCursor);
 
     /// <summary>
     /// Returns a snapshot of every prepared mutation currently buffered
@@ -1163,15 +1121,6 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     Task<List<PendingMutationSnapshot>> GetPendingMutationsForSlotsAsync(int[] sortedMovedSlots, int virtualShardCount);
 
     /// <summary>
-    /// Drops every in-memory pending mutation for <paramref name="transactionId"/>
-    /// on this leaf without recording a transaction-registry decision and
-    /// without surfacing prepared values. Used by receiver re-seed settlement,
-    /// after the drain, to clear the buckets of a poisoned saga the export showed
-    /// decided at, or gone from, the origin.
-    /// </summary>
-    Task DiscardPendingTransactionAsync(Guid transactionId);
-
-    /// <summary>
     /// <see cref="GetPendingMutationsForSlotsAsync"/> followed by
     /// <see cref="GetNextSiblingAsync"/> in one grain turn, so a leaf-chain walk
     /// that reads both pays one call per leaf instead of two.
@@ -1179,11 +1128,15 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     Task<LeafPendingMutationsPage> GetPendingMutationsForSlotsAndNextSiblingAsync(int[] sortedMovedSlots, int virtualShardCount);
 
     /// <summary>
-    /// <see cref="DiscardPendingTransactionAsync"/> for every id in
-    /// <paramref name="transactionIds"/>, followed by
-    /// <see cref="GetNextSiblingAsync"/>, in one grain turn. A leaf-chain discard
-    /// walk then pays one call per leaf instead of one per transaction plus one,
-    /// and the leaf persists its discard markers at most once.
+    /// Drops every in-memory pending mutation of each id in
+    /// <paramref name="transactionIds"/> on this leaf, without recording a
+    /// transaction-registry decision and without surfacing prepared values, then
+    /// returns what <see cref="GetNextSiblingAsync"/> returns, in one grain turn.
+    /// Used by receiver re-seed settlement, after the drain, to clear the buckets
+    /// of a poisoned saga the export showed decided at, or gone from, the origin,
+    /// and by a saga discarding its prepares on a copy it left. A leaf-chain
+    /// discard walk pays one call per leaf, and the leaf persists its durable
+    /// discard markers at most once.
     /// </summary>
     Task<GrainId?> DiscardPendingTransactionsAndGetNextSiblingAsync(Guid[] transactionIds);
 
@@ -1346,22 +1299,14 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
 
     /// <summary>
     /// Returns all live (non-tombstoned, non-expired) entries in this leaf as
-    /// raw <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/> records, preserving both the source
-    /// <see cref="Orleans.Lattice.HybridLogicalClock"/> version and
-    /// the absolute <c>ExpiresAtTicks</c> ( TTL). Used by snapshot /
+    /// raw <see cref="LwwEntry"/> records, preserving both the source
+    /// <see cref="Orleans.Lattice.HybridLogicalClock"/> version and the absolute
+    /// <c>ExpiresAtTicks</c> (TTL), followed by what
+    /// <see cref="GetNextSiblingAsync"/> returns, in one grain turn, so a
+    /// leaf-chain walk that reads both pays one call per leaf. Used by snapshot /
     /// restore paths that must not lose TTL metadata when transferring entries
     /// between shards or trees. Not a read-path API: public read contracts
     /// continue to filter expired entries via <see cref="GetLiveEntriesAsync"/>.
-    /// Returns a <see cref="List{T}"/> of <see cref="LwwEntry"/> rather than a
-    /// <c>Dictionary&lt;string, LwwValue&lt;byte[]&gt;&gt;</c> to avoid Orleans
-    /// type-alias encoding issues with nested-generic return shapes.
-    /// </summary>
-    Task<List<LwwEntry>> GetLiveRawEntriesAsync();
-
-    /// <summary>
-    /// <see cref="GetLiveRawEntriesAsync"/> followed by
-    /// <see cref="GetNextSiblingAsync"/> in one grain turn, so a leaf-chain walk
-    /// that reads both pays one call per leaf instead of two.
     /// </summary>
     Task<LeafLiveRawEntriesPage> GetLiveRawEntriesAndNextSiblingAsync();
 

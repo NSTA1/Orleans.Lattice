@@ -54,7 +54,7 @@ public partial class BPlusLeafGrainTests
         try
         {
             Assert.That(grain.EntriesForTest, Is.Empty, "No committed row may precede the destination WAL.");
-            Assert.That(await grain.GetPendingKeysAsync(), Is.Empty);
+            Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.Empty);
         }
         finally
         {
@@ -107,7 +107,7 @@ public partial class BPlusLeafGrainTests
         };
         Assert.ThrowsAsync<IOException>(() => grain.ApplyPreparedReplayCommitAsync(txid, [prepare], stamp));
         Assert.That(grain.EntriesForTest, Is.Empty);
-        Assert.That(await grain.GetPendingKeysAsync(), Is.Empty);
+        Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.Empty);
 
         await grain.ApplyPreparedReplayCommitAsync(txid, [prepare], stamp);
         Assert.That(grain.EntriesForTest["k"].Value, Is.EqualTo(new byte[] { 42 }));
@@ -201,7 +201,7 @@ public partial class BPlusLeafGrainTests
         }
         if (exhaustBound)
         {
-            Assert.That(await grain.GetPendingKeysAsync(), Is.EquivalentTo(new[] { "z" }));
+            Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "z" }));
             await target.DidNotReceive().ApplyPreparedReplayCommitAsync(
                 Arg.Any<Guid>(), Arg.Any<List<PendingMutationSnapshot>>(), Arg.Any<HybridLogicalClock>(), Arg.Any<int>());
             await grain.ApplyPreparedReplayCommitAsync(prepare.TransactionId, [prepare], stamp);
@@ -287,7 +287,7 @@ public partial class BPlusLeafGrainTests
         Assert.ThrowsAsync<InvalidOperationException>(() => grain.ApplyPreparedReplayCommitAsync(
             prepare.TransactionId, [prepare], prepare.Timestamp));
         Assert.That(grain.EntriesForTest, Is.Empty, "A missing route is not permission to resurrect an out-of-span row.");
-        Assert.That(await grain.GetPendingKeysAsync(), Is.EquivalentTo(new[] { "z" }));
+        Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "z" }));
     }
 
     [Test]

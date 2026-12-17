@@ -3,6 +3,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -101,7 +102,7 @@ public partial class BPlusLeafGrainTests
         var drive = grain.DriveStarvedCheckpointAsync();
         await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (preparedBeforeSplit)
-            Assert.That(await grain.GetPendingKeysAsync(), Is.EquivalentTo(new[] { "k1", "k2", "k3", "k4", "k5" }));
+            Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "k1", "k2", "k3", "k4", "k5" }));
         var expectedReplayStamp = prepareStamp;
         try
         {
@@ -129,7 +130,7 @@ public partial class BPlusLeafGrainTests
         }
         if (failFirstDelivery)
         {
-            Assert.That(await grain.GetPendingKeysAsync(), Is.EquivalentTo(new[] { "k1", "k2", "k3", "k4", "k5" }),
+            Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "k1", "k2", "k3", "k4", "k5" }),
                 "An uncertain delivery must retain the source's full prepared bucket for retry.");
             if (coldRetry)
             {
@@ -143,7 +144,7 @@ public partial class BPlusLeafGrainTests
             else
                 await grain.DriveStarvedCheckpointAsync();
             Assert.That(deliveries, Is.EqualTo(2));
-            Assert.That(await grain.GetPendingKeysAsync(), Is.Empty);
+            Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.Empty);
         }
 
         var topology = await grain.GetTopologyNodeAsync();

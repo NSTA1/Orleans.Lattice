@@ -179,7 +179,7 @@ public sealed class OrphanRepairAfterReshardIntegrationTests
             // one of those would be refused as unverifiable rather than
             // exercise the unsplice.
             var shadow = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
-            foreach (var row in await donor.GetLiveRawEntriesAsync())
+            foreach (var row in (await donor.GetLiveRawEntriesAndNextSiblingAsync()).Entries)
             {
                 if (await donor.GetAsync(row.Key) is not null)
                     shadow[row.Key] = row.ToLwwValue();

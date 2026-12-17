@@ -125,7 +125,6 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.LinkLeafSplitFromCaptureAsync),
         nameof(IShardRootGrain.MarkDeletedAsync),
         nameof(IShardRootGrain.MarkDrainedAsync),
-        nameof(IShardRootGrain.MarkLeavesMovedAwayAsync),
         nameof(IShardRootGrain.MarkRetainedRedirectAsync),
         nameof(IShardRootGrain.MarkSagaShadowAsync),
         nameof(IShardRootGrain.MergeManyAsync),

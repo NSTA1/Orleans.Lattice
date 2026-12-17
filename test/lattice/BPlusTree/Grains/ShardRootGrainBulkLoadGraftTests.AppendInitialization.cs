@@ -59,7 +59,6 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         foreach (var leaf in newLeaves)
         {
             await leaf.DidNotReceive().SetTreeIdAsync(Arg.Any<string>());
-            await leaf.DidNotReceive().SetShardIndexAsync(Arg.Any<int>());
             await leaf.DidNotReceive().SetNextSiblingAsync(Arg.Any<GrainId>());
             Received.InOrder(() =>
             {

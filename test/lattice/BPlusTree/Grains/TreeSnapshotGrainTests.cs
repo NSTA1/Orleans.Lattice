@@ -108,7 +108,7 @@ public partial class TreeSnapshotGrainTests
                 var hlc = new HybridLogicalClock { WallClockTicks = DateTimeOffset.UtcNow.UtcTicks, Counter = 0 };
                 rawPerLeaf.Add(new LwwEntry(kvp.Key, LwwValue<byte[]>.Create(kvp.Value, hlc)));
             }
-            leafMock.GetLiveRawEntriesAsync().Returns(Task.FromResult(rawPerLeaf));
+            leafMock.Separate().GetLiveRawEntriesAsync().Returns(Task.FromResult(rawPerLeaf));
             leafMock.GetLiveEntriesAsync().Returns(Task.FromResult(entriesPerLeaf[i]));
 
             // An online snapshot sweeps each source leaf's prepared saga buckets
