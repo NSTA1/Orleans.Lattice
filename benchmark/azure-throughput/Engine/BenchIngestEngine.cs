@@ -997,28 +997,33 @@ internal sealed class BenchIngestEngine(
             catch (Exception ex)
             {
                 BenchMetrics.LatticeOpRetryAttempts.Record(attempt - 1, treeTag, modeTag);
-                // Surface the most common saturation-vs-bug class explicitly. A bare
-                // TimeoutException out of Orleans means the SILO's own grain RPC deadline
-                // (Silo+Client `ResponseTimeout`) fired before SetManyAsync returned. This
-                // is NOT a wedge - it's the bench harness's outer call hitting its 30s
-                // (default) ceiling because the configured offered rate exceeds the
-                // sustainable Tables drain rate at this rung. The G-026 writer admission
-                // cap is doing exactly what it's designed to do (queueing); the deadline
-                // just happens to be shorter than the realistic worst-case admission
-                // wait. Knobs: raise BENCH_RESPONSE_TIMEOUT_SEC, reduce BENCH_TICK_HZ or
-                // BENCH_VEHICLE_COUNT, raise BENCH_WAL_PARTITIONS / WalMaxPendingBatches.
-                if (ex is TimeoutException)
+                // Name what actually failed. Only a TimeoutException raised by the
+                // Orleans messaging layer is the harness's own ResponseTimeout
+                // (Silo+Client BENCH_RESPONSE_TIMEOUT_SEC) firing before the write
+                // returned - saturation, not a wedge, and tunable by the knobs below.
+                // Every other failure, including any other TimeoutException (issue
+                // #6863: a storage provider's refusal once reached callers as one), is
+                // logged with its type and message, so a storage stall is not
+                // misreported as a response-timeout tuning problem.
+                if (WarmUpRetryClassifier.IsOrleansResponseTimeout(ex))
                 {
                     logger.LogWarning(
-                        "[silo] grain-rpc-deadline: SetManyAsync of {Count} did not return within ResponseTimeout " +
+                        "[silo] grain-rpc-deadline: write of {Count} did not return within ResponseTimeout " +
                         "(BENCH_RESPONSE_TIMEOUT_SEC={ResponseTimeoutSec}s). Offered rate exceeds sustained Tables " +
                         "drain rate at this rung; raise BENCH_RESPONSE_TIMEOUT_SEC, drop tickHz/vehicles, or tune WAL " +
-                        "fan-out (BENCH_WAL_PARTITIONS / BENCH_WAL_MAX_PENDING_BATCHES). mode={Mode}",
-                        pending.Count, settings.ResponseTimeoutSec, BenchWorkloadMetadata.FormatWorkloadMode(settings.WorkloadMode));
+                        "fan-out (BENCH_WAL_PARTITIONS / BENCH_WAL_MAX_PENDING_BATCHES). mode={Mode} {ExceptionType}: {ExceptionMessage}",
+                        pending.Count, settings.ResponseTimeoutSec, BenchWorkloadMetadata.FormatWorkloadMode(settings.WorkloadMode),
+                        ex.GetType().FullName, ex.Message);
                 }
                 else
                 {
-                    logger.LogWarning(ex, "[silo] flush of {Count} failed (mode={Mode})", pending.Count, BenchWorkloadMetadata.FormatWorkloadMode(settings.WorkloadMode));
+                    logger.LogWarning(
+                        ex,
+                        "[silo] flush of {Count} failed (mode={Mode}) {ExceptionType}: {ExceptionMessage}",
+                        pending.Count,
+                        BenchWorkloadMetadata.FormatWorkloadMode(settings.WorkloadMode),
+                        ex.GetType().FullName,
+                        ex.Message);
                 }
                 return landed;
             }
@@ -1028,7 +1033,7 @@ internal sealed class BenchIngestEngine(
         // Two classes can now exhaust the ladder, so name the one that actually
         // did rather than asserting the rejection class unconditionally.
         var exhaustedClass = lastRetryWasSaturation
-            ? "LatticeSaturatedException (WAL admission back-pressure)"
+            ? "LatticeSaturatedException (storage back-pressure or a transient storage fault)"
             : "transient OrleansMessageRejectionException";
         logger.LogWarning(
             lastRejection,

@@ -1050,7 +1050,9 @@ partition still `Saturated` - or the batched dispatch itself is refused as
 saturated, by the writer-side admission gate or by the batch write's
 [`SetManyFanOutBudget`](configuration.md#setmanyfanoutbudget) (finite, 30 s by
 default) or, when one is configured,
-[`SetManyEnvelopeBudget`](configuration.md#setmanyenvelopebudget) - the saga takes a saturation
+[`SetManyEnvelopeBudget`](configuration.md#setmanyenvelopebudget), or failed by a transient
+storage fault on a WAL append (`WalStorageFault`, issue #6863, whose staged
+writes may or may not have landed) - the saga takes a saturation
 fast-path that mirrors the shutdown one: it skips the retry and the
 compensate pivot (either would re-enter the same throttled storage
 account), keeps its persisted progress in the execute phase, and throws
@@ -1059,7 +1061,8 @@ account), keeps its persisted progress in the execute phase, and throws
 `orleans.lattice.saturation.refusals` with `source=atomic_write_saga`. An
 inner refusal it wraps was already counted by its own seam (the
 writer-side gate under `wal_admission`, the batch-write budgets under
-`set_many_fan_out` and `set_many_envelope`), and a refusal because the quiesce
+`set_many_fan_out` and `set_many_envelope`, a storage fault under
+`wal_storage_fault`), and a refusal because the quiesce
 budget elapsed is counted twice under `atomic_write_saga`. Back off and
 retry with the
 same `operationId` once the signal returns to healthy; the saga continues

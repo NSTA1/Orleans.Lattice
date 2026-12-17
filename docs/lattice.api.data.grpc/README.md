@@ -100,7 +100,7 @@ The service maps every facade outcome onto an explicit gRPC status rather than l
 | `LatticeCrdtShapeNotRegisteredException` | `FailedPrecondition` | A typed OR-Map verb targeted a tree whose host never registered the map shape. |
 | `LatticeIdempotencyKeyMismatchException` | `FailedPrecondition` | An atomic batch reused an `OperationId` with a different key or tree set; nothing was applied. |
 | `LatticeReplicationModeMismatchException` | `FailedPrecondition` | A write used a shape that differs from the single merge mode the replicated tree is declared with. |
-| `LatticeSaturatedException` | `ResourceExhausted` | The tree is WAL-saturated and shed the call; back off and retry. |
+| `LatticeSaturatedException` | `ResourceExhausted` | The tree is WAL-saturated and shed the call; back off and retry. A transient storage fault (`LatticeSaturationSource.WalStorageFault`, [#6863](https://github.com/NSTA1/Orleans.Lattice/issues/6863)) maps to the same status, but its detail says the outcome of any write the call made is unknown: it may have been applied, so retry only an idempotent write. |
 | `LatticeQuotaExceededException` | `ResourceExhausted` | An admission cap refused the write; see [Quota refusals](#quota-refusals) for its trailers. |
 | `LatticeTreeBootstrappingException` | `Unavailable` | The tree's replica is being bootstrapped from a snapshot and its reads are fenced until the import completes; transient, so back off and retry. |
 | `OperationCanceledException` | `Cancelled` | The caller's deadline or cancellation token fired. |

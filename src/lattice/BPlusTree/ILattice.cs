@@ -92,6 +92,7 @@ public interface ILattice : IGrainWithStringKey
         CancellationToken cancellationToken = default);
 
     /// <summary>Inserts or updates the value for <paramref name="key"/>.</summary>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent).</exception>
     Task SetAsync(string key, byte[] value, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -114,6 +115,7 @@ public interface ILattice : IGrainWithStringKey
     /// <param name="value">The value to store.</param>
     /// <param name="ttl">How long the entry remains live. Must be positive.</param>
     /// <param name="cancellationToken">Cancels the routing and shard dispatch. Once the write lands on a shard it completes normally.</param>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent).</exception>
     Task SetAsync(string key, byte[] value, TimeSpan ttl, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -223,6 +225,7 @@ public interface ILattice : IGrainWithStringKey
     /// so re-read a key if the order of its writes matters.
     /// </para>
     /// </summary>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent).</exception>
     Task SetManyAsync(List<KeyValuePair<string, byte[]>> entries, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -330,6 +333,7 @@ public interface ILattice : IGrainWithStringKey
     /// callbacks can never run, deadlocking every in-flight atomic write until
     /// the response timeout. Do not remove the attribute.
     /// </remarks>
+    /// <exception cref="LatticeSaturatedException">The saga stopped because the tree's storage layer is back-pressured or a transient storage fault failed a WAL append (<see cref="LatticeSaturatedException.SaturationSource"/> is <see cref="LatticeSaturationSource.AtomicWriteSaga"/>; a storage fault is the <see cref="LatticeSaturationSource.WalStorageFault"/> refusal in its inner-exception chain). The saga keeps its progress; back off and retry under the same operation id to resume it.</exception>
     [Orleans.Concurrency.AlwaysInterleave]
     Task SetManyAtomicAsync(List<KeyValuePair<string, byte[]>> entries, CancellationToken cancellationToken = default);
 
@@ -378,6 +382,7 @@ public interface ILattice : IGrainWithStringKey
     /// callbacks can never run, deadlocking every in-flight atomic write until
     /// the response timeout. Do not remove the attribute.
     /// </remarks>
+    /// <exception cref="LatticeSaturatedException">The saga stopped because the tree's storage layer is back-pressured or a transient storage fault failed a WAL append (<see cref="LatticeSaturatedException.SaturationSource"/> is <see cref="LatticeSaturationSource.AtomicWriteSaga"/>; a storage fault is the <see cref="LatticeSaturationSource.WalStorageFault"/> refusal in its inner-exception chain). The saga keeps its progress; back off and retry under the same operation id to resume it.</exception>
     [Orleans.Concurrency.AlwaysInterleave]
     Task SetManyAtomicAsync(List<KeyValuePair<string, byte[]>> entries, string operationId, CancellationToken cancellationToken = default);
 
@@ -421,6 +426,7 @@ public interface ILattice : IGrainWithStringKey
     /// callbacks can never run, deadlocking every in-flight atomic write until
     /// the response timeout. Do not remove the attribute.
     /// </remarks>
+    /// <exception cref="LatticeSaturatedException">The saga stopped because the tree's storage layer is back-pressured or a transient storage fault failed a WAL append (<see cref="LatticeSaturatedException.SaturationSource"/> is <see cref="LatticeSaturationSource.AtomicWriteSaga"/>; a storage fault is the <see cref="LatticeSaturationSource.WalStorageFault"/> refusal in its inner-exception chain). The saga keeps its progress; back off and retry under the same operation id to resume it.</exception>
     [Orleans.Concurrency.AlwaysInterleave]
     Task SetManyAtomicAsync(
         List<KeyValuePair<string, byte[]>> upserts,

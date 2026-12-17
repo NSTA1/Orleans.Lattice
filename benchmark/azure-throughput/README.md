@@ -395,7 +395,7 @@ current short version, in the order an investigator reaches for them:
 | Knob | Default | What it does |
 |------|---------|--------------|
 | `BENCH_VEHICLE_COUNT`, `BENCH_TICK_HZ` | 4000, 5 (`run-cohort.ps1` defaults) | Offered rate. The producer's own fallbacks, when nothing sets them, are 1000 and 5. |
-| `BENCH_RESPONSE_TIMEOUT_SEC` | 30 | Silo grain-RPC deadline. **Raise to 180 when saturating** or you'll see `[silo] grain-rpc-deadline` failures that look like wedges but aren't. The `ladder.ps1` script pins this to 180 by default for exactly this reason. |
+| `BENCH_RESPONSE_TIMEOUT_SEC` | 30 | Silo grain-RPC deadline. **Raise to 180 when saturating** or you'll see `[silo] grain-rpc-deadline` failures that look like wedges but aren't. The `ladder.ps1` script pins this to 180 by default for exactly this reason. That label is used only for an Orleans messaging-layer response timeout (`Response did not arrive on time ...`); every other flush failure - including any other `TimeoutException` and a transient storage fault, which reaches the client as `LatticeSaturatedException` with source `WalStorageFault` (issue #6863) - is logged as `[silo] flush of N failed (mode=...) <exception type>: <message>`, and raising this timeout does nothing for it. |
 | `BENCH_BATCH_SIZE` | 4096 | Entries per `SetManyAsync`. |
 | `BENCH_FLUSH_CONCURRENCY` | 8 | Parallel in-flight flush units the ingest engine dispatches (one saga per unit in the atomic modes; see [Workloads](#workloads)). |
 | `BENCH_POINT_FANOUT` | `BENCH_FLUSH_CONCURRENCY` | Concurrent calls per flush slot in the point modes (`set-point`, `set-point-mv`, `get-point`). The ACA cohort script sets it to the per-silo flush bound so point-mode in-flight scales linearly with silo count. |

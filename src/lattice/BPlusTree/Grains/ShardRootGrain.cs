@@ -442,7 +442,21 @@ internal sealed partial class ShardRootGrain(
     private static bool ShouldRetryLeafDispatch(Exception ex, int attempt, DateTime deadlineUtc) =>
         ex is LeafRetiredException
             ? DateTime.UtcNow < deadlineUtc
-            : ex is OrleansException or TimeoutException or IOException && attempt < MaxRetries;
+            : (ex is OrleansException or TimeoutException or IOException || IsRetriedStorageFault(ex)) && attempt < MaxRetries;
+
+    /// <summary>
+    /// Whether <paramref name="ex"/> is a WAL storage-fault refusal (issue #6863)
+    /// whose provider fault this retry already covered before the WAL shard began
+    /// translating it: a <see cref="TimeoutException"/>, such as the issue #5810
+    /// phase-2 refusal, or an <see cref="IOException"/>. Translating the fault for
+    /// callers changes what they see, not how often the shard root retries it.
+    /// </summary>
+    private static bool IsRetriedStorageFault(Exception ex) =>
+        ex is LatticeSaturatedException
+        {
+            SaturationSource: LatticeSaturationSource.WalStorageFault,
+            InnerException: TimeoutException or IOException,
+        };
 
     /// <summary>
     /// Waits out a leaf retirement window before a retry, and returns

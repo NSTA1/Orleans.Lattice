@@ -98,6 +98,19 @@ public static class WarmUpRetryClassifier
     }
 
     /// <summary>
+    /// True when <paramref name="ex"/> is the <see cref="TimeoutException"/> the Orleans
+    /// messaging layer raises when a grain call's response does not arrive within
+    /// <c>ResponseTimeout</c> (BENCH_RESPONSE_TIMEOUT_SEC). Any other
+    /// <see cref="TimeoutException"/> - a storage provider's refusal surfaced by an older
+    /// silo, a WAL flush or dispatch deadline - is not one, and raising the response
+    /// timeout does nothing for it (issue #6863). Matched on the message Orleans
+    /// writes, because its type is the plain BCL one.
+    /// </summary>
+    public static bool IsOrleansResponseTimeout(Exception? ex)
+        => ex is TimeoutException { Message: { } message }
+            && message.Contains("Response did not arrive on time", StringComparison.Ordinal);
+
+    /// <summary>
     /// True when <paramref name="ex"/> (or any exception in its inner chain) is
     /// Lattice's typed WAL back-pressure refusal.
     /// <para>

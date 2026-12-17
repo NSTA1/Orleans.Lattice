@@ -42,6 +42,7 @@ public interface ILatticeDataApi
     /// <param name="key">The entry key to write.</param>
     /// <param name="value">The value bytes to store.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent).</exception>
     Task SetAsync(string treeId, string key, byte[] value, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -85,6 +86,7 @@ public interface ILatticeDataApi
     /// <param name="batch">The upserts and deletes to commit atomically.</param>
     /// <param name="operationId">Stable idempotency key. Must be non-empty and must not contain <c>'/'</c>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="LatticeSaturatedException">The saga stopped because the tree's storage layer is back-pressured or a transient storage fault failed a WAL append (<see cref="LatticeSaturatedException.SaturationSource"/> is <see cref="LatticeSaturationSource.AtomicWriteSaga"/>; a storage fault is the <see cref="LatticeSaturationSource.WalStorageFault"/> refusal in its inner-exception chain). The saga keeps its progress; back off and retry under the same <paramref name="operationId"/> to resume it.</exception>
     Task SetManyAtomicAsync(
         string treeId,
         DataAtomicBatch batch,
@@ -105,6 +107,7 @@ public interface ILatticeDataApi
     /// <param name="batches">Per-tree slices to commit atomically. Tree ids must be distinct and non-empty.</param>
     /// <param name="operationId">Required cross-tree idempotency key. Must not contain <c>'/'</c>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="InvalidOperationException">A participating tree failed to prepare - including when its storage layer is back-pressured or a transient storage fault (<see cref="LatticeSaturationSource.WalStorageFault"/>) failed a WAL append while it staged - so the whole batch aborted and nothing committed.</exception>
     Task<CrossTreeAtomicWriteOutcome> SetManyAtomicCrossTreeAsync(
         IReadOnlyList<DataTreeBatch> batches,
         string operationId,
@@ -129,6 +132,7 @@ public interface ILatticeDataApi
     /// <param name="treeId">Logical tree identifier.</param>
     /// <param name="upserts">The key / value pairs to write. An empty list is a no-op.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent).</exception>
     Task SetManyAsync(
         string treeId,
         IReadOnlyList<DataEntry> upserts,

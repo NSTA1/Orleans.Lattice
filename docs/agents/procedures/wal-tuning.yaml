@@ -64,6 +64,10 @@ failure_modes:
     signal: "Saturation signal indicates receiver flow control or storage pressure."
     effect: "Replication or apply throughput may be throttled."
     response: "Treat it as a scaling or WAL placement investigation signal."
+  - id: storage-fault
+    signal: "Writes fail with LatticeSaturatedException whose SaturationSource is WalStorageFault, and orleans.lattice.saturation.refusals counts source=wal_storage_fault."
+    effect: "A transient storage fault (for example a 500 OperationTimedOut burst on Azure Table storage) failed WAL appends; each failed write's outcome is unknown and it may have been applied."
+    response: "Back off and retry idempotent writes; re-read before retrying a non-idempotent one. A sustained rate is a storage-account capacity signal, not a client tuning problem: raising BENCH_RESPONSE_TIMEOUT_SEC or ResponseTimeout does not help."
   - id: unresolved-provider
     signal: "Audit reports a provider key this silo cannot resolve."
     effect: "WAL shards using that key fail closed."

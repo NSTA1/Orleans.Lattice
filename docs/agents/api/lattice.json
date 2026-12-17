@@ -646,6 +646,11 @@
           "name": "SaturationSource",
           "type": "LatticeSaturationSource",
           "required": true
+        },
+        {
+          "name": "WriteOutcomeUnknown",
+          "type": "bool",
+          "required": true
         }
       ],
       "source": "src/lattice/LatticeSaturatedException.cs#LatticeSaturatedException"
@@ -660,7 +665,8 @@
         "ReplayPermitAdmission",
         "SetManyFanOut",
         "TxRegistryCapacity",
-        "SetManyEnvelope"
+        "SetManyEnvelope",
+        "WalStorageFault"
       ],
       "source": "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource"
     },
@@ -7197,7 +7203,7 @@
       "type": "LatticeSaturatedException",
       "grpc_status": null,
       "retryable": true,
-      "meaning": "A tree storage or fan-out admission seam refused work because the tree is back-pressured; LatticeSaturationSource names the seam. A refused SetManyAsync batch carries UnappliedKeys, a superset of the keys that may not have landed, or null when the outcome cannot be attributed key by key (#5970).",
+      "meaning": "A tree storage or fan-out admission seam refused work because the tree is back-pressured, or a transient storage fault failed a WAL append; LatticeSaturationSource names the seam. Retry after backing off. With WalStorageFault (#6863) the WAL storage provider classified its own fault as transient, that provider exception is the InnerException, and the outcome is unknown: the write may have landed in whole, in part or not at all, so retry only an idempotent write (a set, a batch of sets, or an atomic write under the same operationId) and re-read before retrying one that is not idempotent; an atomic write carries it inside its AtomicWriteSaga refusal. A transient storage fault never reaches a write caller as a raw provider type or a bare System.TimeoutException; a non-transient provider fault is not translated. A refused SetManyAsync batch carries UnappliedKeys, a superset of the keys that may not have landed, or null when the outcome cannot be attributed key by key (#5970).",
       "source": "src/lattice/LatticeSaturatedException.cs#LatticeSaturatedException"
     },
     {

@@ -122,9 +122,10 @@ public class LatticeSaturationSourceTests
     {
         var values = Enum.GetValues<LatticeSaturationSource>();
         Assert.That(values, Is.Unique);
-        Assert.That(values, Has.Length.EqualTo(8),
-            "Unspecified plus the seven refusal seams; adding an eighth seam needs a retry-policy decision "
-            + "in ShardActivationRetry.IsRetryableSaturation, so this count is deliberately pinned.");
+        Assert.That(values, Has.Length.EqualTo(9),
+            "Unspecified plus the eight refusal seams; adding a ninth seam needs a retry-policy decision "
+            + "in ShardActivationRetry.IsRetryableSaturation, so this count is deliberately pinned. "
+            + "WalStorageFault (#6863) is deliberately not retryable there.");
     }
 
     /// <summary>

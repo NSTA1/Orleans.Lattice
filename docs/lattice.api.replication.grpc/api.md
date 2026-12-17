@@ -93,7 +93,7 @@ The peer-status service has no wire records of its own: its `GetPeerStatus` RPC 
 | Malformed request (for example a null or empty tree id) | `InvalidArgument` |
 | Request cancelled | `Cancelled` |
 | Grain-call timeout inside the cluster (outcome unknown; confirm state before retrying a write) | `DeadlineExceeded` |
-| Storage back-pressure (`LatticeSaturatedException`; nothing was applied, retry after a short backoff) | `ResourceExhausted` |
+| Storage back-pressure (`LatticeSaturatedException`; nothing was applied, retry after a short backoff), or a transient storage fault (`WalStorageFault`, #6863) whose write may have been applied, as the detail says | `ResourceExhausted` |
 | Silo unavailable, message rejected, a remote enumeration lost mid-read, or a WAL shard briefly quiesced for a placement move (transient; retry after a short backoff) | `Unavailable` |
 | Any other fault | `Internal` (with a non-leaking message) |
 

@@ -2987,7 +2987,7 @@
       "type": "LatticeSaturatedException",
       "grpc_status": "ResourceExhausted",
       "retryable": true,
-      "meaning": "The tree is busy under storage back-pressure and the caller should back off.",
+      "meaning": "The tree is busy under storage back-pressure and the caller should back off. The state surface only observes, so a transient storage fault (LatticeSaturationSource.WalStorageFault, #6863), whose detail says a write's outcome is unknown, applies no write of the caller's.",
       "source": "src/lattice.api.state.grpc/LatticeStateGrpcService.cs#InvokeAsync"
     },
     {

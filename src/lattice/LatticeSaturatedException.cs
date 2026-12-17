@@ -98,6 +98,22 @@ namespace Orleans.Lattice;
 ///   left to finish, so the budget changes when the caller learns and what it is
 ///   told, not what is written. Reported as
 ///   <see cref="LatticeSaturationSource.SetManyEnvelope"/>.</description></item>
+///   <item><description>A transient storage fault on a WAL append (issue
+///   #6863): the WAL storage provider classified the fault it raised as
+///   transient (<see cref="IWalStorageProvider.IsTransientAppendFault"/>), for
+///   example a <c>500 OperationTimedOut</c> from Azure Table storage or the
+///   issue #5810 phase-2 commit refusal, and the WAL shard surfaces it to every
+///   write it fails as this exception with the provider's exception as
+///   <see cref="Exception.InnerException"/>. It reaches the caller of every
+///   data-plane write verb - point and batch writes, atomic writes (wrapped by
+///   the saga's own refusal), and writes to a tree with materialised views -
+///   whichever WAL backend is in use. <b>Unlike every other source, the
+///   outcome is unknown</b>: the provider was asked to write, and a timed-out
+///   request can still commit, so the write may have been applied in whole, in
+///   part or not at all. Back off, then retry an idempotent write; re-read
+///   before retrying one that is not idempotent. A non-transient provider fault
+///   is not translated. Reported as
+///   <see cref="LatticeSaturationSource.WalStorageFault"/>.</description></item>
 /// </list>
 /// <para>
 /// The typed slot lets callers that care about the saturation
@@ -196,6 +212,34 @@ public sealed class LatticeSaturatedException : InvalidOperationException, ILatt
     /// </summary>
     [Id(2)]
     public IReadOnlyList<string>? UnappliedKeys { get; }
+
+    /// <summary>
+    /// <see langword="true"/> when this refusal, or one in its
+    /// <see cref="Exception.InnerException"/> chain, carries
+    /// <see cref="LatticeSaturationSource.WalStorageFault"/>: a transient storage fault
+    /// failed a WAL append (issue #6863), so the refused write's outcome is unknown and it
+    /// may have been applied in whole or in part. <see langword="false"/> for every other
+    /// source, which refuses before the write reaches the store or, for a batch, reports
+    /// what may not have landed in <see cref="UnappliedKeys"/>. An atomic-write saga's
+    /// <see cref="LatticeSaturationSource.AtomicWriteSaga"/> refusal reports
+    /// <see langword="true"/> when it wraps a storage fault. Derived from the chain, so it
+    /// survives serialization without a field of its own.
+    /// </summary>
+    public bool WriteOutcomeUnknown
+    {
+        get
+        {
+            for (Exception? e = this; e is not null; e = e.InnerException)
+            {
+                if (e is LatticeSaturatedException { SaturationSource: LatticeSaturationSource.WalStorageFault })
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
 
     /// <summary>
     /// The most keys <see cref="UnappliedKeys"/> lists. A refusal with more

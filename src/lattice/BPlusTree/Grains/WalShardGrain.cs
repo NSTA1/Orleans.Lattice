@@ -2685,6 +2685,13 @@ internal sealed partial class WalShardGrain(
                         + $"exceeded the {flushTimeout} flush deadline "
                         + $"({nameof(LatticeOptions.WalFlushTimeout)}).", oce);
                 }
+                catch (Exception providerFault) when (IsTransientStorageFault(providerFault))
+                {
+                    // Issue #6863: a transient provider fault reaches every write it
+                    // fails as one backend-neutral, retryable type, carrying the
+                    // provider's exception, rather than as the provider's own type.
+                    throw StorageFaultRefusal(slot.StartOffset, slot.EndOffsetExclusive, providerFault);
+                }
             }
             finally
             {
