@@ -48,8 +48,8 @@ public interface ILatticeTreeAdminOperations : ILatticeOperations
     /// <returns>The operation handle.</returns>
     /// <exception cref="ArgumentException"><paramref name="viewName"/> is empty, or <paramref name="operationId"/> is malformed.</exception>
     /// <exception cref="InvalidOperationException">The view subsystem is not enabled, or the id is in use by an operation of a different kind.</exception>
-    /// <exception cref="KeyNotFoundException">No view named <paramref name="viewName"/> is registered.</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller lacks admin authority over the view's source tree.</exception>
+    /// <exception cref="KeyNotFoundException">No view named <paramref name="viewName"/> is registered and the caller holds the cluster-wide <see cref="LatticeOperation.Telemetry"/> grant.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller lacks admin authority over the view's source tree, or no view named <paramref name="viewName"/> is registered and the caller lacks the cluster-wide <see cref="LatticeOperation.Telemetry"/> grant.</exception>
     Task<LatticeOperationHandle> StartViewRebuildAsync(
         string viewName,
         string? operationId = null,
@@ -66,8 +66,8 @@ public interface ILatticeTreeAdminOperations : ILatticeOperations
     /// <returns>The operation handle.</returns>
     /// <exception cref="ArgumentException"><paramref name="viewName"/> is empty, or <paramref name="operationId"/> is malformed.</exception>
     /// <exception cref="InvalidOperationException">The view subsystem is not enabled, or the id is in use by an operation of a different kind.</exception>
-    /// <exception cref="KeyNotFoundException">No view named <paramref name="viewName"/> is registered.</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller lacks admin authority over the view's source tree.</exception>
+    /// <exception cref="KeyNotFoundException">No view named <paramref name="viewName"/> is registered and the caller holds the cluster-wide <see cref="LatticeOperation.Telemetry"/> grant.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller lacks admin authority over the view's source tree, or no view named <paramref name="viewName"/> is registered and the caller lacks the cluster-wide <see cref="LatticeOperation.Telemetry"/> grant.</exception>
     Task<LatticeOperationHandle> StartViewReconcileAsync(
         string viewName,
         string? operationId = null,

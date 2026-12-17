@@ -565,10 +565,10 @@ internal sealed class TreeAdminToolGroup : ILatticeApiMcpToolGroup
                 + "under a stable operation id. Rejected for a reserved system tree id, or when no backup engine is "
                 + "registered. Restore-gated and destructive."));
             tools.Add(DestructiveTool(services, TreeAdminLifecycleToolHandlers.RestoreTreeSetAsync, "lattice_treeadmin_tree_restore_set",
-                "Restore a backup set as one unit",
-                "Restores every tree in a captured backup set as a single all-or-nothing unit, each member via an "
-                + "atomic shadow-cutover; when any member is replicated the whole set flips together as a coordinated "
-                + "saga. Returns the per-member restore results this cluster applied. The backup engine authorizes "
+                "Restore a backup set",
+                "Restores every tree in a captured backup set, each member via an atomic shadow-cutover. When any "
+                + "member is replicated the whole set flips together as one all-or-nothing coordinated saga; otherwise "
+                + "members restore one at a time and earlier members are not undone if a later one fails. Returns the per-member restore results this cluster applied. The backup engine authorizes "
                 + "each member's restore scope fail-closed. Idempotent. Rejected when no backup engine is registered. "
                 + "Restore-gated and destructive."));
             tools.Add(DestructiveTool(services, TreeAdminLifecycleToolHandlers.RevertTreeRestoreAsync, "lattice_treeadmin_tree_restore_revert",

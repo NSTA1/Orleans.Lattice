@@ -139,7 +139,7 @@ internal static class AuthToolHandlers
 
     // ----- Administration (destructive) -----
 
-    /// <summary>Creates or replaces a group record, returning the written record.</summary>
+    /// <summary>Creates or replaces a group record, returning the submitted group (the stored record is not read back).</summary>
     public static async Task<AuthGroup> UpsertGroupAsync(
         ILatticeAuthAdmin admin,
         string groupId,
@@ -185,7 +185,7 @@ internal static class AuthToolHandlers
         return admin.RemoveMemberAsync(groupId, memberId, cancellationToken);
     }
 
-    /// <summary>Creates or replaces an authorization rule, returning the persisted rule.</summary>
+    /// <summary>Creates or replaces an authorization rule, returning the submitted rule (the stored rule is not read back).</summary>
     public static async Task<LatticeAuthorizationRule> PutRuleAsync(
         ILatticeAuthAdmin admin,
         string ruleId,
