@@ -24,6 +24,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - A replay slice read that hits its deadline is no longer reported as a replay fault.** It now counts on its own `slice_read_deadline` arm of the replay-barrier and activation-failure metrics and logs at Information; the request is retried from banked progress. ([#6026](https://github.com/NSTA1/Orleans.Lattice/issues/6026)) (`Orleans.Lattice`, `Orleans.Lattice.Dashboards`)
 - **Explorer - History says when its view is behind.** A key's history read from a change-history view now says recent changes may not appear yet, and offers Read again, only when the view could not be confirmed caught up. ([#5740](https://github.com/NSTA1/Orleans.Lattice/issues/5740)) (`Orleans.Lattice`, `Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Explorer.UI`)
 - **Explorer - Directory sheet stays open while the shell settles.** On a narrow viewport, a Directory sheet opened while the shell redirects to the tenant address, or while the session refreshes, now stays open. ([#6841](https://github.com/NSTA1/Orleans.Lattice/issues/6841)) (`Orleans.Lattice.Explorer`)
 - **Explorer - Narrow screens: legend links meet target size, compact rows added.** Telemetry legend links are now at least 24px tall, and backup artifacts and tag-index members get compact rows. ([#6334](https://github.com/NSTA1/Orleans.Lattice/issues/6334)) (`Orleans.Lattice.Explorer`)

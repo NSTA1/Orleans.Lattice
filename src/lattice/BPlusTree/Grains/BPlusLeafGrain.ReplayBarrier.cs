@@ -725,6 +725,33 @@ internal sealed partial class BPlusLeafGrain
             RecordReplayBarrierOutcome(treeId, LatticeMetrics.ReplayBarrierCanceled);
             throw;
         }
+        catch (ReplaySliceReadDeadlineExceededException deadlineExceeded)
+        {
+            // Issue #6026. A slice read that outlived its per-read deadline is a
+            // transient storage stall, not a replay fault: the absorbed prefix is
+            // banked (issue #6767) and the next data operation re-arms from it, so
+            // it is counted on its own arm and logged below the fault warning.
+            RecordReplayBarrierOutcome(treeId, LatticeMetrics.ReplayBarrierSliceReadDeadline);
+            try
+            {
+                if (ShouldLogCursorPublishFailure())
+                {
+                    ResolveLogger()?.LogInformation(
+                        "Deferred WAL replay for leaf {GrainId} on tree {TreeId} gave up a slice read at its deadline "
+                        + "({Fault}); its progress is banked and the next data operation re-arms it.",
+                        context.GrainId,
+                        treeId,
+                        deadlineExceeded.Message);
+                }
+            }
+            catch
+            {
+                // Intentionally swallowed. Losing the diagnostic is a bounded loss;
+                // losing the exception it describes is not.
+            }
+
+            throw;
+        }
         catch (Exception ex)
         {
             RecordReplayBarrierOutcome(treeId, LatticeMetrics.ReplayBarrierFaulted);
