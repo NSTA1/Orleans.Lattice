@@ -201,6 +201,7 @@ data came from and whether it is complete:
 | `Source` | `View` when read from the durable history view, `WalWindow` for the best-effort write-ahead-log fallback, or `None` when neither is available - and also when the access gate denies a point read of the key, which returns an empty page rather than throwing. |
 | `Truncated` | Always `false` on the `View` path - the timeline is never cut off below by WAL garbage collection; it is bounded by the configured retention age and by any rebuild that collapsed it, including a rebuild after the view fell behind a WAL retention trim (see [the accumulative guard](#the-accumulative-guard) and [WAL retention bounds the timeline](#limitations)). `true` on the `WalWindow` fallback when garbage collection has trimmed older entries. |
 | `EarliestAvailable` | On a truncated `WalWindow` read, the oldest hybrid-logical-clock still readable; `HybridLogicalClock.Zero` otherwise. |
+| `ViewCatchingUp` | `true` on a first-page `View` read whose catch-up barrier could not confirm the view had applied every write accepted before the read (for example on a lagging view, or always on a `ShipView` consumer, whose barrier cannot be satisfied locally), so recent revisions may not appear yet. Always `false` on continuation pages and non-`View` reads. |
 
 ### Visibility and ordering
 

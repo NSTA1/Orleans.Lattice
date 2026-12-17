@@ -430,7 +430,7 @@ The safe technique for editing long markdown files (`docs/**/*.md`) - determinis
   which only the .NET suite validates): guard self-tests and video order run, but the
   .NET, formal, and content-fixture suites do not. The required
   `build-and-test` check still reports; any other changed path retains the
-  normal selection, and integration-branch pushes remain fully gated.
+  normal selection.
 - **An epic shares one long-lived integration branch, grouped under an `epic`
   segment rather than by a new prefix.** When an epic fans out into several
   sub-issues, the epic gets one branch `<type>/epic/<epic-slug>`, each sub-issue
@@ -480,24 +480,18 @@ The safe technique for editing long markdown files (`docs/**/*.md`) - determinis
     schedule, `publish.yml` is push-triggered, and
     `ci-serial-old.yml` and `promote-videos.yml` are manual-dispatch only, so
     none of them is affected.)
-    The same four workflows also run on `push` to `*/epic/**`: an advisory
-    integration-branch lane that evaluates the bucket itself after each member
-    merge - `ci.yml` unconditionally, the other three only when that merge touched
-    their `paths:` - and blocks nothing. `ci.yml` additionally runs on `push` to
-    `release/**`; those runs execute the full suite and exhaustive TLC. `Publish`
-    requires a successful `build-and-test` run on the exact tag SHA before it can
-    push to NuGet.
-    `CiIntegrationBranchTriggerTests` fails the build if a workflow that gates
-    epic pull requests lacks that push trigger. Because `*/epic/**` also
-    matches every member branch, and no branch filter can tell a bucket from
-    its `<slug>-<item>` members, a member push still creates a run - but each
-    of the four classifies the pushed ref with `ci.yml`'s `pushref` rule in one
-    small job and skips every other job, so a member push costs that one job
-    (its own pull request already gates the commit). In `ci.yml` the classifier
-    is the push-only `classify` job, and `plan`, `content-gates` and
-    `build-and-test` all skip on its member flag; the same fixture fails the
-    build if a push-triggered lane runs any other job on a member push, or its
-    copy of the rule drifts from `ci.yml`'s.
+    None of them runs on `push` to `*/epic/**` (#6848): an integration branch
+    is gated by its member pull requests and by its own pull request into
+    `main`. A push lane there re-ran the suite after every member merge and was
+    cancelled on every merge anyway, so it bought CI load and no signal; the
+    cost is that a joint defect between two members surfaces on the
+    integration branch's pull request into `main`, not at the merge that
+    introduced it. `ci.yml` does run on `push` to `release/**`; those runs
+    execute the full suite and exhaustive TLC. `Publish` requires a successful
+    `build-and-test` run on the exact tag SHA before it can push to NuGet.
+    `CiIntegrationBranchTriggerTests` fails the build if any workflow gains a
+    `*/epic/**` push trigger or the member-push classifier that existed only
+    for it.
   - **Routine `main` and integration-member pull requests keep TLC smoke; exhaustive TLC is
     input-gated.** The `formal-tlc-smoke` shard checks one base specification in the
     deterministic tier on every routine CI pull request. A pull request into `main` or a
@@ -506,7 +500,7 @@ The safe technique for editing long markdown files (`docs/**/*.md`) - determinis
     toward running exhaustive TLC. A `main` pull request keeps all other tiers; a member pull
     request into an integration branch also skips Coyote and chaos and plans the deterministic
     tier onto at most six legs instead of ten, while retaining every guard step and
-    `content-gates`. Release-line pull requests and pushes, integration-branch pushes, nightly
+    `content-gates`. Release-line pull requests and pushes, nightly
     coverage, and any relevant or unknown diff run exhaustive TLC. Where
     exhaustive TLC runs, a module with a trusted verdict receipt (#5164, `tlc-receipts.py`) is
     not rerun, except on release lines and in the nightly run, which ignore receipts.
@@ -514,7 +508,7 @@ The safe technique for editing long markdown files (`docs/**/*.md`) - determinis
     release-line `build-and-test` for the exact tag SHA before publishing. The rule lives in
     `.github/workflows/tier-scope.py`; the skipped items are listed as NOT RUN, and
     `CiMemberPullRequestTieringTests` pins the policy. The cost is attribution: an exhaustive
-    TLC regression from a member can surface on the bucket push lane or its pull request into
+    TLC regression from a member surfaces on the integration branch's pull request into
     `main`, not on the member that caused it.
   - **An epic branch must never carry branch protection, and in particular
     never a required status check with `strict` (require branches to be up to

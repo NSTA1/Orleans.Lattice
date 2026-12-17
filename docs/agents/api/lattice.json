@@ -167,6 +167,11 @@
           "name": "Source",
           "type": "EntryHistorySource",
           "required": true
+        },
+        {
+          "name": "ViewCatchingUp",
+          "type": "bool",
+          "required": false
         }
       ],
       "source": "src/lattice/EntryHistoryPage.cs#EntryHistoryPage"

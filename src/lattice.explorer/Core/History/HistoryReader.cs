@@ -51,6 +51,7 @@ public sealed class HistoryReader(ILatticeStateClient client) : IHistoryReader
             Revisions = revisions,
             Bound = response.Bound,
             EarliestAvailable = response.EarliestAvailable,
+            ViewCatchingUp = response.ViewCatchingUp,
             ContinuationToken = response.ContinuationToken,
         };
     }

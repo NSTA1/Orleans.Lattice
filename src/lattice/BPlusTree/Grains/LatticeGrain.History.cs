@@ -215,10 +215,8 @@ internal sealed partial class LatticeGrain
         var codec = services.GetRequiredService<HistoryRowCodec>();
         var maintainer = grainFactory.GetGrain<IViewMaintainerGrain>(registration.ViewName);
 
-        if (continuation is null)
-        {
-            await CatchUpHistoryViewAsync(maintainer, registration.ViewName, cancellationToken);
-        }
+        var catchingUp = continuation is null
+            && !await CatchUpHistoryViewAsync(maintainer, registration.ViewName, cancellationToken);
 
         var (startInclusive, endExclusive) = reverse
             ? EntryHistoryReader.ResolveReverseViewScanWindow(key, fromHlc, toHlc, continuation)
@@ -288,6 +286,7 @@ internal sealed partial class LatticeGrain
             Truncated = false,
             EarliestAvailable = HybridLogicalClock.Zero,
             Source = EntryHistorySource.View,
+            ViewCatchingUp = catchingUp,
         };
     }
 
@@ -312,7 +311,12 @@ internal sealed partial class LatticeGrain
     /// issued after they arrived instead, partitioned by admission class, each still
     /// bounded by <see cref="HistoryViewCatchUpTimeout"/>.
     /// </remarks>
-    private async Task CatchUpHistoryViewAsync(
+    /// <returns>
+    /// <see langword="true"/> when the view applied the source head; <see langword="false"/>
+    /// when the read serves the view's current rows without that confirmation, which the
+    /// page reports as <see cref="EntryHistoryPage.ViewCatchingUp"/> (#5740).
+    /// </returns>
+    private async Task<bool> CatchUpHistoryViewAsync(
         IViewMaintainerGrain maintainer,
         string viewName,
         CancellationToken cancellationToken)
@@ -327,12 +331,15 @@ internal sealed partial class LatticeGrain
             {
                 await maintainer.WaitForSourceHeadAsync(HistoryViewCatchUpTimeout, cancellationToken);
             }
+
+            return true;
         }
         catch (Exception ex) when (
             ex is TimeoutException or InvalidOperationException
             && !cancellationToken.IsCancellationRequested)
         {
             logger.LogDebug(ex, "History view '{ViewName}' did not catch up before the read; serving its current rows.", viewName);
+            return false;
         }
     }
 

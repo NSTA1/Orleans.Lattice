@@ -204,9 +204,9 @@ starting with what you type (one bounded prefix scan per query) and accepts any 
 at most 200 changes on screen. With `?key=`, it loads durable revisions 50 at a
 time, newest first by default, with value diffs, CRDT member changes, retention
 boundary notes and a live tail. When the revisions are read from a change-history
-[view](../lattice/materialised-views.md), the timeline notes that the view is
-updated after each write and may not yet show recent changes if it is catching up,
-and offers **Read again**. A revision whose value the tree's history
+[view](../lattice/materialised-views.md) that could not be confirmed caught up with
+the tree, the timeline notes that the view is catching up and recent changes may
+not appear yet, and offers **Read again**; a view confirmed current shows no note. A revision whose value the tree's history
 retention did not keep, only its size and hash, reads "Set - value not kept", and
 the timeline explains once, rather than under each such revision, that it is still
 a write to the key and not a metadata change. A revision of a

@@ -122,6 +122,13 @@ jobs:
   # VERIFY RELEASE SHA. A package test leg is not a substitute for the
   # repository-wide required check: a tag must point at a release-line commit
   # whose push run passed build-and-test at that exact SHA.
+  #
+  # The same run must also have passed the durable active-active release gate
+  # (ci.yml `release-gate`). That suite is release-wide, not package-owned, so
+  # it runs once per release-line commit in CI rather than once per package tag
+  # here (#6849); this job verifies it instead of re-running it. A run that
+  # lacks the gate job, or in which it did not succeed, does not count, so a tag
+  # on a SHA with no green gate cannot publish.
   # ---------------------------------------------------------------------------
   verify-release-ci:
     name: Verify CI on tagged commit
@@ -132,7 +139,7 @@ jobs:
       contents: read
 
     steps:
-      - name: Wait for successful release-line CI on this exact SHA
+      - name: Wait for successful release-line CI and release gate on this exact SHA
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -161,17 +168,20 @@ jobs:
               fi
               [ "${conclusion}" = "success" ] || continue
 
-              check="$(gh api \
+              jobs="$(gh api --paginate \
                 "repos/${REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
-                --jq '[.jobs[] | select(.name == "build-and-test") | .conclusion] | first // ""')"
-              if [ "${check}" = "success" ]; then
-                echo "Found successful build-and-test for ${TAG_SHA} on ${run_id}."
+                --jq '.jobs[] | [.name, (.conclusion // "")] | @tsv')"
+              check="$(awk -F'\t' '$1 == "build-and-test" { print $2; exit }' <<< "${jobs}")"
+              gate="$(awk -F'\t' '$1 == "Durable active-active release gate" { print $2; exit }' <<< "${jobs}")"
+              if [ "${check}" = "success" ] && [ "${gate}" = "success" ]; then
+                echo "Found successful build-and-test and release gate for ${TAG_SHA} on ${run_id}."
                 exit 0
               fi
+              echo "Run ${run_id}: build-and-test='${check}', release gate='${gate}'; not accepted."
             done <<< "${runs}"
 
             if [ "${found}" = "true" ] && [ "${active}" != "true" ]; then
-              echo "::error::Release-line CI runs for ${TAG_SHA} completed without a successful build-and-test job."
+              echo "::error::Release-line CI runs for ${TAG_SHA} completed without a successful build-and-test and release gate job."
               exit 1
             fi
 
@@ -527,77 +537,22 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
-  # RELEASE GATE. The durable active-active suite is deliberately outside
-  # package test discovery: it spans core, replication, and Azure WAL concerns
-  # and is a release-wide gate rather than a package-owned suite. It runs beside
-  # the test legs rather than ahead of them.
-  # ---------------------------------------------------------------------------
-  release-gate:
-    name: Durable active-active release gate
-    needs: prepare
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-
-    services:
-      azurite:
-        image: mcr.microsoft.com/azure-storage/azurite:3.36.0
-        ports:
-          - 10000:10000
-          - 10001:10001
-          - 10002:10002
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Restore
-        run: dotnet restore
-
-      - name: Build durable active-active release gate
-        run: dotnet build test/lattice.integration/Orleans.Lattice.Integration.Tests.csproj --no-restore --configuration Release
-
-      # Ensure Azurite is accepting connections before the
-      # AzureStorageEmulator tests run (they self-skip on a connection failure).
-      # Build precedes this, so it is normally already satisfied; cheap guard
-      # against a cold-start race.
-      - name: Wait for Azurite
-        run: |
-          for port in 10000 10001 10002; do
-            for i in $(seq 1 30); do
-              if (echo > "/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
-                echo "Azurite port ${port} ready"; break
-              fi
-              if [ "$i" -eq 30 ]; then echo "::error::Azurite port ${port} not ready after 30s"; exit 1; fi
-              sleep 1
-            done
-          done
-
-      - name: Test durable active-active release gate
-        run: dotnet test test/lattice.integration/Orleans.Lattice.Integration.Tests.csproj --no-build --configuration Release --filter "TestCategory=AzureStorageEmulator&TestCategory!=Chaos" --blame-hang --blame-hang-timeout 10m --blame-hang-dump-type full
-
-  # ---------------------------------------------------------------------------
   # PUBLISH. The only job that can write anything outside this run.
   #
   # `always()` is there so the condition below is what decides, not the
   # default skip-on-skipped rule, and the condition admits exactly two shapes:
   # every planned leg succeeded, or no legs were planned because the package has
   # no test project. A failed, cancelled or skipped-for-any-other-reason `test`
-  # job refuses the release, as does anything but success from `prepare` or the
-  # release gate.
+  # job refuses the release, as does anything but success from `prepare` or
+  # `verify-release-ci` (which also proves the release gate passed on this SHA).
   # ---------------------------------------------------------------------------
   publish:
     name: Pack and publish
-    needs: [verify-release-ci, prepare, test, release-gate]
+    needs: [verify-release-ci, prepare, test]
     if: >-
       always()
       && needs.verify-release-ci.result == 'success'
       && needs.prepare.result == 'success'
-      && needs.release-gate.result == 'success'
       && (needs.test.result == 'success'
           || (needs.test.result == 'skipped' && needs.prepare.outputs.leg_count == '0'))
     runs-on: ubuntu-latest

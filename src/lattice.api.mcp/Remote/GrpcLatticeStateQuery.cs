@@ -128,6 +128,7 @@ internal sealed class GrpcLatticeStateQuery : ILatticeStateQuery
             ContinuationToken = response.ContinuationToken,
             Bound = response.Bound,
             EarliestAvailable = response.EarliestAvailable,
+            ViewCatchingUp = response.ViewCatchingUp,
         };
     }
 

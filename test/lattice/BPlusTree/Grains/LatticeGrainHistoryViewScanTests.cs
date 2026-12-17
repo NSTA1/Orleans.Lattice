@@ -255,6 +255,7 @@ public sealed class LatticeGrainHistoryViewScanTests
         {
             Assert.That(page.Revisions, Has.Count.EqualTo(1), "the read sees the write the barrier drained");
             Assert.That(page.Source, Is.EqualTo(EntryHistorySource.View));
+            Assert.That(page.ViewCatchingUp, Is.False, "a view confirmed caught up is not reported as lagging");
         });
         await maintainer.Received(1).WaitForSourceHeadAsync(
             LatticeGrain.HistoryViewCatchUpTimeout, Arg.Any<CancellationToken>());
@@ -271,7 +272,11 @@ public sealed class LatticeGrainHistoryViewScanTests
 
         var page = await grain.ScanEntryHistoryAsync("k", null, null, 100, "k/0002");
 
-        Assert.That(page.Revisions, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(page.Revisions, Has.Count.EqualTo(1));
+            Assert.That(page.ViewCatchingUp, Is.False, "a continuation page runs no barrier and reports no lag");
+        });
         await maintainer.DidNotReceive().WaitForSourceHeadAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
     }
 
@@ -289,7 +294,11 @@ public sealed class LatticeGrainHistoryViewScanTests
 
         var page = await grain.ScanEntryHistoryAsync("k", null, null, 100, null);
 
-        Assert.That(page.Revisions, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(page.Revisions, Has.Count.EqualTo(1));
+            Assert.That(page.ViewCatchingUp, Is.True, "#5740: a view not confirmed caught up is reported as possibly behind");
+        });
     }
 
     [Test]

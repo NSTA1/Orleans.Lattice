@@ -33,6 +33,7 @@ public partial class DataHistoryPanel : IDisposable
     private StateQueryStatus _status;
     private EntryHistoryBound _bound;
     private HybridLogicalClock _earliest;
+    private bool _catchingUp;
     private string? _continuation;
     private DateTimeOffset? _at;
     private DateTimeOffset? _atValue;
@@ -65,19 +66,23 @@ public partial class DataHistoryPanel : IDisposable
             ? $"Older revisions were trimmed; history is available from {DataFormat.Time(_earliest)}."
             : TrimmedWithNoEarliestText,
         EntryHistoryBound.WalWindowFallback => WalWindowFallbackText,
-        EntryHistoryBound.BoundedByAge => ViewCatchingUpText,
+        EntryHistoryBound.BoundedByAge when _catchingUp => ViewCatchingUpText,
         _ => null,
     };
 
-    /// <summary>Whether the history was read from a change-history view, which materialises asynchronously and can be re-read.</summary>
-    private bool ReadFromView => _bound == EntryHistoryBound.BoundedByAge;
+    /// <summary>
+    /// Whether the history was read from a change-history view that the state API reported it
+    /// could not confirm caught up with its source, so a re-read can return newer revisions.
+    /// </summary>
+    private bool ReadFromView => _bound == EntryHistoryBound.BoundedByAge && _catchingUp;
 
     /// <summary>
-    /// The history bound note when the revisions were read from a change-history view. The view
-    /// materialises asynchronously and the state API reports no lag signal, so the panel cannot
-    /// tell whether the view is behind its source; it says the timeline may be, and offers a re-read.
+    /// The history bound note when the revisions were read from a change-history view that the
+    /// state API reports may be behind its source (<see cref="EntryHistoryResponse.ViewCatchingUp"/>):
+    /// the view materialises asynchronously, so recent writes may not appear yet. A view confirmed
+    /// caught up before the read shows no note.
     /// </summary>
-    internal const string ViewCatchingUpText = "This history is read from a change-history view, which is updated after each write; if the view is catching up, recent changes may not appear yet.";
+    internal const string ViewCatchingUpText = "This history is read from a change-history view that is catching up; recent changes may not appear yet.";
 
     /// <summary>The As-of field's hint: how to choose a time, and what an empty field means.</summary>
     internal const string AtHint = "Pick a time, or type one as yyyy-MM-ddTHH:mm:ssZ; empty for the latest.";
@@ -266,6 +271,7 @@ public partial class DataHistoryPanel : IDisposable
 
         _loading = true;
         _error = null;
+        var firstPage = _continuation is null;
         try
         {
             var response = await _client.GetEntryHistoryAsync(
@@ -297,6 +303,12 @@ public partial class DataHistoryPanel : IDisposable
             _status = response.Status;
             _bound = response.Bound;
             _earliest = response.EarliestAvailable;
+            if (firstPage)
+            {
+                // Only the first page runs the view's catch-up barrier; an older page says nothing about lag.
+                _catchingUp = response.ViewCatchingUp;
+            }
+
             _continuation = string.IsNullOrEmpty(response.ContinuationToken) ? null : response.ContinuationToken;
             Build();
         }

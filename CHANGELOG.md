@@ -16,6 +16,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Changed
 
+- **CI - Release gate runs once per release commit.** The durable active-active Azurite gate now runs once on each `release/**` push instead of in every package's publish run; publishing still refuses a tag whose commit has no green gate. ([#6849](https://github.com/NSTA1/Orleans.Lattice/issues/6849)) (`repository-wide`)
 - **Performance - Lifecycle reservations made once per activation.** Schema remediation and tree resize now reserve the tree lifecycle once per grain activation instead of once per slice or phase tick, removing a redundant grain call from every subsequent step. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice`, `Orleans.Lattice.Schema`)
 - **Performance - Audit retention deletes expired runs in one call.** Admin audit retention removes each run of consecutive expired records in a scope with a single range delete instead of one delete per record. ([#6317](https://github.com/NSTA1/Orleans.Lattice/pull/6317)) (`Orleans.Lattice.Auth`)
 - **Performance - Replication reads saga verdicts in batches.** Bootstrap stale-pending clearing and snapshot capture read each tree's transaction verdicts in one batched registry call instead of one call per saga, and a drain reuses settled verdicts across physical trees. ([#6320](https://github.com/NSTA1/Orleans.Lattice/pull/6320)) (`Orleans.Lattice`, `Orleans.Lattice.Replication`)
@@ -23,6 +24,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Explorer - History says when its view is behind.** A key's history read from a change-history view now says recent changes may not appear yet, and offers Read again, only when the view could not be confirmed caught up. ([#5740](https://github.com/NSTA1/Orleans.Lattice/issues/5740)) (`Orleans.Lattice`, `Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Explorer.UI`)
 - **Explorer - Directory sheet stays open while the shell settles.** On a narrow viewport, a Directory sheet opened while the shell redirects to the tenant address, or while the session refreshes, now stays open. ([#6841](https://github.com/NSTA1/Orleans.Lattice/issues/6841)) (`Orleans.Lattice.Explorer`)
 - **Explorer - Narrow screens: legend links meet target size, compact rows added.** Telemetry legend links are now at least 24px tall, and backup artifacts and tag-index members get compact rows. ([#6334](https://github.com/NSTA1/Orleans.Lattice/issues/6334)) (`Orleans.Lattice.Explorer`)
 - **Explorer - Tenant group and rule history readable live.** Tenant admins and operators can read a tenant group's or rule's change history through new tenant-scoped `GetGroupHistoryAsync` and `GetRuleHistoryAsync` endpoints, so the history views no longer show unavailable. ([#6398](https://github.com/NSTA1/Orleans.Lattice/issues/6398)) (`Orleans.Lattice.Api.Abstractions`, `Orleans.Lattice.Api.TenantAdmin`, `Orleans.Lattice.Api.TenantAdmin.Grpc`, `Orleans.Lattice.Explorer`)

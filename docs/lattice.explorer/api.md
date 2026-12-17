@@ -344,7 +344,7 @@ This index lists every effectively public type and each member declared directly
     `op_Inequality`; `Ordinal`; `ReplicaId`; `ToString`
 - `Orleans.Lattice.Explorer.Core.History.HistoryPage`
   - `constructors (1)`; `<Clone>$`; `Bound`; `ContinuationToken`; `EarliestAvailable`; `Equals (2 overloads)`; `GetHashCode`; `op_Equality`
-    `op_Inequality`; `Revisions`; `Status`; `ToString`
+    `op_Inequality`; `Revisions`; `Status`; `ToString`; `ViewCatchingUp`
 - `Orleans.Lattice.Explorer.Core.History.HistoryReader`
   - `constructors (1)`; `HistoryPreviewBudget`; `LoadAsync`
 - `Orleans.Lattice.Explorer.Core.History.HistoryRevisionRow`

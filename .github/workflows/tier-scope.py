@@ -20,7 +20,9 @@ Every other run keeps all test tiers. Exhaustive TLC is separately scoped:
 - a pull request into `main` or an integration branch skips exhaustive TLC only
   when its diff contains no TLC verdict input; its base-model smoke shard still
   runs;
-- an integration-branch push always plans exhaustive TLC, with receipts on. It
+- an integration-branch push always plans exhaustive TLC, with receipts on.
+  No workflow push-triggers on an integration branch any more (#6848), so this
+  arm is a fail-safe for a manual or future run rather than a lane. It
   never skips by its own diff: that would assume the previous push's run passed
   exhaustive TLC, which nothing checks (it may have failed, or been cancelled by
   this push's concurrency group). Receipts give the saving safely instead,
@@ -40,8 +42,8 @@ WHY THE SKIPPED TIERS STILL RUN SOMEWHERE
 -----------------------------------------
 Every commit a member pull request brings reaches `main` only through its
 integration branch, and the integration branch is evaluated with every tier
-twice over: on its own push lane after each member merge, and by its pull
-request into `main`, which is the required check. A Coyote or chaos regression
+by its pull request into `main`, which is the required check (there is no
+integration-branch push lane, #6848). A Coyote or chaos regression
 introduced by a member therefore still blocks the merge to `main`; what it loses
 is per-member attribution, because it surfaces on the bucket with every other
 member's changes beside it. That is the accepted cost of this rule.
@@ -231,7 +233,7 @@ def decide_tiers(event: str, base_ref: str, changed: list[str] | None = None) ->
     skip_tlc_reason = "" if touches_tlc_input(changed) else (
         f"member pull request into integration branch '{base_ref}' that touches no TLC "
         "verdict input (only routing, neutral or unclassified paths, per tlc-inputs.json), so no exhaustive TLC "
-        "verdict can change; TLC runs on that branch's own push lane and on its pull "
+        "verdict can change; TLC runs on that branch's pull "
         "request into main; the base-model smoke shard still runs"
     )
     return {
@@ -242,7 +244,7 @@ def decide_tiers(event: str, base_ref: str, changed: list[str] | None = None) ->
         "reason": (
             f"member pull request into integration branch '{base_ref}': the "
             f"{' and '.join(MEMBER_SKIPPED_TIERS)} tiers are skipped here and run on that "
-            "branch's own push lane and on its pull request into main"
+            "branch's pull request into main"
         ),
     }
 
@@ -434,9 +436,8 @@ def main() -> int:
                 handle.write(f"Reason: {decision['reason']}.\n\n")
                 handle.write(
                     "These tiers were NOT executed on this run. A green check here does not "
-                    "assert anything about them. They are executed on the integration branch's "
-                    "push lane after this pull request merges, and by that branch's pull "
-                    "request into `main`, which skips nothing.\n\n"
+                    "assert anything about them. They are executed by the integration "
+                    "branch's pull request into `main`, which skips nothing.\n\n"
                 )
             else:
                 handle.write(f"### Test tiers: all ({decision['reason']})\n\n")

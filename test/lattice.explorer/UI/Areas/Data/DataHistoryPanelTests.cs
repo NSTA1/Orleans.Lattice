@@ -354,11 +354,12 @@ public sealed class DataHistoryPanelTests : DataTestContext
     }
 
     [Test]
-    public void A_view_sourced_history_says_it_may_be_catching_up_and_can_be_read_again()
+    public void A_view_sourced_history_that_is_catching_up_says_so_and_can_be_read_again()
     {
         // #5740: a history read from a change-history view gave no sign the view can lag its source.
         SeedHistory("orders", "k", "\"a\"");
         Client.HistoryBounds[("orders", "k")] = (EntryHistoryBound.BoundedByAge, default);
+        Client.HistoryCatchingUp.Add(("orders", "k"));
 
         var cut = RenderAt("data/orders?tab=history&key=k");
 
@@ -367,12 +368,30 @@ public sealed class DataHistoryPanelTests : DataTestContext
 
         var reads = HistoryReads();
         Client.History[("orders", "k")].Add(Client.History[("orders", "k")][0] with { Hlc = new HybridLogicalClock { WallClockTicks = Start.AddMinutes(5).UtcTicks } });
+        Client.HistoryCatchingUp.Clear();
         Button(cut, "Read again").Click();
 
         cut.WaitUntil(() =>
         {
             Assert.That(HistoryReads(), Is.GreaterThan(reads));
             Assert.That(cut.FindAll(".lt-data-timeline__rev"), Has.Count.EqualTo(2));
+            Assert.That(cut.FindAll(".lt-data-note").Select(note => note.TextContent), Has.None.EqualTo(DataHistoryPanel.ViewCatchingUpText));
+        });
+    }
+
+    [Test]
+    public void A_view_sourced_history_confirmed_caught_up_shows_no_catching_up_cue()
+    {
+        SeedHistory("orders", "k", "\"a\"");
+        Client.HistoryBounds[("orders", "k")] = (EntryHistoryBound.BoundedByAge, default);
+
+        var cut = RenderAt("data/orders?tab=history&key=k");
+
+        cut.WaitUntil(() => Assert.That(cut.FindAll(".lt-data-timeline__rev"), Has.Count.EqualTo(1)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(cut.FindAll(".lt-data-note").Select(note => note.TextContent), Has.None.EqualTo(DataHistoryPanel.ViewCatchingUpText));
+            Assert.That(cut.FindAll("button").Select(button => button.TextContent.Trim()), Has.None.EqualTo("Read again"));
         });
     }
 
