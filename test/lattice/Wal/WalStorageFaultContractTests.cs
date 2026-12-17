@@ -25,6 +25,11 @@ public sealed class WalStorageFaultContractTests
     // More than the shard root's own attempts at a leaf dispatch, so the fault outlasts them.
     private const int Attempts = 16;
 
+    // Trees whose flush deadline is short, so a hung append is abandoned quickly.
+    private const string DeadlineTree = "storage-fault-deadline";
+    private const string DeadlineRetriedTree = "storage-fault-deadline-retried";
+    private static readonly TimeSpan ShortFlushTimeout = TimeSpan.FromMilliseconds(300);
+
     private TestCluster _cluster = null!;
 
     [OneTimeSetUp]
@@ -109,6 +114,9 @@ public sealed class WalStorageFaultContractTests
         var storageFault = FindStorageFault(thrown);
         Assert.That(storageFault, Is.Not.Null, "the storage-fault refusal is in the chain: " + thrown);
         Assert.That(storageFault!.InnerException, Is.TypeOf<IOException>());
+        Assert.That(thrown!.Message, Does.Contain("transient storage fault").And.Contain("NextIndex"),
+            "the saga's own refusal describes the storage fault, not a saturation signal");
+        Assert.That(thrown.Message, Does.Not.Contain("stayed Saturated"));
     }
 
     [Test]
@@ -116,6 +124,29 @@ public sealed class WalStorageFaultContractTests
     {
         var tree = await WarmTreeAsync("storage-fault-retried");
         Wal.FailNextAppends("storage-fault-retried", 1, () => new TimeoutException("Phase-2 commit ... was refused (issue #5810)."));
+
+        await tree.SetAsync("k", [1]);
+
+        Assert.That(await tree.GetAsync("k"), Is.EqualTo(new byte[] { 1 }));
+    }
+
+    [Test]
+    public async Task SetAsync_flush_deadline_surfaces_as_storage_fault_refusal_not_bare_timeout()
+    {
+        var tree = await WarmTreeAsync(DeadlineTree);
+        Wal.HangNextAppends(DeadlineTree, Attempts);
+
+        var thrown = await CatchAsync(() => tree.SetAsync("k", [1]));
+
+        AssertStorageFault(thrown, typeof(TimeoutException));
+        Assert.That(thrown!.InnerException!.Message, Does.Contain(nameof(LatticeOptions.WalFlushTimeout)));
+    }
+
+    [Test]
+    public async Task SetAsync_single_flush_deadline_is_still_retried_inside_the_shard_root()
+    {
+        var tree = await WarmTreeAsync(DeadlineRetriedTree);
+        Wal.HangNextAppends(DeadlineRetriedTree, 1);
 
         await tree.SetAsync("k", [1]);
 
@@ -189,6 +220,8 @@ public sealed class WalStorageFaultContractTests
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddWalStorage(_ => Wal);
+            siloBuilder.ConfigureLattice(DeadlineTree, o => o.WalFlushTimeout = ShortFlushTimeout);
+            siloBuilder.ConfigureLattice(DeadlineRetriedTree, o => o.WalFlushTimeout = ShortFlushTimeout);
         }
     }
 }

@@ -269,7 +269,10 @@ public enum LatticeSaturationSource
     /// refusal of a phase-2 commit whose batches overlap a commit made since.
     /// The provider's own exception is the
     /// <see cref="Exception.InnerException"/>; non-transient provider faults are
-    /// not translated and keep surfacing as they are.
+    /// not translated and keep surfacing as they are. A flush that outlives
+    /// <see cref="LatticeOptions.WalFlushTimeout"/> while the provider call is
+    /// still in flight is reported the same way, with the deadline's
+    /// <see cref="TimeoutException"/> as the inner exception.
     /// <para>
     /// <b>The outcome is unknown.</b> Unlike the admission seams, this one does
     /// not refuse before any work: the write reached the storage provider, and a

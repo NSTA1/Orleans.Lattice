@@ -2679,11 +2679,20 @@ internal sealed partial class WalShardGrain(
                             + $"({nameof(LatticeOptions.WalDrainBudget)}); the in-flight provider "
                             + $"call observed cancellation at drain entry.", oce);
                     }
-                    throw new TimeoutException(
-                        $"WAL flush for shard {_shardIndex} of tree '{_treeId}' "
-                        + $"offsets [{slot.StartOffset},{slot.EndOffsetExclusive}) "
-                        + $"exceeded the {flushTimeout} flush deadline "
-                        + $"({nameof(LatticeOptions.WalFlushTimeout)}).", oce);
+                    // Issue #6863: the provider call was in flight when the deadline
+                    // gave up on it, so its write may yet land - the same unknown
+                    // outcome as a transient provider fault, surfaced the same way.
+                    // The deadline's TimeoutException is the inner exception, and the
+                    // cancellation the provider may have marked is inside that, so
+                    // the unknown-outcome fence still finds it through the chain.
+                    throw StorageFaultRefusal(
+                        slot.StartOffset,
+                        slot.EndOffsetExclusive,
+                        new TimeoutException(
+                            $"WAL flush for shard {_shardIndex} of tree '{_treeId}' "
+                            + $"offsets [{slot.StartOffset},{slot.EndOffsetExclusive}) "
+                            + $"exceeded the {flushTimeout} flush deadline "
+                            + $"({nameof(LatticeOptions.WalFlushTimeout)}).", oce));
                 }
                 catch (Exception providerFault) when (IsTransientStorageFault(providerFault))
                 {

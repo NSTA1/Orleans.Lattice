@@ -2920,7 +2920,11 @@ public class LatticeOptions
     /// and the post-failure tail resync against
     /// <see cref="IWalStorageProvider.GetHighestOffsetAsync"/>) may run
     /// before it is cancelled and surfaced to callers as a
-    /// <see cref="TimeoutException"/>. Bounding the flush is what keeps
+    /// <see cref="LatticeSaturatedException"/> with
+    /// <see cref="LatticeSaturationSource.WalStorageFault"/>, carrying the
+    /// deadline's <see cref="TimeoutException"/> as its inner exception: the
+    /// abandoned provider call may still land, so the outcome is unknown
+    /// (issue #6863). Bounding the flush is what keeps
     /// a provider call that hangs indefinitely (for example against a
     /// partition left half-activated by a placement/reshard race) from
     /// pinning its in-flight slot forever: without a ceiling the slot is

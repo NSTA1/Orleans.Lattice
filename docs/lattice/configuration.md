@@ -1570,7 +1570,7 @@ This option can be changed freely at any time. The new value takes effect on the
 
 ### `WalFlushTimeout`
 
-Hard ceiling on how long a single WAL partition flush may run before it is cancelled and surfaced to callers as a `TimeoutException` (default: 15 seconds). The ceiling covers both the storage-provider append and the post-failure tail resync.
+Hard ceiling on how long a single WAL partition flush may run before it is cancelled and surfaced to callers as a `LatticeSaturatedException` with `SaturationSource` = `WalStorageFault`, carrying the deadline's `TimeoutException` as its inner exception (default: 15 seconds). The abandoned provider call may still land, so the write's outcome is unknown ([#6863](https://github.com/NSTA1/Orleans.Lattice/issues/6863)). The ceiling covers both the storage-provider append and the post-failure tail resync.
 
 Bounding the flush is what keeps a provider call that hangs indefinitely - for example against a partition left half-activated by a placement/reshard race - from pinning its in-flight slot forever. Without a ceiling the hung slot is never removed from the in-flight chain, the chain saturates at `WalMaxPendingBatches`, and every subsequent append back-pressures behind a flush that can never settle (a steady-state stall with no fault and no activation recycle). With the ceiling the hung flush faults cleanly, the existing failure handler resynchronises the offset tail from the provider, drains the chain, and callers retry. The flush the deadline gave up on may still be running and may still land, so the resync re-seeds the allocator past it rather than reusing its offsets, and a reactivation on the same silo does the same. A call that never lands leaves a hole that readers pass once it settles (#5799).
 

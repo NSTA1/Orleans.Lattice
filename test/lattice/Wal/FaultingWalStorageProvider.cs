@@ -44,6 +44,13 @@ internal sealed class FaultingWalStorageProvider : IWalStorageProvider
         }
     }
 
+    /// <summary>
+    /// Makes the next <paramref name="count"/> appends to <paramref name="treeId"/> wait until
+    /// cancelled, so the WAL shard's flush deadline gives up on them.
+    /// </summary>
+    public void HangNextAppends(string treeId, int count)
+        => FailNextAppends(treeId, count, static () => HangSignal.Instance);
+
     public bool IsTransientAppendFault(Exception fault) => fault is IOException or TimeoutException;
 
     private void ThrowIfArmed(string treeId)
@@ -70,7 +77,11 @@ internal sealed class FaultingWalStorageProvider : IWalStorageProvider
 
     public Task AppendBatchAsync(string treeId, int shardIndex, IReadOnlyList<WalEntry> entries, CancellationToken cancellationToken)
     {
-        ThrowIfArmed(treeId);
+        if (HangIfArmed(treeId, cancellationToken) is { } hang)
+        {
+            return hang;
+        }
+
         return _inner.AppendBatchAsync(treeId, shardIndex, entries, cancellationToken);
     }
 
@@ -78,8 +89,29 @@ internal sealed class FaultingWalStorageProvider : IWalStorageProvider
         string treeId, int shardIndex, ReadOnlyMemory<ArraySegment<byte>> encodedEntries,
         ReadOnlyMemory<long> offsets, IWalRecordEncoder encoder, CancellationToken cancellationToken)
     {
-        ThrowIfArmed(treeId);
+        if (HangIfArmed(treeId, cancellationToken) is { } hang)
+        {
+            return hang;
+        }
+
         return _inner.AppendEncodedBatchAsync(treeId, shardIndex, encodedEntries, offsets, encoder, cancellationToken);
+    }
+
+    /// <summary>
+    /// Throws an armed fault, or returns a task that completes only when
+    /// <paramref name="cancellationToken"/> is cancelled for an armed hang.
+    /// </summary>
+    private Task? HangIfArmed(string treeId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            ThrowIfArmed(treeId);
+            return null;
+        }
+        catch (HangSignal)
+        {
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        }
     }
 
     public IAsyncEnumerable<WalEntry> ReadAsync(
@@ -119,4 +151,10 @@ internal sealed class FaultingWalStorageProvider : IWalStorageProvider
 
     public Task<long> GetPhysicalByteSizeAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
         => _inner.GetPhysicalByteSizeAsync(treeId, shardIndex, cancellationToken);
+
+    /// <summary>Marks an armed append that hangs rather than faults.</summary>
+    private sealed class HangSignal : Exception
+    {
+        public static readonly HangSignal Instance = new();
+    }
 }

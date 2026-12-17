@@ -2346,6 +2346,7 @@ invariants:
       - "A write caller receives a bare System.TimeoutException for a provider refusal, indistinguishable from an Orleans response timeout."
       - "A WalStorageFault refusal is treated as proof that the write was not applied, and a non-idempotent write is re-issued blindly."
       - "A non-transient provider fault is translated into a retryable refusal."
+      - "A flush abandoned at WalFlushTimeout reaches a write caller as a bare System.TimeoutException."
     detection_signals:
       - type: exception
         name: "LatticeSaturatedException"

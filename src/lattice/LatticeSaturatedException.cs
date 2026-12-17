@@ -104,7 +104,10 @@ namespace Orleans.Lattice;
 ///   example a <c>500 OperationTimedOut</c> from Azure Table storage or the
 ///   issue #5810 phase-2 commit refusal, and the WAL shard surfaces it to every
 ///   write it fails as this exception with the provider's exception as
-///   <see cref="Exception.InnerException"/>. It reaches the caller of every
+///   <see cref="Exception.InnerException"/>. A flush that outlives
+///   <see cref="LatticeOptions.WalFlushTimeout"/> with the provider call still in
+///   flight surfaces the same way, the deadline's <see cref="TimeoutException"/>
+///   inner. It reaches the caller of every
 ///   data-plane write verb - point and batch writes, atomic writes (wrapped by
 ///   the saga's own refusal), and writes to a tree with materialised views -
 ///   whichever WAL backend is in use. <b>Unlike every other source, the
