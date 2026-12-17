@@ -511,11 +511,17 @@ internal sealed partial class BPlusLeafGrain
                 throw CreateStalledReplayRefusal(pending, abandoned);
             }
 
-            throw new TimeoutException(
+            // Issue #6865. A point operation reaches the same expiry. Every leaf entry
+            // that awaits the barrier does so before it applies or stages anything, so
+            // a write has not been applied: refuse it as retryable saturation, carrying
+            // the deadline, rather than a bare timeout the caller cannot tell from an
+            // unknown outcome. The #6695 stalled-refusal bookkeeping stays scoped to
+            // range reads; the abandon rule above is unchanged.
+            throw CreatePointReplayTimeoutRefusal(new TimeoutException(
                 $"Leaf '{context.GrainId}' of tree '{state.State.TreeId}' waited longer than {budget} " +
                 $"(LeafReplayBarrierWaitBudget) for its WAL replay, pending for {pending}" +
                 (abandoned ? "; the replay was abandoned and the next request re-arms it." : "; the replay is still running."),
-                ex);
+                ex));
         }
         catch
         {
@@ -628,6 +634,20 @@ internal sealed partial class BPlusLeafGrain
             "Refusing the range read rather than holding the leaf turn. Retry with backoff.",
             state.State.TreeId ?? string.Empty,
             LatticeSaturationSource.ReplayPermitAdmission);
+
+    /// <summary>
+    /// The retryable refusal a point read or write receives when its wait for this
+    /// activation's WAL replay outlives <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/>
+    /// (issue #6865). Nothing was applied or staged, because every entry awaits the
+    /// barrier first, so the outcome is known; <paramref name="deadline"/> is the inner
+    /// exception.
+    /// </summary>
+    private LatticeSaturatedException CreatePointReplayTimeoutRefusal(TimeoutException deadline)
+        => new(
+            $"{deadline.Message} Refusing the request before it applied anything, so a write was not applied. Retry with backoff.",
+            state.State.TreeId ?? string.Empty,
+            LatticeSaturationSource.ReplayPermitAdmission,
+            deadline);
 
     /// <summary>
     /// The retryable refusal a range read receives when this activation's replay

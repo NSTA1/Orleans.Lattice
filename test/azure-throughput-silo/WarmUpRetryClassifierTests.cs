@@ -21,6 +21,26 @@ namespace VehicleFleetSimulator.AzureThroughput.Silo.Tests;
 public class WarmUpRetryClassifierTests
 {
     [Test]
+    public void Only_an_orleans_response_timeout_is_classified_as_the_response_timeout()
+    {
+        // Issue #6863: the rig labelled every TimeoutException from a flush as the
+        // harness's ResponseTimeout, so a storage refusal surfaced as a timeout was
+        // misreported as a tuning problem.
+        var responseTimeout = new TimeoutException(
+            "Response did not arrive on time in 00:00:30 for message: Request [S127.0.0.1:11111]->[S127.0.0.1:11111] ILattice.SetManyAsync");
+        var storageRefusal = new TimeoutException(
+            "Phase-2 commit for partition 'p' was refused ... the write may be retried (issue #5810).");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(WarmUpRetryClassifier.IsOrleansResponseTimeout(responseTimeout), Is.True);
+            Assert.That(WarmUpRetryClassifier.IsOrleansResponseTimeout(storageRefusal), Is.False);
+            Assert.That(WarmUpRetryClassifier.IsOrleansResponseTimeout(new InvalidOperationException("x")), Is.False);
+            Assert.That(WarmUpRetryClassifier.IsOrleansResponseTimeout(null), Is.False);
+        });
+    }
+
+    [Test]
     public void Bare_task_canceled_exception_is_a_transient_activation_cancellation()
     {
         // The exact shape Orleans surfaces out of ActivationData.ActivateAsync

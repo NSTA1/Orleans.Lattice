@@ -2340,6 +2340,34 @@ internal sealed partial class AtomicWriteGrain(
     }
 
     /// <summary>
+    /// Whether <paramref name="ex"/>, through any <see cref="AggregateException"/> or
+    /// inner-exception chain, carries a refusal raised by a transient storage fault on a
+    /// WAL append (<see cref="LatticeSaturationSource.WalStorageFault"/>, issue #6863),
+    /// whose outcome is unknown rather than refused.
+    /// </summary>
+    private static bool IsStorageFaultRefusal(Exception? ex)
+        => HasSaturationSource(ex, LatticeSaturationSource.WalStorageFault);
+
+    /// <summary>
+    /// Whether <paramref name="ex"/>, through any <see cref="AggregateException"/> or
+    /// inner-exception chain, carries a <see cref="LatticeSaturatedException"/> raised by
+    /// <paramref name="source"/>.
+    /// </summary>
+    private static bool HasSaturationSource(Exception? ex, LatticeSaturationSource source)
+    {
+        if (ex is null) return false;
+        if (ex is LatticeSaturatedException saturated && saturated.SaturationSource == source) return true;
+        if (ex is AggregateException agg)
+        {
+            foreach (var inner in agg.InnerExceptions)
+            {
+                if (HasSaturationSource(inner, source)) return true;
+            }
+        }
+        return ex.InnerException is { } innerEx && HasSaturationSource(innerEx, source);
+    }
+
+    /// <summary>
     /// Saga-coordinator attribution: walks the exception chain
     /// looking for a <see cref="LatticeSaturatedException"/> and
     /// returns its <see cref="LatticeSaturatedException.TreeId"/>.
@@ -3949,7 +3977,11 @@ internal sealed partial class AtomicWriteGrain(
                     var attributedTreeId = ExtractSaturationTreeId(batchFailure) ?? state.State.TreeId;
                     LatticeMetrics.RecordSaturationRefusal(attributedTreeId, LatticeSaturationSource.AtomicWriteSaga);
                     throw new LatticeSaturatedException(
-                        $"Atomic write saga for tree '{state.State.TreeId}' could not complete because the per-tree saturation signal stayed Saturated past the saga quiesce budget; the saga will resume on the caller's next retry once the signal returns to Healthy.",
+                        IsStorageFaultRefusal(batchFailure)
+                            ? $"Atomic write saga for tree '{state.State.TreeId}' could not complete because a transient storage fault failed a WAL append; the outcome of that append is unknown. The saga resumes from NextIndex={state.State.NextIndex} when the caller retries with the same operation id."
+                            : HasSaturationSource(batchFailure, LatticeSaturationSource.WalShardRefusal)
+                                ? $"Atomic write saga for tree '{state.State.TreeId}' could not complete because a WAL shard refused an append before handing it to storage, so that append was not written. The saga resumes from NextIndex={state.State.NextIndex} when the caller retries with the same operation id."
+                                : $"Atomic write saga for tree '{state.State.TreeId}' could not complete because the per-tree saturation signal stayed Saturated past the saga quiesce budget; the saga will resume on the caller's next retry once the signal returns to Healthy.",
                         treeId: attributedTreeId,
                         source: LatticeSaturationSource.AtomicWriteSaga,
                         innerException: batchFailure);

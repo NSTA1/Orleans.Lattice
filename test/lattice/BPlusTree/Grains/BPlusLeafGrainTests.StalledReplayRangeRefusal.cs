@@ -196,9 +196,11 @@ public partial class BPlusLeafGrainTests
         Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetEntriesAsync());
 
         var sw = Stopwatch.StartNew();
-        Assert.ThrowsAsync<TimeoutException>(async () => await leaf.Grain.GetAsync("k"));
+        var pointRefusal = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetAsync("k"));
         sw.Stop();
 
+        Assert.That(pointRefusal!.InnerException, Is.TypeOf<TimeoutException>(),
+            "the point read's single bounded wait expires with the budget's deadline inside (#6865)");
         Assert.That(sw.Elapsed, Is.GreaterThanOrEqualTo(budget - TimeSpan.FromMilliseconds(200)),
             "only range reads refuse a re-armed replay fast; a point read keeps its single bounded wait");
     }

@@ -24,10 +24,12 @@ public partial class BPlusLeafGrainTests
         await leaf.ActivateAndParkAsync();
 
         var sw = Stopwatch.StartNew();
-        var ex = Assert.ThrowsAsync<TimeoutException>(async () => await leaf.Grain.GetAsync("k"));
+        var ex = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetAsync("k"));
         sw.Stop();
 
         Assert.That(ex!.Message, Does.Contain(nameof(LatticeOptions.LeafReplayBarrierWaitBudget)));
+        Assert.That(ex.SaturationSource, Is.EqualTo(LatticeSaturationSource.ReplayPermitAdmission));
+        Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>(), "the budget's deadline is kept, never surfaced bare (#6865)");
         Assert.That(sw.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)),
             "the wait must be bounded by the budget, not by the activation lifetime");
     }
@@ -44,19 +46,40 @@ public partial class BPlusLeafGrainTests
 
         // Pending for about one budget: below the abandon multiple, so the replay
         // keeps its barrier and its gate position.
-        Assert.ThrowsAsync<TimeoutException>(async () => await leaf.Grain.GetAsync("k"));
+        Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetAsync("k"));
         Assert.That(leaf.Grain.ReplayBarrierForTest, Is.SameAs(original),
             "a replay pending for less than the abandon multiple must not be disarmed");
         Assert.That(leaf.Grain.IsReplayPending, Is.True);
 
         // Let the replay age past the abandon multiple; the next expiry abandons it.
         await Task.Delay(WaitBudgetForTest * BPlusLeafGrain.ReplayBarrierAbandonMultiple);
-        var ex = Assert.ThrowsAsync<TimeoutException>(async () => await leaf.Grain.GetAsync("k"));
+        var ex = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetAsync("k"));
         Assert.That(ex!.Message, Does.Contain("abandoned"));
 
         // The next request re-arms a fresh replay rather than inheriting the parked one.
-        Assert.ThrowsAsync<TimeoutException>(async () => await leaf.Grain.GetAsync("k"));
+        Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.GetAsync("k"));
         Assert.That(leaf.Grain.ReplayBarrierForTest, Is.Not.Null.And.Not.SameAs(original),
             "the request after an abandonment must arm a new replay");
+    }
+
+    [Test]
+    public async Task SetAsync_on_wedged_replay_is_refused_as_not_applied_within_wait_budget()
+    {
+        // Issue #6865: a point write awaits the barrier before it applies or stages
+        // anything, so its expiry is a refused-before-work refusal, not a bare timeout.
+        using var leaf = new WedgedReplayLeaf(
+            honoursCancellation: true,
+            configureOptions: o => o.LeafReplayBarrierWaitBudget = WaitBudgetForTest);
+        await leaf.ActivateAndParkAsync();
+
+        var ex = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await leaf.Grain.SetAsync("k", [1]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.SaturationSource, Is.EqualTo(LatticeSaturationSource.ReplayPermitAdmission));
+            Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
+            Assert.That(ex.WriteOutcomeUnknown, Is.False, "nothing was applied before the barrier");
+            Assert.That(ex.Message, Does.Contain(nameof(LatticeOptions.LeafReplayBarrierWaitBudget)));
+        });
     }
 }

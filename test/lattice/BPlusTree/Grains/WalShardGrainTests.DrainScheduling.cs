@@ -36,7 +36,7 @@ public partial class WalShardGrainTests
             await drain.WaitAsync(TimeSpan.FromSeconds(5));
         }
 
-        Assert.That(async () => await append, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await append, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
         Assert.Multiple(() =>
         {
             Assert.That(capture.Count("orleans.lattice.wal.shard.drain.budget.expirations"), Is.Zero);

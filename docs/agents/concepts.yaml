@@ -2499,6 +2499,10 @@ concepts:
       in_scope:
         - statement: "Publishes a per-tree three-state back-pressure signal."
           source: "FEATURES.md"
+        - statement: "A transient storage fault on a WAL append surfaces to writers as LatticeSaturatedException with SaturationSource WalStorageFault, the provider exception as InnerException and an unknown outcome, never as a raw provider type or a bare System.TimeoutException."
+          source: "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource.WalStorageFault"
+        - statement: "WAL deadlines surface to writers classified by outcome: an in-flight call abandoned by a flush, drain or dispatch deadline is WalStorageFault; an append never handed to storage is WalShardRefusal (or LatticeShuttingDownException on host shutdown); the writer's admission deadline is WalAdmission; each carries the deadline's TimeoutException."
+          source: "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource.WalShardRefusal"
       out_of_scope:
         - statement: "Callers must observe the signal to throttle offered load."
           source: "FEATURES.md"

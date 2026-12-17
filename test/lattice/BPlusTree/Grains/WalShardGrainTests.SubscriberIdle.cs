@@ -18,7 +18,7 @@ public partial class WalShardGrainTests
         var abandoned = grain.AppendAsync(MakeEntry("late"), CancellationToken.None);
         await provider.OffsetGated.Task.WaitAsync(TimeSpan.FromSeconds(15));
         await grain.AppendAsync(MakeEntry("later"), CancellationToken.None);
-        Assert.That(async () => await abandoned, Throws.TypeOf<TimeoutException>());
+        Assert.That(async () => await abandoned, ThrowsFlushDeadlineRefusal());
 
         var factory = Substitute.For<IGrainFactory>();
         factory.GetGrain<IWalShardGrain>($"{TreeId}/0").Returns(grain);

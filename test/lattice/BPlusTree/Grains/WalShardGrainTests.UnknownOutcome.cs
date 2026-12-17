@@ -72,7 +72,7 @@ public partial class WalShardGrainTests
         });
 
         Assert.That(async () => await grain.AppendAsync(MakeEntry("k0"), CancellationToken.None),
-            Throws.TypeOf<TimeoutException>(), "the flush deadline abandons the provider call");
+            ThrowsFlushDeadlineRefusal(), "the flush deadline abandons the provider call");
         await provider.CallReturned.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         await provider.LandStrayAsync();

@@ -243,6 +243,13 @@ internal sealed class LatticeBackupGrpcService : LatticeBackupGrpcServiceBase
     private const string SaturatedDetail =
         "The backup store is busy (storage back-pressure) and the request was refused. Retry after a short backoff.";
 
+    /// <summary>
+    /// The detail for a <see cref="LatticeSaturatedException"/> raised by a transient
+    /// storage fault (issue #6863), whose write may have been applied.
+    /// </summary>
+    private const string StorageFaultDetail =
+        "A transient storage fault failed the request, so the outcome of any write it made is unknown: it may have been applied. Retry after a short backoff.";
+
     private readonly ILatticeBackupControl _control;
     private readonly ILatticeBackupOperations? _operations;
     private readonly ILatticeBackupApiCredentialBridge _credentialBridge;
@@ -492,12 +499,12 @@ internal sealed class LatticeBackupGrpcService : LatticeBackupGrpcServiceBase
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, ex.Message));
         }
-        catch (LatticeSaturatedException)
+        catch (LatticeSaturatedException saturatedEx)
         {
             // Storage back-pressure: the store refused the call on purpose and asks the
             // caller to back off. Report it as the canonical retryable "busy" code, as
             // the Data facade does, never as an opaque server fault (#5722).
-            throw new RpcException(new Status(StatusCode.ResourceExhausted, SaturatedDetail));
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, saturatedEx.WriteOutcomeUnknown ? StorageFaultDetail : SaturatedDetail));
         }
         catch (TimeoutException ex)
         {
@@ -730,12 +737,12 @@ internal sealed class LatticeBackupGrpcService : LatticeBackupGrpcServiceBase
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, ex.Message));
         }
-        catch (LatticeSaturatedException)
+        catch (LatticeSaturatedException saturatedEx)
         {
             // Storage back-pressure: the store refused the call on purpose and asks the
             // caller to back off. Report it as the canonical retryable "busy" code, as
             // the Data facade does, never as an opaque server fault (#5722).
-            throw new RpcException(new Status(StatusCode.ResourceExhausted, SaturatedDetail));
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, saturatedEx.WriteOutcomeUnknown ? StorageFaultDetail : SaturatedDetail));
         }
         catch (TimeoutException ex)
         {
@@ -902,10 +909,10 @@ internal sealed class LatticeBackupGrpcService : LatticeBackupGrpcServiceBase
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
         }
-        catch (LatticeSaturatedException)
+        catch (LatticeSaturatedException saturatedEx)
         {
             // Storage back-pressure (#5722); see the catalog stream above.
-            throw new RpcException(new Status(StatusCode.ResourceExhausted, SaturatedDetail));
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, saturatedEx.WriteOutcomeUnknown ? StorageFaultDetail : SaturatedDetail));
         }
         catch (Exception ex) when (BackupReminderResilience.IsTransientReminderFailure(ex))
         {

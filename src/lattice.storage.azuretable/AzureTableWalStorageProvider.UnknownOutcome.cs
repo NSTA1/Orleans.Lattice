@@ -46,6 +46,25 @@ public sealed partial class AzureTableWalStorageProvider
     /// <summary>The first wait before the settle signal probes; a test seam.</summary>
     internal TimeSpan PhaseOneUnknownOutcomeFirstProbeDelay { get; set; } = DefaultPhaseOneUnknownOutcomeFirstProbeDelay;
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Transient here is any fault that leaves open that the store executed, or
+    /// will execute, the request (<see cref="MayHaveLanded"/>): a timeout, a 408,
+    /// 429 or 5xx answer including the <c>OperationTimedOut</c> and
+    /// <c>ServerBusy</c> table error codes, a transport failure, and this
+    /// provider's own retryable refusals, which it raises as
+    /// <see cref="TimeoutException"/>: the issue #5810 phase-2 commit refusal, the
+    /// issue #6689 conflict refusals and a phase-2 commit that outran its
+    /// deadline. A cancellation whose token was cancelled is the caller's and is
+    /// never transient.
+    /// </remarks>
+    public bool IsTransientAppendFault(Exception fault)
+    {
+        ArgumentNullException.ThrowIfNull(fault);
+        return fault is not OperationCanceledException { CancellationToken.IsCancellationRequested: true }
+            && MayHaveLanded(fault);
+    }
+
     /// <summary>
     /// Whether <paramref name="fault"/> leaves open that the request which raised it
     /// was, or will be, executed by the service: a timeout or cancellation, a

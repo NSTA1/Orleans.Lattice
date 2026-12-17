@@ -12,6 +12,7 @@ using Orleans.Lattice.Primitives;
 public interface ILattice : IGrainWithStringKey
 {
     /// <summary>Gets the value associated with <paramref name="key"/>, or <c>null</c> if not found.</summary>
+    /// <exception cref="LatticeSaturatedException">The owning leaf's WAL replay did not finish within <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> (<see cref="LatticeSaturatedException.SaturationSource"/> <see cref="LatticeSaturationSource.ReplayPermitAdmission"/>, with the budget's <see cref="TimeoutException"/> inside), or the leaf refused the request while its replay is stalled. Nothing was applied; back off and retry.</exception>
     Task<byte[]?> GetAsync(string key, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -24,6 +25,7 @@ public interface ILattice : IGrainWithStringKey
     Task<VersionedValue> GetWithVersionAsync(string key, CancellationToken cancellationToken = default);
 
     /// <summary>Returns <c>true</c> if <paramref name="key"/> exists and is not tombstoned.</summary>
+    /// <exception cref="LatticeSaturatedException">The owning leaf's WAL replay did not finish within <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> (<see cref="LatticeSaturatedException.SaturationSource"/> <see cref="LatticeSaturationSource.ReplayPermitAdmission"/>, with the budget's <see cref="TimeoutException"/> inside), or the leaf refused the request while its replay is stalled. Nothing was applied; back off and retry.</exception>
     Task<bool> ExistsAsync(string key, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -92,6 +94,7 @@ public interface ILattice : IGrainWithStringKey
         CancellationToken cancellationToken = default);
 
     /// <summary>Inserts or updates the value for <paramref name="key"/>.</summary>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent). With <see cref="LatticeSaturationSource.WalShardRefusal"/> the WAL refused the append before handing it to storage, so it was not written; with <see cref="LatticeSaturationSource.ReplayPermitAdmission"/> and a <see cref="TimeoutException"/> inside, the owning leaf's WAL replay did not finish within <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> and nothing was applied.</exception>
     Task SetAsync(string key, byte[] value, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -114,6 +117,7 @@ public interface ILattice : IGrainWithStringKey
     /// <param name="value">The value to store.</param>
     /// <param name="ttl">How long the entry remains live. Must be positive.</param>
     /// <param name="cancellationToken">Cancels the routing and shard dispatch. Once the write lands on a shard it completes normally.</param>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent). With <see cref="LatticeSaturationSource.WalShardRefusal"/> the WAL refused the append before handing it to storage, so it was not written; with <see cref="LatticeSaturationSource.ReplayPermitAdmission"/> and a <see cref="TimeoutException"/> inside, the owning leaf's WAL replay did not finish within <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> and nothing was applied.</exception>
     Task SetAsync(string key, byte[] value, TimeSpan ttl, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -223,6 +227,7 @@ public interface ILattice : IGrainWithStringKey
     /// so re-read a key if the order of its writes matters.
     /// </para>
     /// </summary>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent). With <see cref="LatticeSaturationSource.WalShardRefusal"/> the WAL refused the append before handing it to storage, so it was not written; with <see cref="LatticeSaturationSource.ReplayPermitAdmission"/> and a <see cref="TimeoutException"/> inside, the owning leaf's WAL replay did not finish within <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> and nothing was applied.</exception>
     Task SetManyAsync(List<KeyValuePair<string, byte[]>> entries, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -330,6 +335,7 @@ public interface ILattice : IGrainWithStringKey
     /// callbacks can never run, deadlocking every in-flight atomic write until
     /// the response timeout. Do not remove the attribute.
     /// </remarks>
+    /// <exception cref="LatticeSaturatedException">The saga stopped because the tree's storage layer is back-pressured or a transient storage fault failed a WAL append (<see cref="LatticeSaturatedException.SaturationSource"/> is <see cref="LatticeSaturationSource.AtomicWriteSaga"/>; a storage fault is the <see cref="LatticeSaturationSource.WalStorageFault"/> refusal in its inner-exception chain). The saga keeps its progress; back off and retry under the same operation id to resume it.</exception>
     [Orleans.Concurrency.AlwaysInterleave]
     Task SetManyAtomicAsync(List<KeyValuePair<string, byte[]>> entries, CancellationToken cancellationToken = default);
 
@@ -378,6 +384,7 @@ public interface ILattice : IGrainWithStringKey
     /// callbacks can never run, deadlocking every in-flight atomic write until
     /// the response timeout. Do not remove the attribute.
     /// </remarks>
+    /// <exception cref="LatticeSaturatedException">The saga stopped because the tree's storage layer is back-pressured or a transient storage fault failed a WAL append (<see cref="LatticeSaturatedException.SaturationSource"/> is <see cref="LatticeSaturationSource.AtomicWriteSaga"/>; a storage fault is the <see cref="LatticeSaturationSource.WalStorageFault"/> refusal in its inner-exception chain). The saga keeps its progress; back off and retry under the same operation id to resume it.</exception>
     [Orleans.Concurrency.AlwaysInterleave]
     Task SetManyAtomicAsync(List<KeyValuePair<string, byte[]>> entries, string operationId, CancellationToken cancellationToken = default);
 
@@ -421,6 +428,7 @@ public interface ILattice : IGrainWithStringKey
     /// callbacks can never run, deadlocking every in-flight atomic write until
     /// the response timeout. Do not remove the attribute.
     /// </remarks>
+    /// <exception cref="LatticeSaturatedException">The saga stopped because the tree's storage layer is back-pressured or a transient storage fault failed a WAL append (<see cref="LatticeSaturatedException.SaturationSource"/> is <see cref="LatticeSaturationSource.AtomicWriteSaga"/>; a storage fault is the <see cref="LatticeSaturationSource.WalStorageFault"/> refusal in its inner-exception chain). The saga keeps its progress; back off and retry under the same operation id to resume it.</exception>
     [Orleans.Concurrency.AlwaysInterleave]
     Task SetManyAtomicAsync(
         List<KeyValuePair<string, byte[]>> upserts,
@@ -487,6 +495,7 @@ public interface ILattice : IGrainWithStringKey
     Task<AtomicWriteOutcome> SetManyAtomicWhereAsync(List<KeyValuePair<string, byte[]>> entries, LatticePredicateNode predicate, string operationId, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes the value for <paramref name="key"/>. Returns <c>true</c> if it existed.</summary>
+    /// <exception cref="LatticeSaturatedException">The owning leaf's WAL replay did not finish within <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> (<see cref="LatticeSaturatedException.SaturationSource"/> <see cref="LatticeSaturationSource.ReplayPermitAdmission"/>, with the budget's <see cref="TimeoutException"/> inside), or the leaf refused the request while its replay is stalled. Nothing was applied; back off and retry.</exception>
     Task<bool> DeleteAsync(string key, CancellationToken cancellationToken = default);
 
     /// <summary>

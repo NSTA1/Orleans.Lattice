@@ -265,6 +265,40 @@ internal sealed class WalCommitLogWriter(
     }
 
     /// <summary>
+    /// The refusal a write caller receives when the writer's dispatch deadline
+    /// (<see cref="LatticeOptions.WalAppendDispatchTimeout"/>) gives up on a WAL shard call
+    /// (issue #6865). The call may still complete and its append land, so the outcome is
+    /// unknown: <see cref="LatticeSaturationSource.WalStorageFault"/>, with the deadline's
+    /// <see cref="TimeoutException"/> as the inner exception.
+    /// </summary>
+    internal static LatticeSaturatedException DispatchDeadlineRefusal(string treeId, TimeoutException deadline)
+    {
+        LatticeMetrics.RecordSaturationRefusal(treeId, LatticeSaturationSource.WalStorageFault);
+        return new LatticeSaturatedException(
+            $"{deadline.Message} The append's outcome is unknown: the WAL shard call may still complete. Back off, then retry; re-issuing the same write is safe for an idempotent write such as a set.",
+            treeId,
+            LatticeSaturationSource.WalStorageFault,
+            deadline);
+    }
+
+    /// <summary>
+    /// The refusal a write caller receives when the writer's per-partition admission
+    /// semaphore stays full past <see cref="LatticeOptions.WalAppendDispatchTimeout"/>
+    /// (issue #6865). Nothing was dispatched, so nothing was written:
+    /// <see cref="LatticeSaturationSource.WalAdmission"/>, with the admission deadline's
+    /// <see cref="TimeoutException"/> as the inner exception.
+    /// </summary>
+    internal static LatticeSaturatedException AdmissionTimeoutRefusal(string treeId, TimeoutException deadline)
+    {
+        LatticeMetrics.RecordSaturationRefusal(treeId, LatticeSaturationSource.WalAdmission);
+        return new LatticeSaturatedException(
+            $"{deadline.Message} The append was not dispatched, so nothing was written. Back off, then retry.",
+            treeId,
+            LatticeSaturationSource.WalAdmission,
+            deadline);
+    }
+
+    /// <summary>
     /// Returns true when the supplied exception is one of the shapes
     /// the provider-failure counter must exclude (so a cancellation
     /// event or a peer-silo / writer drain release never inflates
@@ -772,7 +806,7 @@ internal sealed class WalCommitLogWriter(
             {
                 System.Console.WriteLine($"[wal-admission-timeout] tree={stamped.TreeId} partition={partition} entries=1 cap={perTree.WalMaxPendingBatches} timeout={perTree.WalAppendDispatchTimeout}");
                 LatticeMetrics.WalAppendAdmissionTimeouts.Add(1, treeTagWriter, partitionTagWriter, tenantTagWriter);
-                throw;
+                throw AdmissionTimeoutRefusal(stamped.TreeId, ex);
             }
             // Surface the drain-release path as
             // LatticeShuttingDownException so caller-side detection
@@ -905,8 +939,8 @@ internal sealed class WalCommitLogWriter(
                     static _ => 1L,
                     static (_, prior) => prior + 1L);
                 pending.AdvanceTo(WalAppendStage.Failed);
-                throw new TimeoutException(
-                    $"WAL append dispatch to shard {partition} of tree '{stamped.TreeId}' exceeded the {dispatchTimeout} dispatch deadline ({nameof(LatticeOptions.WalAppendDispatchTimeout)}); the target WalShardGrain activation did not return within the deadline, indicating a wedged shard.");
+                throw DispatchDeadlineRefusal(stamped.TreeId, new TimeoutException(
+                    $"WAL append dispatch to shard {partition} of tree '{stamped.TreeId}' exceeded the {dispatchTimeout} dispatch deadline ({nameof(LatticeOptions.WalAppendDispatchTimeout)}); the target WalShardGrain activation did not return within the deadline, indicating a wedged shard."));
             }
             catch (Exception ex)
             {
@@ -1263,7 +1297,7 @@ internal sealed class WalCommitLogWriter(
             {
                 System.Console.WriteLine($"[wal-admission-timeout] tree={treeId} partition={partition} entries={entries.Count} cap={perTree.WalMaxPendingBatches} timeout={perTree.WalAppendDispatchTimeout}");
                 LatticeMetrics.WalAppendAdmissionTimeouts.Add(1, treeTag, partitionTag, tenantTag);
-                throw;
+                throw AdmissionTimeoutRefusal(treeId, ex);
             }
             // Surface the drain-release path as
             // LatticeShuttingDownException (see the single-entry
@@ -1351,8 +1385,8 @@ internal sealed class WalCommitLogWriter(
                         static _ => 1L,
                         static (_, prior) => prior + 1L);
                     pending.AdvanceTo(WalAppendStage.Failed);
-                    throw new TimeoutException(
-                        $"WAL append-batch dispatch to shard {partition} of tree '{treeId}' ({entries.Count} entries) exceeded the {dispatchTimeout} dispatch deadline ({nameof(LatticeOptions.WalAppendDispatchTimeout)}); the target WalShardGrain activation did not return within the deadline, indicating a wedged shard.");
+                    throw DispatchDeadlineRefusal(treeId, new TimeoutException(
+                        $"WAL append-batch dispatch to shard {partition} of tree '{treeId}' ({entries.Count} entries) exceeded the {dispatchTimeout} dispatch deadline ({nameof(LatticeOptions.WalAppendDispatchTimeout)}); the target WalShardGrain activation did not return within the deadline, indicating a wedged shard."));
                 }
                 catch (Exception ex)
                 {

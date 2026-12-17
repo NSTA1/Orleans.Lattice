@@ -593,6 +593,15 @@ internal sealed class LatticeDataApiGrpcService : LatticeDataApiGrpcServiceBase
             // generic server-fault catch that would otherwise mask it as Internal.
             throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
         }
+        catch (LatticeSaturatedException ex) when (ex.WriteOutcomeUnknown)
+        {
+            // A transient storage fault failed a write (#6863). Same retryable code as
+            // back-pressure, but the write reached the store and may have landed, so the
+            // detail must not claim it was refused.
+            throw new RpcException(new Status(
+                StatusCode.ResourceExhausted,
+                "A transient storage fault failed the write, so its outcome is unknown: it may have been applied. Retry after a short backoff; re-sending the same write is safe for an idempotent write such as a set."));
+        }
         catch (LatticeSaturatedException)
         {
             // The tree is WAL-saturated and shed the operation. Map to the

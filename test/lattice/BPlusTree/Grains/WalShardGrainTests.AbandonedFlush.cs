@@ -28,7 +28,7 @@ public partial class WalShardGrainTests
         await gate.OffsetGated.Task.WaitAsync(TimeSpan.FromSeconds(15));
         var acknowledged = await grain.AppendAsync(MakeEntry("k1"), CancellationToken.None);
         Assert.That(acknowledged, Is.EqualTo(1L), "the later window lands");
-        Assert.That(async () => await abandoned, Throws.TypeOf<TimeoutException>(), "the gated window is abandoned");
+        Assert.That(async () => await abandoned, ThrowsFlushDeadlineRefusal(), "the gated window is abandoned");
 
         // A cursor reader polls while the abandoned call is still outstanding.
         var page = await grain.ReadAsync(0L, 256, CancellationToken.None);
@@ -74,7 +74,7 @@ public partial class WalShardGrainTests
         var abandoned = grain.AppendAsync(MakeEntry("k0"), CancellationToken.None);
         await gate.OffsetGated.Task.WaitAsync(TimeSpan.FromSeconds(15));
         await grain.AppendAsync(MakeEntry("k1"), CancellationToken.None);
-        Assert.That(async () => await abandoned, Throws.TypeOf<TimeoutException>());
+        Assert.That(async () => await abandoned, ThrowsFlushDeadlineRefusal());
 
         Assert.That((await grain.ReadAsync(0L, 256, CancellationToken.None)).Entries, Is.Empty,
             "nothing above the abandoned offset is exposed while its call is outstanding");
@@ -115,7 +115,7 @@ public partial class WalShardGrainTests
         var abandoned = first.AppendAsync(MakeEntry("k0"), CancellationToken.None);
         await provider.OffsetGated.Task.WaitAsync(TimeSpan.FromSeconds(15));
         await first.AppendAsync(MakeEntry("k1"), CancellationToken.None);
-        Assert.That(async () => await abandoned, Throws.TypeOf<TimeoutException>());
+        Assert.That(async () => await abandoned, ThrowsFlushDeadlineRefusal());
 
         // A new activation of the same shard knows nothing of its predecessor's
         // outstanding call; it recovers its allocator past offset 1.
@@ -227,7 +227,7 @@ public partial class WalShardGrainTests
         provider.FailNextHighestRead();
         var abandoned = first.AppendAsync(MakeEntry("k0"), CancellationToken.None);
         await provider.OffsetGated.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.That(async () => await abandoned, Throws.TypeOf<TimeoutException>());
+        Assert.That(async () => await abandoned, ThrowsFlushDeadlineRefusal());
         Assert.That(provider.HighestReadFailed.Task.IsCompleted, Is.True, "the post-failure resync ran and failed");
 
         provider.Fail();
@@ -274,7 +274,7 @@ public partial class WalShardGrainTests
         var abandoned = first.AppendAsync(MakeEntry("k0"), CancellationToken.None);
         await provider.OffsetGated.Task.WaitAsync(TimeSpan.FromSeconds(15));
         await first.AppendAsync(MakeEntry("k1"), CancellationToken.None);
-        Assert.That(async () => await abandoned, Throws.TypeOf<TimeoutException>());
+        Assert.That(async () => await abandoned, ThrowsFlushDeadlineRefusal());
 
         var second = await CreateGrainAsync(provider, options);
         var refused = await second.QuiesceForMoveAsync(0, TimeSpan.FromMinutes(1), CancellationToken.None);
@@ -365,7 +365,7 @@ public partial class WalShardGrainTests
         Assert.That(await first.AppendAsync(MakeEntry("k0"), CancellationToken.None), Is.EqualTo(0L));
         var abandoned = first.AppendAsync(MakeEntry("k1"), CancellationToken.None);
         await provider.OffsetGated.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.That(async () => await abandoned, Throws.TypeOf<TimeoutException>());
+        Assert.That(async () => await abandoned, ThrowsFlushDeadlineRefusal());
 
         var second = await CreateGrainAsync(provider, options);
         var next = await second.AppendAsync(MakeEntry("k2"), CancellationToken.None);
@@ -404,7 +404,7 @@ public partial class WalShardGrainTests
         Assert.That(await first.AppendAsync(MakeEntry("k0"), CancellationToken.None), Is.EqualTo(0L));
         var abandoned = first.AppendAsync(MakeEntry("k1"), CancellationToken.None);
         await provider.OffsetGated.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.That(async () => await abandoned, Throws.TypeOf<TimeoutException>());
+        Assert.That(async () => await abandoned, ThrowsFlushDeadlineRefusal());
 
         provider.LandDuringNextHighestRead();
         var second = await CreateGrainAsync(provider, options);
