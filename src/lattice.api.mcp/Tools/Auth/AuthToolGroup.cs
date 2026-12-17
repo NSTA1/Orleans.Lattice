@@ -106,7 +106,7 @@ internal sealed class AuthToolGroup : ILatticeApiMcpToolGroup
         {
             // ----- Administration (destructive) -----
             tools.Add(DestructiveTool(services, AuthToolHandlers.UpsertGroupAsync, "lattice_auth_upsert_group", "Create or replace a group",
-                "Creates or replaces a group record (id and optional display name), returning the written record. "
+                "Creates or replaces a group record (id and optional display name), echoing back the submitted group; the stored record is not read back. "
                 + "Administrator-gated and destructive."));
             tools.Add(DestructiveTool(services, AuthToolHandlers.RemoveGroupAsync, "lattice_auth_remove_group", "Remove a group",
                 "Removes a group record by id. A no-op when no such group exists. Administrator-gated and destructive."));
@@ -117,7 +117,7 @@ internal sealed class AuthToolGroup : ILatticeApiMcpToolGroup
                 "Removes a membership edge. A no-op when the edge does not exist. Administrator-gated and destructive."));
             tools.Add(DestructiveTool(services, AuthToolHandlers.PutRuleAsync, "lattice_auth_put_rule", "Create or replace a rule",
                 "Creates or replaces an authorization rule granting or denying a set of operations over a keyspace "
-                + "scope to a user or group, returning the persisted rule. A Key or Prefix scope's keyOrPrefix may be "
+                + "scope to a user or group, echoing back the submitted rule; the stored rule is not read back. A Key or Prefix scope's keyOrPrefix may be "
                 + "subject-relative: {subject} (the caller's subject id) or {group:<prefix>} (each of the caller's groups "
                 + "starting with <prefix>, prefix stripped), each followed by a literal delimiter such as '/', so one rule "
                 + "grants every caller their own keys; e.g. Prefix 'images' '{subject}/'. Templates are rejected on "

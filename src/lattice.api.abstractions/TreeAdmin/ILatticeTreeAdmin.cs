@@ -532,10 +532,12 @@ public interface ILatticeTreeAdmin
 
     /// <summary>
     /// Restores every tree in the captured backup <b>set</b> identified by
-    /// <paramref name="setId"/> as a single unit, composing the cluster's
-    /// backup/restore engine. Each member tree is restored via an atomic
-    /// shadow-cutover; when any member is replicated the whole set flips together as
-    /// a coordinated all-or-nothing saga. Because the set spans multiple member
+    /// <paramref name="setId"/>, composing the cluster's backup/restore engine. Each
+    /// member tree is restored via an atomic shadow-cutover. When any member is
+    /// replicated the whole set flips together as one coordinated all-or-nothing saga;
+    /// otherwise the members are restored one at a time, each through its own
+    /// shadow-cutover, and a member already restored is not undone if a later member
+    /// fails. Because the set spans multiple member
     /// trees, this verb applies no facade-level whole-tree authorization of its own -
     /// the restore engine authorizes each member's <see cref="LatticeOperation.Restore"/>
     /// scope fail-closed. Re-running the same set restore converges to the same state.
@@ -1032,8 +1034,8 @@ public interface ILatticeTreeAdmin
     /// <returns>The view's status.</returns>
     /// <exception cref="ArgumentException"><paramref name="viewName"/> is <c>null</c> or empty.</exception>
     /// <exception cref="InvalidOperationException">The materialised-view subsystem is not enabled on this cluster.</exception>
-    /// <exception cref="KeyNotFoundException">No view named <paramref name="viewName"/> is registered (or its source cannot be resolved).</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to read the view's source tree.</exception>
+    /// <exception cref="KeyNotFoundException">No view named <paramref name="viewName"/> is registered and the caller holds the cluster-wide <see cref="LatticeOperation.Telemetry"/> grant.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller is not authorized to read the view's source tree, or no view named <paramref name="viewName"/> is registered and the caller lacks the cluster-wide <see cref="LatticeOperation.Telemetry"/> grant (the same denial either way, so absence is not disclosed).</exception>
     Task<TreeViewStatus> GetViewStatusAsync(
         string viewName,
         CancellationToken cancellationToken = default);
@@ -1044,7 +1046,10 @@ public interface ILatticeTreeAdmin
     /// generation, and removing its catalog entry and durable runtime registration -
     /// after resolving the view's source tree and authorizing whole-tree
     /// <see cref="LatticeOperation.Admin"/> over that source fail-closed. Idempotent for
-    /// an already-absent view. A view declared at startup through <c>AddLatticeViews</c>
+    /// an already-absent view when the caller holds the cluster-wide
+    /// <see cref="LatticeOperation.Telemetry"/> grant: the call returns without error.
+    /// A caller without that grant receives the same authorization denial for an
+    /// absent view as for a present one it may not administer. A view declared at startup through <c>AddLatticeViews</c>
     /// cannot be dropped at runtime (the declaration would re-create it on the next silo
     /// start) and is rejected.
     /// </summary>
@@ -1052,8 +1057,7 @@ public interface ILatticeTreeAdmin
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <exception cref="ArgumentException"><paramref name="viewName"/> is <c>null</c> or empty.</exception>
     /// <exception cref="InvalidOperationException">The materialised-view subsystem is not enabled on this cluster, or the view is declared at startup and cannot be dropped at runtime.</exception>
-    /// <exception cref="KeyNotFoundException">No view named <paramref name="viewName"/> is registered (or its source cannot be resolved).</exception>
-    /// <exception cref="LatticeAuthorizationDeniedException">The caller lacks the admin capability over the view's source tree.</exception>
+    /// <exception cref="LatticeAuthorizationDeniedException">The caller lacks the admin capability over the view's source tree, or no view named <paramref name="viewName"/> is registered and the caller lacks the cluster-wide <see cref="LatticeOperation.Telemetry"/> grant.</exception>
     Task DropViewAsync(
         string viewName,
         CancellationToken cancellationToken = default);
