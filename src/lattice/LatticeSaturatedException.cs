@@ -117,6 +117,21 @@ namespace Orleans.Lattice;
 ///   before retrying one that is not idempotent. A non-transient provider fault
 ///   is not translated. Reported as
 ///   <see cref="LatticeSaturationSource.WalStorageFault"/>.</description></item>
+///   <item><description>A WAL deadline that refused appends before they were
+///   handed to storage (issue #6865): the flush preflight deadline
+///   (<see cref="LatticeOptions.WalFlushPreflightTimeout"/>) or a drain whose
+///   <see cref="LatticeOptions.WalDrainBudget"/> ran out before the pending
+///   batch was dispatched. Nothing was written; the shard's own
+///   <see cref="TimeoutException"/> is the inner exception. Reported as
+///   <see cref="LatticeSaturationSource.WalShardRefusal"/>; a drain for host
+///   shutdown raises <see cref="LatticeShuttingDownException"/> instead. The
+///   WAL writer's own deadlines surface the same way: its admission deadline
+///   (<see cref="LatticeOptions.WalAppendDispatchTimeout"/> spent waiting for a
+///   free partition slot, nothing dispatched) as
+///   <see cref="LatticeSaturationSource.WalAdmission"/>, and its dispatch
+///   deadline (the WAL shard call outlived the same deadline, outcome unknown)
+///   as <see cref="LatticeSaturationSource.WalStorageFault"/>, each with the
+///   deadline's <see cref="TimeoutException"/> inside.</description></item>
 /// </list>
 /// <para>
 /// The typed slot lets callers that care about the saturation

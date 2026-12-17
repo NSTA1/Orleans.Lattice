@@ -66,8 +66,12 @@ failure_modes:
     response: "Treat it as a scaling or WAL placement investigation signal."
   - id: storage-fault
     signal: "Writes fail with LatticeSaturatedException whose SaturationSource is WalStorageFault, and orleans.lattice.saturation.refusals counts source=wal_storage_fault."
-    effect: "A transient storage fault (for example a 500 OperationTimedOut burst on Azure Table storage) failed WAL appends; each failed write's outcome is unknown and it may have been applied."
+    effect: "A transient storage fault (for example a 500 OperationTimedOut burst on Azure Table storage) or a WAL deadline (WalFlushTimeout, the deactivation drain, WalAppendDispatchTimeout) failed WAL appends whose calls were in flight; each failed write's outcome is unknown and it may have been applied."
     response: "Back off and retry idempotent writes; re-read before retrying a non-idempotent one. A sustained rate is a storage-account capacity signal, not a client tuning problem: raising BENCH_RESPONSE_TIMEOUT_SEC or ResponseTimeout does not help."
+  - id: shard-refusal
+    signal: "Writes fail with LatticeSaturatedException whose SaturationSource is WalShardRefusal (orleans.lattice.saturation.refusals source=wal_shard_refusal), or WalAdmission with a TimeoutException inner."
+    effect: "The WAL refused appends before dispatching them - a flush preflight outlived WalFlushPreflightTimeout, a drain budget ran out, or the writer's admission slot never freed within WalAppendDispatchTimeout - so they were not written (#6865)."
+    response: "Back off briefly and retry. Sustained preflight refusals point at a stalled activation scheduler; sustained admission refusals at a wedged downstream WAL shard."
   - id: unresolved-provider
     signal: "Audit reports a provider key this silo cannot resolve."
     effect: "WAL shards using that key fail closed."

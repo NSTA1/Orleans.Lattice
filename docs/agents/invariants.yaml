@@ -2347,6 +2347,8 @@ invariants:
       - "A WalStorageFault refusal is treated as proof that the write was not applied, and a non-idempotent write is re-issued blindly."
       - "A non-transient provider fault is translated into a retryable refusal."
       - "A flush abandoned at WalFlushTimeout reaches a write caller as a bare System.TimeoutException."
+      - "A WAL drain, flush-preflight, writer admission or writer dispatch deadline reaches a write caller as a bare System.TimeoutException (#6865)."
+      - "An append the WAL never handed to storage is reported as outcome unknown, or one whose call was in flight is reported as not written."
     detection_signals:
       - type: exception
         name: "LatticeSaturatedException"

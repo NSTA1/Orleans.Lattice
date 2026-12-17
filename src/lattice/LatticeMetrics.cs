@@ -10648,6 +10648,7 @@ public static class LatticeMetrics
             LatticeSaturationSource.SetManyEnvelope => "set_many_envelope",
             LatticeSaturationSource.TxRegistryCapacity => "tx_registry_capacity",
             LatticeSaturationSource.WalStorageFault => "wal_storage_fault",
+            LatticeSaturationSource.WalShardRefusal => "wal_shard_refusal",
             _ => throw new ArgumentOutOfRangeException(
                 nameof(source),
                 source,

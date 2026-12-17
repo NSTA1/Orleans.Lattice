@@ -224,7 +224,7 @@ public class WalCommitLogWriterProviderFailureTests
 
         Assert.That(
             async () => await writer.AppendAsync(MakeMutation()),
-            Throws.TypeOf<TimeoutException>()
+            WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault)
                 .With.Message.Contains(nameof(LatticeOptions.WalAppendDispatchTimeout)));
 
         // Dispatch-timeout counter increments by 1.

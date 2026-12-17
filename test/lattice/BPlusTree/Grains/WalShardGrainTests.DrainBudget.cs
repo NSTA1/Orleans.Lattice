@@ -247,7 +247,7 @@ public partial class WalShardGrainTests
         // The append's TCS must be faulted (the cooperative cancellation
         // path surfaces TimeoutException via the FlushAsync deadline
         // catch).
-        Assert.That(async () => await append, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await append, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
     }
 
     [Test]
@@ -297,7 +297,7 @@ public partial class WalShardGrainTests
 
         // The append's TCS must be faulted with TimeoutException; the
         // bench's FINAL accounting depends on this surface.
-        Assert.That(async () => await append, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await append, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
 
         // Counter and histogram must fire exactly once each, both
         // tagged with the affected (tree, shard).
@@ -375,7 +375,7 @@ public partial class WalShardGrainTests
 
         // The cooperative provider released the call via the drain-CTS
         // link; the append surfaces TimeoutException.
-        Assert.That(async () => await append, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await append, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
 
         // No force-fault: the chain drained naturally before any
         // budget arm could fire.
@@ -465,9 +465,9 @@ public partial class WalShardGrainTests
             .WaitAsync(TimeSpan.FromSeconds(5));
 
         // Every parked append must surface a TimeoutException.
-        Assert.That(async () => await t1, Throws.InstanceOf<TimeoutException>());
-        Assert.That(async () => await t2, Throws.InstanceOf<TimeoutException>());
-        Assert.That(async () => await t3, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await t1, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
+        Assert.That(async () => await t2, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
+        Assert.That(async () => await t3, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
 
         // The counter fires exactly once per drain (not per slot).
         Assert.That(capture.Count("orleans.lattice.wal.shard.drain.budget.expirations"), Is.EqualTo(1L),
@@ -519,8 +519,8 @@ public partial class WalShardGrainTests
 
         Assert.That(
             async () => await append,
-            Throws.InstanceOf<TimeoutException>()
-                .With.Message.Contains(nameof(LatticeOptions.WalDrainBudget)),
+            Throws.TypeOf<LatticeSaturatedException>()
+                .With.InnerException.Message.Contains(nameof(LatticeOptions.WalDrainBudget)),
             "the surfaced TimeoutException must name WalDrainBudget so operators can attribute the trip");
 
         provider.Released.TrySetResult();
@@ -566,7 +566,7 @@ public partial class WalShardGrainTests
             "the drain-CTS link must reach the in-flight provider call promptly; without the link the provider would only see cancellation when its individual WalFlushTimeout fires");
 
         await deactivate.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.That(async () => await append, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await append, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
     }
 
     /// <summary>

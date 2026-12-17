@@ -3852,7 +3852,7 @@
       "type": "LatticeSaturatedException",
       "grpc_status": "ResourceExhausted",
       "retryable": true,
-      "meaning": "Storage back-pressure: the store refused the call on purpose and nothing was applied. Retry after a short backoff (#5722, #5723). A LatticeSaturatedException whose SaturationSource (or an inner refusal's) is WalStorageFault (#6863) is different: a transient storage fault failed a write the store had been asked to make, so its outcome is unknown and it may have been applied; the gRPC detail then says so instead of 'refused'. Retry after a short backoff only when the write is idempotent, and re-read first otherwise.",
+      "meaning": "Storage back-pressure: the store refused the call on purpose and nothing was applied. Retry after a short backoff (#5722, #5723). A LatticeSaturatedException whose SaturationSource (or an inner refusal's) is WalStorageFault (#6863, #6865) is different: a transient storage fault, or a WAL deadline that gave up on an in-flight call, failed a write the store had been asked to make, so its outcome is unknown and it may have been applied; the gRPC detail then says so instead of 'refused'. Retry after a short backoff only when the write is idempotent, and re-read first otherwise.",
       "source": "src/lattice.api.tenantadmin.grpc/LatticeTenantAdminGrpcService.cs"
     },
     {

@@ -207,9 +207,9 @@ public partial class WalShardGrainTests
         // Every append's TCS must be terminal (faulted with
         // TimeoutException via the FlushAsync deadline catch). The
         // contract: no caller observes a hung TCS after the drain.
-        Assert.That(async () => await t1, Throws.InstanceOf<TimeoutException>());
-        Assert.That(async () => await t2, Throws.InstanceOf<TimeoutException>());
-        Assert.That(async () => await t3, Throws.InstanceOf<TimeoutException>());
+        Assert.That(async () => await t1, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
+        Assert.That(async () => await t2, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
+        Assert.That(async () => await t3, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
 
         // Open the gate so the abandoned provider tasks complete
         // cleanly (otherwise their parked _gate.Task.WaitAsync awaits

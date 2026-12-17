@@ -3691,7 +3691,12 @@ public class LatticeOptions
     /// (<c>WalCommitLogWriter</c>) will wait on a single outbound
     /// cross-grain <c>IWalShardGrain.AppendBatchAsync</c> /
     /// <c>AppendAsync</c> dispatch before abandoning the await and
-    /// surfacing a <see cref="TimeoutException"/> to the caller. The
+    /// surfacing a <see cref="LatticeSaturatedException"/> to the caller: source
+    /// <see cref="LatticeSaturationSource.WalStorageFault"/> when the shard call
+    /// outlived the deadline (it may still complete, so the outcome is unknown) and
+    /// <see cref="LatticeSaturationSource.WalAdmission"/> when the append waited the
+    /// deadline for a free admission slot (nothing dispatched), each with the
+    /// deadline's <see cref="TimeoutException"/> inside (issue #6865). The
     /// dispatch is the request-path RPC from the producer-facing
     /// writer into the per-shard WAL grain; it is the outermost
     /// observable seam on the write pipeline and was historically
@@ -3743,7 +3748,10 @@ public class LatticeOptions
     /// which has not yet been issued - and the chain saturates at
     /// <see cref="WalMaxPendingBatches"/> with no fault and no
     /// activation recycle. With the ceiling the parked preflight
-    /// faults cleanly as a <see cref="TimeoutException"/> routed
+    /// faults cleanly - callers receive a <see cref="LatticeSaturatedException"/>
+    /// with <see cref="LatticeSaturationSource.WalShardRefusal"/> (nothing was
+    /// written; <see cref="LatticeShuttingDownException"/> during a host shutdown)
+    /// carrying the deadline's <see cref="TimeoutException"/> (issue #6865) - routed
     /// through the normal failure handler, the slot drains, and the
     /// <see cref="Orleans.Lattice.LatticeMetrics.WalFlushPreflightTimeouts"/>
     /// counter attributes the trip to the affected
@@ -3784,8 +3792,13 @@ public class LatticeOptions
     /// deactivation indefinitely. With this budget the drain cancels
     /// every in-flight flush's cancellation token at entry, awaits the
     /// chain to settle naturally for up to <see cref="WalDrainBudget"/>,
-    /// and then force-faults any slot that has not unlinked with a
-    /// <see cref="TimeoutException"/>. The faulted slot's ack TCSs are
+    /// and then force-faults any slot that has not unlinked. Callers of a slot
+    /// whose provider call may still land receive a
+    /// <see cref="LatticeSaturatedException"/> with
+    /// <see cref="LatticeSaturationSource.WalStorageFault"/>; appends never handed
+    /// to the provider receive <see cref="LatticeSaturationSource.WalShardRefusal"/>,
+    /// or <see cref="LatticeShuttingDownException"/> during a host shutdown; each
+    /// carries the drain's <see cref="TimeoutException"/> (issue #6865). The faulted slot's ack TCSs are
     /// completed via the normal failure-handler path so callers parked
     /// on <c>AppendAsync</c> / <c>AppendBatchAsync</c> are released
     /// rather than parking through the rest of the host shutdown.

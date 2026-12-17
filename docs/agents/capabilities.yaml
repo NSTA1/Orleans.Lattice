@@ -3959,6 +3959,8 @@ capabilities:
         source: "docs/lattice/api.md"
       - statement: "A transient storage fault on a WAL append surfaces to the caller of every data-plane write (point, batch, atomic and view-maintained writes) as LatticeSaturatedException with SaturationSource WalStorageFault and the storage provider's exception as InnerException, never as a raw provider type such as TableTransactionFailedException or a bare System.TimeoutException; an atomic write carries it inside its AtomicWriteSaga refusal."
         source: "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource.WalStorageFault"
+      - statement: "Every WAL deadline that fails a write is a typed refusal classified by outcome (#6865): a flush, drain or writer-dispatch deadline that gave up on an in-flight call is WalStorageFault (outcome unknown); an append the WAL shard never handed to storage (WalFlushPreflightTimeout, drain budget) is WalShardRefusal (not written), or LatticeShuttingDownException on host shutdown; the writer's admission deadline is WalAdmission (not dispatched). Each carries the deadline's TimeoutException as InnerException."
+        source: "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource.WalShardRefusal"
     non_guarantees:
       - statement: "A WalStorageFault refusal does not mean the write was not applied: the outcome is unknown, because the provider had been asked to write and a timed-out request can still commit, so only an idempotent write is safe to re-issue blindly."
         source: "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource.WalStorageFault"

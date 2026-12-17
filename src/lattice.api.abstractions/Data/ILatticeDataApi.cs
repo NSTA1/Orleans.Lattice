@@ -42,7 +42,7 @@ public interface ILatticeDataApi
     /// <param name="key">The entry key to write.</param>
     /// <param name="value">The value bytes to store.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent).</exception>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent). With <see cref="LatticeSaturationSource.WalShardRefusal"/> the WAL refused the append before handing it to storage, so it was not written.</exception>
     Task SetAsync(string treeId, string key, byte[] value, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -132,7 +132,7 @@ public interface ILatticeDataApi
     /// <param name="treeId">Logical tree identifier.</param>
     /// <param name="upserts">The key / value pairs to write. An empty list is a no-op.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent).</exception>
+    /// <exception cref="LatticeSaturatedException">The write was refused because the tree's storage layer is back-pressured, or a transient storage fault failed its WAL append: <see cref="LatticeSaturatedException.SaturationSource"/> is then <see cref="LatticeSaturationSource.WalStorageFault"/>, the storage provider's exception is the <see cref="Exception.InnerException"/>, and the outcome is unknown - the write may have landed, so back off and retry it (a set is idempotent). With <see cref="LatticeSaturationSource.WalShardRefusal"/> the WAL refused the append before handing it to storage, so it was not written.</exception>
     Task SetManyAsync(
         string treeId,
         IReadOnlyList<DataEntry> upserts,

@@ -345,12 +345,15 @@ public class WalCommitLogWriterWedgeDiagnosticsTests
 
         // The next writer.AppendAsync must hit admission timeout
         // because the slot is held by our test code.
-        var ex = Assert.ThrowsAsync<TimeoutException>(async () =>
+        var ex = Assert.ThrowsAsync<LatticeSaturatedException>(async () =>
         {
             await writer.AppendAsync(MakeMutationFor(treeId, "presat-key"), CancellationToken.None)
                 .WaitAsync(TimeSpan.FromSeconds(3));
         });
         Assert.That(ex!.Message, Does.Contain("admission deadline"));
+        Assert.That(ex.SaturationSource, Is.EqualTo(LatticeSaturationSource.WalAdmission), "an admission timeout dispatched nothing (#6865)");
+        Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
+        Assert.That(ex.WriteOutcomeUnknown, Is.False);
 
         var admissionTimeouts = capture.Count("orleans.lattice.wal.writer.append.admission_timeouts");
         Assert.That(admissionTimeouts, Is.EqualTo(1L),

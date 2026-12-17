@@ -445,16 +445,21 @@ internal sealed partial class ShardRootGrain(
             : (ex is OrleansException or TimeoutException or IOException || IsRetriedStorageFault(ex)) && attempt < MaxRetries;
 
     /// <summary>
-    /// Whether <paramref name="ex"/> is a WAL storage-fault refusal (issue #6863)
-    /// whose provider fault this retry already covered before the WAL shard began
-    /// translating it: a <see cref="TimeoutException"/>, such as the issue #5810
-    /// phase-2 refusal, or an <see cref="IOException"/>. Translating the fault for
-    /// callers changes what they see, not how often the shard root retries it.
+    /// Whether <paramref name="ex"/> is a WAL storage-fault refusal (issue #6863) or a
+    /// refused-before-work WAL shard refusal (issue #6865) whose cause this retry already
+    /// covered before the WAL shard began translating it: a
+    /// <see cref="TimeoutException"/>, such as the issue #5810 phase-2 refusal, the flush,
+    /// drain or preflight deadline, or an <see cref="IOException"/>. Translating the fault for
+    /// callers changes what they see, not how often the shard root retries it. A host
+    /// shutdown is reported as <see cref="LatticeShuttingDownException"/> instead and is not
+    /// retried here, because the caller should abandon the silo.
     /// </summary>
-    private static bool IsRetriedStorageFault(Exception ex) =>
+    internal static bool IsRetriedStorageFault(Exception ex) =>
         ex is LatticeSaturatedException
         {
-            SaturationSource: LatticeSaturationSource.WalStorageFault,
+            SaturationSource: LatticeSaturationSource.WalStorageFault
+                or LatticeSaturationSource.WalShardRefusal
+                or LatticeSaturationSource.WalAdmission,
             InnerException: TimeoutException or IOException,
         };
 

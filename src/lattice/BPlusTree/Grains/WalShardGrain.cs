@@ -523,6 +523,7 @@ internal sealed partial class WalShardGrain(
         // continuation might read the token), and CancellationTokenSource.Token
         // throws ObjectDisposedException after Dispose. The CTS is a
         // small heap object the GC reclaims with the activation.
+        _deactivatingForShutdown = reason.ReasonCode == DeactivationReasonCode.ShuttingDown;
         _drainCts?.Cancel();
 
         await DrainInFlightAsync(Options.WalDrainBudget).ConfigureAwait(true);
@@ -653,19 +654,18 @@ internal sealed partial class WalShardGrain(
     /// </summary>
     private void ForceFaultRemainingSlotsForDrainBudgetExpiry(TimeSpan budget)
     {
-        // One shared exception instance for the drain-budget force-fault
-        // path: latches as _stickyFailure (so any append racing in on a
-        // future grain turn fails fast) AND faults every parked TCS so
-        // callers are released. Mirrors HandleFlushFailureAsync's
-        // single-exception pattern - separating "what the latch says"
-        // from "what callers see" would cost an extra allocation per
-        // drain expiration without any observable benefit; the
-        // exception message names both roles.
-        var ex = new TimeoutException(
+        // Issue #6865: the drain's own TimeoutException is the inner of what callers see,
+        // and the outcome decides the type. A slot still in flight with the provider may
+        // land, so its acks get a WalStorageFault refusal (outcome unknown); the pending
+        // batch and any append racing in on a later turn were never handed to the
+        // provider, so they get the refused-before-work refusal, which also latches.
+        var drainExpired = new TimeoutException(
             $"WAL deactivation drain for shard {_shardIndex} of tree '{_treeId}' "
             + $"exceeded the {budget} drain budget ({nameof(LatticeOptions.WalDrainBudget)}); "
             + "the in-flight chain was force-faulted so callers are released and the "
             + "activation can finish tearing down.");
+        Exception ex = NotDispatchedRefusal(0, 0, drainExpired);
+        LatticeSaturatedException? inFlightRefusal = null;
 
         List<InFlightFlush> abandoned;
         List<TaskCompletionSource<long>> stalePending;
@@ -727,12 +727,20 @@ internal sealed partial class WalShardGrain(
         LatticeMetrics.WalShardDrainBudgetForceFaultedSlots.Record(abandoned.Count, _treeTag, _shardTag, _tenantTag);
         Trace($"drain.budget.expired budget={budget} forceFaultedSlots={abandoned.Count}");
 
+        // Every abandoned slot's FlushAsync is still running and may yet issue or finish
+        // its provider call, so its outcome is unknown even when the call had not started.
+        if (abandoned.Count > 0)
+        {
+            inFlightRefusal = StorageFaultRefusal(
+                abandoned[0].StartOffset, abandoned[^1].EndOffsetExclusive, drainExpired);
+        }
+
         foreach (var slot in abandoned)
         {
             var acks = slot.Acks;
             for (var i = 0; i < acks.Count; i++)
             {
-                acks[i].TrySetException(ex);
+                acks[i].TrySetException(inFlightRefusal!);
             }
         }
         for (var i = 0; i < stalePending.Count; i++)
@@ -2514,6 +2522,11 @@ internal sealed partial class WalShardGrain(
         // call settles").
         await Task.Yield();
 
+        if (AfterFlushYieldForTesting is { } afterYield && preflightDeadline is not null)
+        {
+            await afterYield(preflightDeadline.Token).ConfigureAwait(true);
+        }
+
         // If the preflight CTS fired while the yield's continuation was
         // un-scheduled, surface a TimeoutException through the normal
         // failure handler so the slot drains and the chain recovers
@@ -2522,18 +2535,21 @@ internal sealed partial class WalShardGrain(
         // the outer catch/finally (HandleFlushFailureAsync + slot
         // removal + list recycling), preserving the existing failure
         // accounting and pool hygiene.
-        TimeoutException? preflightFailure = null;
+        Exception? preflightFailure = null;
         if (preflightDeadline is not null && preflightDeadline.IsCancellationRequested)
         {
             LatticeMetrics.WalFlushPreflightTimeouts.Add(1, _treeTag, _shardTag, _tenantTag);
-            preflightFailure = new TimeoutException(
+            // Issue #6865: no provider call was issued, so nothing was written; callers
+            // receive a refused-before-work refusal carrying the deadline, never a bare
+            // TimeoutException.
+            preflightFailure = NotDispatchedRefusal(node.Value.StartOffset, node.Value.EndOffsetExclusive, new TimeoutException(
                 $"WAL flush preflight for shard {_shardIndex} of tree '{_treeId}' "
                 + $"offsets [{node.Value.StartOffset},{node.Value.EndOffsetExclusive}) "
                 + $"exceeded the {preflightTimeout} preflight deadline "
                 + $"({nameof(LatticeOptions.WalFlushPreflightTimeout)}); the grain "
                 + $"scheduler did not resume the post-yield continuation in time, "
                 + $"indicating a paused activation (startup reshard / membership change, "
-                + $"non-cooperative scheduler work item, or mid-flush deactivation).");
+                + $"non-cooperative scheduler work item, or mid-flush deactivation)."));
             Trace($"flush.preflight.timeout [{node.Value.StartOffset},{node.Value.EndOffsetExclusive}) timeout={preflightTimeout}");
         }
 
@@ -2672,12 +2688,18 @@ internal sealed partial class WalShardGrain(
                     // only the flush-timer could have fired.
                     if (drainSnapshot is not null && drainSnapshot.IsCancellationRequested)
                     {
-                        throw new TimeoutException(
-                            $"WAL flush for shard {_shardIndex} of tree '{_treeId}' "
-                            + $"offsets [{slot.StartOffset},{slot.EndOffsetExclusive}) "
-                            + $"was cancelled by the per-activation deactivation drain "
-                            + $"({nameof(LatticeOptions.WalDrainBudget)}); the in-flight provider "
-                            + $"call observed cancellation at drain entry.", oce);
+                        // Issue #6865: the provider call was in flight when the drain
+                        // cancelled it, so it may still land; its outcome is unknown,
+                        // exactly as at the flush deadline below.
+                        throw StorageFaultRefusal(
+                            slot.StartOffset,
+                            slot.EndOffsetExclusive,
+                            new TimeoutException(
+                                $"WAL flush for shard {_shardIndex} of tree '{_treeId}' "
+                                + $"offsets [{slot.StartOffset},{slot.EndOffsetExclusive}) "
+                                + $"was cancelled by the per-activation deactivation drain "
+                                + $"({nameof(LatticeOptions.WalDrainBudget)}); the in-flight provider "
+                                + $"call observed cancellation at drain entry.", oce));
                     }
                     // Issue #6863: the provider call was in flight when the deadline
                     // gave up on it, so its write may yet land - the same unknown

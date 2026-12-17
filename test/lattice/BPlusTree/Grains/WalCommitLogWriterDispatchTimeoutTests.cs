@@ -135,7 +135,7 @@ public class WalCommitLogWriterDispatchTimeoutTests
 
         Assert.That(
             async () => await writer.AppendAsync(MakeMutation()),
-            Throws.TypeOf<TimeoutException>()
+            WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault)
                   .With.Message.Contains(nameof(LatticeOptions.WalAppendDispatchTimeout)));
 
         Assert.That(capture.Count("orleans.lattice.wal.append_dispatch.timeouts"), Is.EqualTo(1L),
@@ -201,7 +201,7 @@ public class WalCommitLogWriterDispatchTimeoutTests
 
         Assert.That(
             async () => await writer.AppendManyAsync(entries),
-            Throws.TypeOf<TimeoutException>()
+            WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault)
                   .With.Message.Contains(nameof(LatticeOptions.WalAppendDispatchTimeout)));
 
         Assert.That(capture.Count("orleans.lattice.wal.append_dispatch.timeouts"), Is.GreaterThanOrEqualTo(1L),
@@ -245,7 +245,7 @@ public class WalCommitLogWriterDispatchTimeoutTests
 
         Assert.That(
             async () => await writer.AppendAsync(MakeMutation()),
-            Throws.TypeOf<TimeoutException>());
+            WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
 
         // Locate the increment. The writer partition of the synthetic
         // mutation is deterministic for the configured tree id but
@@ -282,8 +282,8 @@ public class WalCommitLogWriterDispatchTimeoutTests
             WalAppendDispatchTimeout = TimeSpan.FromMilliseconds(50),
         });
 
-        Assert.That(async () => await writer.AppendAsync(MakeMutation("k1")), Throws.TypeOf<TimeoutException>());
-        Assert.That(async () => await writer.AppendAsync(MakeMutation("k1")), Throws.TypeOf<TimeoutException>());
+        Assert.That(async () => await writer.AppendAsync(MakeMutation("k1")), WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
+        Assert.That(async () => await writer.AppendAsync(MakeMutation("k1")), WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
 
         // Both dispatches with the same key land on the same partition
         // (deterministic hash on the same string). The slot count must

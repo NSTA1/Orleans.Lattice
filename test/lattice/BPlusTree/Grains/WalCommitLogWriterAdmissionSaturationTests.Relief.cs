@@ -201,7 +201,7 @@ public partial class WalCommitLogWriterAdmissionSaturationTests
             Task append = batch ? writer.AppendManyAsync([terminal]) : writer.AppendAsync(terminal);
             await Task.WhenAny(append, Task.Delay(TimeSpan.FromSeconds(5)));
             Assert.That(append.IsCompleted, Is.True, "a terminal still has a storage dispatch deadline");
-            Assert.ThrowsAsync<TimeoutException>(async () => await append);
+            Assert.That(async () => await append, WalDeadlineRefusal.From(LatticeSaturationSource.WalStorageFault));
             Assert.That(shard.ReceivedCalls().Count(call =>
                 call.GetMethodInfo().Name is nameof(IWalShardGrain.AppendAsync) or nameof(IWalShardGrain.AppendBatchAsync)),
                 Is.EqualTo(1), "the deadline must protect a real storage dispatch, not an admission park");
