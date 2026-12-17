@@ -135,7 +135,9 @@ internal sealed class ReplaySliceReader
     /// How long one coordinator read may take before it is given up with
     /// <see cref="ReplaySliceReadDeadlineExceededException"/> (issue #6007), or
     /// <see cref="TimeSpan.Zero"/> or <see cref="Timeout.InfiniteTimeSpan"/> for
-    /// none. Only a starvation drive passes one.
+    /// none. A starvation drive passes one (issue #6007), and so does the leaf's
+    /// activation and request-driven replay (issues #6447, #6026); the other
+    /// sites read unbounded.
     /// </param>
     internal ReplaySliceReader(
         ILeafReplayCoordinatorGrain coordinator,
@@ -264,7 +266,7 @@ internal sealed class ReplaySliceReader
             IReadOnlyList<CommitLogSliceEntry> slice;
             var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
 
-            // A starvation drive bounds each read below the cluster response
+            // A starvation drive or a leaf replay bounds each read below the cluster response
             // timeout (issue #6007), so a storage stall ends the read as a typed,
             // retryable fault instead of a raw TimeoutException. Cancelling it
             // only detaches this caller: the coordinator's fill runs on a token

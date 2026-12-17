@@ -757,6 +757,8 @@ public partial class BPlusLeafGrainTests
                 + "absent series rather than a measured zero");
             Assert.That(outcomes, Does.Contain("canceled"),
                 "the canceled arm must be primed at arming time, for the same reason");
+            Assert.That(outcomes, Does.Contain("slice_read_deadline"),
+                "the slice_read_deadline arm (issue #6026) must be primed at arming time, for the same reason");
         });
     }
 
