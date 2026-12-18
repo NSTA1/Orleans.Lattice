@@ -499,7 +499,7 @@ class CoverageShellTests(unittest.TestCase):
                 "project": "test/example/Example.Tests.csproj",
                 "shard": "unit", "tier": "deterministic", "filter": coverage.COVERAGE_FILTER,
             }]}),
-            "LEGS": json.dumps([{"id": "leg-1"}, {"id": "leg-2"}]),
+            "LEG_IDS": json.dumps(["leg-1", "leg-2"]),
         })
         workflows = self.root / ".github" / "workflows"
         workflows.mkdir(parents=True)
@@ -614,7 +614,7 @@ class CoverageShellTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
 
     def test_upload_rejects_an_empty_plan(self):
-        self.env["LEGS"] = "[]"
+        self.env["LEG_IDS"] = "[]"
         result = self.run_script("Verify all coverage legs are complete")
         self.assertNotEqual(0, result.returncode)
 

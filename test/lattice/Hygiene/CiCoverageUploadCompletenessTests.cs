@@ -76,11 +76,13 @@ public sealed class CiCoverageUploadCompletenessTests
                 .And.Contain("github.run_attempt")
                 .And.Contain("matrix.leg.id"));
             Assert.That(marker, Does.Contain("steps.test.outputs.complete == 'true'"));
-            Assert.That(verify, Does.Contain("needs.plan.outputs.legs")
-                .And.Contain(".[].id")
+            Assert.That(verify, Does.Contain("needs.plan.outputs.leg_ids")
+                .And.Contain("jq -r '.[]'")
                 .And.Contain("complete/${leg}")
                 .And.Contain("exit 1")
                 .And.Contain("complete=true"));
+            Assert.That(Step("Plan coverage shards"), Does.Contain("leg_ids=$(jq -c '[.[].id]' /tmp/coverage-matrix.json)"),
+                "the verify step's leg ids must be every planned coverage leg's id");
         });
     }
 
