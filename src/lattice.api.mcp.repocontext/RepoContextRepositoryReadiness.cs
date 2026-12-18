@@ -27,7 +27,11 @@ public sealed record RepoContextRepositoryReadiness
     /// <summary>Why ingest metadata could not be read, or null when it was read.</summary>
     public string? IngestReason { get; init; }
 
-    /// <summary>The last measured embedded-source count and its currency; an unknown count stays null. No refresh is scheduled.</summary>
+    /// <summary>
+    /// The embedded-source count and its currency, served by the same policy as
+    /// <c>repocontext_list_repos</c>; an unknown count stays null. When it is pending
+    /// for a repository with indexing state, one background refresh is started.
+    /// </summary>
     public RepoContextEmbeddedCount VectorCoverage { get; init; }
 
     /// <summary>The configured embedding space, or null on an intended keyword-only deployment.</summary>
@@ -54,6 +58,9 @@ public sealed record RepoContextRepositoryReadiness
     /// <summary>
     /// The most recent content-tree scan outcome: Serving for readable content,
     /// NothingRegistered for a completed empty scan, or Building for a fault or no observation.
+    /// On a memory-only host (source indexing off) with no observation it is
+    /// NothingRegistered with the reason <c>source_indexing_disabled</c>, because no
+    /// content tree is built there.
     /// It is not a new scan and does not attest all content or hydration paths.
     /// </summary>
     public RepoContextRetrievalReadinessPhase ContentPhase { get; init; }

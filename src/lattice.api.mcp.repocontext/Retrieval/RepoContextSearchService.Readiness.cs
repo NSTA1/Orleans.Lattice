@@ -4,6 +4,9 @@ namespace Orleans.Lattice.Api.Mcp.RepoContext;
 
 internal sealed partial class RepoContextSearchService
 {
+    /// <summary>The content reason reported on a memory-only host with no content observation.</summary>
+    internal const string SourceIndexingDisabledReason = "source_indexing_disabled";
+
     private readonly ConcurrentDictionary<string, RepositoryObservation> _repositoryObservations = new(StringComparer.Ordinal);
 
     private void ObserveRepository(string repoId, string path, string? reason)
@@ -39,7 +42,8 @@ internal sealed partial class RepoContextSearchService
     }
 
     internal RepoContextRepositoryReadiness DescribeReadiness(
-        string repoId, RepoIndexProgress? ingest, string? ingestReason, RepoContextEmbeddedCount coverage)
+        string repoId, RepoIndexProgress? ingest, string? ingestReason, RepoContextEmbeddedCount coverage,
+        bool sourceIndexing = true)
     {
         var space = _embeddingProvider?.Space;
         var index = space is null ? default : _index.DescribeReadiness(repoId, EmbeddingSpaceTag.FromSpace(space));
@@ -99,6 +103,18 @@ internal sealed partial class RepoContextSearchService
             phase = RepoContextRetrievalReadinessPhase.Serving;
         }
 
+        // A memory-only host (source indexing off) builds no content tree, so "not
+        // observed yet" is not a Building state there - no content will ever arrive
+        // (issue #6871). A real observation still wins: code records from an earlier
+        // run remain scannable, and a fault on them is worth reporting.
+        var contentPhase = observed.ContentPhase;
+        var contentReason = observed.ContentReason;
+        if (!sourceIndexing && observed.ContentAt is null)
+        {
+            contentPhase = RepoContextRetrievalReadinessPhase.NothingRegistered;
+            contentReason = SourceIndexingDisabledReason;
+        }
+
         return new RepoContextRepositoryReadiness
         {
             RepoId = repoId,
@@ -114,8 +130,8 @@ internal sealed partial class RepoContextSearchService
             BreakerProbeDueIn = index.ProbeDueIn,
             LastRetrievalPath = observed.Path,
             LastQueryAt = observed.QueryAt,
-            ContentPhase = observed.ContentPhase,
-            ContentReason = observed.ContentReason,
+            ContentPhase = contentPhase,
+            ContentReason = contentReason,
             ContentObservedAt = observed.ContentAt,
         };
     }

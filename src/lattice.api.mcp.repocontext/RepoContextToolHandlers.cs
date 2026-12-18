@@ -58,8 +58,14 @@ internal static class RepoContextToolHandlers
                 .LogWarning(ex, "Could not read ingest metadata for repository readiness of {RepoId}.", repoId);
             ingestReason = "ingest_metadata_unavailable:" + ex.GetType().Name;
         }
-        var coverage = context.Services!.GetRequiredService<RepoContextVectorWriter>().ReadEmbeddedCount(repoId);
-        var repository = ResolveSearchService(context).DescribeReadiness(repoId, ingest, ingestReason, coverage);
+        // One freshness policy with repocontext_list_repos (issue #6871): the same served
+        // value, and the same single-flight background refresh when it is pending. The
+        // refresh is started only for a repository with indexing state, so an arbitrary
+        // id supplied here never allocates a memo or a membership scan.
+        var coverage = context.Services!.GetRequiredService<RepoContextVectorWriter>()
+            .ServeEmbeddedCount(repoId, refreshIfPending: ingest is { Status: not RepoIndexStatus.None });
+        var sourceIndexing = context.Services!.GetService<RepoContextIndexingOptions>()?.SourceIndexing ?? true;
+        var repository = ResolveSearchService(context).DescribeReadiness(repoId, ingest, ingestReason, coverage, sourceIndexing);
         return new RepoContextHealthResult
         {
             Available = true,

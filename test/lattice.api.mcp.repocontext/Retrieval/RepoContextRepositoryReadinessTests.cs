@@ -211,6 +211,85 @@ public sealed class RepoContextRepositoryReadinessTests
     }
 
     [Test]
+    public async Task Health_and_list_repos_serve_one_vector_count_freshness_policy()
+    {
+        using var fixture = new Fixture();
+
+        // A pending count on an indexed repository: health starts the same
+        // single-flight refresh list_repos would, instead of leaving it pending
+        // until some other tool happens to be called (#6871).
+        var first = await fixture.HealthAsync("repo");
+        Assert.That(first.Repository!.VectorCoverage.Pending, Is.True);
+        if (fixture.Writer.PendingEmbeddedCountRefresh("repo") is { } refresh)
+        {
+            await refresh.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        var health = (await fixture.HealthAsync("repo")).Repository!.VectorCoverage;
+        var listed = await fixture.Writer.CountEmbeddedAsync("repo", CancellationToken.None);
+        Assert.Multiple(() =>
+        {
+            Assert.That(health.Count, Is.Zero);
+            Assert.That(health.Pending, Is.False);
+            Assert.That(health.AsOf, Is.Not.Null);
+            Assert.That(listed, Is.EqualTo(health),
+                "list_repos and health must report the same count, pending flag and timestamp.");
+        });
+    }
+
+    [Test]
+    public async Task Health_for_an_id_with_no_indexing_state_starts_no_count_refresh()
+    {
+        using var fixture = new Fixture();
+        fixture.Runner.GetProgressAsync("unknown").Returns(new RepoIndexProgress
+        {
+            RepoId = "unknown", Status = RepoIndexStatus.None, Phase = RepoIndexPhase.Pending,
+        });
+
+        var result = await fixture.HealthAsync("unknown");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Repository!.VectorCoverage.Count, Is.Null);
+            Assert.That(fixture.Writer.PendingEmbeddedCountRefresh("unknown"), Is.Null);
+            Assert.That(fixture.Writer.ReadEmbeddedCount("unknown").AsOf, Is.Null,
+                "An arbitrary id must not allocate a memo through a membership scan.");
+        });
+    }
+
+    [Test]
+    public async Task Health_on_a_memory_only_host_reports_content_as_not_applicable()
+    {
+        using var fixture = new Fixture(sourceIndexing: false);
+
+        var result = await fixture.HealthAsync("repo");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Repository!.ContentPhase, Is.EqualTo(RepoContextRetrievalReadinessPhase.NothingRegistered));
+            Assert.That(result.Repository.ContentReason, Is.EqualTo("source_indexing_disabled"));
+            Assert.That(result.Repository.ContentObservedAt, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task Health_on_a_memory_only_host_still_reports_an_observed_content_fault()
+    {
+        using var fixture = new Fixture(sourceIndexing: false);
+        fixture.Embedder.IsAvailableAsync(Arg.Any<CancellationToken>()).Returns(false);
+        fixture.Content.EntriesAsync().ReturnsForAnyArgs(_ => throw new IOException("test"));
+        await fixture.Search.SearchAsync("repo", "fault", 1, CancellationToken.None);
+
+        var result = await fixture.HealthAsync("repo");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Repository!.ContentPhase, Is.EqualTo(RepoContextRetrievalReadinessPhase.Building));
+            Assert.That(result.Repository.ContentReason, Is.EqualTo("content_scan_fault:IOException"));
+        });
+    }
+
+    [Test]
     public void Readiness_empty_and_keyword_only_cover_the_non_semantic_verdicts()
     {
         using var fixture = new Fixture();
@@ -274,6 +353,7 @@ public sealed class RepoContextRepositoryReadinessTests
         public RepoContextRetrievalLatencyReporter Latency { get; } = new();
         public ServiceProvider Services { get; }
         public RepoContextSearchService Search { get; }
+        public RepoContextVectorWriter Writer { get; }
         private readonly Serializer _serializer;
         private readonly ServiceProvider _serializerServices;
         private readonly IGrainFactory _grains = Substitute.For<IGrainFactory>();
@@ -281,7 +361,7 @@ public sealed class RepoContextRepositoryReadinessTests
         private readonly AnnRepoContextSemanticIndex _index;
         private readonly RepoContextRetrievalGuardReporter _guards;
 
-        public Fixture()
+        public Fixture(bool sourceIndexing = true)
         {
             var services = new ServiceCollection().AddSerializer().AddLogging();
             _serializerServices = services.BuildServiceProvider();
@@ -323,7 +403,9 @@ public sealed class RepoContextRepositoryReadinessTests
                 .Returns(Task.FromResult<IReadOnlyList<RepoContextVectorMatch>>(
                     [new("vector", RepoContextKeys.File("repo", "item.cs"), 1)]));
             Search = CreateSearch(Embedder);
-            services.AddSingleton(Host).AddSingleton(Search).AddSingleton(writer).AddSingleton(runner);
+            Writer = writer;
+            services.AddSingleton(Host).AddSingleton(Search).AddSingleton(writer).AddSingleton(runner)
+                .AddSingleton(new RepoContextIndexingOptions { SourceIndexing = sourceIndexing });
             Services = services.BuildServiceProvider();
         }
 
