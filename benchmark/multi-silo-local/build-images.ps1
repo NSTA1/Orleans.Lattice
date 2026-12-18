@@ -56,7 +56,7 @@ foreach ($app in $apps) {
 
 docker image inspect lattice-msl-netem:local *> $null
 if ($LASTEXITCODE -ne 0) {
-	docker build -q -f (Join-Path $PSScriptRoot 'netem.Dockerfile') -t lattice-msl-netem:local $PSScriptRoot | Out-Null
+	docker build -q -t lattice-msl-netem:local (Join-Path $PSScriptRoot 'netem') | Out-Null
 	if ($LASTEXITCODE -ne 0) { throw 'docker build failed for lattice-msl-netem:local.' }
 	Write-Host '[build] lattice-msl-netem:local' -ForegroundColor Green
 }
