@@ -312,7 +312,17 @@ internal sealed partial class ShardRootGrain
                 budget.RecordLeafVisited();
                 if (!await TryCompletePendingReclaimAsync(prevId, prevProbe, path, clearedPendingLeaves))
                 {
-                    pendingReclaimBlocked = true;
+                    // A marker leaf quarantined rowless (issue #6893) parks the
+                    // cursor at the head, exactly as a rowless successor does.
+                    if (RowlessLeaves.IsQuarantined(TreeId, prevProbe.PendingReclaimSuccessorId!.Value))
+                    {
+                        rowlessSuccessor = true;
+                    }
+                    else
+                    {
+                        pendingReclaimBlocked = true;
+                    }
+
                     break;
                 }
 
@@ -1055,8 +1065,45 @@ internal sealed partial class ShardRootGrain
         if (predecessorProbe.PendingReclaimSuccessorId is not { } retiredLeafId)
             return true;
 
+        if (RowlessLeaves.IsQuarantined(TreeId, retiredLeafId))
+            return false;
+
         var retiredLeaf = ResolveLeafGrain(retiredLeafId);
-        var retiredProbe = await retiredLeaf.GetReclaimProbeAsync();
+        LeafReclaimProbe retiredProbe;
+        try
+        {
+            retiredProbe = await retiredLeaf.GetReclaimProbeAsync();
+            RowlessLeaves.Release(TreeId, retiredLeafId);
+        }
+        catch (LeafStateRowLostException ex)
+        {
+            // Issue #6893. The fold clears the leaf's grain state before it
+            // completes this marker, and a cleared leaf has no row of any kind,
+            // so a fresh activation of it fails closed (issue #4654) rather than
+            // answering with no range. That is the expected state of a fold
+            // interrupted after its clear, and it must not fail every later pass.
+            // It is accepted as cleared only for the leaf this marker names, and
+            // only when routing corroborates that the fold committed; otherwise
+            // the leaf may be one whose row was lost while it is still routed,
+            // and it is quarantined rather than written off.
+            if (!await IsFoldedOutOfRoutingAsync(predecessorId, predecessorProbe, retiredLeafId))
+            {
+                QuarantineRowlessMarkerLeaf(predecessorId, retiredLeafId, ex);
+                return false;
+            }
+
+            logger.LogInformation(
+                "Shard {ShardIndex} of tree '{TreeId}' found leaf {LeafId}, named by predecessor {PrevLeaf}'s pending "
+                + "reclaim marker, already cleared: the predecessor owns its range and routing no longer reaches it, so "
+                + "the interrupted fold is completed (issue #6893).",
+                MyShardIndex,
+                TreeId,
+                retiredLeafId,
+                predecessorId);
+
+            // A cleared leaf has no range left to descend on.
+            retiredProbe = default;
+        }
 
         // A successfully cleared grain has no range left to descend on; its
         // routing retirement necessarily completed before the clear. Otherwise
@@ -1114,6 +1161,99 @@ internal sealed partial class ShardRootGrain
         await ResolveLeafGrain(predecessorId).CompletePendingReclaimAsync(retiredLeafId);
         _leafGrains.TryRemove(retiredLeafId, out _);
         return true;
+    }
+
+    /// <summary>
+    /// Whether routing corroborates that a fold of <paramref name="retiredLeafId"/>
+    /// into <paramref name="predecessorId"/> committed and retired its route
+    /// (issue #6893): the predecessor no longer points at the leaf, and a fresh
+    /// descent on the predecessor's own low bound lands on the predecessor
+    /// through routing entries that send the WHOLE of its declared range to it.
+    /// <para>
+    /// The predecessor's compare-and-swap widened it onto the folded leaf's range
+    /// in the same persist that wrote the marker, so the folded range lies inside
+    /// the predecessor's declared range. A routing entry still naming the folded
+    /// leaf would carry a separator inside that range, which would bound the
+    /// predecessor's routed range below its declared high bound. Each node's own
+    /// declared high bound bounds it too, so a node mid-division is never read as
+    /// routing a range it is handing to its right half. The tables are fetched
+    /// fresh rather than from this activation's cache: this is a rare recovery
+    /// decision and a stale table is the one thing that could mislead it.
+    /// </para>
+    /// </summary>
+    private async Task<bool> IsFoldedOutOfRoutingAsync(
+        GrainId predecessorId,
+        LeafReclaimProbe predecessorProbe,
+        GrainId retiredLeafId)
+    {
+        if (predecessorProbe.NextSibling == retiredLeafId) return false;
+        if (state.State.RootNodeId is not { } nodeId) return false;
+        if (state.State.RootIsLeaf) return nodeId == predecessorId;
+
+        var key = predecessorProbe.LowKeyInclusive ?? string.Empty;
+        string? routedHigh = null;
+        var routedHighBounded = false;
+
+        for (var level = 0; level < MaxTreeDescentLevels; level++)
+        {
+            var table = await ResolveInternalGrain(nodeId).GetRoutingTableAsync();
+            var separators = table.SeparatorKeys;
+            var index = 0;
+            for (var i = separators.Length - 1; i >= 0; i--)
+            {
+                if (separators[i] is not { } separator || string.CompareOrdinal(key, separator) >= 0)
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            if (index + 1 < separators.Length) Tighten(separators[index + 1]);
+            if (table.HighKeyExclusive is { } nodeHigh) Tighten(nodeHigh);
+
+            nodeId = table.ChildIds[index];
+            if (table.ChildrenAreLeaves)
+            {
+                if (nodeId != predecessorId) return false;
+                if (!routedHighBounded) return true;
+                return predecessorProbe.HighKeyExclusive is { } declaredHigh
+                    && string.CompareOrdinal(routedHigh, declaredHigh) >= 0;
+            }
+        }
+
+        return false;
+
+        void Tighten(string? bound)
+        {
+            if (bound is null) return;
+            if (!routedHighBounded || string.CompareOrdinal(bound, routedHigh) < 0)
+            {
+                routedHigh = bound;
+                routedHighBounded = true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Quarantines a rowless leaf named by a pending-reclaim marker whose fold
+    /// routing does not corroborate (issue #6893), counting it and warning once.
+    /// The marker is kept: it is the only durable record of the obligation.
+    /// </summary>
+    private void QuarantineRowlessMarkerLeaf(GrainId predecessorId, GrainId leafId, LeafStateRowLostException fault)
+    {
+        if (RowlessLeaves.Quarantine(TreeId, MetricTreeId, MyShardIndex, leafId))
+        {
+            logger.LogWarning(
+                fault,
+                "Leaf {LeafId} of shard {ShardIndex} of tree '{TreeId}' is named by predecessor {PrevLeaf}'s pending "
+                + "reclaim marker but has no state row, and routing does not show the fold retired it, so the empty-leaf "
+                + "reclaim walk quarantined it and kept the marker: maintenance skips it, with backoff, until it is seen "
+                + "with a row again. Reads and writes routed to it still fail closed (issues #6875, #6893).",
+                leafId,
+                MyShardIndex,
+                TreeId,
+                predecessorId);
+        }
     }
 
     /// <summary>
