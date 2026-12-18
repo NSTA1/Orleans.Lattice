@@ -10,6 +10,10 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ## Unreleased
 
+### Fixed
+
+- **RepoContext - Status tools stop misleading on memory-only hosts.** `index_status` drops a past reset's counters, `list_repos` and `health` agree on vector-count freshness, and `health` reports content as not applicable with source indexing off. ([#6871](https://github.com/NSTA1/Orleans.Lattice/issues/6871)) (`Orleans.Lattice.Api.Mcp.RepoContext`)
+
 ## Released
 
 ## [2026-12-18]

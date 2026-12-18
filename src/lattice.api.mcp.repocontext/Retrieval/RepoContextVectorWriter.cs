@@ -1954,29 +1954,47 @@ internal sealed class RepoContextVectorWriter
         ArgumentNullException.ThrowIfNull(repoId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Capture the generation BEFORE deciding, exactly as the candidate cache does,
-        // so a membership write that landed since the memo was stamped is observed as a
-        // miss rather than served as exact.
-        var generation = _cache.CaptureGeneration(repoId);
-        var carried = _countMemo.TryGetValue(repoId, out var memo) ? memo : (EmbeddedCountMemo?)null;
-        if (carried is { } current && current.Generation == generation)
+        // The existing Task result carries the larger timestamped struct (112 B on
+        // x64). ServeEmbeddedCount is the allocation-free seam the health tool uses.
+        return Task.FromResult(ServeEmbeddedCount(repoId, refreshIfPending: true));
+    }
+
+    /// <summary>
+    /// The single freshness policy behind every surface that reports the embedded-source
+    /// count - <c>repocontext_list_repos</c> and <c>repocontext_health {repoId}</c>
+    /// (issue #6871). The memo is compared with the membership generation once, the
+    /// served value states its own currency, and when it is pending at most one
+    /// background refresh is started. The value is read BEFORE the refresh is
+    /// scheduled, so a refresh that happens to finish in between cannot make the answer
+    /// depend on scheduling luck. Two surfaces asked at the same moment therefore give
+    /// the same count, flag, and timestamp, and neither leaves a stale count pending
+    /// forever because only the other one schedules refreshes.
+    /// </summary>
+    /// <param name="repoId">The repository whose count to serve.</param>
+    /// <param name="refreshIfPending">
+    /// Whether to start a background refresh when the served value is pending. A caller
+    /// that cannot vouch the repository exists (an arbitrary id supplied to a diagnostic)
+    /// passes <see langword="false"/> so an unknown id never allocates a memo or a scan.
+    /// </param>
+    /// <returns>The served count and whether a refresh is outstanding.</returns>
+    internal RepoContextEmbeddedCount ServeEmbeddedCount(string repoId, bool refreshIfPending)
+    {
+        var served = ReadEmbeddedCount(repoId);
+        if (served.Pending && refreshIfPending)
         {
-            // The existing Task result carries the larger timestamped struct (112 B
-            // on x64). ReadEmbeddedCount is the allocation-free passive-read seam.
-            return Task.FromResult(RepoContextEmbeddedCount.Exact(current.Count) with { AsOf = current.AsOf });
+            StartEmbeddedCountRefresh(repoId);
         }
 
-        // Read the memo before scheduling, not after: a refresh that happened to finish
-        // in between would otherwise make the answer depend on scheduling luck, and a
-        // count whose staleness is stated is worth more than one that is occasionally,
-        // unpredictably fresher.
-        StartEmbeddedCountRefresh(repoId);
-        return Task.FromResult(RepoContextEmbeddedCount.PendingRefresh(carried?.Count) with { AsOf = carried?.AsOf });
+        return served;
     }
 
     /// <summary>Reads the existing count memo without starting a membership scan.</summary>
     internal RepoContextEmbeddedCount ReadEmbeddedCount(string repoId)
     {
+        // Read the generation BEFORE deciding, exactly as the candidate cache does, so
+        // a membership write that landed since the memo was stamped is observed as a
+        // miss rather than served as exact. The read does not create a cache entry; the
+        // refresh scan creates one when it captures its own generation.
         var generation = _cache.ReadGeneration(repoId);
         return _countMemo.TryGetValue(repoId, out var memo)
             ? new RepoContextEmbeddedCount { Count = memo.Count, Pending = memo.Generation != generation, AsOf = memo.AsOf }
