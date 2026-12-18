@@ -225,6 +225,32 @@ public sealed class RepoContextMemoryWatchTests
     }
 
     [Test]
+    public async Task A_retirement_marker_is_carried_forward_so_the_token_stays_spent()
+    {
+        var previous = new RepoContextMemoryObservation(
+            Observed,
+            RepoContextMemoryOutcome.Completed,
+            NineGiB,
+            5_000,
+            0,
+            null,
+            null)
+        {
+            RetiredAtLimitBytes = NineGiB,
+        };
+
+        using var watch = CreateWatch(() => Ceiling(NineGiB, 5_000), previous);
+
+        await watch.StartAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_written[0].RetiredAtLimitBytes, Is.EqualTo(NineGiB));
+            Assert.That(_written[0].ExhaustedAtLimitBytes, Is.Null);
+        });
+    }
+
+    [Test]
     public async Task A_failing_write_does_not_throw()
     {
         // Failing to record a diagnostic must never become a failure to run. This is

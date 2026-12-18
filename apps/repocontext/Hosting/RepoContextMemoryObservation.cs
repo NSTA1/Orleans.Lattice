@@ -133,6 +133,19 @@ public readonly record struct RepoContextMemoryObservation(
         : null;
 
     /// <summary>
+    /// The recorded exhaustion ceiling an operator explicitly retired through
+    /// <see cref="RepoContextMemoryAdmission.RetireEvidenceKey"/>, or
+    /// <see langword="null"/> when no evidence has been retired (issue #6873).
+    /// </summary>
+    /// <remarks>
+    /// Carried forward on every write so a retirement token is spent exactly once: a
+    /// setting left in place after it has done its work cannot silently retire a
+    /// later exhaustion recorded at the same ceiling, because this marker already
+    /// names that value.
+    /// </remarks>
+    public long? RetiredAtLimitBytes { get; init; }
+
+    /// <summary>
     /// Carries the ever-worst exhaustion ceiling forward across a write, so that
     /// evidence recorded under one grant is not erased by a later run under a
     /// different one.

@@ -175,6 +175,127 @@ public static class RepoContextMemoryAdmission
     public const string OverrideKey = "LATTICE_REPOCONTEXT_HEAP_ADMISSION_OVERRIDE";
 
     /// <summary>
+    /// The environment variable that permanently retires recorded exhaustion evidence,
+    /// whose value must be the exact recorded exhaustion ceiling in bytes being retired
+    /// (issue #6873).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Why the override is not enough.</b> <see cref="OverrideKey"/> disbelieves the
+    /// evidence on every start but never removes it, so a deployment whose workload has
+    /// genuinely changed - a host that exhausted while indexing a large corpus and now
+    /// runs memory-only at a fraction of its grant - had to carry the override for ever,
+    /// or raise a grant the workload no longer needs.
+    /// </para>
+    /// <para>
+    /// <b>The same exact-match discipline, for the same reasons.</b> The value is the
+    /// recorded byte count, not a boolean, so it cannot be set by accident and it forces
+    /// the operator to have read the evidence being retired. Any other value - including
+    /// <c>true</c>, a near miss, or a figure that no longer matches because a larger
+    /// exhaustion has since been recorded - is declined, logged, and the evidence kept.
+    /// </para>
+    /// <para>
+    /// <b>One-shot.</b> A retirement removes the recorded ceiling and marks it in the
+    /// history (<see cref="RepoContextMemoryObservation.RetiredAtLimitBytes"/>), which is
+    /// carried forward on every later write. A setting left in place afterwards is inert:
+    /// it cannot retire a later exhaustion recorded at the same ceiling, because that
+    /// token is already spent. Evidence is never expired on a timer; it is retired only
+    /// by this deliberate act, which is logged at warning with both the figure retired
+    /// and the reason.
+    /// </para>
+    /// </remarks>
+    public const string RetireEvidenceKey = "LATTICE_REPOCONTEXT_HEAP_EVIDENCE_RETIRE";
+
+    /// <summary>
+    /// Applies an operator's request to retire recorded exhaustion evidence. Call before
+    /// <see cref="Evaluate"/> and evaluate against
+    /// <see cref="RepoContextMemoryEvidenceRetirement.Effective"/>.
+    /// </summary>
+    /// <param name="previous">The last recorded run, or <see langword="null"/>.</param>
+    /// <param name="retireValue">
+    /// The raw value of <see cref="RetireEvidenceKey"/>, or <see langword="null"/>.
+    /// </param>
+    /// <returns>
+    /// The retirement result. Unless the value names the recorded ceiling exactly and the
+    /// token has not already been spent, <see cref="RepoContextMemoryEvidenceRetirement.Effective"/>
+    /// is <paramref name="previous"/> unchanged, so the refusal it would produce stands.
+    /// </returns>
+    public static RepoContextMemoryEvidenceRetirement RetireEvidence(
+        RepoContextMemoryObservation? previous,
+        string? retireValue)
+    {
+        if (string.IsNullOrWhiteSpace(retireValue))
+        {
+            return new RepoContextMemoryEvidenceRetirement(
+                RepoContextMemoryRetirementOutcome.NotRequested, previous, null, null);
+        }
+
+        var parsed = TryParseBytes(retireValue, out var declared);
+        var exhaustedAt = previous?.ExhaustedAtLimitBytes;
+        var alreadyRetired = previous?.RetiredAtLimitBytes;
+
+        if (exhaustedAt is not { } recorded)
+        {
+            var spent = parsed && alreadyRetired == declared
+                ? $" Recorded exhaustion evidence at {Bytes(declared)} was already retired by an earlier start."
+                : string.Empty;
+            return Declined(
+                previous,
+                $"Heap evidence retirement not applied: {RetireEvidenceKey} is set to '{retireValue.Trim()}', "
+                    + "but no recorded managed-heap exhaustion is on record to retire." + spent
+                    + $" The setting is inert; remove {RetireEvidenceKey}.");
+        }
+
+        if (!parsed || declared != recorded)
+        {
+            return Declined(
+                previous,
+                $"Heap evidence retirement DECLINED: {RetireEvidenceKey} is set to '{retireValue.Trim()}', "
+                    + $"which does not name the recorded exhaustion ceiling of {Bytes(recorded)} exactly. "
+                    + "The evidence is kept and admission is unchanged. To retire it, the value must be "
+                    + $"{recorded.ToString(CultureInfo.InvariantCulture)}.");
+        }
+
+        if (alreadyRetired == recorded)
+        {
+            // The token names a ceiling that was retired before and has since been
+            // exhausted again. That is new evidence recorded after the retirement, and
+            // a lingering setting must not erase it silently.
+            return Declined(
+                previous,
+                $"Heap evidence retirement DECLINED: {RetireEvidenceKey}={recorded.ToString(CultureInfo.InvariantCulture)} "
+                    + "was already spent on an earlier retirement of this ceiling, and this deployment has "
+                    + "since run out of managed heap at that ceiling again. That is new evidence and it is "
+                    + $"kept. Raise the grant, or set {OverrideKey} to start against it; remove "
+                    + $"{RetireEvidenceKey}.");
+        }
+
+        var effective = previous!.Value with
+        {
+            ExhaustedAtLimitBytes = null,
+            OverriddenAtLimitBytes = null,
+            RetiredAtLimitBytes = recorded,
+        };
+
+        return new RepoContextMemoryEvidenceRetirement(
+            RepoContextMemoryRetirementOutcome.Retired,
+            effective,
+            recorded,
+            $"HEAP EVIDENCE RETIRED. {RetireEvidenceKey} names the recorded exhaustion ceiling of "
+                + $"{Bytes(recorded)} exactly, so that evidence has been retired at the operator's request "
+                + "because it no longer describes this deployment's workload. Startup admission now has no "
+                + "recorded exhaustion to refuse on, as on a fresh host, and "
+                + $"{OverrideKey} is no longer needed. The retirement is recorded in the heap history and is "
+                + $"one-shot: remove {RetireEvidenceKey}. Any exhaustion recorded from now on is new "
+                + "evidence and will refuse again.");
+
+        static RepoContextMemoryEvidenceRetirement Declined(
+            RepoContextMemoryObservation? previous,
+            string message) =>
+            new(RepoContextMemoryRetirementOutcome.Declined, previous, null, message);
+    }
+
+    /// <summary>
     /// Decides whether to admit the process at the ceiling it has been granted.
     /// </summary>
     /// <param name="grantedLimitBytes">
@@ -247,7 +368,9 @@ public static class RepoContextMemoryAdmission
                     + "container's memory grant. If this refusal is wrong - most likely because the "
                     + "indexed corpus has shrunk since the exhaustion was recorded, which this check "
                     + $"cannot see - set {OverrideKey}={exhaustedAt.ToString(CultureInfo.InvariantCulture)} "
-                    + "to start anyway.",
+                    + "to start anyway. If the recorded exhaustion no longer describes this workload at "
+                    + $"all, set {RetireEvidenceKey}={exhaustedAt.ToString(CultureInfo.InvariantCulture)} "
+                    + "once instead, to retire the evidence rather than disbelieve it on every start.",
                 null);
         }
 
@@ -293,20 +416,17 @@ public static class RepoContextMemoryAdmission
             null);
     }
 
-    private static bool TryParseOverride(string? overrideValue, long exhaustedAt)
-    {
-        if (string.IsNullOrWhiteSpace(overrideValue))
-        {
-            return false;
-        }
+    private static bool TryParseOverride(string? overrideValue, long exhaustedAt) =>
+        !string.IsNullOrWhiteSpace(overrideValue)
+        && TryParseBytes(overrideValue, out var declared)
+        && declared == exhaustedAt;
 
-        return long.TryParse(
-                overrideValue.Trim(),
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture,
-                out var declared)
-            && declared == exhaustedAt;
-    }
+    private static bool TryParseBytes(string value, out long bytes) =>
+        long.TryParse(
+            value.Trim(),
+            NumberStyles.Integer,
+            CultureInfo.InvariantCulture,
+            out bytes);
 
     private static string Occupancy(RepoContextMemoryObservation record) =>
         record.PeakOccupancyRatio is { } ratio
