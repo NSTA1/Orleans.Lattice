@@ -4427,6 +4427,21 @@ internal sealed class LatticeWalGcScheduler(
                         await ReportFloorHolderRepairAbandonedAsync(
                             treeId, consumerId, budget, stoppingToken).ConfigureAwait(false);
                     }
+                    else if (await TryReadTrimmedThroughPartitionAsync(treeId, consumerId, stoppingToken)
+                        .ConfigureAwait(false) is { } trimmedThrough)
+                    {
+                        // Issue #6877: a capture that completes cannot help a leaf
+                        // with nothing left to replay, so name the partition rather
+                        // than sending the operator after the capture path.
+                        logger.LogWarning(
+                            "WAL GC gave up reactivating consumer {Consumer} on tree {Tree} after {Attempts} attempts; it is still blocking the cursor floor, so the block is not clearable by activation alone and the WAL stays retained. Its WAL partition {Partition} is trimmed through (head {Head}, no entries retained), so the leaf has nothing left to replay there and its snapshot capture is not what is missing: a leaf that never checkpointed a trimmed-through partition keeps the (Zero, -1) block pin until its replay seeds that partition's checkpoint at the trim floor, which needs the partition's WAL shard to report a trusted trim watermark (issue #6877). The sweep will try again after {Backoff}.",
+                            consumerId,
+                            treeId,
+                            budget.Attempts,
+                            trimmedThrough.Partition,
+                            trimmedThrough.Head,
+                            RearmBackoff(budget.Cycles));
+                    }
                     else
                     {
                         logger.LogWarning(
@@ -4959,6 +4974,47 @@ internal sealed class LatticeWalGcScheduler(
             consumerId,
             offset is { } value ? value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "unknown",
             partition);
+    }
+
+    /// <summary>
+    /// Reads whether the WAL partition <paramref name="consumerId"/> pins is
+    /// trimmed through - assigned at least one offset, retaining none - for the
+    /// give-up warning of issue #6877, or <see langword="null"/> when it is not,
+    /// when the id names no partition, or when the read faults.
+    /// </summary>
+    /// <remarks>
+    /// Runs only when a budget is exhausted, so the two shard reads are off every
+    /// hot path.
+    /// </remarks>
+    private async Task<(int Partition, long Head)?> TryReadTrimmedThroughPartitionAsync(
+        string treeId, string consumerId, CancellationToken stoppingToken)
+    {
+        var factory = grainFactory;
+        if (factory is null || !TryResolveLeafGrainId(treeId, consumerId, out _, out var partition))
+        {
+            return null;
+        }
+
+        try
+        {
+            var shard = factory.GetGrain<BPlusTree.Grains.IWalShardGrain>($"{treeId}/{partition}");
+            if (await shard.GetLowestRetainedSequenceAsync(stoppingToken).ConfigureAwait(false) >= 0)
+            {
+                return null;
+            }
+
+            var head = await shard.GetNextSequenceAsync(stoppingToken).ConfigureAwait(false);
+            return head > 0 ? (partition, head) : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            logger.LogDebug(
+                ex,
+                "WAL GC could not read the retained range of the partition consumer {Consumer} pins on tree {Tree}; its give-up warning does not classify the partition.",
+                consumerId,
+                treeId);
+            return null;
+        }
     }
 
     /// <summary>

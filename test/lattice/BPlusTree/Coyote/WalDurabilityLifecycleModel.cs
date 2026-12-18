@@ -15,10 +15,11 @@ namespace Orleans.Lattice.Tests.BPlusTree.Coyote;
 /// pin, and the GC trims the prefix. Leaves stop at any step and reactivate from
 /// their snapshot or cold.
 /// <para>
-/// Five of the decisions the model takes are made by production cores, called
+/// Six of the decisions the model takes are made by production cores, called
 /// directly: <see cref="WalOffsetAllocationCore.Assign"/> for offsets,
 /// <see cref="WalShippingWatermark"/> for the reader's horizon,
 /// <see cref="LeafDurablePinCore.Resolve"/> for the published pin,
+/// <see cref="LeafTrimFloorSeedCore.Resolve"/> for the trim-floor seed,
 /// <see cref="Orleans.Lattice.WalGcTrimCore.IsEntryEligible"/> with a
 /// <see cref="Orleans.Lattice.WalGcOffsetAdmission"/> for the trim, and
 /// <see cref="WalFallOffCore.IsPrefixLost"/> for the activation's fall-off test.
@@ -39,6 +40,16 @@ namespace Orleans.Lattice.Tests.BPlusTree.Coyote;
 /// <c>[ReleaseBackedBySnapshot]</c>, the TLA+ module's root-cause invariant, is
 /// asserted in both ownerships and reports the same defect at the publication,
 /// before any trim or restart.
+/// </para>
+/// <para>
+/// LATE LEAF (issue #6877). With <c>lateLeafAfterWrites</c> = k, leaf 1 does not
+/// exist while leaf 0 applies, covers and publishes the first k writes and the
+/// GC trims through all of them (TRIMMARK == TAIL); only then is leaf 1 created,
+/// with nothing left to read, and every later write is leaf 1's. Every leaf's
+/// replay seeds a never-checkpointed position at the trim floor through
+/// <see cref="LeafTrimFloorSeedCore"/>, and <c>[NoPermanentBlockPin]</c> requires
+/// the late leaf to leave its <c>(Zero, -1)</c> block pin by quiescence. With
+/// k = 3 no write follows the birth, which is the issue's stranded shape.
 /// </para>
 /// <para>
 /// OUT OF SCOPE, deliberately: shard crashes and moves (the TLA+ modules, and
@@ -63,6 +74,7 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
     private readonly int[] _owner;
     private readonly bool _neverWrittenVariant;
     private readonly bool _checkReleaseBacking;
+    private readonly int? _lateLeafAfterWrites;
 
     /// <summary>Creates the model with the given guard and fault budget.</summary>
     /// <param name="guard">The fix to remove, or <see cref="WalDurabilityLifecycleGuard.None"/>.</param>
@@ -81,16 +93,37 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
     /// turning it off is how a test proves the outcome assertion catches the same
     /// defect on its own, after the trim and the restart.
     /// </param>
+    /// <param name="lateLeafAfterWrites">
+    /// When set to k (1 to 3), leaf 1 is created only after leaf 0's first k
+    /// writes were trimmed through (issue #6877), and owns every later write.
+    /// Exclusive with <paramref name="neverWrittenLeaf"/>.
+    /// </param>
     public WalDurabilityLifecycleModel(
         WalDurabilityLifecycleGuard guard,
         int faultBudget = 2,
         bool neverWrittenLeaf = false,
-        bool checkReleaseBacking = true)
+        bool checkReleaseBacking = true,
+        int? lateLeafAfterWrites = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(faultBudget);
+        if (lateLeafAfterWrites is { } late)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(late, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(late, Writes);
+            if (neverWrittenLeaf)
+            {
+                throw new ArgumentException("The late-leaf and never-written variants are exclusive.", nameof(lateLeafAfterWrites));
+            }
+        }
+
         _guard = guard;
         _faultBudget = faultBudget;
-        _owner = neverWrittenLeaf ? OneOwner : AlternatingOwner;
+        _lateLeafAfterWrites = lateLeafAfterWrites;
+        _owner = neverWrittenLeaf
+            ? OneOwner
+            : lateLeafAfterWrites is { } k
+                ? Enumerable.Range(0, Writes).Select(o => o < k ? 0 : 1).ToArray()
+                : AlternatingOwner;
         _neverWrittenVariant = neverWrittenLeaf;
         _checkReleaseBacking = checkReleaseBacking;
     }
@@ -125,6 +158,37 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
             }
         }
 
+        // The late-leaf variant (issue #6877): leaf 1 does not exist yet. Leaf 0
+        // applies, covers and publishes its writes, and the GC trims through
+        // every one of them - TRIMMARK == TAIL - before leaf 1 is created, born
+        // holding the seeded Zero block pin with nothing left to read.
+        if (_lateLeafAfterWrites is { } bornAfter)
+        {
+            s.Born[1] = false;
+            s.Up[1] = false;
+            s.PinZero[1] = false;
+            while (s.Next < bornAfter)
+            {
+                var next = s.Next;
+                var offset = WalOffsetAllocationCore.Assign(ref next);
+                s.Next = next;
+                s.Durable[offset] = true;
+                s.Acked[offset] = true;
+            }
+
+            CatchUp(s, 0);
+            Trim(s);
+            if (s.Tail != bornAfter)
+            {
+                throw new InvalidOperationException(
+                    $"The late-leaf prefix must trim through every write before the birth; tail {s.Tail}, head {bornAfter}.");
+            }
+
+            s.Born[1] = true;
+            s.Up[1] = true;
+            s.PinZero[1] = true;
+        }
+
         for (var step = 0; step < Steps; step++)
         {
             var enabled = Enabled(s);
@@ -156,9 +220,23 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
         Specification.Assert(
             s.Tail == s.Next,
             $"[ReclamationEventuallyAdvances] the GC stopped at tail {s.Tail} below the head {s.Next} at quiescence.");
+
+        // Issue #6877. A partition that holds nothing to read for a leaf created
+        // after its trim can protect nothing with that leaf's block pin, and the
+        // block pin holds the whole tree's WAL: it must be gone by quiescence.
+        // Asserted in the late-leaf variant, where a leaf is born into that state.
+        if (_lateLeafAfterWrites is not null)
+        {
+            for (var l = 0; l < Leaves; l++)
+            {
+                Specification.Assert(
+                    !(s.Up[l] && s.PinZero[l] && s.PinOff[l] < 0),
+                    $"[NoPermanentBlockPin] leaf {l} still holds the (Zero, -1) block pin at quiescence: read position {s.Rp[l]}, persisted checkpoint {s.StCp[l]}, tail {s.Tail}, head {s.Next}.");
+            }
+        }
     }
 
-    private enum Kind { Append, FlushAck, FlushAckApply, Read, Persist, PersistFail, Capture, CaptureFail, Publish, Trim, Stop, Activate, LoadFail }
+    private enum Kind { Append, FlushAck, FlushAckApply, Read, Seed, Persist, PersistFail, Capture, CaptureFail, Publish, Trim, Stop, Activate, LoadFail }
 
     private readonly record struct Act(Kind Kind, int Arg);
 
@@ -169,6 +247,7 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
             Faults = faults;
             for (var l = 0; l < Leaves; l++)
             {
+                Born[l] = true;
                 Up[l] = true;
                 Cache[l] = new bool[Writes];
                 SnapRows[l] = new bool[Writes];
@@ -187,6 +266,8 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
         public readonly bool[] Acked = new bool[Writes];
         public int Faults;
 
+        /// <summary>False only for the late leaf before its birth (issue #6877).</summary>
+        public readonly bool[] Born = new bool[Leaves];
         public readonly bool[] Up = new bool[Leaves];
         public readonly bool[][] Cache = new bool[Leaves][];
         public readonly long[] Rp = new long[Leaves];
@@ -224,7 +305,9 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
         {
             // In the never-written variant leaf 0 is the caught-up data owner,
             // driven only by Settle; the exploration is leaf 1's and the GC's.
-            if (s.Stale[l] || (_neverWrittenVariant && l == 0))
+            // The late-leaf variant is the same: leaf 0 caught up and published
+            // before leaf 1 was born.
+            if (s.Stale[l] || ((_neverWrittenVariant || _lateLeafAfterWrites is not null) && l == 0))
             {
                 continue;
             }
@@ -234,6 +317,10 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
                 if (CanRead(s, l))
                 {
                     acts.Add(new Act(Kind.Read, l));
+                }
+                else if (TrimFloorSeed(s, l) > s.Rp[l])
+                {
+                    acts.Add(new Act(Kind.Seed, l));
                 }
 
                 if (s.Rp[l] > s.StCp[l])
@@ -323,6 +410,10 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
 
             case Kind.Read:
                 ReadOne(s, l);
+                break;
+
+            case Kind.Seed:
+                s.Rp[l] = TrimFloorSeed(s, l);
                 break;
 
             case Kind.Persist:
@@ -431,6 +522,11 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
         var anyFloor = false;
         for (var l = 0; l < Leaves; l++)
         {
+            if (!s.Born[l])
+            {
+                continue; // a leaf not yet created holds no pin
+            }
+
             if (s.PinOff[l] < 0 && s.PinZero[l])
             {
                 return;
@@ -559,25 +655,7 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
                     continue;
                 }
 
-                while (CanRead(s, l) && ReadOne(s, l))
-                {
-                }
-
-                if (s.Rp[l] > s.StCp[l])
-                {
-                    s.DurCp[l] = s.StCp[l] = s.Rp[l];
-                    s.ClockPersisted[l] |= Any(s.Cache[l]);
-                }
-
-                if (Cur(s, l) >= 0 && s.Rp[l] >= 0 && (!s.HasSnapshot[l] || s.Rp[l] >= s.SnapCov[l]))
-                {
-                    s.HasSnapshot[l] = true;
-                    s.SnapCov[l] = s.Rp[l];
-                    Array.Copy(s.Cache[l], s.SnapRows[l], Writes);
-                    s.Cov[l] = s.Rp[l];
-                }
-
-                Publish(s, l);
+                CatchUp(s, l);
             }
 
             // The GC runs before a stopped leaf comes back: activation and the
@@ -667,6 +745,75 @@ public sealed class WalDurabilityLifecycleModel : ICoyoteModel
     }
 
     private static long Cur(State s, int l) => Math.Max(s.Rp[l], s.StCp[l]);
+
+    /// <summary>
+    /// Brings one running leaf fully forward: reads everything readable, seeds
+    /// the trim floor when there was nothing to read, persists, captures and
+    /// publishes.
+    /// </summary>
+    private void CatchUp(State s, int l)
+    {
+        while (CanRead(s, l) && ReadOne(s, l))
+        {
+        }
+
+        if (!CanRead(s, l) && TrimFloorSeed(s, l) is var seed && seed > s.Rp[l])
+        {
+            s.Rp[l] = seed;
+        }
+
+        if (s.Rp[l] > s.StCp[l])
+        {
+            s.DurCp[l] = s.StCp[l] = s.Rp[l];
+            s.ClockPersisted[l] |= Any(s.Cache[l]);
+        }
+
+        if (Cur(s, l) >= 0 && s.Rp[l] >= 0 && (!s.HasSnapshot[l] || s.Rp[l] >= s.SnapCov[l]))
+        {
+            s.HasSnapshot[l] = true;
+            s.SnapCov[l] = s.Rp[l];
+            Array.Copy(s.Cache[l], s.SnapRows[l], Writes);
+            s.Cov[l] = s.Rp[l];
+        }
+
+        Publish(s, l);
+    }
+
+    /// <summary>
+    /// The read position a replay that found nothing to read seeds at (issue
+    /// #6877), by <see cref="LeafTrimFloorSeedCore.Resolve"/>: the replay starts
+    /// at <see cref="Cur"/> and scanned nothing, its probed head is the
+    /// allocator's, and the trim watermark is the offset below the tail.
+    /// <c>-1</c> for no seed. Only meaningful when <see cref="CanRead"/> is false.
+    /// </summary>
+    private long TrimFloorSeed(State s, int l)
+    {
+        // A cold rebuild over a persisted checkpoint that has converged with
+        // nothing left to read anchors there (issues #4451, #4467): production's
+        // next capture claims the checkpoint, not the re-read frontier. That is
+        // the pre-existing rule, not the seed, so no guard removes it. Bounded by
+        // the trim floor, which the fall-off test keeps at or below the
+        // checkpoint, so it too claims only offsets no replay can read.
+        if (s.Rp[l] < 0 && s.StCp[l] >= 0)
+        {
+            return Math.Min(s.StCp[l], s.Tail - 1);
+        }
+
+        var start = Cur(s, l);
+        var newest = s.Next - 1;
+        return _guard switch
+        {
+            WalDurabilityLifecycleGuard.NoTrimFloorSeed => -1, // the guard: no seed
+            WalDurabilityLifecycleGuard.SeedPastTrimWatermark =>
+                s.StCp[l] < 0 && start < 0 && newest >= 0 ? newest : -1, // the guard: the head, not the watermark
+            _ => LeafTrimFloorSeedCore.Resolve(
+                persistedCheckpoint: s.StCp[l],
+                scanStart: start,
+                scannedThrough: start,
+                newestOffset: newest,
+                trimWatermark: s.Tail - 1),
+        };
+    }
 
     private static long ReadFrom(State s, int l) => s.Rp[l] + 1 < s.Tail ? s.Tail : s.Rp[l] + 1;
 
