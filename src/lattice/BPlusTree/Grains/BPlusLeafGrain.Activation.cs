@@ -9378,6 +9378,34 @@ internal sealed partial class BPlusLeafGrain
                 _replayCeilingFlushTicks += System.Diagnostics.Stopwatch.GetTimestamp() - flushStarted;
         }
 
+        // Issue #6877. A partition trimmed through before this leaf ever
+        // checkpointed it has nothing left to read, so the scan above cannot
+        // move the checkpoint off -1, the never-written release can never fire,
+        // and the leaf's (Zero, -1) block pin holds the whole tree's WAL for
+        // ever. Every offset at or below the trim watermark is unreadable to
+        // every replay from every start, so the scanned-through position starts
+        // at the trim floor instead; LeafTrimFloorSeedCore states the bounds and
+        // why the seed cannot lose data. The watermark is read only in that
+        // state, which the seed itself ends.
+        if (LeafTrimFloorSeedCore.NeedsProbe(
+                GetPersistedCheckpointForPartition(partition), checkpoint, maxScanned, newestOffset))
+        {
+            var seed = LeafTrimFloorSeedCore.Resolve(
+                GetPersistedCheckpointForPartition(partition),
+                checkpoint,
+                maxScanned,
+                newestOffset,
+                await TryReadTrimWatermarkAsync(treeId, partition, cancellationToken));
+            if (seed > maxScanned)
+            {
+                maxScanned = seed;
+                if (progress is not null)
+                {
+                    progress.Scanned = seed;
+                }
+            }
+        }
+
         // Pass 1 flushes the checkpoint incrementally over the strictly
         // contiguous, fully-applied prefix (the TryFlushRecoveredCeilingAsync
         // clamps above), so partial replay progress is durable across a
@@ -9414,6 +9442,28 @@ internal sealed partial class BPlusLeafGrain
         // the comment at that site (issue #2411).
 
         return (Advanced: maxScanned > checkpoint, MaxScanned: maxScanned);
+    }
+
+    /// <summary>
+    /// Reads <paramref name="partition"/>'s trim watermark for the trim-floor seed
+    /// of issue #6877, or <see langword="null"/> when the shard cannot vouch for
+    /// one or the read faults. Fails closed: no watermark seeds nothing, so the
+    /// partition keeps its block pin exactly as before.
+    /// </summary>
+    private async Task<long?> TryReadTrimWatermarkAsync(
+        string treeId, int partition, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReplaySliceReader.AwaitProviderReadAsync(
+                grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{partition}")
+                    .GetTrimWatermarkAsync(cancellationToken),
+                cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     private static ILogger? ReplayLogger(IGrainContext context) =>

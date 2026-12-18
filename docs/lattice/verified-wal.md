@@ -53,6 +53,7 @@ directly is the public `InMemoryWalCursorRegistry`.
 | `WalBlockedFloorCore.Meet` | The lowest buffer-pin HLC across consumers - the meet (minimum) each consumer's live pin is folded into, so the GC's blocked floor tracks the slowest buffering consumer and never trims an entry a live buffer still needs. |
 | `WalMoveResumeCore` | Whether a move's target is a clean prefix of the source tail, and the offset a crashed-and-re-driven copy resumes just past - the resume arithmetic that makes an interrupted placement move copy each retained offset exactly once. |
 | `LeafDurablePinCore` | The durable materialiser pin a leaf publishes for a partition: a release for a partition with nothing to lose, the never-written release (#3453), itself bounded by durable snapshot coverage (#4456, #4523), the Zero block pin for a prefix whose only durable copy is the WAL, or a trim entitlement of `min(persisted checkpoint, covered)` - never the pending checkpoint (#3476). The leaf gathers the inputs and maps the verdict. |
+| `LeafTrimFloorSeedCore` | Where a leaf's replay starts a partition it never checkpointed and found nothing to read in (issue #6877): at the partition's trusted trim watermark, bounded by the head the replay probed, so a leaf created after its partition was trimmed through can reach the never-written release instead of holding the Zero block pin for ever. Nothing at or below the watermark is readable by any replay, so the seed claims nothing a replay could have applied; a durable checkpoint, a pending one, a replay that read anything and an unvouched watermark all seed nothing. |
 | `WalOrphanPinRetirementCore` | Whether the GC may remove an orphaned materialiser pin: only on a durable leaf read that is a husk (no record, or no tree id), only for a consumer id the gate reads as a leaf's own, within the pass budget, and - the fence of issue #5358 - only when the pin grain has recorded no merge of the consumer since the retirement's token, on the activation that issued it. The bulk orphan sweep, the starvation drive's retirement and the pin store's fenced removal all route through it. |
 | `WalFallOffCore` | Whether the WAL has been trimmed past the first offset a replay resuming after a checkpoint still needs (`checkpoint >= 0 && tail > checkpoint + 1`; a durably recorded checkpoint of 0 is a real read position, issue #4433). Both the fall-off-log detector and the activation's cold-replay guard route through it, so the two cannot disagree. |
 
@@ -91,7 +92,7 @@ The pure-core WAL models live under `test/lattice/BPlusTree/Coyote/`. That direc
 | `WalOffsetContiguityModel` | `WalOffsetAllocationCore` | Reading and advancing the offset counter is atomic, so two concurrent appends never receive the same offset and the assigned sequence stays dense and strictly ascending. |
 | `WalBlockedFloorLifecycleModel` | `WalBlockedFloorCore` | The GC's blocked floor is the minimum live buffer pin across consumers, so through every interleaving of pin-take, pin-raise, and pin-clear it never rises above a live pin and never trims an entry a buffering consumer still needs. |
 | `WalMoveRedriveModel` | `WalMoveResumeCore` | A placement move's tail copy resumes just past what the target already holds, so a coordinator that crashes and re-drives at any offset boundary copies every retained offset exactly once with no duplicate and no gap. |
-| `WalDurabilityLifecycleModel` | `WalOffsetAllocationCore`, `WalShippingWatermark`, `LeafDurablePinCore`, `WalGcTrimCore`, `WalFallOffCore` | End to end, with a leaf stopping at any step: appends, out-of-order flushes, read-position replay, checkpoint persists and snapshot captures that can fail, pin publication and the GC trim, with a variant in which one leaf owns nothing so the never-written release is exercised. No acknowledged write is lost or skipped, no leaf falls off the log, no trim entitlement exceeds snapshot coverage, a failed persist is rolled back, and no pin exceeds the persisted checkpoint. |
+| `WalDurabilityLifecycleModel` | `WalOffsetAllocationCore`, `WalShippingWatermark`, `LeafDurablePinCore`, `LeafTrimFloorSeedCore`, `WalGcTrimCore`, `WalFallOffCore` | End to end, with a leaf stopping at any step: appends, out-of-order flushes, read-position replay, checkpoint persists and snapshot captures that can fail, pin publication and the GC trim, with a variant in which one leaf owns nothing so the never-written release is exercised, and a variant in which one leaf is created only after the GC trimmed its partition through (#6877). No acknowledged write is lost or skipped, no leaf falls off the log, no trim entitlement exceeds snapshot coverage, a failed persist is rolled back, no pin exceeds the persisted checkpoint, and a leaf born into a trimmed-through partition leaves its block pin (`[NoPermanentBlockPin]`). |
 | `WalPinRetirementModel` | `WalOrphanPinRetirementCore` | A purge-cleared leaf re-created under the same grain id while a retirement takes its token, reads the leaf and removes: under every interleaving, the re-created leaf keeps a pin while it holds an un-checkpointed write. |
 | `WalPartitionReleaseModel` | `LeafDurablePinCore`, `WalGcTrimCore`, `WalFallOffCore` | One leaf whose writes span two partitions, with HLC stamps and a retention TTL: the empty release of a partition the leaf has applied nothing in, writes stamped below the leaf's clock (replication, carried copies), and every GC arm that admits by stamp or by age. No acknowledged write leaves durable state, under the replay barrier of #4669 and the override hold of #4641. |
 
@@ -127,7 +128,7 @@ asserts Coyote *finds* the resulting violation
 - `WalMoveRedriveModel` - the guard resumes every re-drive from the source floor
   instead of past what the target already holds, and Coyote finds the crash point
   after which the copy re-appends an offset the target already has (a duplicate).
-- `WalDurabilityLifecycleModel` - nine guards in ten tests (the never-written release guard runs twice, once per assertion), each removing one fix and each
+- `WalDurabilityLifecycleModel` - eleven guards in twelve tests (the never-written release guard runs twice, once per assertion), each removing one fix and each
   required to be caught by the assertion that fix protects, not merely by some
   violation:
   - resolving the pin against the pending checkpoint (`[PublishedPinWithinPersistedBelief]`);
@@ -145,6 +146,8 @@ asserts Coyote *finds* the resulting violation
     (`[EveryAckedWriteMaterialised]`);
   - a read position that advances only over the leaf's own entries, the
     "applied through" reading that #2270 rejected (`[ReclamationEventuallyAdvances]`, with one leaf owning nothing).
+  - no trim-floor seed for a leaf created after its partition was trimmed through, as before #6877 (`[NoPermanentBlockPin]`);
+  - a trim-floor seed at the probed head instead of the trim watermark, which passes an in-flight append (`[ShippingNeverSkips]`).
 - `WalPartitionReleaseModel` - seven guards, each caught by its one assertion,
   `[AckedWriteDurable]`: an empty release before the partition's replay (#4669),
   a retention ceiling that yields only to a Zero pin (#4622), and, for the override
@@ -179,7 +182,7 @@ for the tier policy and the procedure for adding a new model.
 ## The TLA+ specification, and the scope of the assurance
 
 The cores above are each model-checked in isolation, and
-`WalDurabilityLifecycleModel` composes five of them. Above both sits a design-level
+`WalDurabilityLifecycleModel` composes six of them. Above both sits a design-level
 TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
 
 - `WalDurability.tla`, the leaf lifecycle under crash-anywhere recovery, checked

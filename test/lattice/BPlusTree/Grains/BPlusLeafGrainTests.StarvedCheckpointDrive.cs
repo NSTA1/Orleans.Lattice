@@ -85,6 +85,16 @@ public partial class BPlusLeafGrainTests
 
         internal int MaxRecordsPerSlice { get; set; } = int.MaxValue;
 
+        /// <summary>
+        /// The trim watermark the partition's WAL shard reports (issue #6877):
+        /// <see langword="null"/>, as a provider that keeps none reports it, until
+        /// <see cref="TrimThrough"/> raises it.
+        /// </summary>
+        internal long? TrimWatermark { get; set; }
+
+        /// <summary>The partition's WAL shard, serving <see cref="TrimWatermark"/>.</summary>
+        internal IWalShardGrain Shard { get; }
+
         internal GrowingWal()
         {
             var coord = Substitute.For<ILeafReplayCoordinatorGrain>();
@@ -93,6 +103,17 @@ public partial class BPlusLeafGrainTests
             // between activation and the drive.
             coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>())
                 .Returns(_ => Task.FromResult(Head));
+
+            // Only a trimmed WAL reports a tail: every other fixture keeps the
+            // substitute's default, exactly as before the trim support existed.
+            coord.GetTailOffsetAsync(Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult(
+                    TrimWatermark is { } trimmed ? (trimmed >= NewestOffset ? Head : trimmed + 1) : 0L));
+
+            var shard = Substitute.For<IWalShardGrain>();
+            shard.GetTrimWatermarkAsync(Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult(TrimWatermark));
+            Shard = shard;
             coord.ReadSliceAsync(
                     Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
                 .Returns(call => Serve(ReplaySliceStub.Unfiltered(
@@ -134,6 +155,19 @@ public partial class BPlusLeafGrainTests
             }
             NewestOffset = through;
             ReachableWalFixture.EnsureReachable(Head, _entries);
+        }
+
+        /// <summary>
+        /// Removes every entry at or below <paramref name="through"/> and raises
+        /// the trim watermark to <paramref name="watermark"/> (by default the same
+        /// offset), as a WAL GC trim does. A lower <paramref name="watermark"/>
+        /// leaves the removed entries above it as an unreadable hole that was
+        /// never trimmed.
+        /// </summary>
+        internal void TrimThrough(long through, long? watermark = null)
+        {
+            _entries.RemoveAll(entry => entry.Offset <= through);
+            TrimWatermark = Math.Max(TrimWatermark ?? -1L, watermark ?? through);
         }
     }
 
