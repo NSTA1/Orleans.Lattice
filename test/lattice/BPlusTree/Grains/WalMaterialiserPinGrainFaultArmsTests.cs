@@ -367,6 +367,64 @@ public sealed class WalMaterialiserPinGrainFaultArmsTests
     }
 
     [Test]
+    public async Task Republishing_unchanged_pins_dirties_no_bucket_while_an_advance_still_flushes_its_own()
+    {
+        // Issue #6879: idle trees republish the same pins. Every republish arm -
+        // a report, a batched report, and a birth seed - carrying a value at or
+        // below the stored one on both axes must leave every bucket clean, so the
+        // coalesced tick costs no write; a pin that did advance, on either axis,
+        // must still be flushed by the very next tick, and only its own bucket.
+        var store = new FaultingPinStore();
+        var h = await ActivateAsync(store, flushIntervalMs: 50);
+        await h.Grain.ReportManyAsync(new[]
+        {
+            new MaterialiserPinReport(ConsumerA, Hlc(100), 5),
+            new MaterialiserPinReport(ConsumerB, Hlc(200), 7),
+        });
+        Assert.That(h.FlushTick, Is.Not.Null);
+        SetField(h.Grain, "_lastWriteCompletedTickMs", Environment.TickCount64 - 100_000L);
+        await h.FlushTick!(CancellationToken.None);
+        h.Store.WrittenSlots.Clear();
+
+        for (var round = 0; round < 3; round++)
+        {
+            await h.Grain.ReportManyAsync(new[]
+            {
+                new MaterialiserPinReport(ConsumerA, Hlc(100), 5),
+                new MaterialiserPinReport(ConsumerB, Hlc(150), 7),
+            });
+            await h.Grain.ReportAsync(ConsumerA, Hlc(100));
+            await h.Grain.SeedManyAsync(new[] { new MaterialiserPinReport(ConsumerB, HybridLogicalClock.Zero, -1) });
+            SetField(h.Grain, "_lastWriteCompletedTickMs", Environment.TickCount64 - 100_000L);
+            await h.FlushTick!(CancellationToken.None);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.Store.WrittenSlots, Is.Empty,
+                "A republish of unchanged pins must not reach storage.");
+            Assert.That(Field<bool>(h.Grain, "_dirty"), Is.False);
+        });
+
+        // An offset-only advance (a reap, or an append the leaf scanned through)
+        // is a real advance of the GC's offset floor and must still land.
+        await h.Grain.ReportManyAsync(new[]
+        {
+            new MaterialiserPinReport(ConsumerA, Hlc(100), 6),
+            new MaterialiserPinReport(ConsumerB, Hlc(200), 7),
+        });
+        SetField(h.Grain, "_lastWriteCompletedTickMs", Environment.TickCount64 - 100_000L);
+        await h.FlushTick!(CancellationToken.None);
+
+        Assert.That(h.Store.WrittenSlots,
+            Is.EquivalentTo(new[] { WalMaterialiserPinRouting.BucketStateName(ConsumerA, Buckets) }),
+            "Only the advanced consumer's bucket is rewritten.");
+        var reactivated = await ActivateAsync(store);
+        var offsets = await reactivated.Grain.GetPinOffsetsAsync();
+        Assert.That(offsets[ConsumerA], Is.EqualTo(6L), "The advanced offset is durable after one tick.");
+    }
+
+    [Test]
     public void The_amortisation_policy_never_defers_before_the_first_write()
     {
         // Pins the documented boundary of the pure policy the tick consults:
