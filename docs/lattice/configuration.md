@@ -642,7 +642,11 @@ Operational characteristics:
 - **Zero read-path cost when disabled**, and an O(1) allocation-free record when
   enabled. The read path never awaits a storage write: a grain timer persists the
   model at most once per `LeafAccessModelFlushIntervalMs`, and only when it has
-  changed. Clean deactivation flushes once more.
+  changed materially - the set of leaves a pre-warm would prime moved, or the
+  total observation count at least doubled since the last persisted snapshot. A
+  visit count that merely ticked up does not rewrite the shard root's state row,
+  so a shard root read only by background maintenance stays write-free. Clean
+  deactivation flushes any change once more.
 - **Best-effort.** A failure to prime any individual leaf is swallowed, so
   pre-warm can never fail `WarmUpAsync`. `orleans.lattice.warmup.leaf_cache.prewarmed`
   counts the leaves primed successfully, so a failure shows only as a shortfall
@@ -651,7 +655,8 @@ Operational characteristics:
   so the stateless-worker activations warm-up creates land on the silo that will
   serve the subsequent reads.
 - **Loss bound.** An ungraceful silo kill loses at most one flush window of
-  observations. A missing or stale model simply pre-warms fewer (or less useful)
+  ranking change, and persisted visit counts trail the live ones by less than a
+  factor of two. A missing or stale model simply pre-warms fewer (or less useful)
   leaves - it can never produce an incorrect read.
 
 Set `LeafAccessModelFlushIntervalMs` to `0` to persist the model only on clean

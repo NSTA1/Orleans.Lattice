@@ -42,13 +42,16 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 // O(1), allocation-free record into a bounded dictionary. The read path never
 // awaits a storage write: a coalescing grain timer
 // (`LatticeOptions.LeafAccessModelFlushIntervalMs`, default 30 s) persists a
-// compact snapshot, and clean deactivation flushes once more. This mirrors the
-// dirty-leaf coalescing design in ShardRootGrain.DirtyLeaves.cs exactly.
+// compact snapshot when the model has changed materially - the pre-warm leaf
+// set moved, or the observation total doubled (issue 6878) - and clean
+// deactivation flushes any dirty model once more. This mirrors the
+// dirty-leaf coalescing design in ShardRootGrain.DirtyLeaves.cs.
 //
 // Loss bound. An ungraceful silo kill loses at most one flush window of
-// observations. The model self-heals from live traffic, and a missing model
-// simply pre-warms nothing - it can never produce a wrong answer, only a less
-// useful one.
+// ranking change, and the durable visit counts trail the live ones by less
+// than a factor of two. The model self-heals from live traffic, and a missing
+// model simply pre-warms nothing - it can never produce a wrong answer, only a
+// less useful one.
 internal sealed partial class ShardRootGrain
 {
     /// <summary>
@@ -219,7 +222,16 @@ internal sealed partial class ShardRootGrain
 
     private async Task OnLeafAccessFlushTimerTickAsync(CancellationToken cancellationToken)
     {
-        if (_leafAccessModel is not { IsDirty: true }) return;
+        // Only a MATERIAL change is worth rewriting the whole shard-root row
+        // (issue 6878): a count that ticked up without moving the pre-warm set
+        // waits for the doubling arm or for the deactivation flush, which still
+        // persists any dirty model once.
+        if (_leafAccessModel is not { } model
+            || !model.HasMaterialChange(_leafAccessSettings.PreWarmCount))
+        {
+            return;
+        }
+
         try
         {
             await FlushLeafAccessModelAsync();
@@ -295,11 +307,12 @@ internal sealed partial class ShardRootGrain
             }
             catch (InconsistentStateException)
             {
-                // Drop this window: see the classification note above. Marking
-                // it persisted is a statement about retry policy, not about
+                // Drop this window: see the classification note above. Clearing
+                // the dirty flag is a statement about retry policy, not about
                 // durability - the observations are gone, and the model rebuilds
-                // itself from live traffic.
-                model.MarkPersisted();
+                // itself from live traffic. The durable baseline is NOT moved,
+                // because nothing new reached disk.
+                model.DiscardWindow();
                 throw;
             }
 

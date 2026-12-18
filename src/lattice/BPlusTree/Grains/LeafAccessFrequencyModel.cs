@@ -90,6 +90,15 @@ internal sealed class LeafAccessFrequencyModel
     private long _observations;
     private bool _dirty;
 
+    // The ranking and observation total of the snapshot most recently made
+    // durable (restored, or written and confirmed by MarkPersisted). They are
+    // the baseline HasMaterialChange compares against, so a count that moved
+    // without moving the ranking is not worth a whole-row rewrite (issue 6878).
+    private GrainId[] _durableRanking = [];
+    private long _durableObservations;
+    private GrainId[]? _capturedRanking;
+    private long _capturedObservations;
+
     /// <summary>Creates an empty model.</summary>
     public LeafAccessFrequencyModel()
     {
@@ -130,9 +139,69 @@ internal sealed class LeafAccessFrequencyModel
     }
 
     /// <summary>
-    /// Clears the dirty flag after the caller has durably persisted a snapshot.
+    /// Clears the dirty flag after the caller has durably persisted a snapshot,
+    /// and adopts the snapshot last returned by <see cref="CaptureSnapshot"/> as
+    /// the durable baseline for <see cref="HasMaterialChange"/>. With no captured
+    /// snapshot the model's current state is adopted.
     /// </summary>
-    public void MarkPersisted() => _dirty = false;
+    public void MarkPersisted()
+    {
+        _dirty = false;
+        if (_capturedRanking is { } ranking)
+        {
+            _durableRanking = ranking;
+            _durableObservations = _capturedObservations;
+            _capturedRanking = null;
+        }
+        else
+        {
+            _durableRanking = RankTopLeaves(MaxPersistedLeaves);
+            _durableObservations = _observations;
+        }
+    }
+
+    /// <summary>
+    /// Clears the dirty flag WITHOUT adopting a new durable baseline: the window
+    /// is abandoned (for example after a version conflict that no retry can
+    /// satisfy), so nothing new became durable and the next observation is
+    /// judged against the snapshot that really is on disk.
+    /// </summary>
+    public void DiscardWindow()
+    {
+        _dirty = false;
+        _capturedRanking = null;
+    }
+
+    /// <summary>
+    /// <see langword="true"/> when the model is dirty AND differs materially from
+    /// the durable snapshot, so rewriting the shard root's state row is worth it.
+    /// Material means either the set of the top <paramref name="rankedPrefix"/>
+    /// leaves - the leaves a pre-warm would prime - differs from the durable
+    /// one, or the observation total has at least doubled since that snapshot
+    /// (or nothing was durable yet). A visit count that merely ticked up without
+    /// moving the pre-warm set is not material: on an idle shard root whose only
+    /// reads are internal registry and maintenance reads on one leaf, that was a
+    /// whole-row rewrite every flush window forever (issue 6878). The doubling
+    /// arm keeps the durable counts within a factor of two of the live ones at a
+    /// write cost logarithmic in the observation total.
+    /// </summary>
+    /// <param name="rankedPrefix">The pre-warm width whose set is compared.</param>
+    public bool HasMaterialChange(int rankedPrefix)
+    {
+        if (!_dirty) return false;
+        if (_durableObservations <= 0 || _observations >= 2 * _durableObservations) return true;
+
+        var current = RankTopLeaves(rankedPrefix);
+        var durableCount = Math.Min(rankedPrefix, _durableRanking.Length);
+        if (current.Length != durableCount) return true;
+
+        for (var i = 0; i < current.Length; i++)
+        {
+            if (Array.IndexOf(_durableRanking, current[i], 0, durableCount) < 0) return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Ranks the tracked leaves by visit count and returns the highest-ranked
@@ -164,18 +233,26 @@ internal sealed class LeafAccessFrequencyModel
     /// <returns>An immutable snapshot; empty when nothing has been observed.</returns>
     public LeafAccessModelSnapshot CaptureSnapshot()
     {
-        if (_visits.Count == 0) return LeafAccessModelSnapshot.Empty;
+        _capturedObservations = _observations;
+        if (_visits.Count == 0)
+        {
+            _capturedRanking = [];
+            return LeafAccessModelSnapshot.Empty;
+        }
 
         var ranked = SortedByVisitsDescending();
         var persistCount = Math.Min(ranked.Length, MaxPersistedLeaves);
         var leaves = new List<string>(persistCount);
         var visits = new List<long>(persistCount);
+        var capturedRanking = new GrainId[persistCount];
         for (var i = 0; i < persistCount; i++)
         {
             leaves.Add(ranked[i].Leaf.ToString());
             visits.Add(ranked[i].Visits);
+            capturedRanking[i] = ranked[i].Leaf;
         }
 
+        _capturedRanking = capturedRanking;
         return new LeafAccessModelSnapshot { Leaves = leaves, Visits = visits };
     }
 
@@ -227,6 +304,8 @@ internal sealed class LeafAccessFrequencyModel
         // A freshly restored model exactly matches what is already durable, so
         // it starts clean; only new observations make it worth re-persisting.
         model._dirty = false;
+        model._durableRanking = model.RankTopLeaves(MaxPersistedLeaves);
+        model._durableObservations = model._observations;
         return model;
     }
 
