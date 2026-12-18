@@ -413,8 +413,11 @@ public class LatticeOptions
     /// <summary>
     /// Coalescing window (in milliseconds) for persisting the shard root's
     /// leaf-access histogram. A grain timer drains the model at most once
-    /// per interval and only when it has changed, so read traffic never pays a
-    /// storage write. Clean deactivation always performs a final flush.
+    /// per interval and only when it has changed materially - the set of
+    /// leaves a pre-warm would prime moved, or the observation total at least
+    /// doubled since the durable snapshot - so read traffic never pays a
+    /// storage write and an idle shard root never rewrites its state row.
+    /// Clean deactivation always performs a final flush of any change.
     /// <para>
     /// Set to <c>0</c> to persist only on deactivation, which is free under
     /// read load but loses the model entirely on an ungraceful silo kill.
