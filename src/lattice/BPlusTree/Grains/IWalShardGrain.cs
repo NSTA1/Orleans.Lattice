@@ -120,6 +120,34 @@ internal interface IWalShardGrain : IGrainWithStringKey
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// Carries several callers' appends in one message: each part is exactly the
+    /// arguments of one <see cref="AppendBatchAsync"/> (unstamped) or
+    /// <see cref="AppendBatchStampedAsync"/> (stamped) call, and is appended as that
+    /// call would be. The writer sends it when concurrent dispatches to this
+    /// partition from one silo share one admission slot
+    /// (<see cref="LatticeOptions.WalMergeConcurrentDispatches"/>).
+    /// <para>
+    /// The parts are started in order within this turn, so the grain sees the same
+    /// sequence of appends as the same calls delivered back to back. Each part's
+    /// result or exception is returned in its own outcome; one part failing never
+    /// fails another.
+    /// </para>
+    /// <para>
+    /// Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> like the
+    /// calls it carries. A silo running an earlier build refuses the call while
+    /// deserialising it, before any append, so the writer re-sends the parts as
+    /// individual calls.
+    /// </para>
+    /// </summary>
+    /// <param name="parts">The callers' appends, in the order to start them.</param>
+    /// <param name="cancellationToken">Cancellation token propagated from the originating call.</param>
+    /// <returns>One outcome per part, in the same order.</returns>
+    [AlwaysInterleave]
+    Task<WalMergedAppendOutcome[]> AppendMergedAsync(
+        WalMergedAppendPart[] parts,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Claims append epoch <paramref name="epoch"/> for leaf <paramref name="leafId"/>
     /// at this partition (epic #5605): writes it to the partition's durable entry
     /// row as a conditional max-merge, then raises the in-memory entry under the

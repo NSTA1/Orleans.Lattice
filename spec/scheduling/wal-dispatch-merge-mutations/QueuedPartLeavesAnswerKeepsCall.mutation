@@ -1,0 +1,14 @@
+MODULE: QueuedPartLeavesAnswerKeepsCall
+TARGET: QueuedPartLeaves
+CLASS: Temporal
+SUMMARY: a returned merged call still counts as in flight
+PERTURBS: Answer
+
+--- FIND
+    /\ calls[c] > 0
+    /\ calls' = [calls EXCEPT ![c] = @ - 1]
+--- REPLACE
+\* MUTATION: a returned merged call still counts as in flight
+    /\ calls[c] > 0
+    /\ calls' = calls
+--- END

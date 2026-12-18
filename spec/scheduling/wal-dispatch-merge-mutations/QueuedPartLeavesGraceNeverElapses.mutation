@@ -1,0 +1,12 @@
+MODULE: QueuedPartLeavesGraceNeverElapses
+TARGET: QueuedPartLeaves
+CLASS: Temporal
+SUMMARY: the departure timer fires without releasing the first wave
+PERTURBS: Grace
+
+--- FIND
+    /\ grace' = [grace EXCEPT ![c] = TRUE]
+--- REPLACE
+\* MUTATION: the departure timer fires without releasing the first wave
+    /\ grace' = grace
+--- END

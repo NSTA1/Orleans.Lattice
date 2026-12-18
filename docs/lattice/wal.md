@@ -630,6 +630,22 @@ instead of each point append holding the partition for a whole provider
 round trip. Setting it to `false` restores the exclusive-turn dispatch for
 both shapes.
 
+The writer caps each silo's in-flight batch appends to one partition at
+`WalMaxPendingBatches`. A wide fan-out sends one such append per leaf per
+partition, each carrying only that leaf's share - two to four entries once a
+batch spreads over enough leaves - so every slot can be held by a small
+append while the partition has pipeline to spare. A batch append that finds
+every slot in use therefore boards the partition's next waiting append
+instead of waiting for a slot of its own (`WalMergeConcurrentDispatches`,
+default `true`). Once that append is admitted, everything aboard leaves in
+one `IWalShardGrain.AppendMergedAsync` call - an append slow to arrive leaves
+in the next - and the partition appends each
+part exactly as the separate call it replaces, under the part's own fence
+stamp and with its own result or failure. A shared slot carries one call at
+a time, so the cap still bounds the calls in flight; what changes is how
+many entries each call brings the partition to flush. See
+[`WalMergeConcurrentDispatches`](configuration.md#walmergeconcurrentdispatches).
+
 The `orleans.lattice.leaf.write.duration` histogram records one sample per batched
 dispatch on the merge channel (`kind=merge`) rather than one sample per
 entry, so percentile reads of the merge channel are not biased by batch

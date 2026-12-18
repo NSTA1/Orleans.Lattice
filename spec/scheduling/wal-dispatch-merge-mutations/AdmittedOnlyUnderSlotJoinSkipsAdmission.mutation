@@ -1,0 +1,14 @@
+MODULE: AdmittedOnlyUnderSlotJoinSkipsAdmission
+TARGET: AdmittedOnlyUnderSlot
+CLASS: Invariant
+SUMMARY: a boarder runs its dispatch before the carrier holds a slot
+PERTURBS: ArriveJoin
+
+--- FIND
+    /\ mstate[m] = "new" /\ boarding = c
+    /\ mstate' = [mstate EXCEPT ![m] = "aboard"]
+--- REPLACE
+\* MUTATION: a boarder runs its dispatch before the carrier holds a slot
+    /\ mstate[m] = "new" /\ boarding = c
+    /\ mstate' = [mstate EXCEPT ![m] = "admitted"]
+--- END

@@ -99,7 +99,7 @@ internal static class FormalCoverageAreaCensus
             ["Scheduling and progress"] =
             [
                 "MaterialiserDrain", "ReplayPermits", "ReplicationShipping", "SagaReadProgress", "TagIndexReconcile",
-                "TurnOccupancy", "WalAdmission", "WalBackPressure", "WalGcStarvationDrive",
+                "TurnOccupancy", "WalAdmission", "WalBackPressure", "WalDispatchMerge", "WalGcStarvationDrive",
                 "WalGcStarvationDriveWitness",
             ],
             ["Schema enforcement and versioning"] = ["SchemaPolicyConfig", "SchemaStageOrdering", "SchemaVersionFamily", "SchemaDurableOperation", "SchemaComplianceScan", "SchemaStrictIngest", "SchemaRemediationCutover", "SchemaCrossRegion", "SchemaTenantScope"],

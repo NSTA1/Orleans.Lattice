@@ -76,7 +76,7 @@ once, either here or in the
 | Tenant quotas | 3 | 34 | 32 | 39 | [Quota admission](../../spec/tenant-quotas/README.md) |
 | Tenant rate budgets | 1 | 14 | 23 | 22 | [Rate-budget leases](../../spec/tenant-rate-budget/README.md) |
 | Tenant isolation | 1 | 31 | 29 | 40 | [Isolation epochs and leases](../../spec/tenant-isolation/README.md) |
-| Scheduling and progress | 10 | 203 | 251 | 136 | [Verified Scheduling and Progress](verified-scheduling.md) |
+| Scheduling and progress | 11 | 218 | 273 | 144 | [Verified Scheduling and Progress](verified-scheduling.md) |
 | Schema enforcement and versioning | 9 | 150 | 178 | 301 | [Schema enforcement and versioning](../../spec/schema/README.md) |
 | Schema and view composition | 1 | 23 | 23 | 28 | [Schema and view composition](../../spec/schema-view/README.md) |
 
@@ -156,6 +156,20 @@ The real cursor/checkpoint and incomplete-read repairs in #4976/#4977 remain
 part of the checked boundary. #4985 adds recovery after initial keepalive
 registration failure. The exact action/property/mutation and detector mappings
 live in [TagIndexReconcileRefinement](../../spec/scheduling/TagIndexReconcileRefinement.md).
+
+### WAL dispatch merging scheduling
+
+`WalDispatchMerge` adds 15 mutations, 22 behaviour-asserting rows and eight
+distinct detector methods, all in the writer's merged-dispatch fixture. Its
+manifest records seven invariants, two properties and fifteen `Next` actions,
+including stutter; the base has 2,022 states. It models the writer carriers
+behind `WalMergeConcurrentDispatches`: a carrier is one admission-slot owner,
+makes one grain call at a time and never sends after returning its slot, so
+WalAdmission's cap still bounds the calls a silo has in flight to a partition.
+Its one temporal property, that a queued part eventually leaves even when a
+member never settles, rests only on the carrier's own sends, departure timer and
+the grain's answers. The mappings live in
+[WalDispatchMergeRefinement](../../spec/scheduling/WalDispatchMergeRefinement.md).
 
 ### WAL back-pressure scheduling
 
@@ -763,7 +777,8 @@ gaps, states its full scope.
   - **Covers:** non-reentrant turn occupancy, partition admission capacity,
     paced gate-release bursts, queue ordering and wait-budget outcomes in the
     checked instances, with explicit environment-progress premises. Gate release
-    is distinct from semaphore admission and storage completion.
+    is distinct from semaphore admission and storage completion. Writer dispatch
+    merging keeps one admission slot per grain call in flight.
   - **Does not cover:** throughput numbers, latency percentiles, default tuning,
     arbitrary caller counts or a wall-clock service bound. Fairness does not
     imply bounded latency, and unbounded offered load need not become permanently

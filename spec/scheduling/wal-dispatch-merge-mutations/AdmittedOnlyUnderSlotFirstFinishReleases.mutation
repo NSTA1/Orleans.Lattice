@@ -1,0 +1,18 @@
+MODULE: AdmittedOnlyUnderSlotFirstFinishReleases
+TARGET: AdmittedOnlyUnderSlot
+CLASS: Invariant
+SUMMARY: the first member to finish returns the shared slot
+PERTURBS: Finish
+
+--- FIND
+    /\ \/ part[m] \in {"none", "answered"}
+       \/ part[m] = "sent" /\ direct[m]
+    /\ LET c == seat[m]
+           last == Crew(c) \ {m} \subseteq {k \in Members : mstate[k] = "done"}
+--- REPLACE
+\* MUTATION: the first member to finish returns the shared slot
+    /\ \/ part[m] \in {"none", "answered"}
+       \/ part[m] = "sent" /\ direct[m]
+    /\ LET c == seat[m]
+           last == cstate[c] = "admitted"
+--- END

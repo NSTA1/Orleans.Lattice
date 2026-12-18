@@ -1,0 +1,17 @@
+MODULE: OneCallPerCarrierStragglerCallsDirectly
+TARGET: OneCallPerCarrier
+CLASS: Invariant
+SUMMARY: a member sharing its carrier calls the grain itself
+PERTURBS: Submit
+
+--- FIND
+    /\ part' = [part EXCEPT ![m] = "queued"]
+    /\ settled' = [settled EXCEPT ![m] = TRUE]
+    /\ UNCHANGED <<free, mstate, seat, direct, cstate, boarding, calls, launched, grace>>
+--- REPLACE
+\* MUTATION: a member sharing its carrier calls the grain itself
+    /\ part' = [part EXCEPT ![m] = "sent"]
+    /\ settled' = [settled EXCEPT ![m] = TRUE]
+    /\ direct' = [direct EXCEPT ![m] = TRUE]
+    /\ UNCHANGED <<free, mstate, seat, cstate, boarding, calls, launched, grace>>
+--- END

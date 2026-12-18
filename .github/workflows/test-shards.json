@@ -441,7 +441,7 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardScheduling"],
-        "note": "The 106-case group contains ReplayPermits base/PartialPrefix and the WalBackPressure, MaterialiserDrain, WalAdmission, WalGcStarvationDriveWitness and TurnOccupancy cases; future scheduling modules also fall back here. Its measured item took 49.68, 43.25 and 43.21 minutes in coverage.yml runs 44271784821 (head 057b0d2c4), 44470524198 (head 2906eb64e) and 44737600776 (head 2506cbd44), and 55.98 in the receipt-free 10.4.0 release-line push ci.yml run 44825250867 (head 94d9a3f94, job 136598167648); 48.03 is their mean. Estimates are planning inputs, not runtime guarantees."
+        "note": "The 122-case group contains ReplayPermits base/PartialPrefix and the WalBackPressure, MaterialiserDrain, WalAdmission, WalDispatchMerge, WalGcStarvationDriveWitness and TurnOccupancy cases; future scheduling modules also fall back here. Its measured item took 49.68, 43.25 and 43.21 minutes in coverage.yml runs 44271784821 (head 057b0d2c4), 44470524198 (head 2906eb64e) and 44737600776 (head 2506cbd44), and 55.98 in the receipt-free 10.4.0 release-line push ci.yml run 44825250867 (head 94d9a3f94, job 136598167648); 48.03 is their mean. Those runs predate WalDispatchMerge's 16 cases, whose 2,022-state base and mutants each check in seconds. Estimates are planning inputs, not runtime guarantees."
       },
       {
         "shard": "formal-tlc-scheduling-workload-b",

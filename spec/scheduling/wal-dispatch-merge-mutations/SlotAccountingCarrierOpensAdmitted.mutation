@@ -1,0 +1,16 @@
+MODULE: SlotAccountingCarrierOpensAdmitted
+TARGET: SlotAccounting
+CLASS: Invariant
+SUMMARY: a new carrier counts as admitted without taking a slot
+PERTURBS: ArriveOpen
+
+--- FIND
+    /\ cstate' = [cstate EXCEPT ![c] = "open"]
+    /\ boarding' = c
+    /\ mstate' = [mstate EXCEPT ![m] = "aboard"]
+--- REPLACE
+\* MUTATION: a new carrier counts as admitted without taking a slot
+    /\ cstate' = [cstate EXCEPT ![c] = "admitted"]
+    /\ boarding' = c
+    /\ mstate' = [mstate EXCEPT ![m] = "aboard"]
+--- END

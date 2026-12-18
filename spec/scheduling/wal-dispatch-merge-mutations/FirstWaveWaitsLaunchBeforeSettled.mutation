@@ -1,0 +1,12 @@
+MODULE: FirstWaveWaitsLaunchBeforeSettled
+TARGET: FirstWaveWaits
+CLASS: Action
+SUMMARY: the first wave leaves as soon as any part is queued
+PERTURBS: Launch
+
+--- FIND
+    /\ launched[c] \/ AllSettled(c) \/ grace[c]
+--- REPLACE
+\* MUTATION: the first wave leaves as soon as any part is queued
+    /\ TRUE
+--- END

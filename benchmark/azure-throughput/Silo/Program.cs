@@ -74,6 +74,14 @@
 //                           which also makes the coalescing threshold above
 //                           unreachable. Set to 0 for the control arm of the
 //                           #3408 A/B; leave unset for the fix arm.
+//   BENCH_WAL_MERGE_CONCURRENT_DISPATCHES
+//                           Whether a silo's concurrent batch dispatches to one
+//                           WAL partition share an admission slot and a grain
+//                           call once every slot is in use (defaults to
+//                           LatticeOptions.DefaultWalMergeConcurrentDispatches,
+//                           i.e. true). Set to 0 for the control arm, in which
+//                           every per-leaf, per-partition dispatch holds a slot
+//                           of its own.
 //   BENCH_WAL_MATERIALISER_PIN_BUCKETS
 //                           Floor on the durable WAL materialiser pin buckets
 //                           per pin shard (defaults to
@@ -186,6 +194,12 @@
 //   BENCH_LEAF_STORAGE_TABLE Azure Table name for the leaf/internal/atomic grain
 //                           checkpoints (default "OrleansLatticeGrainState"). Only
 //                           consulted when BENCH_LEAF_STORAGE_KIND=azure.
+//   BENCH_GRAIN_STATE_CONN  Optional connection string for the grain-state table
+//                           (BENCH_LEAF_STORAGE_KIND=azure only). Unset keeps grain
+//                           state on BENCH_STORAGE_CONN / BENCH_STORAGE_URI. The local
+//                           multi-silo rig (benchmark/multi-silo-local) sets it so a
+//                           single-threaded Azurite never carries grain state and a
+//                           WAL account at once.
 //   BENCH_LEAF_STORAGE_NUM_GRAINS
 //                           Memory storage NumStorageGrains override (default 0 = keep
 //                           the Orleans library default of 10). Only consulted when
@@ -286,6 +300,7 @@ var walPartitions = ReadInt("BENCH_WAL_PARTITIONS", LatticeOptions.DefaultWalPar
 var walMaxPending = ReadInt("BENCH_WAL_MAX_PENDING_BATCHES", LatticeOptions.DefaultWalMaxPendingBatches);
 var walAppendCoalescing = ReadIntAllowZero("BENCH_WAL_APPEND_COALESCING_IN_FLIGHT_THRESHOLD", LatticeOptions.DefaultWalAppendCoalescingInFlightThreshold);
 var walBatchedSingleEntryAppends = ReadBool("BENCH_WAL_BATCHED_SINGLE_ENTRY_APPENDS", LatticeOptions.DefaultWalBatchedSingleEntryAppends);
+var walMergeConcurrentDispatches = ReadBool("BENCH_WAL_MERGE_CONCURRENT_DISPATCHES", LatticeOptions.DefaultWalMergeConcurrentDispatches);
 var walMaterialiserPinBuckets = ReadInt("BENCH_WAL_MATERIALISER_PIN_BUCKETS", LatticeOptions.DefaultWalMaterialiserPinBuckets);
 // BENCH_WAL_REPLAY_QUEUE_DEPTH: the multi-silo (Layer 3) cold start is exactly
 // the shape the replay admission gate is sized to refuse, and refusing it here
@@ -558,7 +573,7 @@ var walPhase2CommitTimeoutBanner = walPhaseTwoCommitTimeoutSec switch
 // it later does the override path must update these tokens too.
 var walAppendDispatchTimeoutBanner = $"default({LatticeOptions.DefaultWalAppendDispatchTimeout.TotalSeconds:0.##}s)";
 var walFlushPreflightTimeoutBanner = $"default({LatticeOptions.DefaultWalFlushPreflightTimeout.TotalSeconds:0.##}s)";
-Console.WriteLine($"[silo] treeId={treeId} walTable={walTable} tcpPort={tcpPort} batch={batchSize} flushMs={flushMs} flushConcurrency={flushConcurrency} walPartitions={walPartitions} walMaxPending={walMaxPending} walAppendCoalescing={walAppendCoalescing} walReplayQueueDepth={walReplayQueueDepth} shardCountOverride={shardCountOverride} pipelinePhase2={pipelinePhase2} eliminateCandidateRow={eliminateCandidateRow} phase2CoalescingMs={phaseTwoCoalescingMs} walNetworkTimeoutSec={walNetworkTimeoutSec} walPhase2CommitTimeout={walPhase2CommitTimeoutBanner} walAppendDispatchTimeout={walAppendDispatchTimeoutBanner} walFlushPreflightTimeout={walFlushPreflightTimeoutBanner} totalDurationSec={totalDurationSec} responseTimeoutSec={responseTimeoutSec} clustering={clusteringMode} ingestMode={ingestMode} siloClusterPort={siloClusterPort} gatewayPort={gatewayPort} leafStorageKind={leafStorageKind} leafStorageTable={leafStorageTable} leafStorageNumGrains={leafStorageNumGrains} workloadMode={BenchWorkloadMetadata.FormatWorkloadMode(workloadMode)} atomicBatchSize={atomicBatchSize} preseedKeyCount={preseedKeyCount} preseedWillFire={preseedWillFire} walAccounts={walAccounts} walAccountsRequested={walAccountsRequested} walExtraAccounts={walExtraAccountUris.Length}");
+Console.WriteLine($"[silo] treeId={treeId} walTable={walTable} tcpPort={tcpPort} batch={batchSize} flushMs={flushMs} flushConcurrency={flushConcurrency} walPartitions={walPartitions} walMaxPending={walMaxPending} walAppendCoalescing={walAppendCoalescing} walReplayQueueDepth={walReplayQueueDepth} shardCountOverride={shardCountOverride} pipelinePhase2={pipelinePhase2} eliminateCandidateRow={eliminateCandidateRow} phase2CoalescingMs={phaseTwoCoalescingMs} walNetworkTimeoutSec={walNetworkTimeoutSec} walPhase2CommitTimeout={walPhase2CommitTimeoutBanner} walAppendDispatchTimeout={walAppendDispatchTimeoutBanner} walFlushPreflightTimeout={walFlushPreflightTimeoutBanner} totalDurationSec={totalDurationSec} responseTimeoutSec={responseTimeoutSec} clustering={clusteringMode} ingestMode={ingestMode} siloClusterPort={siloClusterPort} gatewayPort={gatewayPort} leafStorageKind={leafStorageKind} leafStorageTable={leafStorageTable} leafStorageNumGrains={leafStorageNumGrains} workloadMode={BenchWorkloadMetadata.FormatWorkloadMode(workloadMode)} atomicBatchSize={atomicBatchSize} preseedKeyCount={preseedKeyCount} preseedWillFire={preseedWillFire} walAccounts={walAccounts} walAccountsRequested={walAccountsRequested} walExtraAccounts={walExtraAccountUris.Length} walMergeConcurrentDispatches={walMergeConcurrentDispatches}");
 Console.WriteLine($"[silo] auth={(string.IsNullOrEmpty(storageConn) ? $"managed-identity {storageUri}" : "connection-string")}");
 Console.WriteLine(BenchHostIdentity.Describe("silo"));
 // F-086: echo the saturation knobs so the cohort log shows the exact
@@ -739,9 +754,17 @@ builder.UseOrleans(silo =>
             // Reuse the same storage account and credential that the WAL
             // provider uses below so a single VM managed-identity grant
             // covers both the WAL table and the grain-state table.
+            // BENCH_GRAIN_STATE_CONN (optional) moves the grain-state table onto
+            // its own account. The local multi-silo rig sets it so that no
+            // single-threaded Azurite carries both grain state and a WAL account.
+            var grainStateConn = Environment.GetEnvironmentVariable("BENCH_GRAIN_STATE_CONN");
             void ConfigureAzure(Orleans.Configuration.AzureTableStorageOptions o)
             {
-                if (!string.IsNullOrWhiteSpace(storageConn))
+                if (!string.IsNullOrWhiteSpace(grainStateConn))
+                {
+                    o.TableServiceClient = new TableServiceClient(grainStateConn);
+                }
+                else if (!string.IsNullOrWhiteSpace(storageConn))
                 {
                     o.TableServiceClient = new TableServiceClient(storageConn);
                 }
@@ -802,6 +825,10 @@ builder.UseOrleans(silo =>
         // a wide fan-out of single-entry leaf slices stops serialising
         // the partition behind one provider round trip (#3408).
         o.WalBatchedSingleEntryAppends = walBatchedSingleEntryAppends;
+        // Shares an admission slot and a grain call among a silo's concurrent
+        // dispatches to one partition once every slot is in use, so per-leaf
+        // slices stop holding a slot each (set-many multi-silo scaling).
+        o.WalMergeConcurrentDispatches = walMergeConcurrentDispatches;
         // A floor, not the layout: the pin store widens itself past it once a
         // slot outgrows its byte budget (#3576). Assigned unconditionally
         // because the default IS the library default.

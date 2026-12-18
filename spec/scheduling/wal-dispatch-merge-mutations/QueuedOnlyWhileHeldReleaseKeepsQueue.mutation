@@ -1,0 +1,13 @@
+MODULE: QueuedOnlyWhileHeldReleaseKeepsQueue
+TARGET: QueuedOnlyWhileHeld
+CLASS: Invariant
+SUMMARY: the release that follows a dispatch deadline leaves parts queued
+PERTURBS: Abandon
+
+--- FIND
+          /\ part' = [k \in Members |->
+                IF last /\ seat[k] = c /\ part[k] = "queued" THEN "none" ELSE part[k]]
+--- REPLACE
+\* MUTATION: the release that follows a dispatch deadline leaves parts queued
+          /\ part' = part
+--- END

@@ -1,0 +1,14 @@
+MODULE: OneCallPerCarrierSoloCallWhileShared
+TARGET: OneCallPerCarrier
+CLASS: Invariant
+SUMMARY: a member calls the grain itself while others share its carrier
+PERTURBS: SoloCall
+
+--- FIND
+    /\ mstate[m] = "admitted" /\ part[m] = "none" /\ Crew(seat[m]) = {m}
+    /\ part' = [part EXCEPT ![m] = "sent"]
+--- REPLACE
+\* MUTATION: a member calls the grain itself while others share its carrier
+    /\ mstate[m] = "admitted" /\ part[m] = "none"
+    /\ part' = [part EXCEPT ![m] = "sent"]
+--- END

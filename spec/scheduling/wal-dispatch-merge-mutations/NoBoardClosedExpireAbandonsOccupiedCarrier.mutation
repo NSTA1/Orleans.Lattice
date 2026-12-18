@@ -1,0 +1,12 @@
+MODULE: NoBoardClosedExpireAbandonsOccupiedCarrier
+TARGET: NoBoardClosed
+CLASS: Invariant
+SUMMARY: the first member to leave abandons the wait for everyone still aboard
+PERTURBS: Expire
+
+--- FIND
+           last == Aboard(c) = {m}
+--- REPLACE
+\* MUTATION: the first member to leave abandons the wait for everyone still aboard
+           last == TRUE
+--- END

@@ -998,6 +998,12 @@ internal static class TypeAliases
     /// <summary>Alias for a tree's append-fence sweep claim row (#5634).</summary>
     internal const string WalAppendFenceSweepState = "ol.xfw";
 
+    /// <summary>Alias for one caller's part of a merged WAL dispatch (<c>IWalShardGrain.AppendMergedAsync</c>).</summary>
+    internal const string WalMergedAppendPart = "ol.wdp";
+
+    /// <summary>Alias for the outcome of one part of a merged WAL dispatch.</summary>
+    internal const string WalMergedAppendOutcome = "ol.wdo";
+
     // Hand-off markers and fences (epic #5605, member 2).
 
     /// <summary>Alias for one open hand-off on a marker.</summary>
