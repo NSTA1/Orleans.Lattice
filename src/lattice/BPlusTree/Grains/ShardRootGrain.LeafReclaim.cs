@@ -282,16 +282,20 @@ internal sealed partial class ShardRootGrain
 
         if (!entry.Entered)
         {
-            // The deadline passed before the walk could be entered. Nothing was
+            // The deadline passed before the walk could be entered, or the head
+            // of the chain is a rowless leaf (issue #6875), which the walk cannot
+            // step past because only its own row names its successor. Nothing was
             // folded and the resume cursor is left where it was, so the next
             // pass starts from the same position rather than losing it.
-            LogLeafReclaimPass(startTimestamp, reclaimed, budget.LeavesVisited, visitBudget, "deadline");
+            LogLeafReclaimPass(startTimestamp, reclaimed, budget.LeavesVisited, visitBudget,
+                entry.RowlessHead ? "rowless-leaf" : "deadline");
             return reclaimed;
         }
 
         var prevId = entry.PrevId;
         var prevProbe = entry.PrevProbe;
         var pendingReclaimBlocked = false;
+        var rowlessSuccessor = false;
 
         // The head leaf is never a reclaim candidate: it owns the range below
         // the first separator in the tree and has no predecessor to inherit
@@ -323,9 +327,31 @@ internal sealed partial class ShardRootGrain
 
             if (prevProbe.NextSibling is not { } currentId) break;
 
+            // A successor met rowless on an earlier pass is not called again
+            // until its backoff elapses (issue #6875). The walk cannot step past
+            // it - only the leaf's own row names its successor - so it stops
+            // here, exactly as it does when the probe below finds it rowless.
+            if (RowlessLeaves.IsQuarantined(TreeId, currentId))
+            {
+                rowlessSuccessor = true;
+                break;
+            }
+
             budget.RecordLeafVisited();
 
-            var currentProbe = await ResolveLeafGrain(currentId).GetReclaimProbeAsync();
+            LeafReclaimProbe currentProbe;
+            try
+            {
+                currentProbe = await ResolveLeafGrain(currentId).GetReclaimProbeAsync();
+            }
+            catch (LeafStateRowLostException ex)
+            {
+                QuarantineRowlessLeaf(currentId, ex);
+                rowlessSuccessor = true;
+                break;
+            }
+
+            RowlessLeaves.Release(TreeId, currentId);
 
             // Repair first, always, whether or not this leaf is a candidate.
             // A gap between the predecessor's high bound and this leaf's low
@@ -394,20 +420,27 @@ internal sealed partial class ShardRootGrain
         // complicating it: both bounds leave the walk standing on a leaf it has
         // finished with, so the cursor is derived from the same probe either
         // way and a partial pass is already correct.
-        _leafReclaimResumeLowKey = pendingReclaimBlocked
+        _leafReclaimResumeLowKey = rowlessSuccessor
+            // Back to the head, never to the predecessor: a cursor parked in
+            // front of a quarantined leaf would make every later pass start there
+            // and stop at once, and the prefix before it would never be walked
+            // again while the quarantine lasts.
+            ? null
+            : pendingReclaimBlocked
             ? prevProbe.LowKeyInclusive
             : prevProbe.NextSibling is null
                 ? null
                 : prevProbe.HighKeyExclusive;
 
-        // Which of the four exits the walk took. The two bounds are reported
+        // Which of the exits the walk took. The two bounds are reported
         // apart rather than as one "budget" because they answer different
         // operator questions: probe-budget says raise CompactionLeafBatchSize,
         // deadline says the shard is slow enough that a pass cannot finish and
         // raising the batch size would achieve nothing. Collapsing them would
         // make the log unable to distinguish the case this bound exists for.
         var stopReason =
-            pendingReclaimBlocked ? "pending-reclaim"
+            rowlessSuccessor ? "rowless-leaf"
+            : pendingReclaimBlocked ? "pending-reclaim"
             : prevProbe.NextSibling is null ? "end-of-chain"
             : reclaimed >= maxLeaves ? "fold-budget"
             : budget.LeavesVisited >= visitBudget ? "probe-budget"
@@ -482,7 +515,7 @@ internal sealed partial class ShardRootGrain
     /// method only reads it; the caller does the counting.
     /// </para>
     /// </summary>
-    private async Task<(bool Entered, int ProbesIssued, GrainId PrevId, LeafReclaimProbe PrevProbe)> StartLeafReclaimWalkAsync(
+    private async Task<(bool Entered, int ProbesIssued, GrainId PrevId, LeafReclaimProbe PrevProbe, bool RowlessHead)> StartLeafReclaimWalkAsync(
         Stack<GrainId> path,
         LeafWalkBudget budget)
     {
@@ -492,16 +525,31 @@ internal sealed partial class ShardRootGrain
         {
             try
             {
-                if (budget.ShouldYield()) return (false, probesIssued, default, default);
+                if (budget.ShouldYield()) return (false, probesIssued, default, default, false);
 
                 path.Clear();
                 var resumeId = await ResolveWriteLeafAsync(resumeKey, path);
 
-                if (budget.ShouldYield()) return (false, probesIssued, default, default);
+                if (budget.ShouldYield()) return (false, probesIssued, default, default, false);
 
-                probesIssued++;
-                var resumeProbe = await ResolveLeafGrain(resumeId).GetReclaimProbeAsync();
-                return (true, probesIssued, resumeId, resumeProbe);
+                // A quarantined rowless leaf is not called (issue #6875); the
+                // walk falls back to the head exactly as for a failed resume.
+                if (!RowlessLeaves.IsQuarantined(TreeId, resumeId))
+                {
+                    probesIssued++;
+                    try
+                    {
+                        var resumeProbe = await ResolveLeafGrain(resumeId).GetReclaimProbeAsync();
+                        RowlessLeaves.Release(TreeId, resumeId);
+                        return (true, probesIssued, resumeId, resumeProbe, false);
+                    }
+                    catch (LeafStateRowLostException ex)
+                    {
+                        QuarantineRowlessLeaf(resumeId, ex);
+                    }
+                }
+
+                _leafReclaimResumeLowKey = null;
             }
             catch (Exception ex)
             {
@@ -517,15 +565,58 @@ internal sealed partial class ShardRootGrain
             }
         }
 
-        if (budget.ShouldYield()) return (false, probesIssued, default, default);
+        if (budget.ShouldYield()) return (false, probesIssued, default, default, false);
 
         var headId = (await GetLeftmostLeafIdAsync())!.Value;
 
-        if (budget.ShouldYield()) return (false, probesIssued, default, default);
+        if (budget.ShouldYield()) return (false, probesIssued, default, default, false);
+
+        if (RowlessLeaves.IsQuarantined(TreeId, headId))
+        {
+            return (false, probesIssued, default, default, true);
+        }
 
         probesIssued++;
-        var headProbe = await ResolveLeafGrain(headId).GetReclaimProbeAsync();
-        return (true, probesIssued, headId, headProbe);
+        try
+        {
+            var headProbe = await ResolveLeafGrain(headId).GetReclaimProbeAsync();
+            RowlessLeaves.Release(TreeId, headId);
+            return (true, probesIssued, headId, headProbe, false);
+        }
+        catch (LeafStateRowLostException ex)
+        {
+            QuarantineRowlessLeaf(headId, ex);
+            return (false, probesIssued, default, default, true);
+        }
+    }
+
+    /// <summary>
+    /// The silo's record of leaves a maintenance walk found rowless (issue #6875).
+    /// </summary>
+    private RowlessLeafQuarantine RowlessLeaves =>
+        _rowlessLeaves ??= RowlessLeafQuarantine.Resolve(context.ActivationServices);
+
+    private RowlessLeafQuarantine? _rowlessLeaves;
+
+    /// <summary>
+    /// Quarantines a leaf the reclaim walk found rowless, counting it and warning
+    /// once per leaf. The leaf's data operations are untouched and still fail
+    /// closed; only background maintenance stops calling it.
+    /// </summary>
+    private void QuarantineRowlessLeaf(GrainId leafId, LeafStateRowLostException fault)
+    {
+        if (RowlessLeaves.Quarantine(TreeId, MetricTreeId, MyShardIndex, leafId))
+        {
+            logger.LogWarning(
+                fault,
+                "Leaf {LeafId} of shard {ShardIndex} of tree '{TreeId}' is routed but has no state row, so the empty-leaf "
+                + "reclaim walk quarantined it: maintenance skips it, with backoff, until it is seen with a row again. "
+                + "Reads and writes routed to its key range still fail closed. Remedy: restore the leaf, or the tree, from "
+                + "a backup; for a derived or rebuildable tree, rebuild the tree (issue #6875).",
+                leafId,
+                MyShardIndex,
+                TreeId);
+        }
     }
 
     /// <summary>
