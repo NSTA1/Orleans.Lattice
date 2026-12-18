@@ -74,6 +74,10 @@ internal sealed class RepoIndexJobGrain(
         state.State.FilesEmbedded = 0;
         state.State.FilesContentProjected = 0;
         state.State.SymbolsEmbedded = 0;
+        // The reset counters describe a reset job only. An ordinary run starting
+        // after a reset must not keep quoting that teardown's figures (#6871).
+        state.State.TreesSwept = 0;
+        state.State.EntriesDeleted = 0;
         state.State.Attempt += 1;
         state.State.StartedAt = now;
         state.State.UpdatedAt = now;

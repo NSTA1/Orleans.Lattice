@@ -111,6 +111,8 @@ internal sealed class RepoContextToolGroup : ILatticeApiMcpToolGroup
                         + "vector coverage, ANN phase/generation, breaker and last observed content-tree health. "
                         + "That snapshot is authoritative=false and never runs an embedding, search or recovery probe. "
                         + "Unknown evidence is not empty; a first real query can demonstrate the exact fallback. "
+                        + "When the embedded count is pending for a repository with indexing state, the call starts the same "
+                        + "single-flight background count refresh repocontext_list_repos does; an id with no indexing state starts none. "
                         + "Read-only.",
                     ReadOnly = true,
                     Destructive = false,
