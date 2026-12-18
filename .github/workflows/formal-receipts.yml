@@ -284,13 +284,15 @@ jobs:
           operation: save
           receipts-dir: ${{ runner.temp }}/tlc-receipts
 
+      # Passes the planned count, never the matrix: a full matrix exceeds the
+      # kernel's 128 KiB limit on one environment string, and bash fails to start.
       - name: Judge the TLC legs
         if: ${{ !cancelled() }}
         env:
-          TLC_LEGS: ${{ needs.plan.outputs.legs }}
+          LEG_COUNT: ${{ needs.plan.outputs.leg_count }}
         run: |
           set -euo pipefail
           python3 .github/workflows/summarise-test-legs.py \
             --results-dir tlc-results \
             --summary-file "$GITHUB_STEP_SUMMARY" \
-            --expect-legs "$(jq length <<< "$TLC_LEGS")"
+            --expect-legs "$LEG_COUNT"
