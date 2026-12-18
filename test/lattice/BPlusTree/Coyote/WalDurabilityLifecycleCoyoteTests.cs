@@ -203,4 +203,68 @@ public sealed class WalDurabilityLifecycleCoyoteTests
             Does.Contain("[ReclamationEventuallyAdvances]"),
             "a read position that tracks only the leaf's own entries was caught, but not by [ReclamationEventuallyAdvances].");
     }
+
+    /// <summary>
+    /// Issue #6877, the fixed design: a leaf created after the GC trimmed its
+    /// partition through (TRIMMARK == TAIL) seeds its position at the trim floor,
+    /// so it leaves its <c>(Zero, -1)</c> block pin through the never-written
+    /// release, under every interleaving of its reads, seeds, persists, captures,
+    /// pins, stops and restarts, with or without its own writes following the
+    /// birth - and no acknowledged write is lost, skipped or trimmed uncovered.
+    /// </summary>
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(3)]
+    public void A_leaf_created_after_its_partition_was_trimmed_through_never_strands_its_block_pin(int bornAfterWrites)
+    {
+        CoyoteModelHarness.AssertNoViolationInAnyExploredRun(
+            new WalDurabilityLifecycleModel(
+                WalDurabilityLifecycleGuard.None, faultBudget: 1, lateLeafAfterWrites: bornAfterWrites));
+    }
+
+    /// <summary>
+    /// The guard for issue #6877 at its liveness assertion: without the trim-floor
+    /// seed a leaf born after every write was trimmed has nothing to read, keeps
+    /// its block pin for ever, and <c>[NoPermanentBlockPin]</c> must report it.
+    /// </summary>
+    [Test]
+    public void Removing_the_trim_floor_seed_is_caught_by_the_permanent_block_pin_assertion()
+    {
+        var result = CoyoteModelHarness.Explore(
+            new WalDurabilityLifecycleModel(
+                WalDurabilityLifecycleGuard.NoTrimFloorSeed, faultBudget: 0, lateLeafAfterWrites: 3),
+            seed: CoyoteModelHarness.GuardSeed);
+
+        Assert.That(
+            result.BugsFound,
+            Is.GreaterThan(0),
+            $"removing the trim-floor seed must produce a violation in {result.Iterations} explored runs.");
+        Assert.That(
+            string.Join("\n", result.BugReports),
+            Does.Contain("[NoPermanentBlockPin]"),
+            "removing the trim-floor seed was caught, but not by [NoPermanentBlockPin].");
+    }
+
+    /// <summary>
+    /// The guard for the seed's safety bound: seeded at the probed head instead
+    /// of the trim watermark, a late leaf passes its own write while that write
+    /// is still in flight, and <c>[ShippingNeverSkips]</c> must report it.
+    /// </summary>
+    [Test]
+    public void Seeding_past_the_trim_watermark_is_caught_by_the_shipping_assertion()
+    {
+        var result = CoyoteModelHarness.Explore(
+            new WalDurabilityLifecycleModel(
+                WalDurabilityLifecycleGuard.SeedPastTrimWatermark, faultBudget: 0, lateLeafAfterWrites: 2),
+            seed: CoyoteModelHarness.GuardSeed);
+
+        Assert.That(
+            result.BugsFound,
+            Is.GreaterThan(0),
+            $"seeding past the trim watermark must produce a violation in {result.Iterations} explored runs.");
+        Assert.That(
+            string.Join("\n", result.BugReports),
+            Does.Contain("[ShippingNeverSkips]"),
+            "seeding past the trim watermark was caught, but not by [ShippingNeverSkips].");
+    }
 }

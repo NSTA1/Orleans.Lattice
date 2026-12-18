@@ -99,6 +99,43 @@ public sealed class LeafDurablePinCoreTests
             Is.EqualTo(new LeafDurablePinDecision(LeafDurablePinKind.Block, -1)));
     }
 
+    /// <summary>
+    /// Issue #6877. A never-written leaf created after its partition was trimmed
+    /// through has nothing to replay, so its checkpoint stays at -1 and the core
+    /// resolves the empty release, which for a Zero clock is the block pin itself
+    /// - with no input that could ever change. Seeded at the trim floor
+    /// (<see cref="LeafTrimFloorSeedCore"/>), the same partition takes the
+    /// never-written release, and only once the seed is persisted AND a durable
+    /// snapshot covers it: #3476 and #4523 bound it exactly as they bound a
+    /// scanned-through checkpoint.
+    /// </summary>
+    [Test]
+    public void A_partition_seeded_at_its_trim_floor_releases_only_through_the_persisted_and_covered_seed_issue_6877()
+    {
+        var seed = LeafTrimFloorSeedCore.Resolve(
+            persistedCheckpoint: -1, scanStart: -1, scannedThrough: -1, newestOffset: 6, trimWatermark: 6);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                Resolve(current: -1, persisted: -1, covered: -1, liveData: false, releaseNeverWritten: true),
+                Is.EqualTo(new LeafDurablePinDecision(LeafDurablePinKind.ReleaseEmpty, -1)),
+                "unseeded: the empty release at -1, which a Zero clock publishes as the block pin");
+            Assert.That(
+                Resolve(current: seed, persisted: -1, covered: -1, liveData: false, releaseNeverWritten: true),
+                Is.EqualTo(new LeafDurablePinDecision(LeafDurablePinKind.Block, -1)),
+                "seeded but still pending: the persisted checkpoint is -1, so nothing is released (#3476)");
+            Assert.That(
+                Resolve(current: seed, persisted: seed, covered: -1, liveData: false, releaseNeverWritten: true),
+                Is.EqualTo(new LeafDurablePinDecision(LeafDurablePinKind.Block, -1)),
+                "persisted but uncovered: no release without durable snapshot coverage (#4523)");
+            Assert.That(
+                Resolve(current: seed, persisted: seed, covered: seed, liveData: false, releaseNeverWritten: true),
+                Is.EqualTo(new LeafDurablePinDecision(LeafDurablePinKind.ReleaseNeverWritten, 6)),
+                "persisted and covered: the never-written release at the trim floor, which trims nothing new");
+        });
+    }
+
     [Test]
     public void The_never_written_release_never_applies_to_a_partition_holding_rows()
     {

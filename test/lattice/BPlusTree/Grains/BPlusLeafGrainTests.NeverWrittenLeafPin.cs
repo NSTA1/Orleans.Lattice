@@ -62,7 +62,8 @@ public partial class BPlusLeafGrainTests
         ILatticeFallOffLogDetector? detector = null,
         bool failSnapshotCapture = false,
         LeafSnapshotBlob? snapshot = null,
-        List<LeafSnapshotBlob>? keptSnapshots = null)
+        List<LeafSnapshotBlob>? keptSnapshots = null,
+        IWalShardGrain? walShard = null)
     {
         var snapshotStub = Substitute.For<ILeafSnapshotStorageGrain>();
         snapshotStub.LoadAsync(Arg.Any<CancellationToken>())
@@ -132,6 +133,8 @@ public partial class BPlusLeafGrainTests
         var grainFactory = Substitute.For<IGrainFactory>();
         grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(Arg.Any<string>()).Returns(coordinator);
         grainFactory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(snapshotStub);
+        if (walShard is not null)
+            grainFactory.GetGrain<IWalShardGrain>(Arg.Any<string>()).Returns(walShard);
 
         var optionsResolver = TestOptionsResolver.Create(
             baseOptions: new LatticeOptions
