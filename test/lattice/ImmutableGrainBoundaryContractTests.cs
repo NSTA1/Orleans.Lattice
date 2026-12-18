@@ -128,6 +128,15 @@ public sealed class ImmutableGrainBoundaryContractTests : ImmutableGrainBoundary
             // array; the WAL shard keeps no reference once it returns, and the
             // leaf's writer only reads it, exactly as for the unstamped batch append.
             ["Orleans.Lattice.BPlusTree.Grains.WalStampedBatchResult"] = ReadModel,
+            // Writer dispatch merging (#6891): Offsets is the merged append's per-part
+            // offsets array, built per call exactly as for the batch appends; the WAL
+            // shard keeps no reference once it returns, and the writer only reads it.
+            ["Orleans.Lattice.BPlusTree.Grains.WalMergedAppendOutcome"] = ReadModel,
+            ["Orleans.Lattice.BPlusTree.Grains.WalMergedAppendPart"] =
+                "Entries is the writer's per-dispatch list, built fresh by AppendManyCoreAsync and complete before dispatch, "
+                + "and never written afterwards; WalShardGrain.AppendMergedAsync only indexes it, encoding each record into "
+                + "its own segment, and keeps no reference to the list. Its WalRecord elements are already shared on the "
+                + "separate batch appends this call replaces.",
             ["Orleans.Lattice.BPlusTree.OrphanedLeafRepairPage"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.RoutingTableSnapshot"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardCountResult"] = ReadModel,
