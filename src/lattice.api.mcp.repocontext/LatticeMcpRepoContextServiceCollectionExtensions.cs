@@ -192,7 +192,9 @@ public static class LatticeMcpRepoContextServiceCollectionExtensions
                 sp.GetRequiredService<RepoContextCoverageProbeReporter>(),
                 sp.GetRequiredService<RepoContextSymbolWalkReporter>(),
                 sp.GetRequiredService<RepoContextIndexingPacer>(),
-                sp.GetService<IWalSaturationSignal>()));
+                sp.GetService<IWalSaturationSignal>(),
+                sp.GetService<TimeProvider>() ?? TimeProvider.System,
+                sp.GetRequiredService<RepoContextIndexingOptions>().FullWalkInterval));
         services.TryAddSingleton<RepoContextVectorCache>();
         services.TryAddSingleton(sp => new RepoContextVectorPlaneReDeriver(
             sp.GetRequiredService<IGrainFactory>(),
