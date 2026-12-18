@@ -10,6 +10,10 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ## Unreleased
 
+### Fixed
+
+- **Core - Leaf replay no longer loses its sweep-order head probes to a concurrent replay.** Two replays interleaved on one leaf activation shared one probe buffer, and the first to finish cleared the probes the other had yet to read, so those partitions failed with `NullReferenceException` and kept their natural sweep position. ([#6872](https://github.com/NSTA1/Orleans.Lattice/issues/6872)) (`Orleans.Lattice`)
+
 ## Released
 
 ## [2026-12-18]

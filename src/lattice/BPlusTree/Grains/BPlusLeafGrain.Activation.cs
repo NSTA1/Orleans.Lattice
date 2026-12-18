@@ -8192,8 +8192,12 @@ internal sealed partial class BPlusLeafGrain
             advanced ? "the checkpoint advanced" : "the checkpoint was already at or above the ceiling");
     }
 
-    /// <summary>The sweep's head probes, issued together; per activation, reused, cleared after each sweep (#6166).</summary>
+    /// <summary>The sweep's head probes, issued together; per activation, reused, cleared after each sweep (#6166), and held by one sweep at a time (#6872).</summary>
     private Task<long>[]? _sweepHeadProbes;
+
+    /// <summary>Test hook: runs <see cref="BuildPassOneSweepOrderAsync"/> directly.</summary>
+    internal Task<List<(int Partition, long? ProbedHead)>> BuildPassOneSweepOrderForTestAsync(string treeId, int partitionCount) =>
+        BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, CancellationToken.None);
 
     /// <summary>
     /// Builds the order in which pass 1 absorbs the WAL partitions, together
@@ -8249,8 +8253,13 @@ internal sealed partial class BPlusLeafGrain
         // time, the probes cost one coordinator round trip per partition under the
         // activation's replay permit - about 215 ms of a cold activation that then read
         // nothing, on every leaf of a large tree after a seed. The task array is reused.
-        if (_sweepHeadProbes is not { } probes || probes.Length != partitionCount)
-            probes = _sweepHeadProbes = new Task<long>[partitionCount];
+        // Issue #6872: a sweep takes the array for its own and returns it when done. Two
+        // sweeps interleaved on one activation otherwise shared it, and the first to finish
+        // cleared the slots the other had yet to await - every one an NRE at the await.
+        var probes = _sweepHeadProbes;
+        _sweepHeadProbes = null;
+        if (probes is null || probes.Length != partitionCount)
+            probes = new Task<long>[partitionCount];
 
         var awaited = 0;
         try
@@ -8306,6 +8315,7 @@ internal sealed partial class BPlusLeafGrain
             }
 
             Array.Clear(probes);
+            _sweepHeadProbes = probes;
         }
 
         if (unprobed is not null)
