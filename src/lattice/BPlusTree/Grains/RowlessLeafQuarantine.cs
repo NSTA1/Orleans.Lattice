@@ -51,9 +51,6 @@ internal sealed class RowlessLeafQuarantine(TimeProvider? timeProvider = null)
     /// </summary>
     private static int s_liveEntries;
 
-    /// <summary>Used where no silo container is available (direct grain construction in tests).</summary>
-    private static readonly RowlessLeafQuarantine Fallback = new();
-
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<(string TreeId, GrainId LeafId), Entry> _entries = new();
 
@@ -62,9 +59,13 @@ internal sealed class RowlessLeafQuarantine(TimeProvider? timeProvider = null)
     /// <summary>Whether any leaf is quarantined anywhere in this process.</summary>
     internal static bool AnyQuarantined => Volatile.Read(ref s_liveEntries) > 0;
 
-    /// <summary>Resolves the silo's quarantine, or a process-wide fallback when there is none.</summary>
+    /// <summary>
+    /// Resolves the silo's quarantine. Without a silo container (a grain
+    /// constructed directly, as unit tests do) the caller gets a private instance,
+    /// so no quarantine leaks between unrelated callers.
+    /// </summary>
     internal static RowlessLeafQuarantine Resolve(IServiceProvider? services)
-        => services?.GetService<RowlessLeafQuarantine>() ?? Fallback;
+        => services?.GetService<RowlessLeafQuarantine>() ?? new RowlessLeafQuarantine();
 
     /// <summary>
     /// Whether a maintenance walk should skip <paramref name="leafId"/> without
