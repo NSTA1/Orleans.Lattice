@@ -12,6 +12,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - Leaf replay no longer loses its sweep-order head probes to a concurrent replay.** Two replays interleaved on one leaf activation shared one probe buffer, and the first to finish cleared the probes the other had yet to read, so those partitions failed with `NullReferenceException` and kept their natural sweep position. ([#6872](https://github.com/NSTA1/Orleans.Lattice/issues/6872)) (`Orleans.Lattice`)
 - **RepoContext - Status tools stop misleading on memory-only hosts.** `index_status` drops a past reset's counters, `list_repos` and `health` agree on vector-count freshness, and `health` reports content as not applicable with source indexing off. ([#6871](https://github.com/NSTA1/Orleans.Lattice/issues/6871)) (`Orleans.Lattice.Api.Mcp.RepoContext`)
 
 ## Released
