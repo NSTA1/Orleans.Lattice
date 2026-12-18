@@ -82,6 +82,9 @@ benchmark/
 |                                    # Azure Tables account. See its own README.md for usage.
 |-- coldstart-rig/                   # Isolated RepoContext cold-start and scale rig (own
 |                                    # README).
+|-- multi-silo-local/                # Docker-only counterpart of the Layer 3 multi-silo
+|                                    # rig: N silos, sharded Azurite with injected latency,
+|                                    # the same producer; for scaling A/Bs (own README).
 |-- registry-fanin/                  # Registry cold-start fan-in measurement rig (own
 |                                    # README).
 |-- diagnostic-reports/              # Dated diagnostic write-ups (retrospective).

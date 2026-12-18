@@ -1,0 +1,257 @@
+<#
+.SYNOPSIS
+	Runs one local multi-silo cohort: N silos, sharded Azurite storage with
+	injected latency, and the Layer 3 producer in Orleans-client mode.
+
+.DESCRIPTION
+	A local, Docker-only counterpart of azure-throughput/scripts/run-cohort-aca.ps1.
+	It uses the same silo and producer binaries and the same Layer 3
+	configuration (cluster ingest mode, per-silo offered load and flush
+	concurrency, 64 shards, 16 WAL partitions), so the shape of a scaling curve
+	can be reproduced and A/B-tested without Azure.
+
+	Storage is split across several Azurite instances, because each Azurite is a
+	single Node.js process and would otherwise become the bottleneck:
+
+	  <run>-azurite-gs      clustering table and grain state
+	  <run>-azurite-w0..wK  one per WAL account; the producer spreads the tree's
+	                        WAL partitions round-robin across them (acct0 is the
+	                        default provider, acct1.. are keyed providers)
+
+	Every Azurite gets a netem egress delay (-StorageLatencyMs) so a storage
+	round trip costs roughly what an Azure Storage account's server latency
+	does, instead of the sub-millisecond loopback Azurite gives by default.
+
+	Every cohort starts on fresh, in-memory storage and a fresh cluster id, and
+	removes only the containers and network it labelled itself
+	(lattice.msl.run=<run>): local estates from other sessions share the Docker
+	daemon, so nothing here filters by name prefix or prunes.
+
+	Outputs land in benchmark/.run/msl/<run>/: producer.log, silo-<i>.log,
+	stats.csv (docker stats samples) and summary.json (see Get-CohortSummary.ps1).
+
+.EXAMPLE
+	./run-cohort.ps1 -SiloCount 2 -ImageTag base -CohortTag c1
+#>
+[CmdletBinding()]
+param(
+	[Parameter(Mandatory)] [ValidateRange(1, 8)] [int] $SiloCount,
+	[string] $ImageTag = 'base',
+	[ValidateSet('set-many', 'set-point', 'get-point', 'get-many', 'set-many-atomic')] [string] $WorkloadMode = 'set-many',
+	[ValidateRange(1, 16)] [int] $WalAccounts = 16,
+	[ValidateRange(0, 200)] [int] $StorageLatencyMs = 7,
+	[int] $VehiclesPerSilo = 4800,
+	[int] $TickHz = 5,
+	[int] $DurationSec = 45,
+	[int] $BatchSize = 4096,
+	[int] $FlushMs = 50,
+	[int] $FlushConcurrencyPerSilo = 8,
+	[int] $ShardCount = 64,
+	[int] $WalPartitions = 16,
+	[int] $ClientsPerSilo = 4,
+	[int] $ResponseTimeoutSec = 420,
+	[int] $WarmUpBudgetSec = 400,
+	[int] $InFlightTailBudgetSec = 120,
+	[int] $WalReplayQueueDepth = 64,
+	[int] $SetManyFanOutBudgetSec = 30,
+	[int] $WalAdmissionCallBudgetSec = 15,
+	[int] $TxRegistryShards = 8,
+	[double] $SiloCpus = 2,
+	[string] $SiloMemory = '3g',
+	[double] $ProducerCpus = 3,
+	[string] $CohortTag = '',
+	[string[]] $ExtraSiloEnv = @(),
+	[string] $OutRoot = (Join-Path $PSScriptRoot '..\.run\msl'),
+	[int] $ReadyTimeoutSec = 300,
+	# Writes an EventPipe CPU-sampling trace per silo to <run>/trace-silo-<i>.nettrace
+	# (finalised at the graceful stop below). Analyse with `dotnet-trace report`.
+	[switch] $TraceSilo,
+	[switch] $KeepContainers
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$stamp = (Get-Date).ToUniversalTime().ToString('MMddHHmmss')
+$run = "msl$stamp-n$SiloCount" + $(if ($CohortTag) { "-$CohortTag" } else { '' })
+$label = "lattice.msl.run=$run"
+$network = "$run-net"
+$outDir = Join-Path $OutRoot $run
+New-Item -ItemType Directory -Force $outDir | Out-Null
+
+$accountKey = 'Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=='
+function Get-AzuriteConn([string] $hostName) {
+	"DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=$accountKey;TableEndpoint=http://${hostName}:10002/devstoreaccount1;"
+}
+
+function Invoke-Docker {
+	# A simple function (no param block) so tokens such as -d and -e reach docker
+	# verbatim instead of binding as PowerShell parameters.
+	$output = & docker @args 2>&1
+	if ($LASTEXITCODE -ne 0) { throw "docker $($args[0]) $($args[1]) failed: $output" }
+	$output
+}
+
+function Remove-RunContainers {
+	$ids = @(docker ps -aq --filter "label=$label")
+	if ($ids.Count -gt 0) { docker rm -f @ids *> $null }
+	docker network rm $network *> $null
+}
+
+$vehicleCount = $VehiclesPerSilo * $SiloCount
+$flushConcurrency = $FlushConcurrencyPerSilo * $SiloCount
+$clientCount = [Math]::Min(64, $ClientsPerSilo * $SiloCount)
+$treeId = "msl-$WorkloadMode-n$SiloCount-$stamp"
+
+$meta = [ordered]@{
+	run = $run; siloCount = $SiloCount; imageTag = $ImageTag; workloadMode = $WorkloadMode
+	walAccounts = $WalAccounts; storageLatencyMs = $StorageLatencyMs
+	vehicleCount = $vehicleCount; tickHz = $TickHz; offeredKeysPerSec = $vehicleCount * $TickHz
+	durationSec = $DurationSec; batchSize = $BatchSize; flushConcurrency = $flushConcurrency
+	shardCount = $ShardCount; walPartitions = $WalPartitions; clientCount = $clientCount
+	siloCpus = $SiloCpus; siloMemory = $SiloMemory; producerCpus = $ProducerCpus
+	revision = (docker image inspect "lattice-msl-silo:$ImageTag" --format '{{ index .Config.Labels "lattice.msl.revision" }}' 2>$null)
+	extraSiloEnv = $ExtraSiloEnv; startedUtc = (Get-Date).ToUniversalTime().ToString('o')
+}
+$meta | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json') -Encoding utf8
+Write-Host "[msl] run=$run n=$SiloCount tag=$ImageTag ($($meta.revision)) workload=$WorkloadMode offered=$($vehicleCount * $TickHz) keys/s walAccounts=$WalAccounts latency=${StorageLatencyMs}ms" -ForegroundColor Cyan
+
+$statsJob = $null
+try {
+	Invoke-Docker network create --label $label $network | Out-Null
+
+	# Storage: one Azurite for clustering + grain state, one per WAL account.
+	$azurites = @("$run-azurite-gs") + @(0..($WalAccounts - 1) | ForEach-Object { "$run-azurite-w$_" })
+	foreach ($name in $azurites) {
+		Invoke-Docker run -d --name $name --hostname $name --network $network --label $label `
+			mcr.microsoft.com/azure-storage/azurite:latest `
+			azurite-table --tableHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --loose --silent | Out-Null
+		if ($StorageLatencyMs -gt 0) {
+			Invoke-Docker run --rm --network "container:$name" --cap-add NET_ADMIN lattice-msl-netem:local `
+				qdisc add dev eth0 root netem delay "${StorageLatencyMs}ms" limit 100000 | Out-Null
+		}
+	}
+	foreach ($name in $azurites) {
+		$deadline = (Get-Date).AddSeconds(60)
+		while (-not ((docker logs $name 2>&1) -match 'successfully (started|listening)')) {
+			if ((Get-Date) -gt $deadline) { throw "$name did not start listening." }
+			Start-Sleep -Milliseconds 500
+		}
+	}
+
+	$extraUris = @(if ($WalAccounts -gt 1) { 1..($WalAccounts - 1) | ForEach-Object { "http://$run-azurite-w${_}:10002/devstoreaccount1" } })
+	$siloEnv = @(
+		"BENCH_STORAGE_CONN=$(Get-AzuriteConn "$run-azurite-w0")",
+		"BENCH_GRAIN_STATE_CONN=$(Get-AzuriteConn "$run-azurite-gs")",
+		"BENCH_CLUSTERING_CONNECTION_STRING=$(Get-AzuriteConn "$run-azurite-gs")",
+		"BENCH_WAL_EXTRA_ACCOUNT_URIS=$($extraUris -join ';')",
+		"BENCH_TREE_ID=$treeId",
+		"BENCH_WORKLOAD_MODE=$WorkloadMode",
+		"BENCH_BATCH_SIZE=$BatchSize",
+		"BENCH_FLUSH_MS=$FlushMs",
+		"BENCH_FLUSH_CONCURRENCY=$flushConcurrency",
+		"BENCH_POINT_FANOUT=$FlushConcurrencyPerSilo",
+		"BENCH_WAL_PARTITIONS=$WalPartitions",
+		"BENCH_WAL_ACCOUNTS=$WalAccounts",
+		"BENCH_VEHICLE_COUNT=$vehicleCount",
+		"BENCH_RESPONSE_TIMEOUT_SEC=$ResponseTimeoutSec",
+		"BENCH_WAL_REPLAY_QUEUE_DEPTH=$WalReplayQueueDepth",
+		"BENCH_SET_MANY_FANOUT_BUDGET_SEC=$SetManyFanOutBudgetSec",
+		"BENCH_WAL_ADMISSION_CALL_BUDGET_SEC=$WalAdmissionCallBudgetSec",
+		"BENCH_TX_REGISTRY_SHARDS=$TxRegistryShards",
+		"BENCH_CLUSTER_ID=$run",
+		"BENCH_EXPECTED_SILOS=$SiloCount",
+		'BENCH_SHARD_COUNT=0',
+		'BENCH_CLUSTERING=azuretable',
+		'BENCH_INGEST_MODE=cluster',
+		'BENCH_TOTAL_DURATION_SEC=0'
+	)
+	for ($i = 1; $i -lt $WalAccounts; $i++) { $siloEnv += "BENCH_WAL_EXTRA_ACCOUNT_CONN_$i=$(Get-AzuriteConn "$run-azurite-w$i")" }
+	foreach ($kv in $ExtraSiloEnv) {
+		if ($kv -notmatch '^[A-Z0-9_]+=') { throw "ExtraSiloEnv entry '$kv' is not NAME=value." }
+		$siloEnv += $kv
+	}
+	$envArgs = @($siloEnv | ForEach-Object { '-e'; $_ })
+
+	for ($i = 1; $i -le $SiloCount; $i++) {
+		$traceArgs = @()
+		if ($TraceSilo) {
+			$traceArgs = @('-v', "$((Resolve-Path $outDir).Path):/trace",
+				'-e', 'DOTNET_EnableEventPipe=1',
+				'-e', "DOTNET_EventPipeOutputPath=/trace/trace-silo-$i.nettrace",
+				'-e', 'DOTNET_EventPipeConfig=Microsoft-DotNETCore-SampleProfiler:0:5,Microsoft-Windows-DotNETRuntime:0x1:4')
+		}
+		Invoke-Docker run -d --name "$run-silo-$i" --hostname "$run-silo-$i" --network $network --label $label `
+			--cpus $SiloCpus --memory $SiloMemory @envArgs @traceArgs "lattice-msl-silo:$ImageTag" | Out-Null
+	}
+
+	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
+	for ($i = 1; $i -le $SiloCount; $i++) {
+		while (-not ((docker logs "$run-silo-$i" 2>&1) -match 'ingest mode=cluster')) {
+			$state = docker inspect -f '{{.State.Running}}' "$run-silo-$i"
+			if ($state -ne 'true') { throw "$run-silo-$i exited before it was ready; see its log." }
+			if ((Get-Date) -gt $deadline) { throw "$run-silo-$i was not ready within ${ReadyTimeoutSec}s." }
+			Start-Sleep -Seconds 1
+		}
+	}
+	Write-Host "[msl] $SiloCount silo(s) ready" -ForegroundColor DarkGray
+
+	$statsPath = Join-Path $outDir 'stats.csv'
+	$statsJob = Start-Job -ArgumentList $run, $statsPath -ScriptBlock {
+		param($run, $statsPath)
+		'utc,name,cpu,mem' | Set-Content $statsPath
+		while ($true) {
+			$now = (Get-Date).ToUniversalTime().ToString('o')
+			docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}}' |
+				Where-Object { $_ -like "$run-*" } |
+				ForEach-Object { "$now,$($_ -replace '%','' -replace ' / .*$','')" } |
+				Add-Content $statsPath
+			Start-Sleep -Seconds 2
+		}
+	}
+
+	$prodEnv = @(
+		'BENCH_PRODUCER_MODE=orleans-client',
+		"BENCH_CLUSTERING_CONNECTION_STRING=$(Get-AzuriteConn "$run-azurite-gs")",
+		"BENCH_CLUSTER_ID=$run",
+		"BENCH_TREE_ID=$treeId",
+		"BENCH_WORKLOAD_MODE=$WorkloadMode",
+		"BENCH_DURATION_SEC=$DurationSec",
+		"BENCH_VEHICLE_COUNT=$vehicleCount",
+		"BENCH_TICK_HZ=$TickHz",
+		"BENCH_BATCH_SIZE=$BatchSize",
+		"BENCH_FLUSH_MS=$FlushMs",
+		"BENCH_FLUSH_CONCURRENCY=$flushConcurrency",
+		"BENCH_POINT_FANOUT=$FlushConcurrencyPerSilo",
+		"BENCH_WAL_PARTITIONS=$WalPartitions",
+		"BENCH_WAL_ACCOUNTS=$WalAccounts",
+		"BENCH_WAL_EXTRA_ACCOUNT_URIS=$($extraUris -join ';')",
+		"BENCH_SHARD_COUNT=$ShardCount",
+		"BENCH_CLIENT_COUNT=$clientCount",
+		"BENCH_INFLIGHT_TAIL_BUDGET_SEC=$InFlightTailBudgetSec",
+		"BENCH_RESPONSE_TIMEOUT_SEC=$ResponseTimeoutSec",
+		"BENCH_WARMUP_BUDGET_SEC=$WarmUpBudgetSec"
+	)
+	$prodArgs = @($prodEnv | ForEach-Object { '-e'; $_ })
+	Invoke-Docker run -d --name "$run-producer" --network $network --label $label --cpus $ProducerCpus `
+		@prodArgs "lattice-msl-producer:$ImageTag" | Out-Null
+
+	$ceiling = (Get-Date).AddSeconds($DurationSec + $WarmUpBudgetSec + $InFlightTailBudgetSec + 300)
+	while ((docker inspect -f '{{.State.Running}}' "$run-producer") -eq 'true') {
+		if ((Get-Date) -gt $ceiling) { Write-Warning '[msl] producer exceeded its ceiling; stopping it.'; docker stop "$run-producer" *> $null; break }
+		Start-Sleep -Seconds 2
+	}
+}
+finally {
+	if ($statsJob) { Stop-Job $statsJob; Remove-Job $statsJob -Force }
+	docker logs "$run-producer" *> (Join-Path $outDir 'producer.log')
+	# Graceful stop first: it lets a -TraceSilo EventPipe session finalise.
+	$siloNames = @(1..$SiloCount | ForEach-Object { "$run-silo-$_" })
+	docker stop -t 30 @siloNames *> $null
+	for ($i = 1; $i -le $SiloCount; $i++) { docker logs "$run-silo-$i" *> (Join-Path $outDir "silo-$i.log") }
+	if (-not $KeepContainers) { Remove-RunContainers }
+}
+
+$summary = & (Join-Path $PSScriptRoot 'Get-CohortSummary.ps1') -RunDir $outDir
+$summary | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $outDir 'summary.json') -Encoding utf8
+$summary

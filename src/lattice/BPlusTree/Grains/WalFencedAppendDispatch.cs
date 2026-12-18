@@ -190,6 +190,11 @@ internal static class WalFencedAppendDispatch
     /// <param name="routing">The shard-level generation the write was admitted under, or <see cref="WalRoutingStamp.None"/>.</param>
     /// <param name="waitForDeadline">As for <see cref="AppendPointAsync"/>.</param>
     /// <param name="cancellationToken">The dispatch's cancellation, or its deadline.</param>
+    /// <param name="invoker">
+    /// Issues the slice's append calls instead of the grain, or <see langword="null"/>
+    /// to call the grain directly: a <see cref="WalDispatchSeat"/> when the dispatch is
+    /// aboard a merged dispatch. Every other call (claims, probes) goes to the grain.
+    /// </param>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     internal static async ValueTask<IReadOnlyList<long>> AppendBatchAsync(
         IWalShardGrain grain,
@@ -198,7 +203,8 @@ internal static class WalFencedAppendDispatch
         ILeafAppendFence fence,
         WalRoutingStamp routing,
         bool waitForDeadline,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IWalBatchAppendInvoker? invoker = null)
     {
         // #5837, rule D: every append is counted for the donor's drain, and each landed
         // offset noted, before the ticket ends.
@@ -233,7 +239,9 @@ internal static class WalFencedAppendDispatch
 
                 if (leafStamp is null || routing.ForcesUnstamped)
                 {
-                    var offsets = await Bound(grain.AppendBatchAsync(entries, cancellationToken), waitForDeadline, cancellationToken).ConfigureAwait(false);
+                    var unstampedCall = invoker?.AppendBatchAsync(grain, entries, cancellationToken)
+                        ?? grain.AppendBatchAsync(entries, cancellationToken);
+                    var offsets = await Bound(unstampedCall, waitForDeadline, cancellationToken).ConfigureAwait(false);
                     if (offsets.Count > 0)
                     {
                         fence.OnUnstampedAppended(partition, offsets[offsets.Count - 1]);
@@ -247,7 +255,9 @@ internal static class WalFencedAppendDispatch
                 WalStampedBatchResult result;
                 try
                 {
-                    result = await Bound(grain.AppendBatchStampedAsync(entries, stamp.Value, cancellationToken), waitForDeadline, cancellationToken).ConfigureAwait(false);
+                    var stampedCall = invoker?.AppendBatchStampedAsync(grain, entries, stamp.Value, cancellationToken)
+                        ?? grain.AppendBatchStampedAsync(entries, stamp.Value, cancellationToken);
+                    result = await Bound(stampedCall, waitForDeadline, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
                 {

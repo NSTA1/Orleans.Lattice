@@ -10,6 +10,10 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ## Unreleased
 
+### Changed
+
+- **WAL - Batch writes share writer slots under contention.** A batch append that finds every `WalMaxPendingBatches` slot to its WAL partition taken boards the next one and leaves in one grain call with the others (`WalMergeConcurrentDispatches`, default on), so `SetManyAsync` stops queueing on slots. ([#6891](https://github.com/NSTA1/Orleans.Lattice/issues/6891)) (`Orleans.Lattice`)
+
 ### Fixed
 
 - **Core - Idle shard roots stop rewriting their state row every 30 seconds.** The leaf-access model flush timer now persists only when the set of leaves a pre-warm would prime changes or the observation total doubles, so background reads that only bump a visit count no longer rewrite the shard root's state; clean deactivation still persists the counts. ([#6878](https://github.com/NSTA1/Orleans.Lattice/issues/6878)) (`Orleans.Lattice`)

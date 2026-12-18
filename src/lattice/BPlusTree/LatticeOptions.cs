@@ -2916,6 +2916,51 @@ public class LatticeOptions
     /// <summary>Default value for <see cref="WalBatchedSingleEntryAppends"/> (<c>true</c>). A single-entry append must not hold a WAL partition exclusively for a whole provider round trip: point writes are single-entry by construction, and the wide-fan-out shape that dominates batched writes produces one-entry slices almost exclusively, so either path would otherwise cap a partition at one append per round trip (#812).</summary>
     public const bool DefaultWalBatchedSingleEntryAppends = true;
 
+    /// <summary>
+    /// Gets or sets whether a silo's concurrent batch dispatches to one WAL
+    /// partition share one admission slot and one grain call when the
+    /// partition's slots are all in use, instead of each waiting for a slot of
+    /// its own. Default <see langword="true"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A batch write is split by key into one dispatch per WAL partition, and
+    /// it does so once per leaf it touches. As a tree grows, a batch reaches
+    /// more leaves and each leaf's share of a partition shrinks, so a silo
+    /// sends many small dispatches - two to four entries each on a 64-shard
+    /// tree at multi-silo scale. Each one used to take one of the partition's
+    /// <see cref="WalMaxPendingBatches"/> writer slots for a whole grain round
+    /// trip, so the slots, not the storage, bounded how many entries reached
+    /// the partition. The partition then flushed small batches with spare
+    /// pipeline while callers queued for slots, which is what kept batch
+    /// writes from scaling with the silo count.
+    /// </para>
+    /// <para>
+    /// With merging on, a dispatch that finds every slot in use joins the
+    /// partition's next waiting dispatch instead. When that dispatch is
+    /// admitted, every dispatch that joined it sends its entries in one
+    /// <c>IWalShardGrain</c> call, and the partition appends each one exactly as
+    /// it would have appended a separate call. Each caller keeps its own
+    /// append-fence stamp, result, failure, retries, admission deadline
+    /// (<see cref="WalAppendDispatchTimeout"/>) and dispatch deadline.
+    /// <see cref="WalMaxPendingBatches"/> keeps its meaning: it still caps the
+    /// grain calls a silo has in flight to one partition. A dispatch that finds
+    /// a free slot goes alone, exactly as before.
+    /// </para>
+    /// <para>
+    /// A partition hosted by a silo running an earlier build refuses the merged
+    /// call before appending anything, and the writer re-sends its parts as
+    /// individual calls, so a rolling upgrade needs no coordination. Set to
+    /// <see langword="false"/> to give every dispatch its own slot and call;
+    /// this exists as an escape hatch and as the control arm for throughput
+    /// measurement. Read per call, so it can be changed at runtime.
+    /// </para>
+    /// </remarks>
+    public bool WalMergeConcurrentDispatches { get; set; } = DefaultWalMergeConcurrentDispatches;
+
+    /// <summary>Default value for <see cref="WalMergeConcurrentDispatches"/> (<c>true</c>). Merging only engages once a partition's writer slots are all in use, so an uncontended partition dispatches exactly as before.</summary>
+    public const bool DefaultWalMergeConcurrentDispatches = true;
+
 
     /// <summary>
     /// Hard ceiling on how long a single per-shard WAL flush (the

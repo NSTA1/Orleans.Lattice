@@ -1,0 +1,14 @@
+MODULE: SlotAccountingLoneFinishLeaksSlot
+TARGET: SlotAccounting
+CLASS: Invariant
+SUMMARY: a finished lone dispatch keeps its slot
+PERTURBS: LoneFinish
+
+--- FIND
+    /\ mstate[m] = "lone"
+    /\ free' = free + 1
+--- REPLACE
+\* MUTATION: a finished lone dispatch keeps its slot
+    /\ mstate[m] = "lone"
+    /\ free' = free
+--- END

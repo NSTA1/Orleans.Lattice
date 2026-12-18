@@ -1051,6 +1051,50 @@ internal sealed partial class WalShardGrain(
         CancellationToken cancellationToken) =>
         AppendBatchCoreAsync<WalStampedBatchResult, StampedBatchShape>(entries, stamp, cancellationToken);
 
+    /// <inheritdoc />
+    public async Task<WalMergedAppendOutcome[]> AppendMergedAsync(
+        WalMergedAppendPart[] parts,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(parts);
+
+        // Every part is started before any is awaited, in order, and each runs
+        // synchronously up to its first wait exactly as a separately delivered
+        // interleaved call would: the parts are appended as the same calls arriving
+        // back to back, so nothing about the append itself changes.
+        var unstamped = new Task<IReadOnlyList<long>>?[parts.Length];
+        var stamped = new Task<WalStampedBatchResult>?[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            if (part.Stamp is { } stamp)
+            {
+                stamped[i] = AppendBatchStampedAsync(part.Entries, stamp, cancellationToken);
+            }
+            else
+            {
+                unstamped[i] = AppendBatchAsync(part.Entries, cancellationToken);
+            }
+        }
+
+        var outcomes = new WalMergedAppendOutcome[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            try
+            {
+                outcomes[i] = stamped[i] is { } stampedTask
+                    ? new WalMergedAppendOutcome(null, await stampedTask.ConfigureAwait(true), null)
+                    : new WalMergedAppendOutcome(await unstamped[i]!.ConfigureAwait(true), null, null);
+            }
+            catch (Exception ex)
+            {
+                outcomes[i] = new WalMergedAppendOutcome(null, null, ex);
+            }
+        }
+
+        return outcomes;
+    }
+
     /// <summary>
     /// The batched append, unstamped or stamped (epic #5605), specialised by
     /// <typeparamref name="TShape"/> as <see cref="AppendCoreAsync{TResult, TShape}"/>

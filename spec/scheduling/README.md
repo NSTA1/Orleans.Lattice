@@ -11,6 +11,7 @@ TurnOccupancy is a fully discovered module, not a helper exemption.
 |--------|------------|------------|---------|-----------|----------------|-----------------|
 | TurnOccupancy | 4 | 1 | 8 | 7 | 11 | 961 |
 | WalAdmission | 4 | 8 | 11 | 16 | 21 | 86496 |
+| WalDispatchMerge | 7 | 2 | 15 | 15 | 22 | 2022 |
 | WalBackPressure | 6 | 16 | 18 | 34 | 38 | 135464 |
 | ReplayPermits | 10 | 16 | 21 | 36 | 45 | 1020744 |
 | MaterialiserDrain | 6 | 8 | 21 | 21 | 33 | 1076 |
@@ -62,6 +63,29 @@ storage-progress premise, not a production guarantee. Acute faults may remain
 on forever: deadline refusal still resolves parked callers. Eventual permanent
 non-saturation additionally requires permanently cleared acute causes and an
 empty partition. No permanent Healthy verdict is promised under offered load.
+
+## WAL dispatch merging
+
+[`WalDispatchMerge`](WalDispatchMerge.tla), its
+[manifest](WalDispatchMerge.manifest.json) and
+[refinement mapping](WalDispatchMergeRefinement.md) model the writer's carriers
+(`LatticeOptions.WalMergeConcurrentDispatches`): batch dispatches to one partition
+that find every admission slot in use board one carrier, which waits for a single
+slot on their behalf and carries their grain calls in waves. Its base has three
+dispatches, two carriers and one slot on one partition. That is the smallest
+cohort in which one dispatch holds the slot alone while two others share a
+carrier, and in which a third dispatch arriving after admission must start a
+second carrier rather than join the first.
+
+The safety properties keep WalAdmission's cap meaningful under merging: a
+carrier is one slot owner, makes one grain call at a time, and no member
+dispatches before it holds a slot or sends after it has returned it. The first
+wave leaves together unless the departure grace elapses first, and a queued part
+eventually leaves even if a member never settles. Only the carrier's own steps
+are fair - its sends, its departure timer and the grain's answers - so a
+straggling member, an admission deadline or a dispatch deadline may happen at
+any point or never. Admission itself carries no fairness and no liveness claim:
+slot progress is WalAdmission's premise, not this module's.
 
 ## WAL back-pressure
 
@@ -417,10 +441,11 @@ See [the refinement note](TagIndexReconcileRefinement.md) for the exact
 production units, paired counterexamples and cooperative Coyote boundary.
 
 All scheduling-directory bases, variants and mutations route before the broad
-Wal prefix to five deterministic-only shards, partitioning the ten-module
-population 106/93/1/27/1 (228 cases): TlcShardScheduling holds ReplayPermits
+Wal prefix to five deterministic-only shards, partitioning the eleven-module
+population 122/93/1/27/1 (244 cases): TlcShardScheduling holds ReplayPermits
 base/PartialPrefix and WalBackPressure, MaterialiserDrain, WalAdmission,
-WalGcStarvationDriveWitness and TurnOccupancy; TlcShardSchedulingWorkloadB holds
+WalDispatchMerge, WalGcStarvationDriveWitness and TurnOccupancy;
+TlcShardSchedulingWorkloadB holds
 ReplayPermits mutations plus WalGcStarvationDrive, SagaReadProgress and
 TagIndexReconcile; TlcShardSchedulingReplayTwoPartitions holds the single
 TwoPartitions case; TlcShardSchedulingShipping holds the ReplicationShipping
@@ -429,7 +454,9 @@ Each item is priced at the mean of its measured work-item times in coverage.yml
 runs 44271784821 (head 057b0d2c4), 44470524198 (head 2906eb64e) and 44737600776
 (head 2506cbd44) and release-line ci.yml run 44825250867 (head 94d9a3f94):
 TwoPartitions 105.14 minutes, the 106/93-case groups 48.03/33.07, Shipping 3.99
-and FourRecords 14.47. Estimates are planning inputs, not runtime guarantees.
+and FourRecords 14.47. Those measurements predate WalDispatchMerge, whose
+sixteen cases each check in seconds. Estimates are planning inputs, not runtime
+guarantees.
 Structural gates remain untagged. The checked-in
 mutation files derive each mutant from the live module using exact anchors; the
 harness runs a clean control and one configured target per mutant.
