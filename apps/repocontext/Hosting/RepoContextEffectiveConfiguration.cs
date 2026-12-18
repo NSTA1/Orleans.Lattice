@@ -173,6 +173,11 @@ public static class RepoContextEffectiveConfiguration
             // figure they set still matches the evidence it was meant to override.
             RepoContextMemoryAdmission.OverrideKey,
 
+            // The heap evidence retirement (issue #6873), classified safe on the same
+            // evidence as the override above: its value is a byte count honoured only
+            // on an exact match against a recorded ceiling.
+            RepoContextMemoryAdmission.RetireEvidenceKey,
+
             // Not a LATTICE_ key, and deliberately reported anyway: it is the value that
             // sized the oversubscribed WAL replay gate in issue #2279, and a report scoped
             // to this project's own prefix would have missed the most damaging setting in

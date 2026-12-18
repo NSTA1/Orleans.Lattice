@@ -76,6 +76,7 @@ public static class RepoContextMemoryHistory
     private const string ExhaustionEventsKey = "exhaustionEvents";
     private const string ExhaustedAtKey = "exhaustedAtLimitBytes";
     private const string OverriddenAtKey = "overriddenAtLimitBytes";
+    private const string RetiredAtKey = "retiredAtLimitBytes";
 
     /// <summary>
     /// Resolves the history file's path inside <paramref name="directory"/>.
@@ -186,7 +187,8 @@ public static class RepoContextMemoryHistory
         }
 
         if (!TryReadOptionalBytes(fields, ExhaustedAtKey, out var exhaustedAt)
-            || !TryReadOptionalBytes(fields, OverriddenAtKey, out var overriddenAt))
+            || !TryReadOptionalBytes(fields, OverriddenAtKey, out var overriddenAt)
+            || !TryReadOptionalBytes(fields, RetiredAtKey, out var retiredAt))
         {
             return null;
         }
@@ -198,7 +200,10 @@ public static class RepoContextMemoryHistory
             peak,
             events,
             exhaustedAt,
-            overriddenAt);
+            overriddenAt)
+        {
+            RetiredAtLimitBytes = retiredAt,
+        };
     }
 
     /// <summary>
@@ -228,6 +233,11 @@ public static class RepoContextMemoryHistory
         if (observation.OverriddenAtLimitBytes is { } overriddenAt)
         {
             lines.Add($"{OverriddenAtKey}={overriddenAt.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        if (observation.RetiredAtLimitBytes is { } retiredAt)
+        {
+            lines.Add($"{RetiredAtKey}={retiredAt.ToString(CultureInfo.InvariantCulture)}");
         }
 
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;

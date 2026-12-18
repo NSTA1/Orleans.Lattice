@@ -261,6 +261,7 @@ public sealed class RepoContextEffectiveConfigurationReporter(
         RepoContextBackup.RetentionMaxAgeDaysKey,
         RepoContextBackup.RestoreBackupIdKey,
         RepoContextMemoryAdmission.OverrideKey,
+        RepoContextMemoryAdmission.RetireEvidenceKey,
     ];
 
     /// <summary>
@@ -414,7 +415,12 @@ public sealed class RepoContextEffectiveConfigurationReporter(
             // ceiling - so the exact characters are the diagnostic, and an off-by-one is
             // meant to be visible here rather than inferred from the refusal it failed
             // to suppress.
-            DescribeAdmissionOverride(),
+            DescribeAdmissionOverride(RepoContextMemoryAdmission.OverrideKey),
+
+            // The evidence retirement (issue #6873), reported on every start for the
+            // same reason as the override: it changes what a safety check reads, so it
+            // must be visible when engaged, and verbatim because only an exact match acts.
+            DescribeAdmissionOverride(RepoContextMemoryAdmission.RetireEvidenceKey),
 
             // A runtime fact rather than a setting, and reported for that reason: nothing
             // in this list would have exposed it. There is no default to compare against,
@@ -523,13 +529,13 @@ public sealed class RepoContextEffectiveConfigurationReporter(
         // a report sourcing a value differently from the code that acted on it can
         // disagree with it. A report that can disagree with the process it describes is
         // worse than no report, because it is believed.
-        static string DescribeAdmissionOverride()
+        static string DescribeAdmissionOverride(string key)
         {
             const string Unset = "unset";
-            var declared = Environment.GetEnvironmentVariable(RepoContextMemoryAdmission.OverrideKey);
+            var declared = Environment.GetEnvironmentVariable(key);
 
             return RepoContextEffectiveConfiguration.DescribeSetting(
-                RepoContextMemoryAdmission.OverrideKey,
+                key,
                 string.IsNullOrWhiteSpace(declared) ? Unset : declared,
                 Unset,
                 RepoContextEffectiveConfiguration.ProvenanceOf(declared));
