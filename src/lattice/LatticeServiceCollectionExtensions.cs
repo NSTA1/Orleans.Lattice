@@ -115,6 +115,7 @@ public static class LatticeServiceCollectionExtensions
         builder.Services.TryAddEnumerable(
             ServiceDescriptor.Singleton<ILifecycleParticipant<ISiloLifecycle>, BPlusTree.Grains.WalFenceSeamRetryBudget>());
         builder.Services.AddSingleton<LatticeOptionsResolver>();
+        builder.Services.TryAddSingleton<BPlusTree.Grains.RowlessLeafQuarantine>();
         builder.Services.AddOptions<Operations.LatticeOperationOptions>();
         builder.Services.TryAddSingleton<Operations.ILatticeOperationSiloLiveness, Operations.ClusterMembershipOperationSiloLiveness>();
         builder.Services.TryAddSingleton<Operations.LatticeOperationRunner>();

@@ -947,7 +947,7 @@
     {
       "id": 21,
       "title": "Compaction shard retries / skips (rate)",
-      "description": "Coordinator-level resilience signal. Retries indicate transient leaf-walk failures that the coordinator absorbed. Skips indicate shards the coordinator gave up on after exhausting retries - a non-zero skip rate is an alert-worthy condition.",
+      "description": "Coordinator-level resilience signal. Retries indicate transient leaf-walk failures that the coordinator absorbed. Skips indicate shards the coordinator gave up on after exhausting retries - a non-zero skip rate is an alert-worthy condition. Rowless counts routed leaves with no state row that a maintenance walk met and quarantined (issue #6875) - any non-zero rate is alert-worthy: their key ranges fail closed until restored from a backup or the tree is rebuilt.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -965,6 +965,11 @@
           "refId": "SKIPS",
           "expr": "sum by (tree) (rate(orleans_lattice_compaction_shard_skipped_total{tree=~\"$tree\",cluster=~\"$cluster\",instance=~\"$silo\"}[5m]))",
           "legendFormat": "{{tree}} skipped"
+        },
+        {
+          "refId": "ROWLESS",
+          "expr": "sum by (tree) (rate(orleans_lattice_maintenance_rowless_leaves_met_total{tree=~\"$tree\",cluster=~\"$cluster\",instance=~\"$silo\"}[5m]))",
+          "legendFormat": "{{tree}} rowless leaves met"
         }
       ]
     },

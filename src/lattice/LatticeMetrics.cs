@@ -11108,6 +11108,27 @@ public static class LatticeMetrics
             description: "Shards whose per-pass retry budget was exhausted, tagged by tree.");
 
     /// <summary>
+    /// Counter incremented each time a background maintenance walk (the
+    /// empty-leaf reclaim walk or the tombstone compaction pass) reaches a leaf
+    /// that routing still names but whose state row is gone, so the call fails
+    /// closed with <c>LeafStateRowLostException</c> (issue #6875). Tagged with
+    /// <see cref="TagTree"/>, <see cref="TagShard"/> and the tenant label; the
+    /// leaf id is deliberately not a tag, so the series stays bounded however
+    /// many leaves are lost, and the once-per-leaf warning names the leaf.
+    /// <para>
+    /// A met leaf is quarantined from maintenance on that silo and skipped
+    /// without being called until its backoff elapses, so a steady leaf adds one
+    /// count per re-probe rather than one per pass. Any non-zero value is
+    /// alert-worthy: reads and writes routed to that leaf's key range still fail
+    /// closed, and the remedy is a restore of the leaf or the tree from a backup,
+    /// or, for a derived or rebuildable tree, a rebuild of the tree.
+    /// </para>
+    /// </summary>
+    public static readonly Counter<long> MaintenanceRowlessLeavesMet =
+        Meter.CreateCounter<long>("orleans.lattice.maintenance.rowless_leaves.met", unit: "{leaf}",
+            description: "Rowless leaves (routed, but with no state row) met by a maintenance walk and quarantined from it, tagged by tree and shard.");
+
+    /// <summary>
     /// Histogram of the dirty-leaf snapshot size pulled from each shard
     /// root at the start of every compaction shard pass. Tagged with
     /// <see cref="TagTree"/>. A value of <c>0</c> means the dirty-leaf

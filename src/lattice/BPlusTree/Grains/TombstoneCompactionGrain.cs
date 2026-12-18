@@ -969,12 +969,30 @@ internal sealed class TombstoneCompactionGrain(
                 while (dirtyIndex < dirtyLeaves.Length)
                 {
                     var dirtyLeafId = GrainId.Parse(dirtyLeaves[dirtyIndex]);
+
+                    // A leaf an earlier pass found rowless is not called again
+                    // until its backoff elapses (issue #6875): calling it would
+                    // only re-activate it to fail closed once more. Its dirty mark
+                    // is retained above the pass watermark exactly as for any
+                    // other skipped leaf, so the pass after the backoff
+                    // re-nominates it and re-probes it.
+                    if (RowlessLeaves.IsQuarantined(physicalTreeId, dirtyLeafId))
+                    {
+                        RecordSkippedLeaf(physicalTreeId, pathTag, triggerScope is not null);
+                        await shardRoot.RetainDirtyLeafAsync(dirtyLeafId, state.State.CurrentShardDirtyAdvance);
+                        dirtyIndex++;
+                        budget.RecordLeafVisited();
+                        if (dirtyIndex < dirtyLeaves.Length && budget.ShouldYield()) break;
+                        continue;
+                    }
+
                     var dirtyLeaf = grainFactory.GetGrain<IBPlusLeafGrain>(dirtyLeafId);
                     var leafResult = LeafCompactionResult.Complete(0);
                     var leafFaulted = false;
                     try
                     {
                         leafResult = await CompactLeafAsync(dirtyLeaf, gracePeriod, reapCeiling);
+                        RowlessLeaves.Release(physicalTreeId, dirtyLeafId);
                     }
                     catch (Exception leafEx)
                     {
@@ -997,6 +1015,12 @@ internal sealed class TombstoneCompactionGrain(
                                     "Could not prove rowless leaf {LeafId} of shard {ShardKey} unrouted; its dirty mark will be retained.",
                                     dirtyLeafId, shardKey);
                             }
+
+                            // Still routed (or not provably unrouted): a rowless
+                            // leaf the tree still delivers keys to. Its data
+                            // operations keep failing closed; maintenance stops
+                            // re-activating it every pass (issue #6875).
+                            QuarantineRowlessLeaf(physicalTreeId, shardIndex, dirtyLeafId, (LeafStateRowLostException)leafEx);
                         }
 
                         // A leaf that will not compact is a LEAF-scoped fault and
@@ -1158,6 +1182,22 @@ internal sealed class TombstoneCompactionGrain(
             var walk = await BoundedLeafWalk.StartAsync(grainFactory, shardRoot, resumeFrom, budget);
             while (walk.HasLeaf)
             {
+                var leafId = walk.CurrentLeafId!.Value;
+
+                // The chain walk cannot step past a rowless leaf - only its own
+                // row names its successor - so the shard's retry-then-skip
+                // handling still applies, as it always has. What the quarantine
+                // removes is the re-activation: a leaf an earlier pass found
+                // rowless fails the batch here without being called until its
+                // backoff elapses (issue #6875).
+                if (RowlessLeaves.IsQuarantined(physicalTreeId, leafId))
+                {
+                    RecordSkippedLeaf(physicalTreeId, pathTag, triggerScope is not null);
+                    throw new InvalidOperationException(
+                        $"Leaf {leafId} of shard {shardKey} is quarantined from maintenance because it has no state row; "
+                        + "the compaction chain walk cannot advance past it (issue #6875).");
+                }
+
                 var leaf = walk.CurrentLeaf;
                 LeafCompactionPage page;
                 try
@@ -1177,11 +1217,18 @@ internal sealed class TombstoneCompactionGrain(
                         WalFenceSeamRetry.CallerMaintenance,
                         TreeId);
                 }
-                catch
+                catch (Exception ex)
                 {
                     RecordSkippedLeaf(physicalTreeId, pathTag, triggerScope is not null);
+                    if (ex is LeafStateRowLostException rowLost)
+                    {
+                        QuarantineRowlessLeaf(physicalTreeId, shardIndex, leafId, rowLost);
+                    }
+
                     throw;
                 }
+
+                RowlessLeaves.Release(physicalTreeId, leafId);
 
                 if (!walk.MoveNext(page.Link)) break;
             }
@@ -1199,6 +1246,35 @@ internal sealed class TombstoneCompactionGrain(
         finally
         {
             triggerScope?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The silo's record of leaves a maintenance walk found rowless (issue #6875).
+    /// </summary>
+    private RowlessLeafQuarantine RowlessLeaves =>
+        _rowlessLeaves ??= RowlessLeafQuarantine.Resolve(context.ActivationServices);
+
+    private RowlessLeafQuarantine? _rowlessLeaves;
+
+    /// <summary>
+    /// Quarantines a routed leaf compaction found rowless, counting it and warning
+    /// once per leaf. Its data operations are untouched and still fail closed; only
+    /// compaction stops calling it until its backoff elapses.
+    /// </summary>
+    private void QuarantineRowlessLeaf(string physicalTreeId, int shardIndex, GrainId leafId, LeafStateRowLostException fault)
+    {
+        if (RowlessLeaves.Quarantine(physicalTreeId, optionsResolver.GetMetricTreeId(physicalTreeId), shardIndex, leafId))
+        {
+            logger.LogWarning(
+                fault,
+                "Leaf {LeafId} of shard {ShardIndex} of tree '{TreeId}' is routed but has no state row, so tombstone "
+                + "compaction quarantined it: maintenance skips it, with backoff, until it is seen with a row again. "
+                + "Reads and writes routed to its key range still fail closed. Remedy: restore the leaf, or the tree, from "
+                + "a backup; for a derived or rebuildable tree, rebuild the tree (issue #6875).",
+                leafId,
+                shardIndex,
+                physicalTreeId);
         }
     }
 
