@@ -93,6 +93,7 @@ public sealed class RepoContextMemoryWatch : IHostedService, IDisposable
     private readonly Func<RepoContextMemoryObservation, bool> _write;
     private readonly RepoContextMemoryObservation? _previous;
     private readonly RepoContextMemoryAdmissionDecision _decision;
+    private readonly RepoContextMemoryEvidenceRetirement _retirement;
     private readonly TimeSpan _samplePeriod;
     private readonly Lock _writeGate = new();
 
@@ -117,6 +118,10 @@ public sealed class RepoContextMemoryWatch : IHostedService, IDisposable
     /// </param>
     /// <param name="clock">The clock. Defaults to <see cref="DateTimeOffset.UtcNow"/>.</param>
     /// <param name="samplePeriod">The sampling period. Defaults to <see cref="SamplePeriod"/>.</param>
+    /// <param name="retirement">
+    /// The evidence retirement applied before admission (issue #6873), reported here for
+    /// the same reason as <paramref name="decision"/>. Defaults to none requested.
+    /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="logger"/> or <paramref name="write"/> is null.</exception>
     public RepoContextMemoryWatch(
         ILogger<RepoContextMemoryWatch> logger,
@@ -125,11 +130,13 @@ public sealed class RepoContextMemoryWatch : IHostedService, IDisposable
         Func<RepoContextMemoryObservation, bool> write,
         Func<RepoContextHeapCeiling>? read = null,
         Func<DateTimeOffset>? clock = null,
-        TimeSpan? samplePeriod = null)
+        TimeSpan? samplePeriod = null,
+        RepoContextMemoryEvidenceRetirement retirement = default)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _write = write ?? throw new ArgumentNullException(nameof(write));
         _decision = decision;
+        _retirement = retirement;
         _previous = previous;
         _read = read ?? ReadFromRuntime;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
@@ -323,7 +330,11 @@ public sealed class RepoContextMemoryWatch : IHostedService, IDisposable
                 peak,
                 events,
                 outcome == RepoContextMemoryOutcome.Exhausted && limit > 0 ? limit : null,
-                _decision.HonouredOverrideBytes);
+                _decision.HonouredOverrideBytes)
+            {
+                // Carried forward so a spent retirement token stays spent (issue #6873).
+                RetiredAtLimitBytes = _previous?.RetiredAtLimitBytes,
+            };
 
             var record = thisRun with { ExhaustedAtLimitBytes = thisRun.MergeExhaustionHighWater(_previous) };
 
@@ -359,6 +370,16 @@ public sealed class RepoContextMemoryWatch : IHostedService, IDisposable
 
     private void LogDecision()
     {
+        // Retirement first: it changed the evidence the decision below was taken
+        // against, so an operator reading the log meets the cause before the effect.
+        // Warning whether applied or declined, because either way a setting that
+        // touches safety evidence is in force and wants removing.
+        if (_retirement.Outcome != RepoContextMemoryRetirementOutcome.NotRequested
+            && _retirement.Message is { } retirementMessage)
+        {
+            _logger.LogWarning("{Message}", retirementMessage);
+        }
+
         switch (_decision.Verdict)
         {
             case RepoContextMemoryVerdict.Warn:

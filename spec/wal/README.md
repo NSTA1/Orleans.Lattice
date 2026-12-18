@@ -387,6 +387,8 @@ lifecycle, with crash-anywhere interleavings, against the production cores:
 - `WalOffsetAllocationCore`;
 - `WalShippingWatermark`;
 - `LeafDurablePinCore`;
+- `LeafTrimFloorSeedCore` (the trim-floor seed of #6877, which this module does not
+  yet model: no leaf here is created after a trim);
 - `WalGcTrimCore` with `WalGcOffsetAdmission`;
 - `WalFallOffCore`.
 

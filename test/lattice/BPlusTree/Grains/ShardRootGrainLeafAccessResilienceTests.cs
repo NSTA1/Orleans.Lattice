@@ -28,7 +28,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// </para>
 /// </summary>
 [TestFixture]
-public sealed class ShardRootGrainLeafAccessResilienceTests
+public sealed partial class ShardRootGrainLeafAccessResilienceTests
 {
     private const string ShardKey = "prewarm-resilience-tree/0";
 

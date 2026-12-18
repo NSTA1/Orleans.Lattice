@@ -2384,6 +2384,10 @@ internal sealed partial class ShardRootGrain(
         // walk was an implementation artifact, not a contract.
         scan.Phase = ScanPagePhase.LeafWalk;
         string? resumeFrom = null;
+        // The lowest key the walk has not yet covered: where a re-route off a
+        // reclaim-retired leaf descends again (issue #5182).
+        var seekKey = startInclusive;
+        var retiredLeafReroutes = 0;
         while (true)
         {
             StandDownIfCeilingFired(scan, leafId);
@@ -2431,7 +2435,20 @@ internal sealed partial class ShardRootGrain(
                     // retries against the live one until the operation's deadline.
                     fenceRetry = await WalFenceSeamRetry.NextAsync(fenceRetry, WalFenceSeamRetry.CallerShardRoot, TreeId);
                 }
+                catch (LeafRetiredException) when (retiredLeafReroutes < MaxRangeDeleteRetiredLeafReroutes)
+                {
+                    // Issue #5182: empty-leaf reclaim retired this leaf, so the walk
+                    // reached it on a stale route. It refused before applying
+                    // anything; re-resolve the owner of the uncovered range and go on.
+                    retiredLeafReroutes++;
+                    leafId = await RerouteRangeDeleteOffRetiredLeafAsync(leafId, seekKey);
+                    leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+                }
             }
+
+            retiredLeafReroutes = 0;
+            if (page.KeyRange.HighKeyExclusive is { } covered && string.CompareOrdinal(covered, seekKey) > 0)
+                seekKey = covered;
 
             var result = page.Result;
             totalDeleted += result.Deleted;

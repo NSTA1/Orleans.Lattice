@@ -510,6 +510,26 @@ public sealed class RepoIndexJobGrainTests
     }
 
     [Test]
+    public async Task StartAsync_after_a_completed_reset_clears_the_reset_counters()
+    {
+        var harness = new RepoIndexJobGrainHarness();
+        await harness.CreateGrain().BeginResetAsync();
+        await harness.CreateGrain().CompleteResetAsync(elapsedMilliseconds: 10, treesSwept: 10, entriesDeleted: 202373);
+
+        var progress = await harness.CreateGrain().StartAsync(RepoIndexJobGrainHarness.Request());
+
+        // A routine reconcile after a reset must not keep quoting that teardown's
+        // figures (#6871): they are reset-only counters.
+        Assert.Multiple(() =>
+        {
+            Assert.That(progress.TreesSwept, Is.Zero);
+            Assert.That(progress.EntriesDeleted, Is.Zero);
+            Assert.That(harness.State.State.TreesSwept, Is.Zero);
+            Assert.That(harness.State.State.EntriesDeleted, Is.Zero);
+        });
+    }
+
+    [Test]
     public async Task ReportResetProgressAsync_advances_the_reset_counters_while_a_teardown_runs()
     {
         var harness = new RepoIndexJobGrainHarness();

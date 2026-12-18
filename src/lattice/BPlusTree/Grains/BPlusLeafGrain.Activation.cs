@@ -4152,6 +4152,12 @@ internal sealed partial class BPlusLeafGrain
         AwaitDiagnostics.Elapsed("leaf.activation.pre", "leaf.activation.pre.us", _constructedAt, "leaf.activation.pre.over-1s");
         _reclaimRetired = state.State.ReclaimRetired ? 1 : 0;
 
+        // A leaf a maintenance walk quarantined as rowless that now activates with
+        // its row (restored from a backup, say) is released at once (issue #6875).
+        // One volatile read when nothing is quarantined.
+        if (RowlessLeafQuarantine.AnyQuarantined && state.RecordExists)
+            RowlessLeafQuarantine.Resolve(context.ActivationServices).ReleaseLeaf(context.GrainId);
+
         if (state.State.TreeId is { } metricPhysicalTreeId)
             _metricTreeId = await optionsResolver.ResolveMetricTreeIdAsync(metricPhysicalTreeId);
         // Publish this activation's same-silo revision cookie HERE, before the
@@ -8192,8 +8198,12 @@ internal sealed partial class BPlusLeafGrain
             advanced ? "the checkpoint advanced" : "the checkpoint was already at or above the ceiling");
     }
 
-    /// <summary>The sweep's head probes, issued together; per activation, reused, cleared after each sweep (#6166).</summary>
+    /// <summary>The sweep's head probes, issued together; per activation, reused, cleared after each sweep (#6166), and held by one sweep at a time (#6872).</summary>
     private Task<long>[]? _sweepHeadProbes;
+
+    /// <summary>Test hook: runs <see cref="BuildPassOneSweepOrderAsync"/> directly.</summary>
+    internal Task<List<(int Partition, long? ProbedHead)>> BuildPassOneSweepOrderForTestAsync(string treeId, int partitionCount) =>
+        BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, CancellationToken.None);
 
     /// <summary>
     /// Builds the order in which pass 1 absorbs the WAL partitions, together
@@ -8249,8 +8259,13 @@ internal sealed partial class BPlusLeafGrain
         // time, the probes cost one coordinator round trip per partition under the
         // activation's replay permit - about 215 ms of a cold activation that then read
         // nothing, on every leaf of a large tree after a seed. The task array is reused.
-        if (_sweepHeadProbes is not { } probes || probes.Length != partitionCount)
-            probes = _sweepHeadProbes = new Task<long>[partitionCount];
+        // Issue #6872: a sweep takes the array for its own and returns it when done. Two
+        // sweeps interleaved on one activation otherwise shared it, and the first to finish
+        // cleared the slots the other had yet to await - every one an NRE at the await.
+        var probes = _sweepHeadProbes;
+        _sweepHeadProbes = null;
+        if (probes is null || probes.Length != partitionCount)
+            probes = new Task<long>[partitionCount];
 
         var awaited = 0;
         try
@@ -8306,6 +8321,7 @@ internal sealed partial class BPlusLeafGrain
             }
 
             Array.Clear(probes);
+            _sweepHeadProbes = probes;
         }
 
         if (unprobed is not null)
@@ -9362,6 +9378,34 @@ internal sealed partial class BPlusLeafGrain
                 _replayCeilingFlushTicks += System.Diagnostics.Stopwatch.GetTimestamp() - flushStarted;
         }
 
+        // Issue #6877. A partition trimmed through before this leaf ever
+        // checkpointed it has nothing left to read, so the scan above cannot
+        // move the checkpoint off -1, the never-written release can never fire,
+        // and the leaf's (Zero, -1) block pin holds the whole tree's WAL for
+        // ever. Every offset at or below the trim watermark is unreadable to
+        // every replay from every start, so the scanned-through position starts
+        // at the trim floor instead; LeafTrimFloorSeedCore states the bounds and
+        // why the seed cannot lose data. The watermark is read only in that
+        // state, which the seed itself ends.
+        if (LeafTrimFloorSeedCore.NeedsProbe(
+                GetPersistedCheckpointForPartition(partition), checkpoint, maxScanned, newestOffset))
+        {
+            var seed = LeafTrimFloorSeedCore.Resolve(
+                GetPersistedCheckpointForPartition(partition),
+                checkpoint,
+                maxScanned,
+                newestOffset,
+                await TryReadTrimWatermarkAsync(treeId, partition, cancellationToken));
+            if (seed > maxScanned)
+            {
+                maxScanned = seed;
+                if (progress is not null)
+                {
+                    progress.Scanned = seed;
+                }
+            }
+        }
+
         // Pass 1 flushes the checkpoint incrementally over the strictly
         // contiguous, fully-applied prefix (the TryFlushRecoveredCeilingAsync
         // clamps above), so partial replay progress is durable across a
@@ -9398,6 +9442,28 @@ internal sealed partial class BPlusLeafGrain
         // the comment at that site (issue #2411).
 
         return (Advanced: maxScanned > checkpoint, MaxScanned: maxScanned);
+    }
+
+    /// <summary>
+    /// Reads <paramref name="partition"/>'s trim watermark for the trim-floor seed
+    /// of issue #6877, or <see langword="null"/> when the shard cannot vouch for
+    /// one or the read faults. Fails closed: no watermark seeds nothing, so the
+    /// partition keeps its block pin exactly as before.
+    /// </summary>
+    private async Task<long?> TryReadTrimWatermarkAsync(
+        string treeId, int partition, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReplaySliceReader.AwaitProviderReadAsync(
+                grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{partition}")
+                    .GetTrimWatermarkAsync(cancellationToken),
+                cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     private static ILogger? ReplayLogger(IGrainContext context) =>

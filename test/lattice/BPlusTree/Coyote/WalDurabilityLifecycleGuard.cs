@@ -75,4 +75,21 @@ public enum WalDurabilityLifecycleGuard
     /// <c>[ReclamationEventuallyAdvances]</c>, with one leaf owning nothing.
     /// </summary>
     ReadPositionTracksOwnEntries,
+
+    /// <summary>
+    /// A leaf created after its partition was trimmed through never seeds its
+    /// checkpoint at the trim floor, as before issue #6877: it has nothing to
+    /// read, so its checkpoint stays at <c>-1</c> and its <c>(Zero, -1)</c> block
+    /// pin stands for ever. Must be caught by <c>[NoPermanentBlockPin]</c>, with
+    /// the leaf born after every write was trimmed.
+    /// </summary>
+    NoTrimFloorSeed,
+
+    /// <summary>
+    /// The trim-floor seed claims the newest offset the replay probed rather than
+    /// the trim watermark, so it passes an in-flight append the replay could not
+    /// read yet. Must be caught by <c>[ShippingNeverSkips]</c>, with the leaf born
+    /// before its own write is appended.
+    /// </summary>
+    SeedPastTrimWatermark,
 }

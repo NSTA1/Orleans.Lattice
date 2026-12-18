@@ -24,7 +24,7 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// </summary>
 [TestFixture]
 [Category("Integration")]
-public sealed class VanishedLeafRowIntegrationTests
+public sealed partial class VanishedLeafRowIntegrationTests
 {
     private TestCluster _cluster = null!;
 
@@ -306,6 +306,9 @@ public sealed class VanishedLeafRowIntegrationTests
         public void Configure(ISiloBuilder siloBuilder)
         {
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+            // Registered after AddLattice, so this instance, on the fixture's
+            // hand-driven clock, is the one the grains resolve (issue #6875).
+            siloBuilder.Services.AddSingleton(new RowlessLeafQuarantine(QuarantineClock));
             siloBuilder.AddWalCursorRegistry();
             siloBuilder.AddLatticeWalGc();
             siloBuilder.ConfigureLattice(o =>
