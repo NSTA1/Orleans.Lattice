@@ -101,7 +101,10 @@ and `repository` carries `RepoContextRepositoryReadiness`:
   when the job's metadata cannot be read it is null and `ingestReason` names why.
   `vectorCoverage` reports the existing embedded-source count and `pending` flag.
   These are different populations: embedded sources include symbols and memory.
-  A missing count is unknown, never zero. It is served by the same freshness policy as`n  `repocontext_list_repos`, so the two tools agree on `count`, `pending` and `asOf`;`n  when it is pending for a repository with indexing state, this call starts the same`n  single-flight background count refresh (an id with no indexing state starts none).
+  A missing count is unknown, never zero. It is served by the same freshness policy as
+  `repocontext_list_repos`, so the two tools agree on `count`, `pending` and `asOf`;
+  when it is pending for a repository with indexing state, this call starts the same
+  single-flight background count refresh (an id with no indexing state starts none).
 - `embeddingSpace` comes from provider configuration. `ann` contains this
   repository/space's local build phase, generation and counts; null means no local
   handle, not an empty index. `annCanServe` reads the same gate the handle's search
@@ -113,7 +116,10 @@ and `repository` carries `RepoContextRepositoryReadiness`:
   its pending fault remains visible in `reason` during that grace period.
 - `contentPhase`, `contentReason` and `contentObservedAt` report the latest bounded
   keyword content-tree scan: `Serving` when it was readable, `NothingRegistered`
-  when it completed empty, and `Building` when it faulted or none was observed. On a`n  memory-only host (`LATTICE_REPOCONTEXT_SOURCE_INDEXING=off`) no content tree is`n  built, so with no observation they report `NothingRegistered` with`n  `contentReason: source_indexing_disabled` rather than `Building`.
+  when it completed empty, and `Building` when it faulted or none was observed. On a
+  memory-only host (`LATTICE_REPOCONTEXT_SOURCE_INDEXING=off`) no content tree is
+  built, so with no observation they report `NothingRegistered` with
+  `contentReason: source_indexing_disabled` rather than `Building`.
   They do not execute a scan and do not certify all content or hydration paths.
 
 This is a passive snapshot on the answering server. It does not call the embedder
