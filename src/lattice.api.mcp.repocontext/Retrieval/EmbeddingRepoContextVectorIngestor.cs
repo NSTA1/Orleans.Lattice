@@ -1,8 +1,11 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
+using System.IO.Hashing;
 using System.Linq;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Orleans.Serialization;
@@ -302,6 +305,33 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
     /// </summary>
     private readonly ConcurrentDictionary<string, string> _evidenceIncarnations = new();
 
+    /// <summary>
+    /// The last COMPLETE embedded-memory-key marker set per repository, with the
+    /// fingerprint of the live memory content it was read against and when it was
+    /// read (issue #6874).
+    /// <para>
+    /// A memory-only host re-drives a reconcile every minute, and every pass used to
+    /// re-walk the whole marker range even when not one memory entry had changed. The
+    /// marker set only moves when memory moves: every write and forget through the
+    /// store unmarks the entry, a time-to-live expiry removes the entry from the live
+    /// walk, and this ingestor's own marks are folded back in below. So a pass whose
+    /// live-content fingerprint matches the one recorded here reuses the set instead
+    /// of rescanning it, and skips the orphan sweep, whose input (recorded - live)
+    /// cannot have changed either. Any difference in the live content - a write, a
+    /// forget, an expiry, a replicated change - forces a full rescan and sweep.
+    /// </para>
+    /// <para>
+    /// The reuse is bounded by <see cref="_memoryMarkerRescanInterval"/>, so drift no
+    /// fingerprint can see (a marker written or disabled by another silo's ingestor)
+    /// is still observed within that bound, and it is discarded with the rest of the
+    /// per-repository evidence when the index incarnation changes.
+    /// </para>
+    /// </summary>
+    private readonly ConcurrentDictionary<string, MemoryMarkerSnapshot> _memoryMarkerSnapshots = new();
+
+    private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _memoryMarkerRescanInterval;
+
     /// <summary>Creates the embedding vector ingestor.</summary>
     /// <param name="writer">The writer that persists vectors onto the reserved trees. Must not be <see langword="null"/>.</param>
     /// <param name="grainFactory">The grain factory used to enumerate the symbol tree for symbol embedding. Must not be <see langword="null"/>.</param>
@@ -318,7 +348,16 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
     /// <see langword="null"/> in a host that registers none (the arm then infers
     /// saturation from the run, as it did before issue #2683).
     /// </param>
+    /// <param name="timeProvider">The clock the memory marker rescan interval is measured on, or <see langword="null"/> for <see cref="TimeProvider.System"/>.</param>
+    /// <param name="memoryMarkerRescanInterval">
+    /// The longest an embedded-memory-key marker set is reused across passes whose
+    /// live memory content is unchanged before a full rescan and orphan sweep run
+    /// anyway, or <see langword="null"/> for the default full-walk interval
+    /// (<see cref="RepoContextIndexingOptions.FullWalkInterval"/>).
+    /// <see cref="TimeSpan.Zero"/> rescans on every pass.
+    /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="writer"/>, <paramref name="grainFactory"/>, <paramref name="serializer"/>, or <paramref name="logger"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="memoryMarkerRescanInterval"/> is negative.</exception>
     public EmbeddingRepoContextVectorIngestor(
         RepoContextVectorWriter writer,
         IGrainFactory grainFactory,
@@ -328,12 +367,18 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
         RepoContextCoverageProbeReporter? coverageProbeReporter = null,
         RepoContextSymbolWalkReporter? symbolWalkReporter = null,
         RepoContextIndexingPacer? pacer = null,
-        IWalSaturationSignal? saturation = null)
+        IWalSaturationSignal? saturation = null,
+        TimeProvider? timeProvider = null,
+        TimeSpan? memoryMarkerRescanInterval = null)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(grainFactory);
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(logger);
+        var rescanInterval = memoryMarkerRescanInterval ?? new RepoContextIndexingOptions().FullWalkInterval;
+        ArgumentOutOfRangeException.ThrowIfLessThan(rescanInterval, TimeSpan.Zero, nameof(memoryMarkerRescanInterval));
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _memoryMarkerRescanInterval = rescanInterval;
         _writer = writer;
         _grainFactory = grainFactory;
         _serializer = serializer;
@@ -1212,7 +1257,13 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
     /// </summary>
     /// <param name="repoId">The repository whose pass is about to consult its cached evidence.</param>
     /// <param name="cancellationToken">Cancels the incarnation read.</param>
-    private async ValueTask DiscardEvidenceFromAPriorIncarnationAsync(
+    /// <returns>
+    /// <see langword="true"/> when the incarnation was read and the cached evidence
+    /// is now known to describe the current index; <see langword="false"/> when the
+    /// read failed or returned no token, so a caller that must not act on evidence
+    /// from a discarded index cannot rely on it this pass.
+    /// </returns>
+    private async ValueTask<bool> DiscardEvidenceFromAPriorIncarnationAsync(
         string repoId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1232,12 +1283,12 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
                 "Repo {RepoId}: could not read the index incarnation this pass; leaving cached gap evidence in place "
                 + "and re-checking next pass.",
                 repoId);
-            return;
+            return false;
         }
 
         if (string.IsNullOrEmpty(incarnation))
         {
-            return;
+            return false;
         }
 
         // The steady-state path: the same incarnation the evidence was gathered
@@ -1247,7 +1298,7 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
         var previous = _evidenceIncarnations.GetOrAdd(repoId, incarnation);
         if (string.Equals(previous, incarnation, StringComparison.Ordinal))
         {
-            return;
+            return true;
         }
 
         _evidenceIncarnations[repoId] = incarnation;
@@ -1263,11 +1314,13 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
         _lastGapLanded.TryRemove(repoId, out _);
         _fileGapHistory.TryRemove(repoId, out _);
         _fileGapScanBackoff.TryRemove(repoId, out _);
+        _memoryMarkerSnapshots.TryRemove(repoId, out _);
 
         _logger.LogInformation(
             "Repo {RepoId}: the index incarnation changed, so cached gap-back-fill evidence from the previous "
             + "incarnation was discarded. The back-fill re-evaluates this repository from scratch.",
             repoId);
+        return true;
     }
 
     /// <summary>
@@ -1515,6 +1568,13 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
             await _writer.RetireAsync(repoId, key, cancellationToken).ConfigureAwait(false);
         }
 
+        // A caller-reported retirement moves the recorded set the cached markers
+        // mirror, so the next resolution must rescan and sweep rather than reuse.
+        if (retiredMemoryKeys.Count > 0)
+        {
+            _memoryMarkerSnapshots.TryRemove(repoId, out _);
+        }
+
         if (_embeddingProvider is null)
         {
             return 0;
@@ -1534,65 +1594,29 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
         var prefix = RepoContextKeys.MemoryPrefix(repoId);
         var sources = new List<EmbeddingSource>();
 
-        // The embedded-key markers this repository already holds, read once and
-        // used twice: as a skip signal during the walk below, and as the recorded
-        // half of the orphan set afterwards.
-        //
-        // Consulting it as a skip signal is what stops an entry being re-embedded
-        // forever. The source-id flag probed per page is written by AddMembersAsync,
-        // which shares the membership tree with the file and symbol arms' gap
-        // sweeps and is the write that times out under that load; when it does not
-        // land, an entry looks un-embedded on every later pass even though its
-        // vectors are stored. This marker is written by a small targeted call that
-        // does not contend with the sweep, so it survives exactly the pressure that
-        // loses the flag. Either being present is sufficient evidence, and each is
-        // only ever written after the corresponding vectors landed.
-        //
-        // The load is itself a range scan over the membership tree, so it is one
-        // more thing that can fail under the very pressure it exists to tolerate.
-        // The load walks the marker range in small, resumable pages: a page fault
-        // banks the pages already read and resumes from them next pass, so the walk
-        // completes within a bounded number of passes instead of restarting from
-        // the beginning and never finishing (issue #2071). The two halves of the
-        // result are used differently, which is why they are reported separately -
-        // the partial keys are always safe as a skip signal (a marker is only ever
-        // written after its vectors landed), but only a COMPLETE set may drive the
-        // orphan sweep, or an unread page would look like a retired entry.
-        var markers = await _writer
-            .LoadEmbeddedMemoryKeysAsync(repoId, cancellationToken)
+        // A reset or a remove/re-add drops the derived planes, markers included,
+        // while keeping memory, so a marker set cached under the previous index would
+        // assert embeddings that no longer exist and stand every entry's back-fill
+        // down. The incarnation check evicts it; when the incarnation cannot be read
+        // this pass, the cached set is simply not trusted (issue #6874).
+        var incarnationConfirmed = await DiscardEvidenceFromAPriorIncarnationAsync(repoId, cancellationToken)
             .ConfigureAwait(false);
-        var recordedMemoryKeys = markers.Keys;
-        if (!markers.Complete)
-        {
-            _logger.LogWarning(
-                markers.Fault,
-                "Repo {RepoId}: the embedded-memory-key marker scan did not finish this pass; using the "
-                + "{Count} marker(s) banked so far as a skip signal, resuming the walk on the next reconcile, "
-                + "and deferring the orphan sweep until the set is complete. Passes so far: {Passes}.",
-                repoId,
-                recordedMemoryKeys.Count,
-                markers.Passes);
-        }
-        else
-        {
-            // Logged deliberately, and at information rather than debug: the
-            // failure this fix addresses shows up as the scan NEVER completing, and
-            // "the warning stopped" is a much weaker signal than "the range was
-            // exhausted", because the warning also stops if the scan is never
-            // reached at all. The pass count distinguishes a walk that resumed
-            // banked progress from one that happened to finish in a single call.
-            _logger.LogInformation(
-                "Repo {RepoId}: the embedded-memory-key marker scan exhausted the range after {Passes} pass(es), "
-                + "recording {Count} marker(s); the orphan sweep can run.",
-                repoId,
-                markers.Passes,
-                recordedMemoryKeys.Count);
-        }
 
         // Every memory key that is live right now. Collected during the same walk
         // that selects what to embed, so the orphan sweep below costs one extra
         // set rather than a second pass over the store.
         var liveKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        // Entries the per-page membership probe could not confirm as embedded. Their
+        // fate depends on the embedded-key markers, which are resolved after the walk
+        // because whether the markers must be rescanned at all depends on whether the
+        // walk saw memory change.
+        var unconfirmed = new List<KeyValuePair<string, byte[]>>();
+
+        // A fingerprint of the live memory content, over every key and value in walk
+        // order. Any write, forget, expiry or replicated change alters it, which is
+        // the evidence that decides whether the marker set must be rescanned.
+        var fingerprint = new XxHash128();
 
         string? token = null;
         do
@@ -1609,15 +1633,16 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
                 {
                     pageKeys.Add(record.Key);
                     liveKeys.Add(record.Key);
+                    AppendMemoryFingerprint(fingerprint, record.Key, record.Value);
                 }
             }
 
             // The last of the four membership reads in this file to need a guard.
             // Unlike the symbol arm's equivalent, a failure here need not skip the
-            // page: the marker set loaded above is an independent source of the
-            // same evidence, so the walk can fall back to it alone and still make
-            // the right decision for most entries. Only an entry that has neither
-            // signal is re-embedded, which is idempotent.
+            // page: the embedded-key markers are an independent source of the same
+            // evidence, so the walk can fall back to them alone and still make the
+            // right decision for most entries. Only an entry that has neither signal
+            // is re-embedded, which is idempotent.
             RepoContextProbedSourceIds embeddedMembers;
             try
             {
@@ -1662,54 +1687,121 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
                     continue;
                 }
 
-                var sourceKey = record.Key;
-                if (!changed.Contains(sourceKey)
-                    && (embeddedMembers.Contains(VectorCodec.SourceId(sourceKey))
-                        || recordedMemoryKeys.Contains(sourceKey)))
+                if (changed.Contains(record.Key))
                 {
-                    continue;
+                    AddMemorySource(sources, record.Key, record.Value);
                 }
-
-                // The memory value is an MvRegister blob whose concurrent values are
-                // serialized MemoryRecords, not a bare record: fold it exactly as the
-                // projection does so the embedded passage reflects the same converged
-                // entry that recall and keyword search return. Deserializing the
-                // envelope directly as a MemoryRecord would read the wrong shape.
-                var folded = RepoContextMemoryCodec.Fold(record.Value, _serializer, sourceKey);
-                if (folded is null)
+                else if (!embeddedMembers.Contains(VectorCodec.SourceId(record.Key)))
                 {
-                    continue;
+                    unconfirmed.Add(new KeyValuePair<string, byte[]>(record.Key, record.Value));
                 }
-
-                var text = BuildMemoryText(folded);
-                if (string.IsNullOrWhiteSpace(text))
-                {
-                    continue;
-                }
-
-                // A memory body is prose and can be long, so chunk it exactly as a
-                // file is chunked rather than truncating: a gotcha's operative
-                // detail is as often at its end (the fix, the corollaries) as at
-                // its start, and a single truncated passage would drop it.
-                var windows = RepoContextTextChunker.Chunk(text);
-                if (windows.Count == 0)
-                {
-                    continue;
-                }
-
-                sources.Add(new EmbeddingSource(sourceKey, windows));
             }
 
             token = page.HasMore ? page.ContinuationToken : null;
         }
         while (token is not null);
 
+        var liveFingerprint = fingerprint.GetCurrentHashAsUInt128();
+
+        // The embedded-key markers this repository already holds, used twice: as a
+        // skip signal for the entries the probe could not confirm, and as the
+        // recorded half of the orphan set.
+        //
+        // Consulting it as a skip signal is what stops an entry being re-embedded
+        // forever. The source-id flag probed per page is written by AddMembersAsync,
+        // which shares the membership tree with the file and symbol arms' gap
+        // sweeps and is the write that times out under that load; when it does not
+        // land, an entry looks un-embedded on every later pass even though its
+        // vectors are stored. This marker is written by a small targeted call that
+        // does not contend with the sweep, so it survives exactly the pressure that
+        // loses the flag. Either being present is sufficient evidence, and each is
+        // only ever written after the corresponding vectors landed.
+        //
+        // A pass whose live content matches the content the last complete scan was
+        // read against reuses that set rather than walking the whole marker range
+        // again (issue #6874): the markers only move when memory moves, and this
+        // ingestor folds its own marks into the reused set. The reuse is bounded by
+        // the rescan interval and never survives an incarnation change.
+        IReadOnlySet<string> recordedMemoryKeys;
+        var sweepable = false;
+        if (incarnationConfirmed && TryReuseMemoryMarkers(repoId, liveFingerprint, out var reused))
+        {
+            recordedMemoryKeys = reused;
+            _logger.LogDebug(
+                "Repo {RepoId}: memory is unchanged since the last complete embedded-memory-key marker scan; "
+                + "reusing its {Count} marker(s) and skipping the rescan and orphan sweep.",
+                repoId,
+                reused.Count);
+        }
+        else
+        {
+            // The load is itself a range scan over the membership tree, so it is one
+            // more thing that can fail under the very pressure it exists to tolerate.
+            // The load walks the marker range in small, resumable pages: a page fault
+            // banks the pages already read and resumes from them next pass, so the
+            // walk completes within a bounded number of passes instead of restarting
+            // from the beginning and never finishing (issue #2071). The two halves of
+            // the result are used differently, which is why they are reported
+            // separately - the partial keys are always safe as a skip signal (a
+            // marker is only ever written after its vectors landed), but only a
+            // COMPLETE set may drive the orphan sweep, or an unread page would look
+            // like a retired entry.
+            var markers = await _writer
+                .LoadEmbeddedMemoryKeysAsync(repoId, cancellationToken)
+                .ConfigureAwait(false);
+            recordedMemoryKeys = markers.Keys;
+            if (!markers.Complete)
+            {
+                _memoryMarkerSnapshots.TryRemove(repoId, out _);
+                _logger.LogWarning(
+                    markers.Fault,
+                    "Repo {RepoId}: the embedded-memory-key marker scan did not finish this pass; using the "
+                    + "{Count} marker(s) banked so far as a skip signal, resuming the walk on the next reconcile, "
+                    + "and deferring the orphan sweep until the set is complete. Passes so far: {Passes}.",
+                    repoId,
+                    recordedMemoryKeys.Count,
+                    markers.Passes);
+            }
+            else
+            {
+                sweepable = true;
+                if (incarnationConfirmed)
+                {
+                    _memoryMarkerSnapshots[repoId] = new MemoryMarkerSnapshot(
+                        recordedMemoryKeys, liveFingerprint, _timeProvider.GetTimestamp());
+                }
+
+                // Logged deliberately, and at information rather than debug: the
+                // failure this fix addresses shows up as the scan NEVER completing,
+                // and "the warning stopped" is a much weaker signal than "the range
+                // was exhausted", because the warning also stops if the scan is never
+                // reached at all. The pass count distinguishes a walk that resumed
+                // banked progress from one that happened to finish in a single call.
+                _logger.LogInformation(
+                    "Repo {RepoId}: the embedded-memory-key marker scan exhausted the range after {Passes} pass(es), "
+                    + "recording {Count} marker(s); the orphan sweep can run.",
+                    repoId,
+                    markers.Passes,
+                    recordedMemoryKeys.Count);
+            }
+        }
+
+        foreach (var entry in unconfirmed)
+        {
+            if (!recordedMemoryKeys.Contains(entry.Key))
+            {
+                AddMemorySource(sources, entry.Key, entry.Value);
+            }
+        }
+
         // The sweep retires what is recorded but no longer live, so it may only run
         // on a COMPLETE recorded set: an unread page is indistinguishable from a
         // retired entry, and an incomplete set simply means the walk resumes next
         // pass. Declining to sweep is the safe direction - it retires nothing
-        // rather than risking a live embedding.
-        if (markers.Complete)
+        // rather than risking a live embedding. A reused set is skipped too: the
+        // live content matches the content it was last swept against, so (recorded
+        // - live) can hold nothing the previous sweep did not already retire.
+        if (sweepable)
         {
             await SweepOrphanedMemoryVectorsAsync(repoId, liveKeys, recordedMemoryKeys, cancellationToken)
                 .ConfigureAwait(false);
@@ -1735,6 +1827,7 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
             try
             {
                 await _writer.MarkMemoryEmbeddedAsync(repoId, landed, cancellationToken).ConfigureAwait(false);
+                FoldMarkedIntoMemoryMarkerSnapshot(repoId, landed);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -1749,6 +1842,117 @@ internal sealed class EmbeddingRepoContextVectorIngestor : IRepoContextVectorIng
 
         return landed.Count;
     }
+
+    /// <summary>
+    /// Folds one memory entry into this pass's embedding sources: decodes its
+    /// MvRegister value, builds its passage text, and chunks it. An entry that
+    /// decodes to nothing or carries no text contributes no source.
+    /// </summary>
+    /// <param name="sources">The pass's embedding sources.</param>
+    /// <param name="sourceKey">The memory entry's key.</param>
+    /// <param name="value">The entry's stored value.</param>
+    private void AddMemorySource(List<EmbeddingSource> sources, string sourceKey, byte[] value)
+    {
+        // The memory value is an MvRegister blob whose concurrent values are
+        // serialized MemoryRecords, not a bare record: fold it exactly as the
+        // projection does so the embedded passage reflects the same converged
+        // entry that recall and keyword search return. Deserializing the
+        // envelope directly as a MemoryRecord would read the wrong shape.
+        var folded = RepoContextMemoryCodec.Fold(value, _serializer, sourceKey);
+        if (folded is null)
+        {
+            return;
+        }
+
+        var text = BuildMemoryText(folded);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        // A memory body is prose and can be long, so chunk it exactly as a
+        // file is chunked rather than truncating: a gotcha's operative
+        // detail is as often at its end (the fix, the corollaries) as at
+        // its start, and a single truncated passage would drop it.
+        var windows = RepoContextTextChunker.Chunk(text);
+        if (windows.Count == 0)
+        {
+            return;
+        }
+
+        sources.Add(new EmbeddingSource(sourceKey, windows));
+    }
+
+    /// <summary>
+    /// Appends one live memory entry to the pass's live-content fingerprint: its key
+    /// and value, each length-prefixed so no two different entry sequences can hash
+    /// the same concatenation.
+    /// </summary>
+    /// <param name="fingerprint">The pass's running fingerprint.</param>
+    /// <param name="key">The entry's key.</param>
+    /// <param name="value">The entry's stored value.</param>
+    private static void AppendMemoryFingerprint(XxHash128 fingerprint, string key, byte[] value)
+    {
+        Span<byte> lengths = stackalloc byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(lengths, key.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(lengths[4..], value.Length);
+        fingerprint.Append(lengths);
+        fingerprint.Append(MemoryMarshal.AsBytes(key.AsSpan()));
+        fingerprint.Append(value);
+    }
+
+    /// <summary>
+    /// Returns the cached complete embedded-memory-key marker set for a repository
+    /// when it was read against the same live memory content this pass observed and
+    /// within <see cref="_memoryMarkerRescanInterval"/>, so the pass can skip the full
+    /// marker rescan and orphan sweep (issue #6874).
+    /// </summary>
+    /// <param name="repoId">The repository whose pass is resolving its markers.</param>
+    /// <param name="liveFingerprint">The fingerprint of the live memory content this pass walked.</param>
+    /// <param name="keys">The reusable marker set, when one is returned.</param>
+    /// <returns><see langword="true"/> when the cached set may be reused.</returns>
+    private bool TryReuseMemoryMarkers(string repoId, UInt128 liveFingerprint, out IReadOnlySet<string> keys)
+    {
+        if (_memoryMarkerSnapshots.TryGetValue(repoId, out var snapshot)
+            && snapshot.Fingerprint == liveFingerprint
+            && _timeProvider.GetElapsedTime(snapshot.ScannedAtTimestamp) < _memoryMarkerRescanInterval)
+        {
+            keys = snapshot.Keys;
+            return true;
+        }
+
+        keys = EmptyKeySet;
+        return false;
+    }
+
+    /// <summary>
+    /// Adds the memory keys this pass just marked as embedded to the repository's
+    /// cached marker set, so a reused set stays exactly what a rescan would read.
+    /// The cached set is replaced rather than mutated, so a concurrent reader keeps
+    /// the consistent snapshot it already holds.
+    /// </summary>
+    /// <param name="repoId">The repository whose markers were written.</param>
+    /// <param name="marked">The memory keys whose markers were written this pass.</param>
+    private void FoldMarkedIntoMemoryMarkerSnapshot(string repoId, IReadOnlyCollection<string> marked)
+    {
+        if (!_memoryMarkerSnapshots.TryGetValue(repoId, out var snapshot))
+        {
+            return;
+        }
+
+        var keys = new HashSet<string>(snapshot.Keys, StringComparer.Ordinal);
+        keys.UnionWith(marked);
+        _memoryMarkerSnapshots.TryUpdate(repoId, snapshot with { Keys = keys }, snapshot);
+    }
+
+    /// <summary>
+    /// A complete embedded-memory-key marker set, the fingerprint of the live memory
+    /// content it was read against, and when it was read.
+    /// </summary>
+    /// <param name="Keys">The memory keys recorded as embedded.</param>
+    /// <param name="Fingerprint">The live-content fingerprint of the pass that read the set.</param>
+    /// <param name="ScannedAtTimestamp">The <see cref="TimeProvider.GetTimestamp"/> reading taken when the set was read.</param>
+    private sealed record MemoryMarkerSnapshot(IReadOnlySet<string> Keys, UInt128 Fingerprint, long ScannedAtTimestamp);
 
     /// <summary>
     /// Retires the embeddings of memory entries that no longer exist.
