@@ -203,7 +203,15 @@ public static class RepoContextHostBuilder
         // why the refusal rests only on evidence this deployment recorded about
         // itself, and why it fails open everywhere else (issue #3255).
         var heapHistoryPath = RepoContextMemoryHistory.PathIn(config.DataRoot);
-        var lastMemory = RepoContextMemoryHistory.Read(heapHistoryPath);
+
+        // Operator-driven retirement of recorded exhaustion evidence (issue #6873),
+        // applied before admission so a retired ceiling is never refused on. It is
+        // honoured only on an exact match against the recorded ceiling; anything
+        // else leaves the evidence, and therefore the refusal, exactly as it was.
+        var heapRetirement = RepoContextMemoryAdmission.RetireEvidence(
+            RepoContextMemoryHistory.Read(heapHistoryPath),
+            Environment.GetEnvironmentVariable(RepoContextMemoryAdmission.RetireEvidenceKey));
+        var lastMemory = heapRetirement.Effective;
         var admission = RepoContextMemoryAdmission.Evaluate(
             GC.GetGCMemoryInfo().TotalAvailableMemoryBytes,
             lastMemory,
@@ -216,8 +224,12 @@ public static class RepoContextHostBuilder
             // reported through readiness: a container that answers 503 for ever is
             // the failure mode being removed, not a gentler version of it. The
             // message names both numbers - granted and recorded - because the
-            // failure it replaces named neither.
-            throw new InvalidOperationException(admission.Message);
+            // failure it replaces named neither. A declined retirement is appended,
+            // because no logger exists yet and this is the only place it can be read.
+            throw new InvalidOperationException(
+                heapRetirement.Outcome == RepoContextMemoryRetirementOutcome.Declined
+                    ? admission.Message + " " + heapRetirement.Message
+                    : admission.Message);
         }
 
         // The container's single application listener: the MCP port, bound on all
@@ -362,7 +374,8 @@ public static class RepoContextHostBuilder
                 sp.GetRequiredService<ILogger<RepoContextMemoryWatch>>(),
                 admission,
                 lastMemory,
-                observation => RepoContextMemoryHistory.TryWrite(heapHistoryPath, observation));
+                observation => RepoContextMemoryHistory.TryWrite(heapHistoryPath, observation),
+                retirement: heapRetirement);
             memoryWatch = watch;
             return watch;
         });
