@@ -1,0 +1,14 @@
+MODULE: CallsWithinCapLoneAdmitIgnoresCap
+TARGET: CallsWithinCap
+CLASS: Invariant
+SUMMARY: a lone dispatch calls the grain without a free slot
+PERTURBS: LoneAdmit
+
+--- FIND
+    /\ mstate[m] = "loneWait" /\ free > 0
+    /\ free' = free - 1
+--- REPLACE
+\* MUTATION: a lone dispatch calls the grain without a free slot
+    /\ mstate[m] = "loneWait"
+    /\ free' = IF free > 0 THEN free - 1 ELSE 0
+--- END

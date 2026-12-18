@@ -284,6 +284,12 @@ param(
 	# LatticeOptions.DefaultWalBatchedSingleEntryAppends); 0 and 1 pin the
 	# control and fix arms explicitly so a cohort's arm is never implicit.
 	[int] $WalBatchedSingleEntryAppends = -1,
+	# Shares an admission slot and one grain call among a silo's concurrent batch
+	# dispatches to one WAL partition once every slot is in use
+	# (LatticeOptions.WalMergeConcurrentDispatches). -1 leaves the silo on its
+	# shipping default (on); 0 is the control arm in which every per-leaf,
+	# per-partition dispatch holds a slot of its own, and 1 pins the fix arm.
+	[int] $WalMergeConcurrentDispatches = -1,
 	# Floor on the durable WAL materialiser pin buckets per pin shard (#3576).
 	# -1 leaves the silo on the library default, which is what published
 	# numbers must reflect; the store splits itself above that floor anyway, so
@@ -469,6 +475,10 @@ if ($WalAppendCoalescingInFlightThreshold -ge 0) {
 
 if ($WalBatchedSingleEntryAppends -ge 0) {
 	$siloEnv += "BENCH_WAL_BATCHED_SINGLE_ENTRY_APPENDS=$WalBatchedSingleEntryAppends"
+}
+
+if ($WalMergeConcurrentDispatches -ge 0) {
+	$siloEnv += "BENCH_WAL_MERGE_CONCURRENT_DISPATCHES=$WalMergeConcurrentDispatches"
 }
 
 # (#3576) Only pinned when explicitly requested, so the pin store runs its

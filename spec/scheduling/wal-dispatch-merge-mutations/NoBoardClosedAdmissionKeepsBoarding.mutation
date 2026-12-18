@@ -1,0 +1,14 @@
+MODULE: NoBoardClosedAdmissionKeepsBoarding
+TARGET: NoBoardClosed
+CLASS: Invariant
+SUMMARY: admission leaves the carrier taking boarders
+PERTURBS: CarrierAdmit
+
+--- FIND
+    /\ boarding' = IF boarding = c THEN NoCarrier ELSE boarding
+    /\ mstate' = [m \in Members |-> IF m \in Aboard(c) THEN "admitted" ELSE mstate[m]]
+--- REPLACE
+\* MUTATION: admission leaves the carrier taking boarders
+    /\ boarding' = boarding
+    /\ mstate' = [m \in Members |-> IF m \in Aboard(c) THEN "admitted" ELSE mstate[m]]
+--- END

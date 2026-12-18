@@ -239,6 +239,9 @@ public class ShipperPersistenceIntegrationTests
         public Task<WalStampedBatchResult> AppendBatchStampedAsync(IReadOnlyList<WalRecord> entries, WalAppendStamp stamp, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
+        public Task<WalMergedAppendOutcome[]> AppendMergedAsync(WalMergedAppendPart[] parts, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public Task<WalAppendFenceClaimResult> ClaimAppendEpochAsync(Guid leafId, long epoch, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 

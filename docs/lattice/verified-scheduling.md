@@ -30,6 +30,7 @@ The scheduling seams are:
 | --- | --- |
 | `TurnOccupancy` | A non-reentrant turn, queued calls, and the difference between awaiting an operation inside the turn and dispatching it outside the turn. |
 | `WalAdmission` | Partition-scoped admission capacity, parked saturation waiters, paced recovery release, sampling and wait-budget outcomes. |
+| `WalDispatchMerge` | Writer carriers that share one admission slot among the dispatches that found every slot in use, carry their calls in waves with one call in flight, and return the slot when the last member finishes. |
 | `WalBackPressure` | Cached tree/partition classification, writer/saga/snapshot/receiver/view responses and signal-independent relief. |
 | `ReplayPermits` | Physical permit conservation, memory withholding, class-sensitive queue admission, bounded warm drives and intentionally shared cold-owner lifetimes. |
 | `ReplicationShipping` | FIFO physical-source windows, pump-local feedback, fail-closed receiver retention and conditional deferral progress. |
@@ -140,6 +141,24 @@ stop changing, runtime/reminder opportunities continue, and registry, storage
 and checkpoint operations eventually succeed.
 An unsuccessful keepalive registration must remain retryable; an in-progress
 flag is not evidence that a timer or reminder is actually armed.
+
+## WAL dispatch merging
+
+With `WalMergeConcurrentDispatches` on, a silo's batch dispatches to one WAL
+partition that find every admission slot in use board the partition's waiting
+carrier instead of each queueing for a slot. The carrier is one slot owner in
+WalAdmission's sense: it holds one slot, makes one grain call at a time and
+never sends after returning the slot, so the admission cap still bounds the
+grain calls in flight while each call carries more dispatches' entries. Members
+keep their own admission deadline, dispatch deadline, fence stamp and outcome.
+
+The first wave leaves when every member has settled or the departure grace has
+elapsed; anything submitted later leaves with the next wave. The only progress
+claim is that a queued part eventually leaves, resting on the carrier's own
+sends, its departure timer and the grain's answers. Members, deadlines and
+admission are environment steps without fairness, and slot progress is
+WalAdmission's premise. See the
+[refinement mapping](../../spec/scheduling/WalDispatchMergeRefinement.md).
 
 ## WAL back-pressure progress
 

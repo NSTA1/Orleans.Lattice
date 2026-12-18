@@ -1,0 +1,12 @@
+MODULE: TypeOKArriveLoneOutsideDomain
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a lone arrival installs an invalid dispatch lifecycle state
+PERTURBS: ArriveLone
+
+--- FIND
+    /\ mstate' = [mstate EXCEPT ![m] = "loneWait"]
+--- REPLACE
+\* MUTATION: a lone arrival installs an invalid dispatch lifecycle state
+    /\ mstate' = [mstate EXCEPT ![m] = "waiting"]
+--- END

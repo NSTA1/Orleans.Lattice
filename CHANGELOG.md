@@ -10,6 +10,10 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ## Unreleased
 
+### Changed
+
+- **WAL - Batch writes share writer slots under contention.** A batch append that finds every `WalMaxPendingBatches` slot to its WAL partition taken boards the next one and leaves in one grain call with the others (`WalMergeConcurrentDispatches`, default on), so `SetManyAsync` stops queueing on slots. ([#6891](https://github.com/NSTA1/Orleans.Lattice/issues/6891)) (`Orleans.Lattice`)
+
 ## Released
 
 ## [2026-12-18]

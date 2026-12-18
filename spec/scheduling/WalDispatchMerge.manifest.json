@@ -1,0 +1,15 @@
+{
+  "mutations": "wal-dispatch-merge-mutations",
+  "refinement": "WalDispatchMergeRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 7,
+    "properties": 2,
+    "actions": 15,
+    "mutations": 15,
+    "behaviourRows": 22,
+    "distinctStates": 2022
+  }
+}

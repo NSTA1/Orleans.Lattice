@@ -1281,10 +1281,22 @@ internal sealed class WalCommitLogWriter(
         // Writer-side admission (batched path): same shape as the
         // single-entry overload above. The acquire bound is the same
         // WalAppendDispatchTimeout that bounds the shard RPC below.
+        //
+        // (WalMergeConcurrentDispatches) When every slot is in use, the
+        // dispatch boards the partition's waiting carrier instead of queueing
+        // for a slot alone. The carrier's one slot and one grain call then carry
+        // it with the other dispatches aboard, so the cap still counts grain
+        // calls while each call carries more entries. The wait has the same
+        // deadline and failures as a wait for a slot of its own.
+        var seat = perTree.WalMergeConcurrentDispatches
+            ? tracker.TryBoard(perTree.WalMaxPendingBatches, walPartitions, _drainCts.Token)
+            : null;
         double admissionWaitMs;
         try
         {
-            admissionWaitMs = await tracker.AcquireAsync(perTree.WalMaxPendingBatches, perTree.WalAppendDispatchTimeout, cancellationToken, _drainCts.Token);
+            admissionWaitMs = seat is null
+                ? await tracker.AcquireAsync(perTree.WalMaxPendingBatches, perTree.WalAppendDispatchTimeout, cancellationToken, _drainCts.Token)
+                : await seat.WaitForAdmissionAsync(perTree.WalAppendDispatchTimeout, cancellationToken);
         }
         catch (TimeoutException ex)
         {
@@ -1307,10 +1319,17 @@ internal sealed class WalCommitLogWriter(
         LatticeMetrics.WalAppendAdmissionWait.Record(admissionWaitMs, treeTag, partitionTag, tenantTag);
         seedPhase = AwaitDiagnostics.MarkPhaseMicroseconds("wal.seed.admission.us", seedPhase);
 
-        var pending = new PendingAppend(treeId, partition, entryCount: entries.Count, batchBytes: 0);
-        var preDepth = tracker.LinkReturningPreDepth(pending);
-        LatticeMetrics.WalAppendDispatched.Add(1, treeTag, partitionTag, tenantTag);
-        LatticeMetrics.WalAppendPendingDispatches.Record(preDepth, treeTag, partitionTag, tenantTag);
+        // The pending stamp and the dispatched counter are per grain call, so a
+        // carrier links and counts its own; a dispatch aboard one does neither.
+        PendingAppend? pending = null;
+        if (seat is null)
+        {
+            pending = new PendingAppend(treeId, partition, entryCount: entries.Count, batchBytes: 0);
+            var preDepth = tracker.LinkReturningPreDepth(pending);
+            LatticeMetrics.WalAppendDispatched.Add(1, treeTag, partitionTag, tenantTag);
+            LatticeMetrics.WalAppendPendingDispatches.Record(preDepth, treeTag, partitionTag, tenantTag);
+        }
+
         try
         {
             // Writer-side dispatch deadline (batched path); see
@@ -1323,17 +1342,18 @@ internal sealed class WalCommitLogWriter(
             IReadOnlyList<long> offsets;
             if (dispatchTimeout == Timeout.InfiniteTimeSpan)
             {
-                pending.AdvanceTo(WalAppendStage.SentToShard);
+                pending?.AdvanceTo(WalAppendStage.SentToShard);
                 try
                 {
                     // Wedge-attribution exception (batched path); see
                     // AppendAsync's single-entry branch above for the full
                     // rationale: catch must land off the grain context so the
                     // dispatch-timeout diagnostic still fires under a wedge.
+                    // A dispatch aboard a carrier hands its call to the seat.
                     offsets = fence is null
-                        ? await grain.AppendBatchAsync(entries, cancellationToken).ConfigureAwait(false)
-                        : await WalFencedAppendDispatch.AppendBatchAsync(grain, entries, partition, fence, routing, waitForDeadline: false, cancellationToken).ConfigureAwait(false);
-                    pending.AdvanceTo(WalAppendStage.Acked);
+                        ? await (seat?.AppendBatchAsync(grain, entries, cancellationToken) ?? grain.AppendBatchAsync(entries, cancellationToken)).ConfigureAwait(false)
+                        : await WalFencedAppendDispatch.AppendBatchAsync(grain, entries, partition, fence, routing, waitForDeadline: false, cancellationToken, seat).ConfigureAwait(false);
+                    pending?.AdvanceTo(WalAppendStage.Acked);
                 }
                 catch (Exception ex)
                 {
@@ -1347,7 +1367,7 @@ internal sealed class WalCommitLogWriter(
                     {
                         IncrementProviderFailureCount(treeId, partition);
                     }
-                    pending.AdvanceTo(WalAppendStage.Failed);
+                    pending?.AdvanceTo(WalAppendStage.Failed);
                     throw;
                 }
             }
@@ -1355,8 +1375,10 @@ internal sealed class WalCommitLogWriter(
             {
                 using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 deadlineCts.CancelAfter(dispatchTimeout);
-                pending.AdvanceTo(WalAppendStage.SentToShard);
-                var grainCall = fence is null ? grain.AppendBatchAsync(entries, deadlineCts.Token) : null;
+                pending?.AdvanceTo(WalAppendStage.SentToShard);
+                var grainCall = fence is null
+                    ? seat?.AppendBatchAsync(grain, entries, deadlineCts.Token) ?? grain.AppendBatchAsync(entries, deadlineCts.Token)
+                    : null;
                 try
                 {
                     // Wedge-attribution exception (batched path); see the
@@ -1364,8 +1386,8 @@ internal sealed class WalCommitLogWriter(
                     // including why a fenced append adds no task here.
                     offsets = grainCall is not null
                         ? await grainCall.WaitAsync(deadlineCts.Token).ConfigureAwait(false)
-                        : await WalFencedAppendDispatch.AppendBatchAsync(grain, entries, partition, fence!, routing, waitForDeadline: true, deadlineCts.Token).ConfigureAwait(false);
-                    pending.AdvanceTo(WalAppendStage.Acked);
+                        : await WalFencedAppendDispatch.AppendBatchAsync(grain, entries, partition, fence!, routing, waitForDeadline: true, deadlineCts.Token, seat).ConfigureAwait(false);
+                    pending?.AdvanceTo(WalAppendStage.Acked);
                 }
                 catch (OperationCanceledException) when (deadlineCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
@@ -1384,7 +1406,7 @@ internal sealed class WalCommitLogWriter(
                         (treeId, partition),
                         static _ => 1L,
                         static (_, prior) => prior + 1L);
-                    pending.AdvanceTo(WalAppendStage.Failed);
+                    pending?.AdvanceTo(WalAppendStage.Failed);
                     throw DispatchDeadlineRefusal(treeId, new TimeoutException(
                         $"WAL append-batch dispatch to shard {partition} of tree '{treeId}' ({entries.Count} entries) exceeded the {dispatchTimeout} dispatch deadline ({nameof(LatticeOptions.WalAppendDispatchTimeout)}); the target WalShardGrain activation did not return within the deadline, indicating a wedged shard."));
                 }
@@ -1397,7 +1419,7 @@ internal sealed class WalCommitLogWriter(
                     {
                         IncrementProviderFailureCount(treeId, partition);
                     }
-                    pending.AdvanceTo(WalAppendStage.Failed);
+                    pending?.AdvanceTo(WalAppendStage.Failed);
                     throw;
                 }
             }
@@ -1415,13 +1437,26 @@ internal sealed class WalCommitLogWriter(
         }
         finally
         {
-            tracker.Unlink(pending);
-            tracker.ReleaseAdmission();
-            RecordDispatchOutcome(treeId, partition, walPartitions, perTree, entryCount: entries.Count, dispatchStartTicks);
+            if (seat is null)
+            {
+                tracker.Unlink(pending!);
+                tracker.ReleaseAdmission();
+            }
+            else
+            {
+                seat.Finish();
+            }
+
+            RecordDispatchOutcome(treeId, partition, walPartitions, perTree, entryCount: seat is null ? entries.Count : null, dispatchStartTicks);
         }
     }
 
-    private void RecordDispatchOutcome(string treeId, int partition, int walPartitions, LatticeOptions perTree, int entryCount, long startTicks)
+    /// <param name="entryCount">
+    /// The entries the dispatch handed to its grain call, or <see langword="null"/>
+    /// when a <see cref="WalDispatchCarrier"/> made the call and recorded the entries
+    /// it carried itself (<see cref="RecordDispatchEntries"/>).
+    /// </param>
+    private void RecordDispatchOutcome(string treeId, int partition, int walPartitions, LatticeOptions perTree, int? entryCount, long startTicks)
     {
         var elapsedMs = Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds;
         var treeTag = new KeyValuePair<string, object?>(LatticeMetrics.TagTree, optionsResolver.GetMetricTreeId(treeId));
@@ -1443,15 +1478,28 @@ internal sealed class WalCommitLogWriter(
                 walMaxPendingTag,
                 tenantTag,
             });
+        if (entryCount is { } entries)
+        {
+            RecordDispatchEntries(optionsResolver.GetMetricTreeId(treeId), treeId, partition, walPartitions, perTree.WalMaxPendingBatches, entries);
+        }
+    }
+
+    /// <summary>
+    /// Records <paramref name="entryCount"/> on the per-dispatch entry histogram
+    /// (<c>wal.shard.dispatch.entries</c>): the entries one grain call handed to the
+    /// partition, whether one dispatch's or a merged dispatch's.
+    /// </summary>
+    internal static void RecordDispatchEntries(string metricTreeId, string treeId, int partition, int walPartitions, int walMaxPendingBatches, int entryCount)
+    {
         LatticeMetrics.WalShardDispatchEntries.Record(
             entryCount,
             new System.Diagnostics.TagList
             {
-                treeTag,
-                shardTag,
-                walPartitionsTag,
-                walMaxPendingTag,
-                tenantTag,
+                new KeyValuePair<string, object?>(LatticeMetrics.TagTree, metricTreeId),
+                new KeyValuePair<string, object?>(LatticeMetrics.TagShard, partition),
+                new KeyValuePair<string, object?>(LatticeMetrics.TagWalPartitions, walPartitions),
+                new KeyValuePair<string, object?>(LatticeMetrics.TagWalMaxPendingBatches, walMaxPendingBatches),
+                LatticeTenantLabel.ForTree(treeId),
             });
     }
 
@@ -1734,7 +1782,7 @@ internal sealed class WalCommitLogWriter(
     {
         public readonly string TreeId;
         private readonly LatticeOptionsResolver? _optionsResolver;
-        private string MetricTreeId => _optionsResolver?.GetMetricTreeId(TreeId) ?? TreeId;
+        internal string MetricTreeId => _optionsResolver?.GetMetricTreeId(TreeId) ?? TreeId;
         public readonly int Partition;
         public readonly LinkedList<PendingAppend> _inFlight = new();
         private readonly object _gate = new();
@@ -1746,6 +1794,18 @@ internal sealed class WalCommitLogWriter(
         // subsequent option changes do not re-tune the semaphore.
         private SemaphoreSlim? _admission;
         private int _admissionCap;
+
+        // The carrier waiting for a slot that later dispatches board
+        // (WalMergeConcurrentDispatches); null when none is waiting.
+        // Guarded by _gate.
+        private WalDispatchCarrier? _boarding;
+
+        // Environment.TickCount64 before which dispatches take slots of their own:
+        // set when a partition hosted by an earlier build refused a merged call.
+        private long _mergeSuspendedUntil;
+
+        /// <summary>How long dispatches stop merging after a partition refused a merged call because its silo runs an earlier build.</summary>
+        internal static readonly TimeSpan MergeSuspension = TimeSpan.FromSeconds(30);
 
         public PartitionTracker(string treeId, int partition, LatticeOptionsResolver? optionsResolver = null)
         {
@@ -1789,17 +1849,7 @@ internal sealed class WalCommitLogWriter(
             // treated as the opt-out / unbounded shape; the semaphore
             // stays null and every dispatch admits immediately. Drain
             // state is NOT on the tracker - see the writer's _drainCts.
-            if (_admission is null && maxPending > 0)
-            {
-                lock (_gate)
-                {
-                    if (_admission is null)
-                    {
-                        _admissionCap = maxPending;
-                        _admission = new SemaphoreSlim(initialCount: maxPending, maxCount: maxPending);
-                    }
-                }
-            }
+            EnsureAdmission(maxPending);
             if (_admission is null)
             {
                 return 0d; // opt-out / unbounded path
@@ -1845,8 +1895,7 @@ internal sealed class WalCommitLogWriter(
                 }
                 if (!acquired)
                 {
-                    throw new TimeoutException(
-                        $"WAL append admission to writer partition {Partition} of tree '{TreeId}' exceeded the {timeout} admission deadline ({nameof(LatticeOptions.WalAppendDispatchTimeout)}); the partition's pending-append tracker was saturated at cap={_admissionCap} ({nameof(LatticeOptions.WalMaxPendingBatches)}) and no slot freed within the deadline, indicating a wedged downstream shard.");
+                    throw AdmissionTimeout(timeout);
                 }
                 // Acquired a slot, but a drain that arrived between
                 // the WaitAsync returning and us re-checking should
@@ -1899,6 +1948,141 @@ internal sealed class WalCommitLogWriter(
         {
             _admission?.Release();
         }
+
+        /// <summary>
+        /// Initialises the admission semaphore on first use with
+        /// <paramref name="maxPending"/> slots; the opt-out shape
+        /// (<paramref name="maxPending"/> &lt;= 0) leaves it null.
+        /// </summary>
+        private void EnsureAdmission(int maxPending)
+        {
+            if (_admission is null && maxPending > 0)
+            {
+                lock (_gate)
+                {
+                    if (_admission is null)
+                    {
+                        _admissionCap = maxPending;
+                        _admission = new SemaphoreSlim(initialCount: maxPending, maxCount: maxPending);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// The <see cref="TimeoutException"/> a dispatch receives when no admission
+        /// slot freed within <paramref name="timeout"/>, whether it waited for a slot
+        /// of its own or aboard a <see cref="WalDispatchCarrier"/>.
+        /// </summary>
+        internal TimeoutException AdmissionTimeout(TimeSpan timeout) => new(
+            $"WAL append admission to writer partition {Partition} of tree '{TreeId}' exceeded the {timeout} admission deadline ({nameof(LatticeOptions.WalAppendDispatchTimeout)}); the partition's pending-append tracker was saturated at cap={_admissionCap} ({nameof(LatticeOptions.WalMaxPendingBatches)}) and no slot freed within the deadline, indicating a wedged downstream shard.");
+
+        /// <summary>
+        /// Boards the partition's waiting <see cref="WalDispatchCarrier"/>, or starts
+        /// one, when every admission slot is in use
+        /// (<see cref="LatticeOptions.WalMergeConcurrentDispatches"/>). Returns
+        /// <see langword="null"/> when the caller should take a slot of its own
+        /// through <see cref="AcquireAsync"/>: a slot is free, the cap is opted out,
+        /// the writer is draining, or merging is suspended.
+        /// </summary>
+        /// <param name="maxPending">The partition's admission cap.</param>
+        /// <param name="walPartitions">The tree's WAL partition count, for the dispatch histogram's tags.</param>
+        /// <param name="drainToken">The owning writer's drain token.</param>
+        internal WalDispatchSeat? TryBoard(int maxPending, int walPartitions, CancellationToken drainToken)
+        {
+            if (maxPending <= 0 || drainToken.IsCancellationRequested || IsMergeSuspended)
+            {
+                return null;
+            }
+
+            EnsureAdmission(maxPending);
+            WalDispatchCarrier carrier;
+            var start = false;
+            lock (_gate)
+            {
+                var waiting = _boarding;
+                if (waiting is not null && waiting.TryBoard())
+                {
+                    carrier = waiting;
+                }
+                else
+                {
+                    if (_admission!.CurrentCount > 0)
+                    {
+                        return null;
+                    }
+
+                    carrier = new WalDispatchCarrier(this, _admissionCap, walPartitions);
+                    carrier.TryBoard();
+                    _boarding = carrier;
+                    start = true;
+                }
+            }
+
+            if (start)
+            {
+                carrier.Start(drainToken);
+            }
+
+            return new WalDispatchSeat(carrier);
+        }
+
+        /// <summary>Stops <paramref name="carrier"/> taking boarders, once it holds a slot or has been abandoned.</summary>
+        internal void CloseBoarding(WalDispatchCarrier carrier)
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_boarding, carrier))
+                {
+                    _boarding = null;
+                }
+            }
+        }
+
+        /// <summary>The number of dispatches aboard the carrier waiting for a slot; zero when none is waiting.</summary>
+        internal int WaitingAboard
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _boarding?.Aboard ?? 0;
+                }
+            }
+        }
+
+        /// <summary>Whether dispatches currently take slots of their own because a merged call was refused.</summary>
+        internal bool IsMergeSuspended => Environment.TickCount64 < Volatile.Read(ref _mergeSuspendedUntil);
+
+        /// <summary>Stops merging for <see cref="MergeSuspension"/>: the partition's silo runs an earlier build.</summary>
+        internal void SuspendMerge() =>
+            Volatile.Write(ref _mergeSuspendedUntil, Environment.TickCount64 + (long)MergeSuspension.TotalMilliseconds);
+
+        /// <summary>Counts one parked caller released by a drain.</summary>
+        internal void CountDrainRelease() =>
+            LatticeMetrics.WalAppendDrainReleases.Add(
+                1,
+                new KeyValuePair<string, object?>(LatticeMetrics.TagTree, MetricTreeId),
+                new KeyValuePair<string, object?>(LatticeMetrics.TagPartition, Partition),
+                LatticeTenantLabel.ForTree(TreeId));
+
+        /// <summary>Records a carrier's grain dispatch starting, as a dispatch of its own records it once admitted.</summary>
+        /// <param name="preDepth">The partition's pending-dispatch depth before the carrier's stamp was linked.</param>
+        internal void RecordCarrierDispatched(int preDepth)
+        {
+            // Named apart from the writer's own tag locals: the metric-priming analyser
+            // reads a tag variable by name across the file, and a name bound to two
+            // different expressions is unreadable to it.
+            var carrierTreeTag = new KeyValuePair<string, object?>(LatticeMetrics.TagTree, MetricTreeId);
+            var carrierPartitionTag = new KeyValuePair<string, object?>(LatticeMetrics.TagPartition, Partition);
+            var carrierTenantTag = LatticeTenantLabel.ForTree(TreeId);
+            LatticeMetrics.WalAppendDispatched.Add(1, carrierTreeTag, carrierPartitionTag, carrierTenantTag);
+            LatticeMetrics.WalAppendPendingDispatches.Record(preDepth, carrierTreeTag, carrierPartitionTag, carrierTenantTag);
+        }
+
+        /// <summary>Records the entries a carrier's grain dispatch carries, on the per-dispatch entry histogram.</summary>
+        internal void RecordCarrierEntries(int walPartitions, int walMaxPendingBatches, int entryCount) =>
+            RecordDispatchEntries(MetricTreeId, TreeId, Partition, walPartitions, walMaxPendingBatches, entryCount);
 
         /// <summary>
         /// Returns the pre-link depth (the count callers would observe

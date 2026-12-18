@@ -1,0 +1,14 @@
+MODULE: OneCallPerCarrierLaunchDuringCall
+TARGET: OneCallPerCarrier
+CLASS: Invariant
+SUMMARY: the next wave leaves while the previous call is in flight
+PERTURBS: Launch
+
+--- FIND
+    /\ cstate[c] = "admitted" /\ calls[c] = 0
+    /\ \E m \in Members : seat[m] = c /\ part[m] = "queued"
+--- REPLACE
+\* MUTATION: the next wave leaves while the previous call is in flight
+    /\ cstate[c] = "admitted"
+    /\ \E m \in Members : seat[m] = c /\ part[m] = "queued"
+--- END

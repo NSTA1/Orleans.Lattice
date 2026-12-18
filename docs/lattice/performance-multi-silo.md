@@ -241,7 +241,9 @@ The storage account shows no sign of being the limit for either variant: no thro
 
 ### `SetManyAsync`
 
-Batched writes fall below their one-silo figure at two silos and stay below it until eight. The median call takes longer at every step, and the slowest calls approach the fan-out budget at six and eight silos, so extra silos mostly add calls in flight without completing more of them. Cohorts vary widely, and the cohorts that lost whole batches are the ones that met a storage stall. What limits the curve is not isolated: the storage account recorded no throttling.
+Batched writes fall below their one-silo figure at two silos and stay below it until eight. The median call takes longer at every step, and the slowest calls approach the fan-out budget at six and eight silos, so extra silos mostly add calls in flight without completing more of them. Cohorts vary widely, and the cohorts that lost whole batches are the ones that met a storage stall. The storage account recorded no throttling.
+
+The cohorts' own metrics have since isolated the limit, and it is neither the silos' CPU (at most 3.4 of 4 cores) nor storage (append latency flat at 39-61 ms). A batch is split by key into one WAL append per partition for every leaf it touches. As the keyspace grows with the cluster a batch touches more leaves - about 64 at one silo, about 175 at eight - so each append carries fewer entries, two to four rather than eight to sixteen, and each held one of its silo's [`WalMaxPendingBatches`](configuration.md#walmaxpendingbatches) writer slots for a whole grain round trip. With the slots pinned near the cap and callers waiting one to two seconds for one, the partitions flushed small batches with pipeline to spare. [`WalMergeConcurrentDispatches`](configuration.md#walmergeconcurrentdispatches) now lets appends that find every slot in use share the next one and leave in one grain call. The figures on this page predate it and have not been re-measured on Azure; the [local multi-silo rig](../../benchmark/multi-silo-local/README.md) shows the mechanism's effect at one, two and four silos.
 
 ### Atomic and cross-tree sagas
 
