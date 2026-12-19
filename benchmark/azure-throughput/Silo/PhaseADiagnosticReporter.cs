@@ -80,10 +80,14 @@ internal sealed class PhaseADiagnosticReporter : BackgroundService
         "orleans.lattice.provider.retry.exhausted",
         "orleans.lattice.saga.fanout.size",
         "orleans.lattice.saga.perkey.duration",
-        // c2-xv routing memo: per-phase attribution inside the saga.
-        // Sums to approximately the end-to-end SetManyAtomicAsync p50
-        // (residue is the saga-checkpoint persists and grain-RPC
-        // framing on the public surface).
+        // c2-xv routing memo: per-phase attribution inside the saga. The
+        // three phases do NOT sum to the end-to-end saga: they omit the
+        // opening PrepareAsync step (routing refresh, a guarded saga's
+        // pre-saga read, its prepare checkpoint and participant
+        // registration), which once held most of a saga's time unseen
+        // (#6896). atomic_write.duration is the whole saga; compare it
+        // with these before trusting them as a breakdown.
+        "orleans.lattice.atomic_write.duration",
         "orleans.lattice.saga.prepare.duration",
         "orleans.lattice.saga.terminal_decision.duration",
         "orleans.lattice.saga.broadcast.duration",

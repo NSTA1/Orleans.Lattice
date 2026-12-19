@@ -356,7 +356,7 @@ public static class BenchWorkloadDispatcher
                 + "wire them through BenchWorkloadDispatcher.DispatchAsync.");
         }
 
-        var secondTreeId = treeId + "-b";
+        var secondTreeId = BenchWalPlacement.CrossTreeSiblingId(treeId);
         var i = 0;
         while (i < batch.Count)
         {

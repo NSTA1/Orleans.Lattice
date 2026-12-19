@@ -1280,6 +1280,22 @@ internal sealed partial class AtomicWriteGrain(
     private ITxRegistryGrain RegistryFor(string treeId, Guid txid) =>
         TxRegistryRouting.GetRegistry(grainFactory, treeId, txid);
 
+    // One reference per shard for the saga's lifetime (#6896): a saga reaches each
+    // touched shard up to four times - the read-back's closure probe and read, the
+    // broadcast's closure probe and terminal - and resolving a reference formats its
+    // key, reads the interface's grain type through reflection and builds a proxy.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string PhysicalTreeId, int ShardIndex), IShardRootGrain> _shardRoots = new();
+
+    private IShardRootGrain ShardRoot(string physicalTreeId, int shardIndex) =>
+        _shardRoots.GetOrAdd(
+            (physicalTreeId, shardIndex),
+            static (key, factory) => factory.GetGrain<IShardRootGrain>($"{key.PhysicalTreeId}/{key.ShardIndex}"),
+            grainFactory);
+
+    // The keepalive reminder this activation last registered (#6896), whose ETag
+    // lets UnregisterKeepaliveAsync drop it without looking it up first.
+    private IGrainReminder? _keepaliveReminder;
+
     /// <summary>
     /// The shard set this activation last durably registered as the saga's
     /// participant row, so <see cref="EnsureParticipantRowAsync"/> skips the
@@ -1366,8 +1382,7 @@ internal sealed partial class AtomicWriteGrain(
             List<LwwEntry?>? raws = null;
             try
             {
-                var shard = grainFactory.GetGrain<IShardRootGrain>(
-                    $"{routing.PhysicalTreeId}/{shardIndex}");
+                var shard = ShardRoot(routing.PhysicalTreeId, shardIndex);
 #if LATTICE_DIAG
                 capAttempts++;
                 var swCall = System.Diagnostics.Stopwatch.StartNew();
@@ -1758,8 +1773,7 @@ internal sealed partial class AtomicWriteGrain(
         if (state.State.TouchedShards.Count > 0)
         {
             var expanded = await TerminalFanOutResolver.ResolveTransitiveAsync(
-                grainFactory,
-                physicalTreeId,
+                shardIndex => ShardRoot(physicalTreeId, shardIndex),
                 state.State.TouchedShards,
                 CancellationToken.None);
             if (expanded.Count != state.State.TouchedShards.Count)
@@ -1947,8 +1961,7 @@ internal sealed partial class AtomicWriteGrain(
                 if (newlyArrived.Count == 0) break;
 
                 var expanded = await TerminalFanOutResolver.ResolveTransitiveAsync(
-                    grainFactory,
-                    physicalTreeId,
+                    shardIndex => ShardRoot(physicalTreeId, shardIndex),
                     newlyArrived,
                     CancellationToken.None);
                 var lateToSend = new List<int>();
@@ -2540,7 +2553,7 @@ internal sealed partial class AtomicWriteGrain(
 
         var seed = PurgedCopyTerminalTargets.Resolve(shardIndex, keys, redirect.Map);
         var targets = await TerminalFanOutResolver.ResolveTransitiveAsync(
-            grainFactory, redirect.PhysicalTreeId, seed, CancellationToken.None);
+            index => ShardRoot(redirect.PhysicalTreeId, index), seed, CancellationToken.None);
 
         Logger.LogInformation(
             "Atomic-write saga {OperationKey}: terminal for shard {ShardIndex} of {PurgedCopyId}, a purged copy, redelivered to shards [{Targets}] of {PhysicalTreeId}.",
@@ -2648,7 +2661,7 @@ internal sealed partial class AtomicWriteGrain(
             RoutingInfo? purgedCopyRedirect = null;
             try
             {
-                var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{shardIndex}");
+                var shard = ShardRoot(physicalTreeId, shardIndex);
                 // Issue #4522: carry each backstop key's original prepare stamp,
                 // only to a shard of the copy the stamps were minted on (see
                 // CarriedOriginalStamps). Set here, per delivery, so a re-resolve
@@ -3258,7 +3271,7 @@ internal sealed partial class AtomicWriteGrain(
         var shardIndex = state.State.TouchedShards is { Count: > 0 } touched ? touched[0] : 0;
         try
         {
-            return await grainFactory.GetGrain<IShardRootGrain>($"{bound}/{shardIndex}")
+            return await ShardRoot(bound, shardIndex)
                 .GetMirrorDestinationAsync();
         }
         catch (Exception ex) when (!GrainStateWriteFaults.IsTranslatedConflict(ex))
@@ -4652,12 +4665,14 @@ internal sealed partial class AtomicWriteGrain(
             // OrleansException. Wait it out with a bounded retry rather than
             // failing the user's atomic write; a genuinely stuck service still
             // surfaces once the retry budget is exhausted.
-            await ReminderServiceReadiness.RetryWhileInitializingAsync(() =>
-                ReminderRegistry.RegisterOrUpdateReminder(
+            IGrainReminder? registered = null;
+            await ReminderServiceReadiness.RetryWhileInitializingAsync(async () =>
+                registered = await ReminderRegistry.RegisterOrUpdateReminder(
                     callingGrainId: GrainContext.GrainId,
                     reminderName: KeepaliveReminderName,
                     dueTime: TimeSpan.FromMinutes(1),
                     period: TimeSpan.FromMinutes(1)));
+            _keepaliveReminder = registered;
         }
         finally
         {
@@ -4678,6 +4693,30 @@ internal sealed partial class AtomicWriteGrain(
         var (treeTag, walTag, tenantTag) = GetSagaMetricTags();
         try
         {
+            // #6896: the handle this activation registered already carries the
+            // reminder row's ETag, so dropping it needs no lookup first - the
+            // lookup was one of the saga's three reminder-table round trips.
+            // Cleared before the drop so a second completion path in this
+            // activation looks the row up (and finds it gone) instead of
+            // re-dropping. A resumed activation holds no handle, and a drop the
+            // table refuses (the row changed since) is retried through a lookup.
+            var held = _keepaliveReminder;
+            _keepaliveReminder = null;
+            if (held is not null)
+            {
+                try
+                {
+                    await DropKeepaliveAsync(held, treeTag, walTag, tenantTag);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogDebug(ex,
+                        "Atomic-write saga {OperationKey}: the registered keepalive handle was refused; looking the reminder up.",
+                        OperationKey);
+                }
+            }
+
             var getStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             IGrainReminder? reminder;
             try
@@ -4699,23 +4738,7 @@ internal sealed partial class AtomicWriteGrain(
 
             if (reminder is not null)
             {
-                var dropStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                try
-                {
-                    await ReminderRegistry.UnregisterReminder(GrainContext.GrainId, reminder);
-                }
-                finally
-                {
-                    LatticeMetrics.SagaReminderDuration.Record(
-                        System.Diagnostics.Stopwatch.GetElapsedTime(dropStartTicks).TotalMilliseconds,
-                        new System.Diagnostics.TagList
-                        {
-                            treeTag,
-                            walTag,
-                            new KeyValuePair<string, object?>(LatticeMetrics.TagPhase, "unregister-drop"),
-                            tenantTag,
-                        });
-                }
+                await DropKeepaliveAsync(reminder, treeTag, walTag, tenantTag);
             }
         }
         catch (Exception ex)
@@ -4723,6 +4746,31 @@ internal sealed partial class AtomicWriteGrain(
             Logger.LogWarning(ex,
                 "Atomic-write saga {OperationKey}: failed to unregister keepalive reminder.",
                 OperationKey);
+        }
+    }
+
+    private async Task DropKeepaliveAsync(
+        IGrainReminder reminder,
+        KeyValuePair<string, object?> treeTag,
+        KeyValuePair<string, object?> walTag,
+        KeyValuePair<string, object?> tenantTag)
+    {
+        var dropStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            await ReminderRegistry.UnregisterReminder(GrainContext.GrainId, reminder);
+        }
+        finally
+        {
+            LatticeMetrics.SagaReminderDuration.Record(
+                System.Diagnostics.Stopwatch.GetElapsedTime(dropStartTicks).TotalMilliseconds,
+                new System.Diagnostics.TagList
+                {
+                    treeTag,
+                    walTag,
+                    new KeyValuePair<string, object?>(LatticeMetrics.TagPhase, "unregister-drop"),
+                    tenantTag,
+                });
         }
     }
 }

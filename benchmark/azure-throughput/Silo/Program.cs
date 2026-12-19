@@ -200,6 +200,13 @@
 //                           multi-silo rig (benchmark/multi-silo-local) sets it so a
 //                           single-threaded Azurite never carries grain state and a
 //                           WAL account at once.
+//   BENCH_GRAIN_STATE_ACCOUNTS
+//                           Number of accounts grain state is spread across (default
+//                           1). Above 1, BENCH_GRAIN_STATE_CONN is account 0 and
+//                           BENCH_GRAIN_STATE_CONN_<i> names account i; each grain is
+//                           routed by its id to one account (ShardedGrainStorage).
+//                           The local rig uses it to give grain state several
+//                           single-threaded Azurite instances.
 //   BENCH_LEAF_STORAGE_NUM_GRAINS
 //                           Memory storage NumStorageGrains override (default 0 = keep
 //                           the Orleans library default of 10). Only consulted when
@@ -774,6 +781,32 @@ builder.UseOrleans(silo =>
                 }
                 o.TableName = leafStorageTable;
             }
+            var grainStateAccounts = Math.Max(1, ReadInt("BENCH_GRAIN_STATE_ACCOUNTS", 1));
+            if (grainStateAccounts > 1)
+            {
+                if (string.IsNullOrWhiteSpace(grainStateConn))
+                {
+                    throw new InvalidOperationException("BENCH_GRAIN_STATE_ACCOUNTS above 1 requires BENCH_GRAIN_STATE_CONN for account 0.");
+                }
+
+                var grainStateConns = new List<string>(grainStateAccounts) { grainStateConn };
+                for (var i = 1; i < grainStateAccounts; i++)
+                {
+                    var conn = Environment.GetEnvironmentVariable($"BENCH_GRAIN_STATE_CONN_{i}");
+                    if (string.IsNullOrWhiteSpace(conn))
+                    {
+                        throw new InvalidOperationException($"BENCH_GRAIN_STATE_ACCOUNTS={grainStateAccounts} requires BENCH_GRAIN_STATE_CONN_{i}.");
+                    }
+
+                    grainStateConns.Add(conn);
+                }
+
+                silo.AddLattice((s, name) => s.AddShardedAzureTableGrainStorage(
+                    grainStateConns, leafStorageTable, Orleans.Providers.ProviderConstants.DEFAULT_STORAGE_PROVIDER_NAME, name));
+                Console.WriteLine($"[silo] grainStateAccounts={grainStateAccounts}");
+                break;
+            }
+
             silo.AddAzureTableGrainStorageAsDefault(ConfigureAzure);
             silo.AddLattice((s, name) => s.AddAzureTableGrainStorage(name, ConfigureAzure));
             break;
@@ -810,15 +843,20 @@ builder.UseOrleans(silo =>
         o.TxRegistryShardCount = txRegistryShards;
     });
 
-    silo.ConfigureLattice(treeId, o =>
+    // Every tree the cohort writes to gets the same per-tree options: a
+    // cross-tree mode's sibling tree previously ran on library defaults (8 WAL
+    // partitions rather than BENCH_WAL_PARTITIONS, default coalescing, merge
+    // and budgets), so half of each cross-tree saga measured another
+    // configuration.
+    Action<LatticeOptions> configureBenchTree = o =>
     {
         o.WalPartitions = walPartitions;
         o.WalMaxPendingBatches = walMaxPending;
         // #3396: in-flight depth at or above which an arriving batch's
         // final entry stops kicking its own flush. Exposed as a bench
         // knob (defaulting to the library value) so a cohort sweep can
-        // vary it without a redeploy - the default itself was chosen on
-        // the fan-out arithmetic and needs measuring, not asserting.
+        // vary it without a redeploy; the #6896 sweep is what moved the
+        // default from 4 to 1.
         o.WalAppendCoalescingInFlightThreshold = walAppendCoalescing;
         // Routes a one-entry bulk append onto the interleaving batched
         // grain method instead of the exclusive-turn singular one, so
@@ -848,7 +886,11 @@ builder.UseOrleans(silo =>
         o.SetManyFanOutBudget = setManyFanOutBudget;
         // See the BENCH_WAL_ADMISSION_CALL_BUDGET_SEC block above.
         o.WalAdmissionSaturationCallBudget = walAdmissionCallBudget;
-    });
+    };
+    foreach (var configuredTreeId in BenchWalPlacement.PlacedTreeIds(treeId, workloadMode))
+    {
+        silo.ConfigureLattice(configuredTreeId, configureBenchTree);
+    }
 
     // Storage-usage poller cadence is left at the library default (15s).
     // The previous override pinned it to TimeSpan.Zero to dodge the
@@ -1409,7 +1451,7 @@ internal sealed class TcpIngestService(
         // a transient directory race cannot wedge the bench at startup.
         if (settings.WorkloadMode is BenchWorkloadMode.CrossTreeAtomic2 or BenchWorkloadMode.CrossTreeAtomic64)
         {
-            var secondTreeId = settings.TreeId + "-b";
+            var secondTreeId = BenchWalPlacement.CrossTreeSiblingId(settings.TreeId);
             try
             {
                 var secondTree = grainFactory.GetGrain<ILattice>(secondTreeId);
@@ -1421,6 +1463,11 @@ internal sealed class TcpIngestService(
             {
                 Console.WriteLine($"[silo] warmup treeId={secondTreeId} (cross-tree sibling) degraded: {ex.GetType().Name}: {Truncate(ex.Message, 160)} (continuing; first cross-tree saga may stall on cold-shard activation)");
             }
+
+            // The sibling takes half of every saga's keys, so its WAL is spread
+            // like the primary tree's rather than left on the default account.
+            await BenchWalPlacement.SpreadAsync(
+                grainFactory, secondTreeId, settings.WalPartitions, settings.WalAccounts, "[silo]", stoppingToken).ConfigureAwait(false);
         }
 
         // Throughput-capture (step 5): read-mode pre-seed. When the silo

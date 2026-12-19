@@ -220,7 +220,7 @@ internal sealed partial class ShardRootGrain
         {
             var recordedLeaves = new List<IBPlusLeafGrain>(recorded.Count);
             foreach (var leafId in recorded)
-                recordedLeaves.Add(grainFactory.GetGrain<IBPlusLeafGrain>(leafId));
+                recordedLeaves.Add(ResolveLeafGrain(leafId));
             leaves = recordedLeaves;
         }
         else

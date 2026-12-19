@@ -41,4 +41,18 @@ public class BenchWalPlacementTests
             Assert.That(moves.GroupBy(m => m.TargetProviderKey).Select(g => g.Count()), Is.All.EqualTo(4));
         });
     }
+
+    [TestCase(BenchWorkloadMode.CrossTreeAtomic2)]
+    [TestCase(BenchWorkloadMode.CrossTreeAtomic64)]
+    public void A_cross_tree_cohort_spreads_its_sibling_trees_wal_as_well(BenchWorkloadMode mode)
+    {
+        Assert.That(BenchWalPlacement.PlacedTreeIds("t", mode), Is.EqualTo(new[] { "t", "t-b" }));
+    }
+
+    [TestCase(BenchWorkloadMode.SetMany)]
+    [TestCase(BenchWorkloadMode.SetManyAtomic)]
+    public void A_single_tree_cohort_spreads_only_its_own_tree(BenchWorkloadMode mode)
+    {
+        Assert.That(BenchWalPlacement.PlacedTreeIds("t", mode), Is.EqualTo(new[] { "t" }));
+    }
 }

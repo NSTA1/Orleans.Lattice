@@ -196,6 +196,30 @@ internal sealed class WalCommitLogWriter(
     // that would race against the drain.
     private volatile bool _isDraining;
 
+    /// <summary>
+    /// Partition grain references every append resolves (#6896): resolving one
+    /// formats its key, reads the interface's grain type through reflection and
+    /// builds a fresh proxy, which a CPU profile of 64-key atomic sagas put at
+    /// about 1.5% of a silo's managed CPU on this path alone. Bounded by
+    /// clearing, as <see cref="WalCommitLogReader"/>'s cache is, since a
+    /// reference is cheap to resolve again.
+    /// </summary>
+    private readonly ConcurrentDictionary<(string TreeId, int Partition), IWalShardGrain> _shardGrains = new();
+
+    private const int MaxCachedShardGrains = 4096;
+
+    private IWalShardGrain ShardGrain(string treeId, int partition)
+    {
+        if (_shardGrains.TryGetValue((treeId, partition), out var grain))
+            return grain;
+
+        if (_shardGrains.Count >= MaxCachedShardGrains)
+            _shardGrains.Clear();
+        grain = grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{partition}");
+        _shardGrains[(treeId, partition)] = grain;
+        return grain;
+    }
+
     private PartitionTracker GetTracker(string treeId, int partition)
     {
         // Pre-drain gate at the writer level: refuse to route a
@@ -739,7 +763,7 @@ internal sealed class WalCommitLogWriter(
         // the deliberate wedge-attribution outbound shard-RPC awaits do
         // (each annotated inline with why ConfigureAwait(false) is required).
         var (stamped, partition, walPartitions, perTree) = await RouteAsync(entry);
-        var grain = grainFactory.GetGrain<IWalShardGrain>($"{stamped.TreeId}/{partition}");
+        var grain = ShardGrain(stamped.TreeId, partition);
 
         // Mode-B wedge attribution: record a per-partition pending stamp
         // that the StallWatchdog reads from a heap snapshot when the
@@ -1175,7 +1199,7 @@ internal sealed class WalCommitLogWriter(
         var t = 0;
         foreach (var batch in partitions.Values)
         {
-            var grain = grainFactory.GetGrain<IWalShardGrain>(batch.GrainKey);
+            var grain = ShardGrain(batch.TreeId, batch.Partition);
             tasks[t++] = AppendForPartitionAsync(batch.GrainKey, grain, batch.Records, batch.TreeId, batch.Partition, batch.WalPartitions, batch.PerTree, terminalsOnly, fence, routing, cancellationToken);
         }
         KeyValuePair<string, IReadOnlyList<long>>[] partitionResults;

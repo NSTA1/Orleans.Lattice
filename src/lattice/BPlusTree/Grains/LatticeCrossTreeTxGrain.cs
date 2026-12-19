@@ -86,6 +86,10 @@ internal sealed class LatticeCrossTreeTxGrain(
     /// </summary>
     private bool _terminalRetentionEnsured;
 
+    // The keepalive reminder this activation last registered (#6896), whose ETag
+    // lets UnregisterKeepaliveAsync drop it without looking it up first.
+    private IGrainReminder? _keepaliveReminder;
+
     /// <summary>This coordinator's key (the cross-tree operationId).</summary>
     private string OperationId => GrainContext.GrainId.Key.ToString()!;
 
@@ -1273,7 +1277,7 @@ internal sealed class LatticeCrossTreeTxGrain(
     {
         try
         {
-            await ReminderRegistry.RegisterOrUpdateReminder(
+            _keepaliveReminder = await ReminderRegistry.RegisterOrUpdateReminder(
                 callingGrainId: GrainContext.GrainId,
                 reminderName: KeepaliveReminderName,
                 dueTime: TimeSpan.FromMinutes(1),
@@ -1291,6 +1295,26 @@ internal sealed class LatticeCrossTreeTxGrain(
     {
         try
         {
+            // #6896: drop the handle this activation registered without looking
+            // it up first, as AtomicWriteGrain does; a resumed activation holds
+            // no handle, and a refused drop falls back to the lookup.
+            var held = _keepaliveReminder;
+            _keepaliveReminder = null;
+            if (held is not null)
+            {
+                try
+                {
+                    await ReminderRegistry.UnregisterReminder(GrainContext.GrainId, held);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogDebug(ex,
+                        "Cross-tree saga {OperationId}: the registered keepalive handle was refused; looking the reminder up.",
+                        OperationId);
+                }
+            }
+
             var reminder = await ReminderRegistry.GetReminder(GrainContext.GrainId, KeepaliveReminderName);
             if (reminder is not null)
             {

@@ -27,7 +27,7 @@ flush gets:
 | Knob | Default | What it bounds |
 |---|---|---|
 | `LatticeOptions.WalMaxPendingBatches` | `16` | Maximum number of in-flight + just-started batches **per WAL partition**. |
-| `LatticeOptions.WalAppendCoalescingInFlightThreshold` | `4` | In-flight depth at or above which an arriving batch's final entry stops kicking its own flush, so small fanned-out slices accumulate into the next flush window instead of each paying a round trip. `0` disables. |
+| `LatticeOptions.WalAppendCoalescingInFlightThreshold` | `1` | In-flight depth at or above which an arriving batch's final entry stops kicking its own flush, so small fanned-out slices accumulate into the next flush window instead of each paying a round trip. A full batch opens its own flush regardless, so it does not cap pipeline depth for full batches. `0` disables; see [configuration](configuration.md#walappendcoalescinginflightthreshold) for the measurement behind the default. |
 | `LatticeOptions.WalPartitions` | `8` | Number of WAL partition grains per tree the producer fans out across (every shard of the tree shares them). |
 
 The combined ceiling on simultaneous provider calls for one tree is

@@ -14,6 +14,8 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 - **WAL - Batch writes share writer slots under contention.** A batch append that finds every `WalMaxPendingBatches` slot to its WAL partition taken boards the next one and leaves in one grain call with the others (`WalMergeConcurrentDispatches`, default on), so `SetManyAsync` stops queueing on slots. ([#6891](https://github.com/NSTA1/Orleans.Lattice/issues/6891)) (`Orleans.Lattice`)
 - **Atomic writes - More throughput as silos are added.** Concurrent atomic batches no longer queue behind one another on the shards they share, and a batch without a guard no longer reads every key's previous value first, so `SetManyAtomicAsync` throughput grows with the cluster. ([#6895](https://github.com/NSTA1/Orleans.Lattice/issues/6895)) (`Orleans.Lattice`)
+- **WAL - Small appends join the flush already in flight.** `WalAppendCoalescingInFlightThreshold` now defaults to `1` (was `4`), so a write reaching a busy WAL partition joins its next flush instead of opening another; atomic writes gain about 30% throughput. Set `4` to restore the old behaviour. ([#6896](https://github.com/NSTA1/Orleans.Lattice/issues/6896)) (`Orleans.Lattice`)
+- **Atomic writes - One fewer reminder-table call per batch.** An atomic or cross-tree atomic write drops the keepalive reminder it registered without reading it back first. ([#6896](https://github.com/NSTA1/Orleans.Lattice/issues/6896)) (`Orleans.Lattice`)
 
 ### Fixed
 
