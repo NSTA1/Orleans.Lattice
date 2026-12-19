@@ -18,14 +18,19 @@ arms of the same build on the same host, interleaved, and read the
 
 | Container | Role |
 |-----------|------|
-| `<run>-azurite-gs` | Clustering table and grain state (`BENCH_GRAIN_STATE_CONN`). |
-| `<run>-azurite-w0` .. `w{K-1}` | One per WAL account. The producer spreads the tree's WAL partitions round-robin across them (`BENCH_WAL_ACCOUNTS`); `w0` is the default provider and `w1..` are keyed providers (`BENCH_WAL_EXTRA_ACCOUNT_CONN_<i>`). |
+| `<run>-azurite-gs` | Clustering table and grain-state account 0 (`BENCH_GRAIN_STATE_CONN`). |
+| `<run>-azurite-g1` .. `g{G-1}` | Further grain-state accounts (`BENCH_GRAIN_STATE_CONN_<i>`). The silo's benchmark-only `ShardedGrainStorage` routes each grain by its id to one account, under both the default and the Lattice provider name. |
+| `<run>-azurite-w0` .. `w{K-1}` | One per WAL account. The producer spreads the tree's WAL partitions round-robin across them (`BENCH_WAL_ACCOUNTS`), and the sibling `{treeId}-b` tree's too in the cross-tree modes; `w0` is the default provider and `w1..` are keyed providers (`BENCH_WAL_EXTRA_ACCOUNT_CONN_<i>`). |
 | `<run>-silo-<i>` | `N` silos, CPU- and memory-capped, Azure Table clustering, `BENCH_INGEST_MODE=cluster`. |
 | `<run>-producer` | The Layer 3 producer in Orleans-client mode. |
 
 Azurite is a single Node.js process, so one instance saturates long before the
 cluster does; the WAL is split across up to 16 instances (one per partition by
-default) and grain state has its own. Every Azurite gets a netem egress delay
+default) and grain state across `-GrainStateAccounts` more (4 by default). Lattice
+persists every grain through one provider name, so the silo spreads that one name
+itself; with grain state on a single instance, the saga workloads' checkpoint,
+registry and shard-root writes saturated it at about one core and bounded their
+throughput. Every Azurite gets a netem egress delay
 (`-StorageLatencyMs`, default 7 ms, about the server latency an Azure Storage
 account reports) so a storage round trip is not a sub-millisecond loopback.
 
@@ -54,6 +59,7 @@ daemon, so nothing here filters by name prefix or prunes.
 | `-ImageTag` | `base` | Image tag from `build-images.ps1`. |
 | `-WorkloadMode` | `set-many` | `BENCH_WORKLOAD_MODE`: `set-many`, `set-point`, `get-point`, `get-many`, or one of the saga shapes `set-many-atomic`, `set-many-atomic-2`, `cross-tree-atomic-2`, `cross-tree-atomic-64`. |
 | `-WalAccounts` | `16` | WAL Azurite instances (1-16). |
+| `-GrainStateAccounts` | `4` | Grain-state Azurite instances (1-16), including the one that also holds the clustering table. Cohorts measured before this option existed used one. |
 | `-StorageLatencyMs` | `7` | netem egress delay on every Azurite; `0` for none. |
 | `-VehiclesPerSilo`, `-TickHz` | `4800`, `5` | Offered load per silo (24,000 keys/s per silo by default, above what a local silo completes, so every cell measures its limit). |
 | `-DurationSec` | `45` | Producer run time. |

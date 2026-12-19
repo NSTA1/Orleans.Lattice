@@ -53,6 +53,7 @@ public partial class ShardRootGrainTxTerminalTests
         public required ShardRootGrain Grain { get; init; }
         public required CapturingCommitLogWriter? Writer { get; init; }
         public required IReadOnlyList<IBPlusLeafGrain> Leaves { get; init; }
+        public required IGrainFactory Factory { get; init; }
     }
 
     /// <summary>
@@ -159,7 +160,7 @@ public partial class ShardRootGrainTxTerminalTests
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ShardRootGrain>.Instance,
             TestMutationObservers.NoObservers());
 
-        return new Harness { Grain = grain, Writer = writer, Leaves = leaves };
+        return new Harness { Grain = grain, Writer = writer, Leaves = leaves, Factory = factory };
     }
 
     // --- Terminal HLC ordering invariant ---

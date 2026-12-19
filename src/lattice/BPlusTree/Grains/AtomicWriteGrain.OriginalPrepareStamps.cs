@@ -135,7 +135,7 @@ internal sealed partial class AtomicWriteGrain
         }
 
         return await TerminalFanOutResolver.ResolveTransitiveAsync(
-            grainFactory, physicalTreeId, seed, CancellationToken.None).ConfigureAwait(true);
+            shardIndex => ShardRoot(physicalTreeId, shardIndex), seed, CancellationToken.None).ConfigureAwait(true);
     }
 
     private async Task ReadBackPassAsync(
@@ -148,8 +148,7 @@ internal sealed partial class AtomicWriteGrain
         var reads = new Task<Dictionary<string, HybridLogicalClock?>>[shards.Count];
         for (var i = 0; i < shards.Count; i++)
         {
-            reads[i] = grainFactory
-                .GetGrain<IShardRootGrain>($"{physicalTreeId}/{shards[i]}")
+            reads[i] = ShardRoot(physicalTreeId, shards[i])
                 .GetOriginalPrepareStampsAsync(transactionId, exhaustive);
         }
 

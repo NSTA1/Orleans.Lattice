@@ -214,7 +214,7 @@ internal sealed partial class ShardRootGrain
             {
                 var resolved = new List<IBPlusLeafGrain>(trackedAffected.Count);
                 foreach (var id in trackedAffected)
-                    resolved.Add(grainFactory.GetGrain<IBPlusLeafGrain>(id));
+                    resolved.Add(ResolveLeafGrain(id));
                 hlcLeaves = resolved;
             }
             else
@@ -524,7 +524,7 @@ internal sealed partial class ShardRootGrain
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(currentId);
+            var leaf = ResolveLeafGrain(currentId);
             leaves.Add(leaf);
             walk.RecordLeafVisited();
 
@@ -752,7 +752,7 @@ internal sealed partial class ShardRootGrain
         var idx = 0;
         foreach (var kvp in leafTargets)
         {
-            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(kvp.Key);
+            var leaf = ResolveLeafGrain(kvp.Key);
             IReadOnlyDictionary<string, byte[]>? subset = kvp.Value;
             pending[idx++] = TimedApplyTxTerminalAsync(leaf, transactionId, committed, subset);
         }

@@ -24,6 +24,24 @@ internal static class BenchWalPlacement
     private const string AdminGrainKey = "_lattice_admin";
 
     /// <summary>
+    /// The sibling tree the cross-tree workload modes commit to alongside
+    /// <paramref name="treeId"/>.
+    /// </summary>
+    public static string CrossTreeSiblingId(string treeId) => treeId + "-b";
+
+    /// <summary>
+    /// Every tree a cohort of <paramref name="mode"/> writes to, and so every
+    /// tree whose WAL partitions must be spread. A cross-tree mode writes half
+    /// of each saga to the sibling tree; spreading only the primary tree left
+    /// all of the sibling's partitions on the default account, which saturated
+    /// that one Azurite and stalled the cohort on the sibling's WAL.
+    /// </summary>
+    public static IReadOnlyList<string> PlacedTreeIds(string treeId, BenchWorkloadMode mode) =>
+        mode is BenchWorkloadMode.CrossTreeAtomic2 or BenchWorkloadMode.CrossTreeAtomic64
+            ? [treeId, CrossTreeSiblingId(treeId)]
+            : [treeId];
+
+    /// <summary>
     /// The moves that spread <paramref name="walPartitions"/> partitions
     /// round-robin over <paramref name="walAccounts"/> accounts. Partitions
     /// that map to account 0 stay on the default provider and are omitted.

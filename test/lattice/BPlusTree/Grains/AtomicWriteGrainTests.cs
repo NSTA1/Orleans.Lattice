@@ -335,6 +335,45 @@ public partial class AtomicWriteGrainTests
         await reminder.Received().UnregisterReminder(Arg.Any<GrainId>(), Arg.Any<IGrainReminder>());
     }
 
+    [Test]
+    public async Task ExecuteAsync_drops_the_keepalive_it_registered_without_looking_it_up()
+    {
+        // #6896: the handle RegisterOrUpdateReminder returned already carries the
+        // row's ETag, so the saga drops it directly instead of paying a third
+        // reminder-table round trip to look it up.
+        var (grain, _, reminder, _, shard) = CreateGrain();
+        shard.GetRawEntryAsync(Arg.Any<string>()).Returns(Task.FromResult<LwwEntry?>(null));
+        var registered = Substitute.For<IGrainReminder>();
+        reminder.RegisterOrUpdateReminder(Arg.Any<GrainId>(), "atomic-write-keepalive", Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(Task.FromResult(registered));
+
+        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1])));
+
+        await reminder.Received(1).UnregisterReminder(Arg.Any<GrainId>(), registered);
+        await reminder.DidNotReceive().GetReminder(Arg.Any<GrainId>(), "atomic-write-keepalive");
+    }
+
+    [Test]
+    public async Task ExecuteAsync_looks_the_keepalive_up_when_the_registered_handle_is_refused()
+    {
+        // A drop the table refuses (the row changed since this activation
+        // registered it) must still remove the reminder, through a lookup.
+        var (grain, _, reminder, _, shard) = CreateGrain();
+        shard.GetRawEntryAsync(Arg.Any<string>()).Returns(Task.FromResult<LwwEntry?>(null));
+        var registered = Substitute.For<IGrainReminder>();
+        var current = Substitute.For<IGrainReminder>();
+        reminder.RegisterOrUpdateReminder(Arg.Any<GrainId>(), "atomic-write-keepalive", Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(Task.FromResult(registered));
+        reminder.UnregisterReminder(Arg.Any<GrainId>(), registered)
+            .Returns(Task.FromException(new ReminderException("tag mismatch")));
+        reminder.GetReminder(Arg.Any<GrainId>(), "atomic-write-keepalive")
+            .Returns(Task.FromResult<IGrainReminder?>(current));
+
+        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1])));
+
+        await reminder.Received(1).UnregisterReminder(Arg.Any<GrainId>(), current);
+    }
+
     // --- Compensation ---
 
     [Test]

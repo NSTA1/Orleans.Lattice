@@ -229,15 +229,40 @@ public partial class LatticeCrossTreeTxGrainTests
     [Test]
     public async Task CommitAsync_tolerates_an_absent_keepalive_reminder_on_unregister()
     {
-        // GetReminder returning null is the ordinary "already gone" case and
-        // must not attempt an unregister.
+        // A keepalive that is already gone is the ordinary case: the table
+        // refuses the drop of the handle this activation registered, the
+        // fallback lookup finds nothing, and the commit neither fails nor
+        // attempts a second unregister.
         var (grain, _, _, _) = CreateGrain(["orders"]);
         var reminders = ExtractReminderRegistry(grain);
+        var registered = Substitute.For<IGrainReminder>();
+        reminders.RegisterOrUpdateReminder(Arg.Any<GrainId>(), KeepaliveReminder, Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(Task.FromResult(registered));
+        reminders.UnregisterReminder(Arg.Any<GrainId>(), registered)
+            .Returns(Task.FromException(new ReminderException("not found")));
         reminders.GetReminder(Arg.Any<GrainId>(), KeepaliveReminder).Returns(Task.FromResult<IGrainReminder?>(null));
+
+        var outcome = await grain.CommitAsync(Batches(("orders", "order:1", "A")));
+
+        Assert.That(outcome, Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed));
+        await reminders.Received(1).UnregisterReminder(Arg.Any<GrainId>(), Arg.Any<IGrainReminder>());
+    }
+
+    [Test]
+    public async Task CommitAsync_drops_the_keepalive_it_registered_without_looking_it_up()
+    {
+        // #6896: the registered handle carries the row's ETag, so the
+        // coordinator drops it directly rather than reading it back first.
+        var (grain, _, _, _) = CreateGrain(["orders"]);
+        var reminders = ExtractReminderRegistry(grain);
+        var registered = Substitute.For<IGrainReminder>();
+        reminders.RegisterOrUpdateReminder(Arg.Any<GrainId>(), KeepaliveReminder, Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(Task.FromResult(registered));
 
         await grain.CommitAsync(Batches(("orders", "order:1", "A")));
 
-        await reminders.DidNotReceive().UnregisterReminder(Arg.Any<GrainId>(), Arg.Any<IGrainReminder>());
+        await reminders.Received(1).UnregisterReminder(Arg.Any<GrainId>(), registered);
+        await reminders.DidNotReceive().GetReminder(Arg.Any<GrainId>(), KeepaliveReminder);
     }
 
     // ---- Fingerprint encoding --------------------------------------------

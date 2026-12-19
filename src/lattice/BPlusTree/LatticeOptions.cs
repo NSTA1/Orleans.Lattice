@@ -2819,13 +2819,26 @@ public class LatticeOptions
     /// <para>
     /// This is enabled by default because the deployments that suffer
     /// the pathology are precisely those that would never think to opt
-    /// in. It is safe to enable by default because it is self-disabling
-    /// below the threshold: until <c>N</c> flushes are concurrently in
-    /// flight the final-entry kick is unconditional exactly as before,
-    /// so a quiet or moderately loaded shard behaves bit-for-bit as it
-    /// always has. Nothing about ordering, durability, or offset
-    /// assignment changes - coalescing only alters how many entries
-    /// share one flush window.
+    /// in. It is safe to enable by default because it never delays an
+    /// arrival at a quiet partition: with no flush in flight the
+    /// final-entry kick is unconditional exactly as before, so a lone
+    /// write still opens its own flush at once. Nothing about ordering,
+    /// durability, or offset assignment changes - coalescing only alters
+    /// how many entries share one flush window.
+    /// </para>
+    /// <para>
+    /// The default of <c>1</c> is group commit: an arrival behind an
+    /// outstanding flush joins the next one rather than paying a round
+    /// trip of its own. It does not cap pipeline depth for full batches,
+    /// since a batch that reaches <see cref="WalMaxBatchEntries"/> or
+    /// <see cref="WalMaxBatchBytes"/> opens its flush regardless of this
+    /// threshold, up to <see cref="WalMaxPendingBatches"/>. Raising it lets
+    /// partially filled batches pipeline as well, which on the multi-silo
+    /// rig (issue #6896) cost throughput for every write workload
+    /// measured: against the previous default of <c>4</c>, a threshold of
+    /// <c>1</c> raised 64-key atomic saga throughput by about 30% and
+    /// cross-tree saga throughput by about 35%, with batched writes no
+    /// worse.
     /// </para>
     /// <para>
     /// Set to <c>0</c> to disable coalescing entirely and restore the
@@ -2834,8 +2847,8 @@ public class LatticeOptions
     /// </remarks>
     public int WalAppendCoalescingInFlightThreshold { get; set; } = DefaultWalAppendCoalescingInFlightThreshold;
 
-    /// <summary>Default value for <see cref="WalAppendCoalescingInFlightThreshold"/> (<c>4</c>). Permits four concurrent provider round trips per shard before coalescing engages, so the measured <see cref="WalMaxPendingBatches"/> concurrency is preserved for shards whose batches are already well filled, while capping the many-tiny-concurrent-appends pathology. <c>0</c> disables.</summary>
-    public const int DefaultWalAppendCoalescingInFlightThreshold = 4;
+    /// <summary>Default value for <see cref="WalAppendCoalescingInFlightThreshold"/> (<c>1</c>): an arrival behind any outstanding flush coalesces into the next one, while a partition with nothing in flight still flushes at once and full batches still pipeline up to <see cref="WalMaxPendingBatches"/>. Was <c>4</c> before issue #6896 measured it. <c>0</c> disables.</summary>
+    public const int DefaultWalAppendCoalescingInFlightThreshold = 1;
 
     /// <summary>
     /// When <c>true</c> (the default), every single-entry WAL append - a

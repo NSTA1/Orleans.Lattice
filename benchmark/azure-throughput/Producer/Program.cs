@@ -438,6 +438,17 @@ static async Task RunOrleansClientProducerAsync(string[] args)
         await BenchWalPlacement.SpreadAsync(
             clusterClient, settings.TreeId, settings.WalPartitions, settings.WalAccounts, "[producer]", ct).ConfigureAwait(false);
 
+        // A cross-tree mode writes half of every saga to a sibling tree, which
+        // nothing else creates before the first saga touches it. Warm and spread
+        // it exactly as the primary tree; left alone, all of its WAL partitions
+        // sat on the default account and saturated that one Azurite.
+        foreach (var siblingTreeId in BenchWalPlacement.PlacedTreeIds(settings.TreeId, settings.WorkloadMode).Skip(1))
+        {
+            await WarmUpWithRetryAsync(clusterClient.GetGrain<ILattice>(siblingTreeId), siblingTreeId, ct).ConfigureAwait(false);
+            await BenchWalPlacement.SpreadAsync(
+                clusterClient, siblingTreeId, settings.WalPartitions, settings.WalAccounts, "[producer]", ct).ConfigureAwait(false);
+        }
+
         // Read-mode keyspace pre-seed, before the measured window opens. On
         // the single-VM path the silo seeds during startup, but the Layer 3
         // silo returns early in cluster mode and never reaches that step, so

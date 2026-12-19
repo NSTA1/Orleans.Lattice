@@ -39,6 +39,7 @@ param(
 	[string] $ImageTag = 'base',
 	[ValidateSet('set-many', 'set-point', 'get-point', 'get-many', 'set-many-atomic', 'set-many-atomic-2', 'cross-tree-atomic-2', 'cross-tree-atomic-64')] [string] $WorkloadMode = 'set-many',
 	[ValidateRange(1, 16)] [int] $WalAccounts = 16,
+	[ValidateRange(1, 16)] [int] $GrainStateAccounts = 4,
 	[ValidateRange(0, 200)] [int] $StorageLatencyMs = 7,
 	[int] $VehiclesPerSilo = 4800,
 	[int] $TickHz = 5,
@@ -105,7 +106,7 @@ $treeId = "msl-$WorkloadMode-n$SiloCount-$stamp"
 
 $meta = [ordered]@{
 	run = $run; siloCount = $SiloCount; imageTag = $ImageTag; workloadMode = $WorkloadMode
-	walAccounts = $WalAccounts; storageLatencyMs = $StorageLatencyMs
+	walAccounts = $WalAccounts; grainStateAccounts = $GrainStateAccounts; storageLatencyMs = $StorageLatencyMs
 	vehicleCount = $vehicleCount; tickHz = $TickHz; offeredKeysPerSec = $vehicleCount * $TickHz
 	durationSec = $DurationSec; batchSize = $BatchSize; flushConcurrency = $flushConcurrency
 	shardCount = $ShardCount; walPartitions = $WalPartitions; clientCount = $clientCount
@@ -120,8 +121,10 @@ $statsJob = $null
 try {
 	Invoke-Docker network create --label $label $network | Out-Null
 
-	# Storage: one Azurite for clustering + grain state, one per WAL account.
-	$azurites = @("$run-azurite-gs") + @(0..($WalAccounts - 1) | ForEach-Object { "$run-azurite-w$_" })
+	# Storage: one Azurite for clustering + grain-state account 0, one per further
+	# grain-state account, and one per WAL account. Azurite is single-threaded, so
+	# grain state on a single instance bounds the saga workloads.
+	$azurites = @("$run-azurite-gs") + @(if ($GrainStateAccounts -gt 1) { 1..($GrainStateAccounts - 1) | ForEach-Object { "$run-azurite-g$_" } }) + @(0..($WalAccounts - 1) | ForEach-Object { "$run-azurite-w$_" })
 	foreach ($name in $azurites) {
 		Invoke-Docker run -d --name $name --hostname $name --network $network --label $label `
 			mcr.microsoft.com/azure-storage/azurite:latest `
@@ -167,6 +170,8 @@ try {
 		'BENCH_TOTAL_DURATION_SEC=0'
 	)
 	for ($i = 1; $i -lt $WalAccounts; $i++) { $siloEnv += "BENCH_WAL_EXTRA_ACCOUNT_CONN_$i=$(Get-AzuriteConn "$run-azurite-w$i")" }
+	$siloEnv += "BENCH_GRAIN_STATE_ACCOUNTS=$GrainStateAccounts"
+	for ($i = 1; $i -lt $GrainStateAccounts; $i++) { $siloEnv += "BENCH_GRAIN_STATE_CONN_$i=$(Get-AzuriteConn "$run-azurite-g$i")" }
 	foreach ($kv in $ExtraSiloEnv) {
 		if ($kv -notmatch '^[A-Z0-9_]+=') { throw "ExtraSiloEnv entry '$kv' is not NAME=value." }
 		$siloEnv += $kv

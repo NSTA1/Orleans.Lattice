@@ -91,6 +91,29 @@ public partial class WalShardGrainTests
     }
 
     [Test]
+    public async Task AppendBatchAsync_under_default_options_coalesces_every_arrival_behind_an_in_flight_flush()
+    {
+        // #6896: the shipping default is group commit. With one flush in
+        // flight, the next four arrivals must settle as ONE follow-on append.
+        // Under the previous default of 4, arrivals two to four each opened a
+        // flush of their own (one, two, then three in flight, all below 4), so
+        // tiny saga slices paid a provider round trip apiece; raising the
+        // default again makes this fail.
+        var provider = new GatedCapturingWalStorageProvider(new InMemoryWalStorageProvider());
+        var grain = await CreateGrainAsync(provider, new LatticeOptions());
+
+        var pending = await IssueCoalescingBatchesAsync(grain, provider, batchCount: 5);
+
+        provider.Open();
+        await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.That(
+            provider.BatchSizes,
+            Is.EqualTo(new[] { CoalescingEntriesPerBatch, 4 * CoalescingEntriesPerBatch }),
+            "The default must flush the first arrival alone and the four behind it as one append.");
+    }
+
+    [Test]
     public async Task AppendBatchAsync_coalesced_arrivals_are_never_stranded()
     {
         // The safety property that makes enabling this by default sound.

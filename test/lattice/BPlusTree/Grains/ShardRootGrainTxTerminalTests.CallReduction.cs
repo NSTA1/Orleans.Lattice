@@ -68,6 +68,33 @@ public partial class ShardRootGrainTxTerminalTests
     }
 
     [Test]
+    public async Task Terminals_and_read_backs_resolve_each_leaf_reference_once()
+    {
+        // Every saga's terminal and stamp read-back fans out to the shard's
+        // leaves. Resolving a leaf reference builds a fresh proxy through
+        // reflection, which a CPU profile of 64-key atomic sagas put at several
+        // percent of a silo (#6896); the activation's leaf cache must serve
+        // every later fan-out.
+        var h = CreateHarness([HybridLogicalClock.Zero, HybridLogicalClock.Zero]);
+
+        for (var i = 0; i < 3; i++)
+        {
+            await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), committed: true);
+            await h.Grain.GetOriginalPrepareStampsAsync(Guid.NewGuid(), exhaustive: true);
+        }
+
+        foreach (var leaf in h.Leaves)
+            await leaf.Received(3).ApplyTxTerminalAsync(Arg.Any<Guid>(), true, null);
+        Assert.That(
+            h.Factory.ReceivedCalls().Count(call =>
+                call.GetMethodInfo() is { Name: nameof(IGrainFactory.GetGrain), IsGenericMethod: true } method
+                && method.GetGenericArguments()[0] == typeof(IBPlusLeafGrain)
+                && call.GetArguments()[0] is GrainId),
+            Is.EqualTo(h.Leaves.Count),
+            "Each leaf reference is resolved once, then served from the shard root's leaf cache.");
+    }
+
+    [Test]
     public async Task AppendTxTerminalAsync_override_reuses_links_without_reading_clocks()
     {
         var h = CreateHarness([HybridLogicalClock.Zero, HybridLogicalClock.Zero]);

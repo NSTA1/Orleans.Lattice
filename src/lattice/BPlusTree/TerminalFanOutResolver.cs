@@ -56,6 +56,26 @@ internal static class TerminalFanOutResolver
     {
         ArgumentNullException.ThrowIfNull(grainFactory);
         ArgumentNullException.ThrowIfNull(physicalTreeId);
+        return await ResolveTransitiveAsync(
+            shardIndex => grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{shardIndex}"),
+            seed,
+            cancellationToken).ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// As <see cref="ResolveTransitiveAsync(IGrainFactory, string, IEnumerable{int}, CancellationToken)"/>,
+    /// resolving each shard root through <paramref name="shardFor"/>, so a caller that
+    /// already holds the shards' references reuses them rather than building new ones.
+    /// </summary>
+    /// <param name="shardFor">Returns the shard root of the physical tree being expanded for a shard index.</param>
+    /// <param name="seed">The seed shard indices to expand.</param>
+    /// <param name="cancellationToken">Cooperative cancellation for the BFS expansion.</param>
+    public static async Task<List<int>> ResolveTransitiveAsync(
+        Func<int, IShardRootGrain> shardFor,
+        IEnumerable<int> seed,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(shardFor);
         ArgumentNullException.ThrowIfNull(seed);
 
         var visited = new HashSet<int>();
@@ -73,9 +93,7 @@ internal static class TerminalFanOutResolver
             var tasks = new Task<List<int>>[frontier.Count];
             for (var i = 0; i < frontier.Count; i++)
             {
-                var shard = grainFactory.GetGrain<IShardRootGrain>(
-                    $"{physicalTreeId}/{frontier[i]}");
-                tasks[i] = shard.GetSplitForwardTargetsAsync();
+                tasks[i] = shardFor(frontier[i]).GetSplitForwardTargetsAsync();
             }
             var results = await Task.WhenAll(tasks);
 

@@ -9282,8 +9282,9 @@ public static class LatticeMetrics
     /// <c>UnregisterKeepaliveAsync</c>). Each call is an Azure Tables
     /// transaction against the reminder table (one
     /// <c>RegisterOrUpdateReminder</c> at saga entry, one
-    /// <c>GetReminder</c> + <c>UnregisterReminder</c> at saga
-    /// completion). The per-call <see cref="TagPhase"/> tag
+    /// <c>UnregisterReminder</c> at saga completion, preceded by a
+    /// <c>GetReminder</c> only when the completing activation did not
+    /// register the reminder itself). The per-call <see cref="TagPhase"/> tag
     /// distinguishes the call site (<c>register</c> /
     /// <c>unregister-get</c> / <c>unregister-drop</c>).
     /// <para>
