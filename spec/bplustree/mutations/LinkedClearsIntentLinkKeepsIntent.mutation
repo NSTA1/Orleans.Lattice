@@ -8,9 +8,9 @@ PERTURBS: Link
 
 --- FIND
     /\ linked' = TRUE /\ pending' = FALSE /\ held' = FALSE
-    /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, marker, crashes>>
+    /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, marker, crashes, drive>>
 --- REPLACE
 \* MUTATION: the intent is never retired.
     /\ linked' = TRUE /\ held' = FALSE
-    /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, pending, marker, crashes>>
+    /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, pending, marker, crashes, drive>>
 --- END

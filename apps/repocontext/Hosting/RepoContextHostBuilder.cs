@@ -862,10 +862,12 @@ public static class RepoContextHostBuilder
     /// lifecycle, warnings, and errors) rather than a line per HTTP request, per
     /// outbound embedder call, or per slow grain turn. Our own
     /// <c>Orleans.Lattice.*</c> categories keep their default Information level, so
-    /// the walk, plan, and vectorisation progress lines are untouched.
+    /// the walk, plan, and vectorisation progress lines are untouched; the one
+    /// exception is the WAL GC scheduler's per-sweep floor-holder classification,
+    /// a diagnostic with its own child category.
     /// </summary>
     /// <param name="logging">The host's logging builder.</param>
-    private static void ConfigureContainerLogging(ILoggingBuilder logging)
+    internal static void ConfigureContainerLogging(ILoggingBuilder logging)
     {
         // Timestamp every console line (UTC, millisecond precision) so each tool
         // call and each indexing-activity line carries a wall-clock reference in
@@ -948,6 +950,25 @@ public static class RepoContextHostBuilder
         // callback and messaging lines did not, and it ran to 502 lines in ten
         // minutes on a real cold start. Keep warnings and above.
         logging.AddFilter("Orleans.Runtime.InsideRuntimeClient", LogLevel.Warning);
+
+        // Orleans 10 runs grain placement through a Polly resilience pipeline
+        // ("Orleans.Placement"), and Polly.Extensions logs every successful run at
+        // INFORMATION: an "Execution attempt" line (Handled=False, Attempt=0) and a
+        // "Resilience pipeline executed" line for each grain-locator cache miss. On
+        // the local container that was 1,682 placements in 30 minutes, about 80% of
+        // all log lines, every one a first-try success. Polly reports a retried
+        // attempt at Warning and an exhausted one at Error, so this keeps every real
+        // placement retry and failure.
+        logging.AddFilter("Polly", LogLevel.Warning);
+
+        // The WAL GC scheduler writes one "classified floor-holding pin" line per
+        // sampled floor holder (up to eight per tree) on every sweep of a tree whose
+        // WAL floor is held - the normal state of a tree that is being written - so
+        // on a healthy container it is a steady stream that names no fault. It has
+        // its own child category for exactly this. The scheduler's other
+        // Information lines (repair episodes, unblocked trees, retired orphan pins)
+        // and every warning are untouched.
+        logging.AddFilter("Orleans.Lattice.LatticeWalGcScheduler.FloorHolderClassification", LogLevel.Warning);
     }
 
     /// <summary>

@@ -1,0 +1,21 @@
+# Pairs with SplitEventuallyLinked. An asynchronously completed division is
+# handed to the root only by a later call's recovery entry point, never by the
+# donor's own turn: no caller holds the result, so with no further call the
+# sibling is never linked (issue #5847).
+# DEADLOCK: off is required: the stranded state has no successor, which TLC
+# reports as a deadlock before it checks the liveness property.
+MODULE: SplitEventuallyLinkedAsyncWithoutRedrive
+TARGET: SplitEventuallyLinked
+CLASS: Temporal
+SUMMARY: the donor's own turn never hands an asynchronously completed division to the root
+PERTURBS: Resurface
+DEADLOCK: off
+
+--- FIND
+    /\ AsyncCompletion => drive
+    /\ held' = TRUE
+--- REPLACE
+\* MUTATION: only a later call re-surfaces the result.
+    /\ ~AsyncCompletion
+    /\ held' = TRUE
+--- END

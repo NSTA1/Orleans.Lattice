@@ -749,7 +749,8 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
+        var present = Cache.TryGetRow(key, out var lww);
+        if (present && !lww.IsTombstone && !lww.IsExpired(nowTicks))
         {
             // Migration-window shadow guard. A migrated entry on this
             // destination leaf carries the source's pre-saga snapshot
@@ -772,6 +773,12 @@ internal sealed partial class BPlusLeafGrain(
                 $"hlc={lww.Timestamp} isMig={lww.IsMigrated} origin={lww.OriginClusterId ?? "(local)"}");
 #endif
             return lww.Value;
+        }
+
+        // Issue #5847: a key this leaf has handed to a sibling that routing still sends here.
+        if (!present && TryResolveMovedKeyTarget(key, out var movedTo))
+        {
+            return await MovedKeyLeaf(movedTo).GetAsync(key);
         }
 
 #if LATTICE_DIAG
@@ -830,9 +837,13 @@ internal sealed partial class BPlusLeafGrain(
             default:
                 // FallThroughToPreSaga: InFlight, Aborted, or an already-terminal
                 // orphan bucket - surface the pre-saga value from Entries.
-                if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
-                    return lww.Value;
-                return null;
+                if (Cache.TryGetRow(key, out var lww))
+                    return !lww.IsTombstone && !lww.IsExpired(nowTicks) ? lww.Value : null;
+
+                // Issue #5847: the pre-saga row moved with a division of this leaf.
+                return TryResolveMovedKeyTarget(key, out var movedTo)
+                    ? await MovedKeyLeaf(movedTo).GetAsync(key)
+                    : null;
         }
     }
 
@@ -854,7 +865,8 @@ internal sealed partial class BPlusLeafGrain(
 
         var canStamp = CanStampOptimisticRead(key);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
+        var present = Cache.TryGetRow(key, out var lww);
+        if (present && !lww.IsTombstone && !lww.IsExpired(nowTicks))
         {
             // Shadowed migrated values need the serial read's registry check.
             if (lww.IsMigrated && TryGetShadowedSagas(key, out _))
@@ -868,6 +880,15 @@ internal sealed partial class BPlusLeafGrain(
                 LeafRoutingEpoch = canStamp ? _leafRoutingEpoch : default,
                 LeafRoutingGeneration = canStamp ? _leafRoutingGeneration : 0,
             };
+        }
+
+        // Issue #5847: a key this leaf has handed to a sibling that routing still
+        // sends here. Never stamped: a stamp would credit this leaf's routing with
+        // an observation another leaf made, so the shard root takes its serial path.
+        if (!present && TryResolveMovedKeyTarget(key, out var movedTo))
+        {
+            var forwarded = await MovedKeyLeaf(movedTo).GetWithVersionAsync(key);
+            return forwarded with { LeafRoutingEpoch = default, LeafRoutingGeneration = 0 };
         }
 
         return new VersionedValue
@@ -900,14 +921,24 @@ internal sealed partial class BPlusLeafGrain(
                 return new VersionedValue();
             default:
                 // FallThroughToPreSaga: InFlight, Aborted, or already-terminal orphan.
-                if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
-                    return new VersionedValue
-                    {
-                        Value = lww.Value,
-                        Version = lww.Timestamp,
-                        ExpiresAtTicks = lww.ExpiresAtTicks,
-                        MergeMode = Cache.GetMergeMode(key),
-                    };
+                if (Cache.TryGetRow(key, out var lww))
+                    return !lww.IsTombstone && !lww.IsExpired(nowTicks)
+                        ? new VersionedValue
+                        {
+                            Value = lww.Value,
+                            Version = lww.Timestamp,
+                            ExpiresAtTicks = lww.ExpiresAtTicks,
+                            MergeMode = Cache.GetMergeMode(key),
+                        }
+                        : new VersionedValue();
+
+                // Issue #5847: the pre-saga row moved with a division of this leaf.
+                if (TryResolveMovedKeyTarget(key, out var movedTo))
+                {
+                    var forwarded = await MovedKeyLeaf(movedTo).GetWithVersionAsync(key);
+                    return forwarded with { LeafRoutingEpoch = default, LeafRoutingGeneration = 0 };
+                }
+
                 return new VersionedValue();
         }
     }
@@ -929,7 +960,13 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        return Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks);
+        if (Cache.TryGetRow(key, out var lww))
+        {
+            return !lww.IsTombstone && !lww.IsExpired(nowTicks);
+        }
+
+        // Issue #5847: a key this leaf has handed to a sibling that routing still sends here.
+        return TryResolveMovedKeyTarget(key, out var movedTo) && await MovedKeyLeaf(movedTo).ExistsAsync(key);
     }
 
     private async Task<bool> ExistsWithPendingAsync(string key, Guid txid, LwwValue<byte[]> pendingValue)
@@ -949,7 +986,11 @@ internal sealed partial class BPlusLeafGrain(
                 return false;
             default:
                 // FallThroughToPreSaga: InFlight, Aborted, or already-terminal orphan.
-                return Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks);
+                if (Cache.TryGetRow(key, out var lww))
+                    return !lww.IsTombstone && !lww.IsExpired(nowTicks);
+
+                // Issue #5847: the pre-saga row moved with a division of this leaf.
+                return TryResolveMovedKeyTarget(key, out var movedTo) && await MovedKeyLeaf(movedTo).ExistsAsync(key);
         }
     }
 
@@ -965,6 +1006,24 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
+
+        // Issue #5847: on a key this leaf has moved, the existing-value decision
+        // belongs to the leaf that holds it, not to this leaf's absent row.
+        var recovered = await AwaitTransferForMovedKeyAsync(key);
+        if (TryResolveNarrowedMovedKeyTarget(key, out var movedTo))
+        {
+            var target = MovedKeyLeaf(movedTo);
+            var forwarded = await WalFenceSeamRetry.RunAsync(
+                () => ForwardedStampedOrPlainAsync(
+                    movedTo,
+                    routing,
+                    () => target.GetOrSetStampedAsync(key, value, routing),
+                    () => target.GetOrSetAsync(key, value)),
+                WalFenceSeamRetry.CallerLeaf,
+                state.State.TreeId);
+            return forwarded with { Split = SplitResult.Combine(recovered, SplitResult.Forward(forwarded.Split)) };
+        }
+
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         // Short-circuit: if the key already exists and is live (and not expired)
         // AND has no pending-tx mutation, return its value without writing.
@@ -979,7 +1038,8 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         // Key is absent, tombstoned, expired, or pending - delegate to the write path and wrap the result.
-        return await GetOrSetWriteAsync(key, value, routing);
+        var written = await GetOrSetWriteAsync(key, value, routing);
+        return recovered is null ? written : written with { Split = SplitResult.Combine(recovered, written.Split) };
     }
 
     private async Task<GetOrSetResult> GetOrSetWriteAsync(string key, byte[] value, WalRoutingStamp routing)
@@ -1001,6 +1061,24 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
+
+        // Issue #5847: on a key this leaf has moved, the version check belongs to
+        // the leaf that holds it; this leaf's absent row would read as version zero.
+        var recovered = await AwaitTransferForMovedKeyAsync(key);
+        if (TryResolveNarrowedMovedKeyTarget(key, out var movedTo))
+        {
+            var target = MovedKeyLeaf(movedTo);
+            var forwarded = await WalFenceSeamRetry.RunAsync(
+                () => ForwardedStampedOrPlainAsync(
+                    movedTo,
+                    routing,
+                    () => target.SetIfVersionStampedAsync(key, value, expectedVersion, routing),
+                    () => target.SetIfVersionAsync(key, value, expectedVersion)),
+                WalFenceSeamRetry.CallerLeaf,
+                state.State.TreeId);
+            return forwarded with { Split = SplitResult.Combine(recovered, SplitResult.Forward(forwarded.Split)) };
+        }
+
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         // Pending-tx isolation: a key with an in-flight saga prepare is
         // invisible to CAS - treat it as absent so expectedVersion must
@@ -1031,7 +1109,8 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         // Version matches - delegate to the async write path.
-        return await SetIfVersionWriteAsync(key, value, routing);
+        var written = await SetIfVersionWriteAsync(key, value, routing);
+        return recovered is null ? written : written with { Split = SplitResult.Combine(recovered, written.Split) };
     }
 
     private async Task<CasResult> SetIfVersionWriteAsync(string key, byte[] value, WalRoutingStamp routing)
@@ -1067,6 +1146,7 @@ internal sealed partial class BPlusLeafGrain(
         // ResolveReadOutcome reads that view through TxDecisionView, and fails
         // closed when the fan-out has no view at all (issue #3641).
         var result = new Dictionary<string, byte[]>(keys.Count);
+        Dictionary<GrainId, List<string>>? movedKeys = null;
         foreach (var key in keys)
         {
             // Moved-away seal. See GetAsync for the rationale.
@@ -1113,7 +1193,26 @@ internal sealed partial class BPlusLeafGrain(
                 // Entries value (or a strictly-later saga's value).
             }
 
-            if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
+            var present = Cache.TryGetRow(key, out var lww);
+            if (!present)
+            {
+                // Issue #5847: a key this leaf has handed to a sibling that routing
+                // still sends here, read in one call per holding leaf below.
+                if (TryResolveMovedKeyTarget(key, out var movedTo))
+                {
+                    movedKeys ??= [];
+                    if (!movedKeys.TryGetValue(movedTo, out var group))
+                    {
+                        movedKeys[movedTo] = group = [];
+                    }
+
+                    group.Add(key);
+                }
+
+                continue;
+            }
+
+            if (!lww.IsTombstone && !lww.IsExpired(nowTicks))
             {
                 // Migration-window shadow guard. See GetAsync for the
                 // full rationale: when the surfacing entry is a
@@ -1146,6 +1245,18 @@ internal sealed partial class BPlusLeafGrain(
 #endif
             }
         }
+
+        if (movedKeys is not null)
+        {
+            foreach (var (movedTo, group) in movedKeys)
+            {
+                foreach (var (key, value) in await MovedKeyLeaf(movedTo).GetManyAsync(group))
+                {
+                    result[key] = value;
+                }
+            }
+        }
+
         return result;
     }
 
@@ -1176,7 +1287,11 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.Read);
         if (Cache.TryGetRow(key, out var lww))
             return new LwwEntry(key, lww, Cache.GetMergeMode(key));
-        return null;
+
+        // Issue #5847: a key this leaf has handed to a sibling that routing still sends here.
+        return TryResolveMovedKeyTarget(key, out var movedTo)
+            ? await MovedKeyLeaf(movedTo).GetRawEntryAsync(key)
+            : null;
     }
 
     /// <inheritdoc />
@@ -1186,20 +1301,46 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.Read);
         // Pure in-memory dictionary lookup loop; no I/O, no allocation
-        // beyond the result list itself. The Orleans grain-call boundary
+        // beyond the result list itself, except for a key this leaf has moved
+        // to a sibling (issue #5847), read from that sibling below. The Orleans
+        // grain-call boundary
         // wraps this in a single async state machine even though the
         // method body is synchronous, so the cost per batch is one
         // Task allocation regardless of key count - which is exactly
         // the win the saga's PrepareAsync capture loop targets.
         var cache = Cache;
         var result = new List<LwwEntry?>(keys.Count);
-        foreach (var key in keys)
+        Dictionary<GrainId, List<int>>? moved = null;
+        for (var i = 0; i < keys.Count; i++)
         {
+            var key = keys[i];
             if (cache.TryGetRow(key, out var lww))
+            {
                 result.Add(new LwwEntry(key, lww, cache.GetMergeMode(key)));
-            else
-                result.Add(null);
+                continue;
+            }
+
+            result.Add(null);
+
+            // Issue #5847: a key this leaf has handed to a sibling that routing still sends here.
+            if (TryResolveMovedKeyTarget(key, out var movedTo))
+            {
+                AddMovedKey(ref moved, movedTo, i);
+            }
         }
+
+        if (moved is not null)
+        {
+            foreach (var (movedTo, indices) in moved)
+            {
+                var forwarded = await MovedKeyLeaf(movedTo).GetRawEntriesAsync(indices.ConvertAll(i => keys[i]));
+                for (var j = 0; j < indices.Count; j++)
+                {
+                    result[indices[j]] = forwarded[j];
+                }
+            }
+        }
+
         return result;
     }
 
@@ -1218,7 +1359,7 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? recovered = null;
         if (NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         // Declared-span admission (see BPlusLeafGrain.SpanAdmission.cs).
@@ -1417,7 +1558,7 @@ internal sealed partial class BPlusLeafGrain(
             }
             else if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
             {
-                splitResult = await SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
+                splitResult = await SplitOrRequestCompletionAsync(options);
             }
         }
         if (appendedEntry is { } applied)
@@ -1607,7 +1748,7 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? recovered = null;
         if (NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         // Admission precedes the guard: see the remarks above. On a leaf with
@@ -2050,7 +2191,7 @@ internal sealed partial class BPlusLeafGrain(
             }
             if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
             {
-                splitResult = await SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
+                splitResult = await SplitOrRequestCompletionAsync(options);
             }
             if (stranded is not null)
             {
@@ -2210,7 +2351,7 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? recovered = null;
         if (tracked && NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         // Declared-span admission (see BPlusLeafGrain.SpanAdmission.cs). This
@@ -4894,7 +5035,7 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? recovered = null;
         if (NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         if (entries.Count == 0)
@@ -4951,7 +5092,7 @@ internal sealed partial class BPlusLeafGrain(
         var mergeOptions = await GetOptionsAsync();
         if (IsLeafOverCapacity(mergeOptions.MaxLeafKeys, mergeOptions.MaxLeafBytes))
         {
-            splitResult = await SplitIfNeededUnderGateAsync(mergeOptions.MaxLeafKeys, mergeOptions.MaxLeafBytes, ownMutationScopes: 1);
+            splitResult = await SplitOrRequestCompletionAsync(mergeOptions);
         }
 
         if (stranded is not null)

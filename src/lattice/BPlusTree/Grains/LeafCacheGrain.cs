@@ -184,6 +184,24 @@ internal sealed class LeafCacheGrain(
     private int _movedAwayVsc;
 
     /// <summary>
+    /// The primary leaf's split key at the last refresh (issue #5847). Every
+    /// cached key at or above it is pruned on refresh, so a key at or above it is
+    /// absent here; until the division's separator reaches a parent, routing can
+    /// still send such a key to this cache, so its miss is delegated to the
+    /// primary, which serves it from the leaf it moved to. <c>null</c> when the
+    /// primary has not divided, or has absorbed the boundary back.
+    /// </summary>
+    private string? _primarySplitKey;
+
+    /// <summary>
+    /// Whether a miss on <paramref name="key"/> must be answered by the primary
+    /// leaf rather than reported absent: the key is at or above the primary's
+    /// split key, so the primary may have moved it to a sibling.
+    /// </summary>
+    private bool MayHaveMovedFromPrimary(string key)
+        => _primarySplitKey is { } splitKey && string.CompareOrdinal(key, splitKey) >= 0;
+
+    /// <summary>
     /// The <see cref="GrainId"/> string of the primary leaf grain this cache
     /// is associated with. Parsed from the grain's own string key.
     /// </summary>
@@ -316,6 +334,14 @@ internal sealed class LeafCacheGrain(
         }
 
         LatticeMetrics.CacheMisses.Add(1, CacheTreeTag(), CacheTenantTag());
+
+        // Issue #5847: a key the primary may have moved to a sibling that routing
+        // still sends here. The primary serves it from the leaf that holds it.
+        if (!found && MayHaveMovedFromPrimary(key))
+        {
+            return await PrimaryLeaf.GetAsync(key);
+        }
+
         return null;
     }
 
@@ -330,7 +356,8 @@ internal sealed class LeafCacheGrain(
         // IsMigrated=true entries must delegate so the leaf's shadow
         // guard runs against the per-tree TxRegistry).
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        var hasCached = _cache.TryPeek(key, out var cached)
+        var found = _cache.TryPeek(key, out var cached);
+        var hasCached = found
             && !cached.IsTombstone
             && !cached.IsExpired(nowTicks);
         if (_pendingKeys.Contains(key) || (hasCached && cached.IsMigrated))
@@ -345,6 +372,13 @@ internal sealed class LeafCacheGrain(
         // eviction delegation cost.
         if (hasCached) _cache.RecordHit(key);
         (hasCached ? LatticeMetrics.CacheHits : LatticeMetrics.CacheMisses).Add(1, CacheTreeTag(), CacheTenantTag());
+
+        // Issue #5847: see GetAsync.
+        if (!found && MayHaveMovedFromPrimary(key))
+        {
+            return await PrimaryLeaf.ExistsAsync(key);
+        }
+
         return hasCached;
     }
 
@@ -411,22 +445,29 @@ internal sealed class LeafCacheGrain(
             {
                 mustDelegate = true;
             }
-            else if (_cache.TryPeek(key, out probe)
-                && !probe.IsTombstone
-                && !probe.IsExpired(nowTicks))
+            else if (_cache.TryPeek(key, out probe))
             {
-                // Delegate a live entry when it is a cross-shard migration
-                // import (shadow-guard must run on the leaf) OR its payload was
-                // evicted by the LRU budget (Value == null; the leaf holds the
-                // authoritative payload). A value read cannot be served from the
-                // retained metadata alone, so payload eviction forces the same
-                // delegation as migration.
-                mustDelegate = probe.IsMigrated || probe.Value is null;
-                probeLive = !mustDelegate;
+                if (!probe.IsTombstone && !probe.IsExpired(nowTicks))
+                {
+                    // Delegate a live entry when it is a cross-shard migration
+                    // import (shadow-guard must run on the leaf) OR its payload was
+                    // evicted by the LRU budget (Value == null; the leaf holds the
+                    // authoritative payload). A value read cannot be served from the
+                    // retained metadata alone, so payload eviction forces the same
+                    // delegation as migration.
+                    mustDelegate = probe.IsMigrated || probe.Value is null;
+                    probeLive = !mustDelegate;
+                }
+                else
+                {
+                    mustDelegate = false;
+                }
             }
             else
             {
-                mustDelegate = false;
+                // Issue #5847: see GetAsync. An absent key the primary may have
+                // moved to a sibling is answered by the primary.
+                mustDelegate = MayHaveMovedFromPrimary(key);
             }
 
             if (mustDelegate)
@@ -708,6 +749,7 @@ internal sealed class LeafCacheGrain(
         // now belong to the new sibling (keys >= SplitKey). This is idempotent
         // and safe to apply on every refresh - pruning a key that doesn't
         // exist is a no-operation.
+        _primarySplitKey = delta.SplitKey;
         if (delta.SplitKey is not null)
         {
             var splitKey = delta.SplitKey;

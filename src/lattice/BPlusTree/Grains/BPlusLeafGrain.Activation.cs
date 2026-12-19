@@ -4195,6 +4195,11 @@ internal sealed partial class BPlusLeafGrain
         // after provenance setup - whereas replay outlives this call and is bounded
         // instead by the per-activation source cancelled in the deactivation hook.
         EnsureReplayStarted();
+
+        // Issue #5847: a division this leaf had not finished, or had not seen
+        // linked, completes on a turn of its own rather than waiting for a write
+        // to re-surface it. The turn awaits the replay barrier first.
+        RequestSplitCompletionOnActivation();
     }
 
     /// <summary>

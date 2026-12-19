@@ -1,0 +1,20 @@
+# Pairs with SplitCompletesWithoutWrite. The donor's turn treats a leaf that
+# still holds rows to divide as having nothing to do and retires the request,
+# so the leaf stays over capacity until another write asks again (issue #5847).
+# DEADLOCK: off is required: the stranded state has no successor, which TLC
+# reports as a deadlock before it checks the liveness property.
+MODULE: SplitCompletesWithoutWriteNothingToDoWithRows
+TARGET: SplitCompletesWithoutWrite
+CLASS: Temporal
+SUMMARY: a pass retires the request while the leaf still holds rows to divide
+PERTURBS: NothingToDo
+DEADLOCK: off
+
+--- FIND
+    /\ drive /\ phase = "idle" /\ rowsD = {}
+    /\ drive' = FALSE
+--- REPLACE
+\* MUTATION: the pass finds nothing to do whatever the leaf holds.
+    /\ drive /\ phase = "idle"
+    /\ drive' = FALSE
+--- END

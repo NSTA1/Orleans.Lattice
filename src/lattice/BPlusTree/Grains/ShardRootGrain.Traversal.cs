@@ -846,6 +846,25 @@ internal sealed partial class ShardRootGrain
         await LinkSplitAsync(splitResult, 0, acknowledgeDonors: false, deferIfBusy: true);
     }
 
+    /// <inheritdoc />
+    public async Task LinkLeafSplitFromDonorAsync(SplitResult splitResult)
+    {
+        ArgumentNullException.ThrowIfNull(splitResult);
+        if (splitResult.Donor is null)
+        {
+            throw new ArgumentException("A donor-driven split must identify its donor leaf.", nameof(splitResult));
+        }
+
+        // Issue #5847. The donor completed this division on its own interleaving
+        // turn and holds no split gate while it waits here, so a promotion that
+        // seeds its parent pointer (SetParentAsync, [AlwaysInterleave]) and a
+        // parent division that re-parents it both proceed. Waiting for the link
+        // gate rather than deferring is what lets the division link with no
+        // further write: a deferred record is drained only by the next root
+        // operation. The donor acknowledges itself on return.
+        await LinkSplitAsync(splitResult, 0, acknowledgeDonors: false);
+    }
+
     /// <summary>
     /// <see cref="LinkSplitAsync(SplitResult)"/> for a caller that knows the
     /// height of the new sibling: 0 for a leaf, the number of internal levels

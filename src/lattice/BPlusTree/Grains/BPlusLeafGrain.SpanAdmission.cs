@@ -526,7 +526,7 @@ internal sealed partial class BPlusLeafGrain
         {
             using (AwaitDiagnostics.Begin("leaf.relocate.recover-split", context.GrainId, null))
             {
-                recovered = await CompleteRecoverySplitUnderGateAsync();
+                recovered = await RecoverSplitForWriteAsync();
             }
         }
 
@@ -703,7 +703,7 @@ internal sealed partial class BPlusLeafGrain
         SplitResult? recovered = null;
         if (NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         var local = new List<KeyValuePair<string, byte[]>>(entries.Count);

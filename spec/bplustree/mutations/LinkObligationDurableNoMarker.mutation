@@ -8,8 +8,8 @@ SUMMARY: completing a split leaves no durable record of the link obligation
 PERTURBS: FinishSplit
 
 --- FIND
-    /\ phase' = "done" /\ held' = TRUE /\ marker' = TRUE
+    /\ phase' = "done" /\ held' = ~AsyncCompletion /\ marker' = TRUE
 --- REPLACE
 \* MUTATION: the pre-fix ordering, no donor marker.
-    /\ phase' = "done" /\ held' = TRUE /\ marker' = FALSE
+    /\ phase' = "done" /\ held' = ~AsyncCompletion /\ marker' = FALSE
 --- END

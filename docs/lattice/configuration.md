@@ -145,6 +145,7 @@ leave it off until every leaf has captured at least once, and only then roll bac
 | [`ActivationReadyTimeout`](#activationreadytimeout) | `TimeSpan` | 15 seconds | Yes (on next seed) |
 | [`AdmissionAdvisoryBytes`](#admissionadvisorybytes) | `long?` | `null` (advisory dry-run off) | Yes |
 | [`AdmissionAdvisoryLiveKeys`](#admissionadvisorylivekeys) | `long?` | `null` (advisory dry-run off) | Yes |
+| [`AsyncLeafSplitCompletion`](#asyncleafsplitcompletion) | `bool` | `true` | Yes |
 | [`AtomicActionRetention`](#atomicactionretention) | `TimeSpan` | 48 hours | Yes (global; read from the default options) |
 | [`AtomicWriteRetention`](#atomicwriteretention) | `TimeSpan` | 48 hours | Yes |
 | [`AutoSplitEnabled`](#autosplitenabled) | `bool` | `true` | Yes |
@@ -339,6 +340,16 @@ Optional non-enforcing advisory ceiling on a tree's live (non-tombstone) key cou
 // Dry-run a 1,000,000 live-key ceiling before enforcing it.
 siloBuilder.ConfigureLattice("bulk-ingest", o => o.AdmissionAdvisoryLiveKeys = 1_000_000);
 ```
+
+### `AsyncLeafSplitCompletion`
+
+Whether a write that leaves a leaf over capacity ([`MaxLeafBytes`](#maxleafbytes) or the tree's key-count bound) is acknowledged before the leaf divides (default: `true`). A division captures the write-ahead log's heads, drains the commits admitted before them, persists its intent, opens the new sibling's hand-off marker, moves the upper half of the rows, closes the marker, and then needs its separator linked into a parent - several storage round trips. Run inline, all of them land on the one write that tipped the leaf over, which is what lifts insert p99 on a growing tree.
+
+When on, that write only requests the division. The leaf divides on a turn of its own and hands the new sibling to its shard root to be linked; one division is in flight per leaf, a division that declines to start or a link the shard root refuses is re-driven after a short back-off, and a leaf that activates with a division it had not finished or seen linked re-drives it. Until the link lands, the donor serves every key-addressed operation on a key it has moved from the leaf that now holds it, so reads and conditional writes see every acknowledged write. See [Leaf Splits](tree-structure.md#leaf-splits).
+
+**When off:** the division runs inside the triggering write, as before. A leaf that cannot schedule a turn of its own always divides inline.
+
+This option can be changed at any time; a leaf reads it with the rest of its resolved options.
 
 ### `AtomicActionRetention`
 

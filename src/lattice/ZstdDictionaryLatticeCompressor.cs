@@ -24,15 +24,18 @@ namespace Orleans.Lattice;
 /// native contexts that are not safe for concurrent use, and a loaded
 /// dictionary is sticky on the instance, so this type holds a pool of
 /// instances <b>per dictionary id</b> and rents/returns per call. Each
-/// pooled instance loads its dictionary once on first construction.
+/// pooled instance loads its dictionary once on first construction. Each
+/// pool is lock-free and bounded at twice the processor count; a returned
+/// context it has no room for is disposed (issue #6890).
 /// </para>
 /// </summary>
 public sealed class ZstdDictionaryLatticeCompressor : ILatticeDictionaryCompressor, IDisposable
 {
     private readonly int _compressionLevel;
     private readonly ILatticeCompressionDictionaryProvider _dictionaryProvider;
-    private readonly ConcurrentDictionary<uint, ConcurrentBag<Compressor>> _compressors = new();
-    private readonly ConcurrentDictionary<uint, ConcurrentBag<Decompressor>> _decompressors = new();
+    private readonly ConcurrentDictionary<uint, BoundedDisposablePool<Compressor>> _compressors = new();
+    private readonly ConcurrentDictionary<uint, BoundedDisposablePool<Decompressor>> _decompressors = new();
+    private readonly int _poolCapacity;
     private bool _disposed;
 
     /// <summary>
@@ -51,6 +54,15 @@ public sealed class ZstdDictionaryLatticeCompressor : ILatticeDictionaryCompress
     /// <paramref name="dictionaryProvider"/> is <see langword="null"/>.
     /// </exception>
     public ZstdDictionaryLatticeCompressor(int compressionLevel, ILatticeCompressionDictionaryProvider dictionaryProvider)
+        : this(compressionLevel, dictionaryProvider, BoundedDisposablePool<Compressor>.DefaultCapacity)
+    {
+    }
+
+    /// <summary>
+    /// Initialises a new dictionary-aware compressor whose per-dictionary
+    /// context pools keep at most <paramref name="poolCapacity"/> contexts each.
+    /// </summary>
+    internal ZstdDictionaryLatticeCompressor(int compressionLevel, ILatticeCompressionDictionaryProvider dictionaryProvider, int poolCapacity)
     {
         if (compressionLevel < 1 || compressionLevel > 22)
         {
@@ -60,9 +72,15 @@ public sealed class ZstdDictionaryLatticeCompressor : ILatticeDictionaryCompress
                 "Zstandard compression level must be in [1, 22].");
         }
         ArgumentNullException.ThrowIfNull(dictionaryProvider);
+        ArgumentOutOfRangeException.ThrowIfLessThan(poolCapacity, 1);
         _compressionLevel = compressionLevel;
         _dictionaryProvider = dictionaryProvider;
+        _poolCapacity = poolCapacity;
     }
+
+    /// <summary>How many compressor contexts are pooled for <paramref name="dictionaryId"/>. Diagnostic only.</summary>
+    internal int PooledCompressorCount(uint dictionaryId) =>
+        _compressors.TryGetValue(dictionaryId, out var pool) ? pool.PooledCount : 0;
 
     /// <inheritdoc />
     public LatticeCompression Algorithm => LatticeCompression.ZstdDictionary;
@@ -92,29 +110,18 @@ public sealed class ZstdDictionaryLatticeCompressor : ILatticeDictionaryCompress
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var pool = _compressors.GetOrAdd(dictionaryId, static _ => new ConcurrentBag<Compressor>());
-        if (!pool.TryTake(out var compressor))
-        {
-            compressor = new Compressor(_compressionLevel);
-            if (dictionaryId != 0)
-            {
-                if (!_dictionaryProvider.TryGetDictionary(dictionaryId, out var dictionary))
-                {
-                    compressor.Dispose();
-                    throw new ArgumentException(
-                        $"Compression dictionary id {dictionaryId} is not registered with the dictionary provider.",
-                        nameof(dictionaryId));
-                }
-                compressor.LoadDictionary(dictionary.ToArray());
-            }
-        }
+        var pool = _compressors.GetOrAdd(
+            dictionaryId,
+            static (id, self) => new BoundedDisposablePool<Compressor>(() => self.CreateCompressor(id), self._poolCapacity),
+            this);
+        var compressor = pool.Rent();
         try
         {
             return compressor.Wrap(source, destination);
         }
         finally
         {
-            pool.Add(compressor);
+            pool.Return(compressor);
         }
     }
 
@@ -130,22 +137,11 @@ public sealed class ZstdDictionaryLatticeCompressor : ILatticeDictionaryCompress
                 nameof(destination));
         }
 
-        var pool = _decompressors.GetOrAdd(dictionaryId, static _ => new ConcurrentBag<Decompressor>());
-        if (!pool.TryTake(out var decompressor))
-        {
-            decompressor = new Decompressor();
-            if (dictionaryId != 0)
-            {
-                if (!_dictionaryProvider.TryGetDictionary(dictionaryId, out var dictionary))
-                {
-                    decompressor.Dispose();
-                    throw new ArgumentException(
-                        $"Compression dictionary id {dictionaryId} is not registered with the dictionary provider.",
-                        nameof(dictionaryId));
-                }
-                decompressor.LoadDictionary(dictionary.ToArray());
-            }
-        }
+        var pool = _decompressors.GetOrAdd(
+            dictionaryId,
+            static (id, self) => new BoundedDisposablePool<Decompressor>(() => self.CreateDecompressor(id), self._poolCapacity),
+            this);
+        var decompressor = pool.Rent();
         int produced;
         try
         {
@@ -160,7 +156,7 @@ public sealed class ZstdDictionaryLatticeCompressor : ILatticeDictionaryCompress
         }
         finally
         {
-            pool.Add(decompressor);
+            pool.Return(decompressor);
         }
         if (produced != uncompressedLength)
         {
@@ -184,17 +180,45 @@ public sealed class ZstdDictionaryLatticeCompressor : ILatticeDictionaryCompress
         _disposed = true;
         foreach (var pool in _compressors.Values)
         {
-            while (pool.TryTake(out var c))
-            {
-                c.Dispose();
-            }
+            pool.Dispose();
         }
         foreach (var pool in _decompressors.Values)
         {
-            while (pool.TryTake(out var d))
-            {
-                d.Dispose();
-            }
+            pool.Dispose();
         }
+    }
+
+    private Compressor CreateCompressor(uint dictionaryId)
+    {
+        var compressor = new Compressor(_compressionLevel);
+        if (dictionaryId != 0)
+        {
+            if (!_dictionaryProvider.TryGetDictionary(dictionaryId, out var dictionary))
+            {
+                compressor.Dispose();
+                throw new ArgumentException(
+                    $"Compression dictionary id {dictionaryId} is not registered with the dictionary provider.",
+                    nameof(dictionaryId));
+            }
+            compressor.LoadDictionary(dictionary.ToArray());
+        }
+        return compressor;
+    }
+
+    private Decompressor CreateDecompressor(uint dictionaryId)
+    {
+        var decompressor = new Decompressor();
+        if (dictionaryId != 0)
+        {
+            if (!_dictionaryProvider.TryGetDictionary(dictionaryId, out var dictionary))
+            {
+                decompressor.Dispose();
+                throw new ArgumentException(
+                    $"Compression dictionary id {dictionaryId} is not registered with the dictionary provider.",
+                    nameof(dictionaryId));
+            }
+            decompressor.LoadDictionary(dictionary.ToArray());
+        }
+        return decompressor;
     }
 }

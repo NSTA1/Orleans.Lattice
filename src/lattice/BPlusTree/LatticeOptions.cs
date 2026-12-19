@@ -271,6 +271,45 @@ public class LatticeOptions
     public long MaxLeafBytes { get; set; } = DefaultMaxLeafBytes;
 
     /// <summary>
+    /// Whether a write that leaves a leaf over capacity (<c>MaxLeafKeys</c> or
+    /// <see cref="MaxLeafBytes"/>) is acknowledged before the leaf divides
+    /// (default <see langword="true"/>; issue #5847).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A division captures the write-ahead log's heads, drains the commits
+    /// admitted before them, persists its intent, opens the new sibling's
+    /// hand-off marker, transfers the upper half of the rows and closes the
+    /// marker - several storage round trips. Run inline, all of them land on the
+    /// latency of the one write that happened to tip the leaf over, which is
+    /// what lifts insert p99 on a growing tree.
+    /// </para>
+    /// <para>
+    /// When <see langword="true"/>, that write only requests the division and is
+    /// acknowledged at once. The leaf completes the division on a turn of its
+    /// own, then hands the new sibling to its shard root to be linked, and
+    /// retires its link obligation once the root has recorded it. One division
+    /// is in flight per leaf at a time; further over-capacity writes while it
+    /// runs only re-request it. A division that declines to start (commits
+    /// admitted before the heads did not drain, or another turn holds the split
+    /// gate) or a link the root refuses is re-driven by the leaf after a short
+    /// back-off, and a leaf that activates with a division it had not finished
+    /// linking re-drives it too, so the division completes with no further
+    /// write. Until it links, the leaf is over capacity but correct: it owns
+    /// every key it acknowledged and forwards those the division moved.
+    /// </para>
+    /// <para>
+    /// Set to <see langword="false"/> to divide inside the triggering write, as
+    /// before. A leaf that cannot schedule a turn of its own (no grain runtime)
+    /// always divides inline.
+    /// </para>
+    /// </remarks>
+    public bool AsyncLeafSplitCompletion { get; set; } = DefaultAsyncLeafSplitCompletion;
+
+    /// <summary>Default value for <see cref="AsyncLeafSplitCompletion"/> (<see langword="true"/>).</summary>
+    public const bool DefaultAsyncLeafSplitCompletion = true;
+
+    /// <summary>
     /// Minimum interval between consecutive out-of-cycle compaction passes
     /// for the same <c>(treeId, shardIndex)</c> when triggered by
     /// <see cref="MinTombstoneRatioForCompaction"/> or

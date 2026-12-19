@@ -192,6 +192,20 @@ internal interface IShardRootGrain : IGrainWithStringKey
     Task LinkLeafSplitFromCaptureAsync(SplitResult splitResult);
 
     /// <summary>
+    /// Links a division that a leaf completed on a turn of its own, after the
+    /// write that requested it was acknowledged (issue #5847). Unlike
+    /// <see cref="LinkLeafSplitFromCaptureAsync"/> it never defers the link to a
+    /// later root operation: it waits for the link gate, promotes a single-leaf
+    /// root when it has to, and returns once the separator is installed,
+    /// because no later write is relied on to deliver it. Donor acknowledgement
+    /// is left to the calling leaf, which holds no split gate while it awaits
+    /// this call. Throws when the new sibling's split hand-off marker could not
+    /// be closed, so the leaf keeps its link obligation and re-drives it.
+    /// </summary>
+    [AlwaysInterleave]
+    Task LinkLeafSplitFromDonorAsync(SplitResult splitResult);
+
+    /// <summary>
     /// Inserts or updates the value for <paramref name="key"/> with an absolute
     /// expiry. The entry is treated as tombstoned on reads once the
     /// current UTC wall clock passes <paramref name="expiresAtTicks"/>.

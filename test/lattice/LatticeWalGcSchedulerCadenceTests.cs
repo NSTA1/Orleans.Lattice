@@ -72,7 +72,8 @@ public sealed partial class LatticeWalGcSchedulerCadenceTests
         Orleans.Storage.IGrainStorage? leafStateStorage = null,
         Orleans.Lattice.BPlusTree.Grains.ILeafCursorReporter? cursorReporter = null,
         LatticeOptionsResolver? optionsResolver = null,
-        IWalOrphanPinSweepCoordinator? orphanSweepCoordinator = null)
+        IWalOrphanPinSweepCoordinator? orphanSweepCoordinator = null,
+        Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null)
         => new(
             factory,
             gc,
@@ -83,7 +84,8 @@ public sealed partial class LatticeWalGcSchedulerCadenceTests
             leafStateStorage,
             cursorReporter,
             optionsResolver,
-            orphanSweepCoordinator);
+            orphanSweepCoordinator,
+            loggerFactory);
 
     private static LatticeWalGcReport Report(
         long entriesTrimmed,

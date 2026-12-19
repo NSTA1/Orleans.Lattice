@@ -118,6 +118,29 @@ public class ZstdDictionaryLatticeCompressorTests
     }
 
     [Test]
+    public void Concurrent_dictionary_round_trips_keep_each_pool_at_most_its_capacity()
+    {
+        // #6890: one bounded lock-free pool per dictionary id.
+        const int capacity = 2;
+        var provider = new OperatorSuppliedCompressionDictionaryProvider(
+            new Dictionary<uint, ReadOnlyMemory<byte>> { [1u] = SelfSimilarPayload(64) });
+        using var c = new ZstdDictionaryLatticeCompressor(3, provider, capacity);
+        var payload = SelfSimilarPayload(2048);
+
+        Parallel.For(0, 256, new ParallelOptions { MaxDegreeOfParallelism = 16 }, _ =>
+        {
+            var dest = new byte[c.GetMaxCompressedLength(payload.Length, 1u)];
+            var written = c.Compress(payload, dest, 1u);
+            var restored = new byte[payload.Length];
+            c.Decompress(dest.AsSpan(0, written), restored, payload.Length, 1u);
+            if (!restored.AsSpan().SequenceEqual(payload))
+                throw new InvalidOperationException("A concurrent dictionary round trip corrupted its payload.");
+        });
+
+        Assert.That(c.PooledCompressorCount(1u), Is.InRange(1, capacity));
+    }
+
+    [Test]
     public void Decompress_throws_when_dictionary_does_not_match()
     {
         // Compress with id 1, attempt to inflate with a compressor whose
