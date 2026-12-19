@@ -174,7 +174,10 @@ public partial class LatticeMetricsIntegrationTests
         // routing memo, the plausible binding constraint at the
         // c2-iii operating point. Pin that BOTH lifecycle calls emit
         // observations with their distinct phase tags so a future
-        // change cannot silently drop either.
+        // change cannot silently drop either. Since #6896 a saga that
+        // completes in the activation that registered the reminder drops it
+        // by the registered handle, so the real reminder service must accept
+        // that handle and no lookup (phase=unregister-get) is paid.
         using var recorder = new MetricRecorder();
         var treeId = $"metrics-saga-reminder-{Guid.NewGuid():N}";
         var tree = await _fixture.CreateTreeAsync(treeId);
@@ -186,18 +189,19 @@ public partial class LatticeMetricsIntegrationTests
         };
         await tree.SetManyAtomicAsync(entries);
 
-        var registerObserved = recorder.Records.Any(r =>
+        bool Observed(string phase) => recorder.Records.Any(r =>
             r.Name == "orleans.lattice.saga.reminder.duration"
             && r.Tags.Any(t => t.Key == LatticeMetrics.TagTree && (t.Value as string) == treeId)
-            && r.Tags.Any(t => t.Key == LatticeMetrics.TagPhase && (t.Value as string) == "register"));
-        Assert.That(registerObserved, Is.True,
-            "Expected saga.reminder.duration observation with phase=register for the saga's RegisterKeepaliveAsync call.");
+            && r.Tags.Any(t => t.Key == LatticeMetrics.TagPhase && (t.Value as string) == phase));
 
-        var unregisterGetObserved = recorder.Records.Any(r =>
-            r.Name == "orleans.lattice.saga.reminder.duration"
-            && r.Tags.Any(t => t.Key == LatticeMetrics.TagTree && (t.Value as string) == treeId)
-            && r.Tags.Any(t => t.Key == LatticeMetrics.TagPhase && (t.Value as string) == "unregister-get"));
-        Assert.That(unregisterGetObserved, Is.True,
-            "Expected saga.reminder.duration observation with phase=unregister-get for the saga's UnregisterKeepaliveAsync GetReminder call.");
+        Assert.Multiple(() =>
+        {
+            Assert.That(Observed("register"), Is.True,
+                "Expected saga.reminder.duration observation with phase=register for the saga's RegisterKeepaliveAsync call.");
+            Assert.That(Observed("unregister-drop"), Is.True,
+                "Expected saga.reminder.duration observation with phase=unregister-drop for the saga's UnregisterReminder call.");
+            Assert.That(Observed("unregister-get"), Is.False,
+                "A saga completing in the activation that registered its keepalive must drop it by the registered handle, without a GetReminder lookup.");
+        });
     }
 }
