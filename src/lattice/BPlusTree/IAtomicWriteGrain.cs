@@ -69,7 +69,7 @@ internal interface IAtomicWriteGrain : IGrainWithStringKey
     /// <summary>
     /// Prepare-and-pause entry point for a cross-tree atomic write. Runs the
     /// same prepare + execute staging as <see cref="ExecuteGuardedAsync"/>
-    /// (capturing pre-saga values, evaluating <paramref name="predicate"/> if
+    /// (capturing pre-saga values and evaluating <paramref name="predicate"/> if
     /// supplied, and staging every write into the leaf pending buckets hidden
     /// from readers), then - instead of recording the per-tree terminal
     /// decision - registers the per-tree registry to delegate this saga's txid

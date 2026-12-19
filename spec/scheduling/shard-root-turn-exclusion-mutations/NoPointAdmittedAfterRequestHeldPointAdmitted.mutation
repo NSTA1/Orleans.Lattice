@@ -1,0 +1,12 @@
+MODULE: NoPointAdmittedAfterRequestHeldPointAdmitted
+TARGET: NoPointAdmittedAfterRequest
+CLASS: Action
+SUMMARY: a held-back point write is admitted after the deactivation was requested
+PERTURBS: AdmitPoint
+
+--- FIND
+    /\ st' = [st EXCEPT ![p] = IF requested THEN "refused" ELSE "running"]
+--- REPLACE
+\* MUTATION: a held-back point write is admitted after the deactivation was requested
+    /\ st' = [st EXCEPT ![p] = "running"]
+--- END

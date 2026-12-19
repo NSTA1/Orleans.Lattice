@@ -76,7 +76,7 @@ once, either here or in the
 | Tenant quotas | 3 | 34 | 32 | 39 | [Quota admission](../../spec/tenant-quotas/README.md) |
 | Tenant rate budgets | 1 | 14 | 23 | 22 | [Rate-budget leases](../../spec/tenant-rate-budget/README.md) |
 | Tenant isolation | 1 | 31 | 29 | 40 | [Isolation epochs and leases](../../spec/tenant-isolation/README.md) |
-| Scheduling and progress | 11 | 218 | 273 | 144 | [Verified Scheduling and Progress](verified-scheduling.md) |
+| Scheduling and progress | 12 | 230 | 290 | 154 | [Verified Scheduling and Progress](verified-scheduling.md) |
 | Schema enforcement and versioning | 9 | 150 | 178 | 301 | [Schema enforcement and versioning](../../spec/schema/README.md) |
 | Schema and view composition | 1 | 23 | 23 | 28 | [Schema and view composition](../../spec/schema-view/README.md) |
 
@@ -170,6 +170,21 @@ Its one temporal property, that a queued part eventually leaves even when a
 member never settles, rests only on the carrier's own sends, departure timer and
 the grain's answers. The mappings live in
 [WalDispatchMergeRefinement](../../spec/scheduling/WalDispatchMergeRefinement.md).
+
+### Shard root turn exclusion scheduling
+
+`ShardRootTurnExclusion` adds 12 mutations, 17 behaviour-asserting rows and ten
+distinct detector methods, all in the shard root's quiesce fixture. Its manifest
+records five invariants, four properties and eleven `Next` actions, including
+stutter and the runtime's re-routing; the base has 3,473 states. It models the
+guard that lets a saga's per-shard resolution calls - its terminal, its
+original-prepare-stamp read-back and its split-forward closure read - interleave
+with each other and with point writes while split, fold and resize serial turns
+still exclude them, which is the per-shard terminal atomicity the shard ownership
+and atomic-commit modules assume. Its mutations include a bare
+`[AlwaysInterleave]` with no guard and the early draft that let a serial turn
+overlap a resolution admitted after a deactivation request. The mappings live in
+[ShardRootTurnExclusionRefinement](../../spec/scheduling/ShardRootTurnExclusionRefinement.md).
 
 ### WAL back-pressure scheduling
 
@@ -778,7 +793,8 @@ gaps, states its full scope.
     paced gate-release bursts, queue ordering and wait-budget outcomes in the
     checked instances, with explicit environment-progress premises. Gate release
     is distinct from semaphore admission and storage completion. Writer dispatch
-    merging keeps one admission slot per grain call in flight.
+    merging keeps one admission slot per grain call in flight. A shard root's
+    saga resolution calls interleave but never overlap a split, fold or resize.
   - **Does not cover:** throughput numbers, latency percentiles, default tuning,
     arbitrary caller counts or a wall-clock service bound. Fairness does not
     imply bounded latency, and unbounded offered load need not become permanently

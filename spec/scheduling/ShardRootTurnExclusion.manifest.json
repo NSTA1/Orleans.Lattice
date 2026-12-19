@@ -1,0 +1,16 @@
+{
+  "mutations": "shard-root-turn-exclusion-mutations",
+  "refinement": "ShardRootTurnExclusionRefinement.md",
+  "nonBehaviouralActions": [
+    "Forward",
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 5,
+    "properties": 4,
+    "actions": 11,
+    "mutations": 12,
+    "behaviourRows": 17,
+    "distinctStates": 3473
+  }
+}

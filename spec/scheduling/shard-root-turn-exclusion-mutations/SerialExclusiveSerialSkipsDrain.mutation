@@ -1,0 +1,12 @@
+MODULE: SerialExclusiveSerialSkipsDrain
+TARGET: SerialExclusive
+CLASS: Invariant
+SUMMARY: an admitted serial turn runs at once without draining the calls in flight
+PERTURBS: ArriveSerial
+
+--- FIND
+    /\ st' = [st EXCEPT ![s] = "draining"]
+--- REPLACE
+\* MUTATION: an admitted serial turn runs at once without draining the calls in flight
+    /\ st' = [st EXCEPT ![s] = "running"]
+--- END

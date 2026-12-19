@@ -1,0 +1,14 @@
+MODULE: ResolutionNeverRefusedFencedAsPoint
+TARGET: ResolutionNeverRefused
+CLASS: Invariant
+SUMMARY: a resolution is refused once deactivation is requested, as a point write is
+PERTURBS: ArriveResolution
+
+--- FIND
+       ELSE /\ st' = [st EXCEPT ![r] = "running"]
+            /\ holds' = [holds EXCEPT ![r] = ~requested]
+--- REPLACE
+\* MUTATION: a resolution is refused once deactivation is requested, as a point write is
+       ELSE /\ st' = [st EXCEPT ![r] = IF requested THEN "refused" ELSE "running"]
+            /\ holds' = [holds EXCEPT ![r] = ~requested]
+--- END

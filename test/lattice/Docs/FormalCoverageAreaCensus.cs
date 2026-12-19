@@ -98,7 +98,8 @@ internal static class FormalCoverageAreaCensus
             ["Tenant isolation"] = ["TenantIsolation"],
             ["Scheduling and progress"] =
             [
-                "MaterialiserDrain", "ReplayPermits", "ReplicationShipping", "SagaReadProgress", "TagIndexReconcile",
+                "MaterialiserDrain", "ReplayPermits", "ReplicationShipping", "SagaReadProgress", "ShardRootTurnExclusion",
+                "TagIndexReconcile",
                 "TurnOccupancy", "WalAdmission", "WalBackPressure", "WalDispatchMerge", "WalGcStarvationDrive",
                 "WalGcStarvationDriveWitness",
             ],

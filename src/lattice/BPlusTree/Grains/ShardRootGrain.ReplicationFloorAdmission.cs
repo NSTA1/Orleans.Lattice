@@ -113,6 +113,11 @@ internal sealed partial class ShardRootGrain
                 await InvokeSerialTurnAsync(context);
                 return;
 
+            case IncomingTurnKind.TransactionResolution:
+                // Not floor-gated today; kept exclusive of serial turns if it ever is.
+                await InvokeTransactionResolutionAsync(context);
+                return;
+
             default:
                 var inFlight = _floorStampedWritesInFlight ??= new Dictionary<long, int>();
                 inFlight[epoch] = inFlight.GetValueOrDefault(epoch) + 1;

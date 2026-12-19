@@ -83,7 +83,8 @@ internal sealed class AtomicWriteState
 
     /// <summary>
     /// Pre-saga snapshots keyed by the same order as <c>Entries</c>.
-    /// Populated during <see cref="AtomicWritePhase.Prepare"/>.
+    /// Populated during <see cref="AtomicWritePhase.Prepare"/> for a guarded
+    /// saga only, whose guard evaluation is their only reader; empty otherwise.
     /// </summary>
     [Id(3)] public List<AtomicPreValue> PreValues { get; set; } = [];
 

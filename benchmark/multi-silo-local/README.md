@@ -52,7 +52,7 @@ daemon, so nothing here filters by name prefix or prunes.
 |-----------|---------|---------|
 | `-SiloCount` | (required) | Silos, 1-8. |
 | `-ImageTag` | `base` | Image tag from `build-images.ps1`. |
-| `-WorkloadMode` | `set-many` | `BENCH_WORKLOAD_MODE`. |
+| `-WorkloadMode` | `set-many` | `BENCH_WORKLOAD_MODE`: `set-many`, `set-point`, `get-point`, `get-many`, or one of the saga shapes `set-many-atomic`, `set-many-atomic-2`, `cross-tree-atomic-2`, `cross-tree-atomic-64`. |
 | `-WalAccounts` | `16` | WAL Azurite instances (1-16). |
 | `-StorageLatencyMs` | `7` | netem egress delay on every Azurite; `0` for none. |
 | `-VehiclesPerSilo`, `-TickHz` | `4800`, `5` | Offered load per silo (24,000 keys/s per silo by default, above what a local silo completes, so every cell measures its limit). |

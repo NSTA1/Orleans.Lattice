@@ -12,7 +12,7 @@ internal enum AtomicWritePhase
     /// <summary>Initial state - the saga has not yet started.</summary>
     NotStarted = 0,
 
-    /// <summary>Reading pre-saga values and staging prepare metadata for each key.</summary>
+    /// <summary>Resolving the touched shards and, for a guarded saga, reading each key's pre-saga value.</summary>
     Prepare = 1,
 
     /// <summary>Applying writes: every unwritten entry is dispatched as one batched prepare write, retried as a whole on failure; <c>NextIndex</c> jumps to the entry count once the whole batch has committed.</summary>

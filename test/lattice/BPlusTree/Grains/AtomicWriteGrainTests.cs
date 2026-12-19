@@ -264,33 +264,49 @@ public partial class AtomicWriteGrainTests
     }
 
     [Test]
-    public async Task ExecuteAsync_captures_pre_saga_values()
+    public async Task ExecuteAsync_unguarded_saga_skips_the_pre_saga_capture()
     {
+        // The captured pre-saga values feed guard evaluation only, so an
+        // unguarded saga must not pay one serial shard-root read per touched
+        // shard for them: under multi-silo load that round queued behind every
+        // other saga's and was most of a 64-key saga's time.
         var (grain, state, _, _, shard) = CreateGrain();
         StubPreValue(shard, "a", [9, 9]);
-        StubPreValue(shard, "b", null);
+        var persistedPreValues = new List<int>();
+        state.OnWriteState = s => persistedPreValues.Add(s.PreValues.Count);
 
-        // The saga releases its staged payload (Entries/PreValues) on the
-        // terminal Completed checkpoint, so the captured snapshot is no
-        // longer readable from the final state. Grab the Prepare-phase
-        // snapshot as it is persisted instead.
+        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1]), ("b", [2])));
+
+        Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Completed));
+        await shard.DidNotReceive().GetRawEntriesAsync(Arg.Any<List<string>>());
+        await shard.DidNotReceive().GetRawEntryAsync(Arg.Any<string>());
+        Assert.That(persistedPreValues, Is.Not.Empty.And.All.EqualTo(0));
+    }
+
+    [Test]
+    public async Task ExecuteGuardedAsync_captures_pre_saga_values()
+    {
+        var (grain, state, _, _, shard) = CreateGrain();
+        StubScored(shard, "a", 1000);
+        StubScored(shard, "b", null);
+
+        // The Prepare checkpoint persists the snapshot the guard was evaluated
+        // against; grab it as it is written.
         var capturedPreValues = CapturePreValueSnapshot(state);
 
         var entries = MakeEntries(("a", [1]), ("b", [2]));
-        await grain.ExecuteAsync(TreeId, entries);
+        var outcome = await grain.ExecuteGuardedAsync(TreeId, entries, ScoreAtLeast(500));
 
+        // "b" has no live pre-saga value, so the guard rejects the batch.
+        Assert.That(outcome, Is.EqualTo(AtomicWriteOutcome.PreconditionFailed));
         Assert.That(capturedPreValues.Value, Is.Not.Null);
         Assert.That(capturedPreValues.Value, Has.Count.EqualTo(2));
         Assert.That(capturedPreValues.Value![0].Key, Is.EqualTo("a"));
         Assert.That(capturedPreValues.Value[0].Existed, Is.True);
-        Assert.That(capturedPreValues.Value[0].Value, Is.EqualTo(new byte[] { 9, 9 }));
+        Assert.That(capturedPreValues.Value[0].Value, Is.EqualTo(ScoredJson(1000)));
         Assert.That(capturedPreValues.Value[1].Key, Is.EqualTo("b"));
         Assert.That(capturedPreValues.Value[1].Existed, Is.False);
         Assert.That(capturedPreValues.Value[1].Value, Is.Null);
-
-        // The terminal checkpoint released the staged payload.
-        Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Completed));
-        Assert.That(state.State.PreValues, Is.Empty);
     }
 
     [Test]
@@ -342,27 +358,24 @@ public partial class AtomicWriteGrainTests
     // --- OriginClusterId / VectorClock preservation across the saga ---
 
     [Test]
-    public async Task ExecuteAsync_captures_OriginClusterId_and_VectorClock_from_pre_saga_entry()
+    public async Task ExecuteGuardedAsync_captures_OriginClusterId_and_VectorClock_from_pre_saga_entry()
     {
-        // PrepareAsync is private - drive it through a successful ExecuteAsync
-        // and inspect the captured pre-value snapshot. The saga releases its
-        // staged payload on the terminal Completed checkpoint, so capture the
+        // PrepareAsync is private, and captures pre-saga values for a guarded
+        // saga only - drive it through ExecuteGuardedAsync and inspect the
         // Prepare-phase snapshot as it is persisted.
         var (grain, state, _, lattice, shard) = CreateGrain();
         var hlc = new HybridLogicalClock { WallClockTicks = DateTimeOffset.UtcNow.UtcTicks, Counter = 0 };
         var vc = new VersionVector();
         vc.Tick("origin-peer");
-        var lww = LwwValue<byte[]>.Create(new byte[] { 9 }, hlc)
+        var lww = LwwValue<byte[]>.Create(ScoredJson(1000), hlc)
             with { OriginClusterId = "origin-peer", VectorClock = vc };
         shard.GetRawEntryAsync("a").Returns(Task.FromResult<LwwEntry?>(new LwwEntry("a", lww)));
         shard.GetRawEntryAsync("b").Returns(Task.FromResult<LwwEntry?>(null));
-        // All forward writes succeed so we observe the captured PreValues
-        // without compensation rewriting them.
         lattice.SetAsync(Arg.Any<string>(), Arg.Any<byte[]>()).Returns(Task.CompletedTask);
         var capturedPreValues = CapturePreValueSnapshot(state);
 
         var entries = MakeEntries(("a", [1]), ("b", [2]));
-        await grain.ExecuteAsync(TreeId, entries);
+        await grain.ExecuteGuardedAsync(TreeId, entries, ScoreAtLeast(500));
 
         Assert.That(capturedPreValues.Value, Is.Not.Null);
         var pre = capturedPreValues.Value!.Single(p => p.Key == "a");

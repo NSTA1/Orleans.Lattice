@@ -1,0 +1,12 @@
+MODULE: SerialExclusiveResolutionIgnoresSerialTurn
+TARGET: SerialExclusive
+CLASS: Invariant
+SUMMARY: a resolution is admitted however many serial turns are active
+PERTURBS: ArriveResolution
+
+--- FIND
+    /\ IF SerialActive # {}
+--- REPLACE
+\* MUTATION: a resolution is admitted however many serial turns are active
+    /\ IF FALSE
+--- END

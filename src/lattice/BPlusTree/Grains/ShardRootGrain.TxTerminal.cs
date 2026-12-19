@@ -226,8 +226,11 @@ internal sealed partial class ShardRootGrain
                 var epoch = _routingEpoch;
                 var chain = await CollectChainLeavesAsync(cancellationToken, sampleChainClocks);
                 hlcLeaves = chain.Leaves;
-                // Point writes wait out this serial turn, but batch writes can
-                // interleave. Only reuse observations from a stable routing epoch.
+                // Writes and other sagas' terminals can interleave with this one
+                // (only split, fold and resize serial turns exclude it), so reuse
+                // observations only from a stable routing epoch with no other
+                // routing mutation in flight. A point write that splits a leaf
+                // bumps the epoch through LinkSplitAsync.
                 if (_routingEpoch == epoch && _routingMutationsInFlight <= 1)
                 {
                     chainEpoch = epoch;
@@ -735,7 +738,7 @@ internal sealed partial class ShardRootGrain
             // payload (committedValues) was supplied. Empty chains are
             // a no-op.
             // Reuse only while routing stayed stable since the HLC/hold walk.
-            // An interleaved batch may split a leaf; that needs a fresh walk.
+            // An interleaved write may split a leaf; that needs a fresh walk.
             var chain = fallbackChain ?? (await CollectChainLeavesAsync(cancellationToken)).Leaves;
             if (chain.Count == 0) return;
             var chainTasks = new Task[chain.Count];

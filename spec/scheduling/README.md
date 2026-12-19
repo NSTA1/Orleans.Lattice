@@ -12,6 +12,7 @@ TurnOccupancy is a fully discovered module, not a helper exemption.
 | TurnOccupancy | 4 | 1 | 8 | 7 | 11 | 961 |
 | WalAdmission | 4 | 8 | 11 | 16 | 21 | 86496 |
 | WalDispatchMerge | 7 | 2 | 15 | 15 | 22 | 2022 |
+| ShardRootTurnExclusion | 5 | 4 | 11 | 12 | 17 | 3473 |
 | WalBackPressure | 6 | 16 | 18 | 34 | 38 | 135464 |
 | ReplayPermits | 10 | 16 | 21 | 36 | 45 | 1020744 |
 | MaterialiserDrain | 6 | 8 | 21 | 21 | 33 | 1076 |
@@ -86,6 +87,27 @@ are fair - its sends, its departure timer and the grain's answers - so a
 straggling member, an admission deadline or a dispatch deadline may happen at
 any point or never. Admission itself carries no fairness and no liveness claim:
 slot progress is WalAdmission's premise, not this module's.
+
+## Shard root turn exclusion
+
+[`ShardRootTurnExclusion`](ShardRootTurnExclusion.tla), its
+[manifest](ShardRootTurnExclusion.manifest.json) and
+[refinement mapping](ShardRootTurnExclusionRefinement.md) model one shard root
+activation's quiesce guard: point writes and a saga's per-shard resolution calls
+(its split-forward closure read, original-prepare-stamp read-back and terminal)
+interleave with one another, while split, fold and resize serial turns are
+admitted one at a time and run only once those calls have drained. Its base has
+one point write, two resolutions and two serial turns, the smallest cohort in
+which two resolutions overlap, a serial turn waits for both, and a second serial
+turn queues behind the first while calls are held back.
+
+The safety properties restore, for the resolutions, the atomicity the shard
+ownership and atomic-commit modules assume of a terminal against split, fold,
+resize and cutover steps, and keep the deactivation fence: a point write is never
+admitted once deactivation is requested, a resolution is never refused, and the
+deactivation is held only by calls admitted before it. Admission, the drain and
+every call's completion are fair; arrivals and the deactivation request are the
+environment's.
 
 ## WAL back-pressure
 
@@ -441,10 +463,11 @@ See [the refinement note](TagIndexReconcileRefinement.md) for the exact
 production units, paired counterexamples and cooperative Coyote boundary.
 
 All scheduling-directory bases, variants and mutations route before the broad
-Wal prefix to five deterministic-only shards, partitioning the eleven-module
-population 122/93/1/27/1 (244 cases): TlcShardScheduling holds ReplayPermits
+Wal prefix to five deterministic-only shards, partitioning the twelve-module
+population 135/93/1/27/1 (257 cases): TlcShardScheduling holds ReplayPermits
 base/PartialPrefix and WalBackPressure, MaterialiserDrain, WalAdmission,
-WalDispatchMerge, WalGcStarvationDriveWitness and TurnOccupancy;
+WalDispatchMerge, ShardRootTurnExclusion, WalGcStarvationDriveWitness and
+TurnOccupancy;
 TlcShardSchedulingWorkloadB holds
 ReplayPermits mutations plus WalGcStarvationDrive, SagaReadProgress and
 TagIndexReconcile; TlcShardSchedulingReplayTwoPartitions holds the single
@@ -454,8 +477,8 @@ Each item is priced at the mean of its measured work-item times in coverage.yml
 runs 44271784821 (head 057b0d2c4), 44470524198 (head 2906eb64e) and 44737600776
 (head 2506cbd44) and release-line ci.yml run 44825250867 (head 94d9a3f94):
 TwoPartitions 105.14 minutes, the 106/93-case groups 48.03/33.07, Shipping 3.99
-and FourRecords 14.47. Those measurements predate WalDispatchMerge, whose
-sixteen cases each check in seconds. Estimates are planning inputs, not runtime
+and FourRecords 14.47. Those measurements predate WalDispatchMerge and
+ShardRootTurnExclusion, whose sixteen and thirteen cases each check in seconds. Estimates are planning inputs, not runtime
 guarantees.
 Structural gates remain untagged. The checked-in
 mutation files derive each mutant from the live module using exact anchors; the

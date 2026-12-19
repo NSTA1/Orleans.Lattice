@@ -1,0 +1,12 @@
+MODULE: WaitingEventuallyAdmittedSerialNeverReleases
+TARGET: WaitingEventuallyAdmitted
+CLASS: Temporal
+SUMMARY: a finished serial turn stays active instead of releasing the calls it held back
+PERTURBS: FinishSerial
+
+--- FIND
+    /\ st' = [st EXCEPT ![s] = "done"]
+--- REPLACE
+\* MUTATION: a finished serial turn stays active instead of releasing the calls it held back
+    /\ st' = [st EXCEPT ![s] = "draining"]
+--- END

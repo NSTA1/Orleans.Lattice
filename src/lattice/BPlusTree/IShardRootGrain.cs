@@ -2058,7 +2058,15 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// (single-node / unit-test path), because there is nothing for
     /// the caller to persist.
     /// </returns>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>: terminals of sagas sharing this shard
+    /// run concurrently with one another and with writes, rather than queueing as
+    /// serial turns. The shard root's quiesce guard still keeps each one atomic
+    /// against its serial turns - split, fold and resize transitions - as it does a
+    /// point write, and never refuses one.
+    /// </remarks>
 #pragma warning disable ORLEANS0113 // Token position and [Id] pin the pre-10.4 wire format.
+    [AlwaysInterleave]
     Task<WalRecord?> AppendTxTerminalAsync(
         Guid transactionId,
         bool committed,
@@ -2082,6 +2090,11 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// never shadow-forwarded any prepared writes (no in-flight split
     /// recorded and an empty moved-away-slots map).
     /// </summary>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>, and atomic against the shard root's
+    /// serial turns, as <see cref="AppendTxTerminalAsync"/>.
+    /// </remarks>
+    [AlwaysInterleave]
     Task<List<int>> GetSplitForwardTargetsAsync();
 
     // ==========================================================================
@@ -2216,6 +2229,12 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// </summary>
     /// <param name="transactionId">The saga whose prepares to read.</param>
     /// <param name="exhaustive">Whether to read every leaf of the shard.</param>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>, and atomic against the shard root's
+    /// serial turns, as <see cref="AppendTxTerminalAsync"/>; the exhaustive pass's
+    /// chain walk therefore never overlaps a split or fold transition.
+    /// </remarks>
+    [AlwaysInterleave]
     Task<Dictionary<string, HybridLogicalClock?>> GetOriginalPrepareStampsAsync(Guid transactionId, bool exhaustive);
 
     /// <summary>

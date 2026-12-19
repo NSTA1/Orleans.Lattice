@@ -1,0 +1,12 @@
+MODULE: IssuedOnlyWhenDrainedRequestIssuesAtOnce
+TARGET: IssuedOnlyWhenDrained
+CLASS: Invariant
+SUMMARY: the deactivation is issued as soon as it is requested
+PERTURBS: RequestDeactivation
+
+--- FIND
+    /\ issued' = Drained(st)
+--- REPLACE
+\* MUTATION: the deactivation is issued as soon as it is requested
+    /\ issued' = TRUE
+--- END

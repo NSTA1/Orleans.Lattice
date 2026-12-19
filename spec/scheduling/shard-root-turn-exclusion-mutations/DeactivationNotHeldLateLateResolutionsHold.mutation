@@ -1,0 +1,12 @@
+MODULE: DeactivationNotHeldLateLateResolutionsHold
+TARGET: DeactivationNotHeldLate
+CLASS: Invariant
+SUMMARY: every resolution in flight holds the deactivation, however late it was admitted
+PERTURBS: FinishGuarded
+
+--- FIND
+    /\ issued' = (issued \/ (requested /\ Drained(st')))
+--- REPLACE
+\* MUTATION: every resolution in flight holds the deactivation, however late it was admitted
+    /\ issued' = (issued \/ (requested /\ {g \in Guarded : st'[g] = "running"} = {}))
+--- END
