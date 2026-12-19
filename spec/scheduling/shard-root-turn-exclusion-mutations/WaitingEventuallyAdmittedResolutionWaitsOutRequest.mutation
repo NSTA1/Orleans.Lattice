@@ -1,0 +1,12 @@
+MODULE: WaitingEventuallyAdmittedResolutionWaitsOutRequest
+TARGET: WaitingEventuallyAdmitted
+CLASS: Temporal
+SUMMARY: a held-back resolution is admitted only while no deactivation is requested
+PERTURBS: AdmitResolution
+
+--- FIND
+    /\ st[r] = "waiting" /\ SerialActive = {}
+--- REPLACE
+\* MUTATION: a held-back resolution is admitted only while no deactivation is requested
+    /\ st[r] = "waiting" /\ SerialActive = {} /\ ~requested
+--- END

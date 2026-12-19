@@ -49,16 +49,18 @@ public sealed partial class ShardRootGrainOptimisticReadTests
                 var name = invokable.GetMethodName();
                 var expected = name == nameof(IShardRootGrain.SetAsync)
                     ? ShardRootGrain.IncomingTurnKind.PointWrite
-                    : invokable.GetMethod()!.IsDefined(typeof(AlwaysInterleaveAttribute), inherit: true)
-                        ? ShardRootGrain.IncomingTurnKind.Interleaved
-                        : ShardRootGrain.IncomingTurnKind.Serial;
+                    : ShardRootGrain.IsTransactionResolutionMethod(name)
+                        ? ShardRootGrain.IncomingTurnKind.TransactionResolution
+                        : invokable.GetMethod()!.IsDefined(typeof(AlwaysInterleaveAttribute), inherit: true)
+                            ? ShardRootGrain.IncomingTurnKind.Interleaved
+                            : ShardRootGrain.IncomingTurnKind.Serial;
                 Assert.That(ShardRootGrain.ClassifyIncomingTurn(invokable), Is.EqualTo(expected), name);
             }
         });
 
         var kinds = invokables.Select(ShardRootGrain.ClassifyIncomingTurn).ToHashSet();
         Assert.That(kinds, Is.EquivalentTo(Enum.GetValues<ShardRootGrain.IncomingTurnKind>()),
-            "The shard root must expose point writes, other interleaved calls, and serial turns.");
+            "The shard root must expose point writes, transaction resolutions, other interleaved calls, and serial turns.");
     }
 
     [TestCase(nameof(IShardRootGrain.EnterRejectPhaseAsync))]

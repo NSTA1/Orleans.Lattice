@@ -1,0 +1,12 @@
+MODULE: SerialEventuallyRunsDrainWaitsForHeldBack
+TARGET: SerialEventuallyRuns
+CLASS: Temporal
+SUMMARY: a serial turn also waits for the calls it is holding back
+PERTURBS: RunSerial
+
+--- FIND
+    /\ st[s] = "draining" /\ Running(Guarded) = {}
+--- REPLACE
+\* MUTATION: a serial turn also waits for the calls it is holding back
+    /\ st[s] = "draining" /\ {g \in Guarded : st[g] \in {"running", "waiting"}} = {}
+--- END

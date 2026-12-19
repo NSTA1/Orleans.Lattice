@@ -1,0 +1,12 @@
+MODULE: SerialExclusiveSerialSkipsLateResolutions
+TARGET: SerialExclusive
+CLASS: Invariant
+SUMMARY: a serial turn drains only the resolutions that hold the deactivation
+PERTURBS: RunSerial
+
+--- FIND
+    /\ st[s] = "draining" /\ Running(Guarded) = {}
+--- REPLACE
+\* MUTATION: a serial turn drains only the resolutions that hold the deactivation
+    /\ st[s] = "draining" /\ Running(Points) = {} /\ Holding = {}
+--- END

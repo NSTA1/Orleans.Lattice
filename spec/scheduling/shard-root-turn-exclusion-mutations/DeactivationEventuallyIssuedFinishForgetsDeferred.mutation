@@ -1,0 +1,12 @@
+MODULE: DeactivationEventuallyIssuedFinishForgetsDeferred
+TARGET: DeactivationEventuallyIssued
+CLASS: Temporal
+SUMMARY: the last call holding a requested deactivation does not issue it
+PERTURBS: FinishGuarded
+
+--- FIND
+    /\ issued' = (issued \/ (requested /\ Drained(st')))
+--- REPLACE
+\* MUTATION: the last call holding a requested deactivation does not issue it
+    /\ issued' = issued
+--- END

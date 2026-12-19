@@ -11,7 +11,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// Regression tests for the bounded retry loops on
 /// <see cref="StaleShardRoutingException"/> and
 /// <see cref="StaleTreeRoutingException"/> in
-/// <c>AtomicWriteGrain.PrepareAsync</c> and
+/// <c>AtomicWriteGrain.PrepareAsync</c>'s guarded pre-saga capture and
 /// <c>AtomicWriteGrain.MarkOneShardAsync</c>. The pre-fix code did a
 /// single-shot retry on prepare (catching only
 /// <see cref="StaleShardRoutingException"/>) and a single-shot retry
@@ -26,6 +26,13 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// </summary>
 public partial class AtomicWriteGrainTests
 {
+    // The pre-saga capture runs for a guarded saga only, so the PrepareAsync
+    // cases drive one whose guard every captured value passes.
+    private static LwwEntry CapturedPreValue(string key) => new(
+        key,
+        LwwValue<byte[]>.Create(
+            ScoredJson(1000),
+            new HybridLogicalClock { WallClockTicks = DateTimeOffset.UtcNow.UtcTicks, Counter = 0 }));
     [Test]
     public async Task PrepareAsync_retries_on_repeated_StaleShardRoutingException_until_success()
     {
@@ -40,10 +47,11 @@ public partial class AtomicWriteGrainTests
             {
                 if (attempts++ < 2)
                     throw new StaleShardRoutingException(0, 1, 0);
-                return Task.FromResult<LwwEntry?>(null);
+                return Task.FromResult<LwwEntry?>(CapturedPreValue("a"));
             });
 
-        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1])));
+        Assert.That(await grain.ExecuteGuardedAsync(TreeId, MakeEntries(("a", [1])), ScoreAtLeast(0)),
+            Is.EqualTo(AtomicWriteOutcome.Committed));
 
         Assert.That(attempts, Is.EqualTo(3),
             "PrepareAsync must retry on each StaleShardRoutingException and succeed on the third attempt.");
@@ -70,10 +78,11 @@ public partial class AtomicWriteGrainTests
                         logicalTreeId: TreeId,
                         stalePhysicalTreeId: TreeId,
                         destinationPhysicalTreeId: $"{TreeId}/resized/op-x");
-                return Task.FromResult<LwwEntry?>(null);
+                return Task.FromResult<LwwEntry?>(CapturedPreValue("a"));
             });
 
-        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1])));
+        Assert.That(await grain.ExecuteGuardedAsync(TreeId, MakeEntries(("a", [1])), ScoreAtLeast(0)),
+            Is.EqualTo(AtomicWriteOutcome.Committed));
 
         Assert.That(attempts, Is.EqualTo(2));
         // Initial fetch, freshness resolve before terminal dispatch, one
@@ -93,7 +102,7 @@ public partial class AtomicWriteGrainTests
             .Throws(new StaleShardRoutingException(0, 1, 0));
 
         var ex = Assert.ThrowsAsync<StaleShardRoutingException>(
-            () => grain.ExecuteAsync(TreeId, MakeEntries(("a", [1]))));
+            () => grain.ExecuteGuardedAsync(TreeId, MakeEntries(("a", [1])), ScoreAtLeast(0)));
         Assert.That(ex, Is.Not.Null);
     }
 
@@ -117,10 +126,11 @@ public partial class AtomicWriteGrainTests
                         logicalTreeId: TreeId,
                         stalePhysicalTreeId: TreeId,
                         destinationPhysicalTreeId: $"{TreeId}/v2");
-                return Task.FromResult<LwwEntry?>(null);
+                return Task.FromResult<LwwEntry?>(CapturedPreValue("a"));
             });
 
-        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1])));
+        Assert.That(await grain.ExecuteGuardedAsync(TreeId, MakeEntries(("a", [1])), ScoreAtLeast(0)),
+            Is.EqualTo(AtomicWriteOutcome.Committed));
 
         Assert.That(attempts, Is.EqualTo(3));
         // Initial fetch, freshness resolve before terminal dispatch, one
@@ -219,10 +229,11 @@ public partial class AtomicWriteGrainTests
                         destinationPhysicalTreeId: $"{TreeId}/v{attempts}");
                 }
                 attempts++;
-                return Task.FromResult<LwwEntry?>(null);
+                return Task.FromResult<LwwEntry?>(CapturedPreValue("a"));
             });
 
-        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1])));
+        Assert.That(await grain.ExecuteGuardedAsync(TreeId, MakeEntries(("a", [1])), ScoreAtLeast(0)),
+            Is.EqualTo(AtomicWriteOutcome.Committed));
 
         Assert.That(attempts, Is.EqualTo(Storm + 1),
             "Deadline-bounded retry must absorb every sequential stale-routing throw and succeed on the next attempt.");

@@ -273,16 +273,17 @@ seconds rather than milliseconds. See
 Once admitted, the coordinator registers a **keepalive reminder** (1-minute period) so that a
 silo crash during any subsequent phase triggers reactivation and resumption
 on the next reminder tick. It then resolves the tree's routing once (forcing
-a refresh), groups the batch's keys by the shard that owns them, and reads
-every key's pre-saga value with one batched raw-entry read per touched shard,
-issued in parallel. It records each pre-saga value (including absence - a
-tombstoned or already-expired entry counts as absent) in the saga's persisted
-state, alongside the sorted set of touched shards that later drives the
-terminal broadcast. The captured pre-saga values feed guard evaluation only -
-no compensation path reads them, because an abort never writes: a guarded
-batch evaluates its predicate against this snapshot once, a key with no live
-pre-saga value fails the guard, and the verdict is persisted with the phase,
-so a resumed saga never re-evaluates it against data that has moved on. The
+a refresh), groups the batch's keys by the shard that owns them, and records
+the sorted set of touched shards that later drives the terminal broadcast. A
+guarded batch also reads every key's pre-saga value with one batched raw-entry
+read per touched shard, issued in parallel, and records each (including
+absence - a tombstoned or already-expired entry counts as absent) in the saga's
+persisted state. The captured pre-saga values feed guard evaluation only - no
+compensation path reads them, because an abort never writes - so an unguarded
+batch skips the read. A guarded batch evaluates its predicate against this
+snapshot once, a key with no live pre-saga value fails the guard, and the
+verdict is persisted with the phase, so a resumed saga never re-evaluates it
+against data that has moved on. The
 phase ends with a single state write that flips the persisted phase to
 execute (or to the terminal precondition-failed state when the guard
 rejected the batch), followed by a best-effort bulk registration of the
@@ -932,9 +933,9 @@ exists to prevent.
 ## Performance Notes
 
 - A saga's Orleans traffic scales with the shards it touches rather than
-  with its size *N*: the prepare phase reads every key's pre-saga value
-  with one batched read per touched shard (issued in parallel), and the
-  execute phase dispatches the whole unwritten remainder as one
+  with its size *N*: a guarded batch's prepare phase reads every key's
+  pre-saga value with one batched read per touched shard (issued in
+  parallel; an unguarded batch reads nothing), and the execute phase dispatches the whole unwritten remainder as one
   `SetManyAsync` fan-out whose per-leaf slices collapse into batched WAL
   dispatches. Around that sit the saga's own state writes, a handful of
   registry calls (an admission check before prepare, a best-effort bulk
@@ -942,16 +943,20 @@ exists to prevent.
   post-broadcast participant
   re-fetch that catches a shard a concurrent split added, and one cleanup
   call that tombstones the decision), a routing refresh, a split-forward
-  probe per touched shard, and one terminal RPC per touched shard, whose
+  probe per touched shard, a read-back of each key's original prepare stamp
+  from each touched shard, and one terminal RPC per touched shard, whose
   terminal WAL records are then appended as one batched write per WAL
-  partition. For large batches where atomicity is not required, prefer the
+  partition. The probe, the read-back and the terminal interleave on the
+  shard root with other sagas' and with writes, so sagas sharing a shard do
+  not queue behind one another's; only a split, fold or resize transition on
+  that shard excludes them. For large batches where atomicity is not required, prefer the
   parallel `SetManyAsync`.
 - The saga's persisted state is stored under the Lattice storage provider
   (`LatticeOptions.StorageProviderName`, `"lattice"`) with the
   `atomic-write` state name. The saga grain deactivates on completion, so the
   storage row is typically read exactly once (on activation) and written
-  three times on the happy path: the prepare checkpoint (which records the
-  pre-saga snapshot and flips the phase to execute), the post-staging
+  three times on the happy path: the prepare checkpoint (which records a
+  guarded batch's pre-saga snapshot and flips the phase to execute), the post-staging
   checkpoint, and the terminal completed write. A retried dispatch and a
   pivot to compensate each add one write, and the terminal broadcast adds
   one only when it has to grow the persisted touched-shard set (a routing

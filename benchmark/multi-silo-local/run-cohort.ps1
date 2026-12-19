@@ -37,7 +37,7 @@
 param(
 	[Parameter(Mandatory)] [ValidateRange(1, 8)] [int] $SiloCount,
 	[string] $ImageTag = 'base',
-	[ValidateSet('set-many', 'set-point', 'get-point', 'get-many', 'set-many-atomic')] [string] $WorkloadMode = 'set-many',
+	[ValidateSet('set-many', 'set-point', 'get-point', 'get-many', 'set-many-atomic', 'set-many-atomic-2', 'cross-tree-atomic-2', 'cross-tree-atomic-64')] [string] $WorkloadMode = 'set-many',
 	[ValidateRange(1, 16)] [int] $WalAccounts = 16,
 	[ValidateRange(0, 200)] [int] $StorageLatencyMs = 7,
 	[int] $VehiclesPerSilo = 4800,

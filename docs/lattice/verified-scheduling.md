@@ -31,6 +31,7 @@ The scheduling seams are:
 | `TurnOccupancy` | A non-reentrant turn, queued calls, and the difference between awaiting an operation inside the turn and dispatching it outside the turn. |
 | `WalAdmission` | Partition-scoped admission capacity, parked saturation waiters, paced recovery release, sampling and wait-budget outcomes. |
 | `WalDispatchMerge` | Writer carriers that share one admission slot among the dispatches that found every slot in use, carry their calls in waves with one call in flight, and return the slot when the last member finishes. |
+| `ShardRootTurnExclusion` | A shard root's quiesce guard: point writes and saga resolution calls interleave, split, fold and resize serial turns exclude them, and a deactivation fences point writes but never a resolution. |
 | `WalBackPressure` | Cached tree/partition classification, writer/saga/snapshot/receiver/view responses and signal-independent relief. |
 | `ReplayPermits` | Physical permit conservation, memory withholding, class-sensitive queue admission, bounded warm drives and intentionally shared cold-owner lifetimes. |
 | `ReplicationShipping` | FIFO physical-source windows, pump-local feedback, fail-closed receiver retention and conditional deferral progress. |
@@ -159,6 +160,22 @@ sends, its departure timer and the grain's answers. Members, deadlines and
 admission are environment steps without fairness, and slot progress is
 WalAdmission's premise. See the
 [refinement mapping](../../spec/scheduling/WalDispatchMergeRefinement.md).
+
+## Shard root turn exclusion
+
+A saga touches about forty shards, and on each it makes three calls after its
+prepare: the split-forward closure read, the original-prepare-stamp read-back and
+the terminal. As serial shard-root turns those calls queued behind every other
+saga's on a shared shard, so each round cost the slowest shard's whole queue. They
+now interleave with each other and with point writes, but the quiesce guard keeps
+each one atomic against the shard root's serial turns - split, fold and resize
+transitions - exactly as it does a point write: a resolution waits out an active
+serial turn, and a serial turn waits for the resolutions in flight. Unlike a
+point write a resolution is never refused when the activation has requested its
+own deactivation, because its callers do not retry one; it still excludes serial
+turns, but only the resolutions admitted before the request hold the
+deactivation, so a stream of later ones cannot hold it off. See the
+[refinement mapping](../../spec/scheduling/ShardRootTurnExclusionRefinement.md).
 
 ## WAL back-pressure progress
 

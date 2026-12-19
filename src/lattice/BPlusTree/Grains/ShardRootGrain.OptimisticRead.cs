@@ -95,6 +95,7 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
         ?? ClassifyIncomingTurn(context.Request) switch
         {
             IncomingTurnKind.PointWrite => InvokePointWriteAsync(context),
+            IncomingTurnKind.TransactionResolution => InvokeTransactionResolutionAsync(context),
             IncomingTurnKind.Serial => InvokeSerialTurnAsync(context),
             _ => InvokeRoutingFiltered(context),
         };

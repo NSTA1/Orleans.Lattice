@@ -880,7 +880,8 @@ internal sealed partial class AtomicWriteGrain(
     }
 
     /// <summary>
-    /// Captures pre-saga values for every key through the batched
+    /// Records the saga's touched-shard set and, for a guarded saga only,
+    /// captures pre-saga values for every key through the batched
     /// <see cref="Orleans.Lattice.BPlusTree.IShardRootGrain.GetRawEntriesAsync"/>
     /// (one call per touched shard), recording each key's value, expiry,
     /// origin and version vector. Already-expired and tombstoned entries are
@@ -888,7 +889,8 @@ internal sealed partial class AtomicWriteGrain(
     /// feed the guard evaluation of a guarded atomic batch: a non-matching key,
     /// or one with no live pre-saga value, fails the whole batch before any
     /// write. No compensation path reads them - an abort drops the prepared
-    /// writes rather than restoring pre-values.
+    /// writes rather than restoring pre-values - so an unguarded saga skips the
+    /// capture and persists no pre-values.
     /// <para>
     /// Routing is resolved once via the public <see cref="Orleans.Lattice.ILattice.GetRoutingAsync(System.Threading.CancellationToken)"/>
     /// hook (which returns routing metadata only, no CRDT internals) and the
@@ -930,7 +932,7 @@ internal sealed partial class AtomicWriteGrain(
         state.State.Phase = AtomicWritePhase.Prepare;
         state.State.TreeId = treeId;
         state.State.Entries = entries;
-        state.State.PreValues = new List<AtomicPreValue>(entries.Count);
+        state.State.PreValues = [];
         state.State.NextIndex = 0;
         state.State.RetriesOnCurrentStep = 0;
         state.State.FailureMessage = null;
@@ -1026,20 +1028,15 @@ internal sealed partial class AtomicWriteGrain(
         var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
         var walPartitions = await ResolveWalPartitionsAsync(routing, entries);
 
-        // Pre-saga value capture + touched-shard set. Group keys by their
-        // routed shard once (one Map.Resolve per entry), then issue ONE
-        // batched GetRawEntriesAsync RPC per distinct shard in parallel -
-        // one Task allocation per touched shard, never per key. The distinct
-        // touched-shard set is read off the bucket keys and sorted for stable
-        // persistence ordering; it drives the post-execute terminal broadcast
-        // loop (one AppendTxTerminalAsync per physical shard). A migration
-        // that remaps slots between capture and broadcast is handled in
-        // BroadcastTerminalsAsync via StaleShardRoutingException /
+        // Touched-shard set, and for a guarded saga the pre-saga value capture.
+        // Group keys by their routed shard once (one Map.Resolve per entry).
+        // The distinct touched-shard set is read off the bucket keys and
+        // sorted for stable persistence ordering; it drives the post-execute
+        // terminal broadcast loop (one AppendTxTerminalAsync per physical
+        // shard). A migration that remaps slots between prepare and broadcast
+        // is handled in BroadcastTerminalsAsync via StaleShardRoutingException /
         // StaleTreeRoutingException retry, which re-resolves the owner against
-        // a fresh routing snapshot. The per-shard call returns a list aligned
-        // by index with its input keys, so the scatter back into PreValues
-        // tracks (key -> original entry index) explicitly.
-        var preValuesArray = new AtomicPreValue[entries.Count];
+        // a fresh routing snapshot.
         var physicalShards = routing.Map.GetPhysicalShardIndices();
         var shardBuckets = ShardFanout.BucketIndices(
             entries,
@@ -1066,41 +1063,46 @@ internal sealed partial class AtomicWriteGrain(
         state.State.RoutingEpoch = routing.Map.Version;
         state.State.WalPartitions = walPartitions;
 
-        var capturePending = new List<Task>(shardBuckets.Count);
-        foreach (var (shardIndex, bucket) in shardBuckets)
-        {
-            capturePending.Add(CaptureShardAsync(lattice, routing, shardIndex, entries, bucket, preValuesArray, nowTicks));
-        }
-        // Mutate the routing snapshot reference inside the per-shard
-        // helper is unnecessary: GetRoutingAsync inside the helper
-        // hands back a fresh snapshot only on a stale-routing throw,
-        // and the outer loop here does not consult routing again.
-#if LATTICE_DIAG
-        var swCapture = System.Diagnostics.Stopwatch.StartNew();
-        DiagSink.Write($"[DIAG saga-prepare-capture-enter] op={OperationKey} tree={treeId} buckets={shardBuckets.Count}");
-#endif
-        await Task.WhenAll(capturePending);
-#if LATTICE_DIAG
-        DiagSink.Write($"[DIAG saga-prepare-capture-exit] op={OperationKey} tree={treeId} elapsedMs={swCapture.Elapsed.TotalMilliseconds:F0}");
-#endif
-
-        // Materialise the array into the persisted list in input order.
-        state.State.PreValues = new List<AtomicPreValue>(preValuesArray.Length);
-        for (int i = 0; i < preValuesArray.Length; i++)
-        {
-            state.State.PreValues.Add(preValuesArray[i]);
-        }
-
-        // Guarded atomic batch: evaluate the predicate against every key's
-        // pre-saga snapshot. The whole batch is gated - a single non-match
-        // (or a key with no live pre-saga value) aborts before any write, so
-        // the saga commits nothing. The decision is made here, once, against
-        // the captured snapshot rather than against post-prepare data, so a
-        // reminder-driven replay re-derives the identical verdict from the
-        // persisted Guard + PreValues.
+        // The captured pre-saga values feed guard evaluation only - no
+        // compensation path reads them, because an abort never writes. An
+        // unguarded saga therefore skips the capture: it would cost one
+        // serial shard-root read per touched shard, queued behind every
+        // other saga's capture on that shard, and was most of a 64-key
+        // saga's time under multi-silo load.
         var guardFailed = false;
         if (state.State.Guard is { } guardNode)
         {
+            // ONE batched GetRawEntriesAsync RPC per distinct shard in
+            // parallel - one Task allocation per touched shard, never per
+            // key. The per-shard call returns a list aligned by index with
+            // its input keys, so the scatter back into PreValues tracks
+            // (key -> original entry index) explicitly.
+            var preValuesArray = new AtomicPreValue[entries.Count];
+            var capturePending = new List<Task>(shardBuckets.Count);
+            foreach (var (shardIndex, bucket) in shardBuckets)
+            {
+                capturePending.Add(CaptureShardAsync(lattice, routing, shardIndex, entries, bucket, preValuesArray, nowTicks));
+            }
+#if LATTICE_DIAG
+            var swCapture = System.Diagnostics.Stopwatch.StartNew();
+            DiagSink.Write($"[DIAG saga-prepare-capture-enter] op={OperationKey} tree={treeId} buckets={shardBuckets.Count}");
+#endif
+            await Task.WhenAll(capturePending);
+#if LATTICE_DIAG
+            DiagSink.Write($"[DIAG saga-prepare-capture-exit] op={OperationKey} tree={treeId} elapsedMs={swCapture.Elapsed.TotalMilliseconds:F0}");
+#endif
+
+            // Materialise the array into the persisted list in input order.
+            state.State.PreValues = new List<AtomicPreValue>(preValuesArray);
+
+            // Evaluate the predicate against every key's pre-saga snapshot.
+            // The whole batch is gated - a single non-match (or a key with no
+            // live pre-saga value) aborts before any write, so the saga
+            // commits nothing. The decision is made here, once, against the
+            // captured snapshot rather than against post-prepare data, and is
+            // persisted with the phase, so a resumed saga never re-evaluates
+            // it against data that has moved on.
+            //
             // Eligibility is a pure function of the guard tree, and the whole
             // batch folds against that one tree, so resolve it once instead of
             // re-walking the tree for every captured pre-value.

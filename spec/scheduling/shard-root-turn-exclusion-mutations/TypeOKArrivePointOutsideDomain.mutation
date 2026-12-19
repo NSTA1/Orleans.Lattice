@@ -1,0 +1,12 @@
+MODULE: TypeOKArrivePointOutsideDomain
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: an arriving point write enters a state outside the domain
+PERTURBS: ArrivePoint
+
+--- FIND
+        IF requested THEN "refused"
+--- REPLACE
+\* MUTATION: an arriving point write enters a state outside the domain
+        IF requested THEN "rejected"
+--- END

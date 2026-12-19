@@ -45,6 +45,14 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <see cref="IShardRootGrain.SetManyWherePredicateAsync"/> and the optimistic
 /// read) passes straight through. Both batch-write methods count themselves only
 /// for deactivation, never for serial-turn exclusion.</description></item>
+/// <item><description>A saga's per-shard resolution calls - the split-forward
+/// closure, the original-prepare-stamp read-back and the terminal
+/// (<see cref="IsTransactionResolutionMethod"/>) - are always-interleave too, so
+/// sagas no longer queue behind one another's resolution on a shard they share,
+/// but they are excluded from serial turns exactly as point writes are: each waits
+/// out an active serial turn and is counted until it finishes, so a split, fold or
+/// resize phase transition never starts part-way through one. Unlike a point write
+/// one is never refused; see <see cref="InvokeTransactionResolutionAsync"/>.</description></item>
 /// </list>
 /// <para>
 /// The steady-state cost to a point write is one counter check and one
@@ -97,6 +105,19 @@ internal sealed partial class ShardRootGrain
     /// <summary>Point writes currently admitted and not yet finished.</summary>
     private int _interleavedPointWritesInFlight;
 
+    /// <summary>
+    /// Transaction-resolution calls (<see cref="IncomingTurnKind.TransactionResolution"/>)
+    /// admitted and not yet finished. Serial turns drain them as they drain point writes.
+    /// </summary>
+    private int _transactionResolutionsInFlight;
+
+    /// <summary>
+    /// The subset of <see cref="_transactionResolutionsInFlight"/> admitted while no
+    /// deactivation was pending. A deferred deactivation waits for these only, so a
+    /// steady stream of later ones cannot hold it off.
+    /// </summary>
+    private int _transactionResolutionsHoldingDeactivation;
+
     // Unlike the in-flight count, this detects a write that both starts and
     // finishes while a raw optimistic leaf read is awaiting its reply.
     private long _pointWriteAdmissionEpoch;
@@ -124,7 +145,10 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private int _serialTurnsActive;
 
-    /// <summary>Completed when <see cref="_interleavedPointWritesInFlight"/> reaches zero.</summary>
+    /// <summary>
+    /// Completed when no point write and no counted transaction-resolution call is
+    /// in flight.
+    /// </summary>
     private TaskCompletionSource? _pointWritesDrained;
 
     /// <summary>Completed when <see cref="_serialTurnsActive"/> reaches zero.</summary>
@@ -149,8 +173,20 @@ internal sealed partial class ShardRootGrain
     /// <summary>Point writes currently in flight. Exposed for unit tests.</summary>
     internal int InterleavedPointWritesInFlight => _interleavedPointWritesInFlight;
 
+    /// <summary>Counted transaction-resolution calls currently in flight. Exposed for unit tests.</summary>
+    internal int TransactionResolutionsInFlight => _transactionResolutionsInFlight;
+
+    /// <summary>Serial turns active or waiting to run. Exposed for unit tests.</summary>
+    internal int SerialTurnsActive => _serialTurnsActive;
+
+    /// <summary>The calls a serial turn waits out before it runs: point writes and counted transaction resolutions.</summary>
+    private bool SerialExcludedCallsInFlight => _interleavedPointWritesInFlight > 0 || _transactionResolutionsInFlight > 0;
+
     /// <summary>True once this activation has requested its own deactivation. Exposed for unit tests.</summary>
     internal bool DeactivationRequested => _deactivationRequested;
+
+    /// <summary>Whether this activation has issued its runtime deactivation request. Exposed for unit tests.</summary>
+    internal bool DeactivationIssued => _deactivationIssued;
 
     /// <summary>
     /// Fences new point and batch writes, then requests deactivation once every
@@ -167,6 +203,7 @@ internal sealed partial class ShardRootGrain
     {
         if (!_deactivationRequested || _deactivationIssued
             || _interleavedPointWritesInFlight != 0
+            || _transactionResolutionsHoldingDeactivation != 0
             || Volatile.Read(ref _interleavedBatchWritesInFlight) != 0)
         {
             return;
@@ -260,10 +297,18 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     internal static IncomingTurnKind ClassifyIncomingTurn(IInvokable request)
     {
-        if (request.GetInterfaceType() == typeof(IShardRootGrain)
-            && request.GetMethodName() == nameof(IShardRootGrain.SetAsync))
+        if (request.GetInterfaceType() == typeof(IShardRootGrain))
         {
-            return IncomingTurnKind.PointWrite;
+            var methodName = request.GetMethodName();
+            if (methodName == nameof(IShardRootGrain.SetAsync))
+            {
+                return IncomingTurnKind.PointWrite;
+            }
+
+            if (IsTransactionResolutionMethod(methodName))
+            {
+                return IncomingTurnKind.TransactionResolution;
+            }
         }
 
         var method = request.GetMethod();
@@ -274,6 +319,116 @@ internal sealed partial class ShardRootGrain
         }
 
         return IncomingTurnKind.Serial;
+    }
+
+    /// <summary>
+    /// The <see cref="IShardRootGrain"/> calls an atomic-write saga, and every other
+    /// resolver of a saga's prepares, makes on each shard it touched: the split-forward
+    /// closure, the original-prepare-stamp read-back and the terminal. They are
+    /// <see cref="AlwaysInterleaveAttribute"/>, so they no longer queue behind one
+    /// another as serial turns, and the quiesce guard keeps each of them atomic against
+    /// every serial turn (see <see cref="IncomingTurnKind.TransactionResolution"/>).
+    /// </summary>
+    internal static bool IsTransactionResolutionMethod(string? methodName) => methodName switch
+    {
+        nameof(IShardRootGrain.GetSplitForwardTargetsAsync) => true,
+        nameof(IShardRootGrain.GetOriginalPrepareStampsAsync) => true,
+        nameof(IShardRootGrain.AppendTxTerminalAsync) => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// Runs a transaction-resolution call, first waiting out any active serial turn,
+    /// and counts it so that a serial turn arriving later waits for it to finish. It is
+    /// never refused - its callers (sagas, replication apply, split sweeps, the resize
+    /// mirror) do not retry a deactivation refusal. One that arrives once this
+    /// activation has requested its own deactivation still excludes serial turns but
+    /// does not hold the deactivation, as the serial turn it replaces did not, so a
+    /// steady stream of them cannot hold the deactivation off.
+    /// </summary>
+    private Task InvokeTransactionResolutionAsync(IIncomingGrainCallContext context)
+    {
+        if (_serialTurnsActive > 0)
+        {
+            return InvokeTransactionResolutionAfterSerialTurnsAsync(context);
+        }
+
+        return InvokeAdmittedTransactionResolution(context);
+    }
+
+    private async Task InvokeTransactionResolutionAfterSerialTurnsAsync(IIncomingGrainCallContext context)
+    {
+        // Loop: another serial turn may have become active between the release and
+        // this continuation running.
+        while (_serialTurnsActive > 0)
+        {
+            _serialTurnsReleased ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await _serialTurnsReleased.Task;
+        }
+
+        await InvokeAdmittedTransactionResolution(context);
+    }
+
+    private Task InvokeAdmittedTransactionResolution(IIncomingGrainCallContext context)
+    {
+        // Counted for serial-turn exclusion always; for the deferred deactivation only
+        // when admitted before it was requested, as a serial turn never held it either.
+        var holdsDeactivation = !_deactivationRequested;
+        _transactionResolutionsInFlight++;
+        if (holdsDeactivation) _transactionResolutionsHoldingDeactivation++;
+        Task invocation;
+        try
+        {
+            invocation = InvokeRoutingFiltered(context);
+        }
+        catch
+        {
+            EndTransactionResolution(holdsDeactivation);
+            throw;
+        }
+
+        if (invocation.IsCompleted)
+        {
+            EndTransactionResolution(holdsDeactivation);
+            return invocation;
+        }
+
+        return AwaitTransactionResolutionAsync(invocation, holdsDeactivation);
+    }
+
+    private async Task AwaitTransactionResolutionAsync(Task invocation, bool holdsDeactivation)
+    {
+        try
+        {
+            await invocation;
+        }
+        finally
+        {
+            EndTransactionResolution(holdsDeactivation);
+        }
+    }
+
+    private void EndTransactionResolution(bool holdsDeactivation)
+    {
+        if (--_transactionResolutionsInFlight == 0)
+        {
+            ReleaseSerialTurnDrainIfIdle();
+        }
+
+        if (holdsDeactivation && --_transactionResolutionsHoldingDeactivation == 0)
+        {
+            CompleteDeferredDeactivation();
+        }
+    }
+
+    /// <summary>Wakes a serial turn waiting to run once no call it excludes is in flight.</summary>
+    private void ReleaseSerialTurnDrainIfIdle()
+    {
+        if (!SerialExcludedCallsInFlight && _pointWritesDrained is { } drained)
+        {
+            _pointWritesDrained = null;
+            drained.TrySetResult();
+        }
     }
 
     /// <summary>
@@ -366,11 +521,7 @@ internal sealed partial class ShardRootGrain
     {
         if (--_interleavedPointWritesInFlight == 0)
         {
-            if (_pointWritesDrained is { } drained)
-            {
-                _pointWritesDrained = null;
-                drained.TrySetResult();
-            }
+            ReleaseSerialTurnDrainIfIdle();
             CompleteDeferredDeactivation();
         }
     }
@@ -392,7 +543,7 @@ internal sealed partial class ShardRootGrain
                 $"method={_serialTurnOwner} pointInFlight={_interleavedPointWritesInFlight}");
         }
 
-        if (_interleavedPointWritesInFlight > 0)
+        if (SerialExcludedCallsInFlight)
         {
             return InvokeSerialTurnAfterDrainAsync(context);
         }
@@ -428,7 +579,7 @@ internal sealed partial class ShardRootGrain
                     $"method={_serialTurnOwner} pointInFlight={_interleavedPointWritesInFlight}")
                 : default)
             {
-                while (_interleavedPointWritesInFlight > 0)
+                while (SerialExcludedCallsInFlight)
                 {
                     _pointWritesDrained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     await _pointWritesDrained.Task;
@@ -480,6 +631,13 @@ internal sealed partial class ShardRootGrain
 
         /// <summary>Any other always-interleave call; not held back and does not hold anything back.</summary>
         Interleaved,
+
+        /// <summary>
+        /// A saga's per-shard resolution call (<see cref="IsTransactionResolutionMethod"/>):
+        /// concurrent with every call but a serial turn, against which it is exclusive,
+        /// as a point write is, without ever being refused.
+        /// </summary>
+        TransactionResolution,
 
         /// <summary>A non-reentrant call; exclusive against point writes.</summary>
         Serial,
