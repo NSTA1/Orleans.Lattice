@@ -10,13 +10,13 @@ SUMMARY: the commit path broadcasts its terminals before it records the commit d
 --- FIND
                 await RecordTerminalDecisionAsync(committed: commitCommitted);
 --- REPLACE
-                await BroadcastTerminalsAsync(committed: commitCommitted); // PERTURBED: broadcast first
+                await BroadcastTerminalsAsync(committed: commitCommitted, commitClosure); // PERTURBED: broadcast first
 --- END
 
 # The second edit's anchor ends in a newline the first edit's comment does not
 # leave, so it names the original broadcast only.
 --- FIND
-                await BroadcastTerminalsAsync(committed: commitCommitted);
+                await BroadcastTerminalsAsync(committed: commitCommitted, commitClosure);
             }
 --- REPLACE
                 await RecordTerminalDecisionAsync(committed: commitCommitted);
