@@ -171,6 +171,10 @@ public partial class BPlusLeafGrainTests
         // Drops relocated rows from the projection (issue #5610).
         "DropRelocatedRowsAsync",
 
+        // The shard root's request that the leaf divide (issue #5847): it divides
+        // the projection, exactly as the over-capacity tail of a write does.
+        "CompleteRequestedDivisionAsync",
+
         // Recovery's birth seam (issue #4700): it re-binds, or re-creates, the leaf
         // through SetTreeIdAsync and SetShardIndexAsync, gated as they are.
         "RecoverBindingAsync",
