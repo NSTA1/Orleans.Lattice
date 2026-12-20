@@ -13,6 +13,7 @@ internal sealed class ChannelGenerator
     private readonly string[] keys;
     private readonly int parallelism;
     private readonly int readKeySpace;
+    private readonly bool keyGrowth;
     private readonly Channel<KeyValuePair<string, byte[]>[]> channel =
         Channel.CreateBounded<KeyValuePair<string, byte[]>[]>(new BoundedChannelOptions((1 << 16) / ChunkSize)
         {
@@ -21,13 +22,23 @@ internal sealed class ChannelGenerator
             SingleWriter = false,
         });
 
-    public ChannelGenerator(int vehicleCount, int parallelism, int readKeySpace = 0)
+    /// <param name="vehicleCount">The fleet size: keys written per tick.</param>
+    /// <param name="parallelism">Generator workers.</param>
+    /// <param name="readKeySpace">The seeded key space reads range over, when larger than the fleet.</param>
+    /// <param name="keyGrowth">
+    /// Writes a fresh key per vehicle per tick (the vehicle's key suffixed with the
+    /// worker's tick number) instead of overwriting the vehicle's one key, so the
+    /// tree grows for the whole run and its leaves keep dividing. The
+    /// insert-heavy shape a leaf-split change is measured on.
+    /// </param>
+    public ChannelGenerator(int vehicleCount, int parallelism, int readKeySpace = 0, bool keyGrowth = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(vehicleCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(parallelism);
         ArgumentOutOfRangeException.ThrowIfNegative(readKeySpace);
         this.parallelism = Math.Min(vehicleCount, parallelism);
         this.readKeySpace = readKeySpace;
+        this.keyGrowth = keyGrowth;
         vehicles = new Guid[vehicleCount];
         keys = new string[vehicleCount];
         Span<byte> idBytes = stackalloc byte[16];
@@ -72,7 +83,8 @@ internal sealed class ChannelGenerator
         var deadline = duration > 0 ? started + (long)(duration * (double)Stopwatch.Frequency) : long.MaxValue;
         var interval = Math.Max(1, 1000 / tickHz) * Stopwatch.Frequency / 1000;
         var jsonOptions = new JsonSerializerOptions { IncludeFields = false, WriteIndented = false };
-        Console.WriteLine($"[producer] generatorParallelism={parallelism} vehicles={keys.Length} tickHz={tickHz} readOnly={readOnly} readKeySpace={(StridedReads(readOnly) ? readKeySpace : keys.Length)}");
+        Console.WriteLine($"[producer] generatorParallelism={parallelism} vehicles={keys.Length} tickHz={tickHz} readOnly={readOnly} readKeySpace={(StridedReads(readOnly) ? readKeySpace : keys.Length)} keyGrowth={keyGrowth && !readOnly}");
+        var growing = keyGrowth && !readOnly;
         var strided = StridedReads(readOnly);
 
         async Task GenerateAsync(int slice)
@@ -82,6 +94,7 @@ internal sealed class ChannelGenerator
             // Disjoint per-worker sequences (worker phase in the high bits), so
             // concurrent workers do not read the same key on the same tick.
             long sequence = (long)slice << 40;
+            long tick = 0;
             var next = started;
             var scheduled = started;
             while (!ct.IsCancellationRequested)
@@ -97,6 +110,7 @@ internal sealed class ChannelGenerator
                 stats[slice].BeginTick(scheduled, interval);
                 scheduled += interval;
                 var timestamp = DateTimeOffset.UtcNow;
+                var tickSuffix = growing ? "-" + (tick++).ToString("x8", System.Globalization.CultureInfo.InvariantCulture) : null;
                 for (var offset = begin; offset < end; offset += ChunkSize)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -112,7 +126,7 @@ internal sealed class ChannelGenerator
                         var bytes = readOnly ? Array.Empty<byte>() : JsonSerializer.SerializeToUtf8Bytes(
                             new VehicleTelemetryEvent(vehicles[i], timestamp, "A", "B",
                                 (i % 100) * 0.5, 100.0, 60.0, 40.0, VehicleStatus.Driving, 50.0), jsonOptions);
-                        chunk[j] = new(keys[i], bytes);
+                        chunk[j] = new(tickSuffix is null ? keys[i] : string.Concat(keys[i], tickSuffix), bytes);
                     }
                     if (!channel.Writer.TryWrite(chunk))
                     {

@@ -66,6 +66,8 @@ param(
 	[int] $ReadyTimeoutSec = 300,
 	# Writes an EventPipe CPU-sampling trace per silo to <run>/trace-silo-<i>.nettrace
 	# (finalised at the graceful stop below). Analyse with `dotnet-trace report`.
+	# Producer BENCH_KEY_GROWTH=1: a fresh key per vehicle per tick, so leaves keep dividing.
+	[switch] $KeyGrowth,
 	[switch] $TraceSilo,
 	[switch] $KeepContainers
 )
@@ -112,7 +114,7 @@ $meta = [ordered]@{
 	shardCount = $ShardCount; walPartitions = $WalPartitions; clientCount = $clientCount
 	siloCpus = $SiloCpus; siloMemory = $SiloMemory; producerCpus = $ProducerCpus
 	revision = (docker image inspect "lattice-msl-silo:$ImageTag" --format '{{ index .Config.Labels "lattice.msl.revision" }}' 2>$null)
-	extraSiloEnv = $ExtraSiloEnv; startedUtc = (Get-Date).ToUniversalTime().ToString('o')
+	extraSiloEnv = $ExtraSiloEnv; keyGrowth = [bool]$KeyGrowth; startedUtc = (Get-Date).ToUniversalTime().ToString('o')
 }
 $meta | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json') -Encoding utf8
 Write-Host "[msl] run=$run n=$SiloCount tag=$ImageTag ($($meta.revision)) workload=$WorkloadMode offered=$($vehicleCount * $TickHz) keys/s walAccounts=$WalAccounts latency=${StorageLatencyMs}ms" -ForegroundColor Cyan
@@ -237,6 +239,7 @@ try {
 		"BENCH_RESPONSE_TIMEOUT_SEC=$ResponseTimeoutSec",
 		"BENCH_WARMUP_BUDGET_SEC=$WarmUpBudgetSec"
 	)
+	if ($KeyGrowth) { $prodEnv += 'BENCH_KEY_GROWTH=1' }
 	$prodArgs = @($prodEnv | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-producer" --network $network --label $label --cpus $ProducerCpus `
 		@prodArgs "lattice-msl-producer:$ImageTag" | Out-Null

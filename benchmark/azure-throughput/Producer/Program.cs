@@ -573,7 +573,8 @@ static ChannelGenerator CreateChannelGenerator(int vehicleCount, int readKeySpac
         throw new ArgumentException("BENCH_GENERATOR_PARALLELISM must be a non-negative integer (0 = automatic).");
     }
     if (parallelism == 0) parallelism = Environment.ProcessorCount;
-    return new ChannelGenerator(vehicleCount, parallelism, readKeySpace);
+    var keyGrowth = Environment.GetEnvironmentVariable("BENCH_KEY_GROWTH") == "1";
+    return new ChannelGenerator(vehicleCount, parallelism, readKeySpace, keyGrowth);
 }
 
 static async Task RunGeneratorAndDrainAsync(
