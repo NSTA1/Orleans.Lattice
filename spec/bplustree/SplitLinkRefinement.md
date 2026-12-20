@@ -14,7 +14,7 @@ ordering, with a durable marker on the donor.
 
 Issue #5847 takes a division off the latency of the write that made it due under
 concurrent load (`LatticeOptions.AsyncLeafSplitCompletion`, on by default; the
-`AsyncCompletion` constant). A write that leaves a leaf over capacity offers the
+`AsyncCompletion` constant). A point write that leaves a leaf over capacity offers the
 division to its shard root (`BPlusLeafGrain.TryRequestDivisionAsync`, calling
 `ShardRootGrain.RequestLeafDivisionAsync`). The root takes it only while it has
 another write in flight (`ShardRootGrain.ShouldDeferLeafDivision`); the write is
@@ -47,7 +47,7 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
 | Spec action | Protocol step | Code counterpart | Detector |
 |-------------|---------------|------------------|----------|
 | `Write(k)` | A write is acknowledged and lands on the donor, or on the sibling once linked | `BPlusLeafGrain.SetAsync` routed by the parent. | Yes: `BPlusLeafGrainTests.Recovery_applies_write_locally_when_key_below_split_key` and `BPlusLeafGrainTests.Recovery_forwards_write_to_sibling_when_key_at_or_above_split_key`. |
-| `Request` | The shard root takes a division (asynchronous completion only): from a write under concurrent load, the donor's re-request after a back-off, or an activation that found durable split state | `ShardRootGrain.RequestLeafDivisionAsync`, reached from the over-capacity tail of every write path (`BPlusLeafGrain.SplitOrRequestCompletionAsync` through `BPlusLeafGrain.TryRequestDivisionAsync`), from `BPlusLeafGrain.RunDivisionWatchdogAsync` and from `BPlusLeafGrain.RequestDivisionOnActivation`. A write's offer is taken only under `ShardRootGrain.ShouldDeferLeafDivision`; declined, the write divides inline and no request is outstanding. One request is outstanding per leaf. | Yes: `BPlusLeafGrainTests.SetAsync_over_capacity_registers_the_division_with_the_shard_root_and_does_not_divide`, `BPlusLeafGrainTests.SetManyAsync_over_capacity_registers_the_division_and_does_not_divide`, `BPlusLeafGrainTests.SetAsync_while_a_division_is_requested_does_not_request_it_again`, `BPlusLeafGrainTests.SetAsync_divides_inline_when_the_shard_root_declines_the_division`, `BPlusLeafGrainTests.OnActivateAsync_with_an_unlinked_division_requests_it_of_the_shard_root_with_no_write` and `LeafSplitPointReadWindowIntegrationTests.A_lone_writer_divides_inline_with_asynchronous_completion_on`. |
+| `Request` | The shard root takes a division (asynchronous completion only): from a write under concurrent load, the donor's re-request after a back-off, or an activation that found durable split state | `ShardRootGrain.RequestLeafDivisionAsync`, reached from the over-capacity tail of the point-write path (`BPlusLeafGrain.SplitOrRequestCompletionAsync` through `BPlusLeafGrain.TryRequestDivisionAsync`; batch and merge writes divide inline), from `BPlusLeafGrain.RunDivisionWatchdogAsync` and from `BPlusLeafGrain.RequestDivisionOnActivation`. A write's offer is taken only under `ShardRootGrain.ShouldDeferLeafDivision`; declined, the write divides inline and no request is outstanding. One request is outstanding per leaf. | Yes: `BPlusLeafGrainTests.SetAsync_over_capacity_registers_the_division_with_the_shard_root_and_does_not_divide`, `BPlusLeafGrainTests.SetManyAsync_over_capacity_divides_inline_without_offering_the_division`, `BPlusLeafGrainTests.SetAsync_while_a_division_is_requested_does_not_request_it_again`, `BPlusLeafGrainTests.SetAsync_divides_inline_when_the_shard_root_declines_the_division`, `BPlusLeafGrainTests.OnActivateAsync_with_an_unlinked_division_requests_it_of_the_shard_root_with_no_write` and `LeafSplitPointReadWindowIntegrationTests.A_lone_writer_divides_inline_with_asynchronous_completion_on`. |
 | `NothingToDo` | The root's drive finds the leaf back under capacity and nothing to link, and the request is retired | `BPlusLeafGrain.CompleteRequestedDivisionAsync` returning nothing with no division work left, which clears the request (`BPlusLeafGrain.ClearDivisionRequest`) and ends `ShardRootGrain.RunLeafDivisionAsync`. | Yes: `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_divides_the_leaf_and_returns_the_division_for_the_shard_root_to_link`. |
 | `Decline` | The root's drive finds the donor declining to start the division (the #5706 drain, or a contended split gate) and the request is kept | `BPlusLeafGrain.CompleteRequestedDivisionAsync` returning nothing with division work left, which keeps the request; `BPlusLeafGrain.RunDivisionWatchdogAsync` re-requests it after a back-off. | Yes: `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_that_declines_keeps_the_request_and_the_watchdog_re_requests_it`. |
 | `SplitIntent` | The donor records the split | `BPlusLeafGrain.SplitAsync` sets `SplitInFlight`, reached inside a write (`BPlusLeafGrain.SplitIfNeededUnderGateAsync`) or on the root's drive (`BPlusLeafGrain.CompleteRequestedDivisionAsync`). | Yes: `BPlusLeafGrainTests.SetAsync_returns_split_result_when_state_has_in_progress_split` and `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_divides_the_leaf_and_returns_the_division_for_the_shard_root_to_link`. |
@@ -110,10 +110,13 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
   a root-driven start nondeterministic. Production takes a write's division off
   the write only while the shard root has another write in flight, and divides
   inline when it has none, while a serial operation is active or while a
-  deactivation is pending. Pinned by
+  deactivation is pending. A batch or merge write never offers its division: it
+  divides inline, inside the fan-out its budget and the caller's in-flight window
+  throttle. Pinned by
   `LeafSplitPointReadWindowIntegrationTests.A_lone_writer_divides_inline_with_asynchronous_completion_on`
-  and `BPlusLeafGrainTests.SetAsync_divides_inline_when_the_shard_root_declines_the_division`.
-  Production symbols: `ShardRootGrain.ShouldDeferLeafDivision`, `BPlusLeafGrain.TryRequestDivisionAsync`.
+  `BPlusLeafGrainTests.SetAsync_divides_inline_when_the_shard_root_declines_the_division`
+  and `BPlusLeafGrainTests.SetManyAsync_over_capacity_divides_inline_without_offering_the_division`.
+  Production symbols: `ShardRootGrain.ShouldDeferLeafDivision`, `BPlusLeafGrain.TryRequestDivisionAsync`, `BPlusLeafGrain.SplitOrRequestCompletionAsync`.
 - **Reads, scans and topology operations during a division.** The model routes a
   key to the donor or the sibling by the link state alone and has no read or
   topology action. In production the parent still routes a moved key to the donor

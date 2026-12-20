@@ -271,8 +271,8 @@ public class LatticeOptions
     public long MaxLeafBytes { get; set; } = DefaultMaxLeafBytes;
 
     /// <summary>
-    /// Whether a write that leaves a leaf over capacity (<c>MaxLeafKeys</c> or
-    /// <see cref="MaxLeafBytes"/>) under concurrent load is acknowledged before
+    /// Whether a point write that leaves a leaf over capacity (<c>MaxLeafKeys</c>
+    /// or <see cref="MaxLeafBytes"/>) under concurrent load is acknowledged before
     /// the leaf divides (default <see langword="true"/>; issue #5847).
     /// </summary>
     /// <remarks>
@@ -285,8 +285,10 @@ public class LatticeOptions
     /// what lifts insert p99 on a growing tree.
     /// </para>
     /// <para>
-    /// When <see langword="true"/>, that write offers the division to its shard
-    /// root. If the shard root has another write in flight it takes the
+    /// When <see langword="true"/>, a point write that does so offers the
+    /// division to its shard root; a batch write still divides inline, keeping
+    /// the division inside the fan-out that throttles it. If the shard root has
+    /// another write in flight it takes the
     /// division, and the write is acknowledged at once; the shard root then has
     /// the leaf divide and links the new sibling, exactly as it links a division
     /// a write returns. Every serial operation on that shard root - reads, scans,

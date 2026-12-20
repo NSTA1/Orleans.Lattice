@@ -8,8 +8,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Under concurrent load a write that leaves a leaf over capacity no longer
-/// carries the division. The leaf registers it here (<see cref="RequestLeafDivisionAsync"/>)
+/// Under concurrent load a point write that leaves a leaf over capacity no longer
+/// carries the division (a batch write still does). The leaf registers it here (<see cref="RequestLeafDivisionAsync"/>)
 /// and the write returns. This shard root then has the leaf divide and links the
 /// result through <see cref="PromoteRootAsync"/>, the same path a division
 /// returned by a write takes, with the same donor acknowledgement. A lone writer -

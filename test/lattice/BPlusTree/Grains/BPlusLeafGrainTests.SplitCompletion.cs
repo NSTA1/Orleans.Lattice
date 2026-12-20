@@ -424,8 +424,15 @@ public partial class BPlusLeafGrainTests
         rig.Timers.Single().Timer.Received(1).Dispose();
     }
 
+    /// <summary>
+    /// A batch write carries its division even when the shard root would take it.
+    /// Deferred, a batch write's division ran outside the fan-out that made it due,
+    /// so under storage saturation it competed with that fan-out for the
+    /// write-ahead log without the producer's in-flight window throttling it, and
+    /// batch fan-outs overran their budget. Red if a batch write offers it.
+    /// </summary>
     [Test]
-    public async Task SetManyAsync_over_capacity_registers_the_division_and_does_not_divide()
+    public async Task SetManyAsync_over_capacity_divides_inline_without_offering_the_division()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
 
@@ -434,13 +441,11 @@ public partial class BPlusLeafGrainTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(result, Is.Null);
-            Assert.That(rig.Grain.EntriesForTest, Has.Count.EqualTo(5));
-            Assert.That(rig.Requests, Has.Count.EqualTo(1));
+            Assert.That(result, Is.Not.Null, "the batch write divides the leaf itself and returns the division to link");
+            Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(3));
+            Assert.That(rig.Requests, Is.Empty, "a batch write must not offer its division to the shard root");
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
         });
-
-        Assert.That(await rig.Grain.CompleteRequestedDivisionAsync(), Is.Not.Null);
-        Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(3));
     }
 
     /// <summary>

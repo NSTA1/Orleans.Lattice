@@ -4,9 +4,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
 /// Asynchronous leaf-split completion, leaf side (issue #5847): under concurrent
-/// load a write that leaves the leaf over capacity registers the division with
-/// its shard root and is acknowledged; the shard root drives it (see
-/// <c>ShardRootGrain.LeafDivision.cs</c>). A lone writer divides inline.
+/// load a point write that leaves the leaf over capacity registers the division
+/// with its shard root and is acknowledged; the shard root drives it (see
+/// <c>ShardRootGrain.LeafDivision.cs</c>). A lone writer divides inline, and so
+/// does every batch or merge write.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -19,6 +20,17 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// instead of a write carrying it, and links the result as it links one a write
 /// returns. When it declines - no other write in flight, a serial turn active, a
 /// deactivation pending - the write divides inline exactly as before.
+/// </para>
+/// <para>
+/// <b>Why a batch write carries its division.</b> A point write's latency is the
+/// one a division lifts: the issue's insert p99. A batch write already pays for
+/// its whole fan-out, and the division is the storage work its own rows made due.
+/// Inline, that work sits inside the fan-out the producer's in-flight window
+/// throttles; deferred, it ran beside the next fan-outs on the same saturated
+/// write-ahead log with nothing throttling it. On the local two-silo rig under an
+/// insert-heavy batch load, deferring batch divisions slowed batch fan-outs past
+/// <see cref="LatticeOptions.SetManyFanOutBudget"/> and lost keys that inline
+/// division kept.
 /// </para>
 /// <para>
 /// One request is outstanding per activation: an over-capacity write while one is
@@ -64,7 +76,7 @@ internal sealed partial class BPlusLeafGrain
     internal bool DivisionRequestedForTest => _divisionRequested;
 
     /// <summary>
-    /// The over-capacity tail of a write: when
+    /// The over-capacity tail of a point write: when
     /// <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> is on, offers the
     /// division to the shard root, which takes it under concurrent load; otherwise,
     /// or when the shard root declines, divides inline as before.
