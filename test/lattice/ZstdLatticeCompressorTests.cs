@@ -121,4 +121,32 @@ public class ZstdLatticeCompressorTests
             () => c.Decompress(new byte[8], new byte[8], 8),
             Throws.InstanceOf<ObjectDisposedException>());
     }
+
+    [Test]
+    public void Concurrent_round_trips_succeed_and_each_context_pool_keeps_at_most_its_capacity()
+    {
+        // #6890: the contexts are pooled in a bounded lock-free pool. Concurrent
+        // callers each get their own context, and a burst never leaves more than
+        // the pool's capacity behind.
+        const int capacity = 2;
+        using var c = new ZstdLatticeCompressor(3, capacity);
+        var source = new byte[64 * 1024];
+        new Random(6890).NextBytes(source.AsSpan(0, source.Length / 2));
+
+        Parallel.For(0, 256, new ParallelOptions { MaxDegreeOfParallelism = 16 }, _ =>
+        {
+            var compressed = new byte[c.GetMaxCompressedLength(source.Length)];
+            var written = c.Compress(source, compressed);
+            var restored = new byte[source.Length];
+            c.Decompress(compressed.AsSpan(0, written), restored, source.Length);
+            if (!restored.AsSpan().SequenceEqual(source))
+                throw new InvalidOperationException("A concurrent round trip corrupted its payload.");
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(c.PooledCompressorCount, Is.InRange(1, capacity));
+            Assert.That(c.PooledDecompressorCount, Is.InRange(1, capacity));
+        });
+    }
 }

@@ -946,7 +946,9 @@ exists to prevent.
   probe per touched shard, a read-back of each key's original prepare stamp
   from each touched shard, and one terminal RPC per touched shard, whose
   terminal WAL records are then appended as one batched write per WAL
-  partition. The probe, the read-back and the terminal interleave on the
+  partition. Neither probe adds to the saga's latency: the read-back's runs
+  alongside the prepare dispatch and the broadcast's alongside the decision
+  write, since neither depends on the step it overlaps. The probe, the read-back and the terminal interleave on the
   shard root with other sagas' and with writes, so sagas sharing a shard do
   not queue behind one another's; only a split, fold or resize transition on
   that shard excludes them. For large batches where atomicity is not required, prefer the

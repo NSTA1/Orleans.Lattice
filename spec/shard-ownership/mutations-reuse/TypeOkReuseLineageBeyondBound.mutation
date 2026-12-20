@@ -1,0 +1,15 @@
+# Pairs with TypeOK. The type invariant is a gate too: a registration takes a
+# lineage past the bound the module declares, which TypeOK must reject.
+MODULE: TypeOkReuseLineageBeyondBound
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a registration takes a lineage past the declared bound
+PERTURBS: Create
+
+--- FIND
+    /\ ~Live
+    /\ nextLin <= MaxLineage
+--- REPLACE
+\* MUTATION: no bound on the lineage.
+    /\ ~Live
+--- END

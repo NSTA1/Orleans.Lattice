@@ -1218,7 +1218,7 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? recovered = null;
         if (NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         // Declared-span admission (see BPlusLeafGrain.SpanAdmission.cs).
@@ -1417,7 +1417,7 @@ internal sealed partial class BPlusLeafGrain(
             }
             else if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
             {
-                splitResult = await SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
+                splitResult = await SplitOrRequestCompletionAsync(options);
             }
         }
         if (appendedEntry is { } applied)
@@ -1607,7 +1607,7 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? recovered = null;
         if (NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         // Admission precedes the guard: see the remarks above. On a leaf with
@@ -2050,6 +2050,9 @@ internal sealed partial class BPlusLeafGrain(
             }
             if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
             {
+                // A batch write carries its division, as before #5847: see
+                // BPlusLeafGrain.SplitCompletion.cs for why only a point write
+                // offers it to the shard root.
                 splitResult = await SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
             }
             if (stranded is not null)
@@ -2210,7 +2213,7 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? recovered = null;
         if (tracked && NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         // Declared-span admission (see BPlusLeafGrain.SpanAdmission.cs). This
@@ -4894,7 +4897,7 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? recovered = null;
         if (NeedsSplitRecovery)
         {
-            recovered = await CompleteRecoverySplitUnderGateAsync();
+            recovered = await RecoverSplitForWriteAsync();
         }
 
         if (entries.Count == 0)

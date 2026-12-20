@@ -255,8 +255,10 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
         // Preserve the byte[]-only baseline RPC for uncontended present reads.
         // The admission epoch closes the start-and-finish-during-await race;
         // a raw miss or an overlapping write must instead obtain ownership proof.
+        // A division the shard root is driving counts as an overlapping write,
+        // as the point write that carried it inline did (issue #5847).
         var writeEpoch = _pointWriteAdmissionEpoch;
-        if (_interleavedPointWritesInFlight == 0)
+        if (_interleavedPointWritesInFlight == 0 && _leafDivisionsInFlight == 0)
         {
             byte[]? value;
             try
@@ -274,7 +276,7 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
                 return SerialRetry(LatticeMetrics.OutcomeOptimisticReadEpochChangedTag);
 
             if (value is not null && _pointWriteAdmissionEpoch == writeEpoch
-                && _interleavedPointWritesInFlight == 0)
+                && _interleavedPointWritesInFlight == 0 && _leafDivisionsInFlight == 0)
                 return ValidatedRead(leafId, value);
         }
 
@@ -447,6 +449,9 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
         // A purged copy is admitted only by the registry check the serial
         // prepare runs (issue #4503).
         if (state.State.IsPurged) return false;
+
+        // So is a call the recorded incarnation does not admit (issue #6903).
+        if (state.State.IncarnationLineage is { } incarnation && !IsRoutedUnderIncarnation(incarnation)) return false;
 
         try
         {

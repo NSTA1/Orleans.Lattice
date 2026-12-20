@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using ZstdSharp;
 
 namespace Orleans.Lattice;
@@ -21,18 +20,16 @@ namespace Orleans.Lattice;
 /// <para>
 /// <c>ZstdSharp.Compressor</c> and <c>ZstdSharp.Decompressor</c> wrap
 /// native contexts that are not safe for concurrent use, so this type
-/// holds activation-scoped <see cref="ConcurrentBag{T}"/> pools and
-/// rents/returns instances per call. The pool is unbounded but in
-/// steady state holds at most one entry per concurrent encoder/decoder
-/// caller (the gRPC marshaller holds the call inside a single grain
-/// turn / RPC handler), so the working set stays small.
+/// rents one per call from a lock-free pool bounded at twice the
+/// processor count, and disposes a returned context the pool has no room
+/// for (issue #6890). Each call is synchronous, so the number in use at
+/// once is bounded by the threads compressing or decompressing.
 /// </para>
 /// </summary>
 public sealed class ZstdLatticeCompressor : ILatticeCompressor, IDisposable
 {
-    private readonly int _compressionLevel;
-    private readonly ConcurrentBag<Compressor> _compressors = new();
-    private readonly ConcurrentBag<Decompressor> _decompressors = new();
+    private readonly BoundedDisposablePool<Compressor> _compressors;
+    private readonly BoundedDisposablePool<Decompressor> _decompressors;
     private bool _disposed;
 
     /// <summary>
@@ -41,6 +38,15 @@ public sealed class ZstdLatticeCompressor : ILatticeCompressor, IDisposable
     /// production value is 3.
     /// </summary>
     public ZstdLatticeCompressor(int compressionLevel)
+        : this(compressionLevel, BoundedDisposablePool<Compressor>.DefaultCapacity)
+    {
+    }
+
+    /// <summary>
+    /// Initialises a new compressor whose context pools keep at most
+    /// <paramref name="poolCapacity"/> contexts each.
+    /// </summary>
+    internal ZstdLatticeCompressor(int compressionLevel, int poolCapacity)
     {
         // The canonical replication surface restricts the level to the
         // documented [1, 22] range that ZSTD calls out as its standard
@@ -57,8 +63,15 @@ public sealed class ZstdLatticeCompressor : ILatticeCompressor, IDisposable
                 compressionLevel,
                 "Zstandard compression level must be in [1, 22].");
         }
-        _compressionLevel = compressionLevel;
+        _compressors = new BoundedDisposablePool<Compressor>(() => new Compressor(compressionLevel), poolCapacity);
+        _decompressors = new BoundedDisposablePool<Decompressor>(static () => new Decompressor(), poolCapacity);
     }
+
+    /// <summary>How many compressor contexts are pooled right now. Diagnostic only.</summary>
+    internal int PooledCompressorCount => _compressors.PooledCount;
+
+    /// <summary>How many decompressor contexts are pooled right now. Diagnostic only.</summary>
+    internal int PooledDecompressorCount => _decompressors.PooledCount;
 
     /// <inheritdoc />
     public LatticeCompression Algorithm => LatticeCompression.Zstd;
@@ -72,17 +85,14 @@ public sealed class ZstdLatticeCompressor : ILatticeCompressor, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (!_compressors.TryTake(out var compressor))
-        {
-            compressor = new Compressor(_compressionLevel);
-        }
+        var compressor = _compressors.Rent();
         try
         {
             return compressor.Wrap(source, destination);
         }
         finally
         {
-            _compressors.Add(compressor);
+            _compressors.Return(compressor);
         }
     }
 
@@ -98,10 +108,7 @@ public sealed class ZstdLatticeCompressor : ILatticeCompressor, IDisposable
                 nameof(destination));
         }
 
-        if (!_decompressors.TryTake(out var decompressor))
-        {
-            decompressor = new Decompressor();
-        }
+        var decompressor = _decompressors.Rent();
         int produced;
         try
         {
@@ -116,7 +123,7 @@ public sealed class ZstdLatticeCompressor : ILatticeCompressor, IDisposable
         }
         finally
         {
-            _decompressors.Add(decompressor);
+            _decompressors.Return(decompressor);
         }
         if (produced != uncompressedLength)
         {
@@ -138,13 +145,7 @@ public sealed class ZstdLatticeCompressor : ILatticeCompressor, IDisposable
             return;
         }
         _disposed = true;
-        while (_compressors.TryTake(out var c))
-        {
-            c.Dispose();
-        }
-        while (_decompressors.TryTake(out var d))
-        {
-            d.Dispose();
-        }
+        _compressors.Dispose();
+        _decompressors.Dispose();
     }
 }

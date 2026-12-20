@@ -1,0 +1,14 @@
+# Pairs with SplitCompletesWithoutWrite. The shard root's drive does not start a
+# division it has taken; it is left to the next write, which may never come
+# (issue #5847).
+MODULE: SplitCompletesWithoutWriteLeftToNextWrite
+TARGET: SplitCompletesWithoutWrite
+CLASS: Temporal
+SUMMARY: a division the root has taken is started only by a later write
+
+--- FIND
+        /\ WF_vars(drive /\ SplitIntent)
+--- REPLACE
+\* MUTATION: the start is not driven by the root.
+        /\ TRUE
+--- END

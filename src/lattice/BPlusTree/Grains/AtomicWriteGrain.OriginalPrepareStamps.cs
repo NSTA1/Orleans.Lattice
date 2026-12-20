@@ -50,7 +50,12 @@ internal sealed partial class AtomicWriteGrain
     /// with the batch checkpoint. Throws when any read faults or any entry is
     /// not found in a bucket, so the caller treats the batch as failed.
     /// </summary>
-    private async Task ReadBackOriginalPrepareStampsAsync()
+    /// <param name="prefetched">
+    /// The first pass's closure, started while the batch was being prepared
+    /// (see <see cref="BeginReadBackClosure"/>); used only when it was resolved
+    /// for this copy and these touched shards (issue #6896).
+    /// </param>
+    private async Task ReadBackOriginalPrepareStampsAsync(PrefetchedClosure? prefetched = null)
     {
         var physicalTreeId = state.State.BoundPhysicalTreeId;
         var transactionId = state.State.TransactionId;
@@ -58,7 +63,7 @@ internal sealed partial class AtomicWriteGrain
             return;
 
         var found = new Dictionary<string, HybridLogicalClock?>(state.State.Entries.Count, StringComparer.Ordinal);
-        var shards = await ReadBackShardsAsync(physicalTreeId, withCurrentOwners: false).ConfigureAwait(true);
+        var shards = await ReadBackShardsAsync(physicalTreeId, withCurrentOwners: false, prefetched).ConfigureAwait(true);
         await ReadBackPassAsync(physicalTreeId, transactionId, shards, exhaustive: false, found).ConfigureAwait(true);
 
         if (CountMissing(found) > 0)
@@ -118,11 +123,19 @@ internal sealed partial class AtomicWriteGrain
     /// shards and every shard a split of them leads to, and, on the exhaustive
     /// pass (<paramref name="withCurrentOwners"/>), each entry's owner under
     /// freshly refreshed routing as well, in case a prepare was routed by a map
-    /// newer than the one the touched shards were captured from.
+    /// newer than the one the touched shards were captured from. The first pass
+    /// takes the closure <paramref name="prefetched"/> resolved alongside the
+    /// prepare dispatch when it covers exactly these touched shards of this copy.
     /// </summary>
-    private async Task<List<int>> ReadBackShardsAsync(string physicalTreeId, bool withCurrentOwners)
+    private async Task<List<int>> ReadBackShardsAsync(string physicalTreeId, bool withCurrentOwners, PrefetchedClosure? prefetched = null)
     {
         var seed = new SortedSet<int>(state.State.TouchedShards);
+        if (!withCurrentOwners && prefetched is not null
+            && await prefetched.TakeIfResolvedForAsync(physicalTreeId, seed).ConfigureAwait(true) is { } early)
+        {
+            return early;
+        }
+
         if (withCurrentOwners)
         {
             var routing = await grainFactory.GetGrain<ILattice>(state.State.TreeId)

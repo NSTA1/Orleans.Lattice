@@ -67,6 +67,7 @@ daemon, so nothing here filters by name prefix or prunes.
 | `-ShardCount`, `-WalPartitions`, `-ClientsPerSilo` | `64`, `16`, `4` | As Layer 3. |
 | `-SiloCpus`, `-SiloMemory`, `-ProducerCpus` | `2`, `3g`, `3` | Container limits. |
 | `-ExtraSiloEnv` | none | Extra `NAME=value` silo variables, for A/B arms. |
+| `-KeyGrowth` | off | `BENCH_KEY_GROWTH=1` on the producer: every tick writes a fresh key per vehicle, so the tree grows for the whole run and its leaves keep dividing (the insert-heavy shape for leaf-split changes). |
 | `-TraceSilo` | off | Writes an EventPipe CPU-sampling trace per silo, finalised at the graceful stop (`dotnet-trace report <file> topN`). |
 | `-KeepContainers` | off | Leave the containers running for inspection. |
 

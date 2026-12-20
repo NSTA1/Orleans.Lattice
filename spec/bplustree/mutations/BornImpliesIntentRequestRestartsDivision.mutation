@@ -1,0 +1,20 @@
+# Pairs with BornImpliesIntent. Single-flight lost: a request made while a
+# division is already outstanding is not absorbed by the running turn but starts
+# the division afresh, discarding the progress the outstanding one had made
+# (issue #5847, the single-flight obligation).
+MODULE: BornImpliesIntentRequestRestartsDivision
+TARGET: BornImpliesIntent
+CLASS: Invariant
+SUMMARY: a request made while a division is outstanding restarts it
+PERTURBS: Request
+
+--- FIND
+    /\ AsyncCompletion /\ ~drive
+    /\ drive' = TRUE
+    /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, held, pending, linked, marker, crashes>>
+--- REPLACE
+\* MUTATION: a second request restarts the outstanding division.
+    /\ AsyncCompletion
+    /\ drive' = TRUE /\ phase' = "idle"
+    /\ UNCHANGED <<rowsD, rowsS, acked, born, chained, held, pending, linked, marker, crashes>>
+--- END

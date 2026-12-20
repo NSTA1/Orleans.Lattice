@@ -1,0 +1,18 @@
+# Pairs with UniqueOwner. Reproduces production before #6903 was fixed: no
+# shard checks an incarnation, so every pair a router may hold, the purged
+# tree's and the no-row default included, is served by the re-created tree's
+# shards. Edits Refused, the rule every routed call shares, so declares no
+# PERTURBS.
+MODULE: UniqueOwnerReuseNoIncarnationCheck
+TARGET: UniqueOwner
+CLASS: Invariant
+SUMMARY: reproduces production before #6903 was fixed: no shard refuses a router of another incarnation
+
+--- FIND
+Refused(p, s) ==
+    IF ~seeded[s]
+--- REPLACE
+\* MUTATION: no incarnation check.
+Refused(p, s) == FALSE /\
+    IF ~seeded[s]
+--- END

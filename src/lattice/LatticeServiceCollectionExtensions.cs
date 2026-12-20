@@ -267,6 +267,9 @@ public static class LatticeServiceCollectionExtensions
         // Epic #5605: leaves claim append epochs and stamp WAL appends only while
         // every active silo advertises the append-fence capability.
         builder.Services.TryAddSingleton<IWalAppendFenceGate, ClusterManifestWalAppendFenceGate>();
+        // Issue #6903: a shard root of a tree re-created after a purge refuses an
+        // unstamped routed call only while every active silo stamps the incarnation.
+        builder.Services.TryAddSingleton<IRoutedIncarnationGate, ClusterManifestRoutedIncarnationGate>();
         // Issue #4615: a tree reaps tombstones on the grace period alone unless
         // a replicating host bounds the reap on its replication frontier.
         builder.Services.TryAddSingleton<ITombstoneReapGate, UngatedTombstoneReapGate>();

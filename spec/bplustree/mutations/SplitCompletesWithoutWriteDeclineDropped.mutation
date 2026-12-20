@@ -1,0 +1,18 @@
+# Pairs with SplitCompletesWithoutWrite. A division the donor's turn declines
+# to start - the drain of commits admitted before the heads did not finish -
+# drops the request instead of re-driving it, so the leaf stays over capacity
+# until another write asks again (issue #5847, the #5706 drain decline).
+MODULE: SplitCompletesWithoutWriteDeclineDropped
+TARGET: SplitCompletesWithoutWrite
+CLASS: Temporal
+SUMMARY: a declined division drops its request instead of re-driving it
+PERTURBS: Decline
+
+--- FIND
+    /\ drive /\ phase = "idle" /\ rowsD # {}
+    /\ drive' = TRUE
+--- REPLACE
+\* MUTATION: the decline retires the request.
+    /\ drive /\ phase = "idle" /\ rowsD # {}
+    /\ drive' = FALSE
+--- END

@@ -1,0 +1,19 @@
+# Pairs with UniqueOwner. A naive fix: a shard refuses only a stamp that is
+# present and different, so a router that resolved the purged tree's unmarked
+# row, or no row at all, sends no stamp and is served. The fix refuses a
+# missing stamp once every silo stamps (the gate); this is the gate held
+# closed. Edits Refused, so declares no PERTURBS.
+MODULE: UniqueOwnerReuseUnstampedRouterAdmitted
+TARGET: UniqueOwner
+CLASS: Invariant
+SUMMARY: a shard admits a routed call that carries no stamp, so a router of the purged tree is served
+
+--- FIND
+    THEN Incarnation(reg) # 0 /\ Stamp(p) # Incarnation(reg)
+    ELSE /\ inc[s] # 0
+--- REPLACE
+\* MUTATION: a missing stamp is admitted.
+    THEN Incarnation(reg) # 0 /\ Stamp(p) # Incarnation(reg) /\ Stamp(p) # 0
+    ELSE /\ inc[s] # 0
+         /\ Stamp(p) # 0
+--- END

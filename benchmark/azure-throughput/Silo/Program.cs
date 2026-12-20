@@ -62,6 +62,13 @@
 //                           unconditional kick - use it as the control arm of a
 //                           sweep. The shipping default was chosen on the
 //                           fan-out arithmetic (#3396) and needs measuring.
+//   BENCH_ASYNC_LEAF_SPLIT_COMPLETION
+//                           Whether a point write that leaves a leaf over capacity
+//                           under concurrent load is acknowledged before the leaf
+//                           divides (LatticeOptions.AsyncLeafSplitCompletion,
+//                           defaulting to the library default, true). 0 divides
+//                           inside every write, the control arm of the #5847 A/B
+//                           on one build.
 //   BENCH_WAL_BATCHED_SINGLE_ENTRY_APPENDS
 //                           Routes a bulk WAL append carrying exactly one entry
 //                           through the interleaving batched grain method rather
@@ -127,6 +134,12 @@
 //                           so additional commits coalesce into the same Azure Tables
 //                           transaction.
 //   BENCH_REPORT_SEC        stdout report interval in seconds (default 1)
+//   BENCH_METRICS_DUMP_SEC  opt-in cadence (seconds; default 0, off) for
+//                           [silo:metrics] lines: the cumulative total of
+//                           every orleans.lattice counter (a histogram's
+//                           call count) per low-cardinality tag set, printed
+//                           when it changed and once more at shutdown
+//                           (issue #6902).
 //   BENCH_PHASEA_REPORT_SEC stdout cadence for the Phase A diagnostic
 //                           reporter (default 10). Set to 0 to disable
 //                           the reporter entirely. Emits one
@@ -307,6 +320,7 @@ var walPartitions = ReadInt("BENCH_WAL_PARTITIONS", LatticeOptions.DefaultWalPar
 var walMaxPending = ReadInt("BENCH_WAL_MAX_PENDING_BATCHES", LatticeOptions.DefaultWalMaxPendingBatches);
 var walAppendCoalescing = ReadIntAllowZero("BENCH_WAL_APPEND_COALESCING_IN_FLIGHT_THRESHOLD", LatticeOptions.DefaultWalAppendCoalescingInFlightThreshold);
 var walBatchedSingleEntryAppends = ReadBool("BENCH_WAL_BATCHED_SINGLE_ENTRY_APPENDS", LatticeOptions.DefaultWalBatchedSingleEntryAppends);
+var asyncLeafSplitCompletion = ReadBool("BENCH_ASYNC_LEAF_SPLIT_COMPLETION", LatticeOptions.DefaultAsyncLeafSplitCompletion);
 var walMergeConcurrentDispatches = ReadBool("BENCH_WAL_MERGE_CONCURRENT_DISPATCHES", LatticeOptions.DefaultWalMergeConcurrentDispatches);
 var walMaterialiserPinBuckets = ReadInt("BENCH_WAL_MATERIALISER_PIN_BUCKETS", LatticeOptions.DefaultWalMaterialiserPinBuckets);
 // BENCH_WAL_REPLAY_QUEUE_DEPTH: the multi-silo (Layer 3) cold start is exactly
@@ -582,6 +596,7 @@ var walAppendDispatchTimeoutBanner = $"default({LatticeOptions.DefaultWalAppendD
 var walFlushPreflightTimeoutBanner = $"default({LatticeOptions.DefaultWalFlushPreflightTimeout.TotalSeconds:0.##}s)";
 Console.WriteLine($"[silo] treeId={treeId} walTable={walTable} tcpPort={tcpPort} batch={batchSize} flushMs={flushMs} flushConcurrency={flushConcurrency} walPartitions={walPartitions} walMaxPending={walMaxPending} walAppendCoalescing={walAppendCoalescing} walReplayQueueDepth={walReplayQueueDepth} shardCountOverride={shardCountOverride} pipelinePhase2={pipelinePhase2} eliminateCandidateRow={eliminateCandidateRow} phase2CoalescingMs={phaseTwoCoalescingMs} walNetworkTimeoutSec={walNetworkTimeoutSec} walPhase2CommitTimeout={walPhase2CommitTimeoutBanner} walAppendDispatchTimeout={walAppendDispatchTimeoutBanner} walFlushPreflightTimeout={walFlushPreflightTimeoutBanner} totalDurationSec={totalDurationSec} responseTimeoutSec={responseTimeoutSec} clustering={clusteringMode} ingestMode={ingestMode} siloClusterPort={siloClusterPort} gatewayPort={gatewayPort} leafStorageKind={leafStorageKind} leafStorageTable={leafStorageTable} leafStorageNumGrains={leafStorageNumGrains} workloadMode={BenchWorkloadMetadata.FormatWorkloadMode(workloadMode)} atomicBatchSize={atomicBatchSize} preseedKeyCount={preseedKeyCount} preseedWillFire={preseedWillFire} walAccounts={walAccounts} walAccountsRequested={walAccountsRequested} walExtraAccounts={walExtraAccountUris.Length} walMergeConcurrentDispatches={walMergeConcurrentDispatches}");
 Console.WriteLine($"[silo] auth={(string.IsNullOrEmpty(storageConn) ? $"managed-identity {storageUri}" : "connection-string")}");
+Console.WriteLine($"[silo] asyncLeafSplitCompletion={asyncLeafSplitCompletion}");
 Console.WriteLine(BenchHostIdentity.Describe("silo"));
 // F-086: echo the saturation knobs so the cohort log shows the exact
 // values the TCP-read gating + the silo's sampler use. A "default"
@@ -617,6 +632,8 @@ builder.Logging.AddFilter("Orleans.Runtime.Placement.PlacementService", LogLevel
 
 builder.Services.AddHostedService<TcpIngestService>();
 builder.Services.AddHostedService<VehicleFleetSimulator.AzureThroughput.Silo.PhaseADiagnosticReporter>();
+// Issue #6902: opt-in cumulative dump of every lattice counter (BENCH_METRICS_DUMP_SEC).
+builder.Services.AddHostedService<VehicleFleetSimulator.AzureThroughput.Silo.LatticeCounterDumpReporter>();
 // F-086: register the per-silo saturation-transition logger so each
 // transition lands a [silo:saturation] line on stdout. Pure
 // observability: the TCP-read loop in TcpIngestService consumes the
@@ -863,6 +880,9 @@ builder.UseOrleans(silo =>
         // a wide fan-out of single-entry leaf slices stops serialising
         // the partition behind one provider round trip (#3408).
         o.WalBatchedSingleEntryAppends = walBatchedSingleEntryAppends;
+        // #5847: a point write's leaf division off its latency under
+        // concurrent load; 0 is the inline control arm.
+        o.AsyncLeafSplitCompletion = asyncLeafSplitCompletion;
         // Shares an admission slot and a grain call among a silo's concurrent
         // dispatches to one partition once every slot is in use, so per-leaf
         // slices stop holding a slot each (set-many multi-silo scaling).

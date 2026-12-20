@@ -271,6 +271,53 @@ public class LatticeOptions
     public long MaxLeafBytes { get; set; } = DefaultMaxLeafBytes;
 
     /// <summary>
+    /// Whether a point write that leaves a leaf over capacity (<c>MaxLeafKeys</c>
+    /// or <see cref="MaxLeafBytes"/>) under concurrent load is acknowledged before
+    /// the leaf divides (default <see langword="true"/>; issue #5847).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A division captures the write-ahead log's heads, drains the commits
+    /// admitted before them, persists its intent, opens the new sibling's
+    /// hand-off marker, transfers the upper half of the rows and closes the
+    /// marker - several storage round trips. Run inline, all of them land on the
+    /// latency of the one write that happened to tip the leaf over, which is
+    /// what lifts insert p99 on a growing tree.
+    /// </para>
+    /// <para>
+    /// When <see langword="true"/>, a point write that does so offers the
+    /// division to its shard root; a batch write still divides inline, since a
+    /// pending division holds serial operations off and a batch write never did.
+    /// If the shard root has
+    /// another write in flight it takes the
+    /// division, and the write is acknowledged at once; the shard root then has
+    /// the leaf divide and links the new sibling, exactly as it links a division
+    /// a write returns. Every serial operation on that shard root - reads, scans,
+    /// counts, statistics and every topology change - waits for the pending
+    /// division as it waited for the write that divided inline, so nothing a
+    /// client observes through the tree changes. A lone writer, or a write while
+    /// a serial operation or a deactivation is in progress, still divides inline.
+    /// One division is in flight per leaf at a time; further over-capacity writes
+    /// while it runs return at once. A division that declines to start (commits
+    /// admitted before the heads did not drain, or another turn holds the split
+    /// gate) or that the shard root loses is re-requested by the leaf after a
+    /// short back-off, and a leaf that activates with a division it had not
+    /// finished or linked requests it too, so the division completes with no
+    /// further write.
+    /// </para>
+    /// <para>
+    /// Set to <see langword="false"/> to divide inside the triggering write
+    /// always, as before. A leaf that cannot schedule a turn of its own (no grain
+    /// runtime), or whose shard root predates this option during a rolling
+    /// upgrade, always divides inline.
+    /// </para>
+    /// </remarks>
+    public bool AsyncLeafSplitCompletion { get; set; } = DefaultAsyncLeafSplitCompletion;
+
+    /// <summary>Default value for <see cref="AsyncLeafSplitCompletion"/> (<see langword="true"/>).</summary>
+    public const bool DefaultAsyncLeafSplitCompletion = true;
+
+    /// <summary>
     /// Minimum interval between consecutive out-of-cycle compaction passes
     /// for the same <c>(treeId, shardIndex)</c> when triggered by
     /// <see cref="MinTombstoneRatioForCompaction"/> or

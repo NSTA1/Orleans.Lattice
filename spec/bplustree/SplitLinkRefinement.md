@@ -12,6 +12,21 @@ root persisted the link intent, afterwards. A root-only crash in that window lef
 populated, chained sibling no parent routed to. The model specifies the fixed
 ordering, with a durable marker on the donor.
 
+Issue #5847 takes a division off the latency of the write that made it due under
+concurrent load (`LatticeOptions.AsyncLeafSplitCompletion`, on by default; the
+`AsyncCompletion` constant). A point write that leaves a leaf over capacity offers the
+division to its shard root (`BPlusLeafGrain.TryRequestDivisionAsync`, calling
+`ShardRootGrain.RequestLeafDivisionAsync`). The root takes it only while it has
+another write in flight (`ShardRootGrain.ShouldDeferLeafDivision`); the write is
+then acknowledged and the root has the leaf divide and links the result
+(`ShardRootGrain.RunLeafDivisionAsync`), holding it as it holds one a write
+returns. A lone writer's offer is declined and that write divides inline, as
+before. So in the base configuration a division starts either inside a write,
+which is not fair, or on the root's drive, which is, and `SplitCompletesWithoutWrite`
+states that a division the root has taken completes and links with no further
+write. The `Inline` variant (`SplitLink.Inline.cfg`) checks every division run
+inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
+
 ## Variable mapping
 
 | Spec variable | Protocol role | Code counterpart |
@@ -20,10 +35,11 @@ ordering, with a durable marker on the donor.
 | `acked` | Acknowledged writes | Writes whose `BPlusLeafGrain.SetAsync` completed. |
 | `phase` | The donor's split progress | `LeafNodeState.SplitInFlight` and the split fields: `"idle"`, `"intent"` (split recorded), `"moving"` (sibling chained, rows transferring) and `"done"` (`SplitInFlight` cleared). |
 | `born`, `chained` | The sibling exists, and the donor's next-sibling link names it | The sibling leaf's first persist and the donor's `NextSibling` update inside `BPlusLeafGrain.CompleteSplitAsync`. |
-| `held` | The shard root holds the split result in memory | The `SplitResult` returned to `ShardRootGrain.LinkSplitLockedAsync`; lost when the root activation is lost. |
+| `held` | The shard root holds the split result in memory | The `SplitResult` that reaches `ShardRootGrain.LinkSplitLockedAsync`: returned up the triggering write when the division runs inline, or returned to `ShardRootGrain.RunLeafDivisionAsync` when the root drives it. Lost when the root activation is lost. |
 | `pending` | A durable link intent at the root | The `PendingChildLink` the root persists in `ShardRootGrain.RecordPendingChildLinksAsync`. |
 | `linked` | The parent routes to the sibling | The parent's child list after the link is applied. |
 | `marker` | The donor's durable unacknowledged-split marker | `LeafNodeState.UnlinkedSplitSiblingId` and `UnlinkedSplitKey`. |
+| `drive` | The shard root has taken the division and has not yet finished with it | `BPlusLeafGrain._divisionRequested`, with the leaf's armed watchdog (`BPlusLeafGrain._divisionWatchdog`), and the root's registration (`ShardRootGrain._leafDivisions`). Always false when `AsyncCompletion` is false. |
 | `crashes` | Environment budget | A modelling device only. |
 
 ## Action mapping
@@ -31,15 +47,18 @@ ordering, with a durable marker on the donor.
 | Spec action | Protocol step | Code counterpart | Detector |
 |-------------|---------------|------------------|----------|
 | `Write(k)` | A write is acknowledged and lands on the donor, or on the sibling once linked | `BPlusLeafGrain.SetAsync` routed by the parent. | Yes: `BPlusLeafGrainTests.Recovery_applies_write_locally_when_key_below_split_key` and `BPlusLeafGrainTests.Recovery_forwards_write_to_sibling_when_key_at_or_above_split_key`. |
-| `SplitIntent` | The donor records the split | `BPlusLeafGrain.SplitAsync` sets `SplitInFlight`. | Yes: `BPlusLeafGrainTests.SetAsync_returns_split_result_when_state_has_in_progress_split`. |
+| `Request` | The shard root takes a division (asynchronous completion only): from a write under concurrent load, the donor's re-request after a back-off, or an activation that found durable split state | `ShardRootGrain.RequestLeafDivisionAsync`, reached from the over-capacity tail of the point-write path (`BPlusLeafGrain.SplitOrRequestCompletionAsync` through `BPlusLeafGrain.TryRequestDivisionAsync`; batch and merge writes divide inline), from `BPlusLeafGrain.RunDivisionWatchdogAsync` and from `BPlusLeafGrain.RequestDivisionOnActivation`. A write's offer is taken only under `ShardRootGrain.ShouldDeferLeafDivision`; declined, the write divides inline and no request is outstanding. One request is outstanding per leaf. | Yes: `BPlusLeafGrainTests.SetAsync_over_capacity_registers_the_division_with_the_shard_root_and_does_not_divide`, `BPlusLeafGrainTests.SetManyAsync_over_capacity_divides_inline_without_offering_the_division`, `BPlusLeafGrainTests.SetAsync_while_a_division_is_requested_does_not_request_it_again`, `BPlusLeafGrainTests.SetAsync_divides_inline_when_the_shard_root_declines_the_division`, `BPlusLeafGrainTests.OnActivateAsync_with_an_unlinked_division_requests_it_of_the_shard_root_with_no_write` and `LeafSplitPointReadWindowIntegrationTests.A_lone_writer_divides_inline_with_asynchronous_completion_on`. |
+| `NothingToDo` | The root's drive finds the leaf back under capacity and nothing to link, and the request is retired | `BPlusLeafGrain.CompleteRequestedDivisionAsync` returning nothing with no division work left, which clears the request (`BPlusLeafGrain.ClearDivisionRequest`) and ends `ShardRootGrain.RunLeafDivisionAsync`. | Yes: `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_divides_the_leaf_and_returns_the_division_for_the_shard_root_to_link`. |
+| `Decline` | The root's drive finds the donor declining to start the division (the #5706 drain, or a contended split gate) and the request is kept | `BPlusLeafGrain.CompleteRequestedDivisionAsync` returning nothing with division work left, which keeps the request; `BPlusLeafGrain.RunDivisionWatchdogAsync` re-requests it after a back-off. | Yes: `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_that_declines_keeps_the_request_and_the_watchdog_re_requests_it`. |
+| `SplitIntent` | The donor records the split | `BPlusLeafGrain.SplitAsync` sets `SplitInFlight`, reached inside a write (`BPlusLeafGrain.SplitIfNeededUnderGateAsync`) or on the root's drive (`BPlusLeafGrain.CompleteRequestedDivisionAsync`). | Yes: `BPlusLeafGrainTests.SetAsync_returns_split_result_when_state_has_in_progress_split` and `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_divides_the_leaf_and_returns_the_division_for_the_shard_root_to_link`. |
 | `Birth` | The sibling is persisted | `BPlusLeafGrain.CompleteSplitAsync` creates the sibling. | Yes: `BPlusLeafGrainTests.Recovery_reuses_persisted_sibling_id` and `BPlusLeafGrainTests.Split_stamps_sibling_key_range_with_split_key_and_inherited_high`. |
 | `Chain` | The donor's next-sibling link names the sibling | `BPlusLeafGrain.CompleteSplitAsync` narrows the donor. | Yes: `BPlusLeafGrainTests.Split_recovery_sets_new_sibling_PrevSibling_to_this_leaf` and `BPlusLeafGrainTests.Split_recovery_updates_old_next_PrevSibling_to_new_sibling`. |
 | `MoveRow(k)` | Rows at or above the split key move to the sibling | `BPlusLeafGrain.CompleteSplitAsync` row transfer. | Yes: `BPlusLeafGrainTests.Recovery_trims_entries_from_original_leaf` and `BPlusLeafGrainTests.Recovery_preserves_tombstones_in_right_half`. |
-| `FinishSplit` | The donor clears `SplitInFlight`, sets the marker and returns the result | `BPlusLeafGrain.CompleteSplitAsync` persists `UnlinkedSplitSiblingId` before returning, and names itself in `SplitResult.Donor`. | Yes: `BPlusLeafGrainTests.Completed_split_result_names_its_donor_for_the_acknowledgement` and `BPlusLeafGrainTests.Set_after_a_lost_split_result_resurfaces_the_unlinked_sibling`. |
+| `FinishSplit` | The donor clears `SplitInFlight`, sets the marker and returns the result to the root that drove it | `BPlusLeafGrain.CompleteSplitAsync` persists `UnlinkedSplitSiblingId` before returning, and names itself in `SplitResult.Donor`. The result goes up the write to the root inline, or back to `ShardRootGrain.RunLeafDivisionAsync` when the root drives the division; either way the root holds it (`held`). | Yes: `BPlusLeafGrainTests.Completed_split_result_names_its_donor_for_the_acknowledgement`, `BPlusLeafGrainTests.Set_after_a_lost_split_result_resurfaces_the_unlinked_sibling` and `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_divides_the_leaf_and_returns_the_division_for_the_shard_root_to_link`. |
 | `RecordPending` | The root persists the link intent | `ShardRootGrain.RecordPendingChildLinksAsync`. | Yes: `ShardRootGrainSplitLinkTests.The_link_intent_is_persisted_before_the_parent_is_asked_to_accept`. |
 | `Acknowledge` | The root retires the donor's marker once the intent is durable | `ShardRootGrain.AcknowledgeRecordedSplitsAsync` calls `IBPlusLeafGrain.AcknowledgeSplitLinkRecordedAsync`, best effort, after the intent is recorded. | Yes: `ShardRootGrainSplitLinkTests.A_recorded_leaf_split_acknowledges_the_link_to_its_donor`, `ShardRootGrainSplitLinkTests.A_failed_acknowledgement_does_not_fail_the_write` and `BPlusLeafGrainTests.Acknowledging_the_recorded_link_retires_the_marker_so_later_writes_do_not_resurface`. |
-| `Resurface` | A donor recovery entry point hands a still-marked result back to the root | `BPlusLeafGrain.NeedsSplitRecovery` and `UnlinkedSplitResult`, used by the recovery guards. | Yes: `BPlusLeafGrainTests.Set_after_a_lost_split_result_resurfaces_the_unlinked_sibling` and `BPlusLeafGrainTests.Acknowledging_a_different_sibling_keeps_the_marker`. |
-| `Link` | The root applies the link to the parent | `ShardRootGrain.LinkSplitLockedAsync`; re-applying a result is idempotent (`AcceptSplitCoreAsync`). | Yes: `ShardRootGrainSplitLinkTests.A_leaf_split_is_linked_under_the_parent_a_fresh_descent_finds`. |
+| `Resurface` | A still-marked result is handed back to the root | `BPlusLeafGrain.NeedsSplitRecovery` and `UnlinkedSplitResult`: a later call's recovery guard hands it back, or, while the root drives the division, its next pass does (`BPlusLeafGrain.CompleteRequestedDivisionAsync`), and a write leaves it to that pass (`BPlusLeafGrain.RecoverSplitForWriteAsync`). | Yes: `BPlusLeafGrainTests.Set_after_a_lost_split_result_resurfaces_the_unlinked_sibling`, `BPlusLeafGrainTests.Acknowledging_a_different_sibling_keeps_the_marker`, `BPlusLeafGrainTests.SetAsync_leaves_an_unlinked_division_the_shard_root_is_driving_to_the_shard_root` and `BPlusLeafGrainTests.OnActivateAsync_with_an_unlinked_division_requests_it_of_the_shard_root_with_no_write`. |
+| `Link` | The root applies the link to the parent | `ShardRootGrain.LinkSplitLockedAsync`; re-applying a result is idempotent (`AcceptSplitCoreAsync`). A root-driven division reaches it through `ShardRootGrain.PromoteRootAsync` from `ShardRootGrain.RunLeafDivisionAsync`. | Yes: `ShardRootGrainSplitLinkTests.A_leaf_split_is_linked_under_the_parent_a_fresh_descent_finds` and `LeafSplitPointReadWindowIntegrationTests.Point_reads_while_a_division_is_held_return_every_acknowledged_value`. |
 | `Crash` | The root loses its in-memory result | Loss of the `ShardRootGrain` activation. | Yes: `ShardRootGrainSplitLinkTests.A_link_that_faults_stays_recorded_and_the_next_operation_redelivers_it` and `BPlusLeafGrainTests.Set_after_a_lost_split_result_resurfaces_the_unlinked_sibling`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock | Not applicable: a modelling device with no production step. | Not applicable |
 
@@ -54,6 +73,7 @@ ordering, with a durable marker on the donor.
 | `ChainedImpliesBorn` | The donor never chains to a sibling that does not exist. | Yes: `BPlusLeafGrainTests.Split_recovery_sets_new_sibling_PrevSibling_to_this_leaf`. |
 | `BornImpliesIntent` | A sibling is born only for a recorded split. | Yes: `BPlusLeafGrainTests.Recovery_reuses_persisted_sibling_id`. |
 | `SplitEventuallyLinked` | A completed split is eventually linked into the parent, whatever the root loses. | Yes: `BPlusLeafGrainTests.Set_after_a_lost_split_result_resurfaces_the_unlinked_sibling` and `ShardRootGrainSplitLinkTests.A_recorded_leaf_split_acknowledges_the_link_to_its_donor`. |
+| `SplitCompletesWithoutWrite` | A division the shard root has taken completes and is linked with no further write: the root's drive starts it, the leaf re-requests a decline or a lost division after a back-off, and an activation requests an unfinished division. | Yes: `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_that_declines_keeps_the_request_and_the_watchdog_re_requests_it`, `BPlusLeafGrainTests.OnActivateAsync_with_an_unlinked_division_requests_it_of_the_shard_root_with_no_write` and `LeafSplitPointReadWindowIntegrationTests.Point_reads_while_a_division_is_held_return_every_acknowledged_value`. |
 
 ## Excluded properties
 
@@ -67,6 +87,10 @@ ordering, with a durable marker on the donor.
 | Mutation | Behaviour it reproduced | Issue | Detectors |
 |----------|-------------------------|-------|-----------|
 | `LinkObligationDurableNoMarker` | The donor completes a split with no durable record, so a root crash strands the sibling. | #4795 | `BPlusLeafGrainTests.Set_after_a_lost_split_result_resurfaces_the_unlinked_sibling`, proven red with the marker disabled. |
+| `SplitCompletesWithoutWriteLeftToNextWrite` | A division the root has taken is started only by a later write, which may never come. | #5847 | `BPlusLeafGrainTests.SetAsync_over_capacity_registers_the_division_with_the_shard_root_and_does_not_divide`, proven red with the write never offering its division. |
+| `SplitCompletesWithoutWriteDeclineDropped` | A division the donor declines to start is dropped instead of re-requested. | #5847 | `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_that_declines_keeps_the_request_and_the_watchdog_re_requests_it`, proven red with the watchdog's re-arm removed. |
+| `SplitCompletesWithoutWriteNothingToDoWithRows` | A pass treats a leaf that still holds rows to divide as having nothing to do and retires the request. | #5847 | `BPlusLeafGrainTests.CompleteRequestedDivisionAsync_that_declines_keeps_the_request_and_the_watchdog_re_requests_it`, proven red with the watchdog's re-arm removed. |
+| `BornImpliesIntentRequestRestartsDivision` | Single-flight lost: a request made while a division is outstanding starts it afresh. | #5847 | `BPlusLeafGrainTests.SetAsync_while_a_division_is_requested_does_not_request_it_again`, proven red with the single-flight check removed. |
 
 ## Deliberate abstraction gaps
 
@@ -82,3 +106,26 @@ ordering, with a durable marker on the donor.
   re-surfaced result being applied again.
   No production symbol: the gap is a modelling abstraction with no single
   production owner.
+- **Why a division is deferred.** The model leaves the choice between an inline and
+  a root-driven start nondeterministic. Production takes a write's division off
+  the write only while the shard root has another write in flight, and divides
+  inline when it has none, while a serial operation is active or while a
+  deactivation is pending. A batch or merge write never offers its division: it
+  divides inline, because a pending division holds serial operations off and a
+  batch write never did. Pinned by
+  `LeafSplitPointReadWindowIntegrationTests.A_lone_writer_divides_inline_with_asynchronous_completion_on`
+  `BPlusLeafGrainTests.SetAsync_divides_inline_when_the_shard_root_declines_the_division`
+  and `BPlusLeafGrainTests.SetManyAsync_over_capacity_divides_inline_without_offering_the_division`.
+  Production symbols: `ShardRootGrain.ShouldDeferLeafDivision`, `BPlusLeafGrain.TryRequestDivisionAsync`, `BPlusLeafGrain.SplitOrRequestCompletionAsync`.
+- **Reads, scans and topology operations during a division.** The model routes a
+  key to the donor or the sibling by the link state alone and has no read or
+  topology action. In production the parent still routes a moved key to the donor
+  until the link, and the donor no longer holds it. Inline, the shard root's write
+  turn carrying the division held every serial operation off until it finished;
+  a root-driven division is counted against serial operations in the same way, so
+  reads, scans, counts, statistics and every topology change wait for it as they
+  waited for that write. Pinned by
+  `LeafSplitPointReadWindowIntegrationTests.Point_reads_while_a_division_is_held_return_every_acknowledged_value`
+  and
+  `LeafSplitPointReadWindowIntegrationTests.Conditional_writes_while_a_division_is_held_decide_against_the_moved_value`.
+  Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`, `ShardRootGrain.RunLeafDivisionAsync`.

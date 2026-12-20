@@ -1,0 +1,13 @@
+{
+  "mutations": "mutations-reuse",
+  "refinement": "RefinementReuse.md",
+  "nonBehaviouralActions": ["Stutter"],
+  "counts": {
+    "invariants": 4,
+    "properties": 0,
+    "actions": 6,
+    "mutations": 9,
+    "behaviourRows": 8,
+    "distinctStates": 151
+  }
+}

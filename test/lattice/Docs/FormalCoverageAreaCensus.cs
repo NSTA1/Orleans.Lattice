@@ -80,7 +80,7 @@ internal static class FormalCoverageAreaCensus
             ["Shard ownership"] =
             [
                 "ShardOwnership", "ShardOwnershipCrdt", "ShardOwnershipCutover", "ShardOwnershipFold",
-                "ShardOwnershipRetention",
+                "ShardOwnershipRetention", "ShardOwnershipReuse",
             ],
             ["Cross-cluster atomic visibility"] = ["AtomicCommitCrossCluster"],
             ["Replication convergence"] =

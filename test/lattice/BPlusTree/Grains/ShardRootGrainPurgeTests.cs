@@ -140,7 +140,7 @@ public sealed partial class ShardRootGrainPurgeTests
     {
         public PurgeHarness(bool resolveLeafGrainType = false)
         {
-            var context = Substitute.For<IGrainContext>();
+            var context = Context;
             context.GrainId.Returns(GrainId.Create("shard", ShardKey));
 
             if (resolveLeafGrainType)
@@ -167,6 +167,9 @@ public sealed partial class ShardRootGrainPurgeTests
         }
 
         private const string LeafGrainType = "leaf";
+
+        /// <summary>The shard root's grain context; its activation services resolve the grain's optional seams.</summary>
+        public IGrainContext Context { get; } = Substitute.For<IGrainContext>();
 
         public IGrainFactory Factory { get; } = Substitute.For<IGrainFactory>();
 

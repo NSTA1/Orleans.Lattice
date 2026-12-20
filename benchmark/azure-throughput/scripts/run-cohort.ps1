@@ -25,6 +25,10 @@
 	reaches zero, so a generous cap costs nothing for a cohort that drains
 	quickly; it only matters as a ceiling for the rare straggler. Default
 	60. Set 0 to skip the wait.
+.PARAMETER KeyGrowth
+	Sets BENCH_KEY_GROWTH=1 on the producer: a fresh key per vehicle per tick
+	instead of overwriting the vehicle's one key, so the tree grows for the
+	whole run and its leaves keep dividing (the insert-heavy, split-heavy shape).
 .PARAMETER CaptureCounters
 	Diagnostic only. Attach dotnet-counters to the silo process for the
 	duration of the cohort and record System.Runtime + System.Net.Http
@@ -47,6 +51,7 @@ param(
 	[string] $ParametersFile,
 	[string] $NamePrefix,
 	[int] $QuiesceTimeoutSec = 60,
+	[switch] $KeyGrowth,
 	[switch] $CaptureCounters
 )
 
@@ -180,7 +185,8 @@ $prodEnvLines = @(
 	"[Service]",
 	"Environment=BENCH_VEHICLE_COUNT=$Vehicles",
 	"Environment=BENCH_TICK_HZ=$TickHz",
-	"Environment=BENCH_DURATION_SEC=$DurationSec"
+	"Environment=BENCH_DURATION_SEC=$DurationSec",
+	"Environment=BENCH_KEY_GROWTH=$(if ($KeyGrowth) { '1' } else { '0' })"
 )
 
 # lattice-silo.service SIGKILLs the silo TimeoutStopSec=30 s after the stop

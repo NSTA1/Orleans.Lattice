@@ -1,0 +1,15 @@
+# Pairs with UniqueOwner. A lineage move rewrites the row without the
+# re-creation mark, so its routers stop stamping and the shards stop checking,
+# serving the purged tree's routers again.
+MODULE: UniqueOwnerReuseLineageMoveDropsMark
+TARGET: UniqueOwner
+CLASS: Invariant
+SUMMARY: a lineage move drops the row's re-creation mark
+PERTURBS: LineageMove
+
+--- FIND
+    /\ reg' = [reg EXCEPT !.lin = nextLin]
+--- REPLACE
+\* MUTATION: the mark is dropped.
+    /\ reg' = [reg EXCEPT !.lin = nextLin, !.flag = FALSE]
+--- END

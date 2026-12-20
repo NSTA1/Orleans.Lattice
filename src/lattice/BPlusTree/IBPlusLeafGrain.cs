@@ -723,6 +723,26 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     Task AcknowledgeSplitLinkRecordedAsync(GrainId siblingId);
 
     /// <summary>
+    /// Completes one division of this leaf that its shard root has taken and is
+    /// now driving (issue #5847; see
+    /// <see cref="IShardRootGrain.RequestLeafDivisionAsync"/>). Resumes an
+    /// interrupted division, hands back one completed but not yet linked, or
+    /// divides the leaf when it is over capacity, and returns the
+    /// <see cref="SplitResult"/> for the shard root to link, exactly as a write
+    /// returns one. Returns <see langword="null"/> when there is nothing to do or
+    /// the division declined to start; in the second case the leaf keeps the
+    /// request and re-requests it after a back-off.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/>, like the rest of
+    /// the leaf mutation surface: the division waits for the commits admitted
+    /// before it, including the write that requested it, and must not queue
+    /// behind them.
+    /// </remarks>
+    [AlwaysInterleave]
+    Task<SplitResult?> CompleteRequestedDivisionAsync();
+
+    /// <summary>
     /// Stores a grain reference to the parent internal node so this leaf
     /// can propagate its <see cref="ChildDigestSnapshot"/> upward when
     /// its projection digest changes. Called once by the shard root

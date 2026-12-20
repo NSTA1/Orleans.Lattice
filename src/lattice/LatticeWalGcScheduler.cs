@@ -92,9 +92,29 @@ internal sealed class LatticeWalGcScheduler(
     [FromKeyedServices(LatticeOptions.StorageProviderName)] IGrainStorage? leafStateStorage = null,
     BPlusTree.Grains.ILeafCursorReporter? cursorReporter = null,
     BPlusTree.LatticeOptionsResolver? optionsResolver = null,
-    IWalOrphanPinSweepCoordinator? orphanSweepCoordinator = null) : BackgroundService, IWalOrphanPinSweepRunner
+    IWalOrphanPinSweepCoordinator? orphanSweepCoordinator = null,
+    ILoggerFactory? loggerFactory = null) : BackgroundService, IWalOrphanPinSweepRunner
 {
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
+    /// <summary>
+    /// The log category of the per-sweep floor-holder classification line, a
+    /// child of this scheduler's own category. That line is a sampled diagnostic
+    /// written on every sweep of a tree whose floor is held, healthy or not, so a
+    /// host that wants it quiet can raise this category alone and keep the
+    /// scheduler's state-change lines (repair episodes, unblocked trees, retired
+    /// orphan pins). A filter on the parent category still covers it.
+    /// </summary>
+    internal const string FloorHolderClassificationLogCategory =
+        "Orleans.Lattice.LatticeWalGcScheduler.FloorHolderClassification";
+
+    /// <summary>
+    /// The logger for <see cref="FloorHolderClassificationLogCategory"/>. Without a
+    /// logger factory (a test constructing the scheduler directly) it is the
+    /// scheduler's own logger.
+    /// </summary>
+    private readonly ILogger _floorHolderClassificationLogger =
+        loggerFactory?.CreateLogger(FloorHolderClassificationLogCategory) ?? logger;
 
     /// <summary>
     /// Longest delay <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/>
@@ -8325,7 +8345,7 @@ internal sealed class LatticeWalGcScheduler(
                 // can see that it is reading a sample and how large the pool it
                 // was drawn from actually is.
                 logged++;
-                logger.LogInformation(
+                _floorHolderClassificationLogger.LogInformation(
                     "WAL GC classified floor-holding pin {Consumer} on tree {Tree} partition {Partition} as {PinState} at offset {PinOffset} (partition offset floor {OffsetFloor}, durable checkpoint {DurableCheckpoint}), from a sample of {Sampled} taken over {Population} durable pins. No floor-blocked report named a blocker on this tree, so this is the only signal naming what holds its WAL floor. The published pin is min(checkpoint, covered): a durable checkpoint EQUAL to the pin offset means the checkpoint is the binding term and is not advancing, while one far ABOVE it means coverage is the binding term and is not restamping - opposite faults with opposite remedies, which the pin offset alone cannot separate. A null checkpoint means none was read (unreadable, absent, or orphaned); coverage is per-activation state no storage read can reach, so it is deliberately not reported here. Diagnostic, except that a usable, durably-checkpointed pin sitting on the partition offset floor is driven for liveness (issue #3178), as are pins ABOVE it once that partition's floor holder has been admitted on the same sweep and within the partition's remedy candidate budget (issue #3310) - it does not change what the pass may trim.",
                     consumerId,
                     treeId,

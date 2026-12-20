@@ -1,0 +1,18 @@
+# Pairs with SeededInMap. A refused call seeds its shard before the check, so a
+# router holding a map the re-created tree does not use leaves a root on a shard
+# its map never names.
+MODULE: SeededInMapRefusedCallSeeds
+TARGET: SeededInMap
+CLASS: Invariant
+SUMMARY: a refused routed call seeds its shard before it is refused
+PERTURBS: Refuse
+
+--- FIND
+    /\ Refused(p, s)
+    /\ UNCHANGED vars
+--- REPLACE
+\* MUTATION: the shard is seeded before the refusal.
+    /\ Refused(p, s)
+    /\ seeded' = [seeded EXCEPT ![s] = TRUE]
+    /\ UNCHANGED <<reg, nextLin, purgedRecord, inc, data, acked, published>>
+--- END

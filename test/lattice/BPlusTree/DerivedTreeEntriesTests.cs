@@ -63,6 +63,9 @@ public sealed class DerivedTreeEntriesTests
         nameof(TreeRegistryEntry.RestoreRevertPhysicalTreeId),
         nameof(TreeRegistryEntry.RestoreCommittedAtUtc),
         nameof(TreeRegistryEntry.RestoreFinal),
+        // Identity of one registration of an id, as Lineage is (#6903): a derived
+        // copy is a fresh registration of another id, reached only through an alias.
+        nameof(TreeRegistryEntry.RecreatedAfterPurge),
     ];
 
     private static TreeRegistryEntry WithEveryOverride() => new()

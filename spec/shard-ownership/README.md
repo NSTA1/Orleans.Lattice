@@ -11,7 +11,7 @@ and the transaction registry retires what it knows. It is the deliverable of
 It is one area indexed in [`spec/README.md`](../README.md), which describes the
 layout every module follows, how to run TLC and why TLC runs in CI. This README
 covers only what is particular to shard ownership. The area is specified by
-five modules. Its core is **two modules**, and the seam between them is part of
+six modules. Its core is **two modules**, and the seam between them is part of
 what this README documents. A third, `ShardOwnershipCrdt`, checks the same
 ownership moves for a CRDT-mode key, whose copies must be joined rather than
 overwritten (see
@@ -21,7 +21,10 @@ and its revert, the alias move the other modules do not make (see
 [`RefinementCutover.md`](RefinementCutover.md)). A fifth, `ShardOwnershipFold`,
 checks a slot that a shard fold returns to the shard an earlier split took it
 from, and that the fold of an aliased tree commits onto the logical tree's row
-(see [`RefinementFold.md`](RefinementFold.md)).
+(see [`RefinementFold.md`](RefinementFold.md)). A sixth, `ShardOwnershipReuse`,
+checks the reuse of a purged tree's id against routers that still hold the
+purged tree's map, or the default map they resolved while the id had no row
+(see [`RefinementReuse.md`](RefinementReuse.md)).
 
 ## Files
 
@@ -52,6 +55,11 @@ from, and that the fold of an aliased tree commits onto the logical tree's row
 | [`ShardOwnershipFold.manifest.json`](ShardOwnershipFold.manifest.json) | Its manifest. |
 | [`mutations-fold/`](mutations-fold/) | Its mutation catalogue. |
 | [`RefinementFold.md`](RefinementFold.md) | Its refinement note. |
+| [`ShardOwnershipReuse.tla`](ShardOwnershipReuse.tla) | Reuse: a purged tree's id registered again under another map, the re-created tree's shards recording its incarnation, and routers holding any pair the registry ever published, the purged tree's and the no-row default included. |
+| [`ShardOwnershipReuse.cfg`](ShardOwnershipReuse.cfg) | Its TLC model. |
+| [`ShardOwnershipReuse.manifest.json`](ShardOwnershipReuse.manifest.json) | Its manifest. |
+| [`mutations-reuse/`](mutations-reuse/) | Its mutation catalogue. |
+| [`RefinementReuse.md`](RefinementReuse.md) | Its refinement note. |
 | `README.md` | This file. |
 
 ## Two modules and the seam between them
@@ -275,8 +283,8 @@ them with their issues.
 | Property | Kind | Module | Meaning |
 |----------|------|--------|---------|
 | `TypeOK` | invariant | all | State stays well-typed. |
-| `UniqueOwner` | invariant | ownership, fold | Every routing pair any router may hold is refused for a key or reaches that key's one owner. |
-| `NoKeyLost` | invariant | both, fold | The owner holds every value acknowledged to a writer (or, under retention, the gate declines to answer). |
+| `UniqueOwner` | invariant | ownership, fold, reuse | Every routing pair any router may hold is refused for a key or reaches that key's one owner. |
+| `NoKeyLost` | invariant | both, fold, reuse | The owner holds every value acknowledged to a writer (or, under retention, the gate declines to answer). |
 | `NoResurrection` | invariant | both, fold | No read through any pair returns a value older than one already acknowledged. |
 | `SagaBatchOnOneCopy` | invariant | ownership | A committed saga holds buckets only on its bound copy and the copy that copy mirrors into. |
 | `AtomicOnOwner` | invariant | both, fold | Until the later write, a fresh reader sees the batch on both keys or on neither. |
@@ -294,6 +302,7 @@ them with their issues.
 | `CommittedBatchOnBoundCopy` | invariant | cutover | Once committed, a saga holds prepared buckets only on its bound copy: every copy it re-bound away from was discarded. |
 | `SagaSettles` | liveness | cutover | A saga settles however a restore and its revert interleave with it. |
 | `MigrationCompletes` | liveness | fold | A split or a fold that opened its window finishes. |
+| `SeededInMap` | invariant | reuse | No shard outside the registration's map holds a root: a routed call a re-created tree's shard refuses seeds nothing (#6903). |
 
 Every liveness property can fail on a protocol defect under the fairness the
 spec asserts, shown by a mutation that leaves that fairness intact. Many of
@@ -333,7 +342,10 @@ The fold module fixes one copy, the same two shards and keys, one split, one
 fold back with one cancel, one saga, one later write or delete of `k2`, and
 tombstone compaction; `UniqueOwner`, `NoKeyLost`, `NoResurrection`,
 `AtomicOnOwner`, `OwnerMonotonic`, `SagaCompletes` and `RoutingConverges` are
-checked there across the round trip.
+checked there across the round trip. The reuse module fixes one tree id, the
+same two shards and keys, every routing map over them, and three registrations
+or lineage moves: enough for a purge and a re-creation followed by a second one
+or a lineage move.
 
 ## Defects this area found
 
@@ -362,6 +374,7 @@ standing mutation. The refinement notes record which are fixed.
 | #5130 | A fold back onto the shard a split took the slot from dropped its drain over the rows the survivor kept behind its seal, reverting every write and delete made since the split, and revived a key whose delete compaction had reaped (found while extending this area to the fold; fixed, #5131) | `NoKeyLostFoldImportDroppedOverSealedRow`, `NoKeyLostFoldSkipsReapReconciliation` |
 | #6083 | Automatic healing keyed its folds by the physical copy an aliased tree resolves to, so each fold committed onto the copy's own registry row and the logical map kept routing the folded slots to the retired donor (found in a deployment after a shadow-cutover restore, outside this area, which did not then model which row a fold commits onto; fixed) | `UniqueOwnerFoldKeyedByAliasTarget` |
 | #6089 | The #6083 fix committed every fold onto the logical row only, so a router addressed by the alias target's own id - a view maintainer bound to the physical copy - kept routing the folded slots to the retired donor (found in the same deployment; fixed) | `RoutingConvergesFoldSkipsCopyMirror` |
+| #6903 | A router still holding a purged tree's map, or the default map it resolved while the id had no row, had writes acknowledged on shards the re-created tree's map never reads, because reusing the id lifts the purged shards' tombstones (found by an intermittent integration test, outside this area, which did not then model the reuse of a purged id; fixed) | `UniqueOwnerReuseNoIncarnationCheck`, `NoKeyLostReuseShardAdmitsStaleRouter` |
 
 #4445 (a late forwarded orphan read past the terminal) was fixed elsewhere
 (#4461); its mutation is `NoResurrectionLatePrepareActivationMemory`, and the
@@ -378,6 +391,7 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config Shard
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCrdt.cfg ShardOwnershipCrdt.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipCutover.cfg ShardOwnershipCutover.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipFold.cfg ShardOwnershipFold.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipReuse.cfg ShardOwnershipReuse.tla
 ```
 
 `-lncheck final` defers the liveness check to the end of the search, which is
@@ -389,7 +403,7 @@ distinct-state count in [Counts](#counts).
 
 The modules were checked with tla2tools v1.7.4 on a Temurin 17 JDK, liveness
 checked at the end, deadlock checking on, on a 16-core workstation, with two
-TLC workers for `ShardOwnership` and four for the other four (wall clock
+TLC workers for `ShardOwnership` and four for the other five (wall clock
 includes JVM start-up):
 
 ```
@@ -398,6 +412,7 @@ ShardOwnershipRetention: 142,980 distinct states, depth 24, clean, 1 min 18 s
 ShardOwnershipCrdt:        1,573 distinct states, depth 11, clean, 2 s
 ShardOwnershipCutover:     2,088 distinct states, depth 15, clean, 1 s
 ShardOwnershipFold:        4,128 distinct states, depth 23, clean, 3 s
+ShardOwnershipReuse:         151 distinct states, depth 7, clean, 1 s
 ```
 
 The current specifications are model-checked in CI by
@@ -417,3 +432,4 @@ TLC's own state counts.
 | `ShardOwnershipCrdt` | 2 | 0 | 10 | 10 | 10 | 1,573 |
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 6 | 3 | 16 | 20 | 23 | 4,128 |
+| `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |

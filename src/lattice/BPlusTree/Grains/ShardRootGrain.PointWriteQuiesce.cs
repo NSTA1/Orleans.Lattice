@@ -179,8 +179,12 @@ internal sealed partial class ShardRootGrain
     /// <summary>Serial turns active or waiting to run. Exposed for unit tests.</summary>
     internal int SerialTurnsActive => _serialTurnsActive;
 
-    /// <summary>The calls a serial turn waits out before it runs: point writes and counted transaction resolutions.</summary>
-    private bool SerialExcludedCallsInFlight => _interleavedPointWritesInFlight > 0 || _transactionResolutionsInFlight > 0;
+    /// <summary>
+    /// The calls a serial turn waits out before it runs: point writes, counted
+    /// transaction resolutions, and root-driven leaf divisions (issue #5847).
+    /// </summary>
+    private bool SerialExcludedCallsInFlight =>
+        _interleavedPointWritesInFlight > 0 || _transactionResolutionsInFlight > 0 || _leafDivisionsInFlight > 0;
 
     /// <summary>True once this activation has requested its own deactivation. Exposed for unit tests.</summary>
     internal bool DeactivationRequested => _deactivationRequested;
@@ -204,6 +208,7 @@ internal sealed partial class ShardRootGrain
         if (!_deactivationRequested || _deactivationIssued
             || _interleavedPointWritesInFlight != 0
             || _transactionResolutionsHoldingDeactivation != 0
+            || _leafDivisionsInFlight != 0
             || Volatile.Read(ref _interleavedBatchWritesInFlight) != 0)
         {
             return;

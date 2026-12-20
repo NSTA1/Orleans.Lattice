@@ -76,8 +76,12 @@ var tickHz       = ReadInt("BENCH_TICK_HZ", 5);
 var siloHost     = Environment.GetEnvironmentVariable("BENCH_SILO_HOST") ?? "127.0.0.1";
 var siloPort     = ReadInt("BENCH_SILO_PORT", 7000);
 var duration     = ReadIntAllowZero("BENCH_DURATION_SEC", 300);
+// BENCH_KEY_GROWTH=1: a fresh vehicle id (so a fresh key) per vehicle per tick,
+// the tick number in place of the id's fixed second word, so the tree grows for
+// the whole run and its leaves keep dividing. The silo keys on the vehicle id.
+var keyGrowth    = Environment.GetEnvironmentVariable("BENCH_KEY_GROWTH") == "1";
 
-Console.WriteLine($"[producer] vehicles={vehicleCount} tickHz={tickHz} silo={siloHost}:{siloPort} duration={duration}s");
+Console.WriteLine($"[producer] vehicles={vehicleCount} tickHz={tickHz} silo={siloHost}:{siloPort} duration={duration}s keyGrowth={keyGrowth}");
 
 // Generate stable vehicle IDs so restarts produce the same key distribution.
 var vehicles = new Guid[vehicleCount];
@@ -146,6 +150,7 @@ long ticksThisReport = 0;
 
 long totalSent = 0;
 long sentSinceReport = 0;
+long ticksGrown = 0;
 var lastReport = Stopwatch.GetTimestamp();
 
 while (Stopwatch.GetTimestamp() < deadlineTicks)
@@ -165,10 +170,11 @@ while (Stopwatch.GetTimestamp() < deadlineTicks)
     ticksThisReport++;
 
     var innerStart = Stopwatch.GetTimestamp();
+    var growthTick = keyGrowth ? (int)ticksGrown++ : 0;
     for (var i = 0; i < vehicles.Length; i++)
     {
         var ev = new VehicleTelemetryEvent(
-            VehicleId: vehicles[i],
+            VehicleId: keyGrowth ? GrowthVehicleId(i, growthTick) : vehicles[i],
             TimestampUtc: now,
             FromCityId: "A",
             ToCityId: "B",
@@ -573,7 +579,8 @@ static ChannelGenerator CreateChannelGenerator(int vehicleCount, int readKeySpac
         throw new ArgumentException("BENCH_GENERATOR_PARALLELISM must be a non-negative integer (0 = automatic).");
     }
     if (parallelism == 0) parallelism = Environment.ProcessorCount;
-    return new ChannelGenerator(vehicleCount, parallelism, readKeySpace);
+    var keyGrowth = Environment.GetEnvironmentVariable("BENCH_KEY_GROWTH") == "1";
+    return new ChannelGenerator(vehicleCount, parallelism, readKeySpace, keyGrowth);
 }
 
 static async Task RunGeneratorAndDrainAsync(
@@ -831,4 +838,16 @@ static int ReadIntAllowZero(string name, int @default)
 {
     var raw = Environment.GetEnvironmentVariable(name);
     return int.TryParse(raw, out var v) && v >= 0 ? v : @default;
+}
+
+// The vehicle id BENCH_KEY_GROWTH writes for vehicle i on the given tick: the
+// stable id's layout with the tick in the second word, so no two ticks collide.
+static Guid GrowthVehicleId(int vehicle, int tick)
+{
+    Span<byte> bytes = stackalloc byte[16];
+    BitConverter.TryWriteBytes(bytes[..4], vehicle);
+    BitConverter.TryWriteBytes(bytes.Slice(4, 4), tick);
+    BitConverter.TryWriteBytes(bytes.Slice(8, 4), 0xDEADBEEF);
+    BitConverter.TryWriteBytes(bytes.Slice(12, 4), 0xCAFEBABE);
+    return new Guid(bytes);
 }

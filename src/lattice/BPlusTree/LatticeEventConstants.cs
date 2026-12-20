@@ -595,6 +595,21 @@ public static class LatticeEventConstants
     internal const string RoutedPhysicalTreeIdRequestContextKey = "ol.rpt";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key carrying the registry lineage (a boxed
+    /// <see cref="Guid"/>) of the incarnation a <c>LatticeGrain</c> activation
+    /// routed an operation under (issue #6903). Stamped beside
+    /// <see cref="RoutedLogicalTreeIdRequestContextKey"/> only for a tree whose
+    /// registration re-created a purged id
+    /// (<see cref="Orleans.Lattice.BPlusTree.State.TreeRegistryEntry.RecreatedAfterPurge"/>)
+    /// and routed to its own shards, never through an alias. A shard root of such a
+    /// tree refuses a routed call whose stamp differs from the incarnation it was
+    /// seeded under, so a router still holding the purged tree's shard map refreshes
+    /// instead of misplacing the write. Stripped from external client calls with its
+    /// logical companion.
+    /// </summary>
+    internal const string RoutedIncarnationRequestContextKey = "ol.rli";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key that carries the physical tree an
     /// atomic-write saga's prepared writes are bound to (issues #4358, #4369).
     /// The saga stamps it around its prepare dispatch; the routing tier takes it

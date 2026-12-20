@@ -1,0 +1,18 @@
+# Pairs with NoKeyLost. Reproduces production before #6903 was fixed: a shard
+# root of a tree re-created after a purge admits every routed call, so a router
+# still holding the purged tree's map, or the default map it resolved while the
+# id had no row, has a write acknowledged on a shard the new registration's map
+# never reads it from.
+MODULE: NoKeyLostReuseShardAdmitsStaleRouter
+TARGET: NoKeyLost
+CLASS: Invariant
+SUMMARY: reproduces production before #6903 was fixed: the re-created tree's shards admit a router holding another map
+PERTURBS: Write
+
+--- FIND
+    /\ Live
+    /\ ~Refused(p, s)
+--- REPLACE
+\* MUTATION: no routed call is refused.
+    /\ Live
+--- END

@@ -64,11 +64,11 @@ once, either here or in the
 |------|---------|-----------|----------------|----------------|------|
 | Single-cluster atomic commit | 1 | 21 | 17 | 42 | [Verified Atomic-Commit](verified-atomic-commit.md) |
 | WAL durability lifecycle | 9 | 400 | 299 | 532 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
-| Shard ownership | 5 | 126 | 124 | 207 | [Verified Shard Ownership](verified-shard-ownership.md) |
+| Shard ownership | 6 | 135 | 132 | 217 | [Verified Shard Ownership](verified-shard-ownership.md) |
 | Cross-cluster atomic visibility | 1 | 66 | 43 | 150 | [Verified Atomic-Commit: the replicated half](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | 5 | 100 | 82 | 218 | [Replication: formal verification](../lattice.replication/architecture.md#formal-verification) |
 | Backup and restore | 7 | 123 | 122 | 229 | [Verified backup and restore](../lattice.backup/verified-backup.md) |
-| B+ tree topology | 6 | 100 | 140 | 63 | [B+ tree topology](../../spec/bplustree/README.md) |
+| B+ tree topology | 6 | 104 | 144 | 73 | [B+ tree topology](../../spec/bplustree/README.md) |
 | Materialised-view tail and lifecycle | 1 | 22 | 27 | 30 | [Materialised views](../../spec/materialised-views/README.md) |
 | Tree lifecycle composition | 2 | 46 | 66 | 48 | [Resize, reshard and shadow cutover](../../spec/tree-lifecycle/README.md) |
 | Anti-entropy remediation | 1 | 32 | 39 | 60 | [Digest-driven repair](../../spec/anti-entropy/README.md) |
@@ -528,8 +528,10 @@ gaps, states its full scope.
     split took the slot from, with the survivor's sealed rows, their
     last-writer-wins import, reclaim, cancel and retirement; the transaction
     registry's retention, late forwarded prepares and leaf reactivation;
-    CRDT-mode keys across the same moves; and an atomic write bound across a
-    shadow-cutover restore.
+    CRDT-mode keys across the same moves; an atomic write bound across a
+    shadow-cutover restore; and the reuse of a purged tree's id against routers
+    that still hold the purged tree's map or the default map they resolved while
+    the id had no row.
   - **Does not cover:** other alias moves, a fold back whose stamps disagree
     with real time, and any cross-cluster replication of ownership moves.
 - **B+ tree topology** ([`spec/bplustree/`](../../spec/bplustree/README.md)).
