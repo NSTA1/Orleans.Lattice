@@ -2,7 +2,7 @@
 
 Each `.mutation` file here, and in [`../mutations-retention/`](../mutations-retention/),
 [`../mutations-crdt/`](../mutations-crdt/), [`../mutations-cutover/`](../mutations-cutover/) and
-[`../mutations-fold/`](../mutations-fold/),
+[`../mutations-fold/`](../mutations-fold/) and [`../mutations-reuse/`](../mutations-reuse/),
 is one controlled experiment: a deliberate defect in one module that must make
 one named property fire. The full-bound clean control holds and the mutant
 fails; a differing mutant cfg also requires an exact matching-bound clean
@@ -16,7 +16,8 @@ This directory holds the `ShardOwnership` catalogue and
 `../mutations-retention/` the `ShardOwnershipRetention` one, and
 `../mutations-crdt/` the `ShardOwnershipCrdt` one, and `../mutations-cutover/`
 the `ShardOwnershipCutover` one, and `../mutations-fold/` the
-`ShardOwnershipFold` one. Mutation names are
+`ShardOwnershipFold` one, and `../mutations-reuse/` the
+`ShardOwnershipReuse` one. Mutation names are
 unique across every module, because they name test cases; where both modules
 pair an action with the same kind of defect, the retention module's file has its
 own name.
@@ -30,7 +31,7 @@ own name.
   lands, the mutation stays, as the regression check for the behaviour it
   replaced. The refinement notes list them against their issues.
 - **Regression checks for fixed defects.** The #4357, #4358, #4362 and #4369
-  torn-batch family, #4453, #4452, #4454, #4455, #4473, #4474, #4475, #4503, #4522, #4545, #4564, #4611, #4613, #4618, #4619, #4689, #5125, #5130, #6083 and #6089, are reproduced as standing checks.
+  torn-batch family, #4453, #4452, #4454, #4455, #4473, #4474, #4475, #4503, #4522, #4545, #4564, #4611, #4613, #4618, #4619, #4689, #5125, #5130, #6083, #6089 and #6903, are reproduced as standing checks.
 - **Checks against a naive fix.** Where the obvious fix for an open defect
   would break a different property, a mutation stands against it:
   `AtomicOnOwnerDiscardedCopyTerminalRedirects` is #4474's broadcast following
@@ -224,3 +225,16 @@ generates exactly that cfg.
 | [`TypeOkFoldPhaseOutsideDomain`](../mutations-fold/TypeOkFoldPhaseOutsideDomain.mutation) | `TypeOK` | Invariant | `FoldBegin` | an opened fold records a migration phase outside its domain |
 | [`UniqueOwnerFoldCancelAfterCommit`](../mutations-fold/UniqueOwnerFoldCancelAfterCommit.mutation) | `UniqueOwner` | Invariant | `FoldCancel` | a fold is cancelled after its commit, leaving both shards serving the slot |
 | [`UniqueOwnerFoldKeyedByAliasTarget`](../mutations-fold/UniqueOwnerFoldKeyedByAliasTarget.mutation) | `UniqueOwner` | Invariant | `FoldBegin` | **reproduces production before #6083 was fixed**: a fold keyed by the alias target's id commits onto the copy's row, so the logical map keeps routing the reclaimed slot to the donor |
+## Inventory: ShardOwnershipReuse
+
+| Mutation | Target | Class | Perturbs | What it breaks |
+|----------|--------|-------|----------|----------------|
+| [`NoKeyLostReuseShardAdmitsStaleRouter`](../mutations-reuse/NoKeyLostReuseShardAdmitsStaleRouter.mutation) | `NoKeyLost` | Invariant | `Write` | **reproduces production before #6903 was fixed**: the re-created tree's shards admit a router holding another map |
+| [`SeededInMapRefusedCallSeeds`](../mutations-reuse/SeededInMapRefusedCallSeeds.mutation) | `SeededInMap` | Invariant | `Refuse` | a refused routed call seeds its shard before it is refused |
+| [`TypeOkReuseLineageBeyondBound`](../mutations-reuse/TypeOkReuseLineageBeyondBound.mutation) | `TypeOK` | Invariant | `Create` | a registration takes a lineage past the declared bound |
+| [`UniqueOwnerReuseAdoptsAnyStamp`](../mutations-reuse/UniqueOwnerReuseAdoptsAnyStamp.mutation) | `UniqueOwner` | Invariant | none (edits `Refused`) | a seeded shard adopts any stamp without re-reading the registry, serving an earlier incarnation's router |
+| [`UniqueOwnerReuseLineageMoveDropsMark`](../mutations-reuse/UniqueOwnerReuseLineageMoveDropsMark.mutation) | `UniqueOwner` | Invariant | `LineageMove` | a lineage move drops the row's re-creation mark |
+| [`UniqueOwnerReuseNoIncarnationCheck`](../mutations-reuse/UniqueOwnerReuseNoIncarnationCheck.mutation) | `UniqueOwner` | Invariant | none (edits `Refused`) | **reproduces production before #6903 was fixed**: no shard refuses a router of another incarnation |
+| [`UniqueOwnerReusePurgeKeepsShardsSeeded`](../mutations-reuse/UniqueOwnerReusePurgeKeepsShardsSeeded.mutation) | `UniqueOwner` | Invariant | `Purge` | the purge leaves the shards seeded, so the re-created tree never records its incarnation |
+| [`UniqueOwnerReuseRecreationNotMarked`](../mutations-reuse/UniqueOwnerReuseRecreationNotMarked.mutation) | `UniqueOwner` | Invariant | `Create` | a registration of a purged id is not marked as a re-creation |
+| [`UniqueOwnerReuseUnstampedRouterAdmitted`](../mutations-reuse/UniqueOwnerReuseUnstampedRouterAdmitted.mutation) | `UniqueOwner` | Invariant | none (edits `Refused`) | a shard admits a routed call that carries no stamp, so a router of the purged tree is served |

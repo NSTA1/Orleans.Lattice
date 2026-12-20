@@ -1,0 +1,17 @@
+# Pairs with UniqueOwner. The purge clears a shard's data and its recorded
+# incarnation but leaves its root, so the re-created tree's first write is no
+# seed and records no incarnation, and the shard serves every pair.
+MODULE: UniqueOwnerReusePurgeKeepsShardsSeeded
+TARGET: UniqueOwner
+CLASS: Invariant
+SUMMARY: the purge leaves the shards seeded, so the re-created tree never records its incarnation
+PERTURBS: Purge
+
+--- FIND
+    /\ purgedRecord' = TRUE
+    /\ seeded' = [s \in Shards |-> FALSE]
+--- REPLACE
+\* MUTATION: the shards keep their roots.
+    /\ purgedRecord' = TRUE
+    /\ UNCHANGED seeded
+--- END

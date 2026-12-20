@@ -1,0 +1,15 @@
+# Pairs with UniqueOwner. The registry writes a re-created id's row without the
+# mark, so its shards record no incarnation and its routers send no stamp: the
+# re-created tree is served to every pair, as before #6903.
+MODULE: UniqueOwnerReuseRecreationNotMarked
+TARGET: UniqueOwner
+CLASS: Invariant
+SUMMARY: a registration of a purged id is not marked as a re-creation
+PERTURBS: Create
+
+--- FIND
+    /\ reg' = [lin |-> nextLin, map |-> m, flag |-> purgedRecord]
+--- REPLACE
+\* MUTATION: the re-creation is not marked.
+    /\ reg' = [lin |-> nextLin, map |-> m, flag |-> FALSE]
+--- END

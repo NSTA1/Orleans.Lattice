@@ -1,0 +1,18 @@
+# Pairs with UniqueOwner. A naive fix: a seeded shard adopts any stamp it is
+# sent instead of re-reading the registry, so a router that resolved an earlier
+# re-created incarnation, with that incarnation's map, is served by the next
+# one's shards. Needs two purges and re-creations, so three lineages. Edits
+# Refused, so declares no PERTURBS.
+MODULE: UniqueOwnerReuseAdoptsAnyStamp
+TARGET: UniqueOwner
+CLASS: Invariant
+SUMMARY: a seeded shard adopts any stamp without re-reading the registry, serving an earlier incarnation's router
+
+--- FIND
+         /\ Incarnation(reg) # 0
+         /\ Stamp(p) # Incarnation(reg)
+--- REPLACE
+\* MUTATION: any stamp present is adopted.
+         /\ Incarnation(reg) # 0
+         /\ Stamp(p) = 0
+--- END
