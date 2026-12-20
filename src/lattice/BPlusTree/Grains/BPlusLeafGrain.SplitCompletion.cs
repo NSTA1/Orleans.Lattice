@@ -24,13 +24,13 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <para>
 /// <b>Why a batch write carries its division.</b> A point write's latency is the
 /// one a division lifts: the issue's insert p99. A batch write already pays for
-/// its whole fan-out, and the division is the storage work its own rows made due.
-/// Inline, that work sits inside the fan-out the producer's in-flight window
-/// throttles; deferred, it ran beside the next fan-outs on the same saturated
-/// write-ahead log with nothing throttling it. On the local two-silo rig under an
-/// insert-heavy batch load, deferring batch divisions slowed batch fan-outs past
-/// <see cref="LatticeOptions.SetManyFanOutBudget"/> and lost keys that inline
-/// division kept.
+/// its whole fan-out. And a batch write never held the shard root's serial turns
+/// off - only point writes do - whereas a deferred division must hold them off
+/// until it links, or a serial operation issued after the write is acknowledged
+/// can see it half-done. Deferring batch divisions would therefore add a wait
+/// that batch workloads never had: on the local two-silo rig under an
+/// insert-heavy batch load, the shard roots' serial turns waited 24 s at the
+/// median, and up to 105 s, behind deferred batch divisions.
 /// </para>
 /// <para>
 /// One request is outstanding per activation: an over-capacity write while one is

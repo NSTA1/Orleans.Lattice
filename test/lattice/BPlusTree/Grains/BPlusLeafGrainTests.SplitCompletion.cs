@@ -426,10 +426,9 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// A batch write carries its division even when the shard root would take it.
-    /// Deferred, a batch write's division ran outside the fan-out that made it due,
-    /// so under storage saturation it competed with that fan-out for the
-    /// write-ahead log without the producer's in-flight window throttling it, and
-    /// batch fan-outs overran their budget. Red if a batch write offers it.
+    /// A batch write never held the shard root's serial turns off, and a deferred
+    /// division must, so deferring it would make serial turns wait behind batch
+    /// divisions as they never did. Red if a batch write offers it.
     /// </summary>
     [Test]
     public async Task SetManyAsync_over_capacity_divides_inline_without_offering_the_division()

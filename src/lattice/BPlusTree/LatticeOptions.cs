@@ -286,8 +286,9 @@ public class LatticeOptions
     /// </para>
     /// <para>
     /// When <see langword="true"/>, a point write that does so offers the
-    /// division to its shard root; a batch write still divides inline, keeping
-    /// the division inside the fan-out that throttles it. If the shard root has
+    /// division to its shard root; a batch write still divides inline, since a
+    /// pending division holds serial operations off and a batch write never did.
+    /// If the shard root has
     /// another write in flight it takes the
     /// division, and the write is acknowledged at once; the shard root then has
     /// the leaf divide and links the new sibling, exactly as it links a division

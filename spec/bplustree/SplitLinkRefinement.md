@@ -111,8 +111,8 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
   the write only while the shard root has another write in flight, and divides
   inline when it has none, while a serial operation is active or while a
   deactivation is pending. A batch or merge write never offers its division: it
-  divides inline, inside the fan-out its budget and the caller's in-flight window
-  throttle. Pinned by
+  divides inline, because a pending division holds serial operations off and a
+  batch write never did. Pinned by
   `LeafSplitPointReadWindowIntegrationTests.A_lone_writer_divides_inline_with_asynchronous_completion_on`
   `BPlusLeafGrainTests.SetAsync_divides_inline_when_the_shard_root_declines_the_division`
   and `BPlusLeafGrainTests.SetManyAsync_over_capacity_divides_inline_without_offering_the_division`.
