@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Microsoft.Playwright;
+using Orleans.Lattice.Api.Data.Grpc;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Cast;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts;
 using Orleans.Lattice.Explorer.EndToEnd.Tests.Contracts.Fabrikam;
@@ -222,6 +223,7 @@ public sealed class T3Journey : JourneyChapter
             await steps.ShotAsync(hal, "rule-write", "hal's rule now lets gia write acme-inventory too");
             if (!revoked)
             {
+                await GiaMayWriteEverywhereAsync(context.Estate, globex, sharedTree, item.Key);
                 await entry.OpenAsync(sharedTree, item.Key);
                 var dialog = await entry.EditAsync(System.Text.Encoding.UTF8.GetString(item.Value));
                 await dialog.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
@@ -264,4 +266,20 @@ public sealed class T3Journey : JourneyChapter
         await rules.FillAsync(rule);
         await rules.SaveAsync(rule);
     }
+
+    /// <summary>
+    /// Waits until every silo answers gia's capability probe at <paramref name="key"/> of
+    /// <paramref name="tree"/>, asked under her tenant as her console asks it, with the write
+    /// right. The policy snapshot converges per silo shortly after hal's save, and the entry
+    /// panel asks once, as it opens, whether to draw <b>Edit</b>: a probe that lands on a silo
+    /// still deciding from the snapshot before the save draws none.
+    /// </summary>
+    private static Task GiaMayWriteEverywhereAsync(JourneyEstate estate, string tenant, string tree, string key) =>
+        ContractWait.UntilEverySiloAsync(
+            $"{Personas.Gia.Id}'s write right at {key} of {tree}",
+            estate,
+            Personas.Gia.Id,
+            async invoker => (await LatticeDataApiGrpcClient.Create(invoker, JourneyEstate.Serialization)
+                .ProbeCapabilitiesAsync(new DataProbeRequest { TreeId = tree, Key = key })).CanWrite,
+            tenant: tenant);
 }

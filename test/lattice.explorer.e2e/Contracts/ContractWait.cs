@@ -70,6 +70,7 @@ public static class ContractWait
     /// <param name="condition">The condition, asked of one silo through its invoker.</param>
     /// <param name="region">The region; <see cref="JourneyEstate.West"/> by default.</param>
     /// <param name="timeout">The deadline; <see cref="DefaultTimeout"/> by default.</param>
+    /// <param name="tenant">The tenant each silo is asked under, as the user's console asserts it; none by default.</param>
     /// <exception cref="TimeoutException">Some silo did not agree in time; the message names those that had not.</exception>
     public static async Task UntilEverySiloAsync(
         string what,
@@ -77,7 +78,8 @@ public static class ContractWait
         string user,
         Func<CallInvoker, Task<bool>> condition,
         string region = JourneyEstate.West,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        string? tenant = null)
     {
         ArgumentNullException.ThrowIfNull(estate);
         ArgumentNullException.ThrowIfNull(condition);
@@ -86,7 +88,7 @@ public static class ContractWait
         {
             await UntilAsync(what + " on every silo", async () =>
             {
-                var silos = estate.SiloInvokers(user, region);
+                var silos = estate.SiloInvokers(user, region, tenant);
                 if (silos.Count == 0)
                 {
                     throw new InvalidOperationException($"No silo of region '{region}' is running to ask about {what}.");

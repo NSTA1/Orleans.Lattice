@@ -16,7 +16,9 @@ namespace Orleans.Lattice.Explorer.EndToEnd.Tests.Journeys.C2;
 /// <para>
 /// Every fault is a harness action, as the external actor it models: killing and restarting
 /// processes, isolating and healing a region, stopping and starting Prometheus, and seeding the
-/// scratch tree the scan reads. Each is named in #5390. Every reading of the state is the UI's.
+/// scratch tree the scan reads. Each is named in #5390. C2.1 also drains silos at the gateway,
+/// as an operator drains a node, so the silo it kills is the one serving priya's tab. Every
+/// reading of the state is the UI's.
 /// </para>
 /// <para>
 /// Each fault is undone in a <c>finally</c>, so a failed step still leaves the estate whole for

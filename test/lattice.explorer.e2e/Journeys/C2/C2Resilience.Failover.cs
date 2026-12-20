@@ -34,69 +34,88 @@ public sealed partial class C2Resilience
     /// feed retries a refused reading, so a reading missing from her view would be one the
     /// console lost. The harness restarts the silo afterwards.
     /// </summary>
+    /// <remarks>
+    /// The indicator moves only when one of the console's own calls fails, so the silo killed
+    /// has to be one serving priya's tab. The gateway would otherwise place her live feed on
+    /// either silo, and a feed it happened to place, with everything the feed reads, on the
+    /// survivor never fails: the indicator then truthfully stays Connected and the blip is
+    /// missed. While she opens the tab every other west silo is drained at the gateway, so her
+    /// calls are served by the silo about to fail; they return to rotation once it is killed.
+    /// </remarks>
     private static async Task SiloFailoverAsync(JourneyEstate estate, PersonaSession priya, C2Step step)
     {
-        var keys = new DataKeysView(priya);
-        await keys.OpenTreeAsync(Trees.FactoryTelemetry);
-
-        var feed = await estate.LineFeed.StatusAsync();
-        Assert.That(feed is { Started: true, Paused: false }, Is.True, $"the line feed is writing telemetry ({feed})");
-
-        // The readings of the followed sensor are reading/press-1/{n:D8}, one every four writes.
-        // Follow the next whole decade of them: it starts after the kill and spans the outage.
-        var next = (feed.TelemetryWritten + Sensors - 1) / Sensors;
-        var decade = (next / 10) + 1;
-        var prefix = $"reading/{FollowedSensor}/{decade.ToString("D7", CultureInfo.InvariantCulture)}";
-        var expected = Enumerable.Range(0, 10).Select(i => $"{prefix}{i}").ToList();
-        await keys.FilterAsync(prefix);
-        await keys.ExpectLiveAsync();
-        await step.CaptureAsync(priya, "following", $"priya follows the readings under {prefix}, live, before the line feed writes them");
-
-        var watch = await ConnectionPillWatch.StartAsync(priya.Page);
+        var survivors = estate.WestRegion.Silos.Select(silo => silo.Index).Where(index => index != FailoverSilo).ToList();
+        await estate.WaitForGatewayToMatchSilosAsync(JourneyEstate.West);
+        await DrainAsync(estate, survivors, drained: true);
         try
         {
-            await estate.KillSiloAsync(JourneyEstate.West, FailoverSilo);
-            step.Log($"killed west silo {FailoverSilo}; following {prefix}");
-            await estate.WaitForGatewayToMatchSilosAsync(JourneyEstate.West, TimeSpan.FromMinutes(1));
-            var routes = await estate.GatewayDestinationsAsync(JourneyEstate.West);
-            Assert.That(routes.Where(route => route.Healthy).Select(route => route.Id), Is.EqualTo(new[] { "silo-0" }), "the gateway routes to silo 0 alone");
+            var keys = new DataKeysView(priya);
+            await keys.OpenTreeAsync(Trees.FactoryTelemetry);
 
-            var (notes, missing) = await keys.WaitForKeysOrTimeoutAsync(expected, TimeSpan.FromMinutes(4));
-            if (missing.Count > 0)
+            var feed = await estate.LineFeed.StatusAsync();
+            Assert.That(feed is { Started: true, Paused: false }, Is.True, $"the line feed is writing telemetry ({feed})");
+
+            // The readings of the followed sensor are reading/press-1/{n:D8}, one every four writes.
+            // Follow the next whole decade of them: it starts after the kill and spans the outage.
+            var next = (feed.TelemetryWritten + Sensors - 1) / Sensors;
+            var decade = (next / 10) + 1;
+            var prefix = $"reading/{FollowedSensor}/{decade.ToString("D7", CultureInfo.InvariantCulture)}";
+            var expected = Enumerable.Range(0, 10).Select(i => $"{prefix}{i}").ToList();
+            await keys.FilterAsync(prefix);
+            await keys.ExpectLiveAsync();
+            await step.CaptureAsync(priya, "following", $"priya follows the readings under {prefix}, live, before the line feed writes them");
+
+            var watch = await ConnectionPillWatch.StartAsync(priya.Page);
+            try
             {
-                step.Log($"live updates did not resume; still missing {string.Join(", ", missing)}; notes: {(notes.Count == 0 ? "none" : string.Join(" | ", notes))}");
-                await step.CaptureAsync(priya, "did-not-resume", $"Live updates stayed paused after the silo's loss; readings under {prefix} did not arrive");
-                Assert.Fail($"the followed readings under {prefix} arrived after the silo's loss (still missing {string.Join(", ", missing)})");
+                await estate.KillSiloAsync(JourneyEstate.West, FailoverSilo);
+                await DrainAsync(estate, survivors, drained: false);
+                step.Log($"killed west silo {FailoverSilo}, which served priya's tab; following {prefix}");
+                await estate.WaitForGatewayToMatchSilosAsync(JourneyEstate.West, TimeSpan.FromMinutes(1));
+                var routes = await estate.GatewayDestinationsAsync(JourneyEstate.West);
+                Assert.That(routes.Where(route => route.Healthy).Select(route => route.Id), Is.EqualTo(new[] { "silo-0" }), "the gateway routes to silo 0 alone");
+
+                var (notes, missing) = await keys.WaitForKeysOrTimeoutAsync(expected, TimeSpan.FromMinutes(4));
+                if (missing.Count > 0)
+                {
+                    step.Log($"live updates did not resume; still missing {string.Join(", ", missing)}; notes: {(notes.Count == 0 ? "none" : string.Join(" | ", notes))}");
+                    await step.CaptureAsync(priya, "did-not-resume", $"Live updates stayed paused after the silo's loss; readings under {prefix} did not arrive");
+                    Assert.Fail($"the followed readings under {prefix} arrived after the silo's loss (still missing {string.Join(", ", missing)})");
+                }
+
+                step.Log("live updates resumed on their own; the tab's notes on the way: " + (notes.Count == 0 ? "none" : string.Join(" | ", notes)));
+                await priya.Shell.ExpectConnectionAsync("Connected");
+                await Expect(keys.Notes).ToHaveCountAsync(0);
+
+                if (watch.IsWatching)
+                {
+                    var history = await watch.HistoryAsync();
+                    step.Log("connection indicator read: " + string.Join(" -> ", history));
+                    Assert.That(
+                        history.Any(reading => Blip().IsMatch(reading)),
+                        Is.True,
+                        $"the connection indicator reported the silo's loss (it read {string.Join(" -> ", history)})");
+                }
+                else
+                {
+                    step.Log("the compact chrome folds the connection indicator into the closed Menu sheet, so its readings during the blip were not recorded");
+                }
+
+                await step.CaptureAsync(
+                    priya,
+                    "resumed",
+                    $"Live updates resumed on their own and all ten readings under {prefix} arrived; the indicator reads Connected");
+                Coverage.Hit("tab:data/keys");
+                Coverage.Hit("use-case:cluster/silo-failover");
             }
-
-            step.Log("live updates resumed on their own; the tab's notes on the way: " + (notes.Count == 0 ? "none" : string.Join(" | ", notes)));
-            await priya.Shell.ExpectConnectionAsync("Connected");
-            await Expect(keys.Notes).ToHaveCountAsync(0);
-
-            if (watch.IsWatching)
+            finally
             {
-                var history = await watch.HistoryAsync();
-                step.Log("connection indicator read: " + string.Join(" -> ", history));
-                Assert.That(
-                    history.Any(reading => Blip().IsMatch(reading)),
-                    Is.True,
-                    $"the connection indicator reported the silo's loss (it read {string.Join(" -> ", history)})");
+                await RestoreSilosAsync(estate, JourneyEstate.West);
             }
-            else
-            {
-                step.Log("the compact chrome folds the connection indicator into the closed Menu sheet, so its readings during the blip were not recorded");
-            }
-
-            await step.CaptureAsync(
-                priya,
-                "resumed",
-                $"Live updates resumed on their own and all ten readings under {prefix} arrived; the indicator reads Connected");
-            Coverage.Hit("tab:data/keys");
-            Coverage.Hit("use-case:cluster/silo-failover");
         }
         finally
         {
-            await RestoreSilosAsync(estate, JourneyEstate.West);
+            await DrainAsync(estate, survivors, drained: false);
         }
     }
 
@@ -188,6 +207,14 @@ public sealed partial class C2Resilience
         }, TimeSpan.FromSeconds(30));
         Assert.That(records, Has.Count.EqualTo(1), $"one record activation for operation {operationId}: {string.Join(", ", records)}");
         return records[0];
+    }
+
+    private static async Task DrainAsync(JourneyEstate estate, IReadOnlyList<int> silos, bool drained)
+    {
+        foreach (var index in silos)
+        {
+            await estate.DrainSiloAsync(JourneyEstate.West, index, drained);
+        }
     }
 
     private static async Task TryAsync(Func<Task> action)

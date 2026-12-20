@@ -86,6 +86,28 @@ public sealed partial class JourneyEstate
     public Task<IReadOnlyList<GatewayDestination>> GatewayDestinationsAsync(string region = West, CancellationToken cancellationToken = default) =>
         DestinationsAsync(RegionOf(region).GatewayControl, cancellationToken);
 
+    /// <summary>
+    /// Takes silo <paramref name="index"/> of <paramref name="region"/> out of its gateway's
+    /// rotation for new calls, as an operator draining a node does, or returns it. Calls already
+    /// in flight on the silo and its process are untouched, and its health is still probed, so
+    /// draining every other silo pins the calls a journey starts next to this one.
+    /// </summary>
+    /// <param name="region">The region.</param>
+    /// <param name="index">The silo's index.</param>
+    /// <param name="drained">Whether it is drained; <see langword="false"/> returns it to rotation.</param>
+    public async Task DrainSiloAsync(string region, int index, bool drained = true)
+    {
+        var host = RegionOf(region);
+        if (index < 0 || index >= host.Silos.Count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(index), $"The {region} region has no silo {index}.");
+        }
+
+        using var response = await _probe.PostAsync(
+            new Uri(host.GatewayControl, $"control/drain?cluster=silos&destination=silo-{index}&drained={drained.ToString().ToLowerInvariant()}"), null);
+        response.EnsureSuccessStatusCode();
+    }
+
     /// <summary>Waits until the region's gateway routes to exactly the running silos.</summary>
     /// <param name="region">The region.</param>
     /// <param name="timeout">How long to wait; defaults to five probe intervals.</param>
