@@ -8,15 +8,17 @@
 \* the donor. Recovery entry points re-surface the result while the marker is
 \* set, and the root acknowledges it only once the link intent is durable.
 \*
-\* Asynchronous completion (issue #5847, AsyncCompletion): the write that finds
-\* the leaf over capacity only requests the division and is acknowledged at
-\* once. The donor completes it on a turn of its own (drive), and that turn, not
-\* a caller's return, hands the result to the root: the donor's re-drive from its
-\* marker becomes the link's only driver. A turn that declines to start - the
-\* drain of commits admitted before the heads does not finish - keeps the request
-\* and runs again, so a requested division completes and is linked with no
-\* further write. With AsyncCompletion FALSE the division runs inside the
-\* triggering write and returns its result up that write, as before.
+\* Asynchronous completion (issue #5847, AsyncCompletion): under concurrent load
+\* the write that finds the leaf over capacity offers the division to the shard
+\* root, which takes it (drive) and the write is acknowledged at once. The root
+\* then has the donor divide and holds the result as it holds one a write returns,
+\* so the root, not the triggering write, drives the division and its link. A
+\* lone writer's offer is declined and that write divides inline, so in this mode
+\* a division is started either by a write (not fair) or by the root's drive
+\* (fair). A drive that declines to start - the drain of commits admitted before
+\* the heads does not finish - keeps the request and runs again, so a taken
+\* division completes and is linked with no further write. With AsyncCompletion
+\* FALSE every division runs inside the triggering write, as before.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Keys, SplitKey, MaxCrashes, AsyncCompletion
@@ -73,31 +75,33 @@ Write(k) ==
           ELSE /\ rowsD' = rowsD \cup {k} /\ UNCHANGED rowsS
     /\ UNCHANGED <<phase, born, chained, held, pending, linked, marker, crashes, drive>>
 
-\* A division is requested of the donor's own turn: by a write that leaves the
-\* leaf over capacity, a merge import, or an activation finding durable split
-\* state. One request is outstanding at a time (single-flight).
+\* The shard root takes a division off a write: a write that leaves the leaf over
+\* capacity while the root has another write in flight, the donor's re-request
+\* after a back-off, or an activation finding durable split state. One request
+\* is outstanding at a time (single-flight).
 Request ==
     /\ AsyncCompletion /\ ~drive
     /\ drive' = TRUE
     /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, held, pending, linked, marker, crashes>>
 
-\* The donor's turn finds nothing to divide and retires the request.
+\* The root's drive finds nothing to divide and the request is retired.
 NothingToDo ==
     /\ drive /\ phase = "idle" /\ rowsD = {}
     /\ drive' = FALSE
     /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, held, pending, linked, marker, crashes>>
 
-\* The donor's turn declines to start the division (the drain of commits
-\* admitted before the heads did not finish, or another turn holds the split
-\* gate). Nothing is persisted; the request is kept and re-driven.
+\* The root's drive finds the donor declining to start the division (the drain
+\* of commits admitted before the heads did not finish, or another turn holds
+\* the split gate). Nothing is persisted; the request is kept and re-driven.
 Decline ==
     /\ drive /\ phase = "idle" /\ rowsD # {}
     /\ drive' = TRUE
     /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, held, pending, linked, marker, crashes>>
 
+\* A division starts: inside a write (inline, or a lone writer whose offer the
+\* root declined), or on the root's drive.
 SplitIntent ==
     /\ phase = "idle" /\ rowsD # {}
-    /\ AsyncCompletion => drive
     /\ phase' = "intent"
     /\ UNCHANGED <<rowsD, rowsS, acked, born, chained, held, pending, linked, marker, crashes, drive>>
 
@@ -116,11 +120,12 @@ MoveRow(k) ==
     /\ rowsS' = rowsS \cup {k} /\ rowsD' = rowsD \ {k}
     /\ UNCHANGED <<acked, phase, born, chained, held, pending, linked, marker, crashes, drive>>
 
-\* The donor completes the division and sets its marker. Inline, the result is
-\* returned up the triggering write to the root; asynchronously no caller waits.
+\* The donor completes the division and sets its marker. The result is returned
+\* to the root that drove it: up the triggering write inline, or to the root's
+\* own drive.
 FinishSplit ==
     /\ phase = "moving" /\ \A k \in rowsD : k \notin Moving
-    /\ phase' = "done" /\ held' = ~AsyncCompletion /\ marker' = TRUE
+    /\ phase' = "done" /\ held' = TRUE /\ marker' = TRUE
     /\ UNCHANGED <<rowsD, rowsS, acked, born, chained, pending, linked, crashes, drive>>
 
 \* The root persists the link intent for a result it holds.
@@ -135,12 +140,11 @@ Acknowledge ==
     /\ marker' = FALSE
     /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, held, pending, linked, crashes, drive>>
 
-\* The donor hands a still-marked result to the root. Inline, a recovery entry
-\* point of a later call does it; asynchronously the donor's own turn does,
-\* after completing the division and again whenever the link has not landed.
+\* The donor hands a still-marked result to the root: a recovery entry point of a
+\* later call, or the root's drive, which finds the unlinked division on its next
+\* pass whenever the link has not landed.
 Resurface ==
     /\ marker /\ ~held /\ ~pending /\ ~linked
-    /\ AsyncCompletion => drive
     /\ held' = TRUE
     /\ UNCHANGED <<rowsD, rowsS, acked, phase, born, chained, pending, linked, marker, crashes, drive>>
 
@@ -174,11 +178,11 @@ Next ==
     \/ Crash
     \/ Stutter
 
-\* Asynchronously, the donor's own turn starts a requested division, so its
-\* start is fair: no further write is needed. Inline, a division starts only
-\* inside a write, which is not fair, as before.
+\* A division the root has taken starts on its drive, so that start is fair: no
+\* further write is needed. A division started inside a write is not fair, as
+\* before.
 Spec == Init /\ [][Next]_vars
-        /\ WF_vars(AsyncCompletion /\ SplitIntent)
+        /\ WF_vars(drive /\ SplitIntent)
         /\ WF_vars(Birth) /\ WF_vars(Chain) /\ WF_vars(FinishSplit)
         /\ WF_vars(RecordPending) /\ WF_vars(Acknowledge)
         /\ WF_vars(Resurface) /\ WF_vars(Link)
@@ -186,8 +190,8 @@ Spec == Init /\ [][Next]_vars
 
 SplitEventuallyLinked == (phase = "done") ~> linked
 
-\* A requested division of a leaf with rows to divide completes and is linked
-\* with no further write (issue #5847). Writes are not fair, so the property
-\* holds only if the donor drives the division and its link itself.
+\* A division the root has taken, of a leaf with rows to divide, completes and is
+\* linked with no further write (issue #5847). Writes are not fair, so the
+\* property holds only if the root's drive starts the division and links it.
 SplitCompletesWithoutWrite == (drive /\ rowsD # {}) ~> (phase = "done" /\ linked)
 ====

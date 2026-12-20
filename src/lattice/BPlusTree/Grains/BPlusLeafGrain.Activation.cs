@@ -4197,9 +4197,9 @@ internal sealed partial class BPlusLeafGrain
         EnsureReplayStarted();
 
         // Issue #5847: a division this leaf had not finished, or had not seen
-        // linked, completes on a turn of its own rather than waiting for a write
-        // to re-surface it. The turn awaits the replay barrier first.
-        RequestSplitCompletionOnActivation();
+        // linked, is requested of the shard root by the leaf's watchdog rather
+        // than waiting for a write to re-surface it.
+        RequestDivisionOnActivation();
     }
 
     /// <summary>

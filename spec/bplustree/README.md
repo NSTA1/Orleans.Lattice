@@ -21,7 +21,7 @@ refinement note mapping each construct to production and to detector tests.
 
 | Module | Invariants | Properties | Actions | Mutations | Behaviour rows | Distinct states |
 |--------|------------|------------|---------|-----------|----------------|-----------------|
-| `SplitLink` | 8 | 2 | 15 | 16 | 22 | 290 |
+| `SplitLink` | 8 | 2 | 15 | 15 | 22 | 520 |
 | `BPlusTopology` | 8 | 0 | 14 | 14 | 21 | 232 |
 | `BPlusCascade` | 10 | 1 | 9 | 13 | 19 | 1271 |
 | `BPlusReclaimRecovery` | 6 | 1 | 9 | 9 | 15 | 24 |

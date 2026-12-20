@@ -139,6 +139,8 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.RefreshLeafByteFootprintsBoundedAsync),
         nameof(IShardRootGrain.ReleaseRetainedRedirectAsync),
         nameof(IShardRootGrain.RepairOrphanedLeavesAsync),
+        // A write's division, completed by the shard root after the write (#5847): it publishes routing, not stored values.
+        nameof(IShardRootGrain.RequestLeafDivisionAsync),
         nameof(IShardRootGrain.ReseedNodeBindingsAsync),
         nameof(IShardRootGrain.SealMovedSlotsAndEnterRejectAsync),
         nameof(IShardRootGrain.RetainDirtyLeafAsync),

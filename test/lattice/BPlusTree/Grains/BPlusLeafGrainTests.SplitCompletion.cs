@@ -13,19 +13,21 @@ using Orleans.Timers;
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
 /// <summary>
-/// Asynchronous leaf-split completion (issue #5847). A write that leaves its
-/// leaf over capacity is acknowledged without dividing it; the leaf divides on
-/// an interleaving turn of its own and links the division through its shard
-/// root with no further write.
+/// Asynchronous leaf-split completion, leaf side (issue #5847). A write that
+/// leaves its leaf over capacity offers the division to its shard root
+/// (<see cref="IShardRootGrain.RequestLeafDivisionAsync"/>). When the shard root
+/// takes it - under concurrent load - the write is acknowledged and the shard root
+/// drives the division through
+/// <see cref="IBPlusLeafGrain.CompleteRequestedDivisionAsync"/>; when it declines,
+/// the write divides inline. A watchdog the leaf arms with a taken request
+/// re-requests a division that has not completed.
 /// </summary>
 /// <remarks>
 /// Every fixture enters through a public seam - <c>SetAsync</c>,
-/// <c>SetManyAsync</c> or <see cref="IGrainBase.OnActivateAsync"/> - and runs
-/// the completion through the callback the leaf handed to the real
-/// <see cref="ITimerRegistry"/>, so the wiring from each write path and from
-/// activation is exercised, not only the pass. Reflection is used only to
-/// arrange: to hold the split gate, and to pick the leaf's own completion timer
-/// out of the timers activation registers.
+/// <c>SetManyAsync</c>, <c>CompleteRequestedDivisionAsync</c> or
+/// <see cref="IGrainBase.OnActivateAsync"/> - and runs the watchdog through the
+/// callback the leaf handed to the real <see cref="ITimerRegistry"/>. Reflection is
+/// used only to arrange: to hold the split gate.
 /// </remarks>
 public partial class BPlusLeafGrainTests
 {
@@ -46,27 +48,35 @@ public partial class BPlusLeafGrainTests
 
         public required IShardRootGrain ShardRoot { get; init; }
 
-        public List<SplitResult> Links { get; } = [];
+        /// <summary>Every division request the leaf made of its shard root.</summary>
+        public List<GrainId> Requests { get; } = [];
+
+        /// <summary>Whether each request in <see cref="Requests"/> was made by a write.</summary>
+        public List<bool> RequestsByWrite { get; } = [];
+
+        /// <summary>
+        /// Whether the shard root takes a request a write makes - it does under
+        /// concurrent load - or declines it so the write divides inline.
+        /// </summary>
+        public bool TakesWriteRequests { get; set; } = true;
 
         public List<SplitCompletionTimer> Timers { get; } = [];
 
-        /// <summary>Faults for successive <c>LinkLeafSplitFromDonorAsync</c> calls, consumed in order.</summary>
-        public Queue<Exception> LinkFaults { get; } = new();
+        /// <summary>A fault for the next <c>RequestLeafDivisionAsync</c> call, if any.</summary>
+        public Exception? RequestFault { get; set; }
 
         /// <summary>
-        /// The timer currently armed as this leaf's completion, read from the
-        /// grain so a timer some other concern registers is never mistaken for it.
+        /// The division watchdog the leaf holds armed, read from the grain so a
+        /// timer some other concern registers is never mistaken for it.
         /// </summary>
-        public SplitCompletionTimer ArmedCompletion()
+        public SplitCompletionTimer LiveWatchdog()
         {
-            var field = typeof(BPlusLeafGrain).GetField("_splitCompletion", BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.That(field, Is.Not.Null, "_splitCompletion was renamed; update this fixture.");
+            var field = typeof(BPlusLeafGrain).GetField("_divisionWatchdog", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(field, Is.Not.Null, "_divisionWatchdog was renamed; update this fixture.");
             var armed = field!.GetValue(Grain);
-            Assert.That(armed, Is.Not.Null, "no split completion is armed on the leaf");
+            Assert.That(armed, Is.Not.Null, "no division watchdog is armed on the leaf");
             return Timers.Single(t => ReferenceEquals(t.Timer, armed));
         }
-
-        public int CompletionRegistrations => Timers.Count(t => t.Options.Interleave && t.Options.Period == Timeout.InfiniteTimeSpan);
     }
 
     private static SplitCompletionRig CreateSplitCompletionRig(
@@ -151,6 +161,7 @@ public partial class BPlusLeafGrainTests
             TestOriginClusterIdResolver.Default());
 
         var rig = new SplitCompletionRig { Grain = grain, State = state, ShardRoot = shardRoot };
+        rig.Timers.AddRange(timers);
         registry.RegisterGrainTimer(
                 Arg.Any<IGrainContext>(),
                 Arg.Any<Func<Func<CancellationToken, Task>, CancellationToken, Task>>(),
@@ -165,13 +176,18 @@ public partial class BPlusLeafGrainTests
                     timer));
                 return timer;
             });
-        rig.Timers.AddRange(timers);
 
-        shardRoot.LinkLeafSplitFromDonorAsync(Arg.Any<SplitResult>())
+        shardRoot.RequestLeafDivisionAsync(Arg.Any<GrainId>(), Arg.Any<bool>())
             .Returns(ci =>
             {
-                rig.Links.Add(ci.Arg<SplitResult>());
-                return rig.LinkFaults.TryDequeue(out var fault) ? Task.FromException(fault) : Task.CompletedTask;
+                rig.Requests.Add(ci.ArgAt<GrainId>(0));
+                var byWrite = ci.ArgAt<bool>(1);
+                rig.RequestsByWrite.Add(byWrite);
+                var fault = rig.RequestFault;
+                rig.RequestFault = null;
+                return fault is null
+                    ? Task.FromResult(!byWrite || rig.TakesWriteRequests)
+                    : Task.FromException<bool>(fault);
             });
 
         return rig;
@@ -203,157 +219,175 @@ public partial class BPlusLeafGrainTests
     /// its <see cref="SplitResult"/> for the root to link inside the client's call.
     /// </summary>
     [Test]
-    public async Task SetAsync_over_capacity_is_acknowledged_before_the_leaf_divides()
+    public async Task SetAsync_over_capacity_registers_the_division_with_the_shard_root_and_does_not_divide()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
         await WriteSplitCompletionKeysAsync(rig, 0, 3);
 
         var result = await rig.Grain.SetAsync(SplitCompletionKey(3), SplitCompletionValue(3));
 
-        var armed = rig.ArmedCompletion();
+        var watchdog = rig.LiveWatchdog();
         Assert.Multiple(() =>
         {
             Assert.That(result, Is.Null,
                 "THE ASSERTION. The triggering write must not carry the division on its latency.");
+            Assert.That(rig.Requests, Is.EqualTo(new[] { SplitCompletionLeafId }),
+                "the division is registered with the shard root before the write returns");
+            Assert.That(rig.RequestsByWrite, Is.EqualTo(new[] { true }),
+                "and offered as a write's, which the shard root takes only under concurrent load");
             Assert.That(rig.Grain.EntriesForTest, Has.Count.EqualTo(4),
                 "the leaf is over capacity but holds every acknowledged row until it divides");
             Assert.That(rig.State.State.SplitInFlight, Is.False);
             Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Null);
-            Assert.That(rig.Links, Is.Empty);
-            Assert.That(rig.CompletionRegistrations, Is.EqualTo(1));
-            Assert.That(armed.Options.Interleave, Is.True,
-                "the completion must interleave, so it can neither convoy writes nor deadlock a root re-parent");
-            Assert.That(armed.Options.DueTime, Is.EqualTo(TimeSpan.Zero));
-            Assert.That(armed.Options.Period, Is.EqualTo(Timeout.InfiniteTimeSpan));
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.True);
+            Assert.That(watchdog.Options.Interleave, Is.True, "the watchdog must not convoy writes");
+            Assert.That(watchdog.Options.DueTime, Is.EqualTo(BPlusLeafGrain.DivisionWatchdogInitialDelay));
+            Assert.That(watchdog.Options.Period, Is.EqualTo(Timeout.InfiniteTimeSpan));
         });
     }
 
     [Test]
-    public async Task SetAsync_over_capacity_divides_and_links_on_the_leafs_own_turn_with_no_further_write()
+    public async Task CompleteRequestedDivisionAsync_divides_the_leaf_and_returns_the_division_for_the_shard_root_to_link()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
         await WriteSplitCompletionKeysAsync(rig, 0, 4);
-        var armed = rig.ArmedCompletion();
+        var watchdog = rig.LiveWatchdog();
 
-        await armed.Turn(CancellationToken.None);
+        var division = await rig.Grain.CompleteRequestedDivisionAsync();
 
-        Assert.That(rig.Links, Has.Count.EqualTo(1));
-        var link = rig.Links[0];
+        Assert.That(division, Is.Not.Null);
         Assert.Multiple(() =>
         {
-            Assert.That(link.Donor, Is.EqualTo(SplitCompletionLeafId),
-                "the root must know which leaf retires the obligation");
-            Assert.That(link.ChildIsLeaf, Is.True);
+            Assert.That(division!.Donor, Is.EqualTo(SplitCompletionLeafId),
+                "the shard root acknowledges the donor once the link is recorded");
+            Assert.That(division.ChildIsLeaf, Is.True);
             Assert.That(rig.Grain.EntriesForTest.Keys,
-                Has.All.Matches<string>(k => string.CompareOrdinal(k, link.PromotedKey) < 0),
+                Has.All.Matches<string>(k => string.CompareOrdinal(k, division.PromotedKey) < 0),
                 "the donor keeps only the keys below the separator");
-            Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThan(4));
-            Assert.That(rig.State.State.SplitInFlight, Is.False);
-            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Null,
-                "the donor retires its link obligation once the root has linked the division");
-            Assert.That(rig.Grain.SplitCompletionPendingForTest, Is.False);
-            Assert.That(rig.CompletionRegistrations, Is.EqualTo(1), "a completed pass schedules nothing further");
+            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.EqualTo(division.NewSiblingId),
+                "the link obligation stays durable until the shard root acknowledges it");
         });
-        armed.Timer.Received(1).Dispose();
-        await rig.ShardRoot.DidNotReceive().LinkLeafSplitFromCaptureAsync(Arg.Any<SplitResult>());
+
+        // The shard root links it and acknowledges the donor; its next pass finds
+        // nothing to do, which retires the request and the watchdog.
+        await rig.Grain.AcknowledgeSplitLinkRecordedAsync(division!.NewSiblingId);
+        Assert.That(await rig.Grain.CompleteRequestedDivisionAsync(), Is.Null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Null);
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
+        });
+        watchdog.Timer.Received(1).Dispose();
     }
 
+    /// <summary>
+    /// While the shard root drives the division, a write to the donor leaves a
+    /// completed but unlinked division to the root's next pass rather than handing
+    /// it back on its own latency. Red if <c>RecoverSplitForWriteAsync</c> re-surfaced
+    /// it: the write would return the division for the shard root to link.
+    /// </summary>
     [Test]
-    public async Task SetAsync_while_a_division_is_requested_re_requests_rather_than_scheduling_another()
+    public async Task SetAsync_leaves_an_unlinked_division_the_shard_root_is_driving_to_the_shard_root()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
         await WriteSplitCompletionKeysAsync(rig, 0, 4);
-        var armed = rig.ArmedCompletion();
+        var division = await rig.Grain.CompleteRequestedDivisionAsync();
+        Assert.That(division, Is.Not.Null, "precondition: the shard root's pass divided the leaf");
+        Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.EqualTo(division!.NewSiblingId),
+            "precondition: the division is complete and not yet linked");
+
+        var result = await rig.Grain.SetAsync(SplitCompletionKey(0), SplitCompletionValue(100));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Null, "the write must not carry the link of a division the shard root is driving");
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.True, "the shard root's drive still owns the link");
+            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.EqualTo(division.NewSiblingId));
+        });
+    }
+
+    [Test]
+    public async Task SetAsync_while_a_division_is_requested_does_not_request_it_again()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        await WriteSplitCompletionKeysAsync(rig, 0, 4);
 
         await WriteSplitCompletionKeysAsync(rig, 4, 6);
-        Assert.Multiple(() =>
-        {
-            Assert.That(rig.CompletionRegistrations, Is.EqualTo(1), "single-flight: a pending completion is only re-requested");
-            Assert.That(rig.ArmedCompletion(), Is.SameAs(armed));
-        });
-
-        await armed.Turn(CancellationToken.None);
 
         Assert.Multiple(() =>
         {
-            Assert.That(rig.Links, Has.Count.EqualTo(1), "one division absorbs every request made while it was pending");
-            Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(3));
-            Assert.That(rig.CompletionRegistrations, Is.EqualTo(1));
+            Assert.That(rig.Requests, Has.Count.EqualTo(1), "single-flight: one request is outstanding per leaf");
+            Assert.That(rig.Timers, Has.Count.EqualTo(1), "and one watchdog");
         });
     }
 
     [Test]
-    public async Task SetAsync_over_capacity_whose_division_declines_is_re_driven_after_a_back_off()
+    public async Task CompleteRequestedDivisionAsync_that_declines_keeps_the_request_and_the_watchdog_re_requests_it()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
         await WriteSplitCompletionKeysAsync(rig, 0, 4);
-        var first = rig.ArmedCompletion();
+        var watchdog = rig.LiveWatchdog();
         var gate = LeafSplitGate(rig.Grain);
         Assert.That(gate.Wait(0), Is.True, "gate should start free");
+        SplitResult? declined;
         try
         {
-            // Another turn holds the split gate, so the pass declines to start.
-            await first.Turn(CancellationToken.None);
+            // Another turn holds the split gate, so the division declines to start.
+            declined = await rig.Grain.CompleteRequestedDivisionAsync();
         }
         finally
         {
             gate.Release();
         }
 
-        var redrive = rig.ArmedCompletion();
         Assert.Multiple(() =>
         {
-            Assert.That(rig.Links, Is.Empty);
-            Assert.That(redrive, Is.Not.SameAs(first),
-                "a declined pass must re-drive itself; 'the next write retries' is not a driver here");
-            Assert.That(redrive.Options.DueTime, Is.EqualTo(BPlusLeafGrain.SplitCompletionInitialBackoff));
-            Assert.That(redrive.Options.Interleave, Is.True);
+            Assert.That(declined, Is.Null);
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.True,
+                "a declined division keeps its request; 'the next write retries' is not a driver here");
         });
-        first.Timer.Received(1).Dispose();
 
-        await redrive.Turn(CancellationToken.None);
+        await watchdog.Turn(CancellationToken.None);
 
+        var rearmed = rig.LiveWatchdog();
         Assert.Multiple(() =>
         {
-            Assert.That(rig.Links, Has.Count.EqualTo(1));
-            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Null);
-            Assert.That(rig.Grain.SplitCompletionPendingForTest, Is.False);
+            Assert.That(rig.Requests, Has.Count.EqualTo(2), "the watchdog re-requests the division with no write");
+            Assert.That(rig.RequestsByWrite[1], Is.False,
+                "as a request with no write behind it, which the shard root always takes");
+            Assert.That(rearmed, Is.Not.SameAs(watchdog));
+            Assert.That(rearmed.Options.DueTime, Is.GreaterThan(BPlusLeafGrain.DivisionWatchdogInitialDelay),
+                "the watchdog backs off");
+            Assert.That(rearmed.Options.Interleave, Is.True);
         });
+
+        Assert.That(await rig.Grain.CompleteRequestedDivisionAsync(), Is.Not.Null,
+            "the re-requested division completes once the gate is free");
     }
 
+    /// <summary>
+    /// A lone writer: the shard root has no other write in flight and declines the
+    /// division, so the write divides inline exactly as before and nothing is left
+    /// outstanding. Red if the leaf treated a declined request as taken.
+    /// </summary>
     [Test]
-    public async Task SetAsync_does_not_resurface_a_division_whose_refused_link_the_leaf_is_re_driving()
+    public async Task SetAsync_divides_inline_when_the_shard_root_declines_the_division()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
-        await WriteSplitCompletionKeysAsync(rig, 0, 4);
-        rig.LinkFaults.Enqueue(new InvalidOperationException("the sibling's marker could not be closed"));
+        rig.TakesWriteRequests = false;
+        await WriteSplitCompletionKeysAsync(rig, 0, 3);
 
-        await rig.ArmedCompletion().Turn(CancellationToken.None);
-
-        var sibling = rig.Links.Single().NewSiblingId;
-        var redrive = rig.ArmedCompletion();
-        Assert.Multiple(() =>
-        {
-            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.EqualTo(sibling),
-                "the division is complete but unlinked, so its link obligation must stay durable");
-            Assert.That(redrive.Options.DueTime, Is.EqualTo(BPlusLeafGrain.SplitCompletionInitialBackoff));
-        });
-
-        // Inline, every write re-surfaced the unlinked division for the root to
-        // link on that write's latency. While the leaf's own completion owns the
-        // link, a write leaves it alone.
-        var write = await rig.Grain.SetAsync("a", SplitCompletionValue(9));
-        Assert.That(write, Is.Null, "a write must not re-surface a division the leaf is already linking");
-
-        await redrive.Turn(CancellationToken.None);
+        var result = await rig.Grain.SetAsync(SplitCompletionKey(3), SplitCompletionValue(3));
 
         Assert.Multiple(() =>
         {
-            Assert.That(rig.Links, Has.Count.EqualTo(2));
-            Assert.That(rig.Links[1].NewSiblingId, Is.EqualTo(sibling), "the re-drive re-links the same division");
-            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Null);
-            Assert.That(rig.Grain.SplitCompletionPendingForTest, Is.False);
+            Assert.That(result, Is.Not.Null, "the write carries the division the shard root declined");
+            Assert.That(rig.Requests, Is.EqualTo(new[] { SplitCompletionLeafId }));
+            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.EqualTo(result!.NewSiblingId),
+                "the link obligation is recorded as for any inline division");
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.False, "no request is left outstanding");
         });
+        rig.Timers.Single().Timer.Received(1).Dispose();
     }
 
     [Test]
@@ -367,14 +401,31 @@ public partial class BPlusLeafGrainTests
         Assert.Multiple(() =>
         {
             Assert.That(result, Is.Not.Null, "AsyncLeafSplitCompletion=false keeps the inline division");
-            Assert.That(rig.CompletionRegistrations, Is.Zero);
-            Assert.That(rig.Grain.SplitCompletionPendingForTest, Is.False);
-            Assert.That(rig.Links, Is.Empty, "inline, the shard root links the returned result itself");
+            Assert.That(rig.Requests, Is.Empty);
+            Assert.That(rig.Timers, Is.Empty);
         });
     }
 
     [Test]
-    public async Task SetManyAsync_over_capacity_is_acknowledged_before_the_leaf_divides()
+    public async Task SetAsync_divides_inline_when_the_shard_root_predates_root_driven_division()
+    {
+        // A rolling upgrade: the shard root's silo does not know the method.
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        await WriteSplitCompletionKeysAsync(rig, 0, 3);
+        rig.RequestFault = new TypeLoadException(WalAppendFenceMethodProbe.UnresolvedAliasPrefix + " 'RequestLeafDivisionAsync'");
+
+        var result = await rig.Grain.SetAsync(SplitCompletionKey(3), SplitCompletionValue(3));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Not.Null, "an older shard root cannot drive the division, so the write divides inline");
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
+        });
+        rig.Timers.Single().Timer.Received(1).Dispose();
+    }
+
+    [Test]
+    public async Task SetManyAsync_over_capacity_registers_the_division_and_does_not_divide()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
 
@@ -385,22 +436,20 @@ public partial class BPlusLeafGrainTests
         {
             Assert.That(result, Is.Null);
             Assert.That(rig.Grain.EntriesForTest, Has.Count.EqualTo(5));
-            Assert.That(rig.CompletionRegistrations, Is.EqualTo(1));
+            Assert.That(rig.Requests, Has.Count.EqualTo(1));
         });
 
-        await rig.ArmedCompletion().Turn(CancellationToken.None);
-
-        Assert.That(rig.Links, Is.Not.Empty);
+        Assert.That(await rig.Grain.CompleteRequestedDivisionAsync(), Is.Not.Null);
         Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(3));
     }
 
     /// <summary>
-    /// A leaf that comes online holding a completed division whose link was
-    /// never recorded links it with no write. Red without the activation request:
+    /// A leaf that comes online holding a completed division whose link was never
+    /// recorded has it linked with no write. Red without the activation request:
     /// only a later write would re-surface the division.
     /// </summary>
     [Test]
-    public async Task OnActivateAsync_with_an_unlinked_division_links_it_with_no_write()
+    public async Task OnActivateAsync_with_an_unlinked_division_requests_it_of_the_shard_root_with_no_write()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3, activatable: true);
         var sibling = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
@@ -409,23 +458,19 @@ public partial class BPlusLeafGrainTests
 
         await LeafActivationHarness.ActivateAsync(rig.Grain, CancellationToken.None);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(rig.Grain.SplitCompletionPendingForTest, Is.True,
-                "THE ASSERTION. Activation must request the completion itself.");
-            Assert.That(rig.Links, Is.Empty);
-            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.EqualTo(sibling));
-        });
+        var watchdog = rig.LiveWatchdog();
+        Assert.That(watchdog.Options.DueTime, Is.EqualTo(TimeSpan.Zero),
+            "THE ASSERTION. Activation must arm the watchdog for the unfinished division itself.");
 
-        await rig.ArmedCompletion().Turn(CancellationToken.None);
+        await watchdog.Turn(CancellationToken.None);
+        var division = await rig.Grain.CompleteRequestedDivisionAsync();
 
         Assert.Multiple(() =>
         {
-            Assert.That(rig.Links, Has.Count.EqualTo(1));
-            Assert.That(rig.Links[0].NewSiblingId, Is.EqualTo(sibling));
-            Assert.That(rig.Links[0].PromotedKey, Is.EqualTo("m"));
-            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Null);
-            Assert.That(rig.Grain.SplitCompletionPendingForTest, Is.False);
+            Assert.That(rig.Requests, Is.EqualTo(new[] { SplitCompletionLeafId }));
+            Assert.That(division, Is.Not.Null);
+            Assert.That(division!.NewSiblingId, Is.EqualTo(sibling), "the unlinked division is handed back to be linked");
+            Assert.That(division.PromotedKey, Is.EqualTo("m"));
         });
     }
 }

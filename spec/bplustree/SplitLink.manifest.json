@@ -6,9 +6,9 @@
     "invariants": 8,
     "properties": 2,
     "actions": 15,
-    "mutations": 16,
+    "mutations": 15,
     "behaviourRows": 22,
-    "distinctStates": 290
+    "distinctStates": 520
   },
   "variants": {
     "Inline": {

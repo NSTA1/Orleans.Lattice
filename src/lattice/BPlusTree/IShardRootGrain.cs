@@ -192,18 +192,36 @@ internal interface IShardRootGrain : IGrainWithStringKey
     Task LinkLeafSplitFromCaptureAsync(SplitResult splitResult);
 
     /// <summary>
-    /// Links a division that a leaf completed on a turn of its own, after the
-    /// write that requested it was acknowledged (issue #5847). Unlike
-    /// <see cref="LinkLeafSplitFromCaptureAsync"/> it never defers the link to a
-    /// later root operation: it waits for the link gate, promotes a single-leaf
-    /// root when it has to, and returns once the separator is installed,
-    /// because no later write is relied on to deliver it. Donor acknowledgement
-    /// is left to the calling leaf, which holds no split gate while it awaits
-    /// this call. Throws when the new sibling's split hand-off marker could not
-    /// be closed, so the leaf keeps its link obligation and re-drives it.
+    /// Asks the shard root to complete a division of <paramref name="leafId"/>
+    /// off the latency of the write that made it due (issue #5847). When the
+    /// shard root takes it, it returns <see langword="true"/> once the request is
+    /// registered; the root then has the leaf divide
+    /// (<see cref="IBPlusLeafGrain.CompleteRequestedDivisionAsync"/>) and links the
+    /// result exactly as it links a division a write returns. While the division
+    /// is pending every serial call on this shard root waits for it, as it waited
+    /// for the write that divided inline, so reads, scans, statistics and topology
+    /// operations observe the tree as they did. Idempotent: a request for a leaf
+    /// whose division is already pending is absorbed and returns
+    /// <see langword="true"/>.
+    /// <para>
+    /// A request a write makes (<paramref name="requestedByWrite"/>) is taken only
+    /// when the shard root has another write in flight, so that the division would
+    /// otherwise sit on a write's latency under concurrent load. Otherwise - a lone
+    /// writer, a serial turn in progress, or a deactivation pending - it returns
+    /// <see langword="false"/> and the write divides inline, as it always has.
+    /// A request with no write behind it (the leaf's re-request after a back-off,
+    /// or an activation that found an unfinished division) is always taken.
+    /// </para>
     /// </summary>
+    /// <remarks>
+    /// <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/>: it is called by
+    /// the leaf from inside the write the shard root is awaiting.
+    /// </remarks>
+    /// <param name="leafId">The leaf to divide.</param>
+    /// <param name="requestedByWrite">Whether a write that left the leaf over capacity is making the request.</param>
+    /// <returns>Whether the shard root drives the division; when <see langword="false"/> the caller divides inline.</returns>
     [AlwaysInterleave]
-    Task LinkLeafSplitFromDonorAsync(SplitResult splitResult);
+    Task<bool> RequestLeafDivisionAsync(GrainId leafId, bool requestedByWrite);
 
     /// <summary>
     /// Inserts or updates the value for <paramref name="key"/> with an absolute

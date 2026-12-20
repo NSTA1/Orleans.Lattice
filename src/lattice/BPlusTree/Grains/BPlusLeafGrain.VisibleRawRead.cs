@@ -11,10 +11,8 @@ internal sealed partial class BPlusLeafGrain
 
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
         var result = new List<LwwEntry?>(keys.Count);
-        Dictionary<GrainId, List<int>>? moved = null;
-        for (var i = 0; i < keys.Count; i++)
+        foreach (var key in keys)
         {
-            var key = keys[i];
             if (IsKeyMovedAway(key))
             {
                 throw new StaleShardRoutingException(-1, -1, -1);
@@ -42,13 +40,6 @@ internal sealed partial class BPlusLeafGrain
             if (!Cache.TryGetRow(key, out var row))
             {
                 result.Add(null);
-
-                // Issue #5847: a key this leaf has handed to a sibling that routing still sends here.
-                if (TryResolveMovedKeyTarget(key, out var movedTo))
-                {
-                    AddMovedKey(ref moved, movedTo, i);
-                }
-
                 continue;
             }
 
@@ -59,18 +50,6 @@ internal sealed partial class BPlusLeafGrain
             }
 
             result.Add(new LwwEntry(key, row, Cache.GetMergeMode(key)));
-        }
-
-        if (moved is not null)
-        {
-            foreach (var (movedTo, indices) in moved)
-            {
-                var forwarded = await MovedKeyLeaf(movedTo).GetVisibleRawEntriesAsync(indices.ConvertAll(i => keys[i]));
-                for (var j = 0; j < indices.Count; j++)
-                {
-                    result[indices[j]] = forwarded[j];
-                }
-            }
         }
 
         return result;

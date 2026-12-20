@@ -272,8 +272,8 @@ public class LatticeOptions
 
     /// <summary>
     /// Whether a write that leaves a leaf over capacity (<c>MaxLeafKeys</c> or
-    /// <see cref="MaxLeafBytes"/>) is acknowledged before the leaf divides
-    /// (default <see langword="true"/>; issue #5847).
+    /// <see cref="MaxLeafBytes"/>) under concurrent load is acknowledged before
+    /// the leaf divides (default <see langword="true"/>; issue #5847).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -285,23 +285,28 @@ public class LatticeOptions
     /// what lifts insert p99 on a growing tree.
     /// </para>
     /// <para>
-    /// When <see langword="true"/>, that write only requests the division and is
-    /// acknowledged at once. The leaf completes the division on a turn of its
-    /// own, then hands the new sibling to its shard root to be linked, and
-    /// retires its link obligation once the root has recorded it. One division
-    /// is in flight per leaf at a time; further over-capacity writes while it
-    /// runs only re-request it. A division that declines to start (commits
+    /// When <see langword="true"/>, that write offers the division to its shard
+    /// root. If the shard root has another write in flight it takes the
+    /// division, and the write is acknowledged at once; the shard root then has
+    /// the leaf divide and links the new sibling, exactly as it links a division
+    /// a write returns. Every serial operation on that shard root - reads, scans,
+    /// counts, statistics and every topology change - waits for the pending
+    /// division as it waited for the write that divided inline, so nothing a
+    /// client observes through the tree changes. A lone writer, or a write while
+    /// a serial operation or a deactivation is in progress, still divides inline.
+    /// One division is in flight per leaf at a time; further over-capacity writes
+    /// while it runs return at once. A division that declines to start (commits
     /// admitted before the heads did not drain, or another turn holds the split
-    /// gate) or a link the root refuses is re-driven by the leaf after a short
-    /// back-off, and a leaf that activates with a division it had not finished
-    /// linking re-drives it too, so the division completes with no further
-    /// write. Until it links, the leaf is over capacity but correct: it owns
-    /// every key it acknowledged and forwards those the division moved.
+    /// gate) or that the shard root loses is re-requested by the leaf after a
+    /// short back-off, and a leaf that activates with a division it had not
+    /// finished or linked requests it too, so the division completes with no
+    /// further write.
     /// </para>
     /// <para>
-    /// Set to <see langword="false"/> to divide inside the triggering write, as
-    /// before. A leaf that cannot schedule a turn of its own (no grain runtime)
-    /// always divides inline.
+    /// Set to <see langword="false"/> to divide inside the triggering write
+    /// always, as before. A leaf that cannot schedule a turn of its own (no grain
+    /// runtime), or whose shard root predates this option during a rolling
+    /// upgrade, always divides inline.
     /// </para>
     /// </remarks>
     public bool AsyncLeafSplitCompletion { get; set; } = DefaultAsyncLeafSplitCompletion;
