@@ -44,6 +44,10 @@
 	performs the spread after its warm-up and logs '[producer] wal-placement';
 	a multi-account cohort whose log lacks that line grades WEDGE.
 
+.PARAMETER KeyGrowth
+	Sets BENCH_KEY_GROWTH=1 on the producer job (0 otherwise; the job keeps env
+	between executions): write modes write a fresh key per vehicle per tick, so
+	the tree grows for the whole run and its leaves keep dividing.
 .PARAMETER DeferHarvest
 	Return as soon as the producer job has finished and the silos are parked,
 	leaving the Log Analytics harvest, storage metrics and grading to
@@ -337,6 +341,7 @@ param(
 	[ValidateRange(0, 86400)][int] $PreseedStallSec = 0,
 	[ValidateRange(10, 100000)][int] $PreseedKeysPerSecFloor = 1000,
 	[switch] $DeferHarvest,
+	[switch] $KeyGrowth,
 	[switch] $RawSiloDiagnostics
 )
 
@@ -572,7 +577,8 @@ try {
 		"BENCH_PRESEED_SKIP=$(if ($PreseedSkip) { '1' } else { '0' })",
 		"BENCH_READ_KEY_SPACE=$ReadKeySpace",
 		"BENCH_TREE_SIZE_LADDER=$ladderEnv",
-		"BENCH_PRESEED_STALL_SEC=$PreseedStallSec"
+		"BENCH_PRESEED_STALL_SEC=$PreseedStallSec",
+		"BENCH_KEY_GROWTH=$(if ($KeyGrowth) { '1' } else { '0' })"
 	)
 	if ($walExtraAccounts.Count -gt 0) {
 		$prodEnv += "BENCH_WAL_EXTRA_ACCOUNT_URIS=$(@($walExtraAccounts | ForEach-Object { [string]$_.tableUri }) -join ';')"

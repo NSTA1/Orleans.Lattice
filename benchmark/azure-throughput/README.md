@@ -189,6 +189,8 @@ The resource group becomes `rg-lat-exp` and the `~/.ssh/config` host alias becom
 - `-ParametersFile <path>` -- explicit parameters file instead of auto-discovery.
 - `-QuiesceTimeoutSec <N>` -- max seconds to wait for the silo's in-flight gauge to
   drain after the producer stops, before the silo is stopped (default 60; `0` skips).
+- `-KeyGrowth` -- `BENCH_KEY_GROWTH=1` on the producer: a fresh key per vehicle per tick,
+  so the tree grows and its leaves keep dividing (insert-heavy, split-heavy cohorts).
 - `-CaptureCounters` -- attach `dotnet-counters` to the silo for the cohort.
 
 Every cohort writes artefacts under `benchmark/.run/azure-throughput/`:
@@ -594,6 +596,7 @@ before that step and leaves it to `complete-cohort-aca.ps1 -PendingHarvestPath <
 | `-FreezeWedgeSec` | `60` | Longest tolerated mid-run freeze - the cumulative `ops` count not advancing while `inFlight` stays above zero - before the cohort is graded `WEDGE`; `0` disables the check. |
 | `-WalAccounts` | `1` | Storage accounts the cohort's WAL partitions are spread across (1-8); the producer performs the spread after warm-up. Refused up front if the rig has fewer. |
 | `-DeferHarvest` | off | Return once the producer has finished and the silos are parked; the harvest, storage metrics and grading run later through `complete-cohort-aca.ps1`. |
+| `-KeyGrowth` | off | `BENCH_KEY_GROWTH=1` on the producer job: write modes write a fresh key per vehicle per tick, so the tree grows and its leaves keep dividing. Without it a rung rewrites the same keys every tick and never splits a leaf. |
 | `-PreseedKeyCount`, `-PreseedStartOffset` | `0`, `0` | Read modes only (`BENCH_PRESEED_KEY_COUNT` / `BENCH_PRESEED_START_OFFSET`). The tree size the producer seeds, decoupled from the fleet (`0` = the fleet), and the key index the seed starts at, so a cohort can extend a tree an earlier cohort seeded. See [Tree-size sweep](#tree-size-sweep). |
 | `-PreseedSkip` | off | Read modes only (`BENCH_PRESEED_SKIP=1`): reuse the tree as already seeded to `-PreseedKeyCount`; the producer logs `method=reuse`. |
 | `-PreseedStallSec`, `-PreseedKeysPerSecFloor` | `0`, `1000` | Read modes only. `-PreseedStallSec` (`BENCH_PRESEED_STALL_SEC`) fails the seed only when no chunk has landed for that many seconds, and without `BENCH_PRESEED_BUDGET_SEC` lifts the wall-clock budget, so a multi-hour seed is bounded by progress rather than a rate guess (`0` = off). `-PreseedKeysPerSecFloor` is the seed rate the execution ceiling and the job's `--replica-timeout` (capped at 86,400 s) are sized for. |
