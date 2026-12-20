@@ -1512,7 +1512,14 @@ internal sealed partial class AtomicWriteGrain(
     /// each shard's append is independent.
     /// </para>
     /// </summary>
-    private async Task BroadcastTerminalsAsync(bool committed)
+    /// <param name="committed">Whether the saga committed.</param>
+    /// <param name="prefetchedClosure">
+    /// The fan-out's split-forward closure, started while the decision was
+    /// recorded (see <see cref="BeginBroadcastClosure"/>); used only when it was
+    /// resolved for this physical tree from exactly the touched shards the
+    /// broadcast settles on (issue #6896).
+    /// </param>
+    private async Task BroadcastTerminalsAsync(bool committed, PrefetchedClosure? prefetchedClosure = null)
     {
         var transactionId = state.State.TransactionId;
         if (transactionId == Guid.Empty)
@@ -1772,10 +1779,13 @@ internal sealed partial class AtomicWriteGrain(
         // closure without re-running the BFS.
         if (state.State.TouchedShards.Count > 0)
         {
-            var expanded = await TerminalFanOutResolver.ResolveTransitiveAsync(
-                shardIndex => ShardRoot(physicalTreeId, shardIndex),
-                state.State.TouchedShards,
-                CancellationToken.None);
+            var expanded = (prefetchedClosure is null
+                    ? null
+                    : await prefetchedClosure.TakeIfResolvedForAsync(physicalTreeId, state.State.TouchedShards))
+                ?? await TerminalFanOutResolver.ResolveTransitiveAsync(
+                    shardIndex => ShardRoot(physicalTreeId, shardIndex),
+                    state.State.TouchedShards,
+                    CancellationToken.None);
             if (expanded.Count != state.State.TouchedShards.Count)
             {
                 state.State.TouchedShards = expanded;
@@ -2817,6 +2827,7 @@ internal sealed partial class AtomicWriteGrain(
             // once the decision ages out a read of their keys is refused rather
             // than served (issue #4689). Best effort: the abort must proceed.
             await TryDiscardAbandonedCopiesAsync();
+            var abortClosure = BeginBroadcastClosure();
             var decisionStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
@@ -2833,7 +2844,7 @@ internal sealed partial class AtomicWriteGrain(
             var broadcastStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                await BroadcastTerminalsAsync(committed: abortCommitted);
+                await BroadcastTerminalsAsync(committed: abortCommitted, abortClosure);
             }
             finally
             {
@@ -2916,6 +2927,11 @@ internal sealed partial class AtomicWriteGrain(
             // the leaf-side recently-terminal dedup), and proceeds
             // to CompleteSagaAsync.
             var commitCommitted = DecideSagaCommit(everyParticipantPrepared: true);
+
+            // The broadcast's split-forward closure does not depend on the
+            // decision, so it is resolved while the decision is recorded (issue
+            // #6896).
+            var commitClosure = BeginBroadcastClosure();
             var decisionStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
@@ -2932,7 +2948,7 @@ internal sealed partial class AtomicWriteGrain(
             var broadcastStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                await BroadcastTerminalsAsync(committed: commitCommitted);
+                await BroadcastTerminalsAsync(committed: commitCommitted, commitClosure);
             }
             finally
             {
@@ -3676,6 +3692,7 @@ internal sealed partial class AtomicWriteGrain(
                 }
 
                 Exception? batchFailure = null;
+                PrefetchedClosure? readBackClosure = null;
                 var batchStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -3755,6 +3772,9 @@ internal sealed partial class AtomicWriteGrain(
                     // each per-entry WAL record's AtomicBatchIndex
                     // from the saga's global slot (bucket-local
                     // position does not equal saga-global position).
+                    // The read-back's split-forward closure does not depend on
+                    // the dispatch, so it is resolved alongside it (issue #6896).
+                    readBackClosure = BeginReadBackClosure();
                     using (LatticeAtomicBatchContext.With(
                         (state.State.AtomicBatchSize, startIndex),
                         indexMap,
@@ -3816,7 +3836,7 @@ internal sealed partial class AtomicWriteGrain(
                 {
                     try
                     {
-                        await ReadBackOriginalPrepareStampsAsync().ConfigureAwait(true);
+                        await ReadBackOriginalPrepareStampsAsync(readBackClosure).ConfigureAwait(true);
                     }
                     catch (Exception ex)
                     {
