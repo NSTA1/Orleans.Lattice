@@ -134,6 +134,12 @@
 //                           so additional commits coalesce into the same Azure Tables
 //                           transaction.
 //   BENCH_REPORT_SEC        stdout report interval in seconds (default 1)
+//   BENCH_METRICS_DUMP_SEC  opt-in cadence (seconds; default 0, off) for
+//                           [silo:metrics] lines: the cumulative total of
+//                           every orleans.lattice counter (a histogram's
+//                           call count) per low-cardinality tag set, printed
+//                           when it changed and once more at shutdown
+//                           (issue #6902).
 //   BENCH_PHASEA_REPORT_SEC stdout cadence for the Phase A diagnostic
 //                           reporter (default 10). Set to 0 to disable
 //                           the reporter entirely. Emits one
@@ -626,6 +632,8 @@ builder.Logging.AddFilter("Orleans.Runtime.Placement.PlacementService", LogLevel
 
 builder.Services.AddHostedService<TcpIngestService>();
 builder.Services.AddHostedService<VehicleFleetSimulator.AzureThroughput.Silo.PhaseADiagnosticReporter>();
+// Issue #6902: opt-in cumulative dump of every lattice counter (BENCH_METRICS_DUMP_SEC).
+builder.Services.AddHostedService<VehicleFleetSimulator.AzureThroughput.Silo.LatticeCounterDumpReporter>();
 // F-086: register the per-silo saturation-transition logger so each
 // transition lands a [silo:saturation] line on stdout. Pure
 // observability: the TCP-read loop in TcpIngestService consumes the
