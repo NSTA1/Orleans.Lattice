@@ -2,14 +2,11 @@
 # to start - the drain of commits admitted before the heads did not finish -
 # drops the request instead of re-driving it, so the leaf stays over capacity
 # until another write asks again (issue #5847, the #5706 drain decline).
-# DEADLOCK: off is required: the stranded state has no successor, which TLC
-# reports as a deadlock before it checks the liveness property.
 MODULE: SplitCompletesWithoutWriteDeclineDropped
 TARGET: SplitCompletesWithoutWrite
 CLASS: Temporal
 SUMMARY: a declined division drops its request instead of re-driving it
 PERTURBS: Decline
-DEADLOCK: off
 
 --- FIND
     /\ drive /\ phase = "idle" /\ rowsD # {}

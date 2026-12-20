@@ -1,13 +1,10 @@
 # Pairs with SplitCompletesWithoutWrite. The shard root's drive does not start a
 # division it has taken; it is left to the next write, which may never come
 # (issue #5847).
-# DEADLOCK: off is required: the stranded state has no successor, which TLC
-# reports as a deadlock before it checks the liveness property.
 MODULE: SplitCompletesWithoutWriteLeftToNextWrite
 TARGET: SplitCompletesWithoutWrite
 CLASS: Temporal
 SUMMARY: a division the root has taken is started only by a later write
-DEADLOCK: off
 
 --- FIND
         /\ WF_vars(drive /\ SplitIntent)
