@@ -991,6 +991,7 @@ internal static class TypeAliases
 
     /// <summary>Alias for the pre-arm stamp class capability marker grain interface (#5833).</summary>
     internal const string IWalAppendFencePreArmCapable = "ol.xfp";
+    internal const string IRoutedIncarnationCapable = "ol.xri";
 
     /// <summary>Alias for a page of a WAL partition's append-epoch directory (#5634).</summary>
     internal const string WalAppendEpochDirectoryPageState = "ol.xfd";

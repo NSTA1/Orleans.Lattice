@@ -40,6 +40,7 @@ public sealed partial class ShardRootGrainPurgeTests
         var harness = new PurgeHarness();
         harness.State.State.IsRegistered = true;
         harness.State.State.IsDeleted = true;
+        harness.State.State.IncarnationLineage = Guid.NewGuid();
 
         await harness.Grain.PurgeAsync();
 
@@ -51,6 +52,8 @@ public sealed partial class ShardRootGrainPurgeTests
             Assert.That(purged.IsRegistered, Is.False);
             Assert.That(purged.RootNodeId, Is.Null);
             Assert.That(purged.ShadowForward, Is.Null, "the tombstone mirrors nowhere");
+            Assert.That(purged.IncarnationLineage, Is.Null,
+                "the re-created tree's next seed records its own incarnation, never the purged one's (#6903)");
         });
     }
 

@@ -108,7 +108,9 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
     /// observers and retained-shard redirects honour it to decide which logical
     /// tree a write belongs to, so only the facade may assert it. The facade
     /// re-stamps it on its own routing paths; stripping it here keeps any path
-    /// that does not from trusting a client-chosen attribution.
+    /// that does not from trusting a client-chosen attribution. The routed
+    /// incarnation stamp travels with it for the same reason: a shard root of a
+    /// tree re-created after a purge admits routed calls by it (issue #6903).
     /// </para>
     /// <para>
     /// The atomic-write saga's binding to a physical copy is included because a
@@ -166,6 +168,7 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.ApplyOffsetPartitionRequestContextKey,
         LatticeEventConstants.RoutedLogicalTreeIdRequestContextKey,
         LatticeEventConstants.RoutedPhysicalTreeIdRequestContextKey,
+        LatticeEventConstants.RoutedIncarnationRequestContextKey,
         LatticeEventConstants.AtomicBoundPhysicalTreeRequestContextKey,
         LatticeEventConstants.BootstrapShadowLogicalTreeRequestContextKey,
         LatticeEventConstants.BootstrapShadowPhysicalTreeRequestContextKey,

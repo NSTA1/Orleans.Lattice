@@ -137,7 +137,10 @@ internal sealed partial class LatticeRegistryGrain(
         // not special-cased - they use the same defaults so their leaves,
         // internals, and shard maps share the same invariants as user
         // trees.
-        var seeded = SeedStructuralDefaults(entry, optionsMonitor.Get(treeId).WalPartitions);
+        var seeded = SeedStructuralDefaults(entry, optionsMonitor.Get(treeId).WalPartitions) with
+        {
+            RecreatedAfterPurge = await IsRecreationOfPurgedIdAsync(treeId),
+        };
         seeded = await ApplyRegistrationWalPlacementAsync(treeId, seeded);
 #if LATTICE_DIAG
         try
@@ -157,6 +160,30 @@ internal sealed partial class LatticeRegistryGrain(
         await Registry.SetAsync(treeId, bytes);
         return seeded;
     }
+
+    /// <summary>
+    /// Whether a row written now for <paramref name="treeId"/>, which has none, re-creates
+    /// an id whose previous tree was purged (issue #6903): its deletion record still holds
+    /// the completed purge, which a lifecycle verb clears only once the id is registered
+    /// again. Decided here rather than taken from the caller's entry, so every path that
+    /// writes a first row - a create, a write's seed, an alias assignment - agrees. The
+    /// read is <see cref="ITreeDeletionGrain.HoldsCompletedPurgeAsync"/>, which interleaves
+    /// and makes no registry call, so it is safe inside this grain's turn. A system tree
+    /// is never purged.
+    /// </summary>
+    private Task<bool> IsRecreationOfPurgedIdAsync(string treeId) =>
+        treeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal)
+            ? Task.FromResult(false)
+            : PurgedTreeRegistrationGuard.IsPurgedAsync(grainFactory, treeId);
+
+    /// <summary>
+    /// The entry an alias write starts from for an id with no row yet: empty but for
+    /// <see cref="TreeRegistryEntry.RecreatedAfterPurge"/>, so removing the alias later
+    /// moves a re-created id onto its own shards with the purged tree's routers still
+    /// refused (issue #6903).
+    /// </summary>
+    private async Task<TreeRegistryEntry> NewAliasRowAsync(string treeId) =>
+        new() { RecreatedAfterPurge = await IsRecreationOfPurgedIdAsync(treeId) };
 
     private static TreeRegistryEntry SeedStructuralDefaults(TreeRegistryEntry? entry, int siloDefaultWalPartitions)
     {
@@ -583,7 +610,7 @@ internal sealed partial class LatticeRegistryGrain(
         await EnsureAliasTargetAdmissibleAsync(treeId, physicalTreeId);
 
         var existingRow = await GetEntryCoreAsync(treeId);
-        var existing = existingRow ?? new TreeRegistryEntry();
+        var existing = existingRow ?? await NewAliasRowAsync(treeId);
         var current = existing.PhysicalTreeId ?? treeId;
         var moving = !string.Equals(current, physicalTreeId, StringComparison.Ordinal);
         var target = await GetEntryCoreAsync(physicalTreeId);
@@ -654,7 +681,7 @@ internal sealed partial class LatticeRegistryGrain(
             existingRow = await GetEntryCoreAsync(treeId);
         }
 
-        var existing = existingRow ?? new TreeRegistryEntry();
+        var existing = existingRow ?? await NewAliasRowAsync(treeId);
 
         // Expected-state fence: the caller read the copy it is replacing outside
         // this turn, so a swap racing another alias change must not overwrite it.

@@ -37,6 +37,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         await _fixture.InitializeAsync();
         _cluster = _fixture.Cluster;
         await _cluster.WaitForAppendFenceGateAsync();
+        await _cluster.WaitForRoutedIncarnationGateAsync();
     }
 
     [OneTimeTearDown]
@@ -48,17 +49,25 @@ public sealed class TreeFenceRowPurgeIntegrationTests
 
     private async Task<ILattice> NewTreeAsync(string name)
     {
-        var registry = _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
-        await registry.RegisterAsync(name, new TreeRegistryEntry
+        await RegisterAsync(name);
+        var tree = _cluster.Client.GetGrain<ILattice>(name);
+        await WriteAlphabetAsync(tree);
+        return tree;
+    }
+
+    /// <summary>
+    /// Registers <paramref name="name"/> with <see cref="Shards"/> shards. A re-created
+    /// tree is registered the same way before its first write: a write alone would
+    /// register the id with the default shard count, and the shard roots this fixture
+    /// inspects are those of a <see cref="Shards"/>-shard tree (issue #6903).
+    /// </summary>
+    private Task RegisterAsync(string name) =>
+        _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).RegisterAsync(name, new TreeRegistryEntry
         {
             MaxLeafKeys = 1024,
             MaxInternalChildren = 16,
             ShardCount = Shards,
         });
-        var tree = _cluster.Client.GetGrain<ILattice>(name);
-        await WriteAlphabetAsync(tree);
-        return tree;
-    }
 
     private static async Task WriteAlphabetAsync(ILattice tree)
     {
@@ -193,9 +202,14 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         Assert.That(allocatedBeforeInit, Has.Some.GreaterThan(0L),
             "precondition: the purged incarnation allocated at some partition, so the head bound below is not vacuous");
 
-        // The id is reused: a write registers a new tree. Its first initialisation is a
+        // The id is reused: it is registered again with the purged tree's shape, and a
+        // write re-creates it. A router may still hold the purged tree's map, or the
+        // default map it resolved while the id had no row; either is refused and
+        // re-routed by the re-created shards (issue #6903), so every write lands on
+        // the Shards-shard tree inspected below. Its first initialisation is a
         // fence: before any range delete, every shard root and the range-delete fence
         // have claimed above the floor at every partition, and the heads are recorded.
+        await RegisterAsync(Name);
         var refusedAtInit = 0;
         using (ListenRefusedGenerationClaims(Name, () => Interlocked.Increment(ref refusedAtInit)))
         {
@@ -316,6 +330,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
             WalAppendFenceRows.RowId(WalAppendFenceRows.RoutingFloorGrainType, WalAppendFenceRows.RoutingFloorKey(Name)),
             floorRow);
 
+        await RegisterAsync(Name);
         await WriteAlphabetAsync(tree);
 
         var floors = (await WalAppendFenceRows.ReadRoutingFloorAsync(Storage, Name)).State ?? throw new InvalidOperationException("The row read returned no state.");
@@ -355,6 +370,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         var tree = await NewTreeAsync(Name);
         await tree.DeleteTreeAsync();
         await tree.PurgeTreeAsync();
+        await RegisterAsync(Name);
         await WriteAlphabetAsync(tree);
         var stamped = (await registry.GetEntryAsync(Name))!.Lineage;
         var markersBefore = new ShardHandOffState[Shards];
@@ -373,8 +389,13 @@ public sealed class TreeFenceRowPurgeIntegrationTests
             await registry.RemoveAliasAsync(Name);
         }
 
-        var moved = (await registry.GetEntryAsync(Name))!.Lineage;
-        Assert.That(moved, Is.Not.EqualTo(stamped), "precondition: the alias moves restamped the tree's lineage");
+        var moved = (await registry.GetEntryAsync(Name))!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(moved.Lineage, Is.Not.EqualTo(stamped), "precondition: the alias moves restamped the tree's lineage");
+            Assert.That(moved.RecreatedAfterPurge, Is.True,
+                "a lineage move keeps the re-creation mark, so routers of the moved lineage still stamp it (#6903)");
+        });
 
         for (var shard = 0; shard < Shards; shard++)
         {

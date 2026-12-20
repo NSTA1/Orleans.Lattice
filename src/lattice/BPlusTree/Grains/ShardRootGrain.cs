@@ -3333,9 +3333,10 @@ internal sealed partial class ShardRootGrain(
         // On a purged re-seed, the registration's lineage identifies the re-created
         // incarnation (#5716). It is read in place of the existence probe, and taken
         // from the registration's own reply when this activation registers the id, so
-        // it costs no extra grain call.
-        TreeRegistryEntry? reseedEntry = null;
-        var reseedEntryRead = false;
+        // it costs no extra grain call. Any other seed reads the row once it is
+        // registered, for the incarnation it may record (issue #6903).
+        TreeRegistryEntry? seedEntry = null;
+        var seedEntryRead = false;
         if (!state.State.IsRegistered &&
             !TreeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
         {
@@ -3343,8 +3344,8 @@ internal sealed partial class ShardRootGrain(
             var reseed = state.State.IsPurged;
             if (reseed)
             {
-                reseedEntry = await registry.GetEntryAsync(TreeId);
-                reseedEntryRead = true;
+                seedEntry = await registry.GetEntryAsync(TreeId);
+                seedEntryRead = true;
 
                 // A bulk write admitted under a registration re-seeds only that
                 // registration (issue #5813): if the registry no longer names it -
@@ -3352,13 +3353,13 @@ internal sealed partial class ShardRootGrain(
                 // restore registered it again since the admission read - the write
                 // is refused rather than registering the id without the provenance
                 // its builder stamped.
-                if (admittedLineage is not null && reseedEntry?.Lineage != admittedLineage)
+                if (admittedLineage is not null && seedEntry?.Lineage != admittedLineage)
                 {
                     throw new LatticeTreePurgedException(TreeId);
                 }
             }
 
-            if (reseed ? reseedEntry is null : !await registry.ExistsAsync(TreeId))
+            if (reseed ? seedEntry is null : !await registry.ExistsAsync(TreeId))
             {
                 // A write is the deliberate reuse of an id (issue #3940) and
                 // registers it; a read must not recreate a purged tree
@@ -3374,7 +3375,7 @@ internal sealed partial class ShardRootGrain(
                 }
                 if (reseed)
                 {
-                    reseedEntry = (await registry.RegisterAndGetEntryAsync(TreeId)).Entry;
+                    seedEntry = (await registry.RegisterAndGetEntryAsync(TreeId)).Entry;
                 }
                 else
                 {
@@ -3383,6 +3384,14 @@ internal sealed partial class ShardRootGrain(
             }
             state.State.IsRegistered = true;
         }
+
+        if (!seedEntryRead && !TreeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
+        {
+            seedEntry = await grainFactory.GetLatticeRegistry().GetEntryAsync(TreeId);
+            seedEntryRead = true;
+        }
+
+        var seedIncarnation = AdmitSeedIncarnation(seedEntry);
 
         // Use a deterministic GrainId derived from this shard's own identity
         // so that a crash-retry reuses the same leaf instead of creating an orphan.
@@ -3395,12 +3404,7 @@ internal sealed partial class ShardRootGrain(
         // before the tombstone is lifted, so a failure leaves it for the write's retry.
         if (state.State.IsPurged)
         {
-            if (!reseedEntryRead)
-            {
-                reseedEntry = await grainFactory.GetLatticeRegistry().GetEntryAsync(TreeId);
-            }
-
-            await RetirePredatingHandOffMarkerAsync(reseedEntry?.Lineage);
+            await RetirePredatingHandOffMarkerAsync(seedEntry?.Lineage);
         }
 
         // This shard is creating its root leaf, so the leaf's first row write
@@ -3412,13 +3416,16 @@ internal sealed partial class ShardRootGrain(
         var prevRootNodeId = state.State.RootNodeId;
         var prevRootIsLeaf = state.State.RootIsLeaf;
         var prevIsPurged = state.State.IsPurged;
+        var prevIncarnation = state.State.IncarnationLineage;
         state.State.RootNodeId = leafGrain.GetGrainId();
         state.State.RootIsLeaf = true;
 
         // Seeding a purged copy is the reuse PrepareForPurgedCopyAsync admitted
         // only once the registry named this copy live again (issue #4503), so
-        // the tombstone is lifted in the same write.
+        // the tombstone is lifted in the same write. The incarnation a re-created
+        // tree's seed records goes in the same write (issue #6903).
         state.State.IsPurged = false;
+        state.State.IncarnationLineage = seedIncarnation;
         try
         {
             await WriteShardStateAsync();
@@ -3446,6 +3453,7 @@ internal sealed partial class ShardRootGrain(
             state.State.RootNodeId = prevRootNodeId;
             state.State.RootIsLeaf = prevRootIsLeaf;
             state.State.IsPurged = prevIsPurged;
+            state.State.IncarnationLineage = prevIncarnation;
             throw;
         }
 
@@ -3639,6 +3647,14 @@ internal sealed partial class ShardRootGrain(
             return PrepareForPurgedCopyAsync(forWrite, purgedAnswersEmpty);
         }
 
+        // A shard of a tree re-created after a purge admits a routed call only from a
+        // router that resolved its incarnation (issue #6903). Every other shard
+        // records none, so this is one field read on the hot path.
+        if (state.State.IncarnationLineage is { } incarnation && !IsRoutedUnderIncarnation(incarnation))
+        {
+            return PrepareForOtherIncarnationAsync(forWrite, purgedAnswersEmpty, admitBoundSaga);
+        }
+
         // Steady-state sync fast path: on the read hot path each `await`
         // below resolves synchronously - `EnsureRootAsync` short-circuits
         // when `RootNodeId is not null`, and the two `ResumePending*` helpers
@@ -3672,6 +3688,10 @@ internal sealed partial class ShardRootGrain(
         {
             if (!await EnsureRootAsync(forWrite, purgedAnswersEmpty, admittedLineage))
                 return false;
+
+            // A call that waited on the seed gate passed the hot-path check before
+            // the seed recorded the incarnation (issue #6903).
+            await EnsureRoutedUnderIncarnationAsync();
             await ResumePendingPromotionAsync();
             await ResumePendingBulkGraftAsync();
             await ResumePendingChildLinksAsync();

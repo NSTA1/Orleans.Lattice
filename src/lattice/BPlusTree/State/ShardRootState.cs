@@ -402,6 +402,18 @@ internal sealed class ShardRootState
     /// <summary>Prior logical redirects displaced by a fence, for operation-owned pre-publication rollback.</summary>
     [Id(28)] public Dictionary<string, RetainedRedirectState>? PreviousRetainedRedirects { get; set; }
 
+    /// <summary>
+    /// The registry lineage of the incarnation this shard was seeded under, when that
+    /// registration re-created a purged id (<see cref="TreeRegistryEntry.RecreatedAfterPurge"/>,
+    /// issue #6903); <see langword="null"/> on every other shard. While it is set, a
+    /// routed call must carry the same lineage, so a router still holding the purged
+    /// tree's shard map is refused and refreshes instead of placing writes on shards
+    /// the new map never reads. A purge replaces the whole state with its tombstone,
+    /// which clears it. Adding this slot is backward-compatible: state persisted
+    /// before the field existed deserializes to <see langword="null"/>.
+    /// </summary>
+    [Id(29)] public Guid? IncarnationLineage { get; set; }
+
     // [Id(25)] RESERVED: the retired shard-wide LeafClearsBegun flag (issue #4700).
     // State persisted by an older silo still carries it; never reuse this slot.
 }

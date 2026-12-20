@@ -5181,6 +5181,8 @@ internal sealed partial class LatticeGrain(
         {
             RequestContext.Set(LatticeEventConstants.RoutedPhysicalTreeIdRequestContextKey, physicalTreeId);
         }
+
+        StampRoutedIncarnation(physicalTreeId);
     }
 
     private string?[]? _preparedRouteKeys;
@@ -5451,6 +5453,7 @@ internal sealed partial class LatticeGrain(
         ShardMap? shardMap = null;
         int? shardCount = null;
         var registered = false;
+        Guid? incarnation = null;
         var epoch = _routingEpoch;
         if (TreeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
         {
@@ -5493,6 +5496,15 @@ internal sealed partial class LatticeGrain(
             shardMap = entry?.ShardMap;
             shardCount = entry?.ShardCount;
             registered = entry is not null;
+
+            // A tree re-created after a purge is routed under its incarnation
+            // (issue #6903), on a tree id instance of this pair's own, so a call
+            // is stamped only through the snapshot that carries it.
+            incarnation = RoutedIncarnation.Of(entry, TreeId);
+            if (incarnation is not null)
+            {
+                physicalTreeId = new string(TreeId.AsSpan());
+            }
         }
 
         if (shardMap is null)
@@ -5533,6 +5545,7 @@ internal sealed partial class LatticeGrain(
             _physicalTreeId = physicalTreeId;
             _shardMap = shardMap;
             _cachedRouting = routing;
+            _cachedIncarnation = incarnation;
         }
 
         if (ReplicationApplyScope.IsActive)
@@ -5613,6 +5626,7 @@ internal sealed partial class LatticeGrain(
         _cachedShards = null;
         _cachedShardsTreeId = null;
         _cachedRouting = null;
+        _cachedIncarnation = null;
         _routingEpoch++;
         return true;
     }
@@ -5668,6 +5682,7 @@ internal sealed partial class LatticeGrain(
         _cachedShards = null;
         _cachedShardsTreeId = null;
         _cachedRouting = null;
+        _cachedIncarnation = null;
         _routingEpoch++;
         return true;
     }

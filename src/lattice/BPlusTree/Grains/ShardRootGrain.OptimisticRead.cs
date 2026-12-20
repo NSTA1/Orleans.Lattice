@@ -450,6 +450,9 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
         // prepare runs (issue #4503).
         if (state.State.IsPurged) return false;
 
+        // So is a call the recorded incarnation does not admit (issue #6903).
+        if (state.State.IncarnationLineage is { } incarnation && !IsRoutedUnderIncarnation(incarnation)) return false;
+
         try
         {
             ThrowIfTreeRejecting();

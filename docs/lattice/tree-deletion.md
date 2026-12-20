@@ -281,6 +281,18 @@ So every purged shard keeps a purge tombstone, and while it is set the shard adm
 
 The first call the registry admits seeds the shard again and lifts the tombstone, so a reused tree pays the registry check once per shard and nothing afterwards; a live shard never carries a tombstone. Probes that only read a shard's own state, such as the resize's check of whether the old copy still mirrors, are unaffected: a tombstone mirrors nowhere.
 
+#### A router holding the purged tree's map
+
+The tombstone settles which copy a router addresses, not which map it routes by. A reused ID keeps its shards' grain IDs, so a router that still holds the purged tree's map addresses shards the re-created tree owns too, and the first write of the reused ID lifts their tombstones. When the re-created tree's map differs from the purged one - a write registers the ID with the default shard count, an explicit create can choose another, and an adaptive split or a reshard may have changed the purged tree's map - that router places keys on shards the new map never reads them from. Before issue [#6903](https://github.com/NSTA1/Orleans.Lattice/issues/6903) those writes were acknowledged and then missing for every router that resolved the new registration, while `CountAsync`, which visits every shard, still counted them.
+
+So the registry marks a registration that re-creates a purged ID - whichever way the ID is registered again, it checks whether the ID's deletion record still holds the completed purge - and the re-created tree is routed under its incarnation, the registration's content lineage:
+
+- Every shard the re-created tree seeds records the lineage, in the write that seeds it.
+- A routing activation that resolved the marked registration stamps the lineage on every call it routes to the tree's own shards. A tree reached through an alias, such as a resized one, is never stamped, and its physical copy never checks a stamp.
+- A shard that recorded a lineage refuses a routed call stamped with another one with the stale-routing signal, before it seeds or writes anything, so the router refreshes its map and retries, as it does after a split. A call with no stamp is refused the same way once every active silo runs a build that stamps; while a silo without it is in the cluster, during a rolling upgrade for example, an unstamped call is admitted as before. Calls with no routed identity - maintenance, an atomic-write saga's terminal, a split's or reshard's migration - are never checked, and a saga's prepared writes are routed, so they are stamped like any other write.
+- When the registry names a newer lineage for the tree - an alias set on it and removed again moves the lineage without a purge - the shard re-reads the registry and adopts it, so the router is not refused.
+
+A tree that was never purged and re-created records nothing and is stamped with nothing: its routed calls pay a null check and one request-context read at the router, to drop a stamp inherited from an upstream call, and a null check at the shard. A re-created tree pays one more request-context entry on each routed call.
 #### A write while the purge still holds the ID
 
 A registry entry that names the ID is not yet a reuse. A purge keeps the purged tree's own registry entry until the last step of its tail, so while the purge is still walking, or has recorded its completion but still owes the entry's removal, the entry the registry names is the deleted tree's. The shard therefore also asks the ID's deletion record, which holds the ID until the purge has completed and removed the entry. While it holds the ID, a write is refused with `LatticeTreePurgeSettlingException`, and a data read answers as the empty tree the purge left.

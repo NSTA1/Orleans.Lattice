@@ -400,6 +400,9 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private async Task AdmitPurgedCopyForBulkWriteAsync()
     {
+        // A routed bulk write to a tree re-created after a purge must carry the
+        // incarnation this shard was seeded under (issue #6903).
+        await EnsureRoutedUnderIncarnationAsync();
         if (!state.State.IsPurged) return;
         await PrepareForPurgedCopyAsync(
             forWrite: true,

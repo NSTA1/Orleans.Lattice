@@ -368,4 +368,25 @@ internal sealed record TreeRegistryEntry
     /// committed again.
     /// </summary>
     [Id(27)] public bool RestoreFinal { get; init; }
+
+    /// <summary>
+    /// <see langword="true"/> when this registration re-created an id whose previous
+    /// tree was purged (issue #6903). The registry sets it when it writes a new row
+    /// for an id whose deletion record still holds a completed purge, and every later
+    /// update preserves it.
+    /// <para>
+    /// A routing activation can still hold the purged tree's shard map, and a purged
+    /// shard root lifts its tombstone for the first write of the reused id (issue
+    /// #3940), so those routers would otherwise place writes on shards the new map
+    /// never reads. While this is set, a shard root of the tree records
+    /// <see cref="Lineage"/> when it is seeded, and a router stamps the lineage it
+    /// resolved on every routed call; a shard root refuses a routed call whose stamp
+    /// is missing or different with <see cref="StaleShardRoutingException"/>, so the
+    /// router refreshes its map. Trees that were never purged and re-created carry
+    /// <see langword="false"/> and pay nothing. Adding this slot is
+    /// backward-compatible: rows written before it existed read as
+    /// <see langword="false"/>.
+    /// </para>
+    /// </summary>
+    [Id(28)] public bool RecreatedAfterPurge { get; init; }
 }
