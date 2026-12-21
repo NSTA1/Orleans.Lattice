@@ -8618,7 +8618,12 @@ internal sealed partial class BPlusLeafGrain
             // unbounded read parked the replay turn on one stalled slice, and
             // every data call queued behind its barrier for the activation's life.
             DriveSliceReadDeadline.Value ?? ResolveDriveSliceReadDeadline(),
-            replayOwnership.StampedShard);
+            replayOwnership.StampedShard,
+            // Epic #6907 (#6909): the partition's storage account, named from the
+            // placement pin GetOptionsAsync above has just read, so its slice
+            // reads are recorded against the account that serves them.
+            StoragePressureRecorder.ForObservedWalPartition(
+                context.ActivationServices, treeId, partition));
 
         // Reuse the head the sweep-order pre-pass already probed when it has
         // one, so ordering the sweep costs no extra grain call. A head probed

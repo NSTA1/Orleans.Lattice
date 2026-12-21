@@ -24,6 +24,13 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// calls it, so the signal is provider-scoped by construction, and no
 /// <see cref="System.Diagnostics.Metrics.MeterListener"/> runs in production.
 /// </para>
+/// <para>
+/// This is the process-wide aggregate of the per-target recorder (epic #6907,
+/// item #6909): the seams record through <see cref="StoragePressureRecorder"/>,
+/// which feeds these tallies exactly as before and the target's
+/// <see cref="StoragePressureTally"/> beside them, so the governor's inputs are
+/// unchanged.
+/// </para>
 /// </remarks>
 internal static class ReplayStoragePressure
 {
@@ -80,8 +87,38 @@ internal static class ReplayStoragePressure
     /// </summary>
     internal static void NoteStorageRetry(int status)
     {
-        if (status is 408 or 429 or 500 or 502 or 503 or 504)
+        if (IsPressureStatus(status))
             Interlocked.Increment(ref _throttleRetries);
+    }
+
+    /// <summary>
+    /// Whether a retry caused by HTTP <paramref name="status"/> is storage
+    /// pressure: throttling or server-side unavailability (408, 429, 500, 502,
+    /// 503 and 504).
+    /// </summary>
+    internal static bool IsPressureStatus(int status) => status is 408 or 429 or 500 or 502 or 503 or 504;
+
+    /// <summary>
+    /// The upper bound, in milliseconds, of the bucket holding the 99th
+    /// percentile of the <paramref name="total"/> samples counted between
+    /// <paramref name="earlier"/> and <paramref name="later"/>, or
+    /// <see langword="null"/> when <paramref name="total"/> is not positive.
+    /// </summary>
+    internal static double? P99UpperBoundMilliseconds(long total, long[] later, long[]? earlier)
+    {
+        if (total <= 0)
+            return null;
+
+        var rank = (long)Math.Ceiling(total * 0.99);
+        var seen = 0L;
+        for (var i = 0; i < later.Length; i++)
+        {
+            seen += later[i] - (earlier?[i] ?? 0);
+            if (seen >= rank)
+                return UpperBoundMilliseconds(i);
+        }
+
+        return UpperBoundMilliseconds(later.Length - 1);
     }
 
     /// <summary>Reads the cumulative tallies.</summary>
@@ -115,21 +152,7 @@ internal readonly record struct ReplayStoragePressureSample(long SliceReads, lon
     /// of the reads between <paramref name="earlier"/> and this sample, or
     /// <see langword="null"/> when no read completed between them.
     /// </summary>
-    internal double? P99MillisecondsSince(ReplayStoragePressureSample earlier)
-    {
-        var total = SliceReads - earlier.SliceReads;
-        if (total <= 0)
-            return null;
-
-        var rank = (long)Math.Ceiling(total * 0.99);
-        var seen = 0L;
-        for (var i = 0; i < LatencyBuckets.Length; i++)
-        {
-            seen += LatencyBuckets[i] - (earlier.LatencyBuckets?[i] ?? 0);
-            if (seen >= rank)
-                return ReplayStoragePressure.UpperBoundMilliseconds(i);
-        }
-
-        return ReplayStoragePressure.UpperBoundMilliseconds(LatencyBuckets.Length - 1);
-    }
+    internal double? P99MillisecondsSince(ReplayStoragePressureSample earlier) =>
+        ReplayStoragePressure.P99UpperBoundMilliseconds(
+            SliceReads - earlier.SliceReads, LatencyBuckets, earlier.LatencyBuckets);
 }
