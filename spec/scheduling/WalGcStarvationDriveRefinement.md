@@ -43,25 +43,25 @@ GC share is one slot. See [Estate load shedding](#estate-load-shedding).
 | `deleted` | Physical-tree retirement (soft deletion, or a superseded or discarded resize tree) prevents a new sweep reactivation and a new timer drive. | `LatticeWalGcScheduler.TryReactivateBlockedLeafAsync`, `BPlusLeafGrain.ProbePhysicalTreeRetentionAsync` (both read `ITreeDeletionGrain.GetPhysicalRetentionAsync`). |
 | `timely` | Explicit earned-prefix-and-banking premise, fixed for the execution. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`. |
 | `admitted` | Ghost admission history projected onto the initial floor holder. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. |
-| `shedding` | The estate load gate's verdict for the storage target of the pass's census, WAL partitions and drives, one target here; it may stay on forever or flap. | `IEstateLoadGate.TryAdmit`. |
-| `overdue` | The due pass has been deferred for `EstateLoadSheddingMaxDeferral`, so the gate answers `Overdue`; collecting the tree resets it. | `IEstateLoadGate.TryAdmit`, `LatticeWalGcScheduler`. |
+| `shedding` | The estate load gate's verdict for the storage target of the pass's census, WAL partitions and drives, one target here; it may stay on forever or flap. | `IEstateLoadGate.TryAdmit`, `IEstateLoadGate.GetState`, `IEstateLoadGate.IsAnyTargetShedding`, `EstateLoadTargetMachine`. |
+| `overdue` | The due pass has been deferred for `EstateLoadSheddingMaxDeferral`, so the gate answers `Overdue`. The gate stamps the first deferral, the scheduler passes the stamp back on every re-check, and only collecting the tree clears it. | `IEstateLoadGate.TryAdmit`, `EstateAdmission.DeferredSince`, `LatticeWalGcScheduler.TryAdmitPass`. |
 
 ## Action mapping
 
 | Spec action | Protocol step | Code counterpart | Detector |
 |-------------|---------------|------------------|----------|
-| `GcPass` | Deliver the next eligible frozen-rank sweep attempt; policy may refuse. While the target sheds, fan-out and the GC share are one slot. | `ShareBoundedTouchRunner.RunAsync`, `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `LatticeWalGcSchedulerCadenceTests.A_pass_with_one_free_replay_slot_spends_it_on_the_floor_holder_not_a_leaf_above_it`, `LatticeWalGcSchedulerCadenceTests.A_pass_re_drives_a_refused_floor_holder_once_a_sibling_frees_the_slot_instead_of_leaving_it_to_a_later_pass`. |
-| `PassRearm` | Finish the drained pass and admit a later cadence/backoff episode; preserve non-exhausted budget debt. While the target sheds, the next pass waits until its deferral is overdue. | `LatticeWalGcScheduler.ObserveAndHealBlockedTreeAsync`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_refunds_admission_refusals_after_a_prior_completed_drive`. |
+| `GcPass` | Deliver the next eligible frozen-rank sweep attempt; policy may refuse. While the target sheds, fan-out and the GC share are one slot. | `ShareBoundedTouchRunner.RunAsync`, `BPlusLeafGrain.TryAcquireStarvationReplayPermit`, `BPlusLeafGrain.StarvationReplayShare`, `BPlusLeafGrain.SweepStarvationShare`, `LatticeWalGcScheduler.ObserveAndHealBlockedTreeAsync`. | Yes: `LatticeWalGcSchedulerCadenceTests.A_pass_with_one_free_replay_slot_spends_it_on_the_floor_holder_not_a_leaf_above_it`, `LatticeWalGcSchedulerCadenceTests.A_pass_re_drives_a_refused_floor_holder_once_a_sibling_frees_the_slot_instead_of_leaving_it_to_a_later_pass`, `LatticeWalGcSchedulerCadenceTests.Reactivation_fan_out_is_one_while_a_target_of_the_drives_sheds`. |
+| `PassRearm` | Finish the drained pass and admit a later cadence/backoff episode; preserve non-exhausted budget debt. While the target sheds, the next pass waits until its deferral is overdue. | `LatticeWalGcScheduler.ObserveAndHealBlockedTreeAsync`, `LatticeWalGcScheduler.TryAdmitPass`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_refunds_admission_refusals_after_a_prior_completed_drive`, `LatticeWalGcSchedulerCadenceTests.A_shedding_census_target_defers_the_pass_and_an_overdue_one_runs`. |
 | `TimerTick` | Check a live frozen checkpoint against the WAL head and invalidate the refresh witness at each threshold. | `BPlusLeafGrain.OnCoverageLagTimerTickAsync`, `BPlusLeafGrain.OnCheckpointStallFastTickAsync`, `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_caught_up_leaf_never_requests_a_replay_permit`, `BPlusLeafGrainTests.Coverage_stall_timer_refreshes_its_phase_on_every_refused_or_deferred_opportunity`, `BPlusLeafGrainTests.Fast_stall_check_never_drives_a_leaf_the_local_timeline_shows_caught_up`. |
-| `TimerDispatchDrive` | Deliver the interleaving one-shot callback, not a drive awaited by the timer turn; a retired tree takes the `DriveRefused` branch before any permit is requested. While the target sheds, a drive that is not overdue yields as it does to queued replays, and an overdue one is still held to the one-slot GC share. | `BPlusLeafGrain.DispatchTimerDriveAsync`, `BPlusLeafGrain.DriveStarvedCheckpointFromTimerAsync`. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`. |
+| `TimerDispatchDrive` | Deliver the interleaving one-shot callback, not a drive awaited by the timer turn; a retired tree takes the `DriveRefused` branch before any permit is requested. While the target sheds, a drive that is not overdue yields as it does to queued replays, and an overdue one is still held to the one-slot GC share. | `BPlusLeafGrain.DispatchTimerDriveAsync`, `BPlusLeafGrain.DriveStarvedCheckpointFromTimerAsync`, `BPlusLeafGrain.TryAdmitCoverageLagDrive`, `BPlusLeafGrain.YieldCoverageLagDriveToShedding`. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`, `BPlusLeafGrainTests.A_shed_catch_up_drive_takes_no_permit_makes_no_storage_call_and_stays_owed_and_resident`, `BPlusLeafGrainTests.An_overdue_drive_runs_returns_its_trickle_tokens_and_ends_its_deferral`. |
 | `DriveOpportunity` | Consume one budget opportunity, optionally bank one earned offset, and return capacity at the bound. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, `BPlusLeafGrain.ReleaseStarvationReplayPermit`. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_releases_its_replay_permit_while_the_slice_read_is_still_parked`, `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_advances_the_checkpoint_of_a_leaf_that_is_already_resident`. |
 | `ReArm` | Refresh the phase for this opportunity, including refused/deferred work. | `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_refreshes_its_phase_on_every_refused_or_deferred_opportunity`. |
 | `RefusalWindowTick` | An elapsed refusal window ends conditional timer yielding. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `StarvationReplayAdmissionTests.A_single_slot_share_stops_yielding_once_the_sweep_refusal_is_older_than_the_window`. |
 | `ColdReturn` | Ordinary holder returns physical capacity without changing GC reservations. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `WalGcStarvationDriveCoyoteTests.Sweep_timer_and_cold_returns_preserve_reservations_and_conditional_headroom`. |
 | `WalAppend` | Later WAL work makes a previously caught-up checkpoint eligible again. | `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_caught_up_leaf_never_requests_a_replay_permit`. |
 | `DeleteTree` | Deletion invalidates future reactivation, without rewinding durable pins. | `LatticeWalGcScheduler.TryReactivateBlockedLeafAsync`, `BPlusLeafGrain.StandDownRetiredTreeLeaf`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_does_not_reactivate_a_blocked_leaf_of_a_deleted_tree`, `BPlusLeafGrainTests.Coverage_stall_timer_does_not_drive_a_leaf_of_a_deleted_tree`. |
-| `SheddingChange` | The load gate's verdict for the target changes: a tripped window enters shedding, and a clean recovery window followed by a paced release leaves it. | `IEstateLoadGate.TryAdmit`. | Pending: the S2 (#6910) gate state-machine test. |
-| `DeferralExpires` | A due pass the gate deferred reaches `EstateLoadSheddingMaxDeferral` and is answered `Overdue`; its age survives a recovery and a new episode. | `IEstateLoadGate.TryAdmit`, `LatticeWalGcScheduler`. | Pending: the C1 (#6912) overdue-trickle test. |
+| `SheddingChange` | The load gate's verdict for the target changes: a tripped window enters shedding, and a clean recovery window followed by a paced release leaves it; a trip while resuming sheds again. | `IEstateLoadInput.ReportTrip`, `EstateLoadTargetMachine`, `EstateLoadGovernor`. | Yes: `EstateLoadTargetMachineTests.Trip_from_normal_enters_shedding_at_once_with_its_cause_and_evidence`, `EstateLoadTargetMachineTests.Shedding_stays_until_the_recovery_window_has_passed_clean_then_resumes`, `EstateLoadTargetMachineTests.A_window_in_which_every_caller_fit_releases_to_normal_with_the_episode_counts`, `EstateLoadTargetMachineTests.A_trip_while_resuming_returns_to_shedding_and_resets_the_release`. |
+| `DeferralExpires` | A due pass the gate deferred reaches `EstateLoadSheddingMaxDeferral` and is answered `Overdue`; its age survives a recovery and a new episode, and the scheduler re-asks often enough to keep its oldest-first place. | `IEstateLoadGate.TryAdmit`, `LatticeWalGcScheduler.TryAdmitPass`. | Yes: `LatticeWalGcSchedulerCadenceTests.A_deferral_keeps_its_stamp_through_a_recovery_and_a_new_episode_and_runs_overdue_at_max_deferral`, `LatticeWalGcSchedulerCadenceTests.Overdue_passes_take_the_census_trickle_token_oldest_first_whatever_the_registry_order`, `EstateLoadGovernorTests.Work_deferred_for_the_maximum_runs_overdue_on_the_trickle_token`. |
 | `Stutter` | No protocol step. | No production counterpart. | Not applicable. |
 
 ## Property mapping
@@ -81,8 +81,8 @@ GC share is one slot. See [Estate load shedding](#estate-load-shedding).
 | `FirstTouchAlone` | The first floor holder runs to settlement before sibling launch. | Yes: `LatticeWalGcSchedulerCadenceTests.A_pass_with_one_free_replay_slot_spends_it_on_the_floor_holder_not_a_leaf_above_it`. |
 | `BudgetReleases` | The outer bounded drive frame releases capacity even while inner read-only storage is parked. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_releases_its_replay_permit_while_the_slice_read_is_still_parked`. |
 | `PinMonotone` | Actual earned checkpoint progress does not rewind. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_advances_the_checkpoint_of_a_leaf_that_is_already_resident`. |
-| `SheddingShareCap` | While the target sheds, a GC drive of either origin is admitted only into an empty share: the sweep's reserved slot. | Pending: the C3 (#6914) replay-gate test. |
-| `PassDeferredWhileShedding` | While the census target sheds, a due tree is not collected until its deferral is overdue. | Pending: the C1 (#6912) scheduler deferral test. |
+| `SheddingShareCap` | While the target sheds, a GC drive of either origin is admitted only into an empty share: the sweep's reserved slot. | Yes: `StarvationReplayShareCapTests.While_shedding_a_drive_is_admitted_only_into_an_empty_share_and_a_timer_yields_to_a_refused_sweep`, `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_while_shedding_is_admitted_only_into_an_empty_gc_share`. |
+| `PassDeferredWhileShedding` | While the census target sheds, a due tree is not collected until its deferral is overdue. | Yes: `LatticeWalGcSchedulerCadenceTests.A_shedding_census_target_defers_the_pass_and_an_overdue_one_runs`. |
 | `FloorHolderEventuallyDriven` | Returned capacity plus finite competition and real sweep opportunities eventually permit work on the initial floor holder, including while the target sheds forever or flaps, through the overdue rule. | Yes: `WalGcStarvationDriveCoyoteTests.Sweep_timer_and_cold_returns_preserve_reservations_and_conditional_headroom`. |
 | `FloorAdvances` | With earned bounded-prefix banking and stable finite WAL work, repeated passes eventually catch up. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_advances_the_checkpoint_of_a_leaf_that_is_already_resident`, `LatticeWalGcSchedulerCadenceTests.A_pass_re_drives_a_refused_floor_holder_once_a_sibling_frees_the_slot_instead_of_leaving_it_to_a_later_pass`. |
 | `TurnReleased` | A timer that dispatched or was refused returns its exclusive turn rather than holding it across a drive. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`. |
@@ -373,24 +373,68 @@ overdue rule checked here, which is the added premise.
   the grain-state target separately: a census target that sheds defers the
   pass, while a WAL target that sheds skips only its partitions' head reads,
   scans and trims. That skip is a stutter of trims this model does not
-  represent, and the one-slot share follows any shedding target.
-  No production symbol: the gap states how the model abstracts the storage
-  topology, not a production mechanism.
+  represent, and the one-slot share follows any shedding target. A drive asks
+  with all its targets and runs only if every one admits.
+  Production symbols: `IWalGcPartitionAdmission.MayCollect`,
+  `LatticeWalGcScheduler.AdmitDrives`.
 - **A timer's deferral age is a reading.** A leaf's timer deferral is not a
   clock here: `TimerDispatchDrive` reads `overdueTimer` nondeterministically at
-  each dispatch during shedding. The core therefore admits every overdue
+  each dispatch during shedding. Production keeps one deferral stamp per leaf
+  activation, cleared when a drive runs or is no longer owed, so any such
+  clock refines the reading. The core therefore admits every overdue
   schedule production can take and checks the share cap on each, but proves
   nothing about how long a timer drive waits. No property depends on timer
   progress; the floor holder's progress comes from sweeps.
-  No production symbol: the gap is a modelling abstraction with no single
-  production owner.
+  Production symbols: `BPlusLeafGrain.TryAdmitCoverageLagDrive`,
+  `BPlusLeafGrain.ForgetCoverageLagDriveDeferralIfNotOwed`.
 - **Trickle tokens and paced resume are not modelled.** Production runs
   overdue work with one trickle token per target per silo, oldest first, and
   spreads deferred trees' due times over the resume window (#3402). With one
   tree and one target the model's overdue pass is the only one, and a delay is
-  a stutter, so neither changes a checked property.
-  No production symbol: the gap states a bound of the model, not a production
-  mechanism.
+  a stutter, so neither changes a checked property. An overdue pass holds its
+  census target's token for the whole pass, heal included, so its own drives
+  run under it rather than asking again; the model's drives inside a
+  collected pass are likewise never deferred, only held to the one-slot share.
+  Production symbols: `LatticeWalGcScheduler.TryAdmitPass`,
+  `EstateLoadTargetMachine`.
+- **Resuming is not shedding.** Production has a third state between
+  shedding and normal: the paced release. `IEstateLoadGate.IsAnyTargetShedding`
+  is false there, so the share refines `shedding = FALSE`, but the release may
+  still defer a pass or a timer drive while it meters callers. A deferred pass
+  is a `PassRearm` not yet taken; its weak fairness still holds because the
+  release is level-triggered and doubles its batch until every caller fits,
+  and a new trip returns the target to shedding, where the overdue rule
+  applies. A deferred timer drive is a refusal the model's guard does not
+  name, the shape the #5851 yield above already takes; it takes no permit, so
+  safety is unchanged.
+  Production symbols: `IEstateLoadGate.IsAnyTargetShedding`,
+  `IEstateLoadGate.TryAdmit`, `EstateLoadTargetMachine`.
+- **The share reads any target's verdict (#6914).** Production caps the GC
+  share while any storage target on the silo sheds, not only the drives' own,
+  because the gate exposes only that reading; with shedding disabled
+  (`LatticeOptions.EstateLoadSheddingEnabled`) or no gate published yet it
+  never caps. A cap the model's own verdict does not impose only refuses more
+  admissions, which cannot break ShareRespected, SheddingShareCap or
+  TimerReservedSlot, since they constrain only admissions; and a share capped
+  for ever still leaves the sweep its slot, the case PerpetualShedding checks.
+  The disabled configuration is `SheddingValues = {FALSE}`, which TwoLeaf and
+  ShareOne check.
+  Production symbols: `BPlusLeafGrain.CurrentStarvationReplayShare`,
+  `BPlusLeafGrain.PublishEstateLoadGate`, `BPlusLeafGrain._publishedEstateLoadGate`,
+  `IEstateLoadGate.IsAnyTargetShedding`, `LatticeOptions.EstateLoadSheddingEnabled`.
+- **The timer's cut read is capped too (#6914).** A coverage-lag timer drive
+  reads its consistent cut before it asks for a replay permit, and that read is
+  admitted against the timer's limit of the current share, so one at a time
+  while shedding. The cut holds no replay permit and is not modelled; a
+  refused cut is one more unnamed refusal of a timer drive.
+  Production symbols: `BPlusLeafGrain.StarvationReplayLimitForShare`.
+- **The coordinated orphan-pin sweep asks for its own admission (#6912).** It
+  reads the census on its coordinator grain's timer, outside any pass, so it
+  asks the gate for its census target before a run and waits until it is
+  overdue while the target sheds. The sweep is WalPinRetirement's, not this
+  model's; its delayed start is a stutter there, recorded in that module's
+  [refinement](../wal/PinRetirementRefinement.md).
+  Production symbols: `IWalOrphanPinSweepRunner.AdmitSweep`.
 
 ## Disposition of the original model
 

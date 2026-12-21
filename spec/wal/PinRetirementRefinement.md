@@ -343,3 +343,14 @@ the purge has removed its registry row, and refuses the write until then.
   the fence's own safety argument is the checked module `WalAppendEpoch`, mapped in
   [`AppendEpochRefinement.md`](AppendEpochRefinement.md).
   Production symbols: `WalShardGrain.RetireAppendEpochAsync`, `LatticeWalGcScheduler.RetireAppendEpochEntryAsync`, `BPlusLeafGrain.RetireAppendEpochAsync`.
+- **Estate load shedding delays a start (#6907).** While its census target
+  sheds, the coordinated sweep asks the estate load gate before a run and waits
+  until it is overdue; a local sweep runs inside a GC pass the scheduler admits
+  the same way, and the drive's retirement waits with the drive. A deferred start
+  is a `Start(p)` not yet taken, so every safety property here is unchanged and
+  nothing is retired on shedding's account. The weak fairness on `Start` now also
+  assumes that deferral is bounded: work deferred for
+  `EstateLoadSheddingMaxDeferral` runs as overdue work, the rule WalGcStarvationDrive
+  checks under perpetual shedding (see its
+  [refinement](../scheduling/WalGcStarvationDriveRefinement.md#estate-load-shedding)).
+  Production symbols: `IWalOrphanPinSweepRunner.AdmitSweep`, `LatticeWalGcScheduler.TryAdmitPass`, `LatticeWalGcScheduler.AdmitDrives`.
