@@ -686,7 +686,7 @@ internal sealed partial class BPlusLeafGrain
         var owed = false;
         for (var p = 0; p < partitions; p++)
         {
-            if (pending[p] >= 0 && GetCurrentCheckpointForPartition(p) < pending[p])
+            if (OwesCatchUpRead(pending, p))
             {
                 caps[p] = pending[p];
                 owed = true;
@@ -699,6 +699,13 @@ internal sealed partial class BPlusLeafGrain
 
         return owed ? caps : null;
     }
+
+    /// <summary>
+    /// Whether <paramref name="partition"/> is still below its recorded catch-up bound in
+    /// <paramref name="pending"/>: a partition a reported-bound catch-up reads (#5941).
+    /// </summary>
+    private bool OwesCatchUpRead(long[] pending, int partition) =>
+        pending[partition] >= 0 && GetCurrentCheckpointForPartition(partition) < pending[partition];
 
     /// <summary>
     /// Re-arms every dispatched catch-up bound the leaf has not yet read past (#5851,

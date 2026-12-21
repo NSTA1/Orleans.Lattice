@@ -3179,7 +3179,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _fastStallEvidenceSpent = true;
-        await DispatchTimerDriveAsync(partitionCount, "arm=stalled-drive-fast", cutFirst: true);
+        await DispatchTimerDriveAsync(partitionCount, FastStalledDriveArm, cutFirst: true);
     }
 
     /// <summary>
@@ -3388,7 +3388,7 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
-            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=stalled-drive", cutFirst: true);
+            await DispatchTimerDriveAsync(starvationPartitionCount, StalledDriveArm, cutFirst: true);
             return;
         }
 

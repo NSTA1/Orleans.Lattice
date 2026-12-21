@@ -3101,11 +3101,23 @@ internal sealed partial class BPlusLeafGrain
     /// were refused together - timers armed by one activation burst tick close
     /// together - do not come back together. A drive that is admitted resets it.
     /// </para>
+    /// <para>
+    /// Shed storage (#6913). Before it reads, the drive asks the estate load gate
+    /// whether the storage it would touch is shedding
+    /// (<see cref="TryAdmitCoverageLagDrive"/>). A deferred drive yields exactly as
+    /// one that steps aside for queued replays does
+    /// (<see cref="YieldCoverageLagDriveToShedding"/>): no permit, no storage call,
+    /// and the drive stays owed. An overdue one runs, and is still admitted to the
+    /// GC share like any other.
+    /// </para>
     /// </summary>
     private async Task DriveStarvedCheckpointFromTimerAsync(int partitionCount, string arm, bool cutFirst = false)
     {
         // #5851, N1: a drive that never ran its replay re-arms the reported-bound catch-up.
         var replayed = false;
+
+        // #6913: held while the drive runs; an overdue admission returns its trickle tokens on dispose.
+        EstateAdmission shedding = default;
 
         // #5941: which arm's drives read the WAL, and what their cuts found, for the benchmark census.
         var armCensus = AwaitDiagnostics.Enabled ? TimerDriveArmCensusName(arm) : null;
@@ -3142,6 +3154,20 @@ internal sealed partial class BPlusLeafGrain
                 }
 
                 StandDownRetiredTreeLeaf();
+                return;
+            }
+
+            // #6913: storage the drive would touch is shedding, so it yields as it does to
+            // queued replays (#5851, BH3), before the cut or the replay takes a permit or
+            // reads; the finally re-arms an owed catch-up (N1).
+            if (!TryAdmitCoverageLagDrive(partitionCount, arm, out shedding))
+            {
+                YieldCoverageLagDriveToShedding(arm);
+                if (armCensus is not null)
+                {
+                    AwaitDiagnostics.Count(string.Concat(armCensus, ".shed-deferred"));
+                }
+
                 return;
             }
 
@@ -3308,6 +3334,13 @@ internal sealed partial class BPlusLeafGrain
             {
                 ReArmReportedBoundCatchUp();
             }
+            else
+            {
+                // #6913: the drive ran, so its deferral, if it had one, is over.
+                _coverageLagDriveDeferredSince = null;
+            }
+
+            shedding.Dispose();
 
             if (armCensus is not null)
             {
