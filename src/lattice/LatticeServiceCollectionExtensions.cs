@@ -115,6 +115,10 @@ public static class LatticeServiceCollectionExtensions
         builder.Services.TryAddEnumerable(
             ServiceDescriptor.Singleton<ILifecycleParticipant<ISiloLifecycle>, BPlusTree.Grains.WalFenceSeamRetryBudget>());
         builder.Services.AddSingleton<LatticeOptionsResolver>();
+        // Per-silo storage-target identity (epic #6907): names the storage
+        // account behind a WAL partition or the grain-state provider, so estate
+        // load shedding can scope pressure and deferral per account.
+        builder.Services.TryAddSingleton<StorageTargetResolver>();
         builder.Services.TryAddSingleton<BPlusTree.Grains.RowlessLeafQuarantine>();
         builder.Services.AddOptions<Operations.LatticeOperationOptions>();
         builder.Services.TryAddSingleton<Operations.ILatticeOperationSiloLiveness, Operations.ClusterMembershipOperationSiloLiveness>();
