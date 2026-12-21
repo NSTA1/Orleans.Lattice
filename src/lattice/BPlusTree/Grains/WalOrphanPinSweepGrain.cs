@@ -20,6 +20,12 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <see cref="RequestSweepAsync"/> interleaves and never waits for a sweep, so a
 /// long sweep never stalls a scheduler pass on any silo.
 /// </para>
+/// <para>
+/// A sweep reads the grain-state census outside any scheduler pass, so it asks
+/// estate load shedding for its own admission first (epic #6907, item #6912):
+/// while the census target sheds its demand stays pending and the deferral
+/// stamp is carried until the sweep runs or is overdue.
+/// </para>
 /// </summary>
 internal sealed class WalOrphanPinSweepGrain(
     IGrainContext context,
@@ -34,6 +40,7 @@ internal sealed class WalOrphanPinSweepGrain(
     private bool _running;
     private bool _unavailable;
     private DateTimeOffset? _lastSweepStarted;
+    private DateTimeOffset? _deferredSince;
     private long _generation;
     private WalOrphanPinSweepOutcome? _latest;
 
@@ -74,6 +81,20 @@ internal sealed class WalOrphanPinSweepGrain(
             return;
         }
 
+        // Estate load shedding (epic #6907, item #6912). The sweep reads the
+        // grain-state census, and it runs on this timer, outside any scheduler
+        // pass's admission, so it asks for its own. Deferred, the demand stays
+        // pending - it is neither served nor unavailable - and the stamp is
+        // carried to the next tick so the deferral ages toward overdue; an
+        // overdue admission's trickle token is returned once the sweep ends.
+        using var admission = runner.AdmitSweep(_deferredSince);
+        if (!admission.MayRun)
+        {
+            _deferredSince = admission.DeferredSince;
+            return;
+        }
+
+        _deferredSince = null;
         var classify = _classifyPending;
         _demandPending = false;
         _classifyPending = false;

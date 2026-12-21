@@ -21,7 +21,11 @@ namespace Orleans.Lattice;
 /// partition whose own target sheds is skipped inside an admitted pass (see
 /// <see cref="IWalGcPartitionShedding"/>), with a stamp of its own per target,
 /// and the pass's blocked-leaf reactivation drives are one more item of
-/// deferrable work over every target they touch.
+/// deferrable work over every target they touch. The coordinated orphan-pin
+/// sweep, which reads the census on its coordinator grain's own timer rather
+/// than inside a pass, asks for its own census admission through
+/// <see cref="IWalOrphanPinSweepRunner.AdmitSweep"/>; a local fallback sweep
+/// runs inside its pass and is covered by that pass's admission.
 /// </para>
 /// <para>
 /// <b>What is never deferred.</b> An explicit <see cref="ILatticeWalGc.RunOnceAsync"/>
@@ -69,6 +73,23 @@ internal sealed partial class LatticeWalGcScheduler
 
     /// <summary>The census target, once resolved.</summary>
     private StorageTargetKey _censusTarget;
+
+    /// <summary>The estate load gate this scheduler was built with, if any. For the DI wiring guard.</summary>
+    internal IEstateLoadGate? EstateLoadGate => estateLoadGate;
+
+    /// <summary>The storage target resolver this scheduler was built with, if any. For the DI wiring guard.</summary>
+    internal StorageTargetResolver? StorageTargets => storageTargets;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read off the coordinator grain's turn rather than the scheduler loop. The
+    /// census target it may resolve is one reference wide, so a racing first
+    /// read sees either the empty key or the whole resolved one.
+    /// </remarks>
+    EstateAdmission IWalOrphanPinSweepRunner.AdmitSweep(DateTimeOffset? deferredSince) =>
+        estateLoadGate is { IsEnabled: true } gate
+            ? gate.TryAdmit(EstateWorkKind.WalGcPass, CensusTarget, deferredSince)
+            : EstateAdmission.Admit(deferredSince);
 
     /// <summary>
     /// Reads the load-shedding cadence once at start, alongside the scheduler's

@@ -486,6 +486,80 @@ public sealed partial class LatticeWalGcSchedulerCadenceTests
     }
 
     [Test]
+    public void The_coordinated_orphan_sweep_asks_for_a_census_admission_and_carries_its_stamp()
+    {
+        // The sweep reads the grain-state census on its coordinator grain's
+        // timer, outside any pass, so the scheduler answers for it as it does
+        // for a pass: one WalGcPass item on the census target.
+        var time = new VirtualTimeProvider();
+        var gate = new ScriptedLoadGate(time, MaxDeferral);
+        gate.Set(CensusTarget, EstateLoadState.Shedding);
+        IWalOrphanPinSweepRunner runner = CreateSheddingScheduler(
+            FactoryWithTrees(), Substitute.For<ILatticeWalGc>(), Adaptive(), time, gate);
+
+        var deferred = runner.AdmitSweep(null);
+        time.Advance(TimeSpan.FromSeconds(5));
+        var stillDeferred = runner.AdmitSweep(deferred.DeferredSince);
+        gate.Set(CensusTarget, EstateLoadState.Normal);
+        var admitted = runner.AdmitSweep(stillDeferred.DeferredSince);
+
+        var asks = gate.AsksOf(EstateWorkKind.WalGcPass);
+        Assert.Multiple(() =>
+        {
+            Assert.That(deferred.MayRun, Is.False);
+            Assert.That(asks.Select(a => a.Targets.Single()), Is.All.EqualTo(CensusTarget));
+            Assert.That(asks.Select(a => a.DeferredSince), Is.EqualTo(new DateTimeOffset?[] { null, deferred.DeferredSince, deferred.DeferredSince }));
+            Assert.That(stillDeferred.MayRun, Is.False);
+            Assert.That(admitted.MayRun, Is.True);
+        });
+
+        IWalOrphanPinSweepRunner ungated = CreateScheduler(FactoryWithTrees(), Substitute.For<ILatticeWalGc>(), Adaptive(), time);
+        Assert.That(ungated.AdmitSweep(null).Decision, Is.EqualTo(EstateAdmissionDecision.Admit),
+            "a scheduler built without a gate never defers the sweep.");
+    }
+
+    [Test]
+    public void The_scheduler_an_AddLattice_silo_resolves_is_wired_to_the_silos_estate_load_gate()
+    {
+        // The gate and the target resolver are optional constructor parameters,
+        // so a registration that stopped supplying them would switch shedding
+        // off silently. Resolve the scheduler exactly as the host does - by type,
+        // through its hosted-service registration - and check it holds both.
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IGrainFactory>());
+        var builder = Substitute.For<ISiloBuilder>();
+        builder.Services.Returns(services);
+        builder.AddLattice((_, _) => { });
+        builder.AddLatticeWalGc();
+
+        var registration = services.Single(d =>
+            d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
+            && d.ImplementationType == typeof(LatticeWalGcScheduler));
+        IServiceCollection schedulerOnly = new ServiceCollection();
+        foreach (var descriptor in services)
+        {
+            if (descriptor.ServiceType != typeof(Microsoft.Extensions.Hosting.IHostedService) || ReferenceEquals(descriptor, registration))
+            {
+                schedulerOnly.Add(descriptor);
+            }
+        }
+
+        using var provider = schedulerOnly.BuildServiceProvider();
+        var scheduler = provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<LatticeWalGcScheduler>().Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(scheduler.EstateLoadGate, Is.Not.Null.And.SameAs(provider.GetRequiredService<IEstateLoadGate>()),
+                "the scheduler must be built with the silo's estate load gate.");
+            Assert.That(scheduler.StorageTargets, Is.Not.Null.And.SameAs(provider.GetRequiredService<StorageTargetResolver>()),
+                "and with its storage target resolver, or no census target can ever shed.");
+            Assert.That(provider.GetRequiredService<IWalOrphanPinSweepRunner>(), Is.SameAs(scheduler),
+                "the coordinated orphan sweep asks the same scheduler, and so the same gate.");
+        });
+    }
+
+    [Test]
     [NonParallelizable]
     public async Task Reactivation_fan_out_is_one_while_a_target_of_the_drives_sheds()
     {

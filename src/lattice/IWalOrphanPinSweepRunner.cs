@@ -19,4 +19,18 @@ internal interface IWalOrphanPinSweepRunner
         string treeId,
         bool classifyFloorHolders,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Asks estate load shedding whether a coordinated sweep, which reads the
+    /// grain-state census, may run now (epic #6907, item #6912). The sweep is
+    /// one item of <see cref="EstateWorkKind.WalGcPass"/> work on the census
+    /// target; the coordinator calls this before <see cref="RunAsync"/>, keeps
+    /// its demand pending and the returned stamp while it is deferred, and
+    /// disposes an admission once the sweep it admitted completes. A sweep run
+    /// inside a scheduler pass is not asked about here: its pass's own census
+    /// admission already covers it.
+    /// </summary>
+    /// <param name="deferredSince">When the sweep was first deferred, from a previous admission; <see langword="null"/> on the first attempt.</param>
+    /// <returns>The admission; always <see cref="EstateAdmissionDecision.Admit"/> when no gate is enabled.</returns>
+    EstateAdmission AdmitSweep(DateTimeOffset? deferredSince);
 }
