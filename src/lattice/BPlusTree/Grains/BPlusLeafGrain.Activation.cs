@@ -8620,8 +8620,9 @@ internal sealed partial class BPlusLeafGrain
             DriveSliceReadDeadline.Value ?? ResolveDriveSliceReadDeadline(),
             replayOwnership.StampedShard,
             // Epic #6907 (#6909): the partition's storage account, named from the
-            // placement pin GetOptionsAsync above has just read, so its slice
-            // reads are recorded against the account that serves them.
+            // placement pin this silo last read for the tree (the leaf resolved
+            // its options, and with them the registry entry, before replaying), so
+            // its slice reads are recorded against the account that serves them.
             StoragePressureRecorder.ForObservedWalPartition(
                 context.ActivationServices, treeId, partition));
 
