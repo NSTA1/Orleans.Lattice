@@ -663,6 +663,10 @@ internal sealed partial class BPlusLeafGrain
         if (persisted < 0)
         {
             AwaitDiagnostics.Count(string.Concat(prefix, "never-persisted"));
+            if (pass != ActivationCut.Final && census is not null)
+            {
+                census.NeverPersistedPartitions++;
+            }
         }
 
         if (start > persisted)
@@ -674,6 +678,10 @@ internal sealed partial class BPlusLeafGrain
         {
             var owed = Math.Max(0, head - 1 - start);
             AwaitDiagnostics.Add(string.Concat(prefix, "owed-offsets"), owed);
+            if (pass != ActivationCut.Final && census is not null)
+            {
+                census.OwedOffsets += owed;
+            }
             AwaitDiagnostics.Count(string.Concat(prefix, "owed.log2-", (owed == 0 ? 0 : 64 - System.Numerics.BitOperations.LeadingZeroCount((ulong)owed)).ToString(System.Globalization.CultureInfo.InvariantCulture)));
             if (owed > 4096)
             {
@@ -783,6 +791,15 @@ internal sealed partial class BPlusLeafGrain
         /// <summary>The partitions whose first pass owed more than 4096 offsets to the head.</summary>
         internal int OwedHeavyPartitions;
 
+        /// <summary>
+        /// The offsets the first pass owed to each partition's probed head, summed: the leaf's
+        /// checkpoint lag at activation, in WAL offsets behind the head (#6917).
+        /// </summary>
+        internal long OwedOffsets;
+
+        /// <summary>The partitions the first pass found never persisted (a held birth hint, or no capture).</summary>
+        internal int NeverPersistedPartitions;
+
         /// <summary>Adds one partition's read span; a pass that read nothing adds nothing.</summary>
         internal void AddRead(long offsets)
         {
@@ -796,9 +813,10 @@ internal sealed partial class BPlusLeafGrain
         /// Writes the replay's totals under <c>leaf.replay.activation.by-cut.{class}</c>, with
         /// the slices it read, the entries they returned, and the time spent reading them,
         /// applying entries, yielding the turn and flushing the ceiling between slices, from the
-        /// leaf's running counts.
+        /// leaf's running counts. Returns the same figures as one event detail (#6917), so the
+        /// caller can tie them to its grain.
         /// </summary>
-        internal void Report(long slicesRead, long sliceEntries, long sliceTicks, long applyTicks, long yieldTicks, long ceilingFlushTicks)
+        internal string Report(long slicesRead, long sliceEntries, long sliceTicks, long applyTicks, long yieldTicks, long ceilingFlushTicks)
         {
             var prefix = string.Concat("leaf.replay.activation.by-cut.", Class ?? "unclassified");
             AwaitDiagnostics.Count(prefix);
@@ -835,6 +853,10 @@ internal sealed partial class BPlusLeafGrain
             {
                 AwaitDiagnostics.Add(string.Concat(prefix, ".owed-heavy-partitions"), OwedHeavyPartitions);
             }
+
+            return string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"class={Class ?? "unclassified"} owed={OwedOffsets} read={ReadOffsets} slices={slicesRead - _slicesAtStart} entries={sliceEntries - _sliceEntriesAtStart} neverPersisted={NeverPersistedPartitions} replayMs={(long)System.Diagnostics.Stopwatch.GetElapsedTime(_started).TotalMilliseconds}");
         }
     }
 

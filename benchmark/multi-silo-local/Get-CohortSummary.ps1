@@ -237,11 +237,12 @@ foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
 	}
 	foreach ($k in $lastCounter.Keys) {
 		$counterTotals[$k] = $(if ($counterTotals.ContainsKey($k)) { $counterTotals[$k] } else { 0 }) + $lastCounter[$k]
-		$atEnd = if ($endCounter.ContainsKey($k)) { $endCounter[$k] } else { $lastCounter[$k] }
+		# A series first printed after the window closed had not moved inside it.
+		$atEnd = if ($endCounter.ContainsKey($k)) { $endCounter[$k] } elseif ($measureEnd) { 0 } else { $lastCounter[$k] }
 		$atStart = if ($baseCounter.ContainsKey($k)) { $baseCounter[$k] } else { 0 }
 		$counterMeasured[$k] = $(if ($counterMeasured.ContainsKey($k)) { $counterMeasured[$k] } else { 0 }) + ($atEnd - $atStart)
 		if ($lastHist.ContainsKey($k)) {
-			$hEnd = if ($endHist.ContainsKey($k)) { $endHist[$k] } else { $lastHist[$k] }
+			$hEnd = if ($endHist.ContainsKey($k)) { $endHist[$k] } elseif ($measureEnd) { @(0, 0) } else { $lastHist[$k] }
 			$hStart = if ($baseHist.ContainsKey($k)) { $baseHist[$k][0] } else { 0 }
 			$histSum[$k] = $(if ($histSum.ContainsKey($k)) { $histSum[$k] } else { 0 }) + ($hEnd[0] - $hStart)
 			$histMax[$k] = [Math]::Max($(if ($histMax.ContainsKey($k)) { $histMax[$k] } else { 0 }), $lastHist[$k][1])
@@ -261,7 +262,6 @@ $counters = foreach ($k in ($counterTotals.Keys | Sort-Object)) {
 	[pscustomobject]@{ key = $k; total = $counterTotals[$k]; measured = $counterMeasured[$k]; measuredSum = $histSum[$k]; max = $histMax[$k] }
 }
 $census = foreach ($k in ($censusTotals.Keys | Sort-Object)) { [pscustomobject]@{ name = $k; count = $censusTotals[$k] } }
-
 [pscustomobject]@{
 	run = $meta.run
 	siloCount = $meta.siloCount

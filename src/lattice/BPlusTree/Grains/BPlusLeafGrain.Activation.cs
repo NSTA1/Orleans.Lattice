@@ -5649,7 +5649,13 @@ internal sealed partial class BPlusLeafGrain
                 census?.Lap(ActivationReplayCensus.Phase.Settle);
             }
 
-            census?.Report(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks);
+            var replayDetail = census?.Report(_replaySlicesRead, _replaySliceEntries, _replaySliceTicks, _replayApplyTicks, _replayYieldTicks, _replayCeilingFlushTicks);
+            if (AwaitDiagnostics.Enabled && atActivation && replayDetail is not null)
+            {
+                // #6917: the same figures keyed by the leaf, to join to its previous deactivation.
+                AwaitDiagnostics.Event("leaf.activation.replay", context.GrainId, string.Concat("tree=", state.State.TreeId ?? "-", checkpointOverride == -1L ? " cold=1 " : " cold=0 ", replayDetail));
+            }
+
             return advanced;
         }
         catch (Exception interruption) when (IsBankableReplayInterruption(interruption))
