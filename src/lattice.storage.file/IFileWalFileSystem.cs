@@ -40,4 +40,31 @@ internal interface IFileWalFileSystem
     /// <param name="compactedPath">Path of the compaction target to move.</param>
     /// <param name="logPath">Path of the live segment file it replaces.</param>
     void ReplaceLog(string compactedPath, string logPath);
+
+    /// <summary>
+    /// Gives the closed live segment file a second name, so that
+    /// <see cref="ReplaceLog"/> only removes a name rather than freeing the
+    /// file's space (issue #6905). Freeing a large file is the one part of a
+    /// replace whose cost grows with the file, and a replace runs while the
+    /// shard's operations wait, so the space is instead freed afterwards by
+    /// <see cref="DeleteRetainedLog"/>. The live file keeps its own name
+    /// throughout, so a crash at any point leaves either the old or the new
+    /// log in place, exactly as a plain replace does.
+    /// </summary>
+    /// <param name="logPath">Path of the live segment file, which must be closed.</param>
+    /// <param name="retainedPath">The second name, which must not exist.</param>
+    /// <returns>
+    /// <see langword="true"/> when the second name was created;
+    /// <see langword="false"/> when this file system cannot give a file a
+    /// second name, in which case <see cref="ReplaceLog"/> frees the old file
+    /// itself.
+    /// </returns>
+    bool TryRetainLog(string logPath, string retainedPath);
+
+    /// <summary>
+    /// Deletes a name created by <see cref="TryRetainLog"/>, freeing the
+    /// replaced log's space. Does nothing when the name does not exist.
+    /// </summary>
+    /// <param name="retainedPath">The name to delete.</param>
+    void DeleteRetainedLog(string retainedPath);
 }

@@ -48,7 +48,7 @@ internal sealed class FileWalStorageOptionsValidator : IValidateOptions<FileWalS
 
         // Cross-option rule, and the only one here: the two dead-byte bounds
         // are individually sane but jointly unsatisfiable when the ceiling
-        // sits below the floor. CompactIfNeeded returns early on
+        // sits below the floor. CompactionPolicyAdmits returns early on
         // dead < floor, so every shard that reaches the ceiling comparison
         // already holds dead >= floor. With ceiling < floor the comparison
         // dead >= ceiling is therefore unconditionally true, and the ceiling
