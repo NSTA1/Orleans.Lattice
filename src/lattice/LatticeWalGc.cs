@@ -83,7 +83,7 @@ public sealed class LatticeWalGc(
     IServiceProvider services,
     IWalCursorRegistry cursors,
     IOptionsMonitor<LatticeOptions> optionsMonitor,
-    TimeProvider? timeProvider = null) : ILatticeWalGc
+    TimeProvider? timeProvider = null) : ILatticeWalGc, IWalGcPartitionShedding
 {
     /// <summary>
     /// How many blocking materialiser-pin consumer ids a single pass carries out
@@ -303,37 +303,89 @@ public sealed class LatticeWalGc(
     }
 
     /// <summary>
-    /// Resolves the storage pressure tallies of every partition's storage
-    /// target under <paramref name="pin"/> (epic #6907, item #6909), so the
-    /// pass's own head reads, scan pages and trims are recorded as background
-    /// calls against the account each one reaches. An entry is
+    /// Resolves the storage target of every partition under
+    /// <paramref name="pin"/> (epic #6907, items #6909 and #6912), or
     /// <see langword="null"/> when the silo registers no
     /// <see cref="StorageTargetResolver"/> (a bare-<see cref="IServiceProvider"/>
-    /// construction), or when the partition's target cannot be resolved; a
-    /// seam that records pressure never fails the pass it observes.
+    /// construction). An entry is the empty key when the partition's target
+    /// cannot be resolved; resolving a target never fails the pass.
     /// </summary>
-    private StoragePressureTally?[] ResolvePartitionPressure(string treeName, BPlusTree.State.WalPlacementPin pin, int partitions)
+    private StorageTargetKey[]? ResolvePartitionTargets(string treeName, BPlusTree.State.WalPlacementPin pin, int partitions)
+    {
+        if (OptionsResolver is null || services.GetService(typeof(StorageTargetResolver)) is not StorageTargetResolver resolver)
+        {
+            return null;
+        }
+
+        var targets = new StorageTargetKey[Math.Max(1, partitions)];
+        for (var partition = 0; partition < targets.Length; partition++)
+        {
+            try
+            {
+                targets[partition] = resolver.ResolveWalPartition(treeName, pin, partition);
+            }
+            catch (Exception)
+            {
+                targets[partition] = default;
+            }
+        }
+
+        return targets;
+    }
+
+    /// <summary>
+    /// The storage pressure tallies of every partition's storage target
+    /// (epic #6907, item #6909), so the pass's own head reads, scan pages and
+    /// trims are recorded as background calls against the account each one
+    /// reaches. An entry is <see langword="null"/> when no target was resolved
+    /// for the partition; a seam that records pressure never fails the pass it
+    /// observes.
+    /// </summary>
+    private static StoragePressureTally?[] ResolvePartitionPressure(StorageTargetKey[]? targets, int partitions)
     {
         var pressure = new StoragePressureTally?[Math.Max(1, partitions)];
-        if (OptionsResolver is null || services.GetService(typeof(StorageTargetResolver)) is not StorageTargetResolver targets)
+        if (targets is null)
         {
             return pressure;
         }
 
-        for (var partition = 0; partition < pressure.Length; partition++)
+        for (var partition = 0; partition < pressure.Length && partition < targets.Length; partition++)
         {
-            try
-            {
-                pressure[partition] = StoragePressureRecorder.For(targets.ResolveWalPartition(treeName, pin, partition));
-            }
-            catch (Exception)
-            {
-                pressure[partition] = null;
-            }
+            pressure[partition] = StoragePressureRecorder.For(targets[partition]);
         }
 
         return pressure;
     }
+
+    /// <summary>
+    /// Asks <paramref name="partitionAdmission"/> about every partition's storage
+    /// target before the pass reads anything (epic #6907, item #6912), and
+    /// returns which partitions it refused, or <see langword="null"/> when it
+    /// refused none. A partition with no resolved target is never skipped.
+    /// </summary>
+    private static bool[]? ResolveShedPartitions(StorageTargetKey[]? targets, IWalGcPartitionAdmission? partitionAdmission)
+    {
+        if (partitionAdmission is null || targets is null)
+        {
+            return null;
+        }
+
+        bool[]? shed = null;
+        for (var partition = 0; partition < targets.Length; partition++)
+        {
+            var target = targets[partition];
+            if (!target.IsEmpty && !partitionAdmission.MayCollect(target))
+            {
+                (shed ??= new bool[targets.Length])[partition] = true;
+            }
+        }
+
+        return shed;
+    }
+
+    /// <summary>Whether <paramref name="partition"/> is skipped on this pass because its storage target sheds.</summary>
+    private static bool IsShed(bool[]? shed, int partition) =>
+        shed is not null && (uint)partition < (uint)shed.Length && shed[partition];
 
     /// <summary>The tallies of <paramref name="partition"/> in <paramref name="pressure"/>, or <see langword="null"/>.</summary>
     private static StoragePressureTally? PressureOf(StoragePressureTally?[]? pressure, int partition) =>
@@ -352,9 +404,31 @@ public sealed class LatticeWalGc(
             failed: !completed && !cancellationToken.IsCancellationRequested);
 
     /// <inheritdoc />
-    public async Task<LatticeWalGcReport> RunOnceAsync(
+    public Task<LatticeWalGcReport> RunOnceAsync(
         string treeName,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunOnceCoreAsync(treeName, partitionAdmission: null, cancellationToken);
+
+    /// <inheritdoc />
+    Task<LatticeWalGcReport> IWalGcPartitionShedding.RunOnceAsync(
+        string treeName,
+        IWalGcPartitionAdmission partitionAdmission,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(partitionAdmission);
+        return RunOnceCoreAsync(treeName, partitionAdmission, cancellationToken);
+    }
+
+    /// <summary>
+    /// One GC pass. <paramref name="partitionAdmission"/> is
+    /// <see langword="null"/> for every explicit caller, which is never shed;
+    /// only <see cref="LatticeWalGcScheduler"/> supplies one (epic #6907, item
+    /// #6912).
+    /// </summary>
+    private async Task<LatticeWalGcReport> RunOnceCoreAsync(
+        string treeName,
+        IWalGcPartitionAdmission? partitionAdmission,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(treeName);
         cancellationToken.ThrowIfCancellationRequested();
@@ -388,7 +462,14 @@ public sealed class LatticeWalGc(
         var pin = OptionsResolver is { } pinResolver
             ? await pinResolver.GetWalPlacementSnapshotAsync(treeName).ConfigureAwait(false)
             : BPlusTree.State.WalPlacementPin.Create();
-        var partitionPressure = ResolvePartitionPressure(treeName, pin, partitions);
+        var partitionTargets = ResolvePartitionTargets(treeName, pin, partitions);
+        var partitionPressure = ResolvePartitionPressure(partitionTargets, partitions);
+
+        // Estate load shedding (epic #6907, item #6912). Decided once, before
+        // any read, so a partition whose account sheds sees none of this pass's
+        // head reads, scan pages or trims. Only the scheduler supplies an
+        // admission; an explicit caller never sheds.
+        var shedPartitions = ResolveShedPartitions(partitionTargets, partitionAdmission);
 
         IWalStorageProvider? ResolvePartitionProvider(int partition)
         {
@@ -454,7 +535,7 @@ public sealed class LatticeWalGc(
         //      for that reason is always matched by a real offset at (3), and the
         //      offset-floor stop protects everything above it.
         var (trimHeadBounds, walEmptySeed) = await ReadTrimHeadBoundsAsync(
-            treeName, partitions, ResolvePartitionProvider, cancellationToken, partitionPressure).ConfigureAwait(false);
+            treeName, partitions, ResolvePartitionProvider, cancellationToken, partitionPressure, shedPartitions).ConfigureAwait(false);
         var overrideHolds = await ReadOverrideHoldsAsync(treeName).ConfigureAwait(false);
         var offsetCoverage = await ComputeMaterialiserOffsetFloorAsync(treeName).ConfigureAwait(false);
         var offsetFloor = offsetCoverage.Floor;
@@ -743,6 +824,11 @@ public sealed class LatticeWalGc(
             for (var partition = 0; partition < partitions; partition++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (IsShed(shedPartitions, partition))
+                {
+                    continue;
+                }
+
                 if (ResolvePartitionProvider(partition) is { } idleProvider)
                 {
                     partitionsVisited++;
@@ -879,6 +965,14 @@ public sealed class LatticeWalGc(
         for (var partition = 0; partition < partitions; partition++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (IsShed(shedPartitions, partition))
+            {
+                // Its storage target sheds (epic #6907, item #6912): not
+                // scanned and not trimmed, and its head bound is -1, so it
+                // retains everything as a partition whose head read failed.
+                continue;
+            }
+
             var partitionProvider = ResolvePartitionProvider(partition);
             if (partitionProvider is null)
             {
@@ -1901,6 +1995,14 @@ public sealed class LatticeWalGc(
     /// unresolvable read seeds <c>0</c>, never <c>1</c>: its <c>-1</c> bound is
     /// a fail-closed stand-in, not evidence of an empty partition.
     /// </para>
+    /// <para>
+    /// A partition in <paramref name="shedPartitions"/>, whose storage target
+    /// sheds (epic #6907, item #6912), is not read at all. It gets the
+    /// <c>-1</c> bound a failed read gets, and its memo is seeded "not empty",
+    /// the reading a second failed head read leaves, so the empty-WAL rule
+    /// never reads it either and never treats it as proven empty: a skipped
+    /// read is never read as an empty partition.
+    /// </para>
     /// </summary>
     /// <remarks>
     /// A partition with a live cached trim stop reuses the head cached with it
@@ -1921,13 +2023,21 @@ public sealed class LatticeWalGc(
         int partitions,
         Func<int, IWalStorageProvider?> resolvePartitionProvider,
         CancellationToken cancellationToken,
-        StoragePressureTally?[]? partitionPressure = null)
+        StoragePressureTally?[]? partitionPressure = null,
+        bool[]? shedPartitions = null)
     {
         var bounds = new long[Math.Max(1, partitions)];
         var emptySeed = new sbyte[bounds.Length];
         for (var partition = 0; partition < bounds.Length; partition++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (IsShed(shedPartitions, partition))
+            {
+                bounds[partition] = -1;
+                emptySeed[partition] = -1;
+                continue;
+            }
+
             if (resolvePartitionProvider(partition) is not { } provider)
             {
                 bounds[partition] = -1;

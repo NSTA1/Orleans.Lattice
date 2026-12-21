@@ -81,8 +81,20 @@ namespace Orleans.Lattice;
 /// scheduler and restore the historical caller-driven behaviour. All three
 /// cadence knobs are read once at start.
 /// </para>
+/// <para>
+/// <b>Estate load shedding</b> (epic #6907, item #6912). Before it collects a
+/// due tree the scheduler asks the silo's <see cref="IEstateLoadGate"/>. While
+/// the grain-state target that holds the pin, offset and override-hold census
+/// sheds, the whole pass is deferred: the tree keeps its due time and is asked
+/// about again shortly, until its deferral is overdue. While a WAL partition's
+/// target sheds, the pass skips only that target's partitions. Blocked-leaf
+/// reactivation drives are deferred while any of their targets sheds, and run
+/// one at a time when they do run. A deferred or skipped read never counts as
+/// an empty census or an empty partition, so shedding only ever retains more
+/// WAL; it never lifts a pin. See <c>LatticeWalGcScheduler.LoadShedding.cs</c>.
+/// </para>
 /// </summary>
-internal sealed class LatticeWalGcScheduler(
+internal sealed partial class LatticeWalGcScheduler(
     IGrainFactory grainFactory,
     ILatticeWalGc gc,
     IOptionsMonitor<LatticeOptions> optionsMonitor,
@@ -93,7 +105,9 @@ internal sealed class LatticeWalGcScheduler(
     BPlusTree.Grains.ILeafCursorReporter? cursorReporter = null,
     BPlusTree.LatticeOptionsResolver? optionsResolver = null,
     IWalOrphanPinSweepCoordinator? orphanSweepCoordinator = null,
-    ILoggerFactory? loggerFactory = null) : BackgroundService, IWalOrphanPinSweepRunner
+    ILoggerFactory? loggerFactory = null,
+    IEstateLoadGate? estateLoadGate = null,
+    StorageTargetResolver? storageTargets = null) : BackgroundService, IWalOrphanPinSweepRunner
 {
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -1203,6 +1217,13 @@ internal sealed class LatticeWalGcScheduler(
     /// usable floor, so a repair episode logs its own wording instead. Updated on
     /// every call, so an episode that changes arm reports the arm now driving it.
     /// </param>
+    /// <param name="DriveDeferredSince">
+    /// When estate load shedding first deferred this tree's reactivation drives
+    /// (epic #6907, item #6912), or <see langword="null"/> while they are not
+    /// deferred. Carried back to the gate on every pass, so the deferral ages
+    /// toward overdue, and cleared only when the drives run; it ends with the
+    /// episode, since an ended episode owes no drive.
+    /// </param>
     private readonly record struct BlockedConsumerObservation(
         DateTimeOffset EpisodeStarted,
         DateTimeOffset? LastAnyAttempt,
@@ -1215,7 +1236,8 @@ internal sealed class LatticeWalGcScheduler(
         string? LatestBlocker = null,
         bool AnyTerminal = false,
         HashSet<GrainId>? LatchedStaleLeaves = null,
-        bool FloorUsable = false);
+        bool FloorUsable = false,
+        DateTimeOffset? DriveDeferredSince = null);
 
     /// <summary>
     /// One blocking leaf's reactivation budget and rate-limiter state, carried
@@ -1984,6 +2006,7 @@ internal sealed class LatticeWalGcScheduler(
         _quietWait = minInterval;
         _faultWait = minInterval;
         _consecutiveFaults = 0;
+        ConfigureLoadShedding(options, minInterval);
 
         try
         {
@@ -2448,12 +2471,35 @@ internal sealed class LatticeWalGcScheduler(
                 continue;
             }
 
-            var next = await CollectTreeAsync(
-                treeId,
-                TimeSpan.FromTicks(cadence.IntervalTicks),
-                minInterval,
-                interval,
-                stoppingToken).ConfigureAwait(false);
+            // Estate load shedding (epic #6907, item #6912). A due tree whose
+            // census target sheds is deferred here, before anything of its pass
+            // runs: it keeps its due time and is asked about again at its
+            // re-check. Like a not-yet-due tree it is seen and not collected.
+            if (!TryAdmitPass(treeId, ref cadence, nowTicks, out var shedding))
+            {
+                _cadence[treeId] = cadence with { Generation = generation };
+                if (cadence.RecheckTicks < earliestDueTicks)
+                {
+                    earliestDueTicks = cadence.RecheckTicks;
+                }
+                continue;
+            }
+
+            TimeSpan next;
+            try
+            {
+                next = await CollectTreeAsync(
+                    treeId,
+                    TimeSpan.FromTicks(cadence.IntervalTicks),
+                    minInterval,
+                    interval,
+                    stoppingToken,
+                    shedding).ConfigureAwait(false);
+            }
+            finally
+            {
+                CompletePass(treeId, shedding);
+            }
 
             var dueTicks = SaturatingDueTicks(_time.GetUtcNow().UtcTicks, next.Ticks);
             _cadence[treeId] = new TreeCadence(next.Ticks, dueTicks, generation);
@@ -2638,7 +2684,8 @@ internal sealed class LatticeWalGcScheduler(
         TimeSpan currentInterval,
         TimeSpan minInterval,
         TimeSpan interval,
-        CancellationToken stoppingToken)
+        CancellationToken stoppingToken,
+        PassShedding? shedding = null)
     {
         var treeTag = new KeyValuePair<string, object?>(LatticeMetrics.TagTree, treeId);
         var tenantTag = LatticeTenantLabel.ForTree(treeId);
@@ -2721,7 +2768,7 @@ internal sealed class LatticeWalGcScheduler(
         try
         {
             WalGcSchedulerPhaseCensus.Enter(WalGcSchedulerPhase.CollectingGcRun, treeId, _time);
-            var report = await Bounded(gc.RunOnceAsync(treeId, stoppingToken), TreeCollectBudget, stoppingToken)
+            var report = await Bounded(RunGcAsync(treeId, shedding, stoppingToken), TreeCollectBudget, stoppingToken)
                 .ConfigureAwait(false);
             collectReturned = true;
 
@@ -2792,9 +2839,15 @@ internal sealed class LatticeWalGcScheduler(
             // isolates the stranding.
             var stranded = !reclaimed && report.RetainedBacklog;
 
+            // A pass that skipped every partition because their storage target
+            // sheds (epic #6907, item #6912) had partitions; it was refused them,
+            // so it is not labelled no_partitions.
+            var skippedPartitions = shedding?.SkippedAnyPartition == true;
+            var noPartitions = report.ShardsScanned == 0 && !skippedPartitions;
+
             RecordPass(
                 1,
-                ClassifyPass(reclaimed, overCeiling, stranded, report.CursorFloorState, report.ShardsScanned == 0),
+                ClassifyPass(reclaimed, overCeiling, stranded, report.CursorFloorState, noPartitions),
                 treeTag,
                 tenantTag);
 
@@ -2916,7 +2969,7 @@ internal sealed class LatticeWalGcScheduler(
                     _repairableFloorHolders.Remove(treeId);
 
                     await ObserveAndHealBlockedTreeAsync(
-                        treeId, blockingConsumerIds, treeTag, tenantTag, stoppingToken).ConfigureAwait(false);
+                        treeId, blockingConsumerIds, treeTag, tenantTag, stoppingToken, shedding: shedding).ConfigureAwait(false);
                 }
             }
             else
@@ -3177,7 +3230,8 @@ internal sealed class LatticeWalGcScheduler(
                         stoppingToken,
                         preClassified: true,
                         requireOffsetAdvance: repairableHolders.RequireOffsetAdvance,
-                        floorUsable: true)
+                        floorUsable: true,
+                        shedding: shedding)
                         .ConfigureAwait(false);
                 }
                 else
@@ -3275,12 +3329,21 @@ internal sealed class LatticeWalGcScheduler(
             // Genuinely quiet trees are untouched: a scan that exhausted the log
             // or found it empty sets no backlog, so the `empty` case keeps
             // relaxing to the configured ceiling exactly as before.
+            //
+            // A pass that skipped partitions because their storage target sheds
+            // (epic #6907, item #6912) keeps its interval rather than relaxing:
+            // it learned nothing about those partitions, and relaxing on an
+            // absence of information is the inversion issue #3064 removed. Their
+            // skipped work runs on the tree's next pass, as an overdue one once
+            // the deferral reaches EstateLoadSheddingMaxDeferral.
             next = reclaimed || blocked || overCeiling
                 ? minInterval
-                : Relax(
-                    currentInterval,
-                    minInterval,
-                    stranded ? StrandedRelaxCeiling(minInterval, interval) : interval);
+                : skippedPartitions
+                    ? currentInterval
+                    : Relax(
+                        currentInterval,
+                        minInterval,
+                        stranded ? StrandedRelaxCeiling(minInterval, interval) : interval);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -4030,6 +4093,7 @@ internal sealed class LatticeWalGcScheduler(
                 _blockedConsumers.Remove(entry.Key);
                 _deletedTreeHolds.Remove(entry.Key);
                 _pinnedWalPartitions.TryRemove(entry.Key, out _);
+                _walTargetDeferrals.Remove(entry.Key);
                 snapshotPins?.Forget(entry.Key);
             }
         }
@@ -4170,7 +4234,8 @@ internal sealed class LatticeWalGcScheduler(
         CancellationToken stoppingToken,
         bool preClassified = false,
         IReadOnlySet<string>? requireOffsetAdvance = null,
-        bool floorUsable = false)
+        bool floorUsable = false,
+        PassShedding? shedding = null)
     {
         var now = _time.GetUtcNow();
 
@@ -4582,7 +4647,39 @@ internal sealed class LatticeWalGcScheduler(
             return;
         }
 
-        observation = observation with { LastAnyAttempt = now };
+        // Estate load shedding (epic #6907, item #6912). The pass's drives are
+        // one item of deferrable work over every storage target they touch: the
+        // census target that holds the leaves' state and the WAL targets their
+        // replays read. While one of them sheds the drives wait, handed back
+        // uncharged exactly as touches the pass never started are, until the
+        // deferral is overdue; a target whose trickle token this pass already
+        // holds covers them. While any of their targets sheds, the drives that
+        // do run go one at a time.
+        var shareCap = int.MaxValue;
+        EstateAdmission driveAdmission = default;
+        if (shedding is not null)
+        {
+            driveAdmission = shedding.AdmitDrives(observation.DriveDeferredSince);
+            if (!driveAdmission.MayRun)
+            {
+                for (var i = 0; i < touching.Count; i++)
+                {
+                    budgets[touching[i]] = unstamped![i];
+                }
+
+                observation = observation with { DriveDeferredSince = driveAdmission.DeferredSince };
+                _blockedConsumers[treeId] = observation;
+                ReportLatchedStaleLeaves(treeId, observation);
+                return;
+            }
+
+            if (shedding.AnyTargetShedding())
+            {
+                shareCap = 1;
+            }
+        }
+
+        observation = observation with { LastAnyAttempt = now, DriveDeferredSince = null };
         _blockedConsumers[treeId] = observation;
 
         // Issue #3761: the touches run no wider than the replay gate's GC
@@ -4612,14 +4709,21 @@ internal sealed class LatticeWalGcScheduler(
             _time.GetTimestamp(),
             stoppingToken);
 
-        await ShareBoundedTouchRunner.RunAsync(
-            touching.Count,
-            share > 0 ? share : touching.Count,
-            preClassified,
-            pass,
-            static (p, i) => p.TouchAsync(i),
-            static p => p.MayLaunch())
-            .ConfigureAwait(false);
+        // The drive admission is held until every touch the runner started has
+        // settled, so an overdue one keeps its trickle token for exactly as long
+        // as its drives run, and is returned however the run ends.
+        var width = share > 0 ? share : touching.Count;
+        using (driveAdmission)
+        {
+            await ShareBoundedTouchRunner.RunAsync(
+                touching.Count,
+                Math.Min(width, shareCap),
+                preClassified,
+                pass,
+                static (p, i) => p.TouchAsync(i),
+                static p => p.MayLaunch())
+                .ConfigureAwait(false);
+        }
 
         var outcomes = pass.Results;
 
@@ -8786,5 +8890,26 @@ internal sealed class LatticeWalGcScheduler(
     /// <param name="IntervalTicks">The interval most recently selected for the tree, in ticks.</param>
     /// <param name="NextDueTicks">UTC tick count at which the tree becomes collectable again.</param>
     /// <param name="Generation">Pass counter that last observed the tree in the registry.</param>
-    private readonly record struct TreeCadence(long IntervalTicks, long NextDueTicks, int Generation);
+    /// <param name="DeferredSince">
+    /// When estate load shedding first deferred the tree's due pass (epic #6907,
+    /// item #6912), or <see langword="null"/> while it is not deferred. Stamped by
+    /// the gate at the first deferral and cleared only when the pass runs: a
+    /// recovery in which the pass did not run, or a new shedding episode, leaves
+    /// it, so the deferral's age keeps accruing toward overdue.
+    /// </param>
+    /// <param name="RecheckTicks">
+    /// UTC tick count before which a deferred tree is not asked about again;
+    /// <see cref="NextDueTicks"/> is left untouched, so the tree keeps its due time.
+    /// </param>
+    /// <param name="ResumeSpread">
+    /// Whether this deferral has already been given its jittered resume time, so
+    /// a resume spreads a deferred tree once rather than on every re-check.
+    /// </param>
+    private readonly record struct TreeCadence(
+        long IntervalTicks,
+        long NextDueTicks,
+        int Generation,
+        DateTimeOffset? DeferredSince = null,
+        long RecheckTicks = 0,
+        bool ResumeSpread = false);
 }
