@@ -48,6 +48,9 @@ public partial class ShardHealingOrchestratorGrainTests
         /// <summary>The timer registry the sweep timer is armed through.</summary>
         public required ITimerRegistry Timers { get; init; }
 
+        /// <summary>The activation's substituted service provider.</summary>
+        public required IServiceProvider Services { get; init; }
+
         /// <summary>The map the registry currently reports for the tree.</summary>
         public required Func<ShardMap> CurrentMap { get; init; }
 
@@ -200,6 +203,7 @@ public partial class ShardHealingOrchestratorGrainTests
             ConsolidationOf = Consolidation,
             Reminders = reminderRegistry,
             Timers = timers,
+            Services = services,
             CurrentMap = () => map,
             SetMap = m => map = m,
         };

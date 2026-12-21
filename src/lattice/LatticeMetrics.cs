@@ -888,6 +888,9 @@ public static class LatticeMetrics
     /// <summary><see cref="TagDecision"/> = <c>no_foldable_pair</c> on <see cref="ShardHealingDecisions"/>.</summary>
     public static readonly KeyValuePair<string, object?> HealingNoFoldablePairDecisionTag = new(TagDecision, "no_foldable_pair");
 
+    /// <summary><see cref="TagDecision"/> = <c>estate_load_shedding</c> on <see cref="ShardHealingDecisions"/>.</summary>
+    public static readonly KeyValuePair<string, object?> HealingEstateLoadSheddingDecisionTag = new(TagDecision, "estate_load_shedding");
+
     /// <summary><see cref="TagDecision"/> = <c>not_observed</c> on <see cref="ShardHealingDecisions"/>.</summary>
     public static readonly KeyValuePair<string, object?> HealingNotObservedDecisionTag = new(TagDecision, "not_observed");
 

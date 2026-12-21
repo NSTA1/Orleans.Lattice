@@ -879,6 +879,9 @@ internal static class TypeAliases
     /// <summary>Alias for the admin grain's tracked (operation-relayed) surface.</summary>
     internal const string ILatticeAdminTrackedGrain = "ol.atg";
 
+    /// <summary>Alias for the admin grain's background-poll surface (epic #6907, item #6915).</summary>
+    internal const string ILatticeAdminPollingGrain = "ol.apg";
+
     // Grain-storage fencing probe
     internal const string GrainStorageFencingProbeState = "ol.gfp";
 

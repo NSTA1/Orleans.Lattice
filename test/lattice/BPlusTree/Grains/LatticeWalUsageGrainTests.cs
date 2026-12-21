@@ -40,10 +40,15 @@ public sealed partial class LatticeWalUsageGrainTests
         IGrainFactory factory,
         out LatticeStorageUsageMetrics metrics,
         LatticeOptions? options = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IServiceProvider? activationServices = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("ol.gwu", TreeId));
+        if (activationServices is not null)
+        {
+            context.ActivationServices.Returns(activationServices);
+        }
 
         // The aggregator now resolves the physical tree id directly through
         // the registry instead of going via ILattice.GetRoutingAsync, so

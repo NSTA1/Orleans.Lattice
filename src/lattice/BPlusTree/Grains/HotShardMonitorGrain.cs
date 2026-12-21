@@ -34,6 +34,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <item><description>The tree has reached <see cref="LatticeOptions.MaxPhysicalShardsPerTree"/> physical shards - no further autonomic growth.</description></item>
 /// <item><description><see cref="LatticeOptions.MaxConcurrentAutoSplits"/> in-flight shard migrations already running - no further splits this tick.</description></item>
 /// <item><description><see cref="LatticeOptions.MaxClusterConcurrentAutoSplits"/> is set and the cluster-wide admission gate has no free slot (the aggregate in-flight ceiling across all trees is reached) - the affected candidates are deferred to a later tick.</description></item>
+/// <item><description>A storage target the tree's maintenance touches is shedding estate load (epic #6907) - no new split is admitted (and no occupancy probe runs) until the target recovers or the deferral is overdue (<see cref="LatticeOptions.EstateLoadSheddingMaxDeferral"/>).</description></item>
 /// </list>
 /// Key format: <c>{treeId}</c>.
 /// </summary>
@@ -77,6 +78,46 @@ internal sealed class HotShardMonitorGrain(
     private IGrainTimer? _timer;
     private readonly Dictionary<int, DateTime> _shardCooldownUntilUtc = [];
     private bool _running;
+
+    /// <summary>
+    /// This activation's access to estate load shedding (epic #6907, item
+    /// #6915): admitting new splits, and the monitor's own state writes, defer
+    /// while a storage target they touch is shedding. Splits already draining
+    /// run on their own coordinators and are unaffected, and so is the
+    /// cluster-gate footprint.
+    /// </summary>
+    private readonly EstateMaintenanceShedding _splitShedding = new(context);
+
+    /// <summary>
+    /// When the splits this tree's passes keep selecting were first deferred, or
+    /// <see langword="null"/>. Carried only from one pass to the next pass that
+    /// defers them again. Activation memory only.
+    /// </summary>
+    private DateTimeOffset? _splitDeferredSince;
+
+    /// <summary>
+    /// When the monitor's pending activation-time write was first deferred, or
+    /// <see langword="null"/>; cleared when the write is admitted. Activation
+    /// memory only. The alias stand-down records are not deferred: they are
+    /// routing-safety records written at most once per alias change, and a
+    /// stand-down that went unrecorded would let every arming call re-arm the
+    /// monitor and sample the copy again, costing more storage than it saves.
+    /// </summary>
+    private DateTimeOffset? _stateWriteDeferredSince;
+
+    /// <summary>
+    /// The activation time this activation observed first while shedding kept
+    /// it from being persisted, so the
+    /// <see cref="LatticeOptions.AutoSplitMinTreeAge"/> grace period runs from
+    /// the first observation rather than restarting every pass.
+    /// </summary>
+    private DateTime? _unpersistedActivationUtc;
+
+    /// <summary>The split deferral stamp. Test seam.</summary>
+    internal DateTimeOffset? SplitDeferredSinceForTests => _splitDeferredSince;
+
+    /// <summary>The state-write deferral stamp. Test seam.</summary>
+    internal DateTimeOffset? StateWriteDeferredSinceForTests => _stateWriteDeferredSince;
 
     /// <summary>
     /// Whether this activation's keepalive reminder is known to be registered.
@@ -186,6 +227,12 @@ internal sealed class HotShardMonitorGrain(
     /// <see cref="LatticeOptions.AutoSplitMinTreeAge"/> grace period would
     /// restart on every activation and a cluster with frequent restarts
     /// would never trigger autonomic splits.
+    /// <para>
+    /// The write is the monitor's own state write, so it defers under estate
+    /// load shedding (epic #6907, item #6915) while the grain-state target
+    /// sheds: the first observed time is used from memory meanwhile, and the
+    /// write runs once it is admitted or overdue.
+    /// </para>
     /// </summary>
     /// <param name="nowUtc">
     /// The "now" reference used by the caller so the persisted value is
@@ -195,8 +242,22 @@ internal sealed class HotShardMonitorGrain(
     private async Task<DateTime> GetOrSetActivationUtcAsync(DateTime nowUtc)
     {
         if (state.State.ActivationUtc is DateTime v) return v;
+
+        // While estate load shedding defers the write, the first observed time
+        // stands in memory, so the grace period still runs from it; the write
+        // is asked for again on every later call and runs once overdue.
+        var activationUtc = _unpersistedActivationUtc ?? nowUtc;
+        using var admission = _splitShedding.AdmitGrainStateWork(EstateWorkKind.HotShardSplit, _stateWriteDeferredSince);
+        if (!admission.MayRun)
+        {
+            _stateWriteDeferredSince = admission.DeferredSince;
+            _unpersistedActivationUtc = activationUtc;
+            return activationUtc;
+        }
+
+        _stateWriteDeferredSince = null;
         var prev = state.State.ActivationUtc;
-        state.State.ActivationUtc = nowUtc;
+        state.State.ActivationUtc = activationUtc;
         try
         {
             await state.WriteStateAsync();
@@ -208,7 +269,8 @@ internal sealed class HotShardMonitorGrain(
             state.State.ActivationUtc = prev;
             throw;
         }
-        return nowUtc;
+        _unpersistedActivationUtc = null;
+        return activationUtc;
     }
 
     /// <inheritdoc />
@@ -477,6 +539,12 @@ internal sealed class HotShardMonitorGrain(
     /// <inheritdoc />
     public async Task RunSamplingPassAsync()
     {
+        // The split deferral stamp survives only into a pass that defers the
+        // splits again; any other outcome of this pass means no split is owed
+        // any more, so a stale stamp never jumps a later episode's queue.
+        var splitDeferredSince = _splitDeferredSince;
+        _splitDeferredSince = null;
+
         var options = Options;
         if (!options.AutoSplitEnabled)
         {
@@ -583,6 +651,7 @@ internal sealed class HotShardMonitorGrain(
         var shardCount = physicalShards.Count;
         var shards = ArrayPool<IShardRootGrain>.Shared.Rent(shardCount);
         var statusTasks = new Task<ShardSamplingStatus>[shardCount];
+        EstateAdmission splitAdmission = default;
         try
         {
             // One sampling call per shard returns hotness, pending-bulk, and
@@ -705,6 +774,24 @@ internal sealed class HotShardMonitorGrain(
                 ArrayPool<double>.Shared.Return(rateBuffer);
             }
 
+            // Estate load shedding (epic #6907, item #6915): while a storage
+            // target the tree's maintenance touches is shedding, no new split is
+            // admitted - and the occupancy probes, which walk leaf chains, are
+            // not paid for either. The deferral is checked only once there is a
+            // candidate, so a pass with nothing to split leaves no stamp. Splits
+            // already draining run on their own coordinators, and the footprint
+            // below is still published from the measured in-flight count.
+            if (candidates.Count > 0)
+            {
+                splitAdmission = await _splitShedding.AdmitTreeWorkAsync(
+                    EstateWorkKind.HotShardSplit, physicalTreeId, optionsResolver, splitDeferredSince);
+                if (!splitAdmission.MayRun)
+                {
+                    _splitDeferredSince = splitAdmission.DeferredSince;
+                    candidates.Clear();
+                }
+            }
+
             // Occupancy phase. Sampling a shard's live-entry count costs a leaf
             // chain walk, so it runs only for shards that already cleared every
             // cheaper clause - which is none at all under the uniform-load shape
@@ -791,6 +878,8 @@ internal sealed class HotShardMonitorGrain(
         }
         finally
         {
+            splitAdmission.Dispose();
+
             // Only the first shardCount slots were populated; the rental is
             // rounded up to the next pool bucket, so clearArray: true would
             // wipe slack this method never touched.
