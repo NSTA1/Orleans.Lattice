@@ -440,7 +440,9 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
             var target = context.TargetId.Key.ToString() ?? string.Empty;
             var method = context.MethodName;
 
-            if (method == nameof(IShardRootGrain.SetManyAsync) && context.Request.GetInterfaceType() == typeof(IShardRootGrain))
+            // A saga's prepare reaches a shard through either method (issue #6900).
+            var prepare = method is nameof(IShardRootGrain.SetManyAsync) or nameof(IShardRootGrain.SetManyPreparedAsync);
+            if (prepare && context.Request.GetInterfaceType() == typeof(IShardRootGrain))
             {
                 if (s_failPrepareOn == target)
                     throw new InvalidOperationException("injected prepare failure (issue #4589 detector)");
@@ -465,7 +467,7 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
 
             await context.Invoke();
 
-            if (method == nameof(IShardRootGrain.SetManyAsync) && s_prepareObserved.TryGetValue(target, out var observed))
+            if (prepare && s_prepareObserved.TryGetValue(target, out var observed))
                 observed.TrySetResult();
         }
     }

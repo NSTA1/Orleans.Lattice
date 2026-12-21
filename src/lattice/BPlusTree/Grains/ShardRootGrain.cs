@@ -1260,7 +1260,22 @@ internal sealed partial class ShardRootGrain(
         }
     }
 
-    public async Task SetManyAsync(List<KeyValuePair<string, byte[]>> entries)
+    public Task SetManyAsync(List<KeyValuePair<string, byte[]>> entries) => SetManyCoreAsync(entries, collector: null);
+
+    /// <inheritdoc />
+    public async Task<Dictionary<string, HybridLogicalClock?>?> SetManyPreparedAsync(List<KeyValuePair<string, byte[]>> entries)
+    {
+        var collector = new PreparedStampCollector();
+        await SetManyCoreAsync(entries, collector);
+        return collector.Stamps;
+    }
+
+    /// <summary>
+    /// <see cref="SetManyAsync"/>, and when <paramref name="collector"/> is set, the
+    /// saga's prepared batch of <see cref="SetManyPreparedAsync"/>: each leaf reports
+    /// the stamps it bucketed into it (issue #6900).
+    /// </summary>
+    private async Task SetManyCoreAsync(List<KeyValuePair<string, byte[]>> entries, PreparedStampCollector? collector)
     {
         EnsureInternalOrigin(LatticeOperation.Write);
         ThrowIfShuttingDown();
@@ -1287,7 +1302,7 @@ internal sealed partial class ShardRootGrain(
             var localApplyTs = Stopwatch.GetTimestamp();
             try
             {
-                await SetManyLocalOnlyAsync(entries, routing);
+                await SetManyLocalOnlyAsync(entries, routing, collector);
             }
             catch (Exception ex)
             {
@@ -1373,7 +1388,7 @@ internal sealed partial class ShardRootGrain(
     /// input key, post-apply, so semantics are unchanged.
     /// </para>
     /// </summary>
-    private async Task SetManyLocalOnlyAsync(List<KeyValuePair<string, byte[]>> entries, WalRoutingStamp routing)
+    private async Task SetManyLocalOnlyAsync(List<KeyValuePair<string, byte[]>> entries, WalRoutingStamp routing, PreparedStampCollector? collector)
     {
         // Flat-tree shortcut: every entry routes to the root leaf, so
         // the whole batch lands in one leaf.SetManyAsync call. Guarded by
@@ -1385,7 +1400,7 @@ internal sealed partial class ShardRootGrain(
             var rootLeafId = state.State.RootNodeId!.Value;
             var leaf = ResolveLeafGrain(rootLeafId);
             await RecordAffectedLeafIfPreparedAsync(rootLeafId);
-            var split = await DispatchLeafBatchWithRetryAsync(leaf, entries, routing);
+            var split = await DispatchLeafBatchWithRetryAsync(leaf, entries, routing, collector);
             while (split is not null)
             {
                 split = await PromoteRootAsync(split);
@@ -1449,7 +1464,7 @@ internal sealed partial class ShardRootGrain(
         for (int i = 0; i < orderedBuckets.Count; i++)
         {
             var bucket = orderedBuckets[i].Bucket;
-            leafDispatchTasks[i] = DispatchLeafBatchWithRetryAsync(bucket.Leaf!, bucket.Slice, routing);
+            leafDispatchTasks[i] = DispatchLeafBatchWithRetryAsync(bucket.Leaf!, bucket.Slice, routing, collector);
         }
 
         SplitResult?[] splitResults;
@@ -1757,11 +1772,18 @@ internal sealed partial class ShardRootGrain(
     /// leaf would have committed on a successful first try is the same
     /// value the retry commits, so a partial-leaf-failure recovery
     /// converges to the same projection state.
+    /// <para>
+    /// With a <paramref name="collector"/> (a saga's prepared batch, issue #6900) the
+    /// leaf reports the stamps it bucketed. A retried call gives the collection up:
+    /// the attempt before it may have bucketed some keys at stamps the retry does not
+    /// report.
+    /// </para>
     /// </summary>
     private async Task<SplitResult?> DispatchLeafBatchWithRetryAsync(
         IBPlusLeafGrain leaf,
         List<KeyValuePair<string, byte[]>> slice,
-        WalRoutingStamp routing)
+        WalRoutingStamp routing,
+        PreparedStampCollector? collector)
     {
         var retryDeadline = DateTime.UtcNow + LeafRetirementRetryDeadline;
         var retiredAttempts = 0;
@@ -1771,7 +1793,9 @@ internal sealed partial class ShardRootGrain(
             var rpcTs = Stopwatch.GetTimestamp();
             try
             {
-                var result = await LeafSetManyAsync(leaf, slice, routing);
+                var result = collector is null
+                    ? await LeafSetManyAsync(leaf, slice, routing)
+                    : await LeafSetManyPreparedAsync(leaf, slice, routing, collector);
                 LatticeMetrics.ShardRootSetManyLeafRpcDuration.Record(
                     Stopwatch.GetElapsedTime(rpcTs).TotalMilliseconds,
                     new KeyValuePair<string, object?>(LatticeMetrics.TagTree, MetricTreeId),
@@ -1781,6 +1805,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (WalRoutingGenerationStaleException routingStale)
             {
+                collector?.MarkIncomplete();
                 // Epic #5605, member 2: a hand-off close re-claimed the routing generation
                 // this write was admitted under. Re-run the phase check, which re-routes a
                 // moved slot, and re-admit under the current generation (section 5).
@@ -1791,6 +1816,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (LeafRetiredException fenceStale) when (fenceStale.ActivationSuperseded)
             {
+                collector?.MarkIncomplete();
                 // Epic #5605: the leaf activation was superseded. Retry the whole step,
                 // re-resolving the route, until the operation's deadline; the ordinary
                 // attempt budget is not consumed.
@@ -1799,6 +1825,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (Exception ex) when (ShouldRetryLeafDispatch(ex, attempt, retryDeadline))
             {
+                collector?.MarkIncomplete();
                 if (await BackOffIfLeafRetiredAsync(ex, retiredAttempts, retryDeadline)) { attempt--; retiredAttempts++; }
 
                 LatticeMetrics.ShardRootSetManyLeafRpcDuration.Record(

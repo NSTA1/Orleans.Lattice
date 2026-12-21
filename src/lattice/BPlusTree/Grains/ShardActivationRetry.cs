@@ -265,9 +265,24 @@ internal static class ShardActivationRetry
     /// <param name="shard">The shard the entries route to.</param>
     /// <param name="entries">The shard's bucket of the batch.</param>
     /// <param name="cancellationToken">Honoured between attempts, as <see cref="RunAsync(Func{Task}, CancellationToken)"/>.</param>
+    internal static Task RunSetManyAsync(
+        IShardRootGrain shard,
+        List<KeyValuePair<string, byte[]>> entries,
+        CancellationToken cancellationToken = default) =>
+        RunSetManyAsync(shard, entries, collector: null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="RunSetManyAsync(IShardRootGrain, List{KeyValuePair{string, byte[]}}, CancellationToken)"/>
+    /// for a saga's prepared batch when <paramref name="collector"/> is set: the shard
+    /// reports the stamps its leaves bucketed (issue #6900). A retry gives the
+    /// collection up, because the attempt it follows may have applied some keys; once
+    /// given up, or when the shard's silo predates the report, the batch is written
+    /// with <see cref="IShardRootGrain.SetManyAsync"/>.
+    /// </summary>
     internal static async Task RunSetManyAsync(
         IShardRootGrain shard,
         List<KeyValuePair<string, byte[]>> entries,
+        PreparedStampCollector? collector,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(shard);
@@ -278,7 +293,16 @@ internal static class ShardActivationRetry
         {
             try
             {
-                await shard.SetManyAsync(entries).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
+                if (collector is null)
+                {
+                    await shard.SetManyAsync(entries).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
+                }
+                else
+                {
+                    if (attempt > 1) collector.MarkIncomplete();
+                    await SetManyReportingStampsAsync(shard, entries, collector).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
+                }
+
                 return;
             }
             catch (Exception ex) when (
@@ -298,6 +322,25 @@ internal static class ShardActivationRetry
         }
 
         throw last!;
+    }
+
+    private static async Task SetManyReportingStampsAsync(
+        IShardRootGrain shard, List<KeyValuePair<string, byte[]>> entries, PreparedStampCollector collector)
+    {
+        if (collector.IsComplete)
+        {
+            try
+            {
+                collector.Add(await shard.SetManyPreparedAsync(entries).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext));
+                return;
+            }
+            catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+            {
+                collector.MarkIncomplete();
+            }
+        }
+
+        await shard.SetManyAsync(entries).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
     }
 
     private static List<KeyValuePair<string, byte[]>> Narrow(

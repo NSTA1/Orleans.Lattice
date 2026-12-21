@@ -2608,7 +2608,19 @@ internal sealed partial class LatticeGrain(
             cancellationToken);
     }
 
-    public async Task SetManyAsync(List<KeyValuePair<string, byte[]>> entries, CancellationToken cancellationToken = default)
+    public Task SetManyAsync(List<KeyValuePair<string, byte[]>> entries, CancellationToken cancellationToken = default) =>
+        SetManyDispatchAsync(entries, collector: null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="SetManyAsync"/>, and when <paramref name="collector"/> is set, a
+    /// saga's prepared batch whose shards report the stamps their leaves bucketed
+    /// (<see cref="SetManyPreparedAsync"/>, issue #6900). Every guard, retry and
+    /// budget is the same either way.
+    /// </summary>
+    private async Task SetManyDispatchAsync(
+        List<KeyValuePair<string, byte[]>> entries,
+        PreparedStampCollector? collector,
+        CancellationToken cancellationToken)
     {
         // Taken before anything else so it never travels further down. Honoured
         // only for an atomic-write saga's prepared dispatch (issue #4358).
@@ -2676,8 +2688,8 @@ internal sealed partial class LatticeGrain(
             try
             {
                 movedTo = await RetryOnStaleRoutingAsync(
-                    (self: this, entries, stageTagTree, envelope, boundPhysicalTreeId),
-                    static args => args.self.SetManyAsyncCore(args.entries, args.stageTagTree, args.envelope, args.boundPhysicalTreeId),
+                    (self: this, entries, stageTagTree, envelope, boundPhysicalTreeId, collector),
+                    static args => args.self.SetManyAsyncCore(args.entries, args.stageTagTree, args.envelope, args.boundPhysicalTreeId, args.collector),
                     cancellationToken);
             }
             catch (LatticeSaturatedException refused) when (refused.UnappliedKeys is not null)
@@ -2763,7 +2775,8 @@ internal sealed partial class LatticeGrain(
         List<KeyValuePair<string, byte[]>> entries,
         KeyValuePair<string, object?> stageTagTree,
         WriteEnvelopeBudget? envelope,
-        string? boundPhysicalTreeId)
+        string? boundPhysicalTreeId,
+        PreparedStampCollector? collector)
     {
         var routeStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         string physicalTreeId;
@@ -2819,6 +2832,11 @@ internal sealed partial class LatticeGrain(
         // takes it, and mirrors it to the resize's destination, rather than
         // leaving the batch on some of its shards only (issue #4369).
         using var binding = boundPhysicalTreeId is null ? null : LatticeAtomicBindingContext.With(boundPhysicalTreeId);
+
+        // A second dispatch of the batch - this method re-run by the stale-routing
+        // retry - may leave the saga's keys bucketed on shards it no longer reaches,
+        // so its stamps are not reported (issue #6900).
+        collector?.BeginDispatch(physicalTreeId);
 
         // Group entries by shard. Pre-size each bucket to the expected
         // shard-fair fraction of the batch, capped at 256 to bound
@@ -2898,7 +2916,7 @@ internal sealed partial class LatticeGrain(
                 var singleWait = WriteEnvelopeBudget.ResolveFanOutWait(
                     envelope, Timeout.InfiniteTimeSpan);
                 var shard = GetShardGrainByIndex(physicalTreeId, singleShardIdx);
-                var single = ShardActivationRetry.RunSetManyAsync(shard, singleShardEntries);
+                var single = ShardActivationRetry.RunSetManyAsync(shard, singleShardEntries, collector);
 
                 if (!singleWait.IsArmed)
                 {
@@ -2952,7 +2970,7 @@ internal sealed partial class LatticeGrain(
                 foreach (var (shardIdx, bucket) in shardBuckets)
                 {
                     var shard = GetShardGrainByIndex(physicalTreeId, shardIdx);
-                    tasks.Add(WriteToShardAsync(shard, bucket, firstFault));
+                    tasks.Add(WriteToShardAsync(shard, bucket, firstFault, collector));
                 }
 
                 var all = Task.WhenAll(tasks);
@@ -3079,7 +3097,8 @@ internal sealed partial class LatticeGrain(
         static async Task WriteToShardAsync(
             IShardRootGrain shard,
             List<KeyValuePair<string, byte[]>> entries,
-            TaskCompletionSource firstFault)
+            TaskCompletionSource firstFault,
+            PreparedStampCollector? collector)
         {
             try
             {
@@ -3087,7 +3106,7 @@ internal sealed partial class LatticeGrain(
                 // seed-timeout retries only that shard, not the whole fan-out.
                 // Issue #5970: a retry re-sends only the keys the refused attempt
                 // reported unapplied.
-                await ShardActivationRetry.RunSetManyAsync(shard, entries);
+                await ShardActivationRetry.RunSetManyAsync(shard, entries, collector);
             }
             catch (Exception ex)
             {

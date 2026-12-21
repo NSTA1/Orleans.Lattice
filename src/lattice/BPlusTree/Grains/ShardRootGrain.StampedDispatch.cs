@@ -448,6 +448,33 @@ internal sealed partial class ShardRootGrain
         return await leaf.SetManyAsync(slice);
     }
 
+    /// <summary>
+    /// A saga's prepared slice to <paramref name="leaf"/> through
+    /// <see cref="IBPlusLeafGrain.SetManyPreparedAsync"/>, adding the stamps the leaf
+    /// bucketed to <paramref name="collector"/> (issue #6900). Once the collection is
+    /// given up, or when the leaf's silo predates the method, the slice is written as
+    /// <see cref="LeafSetManyAsync"/> writes it and reports nothing.
+    /// </summary>
+    private static async Task<SplitResult?> LeafSetManyPreparedAsync(
+        IBPlusLeafGrain leaf, List<KeyValuePair<string, byte[]>> slice, WalRoutingStamp routing, PreparedStampCollector collector)
+    {
+        if (collector.IsComplete)
+        {
+            try
+            {
+                var prepared = await leaf.SetManyPreparedAsync(slice, routing);
+                collector.Add(prepared.Stamps);
+                return prepared.Split;
+            }
+            catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+            {
+                collector.MarkIncomplete();
+            }
+        }
+
+        return await LeafSetManyAsync(leaf, slice, routing);
+    }
+
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private static async ValueTask<ConditionalSetManyResult> LeafSetManyWherePredicateAsync(IBPlusLeafGrain leaf, List<KeyValuePair<string, byte[]>> slice, LatticePredicateNode predicate, WalRoutingStamp routing)
     {

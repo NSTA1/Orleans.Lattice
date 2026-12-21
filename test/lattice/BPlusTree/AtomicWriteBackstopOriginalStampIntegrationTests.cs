@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Testing;
@@ -29,10 +30,17 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// prepares is read exhaustively, and a read-back that keeps failing aborts the
 /// saga rather than letting it commit without its stamps.
 /// </para>
+/// <para>
+/// Since #6900 the saga takes the stamps from its prepares' own answers and runs
+/// the read-back only when they do not account for every key. The read-back tests
+/// below therefore refuse the prepared dispatch exactly as a routing tier on an
+/// older silo does (<see cref="PreparedReportRefusal"/>), which is one of the
+/// reasons the saga reads back; the tests without it exercise the reported path.
+/// </para>
 /// </summary>
 [TestFixture]
 [Category("Integration")]
-public sealed class AtomicWriteBackstopOriginalStampIntegrationTests
+public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
 {
     private const int KeyCount = 32;
     private TestCluster _cluster = null!;
@@ -63,13 +71,15 @@ public sealed class AtomicWriteBackstopOriginalStampIntegrationTests
         CoordinatorHold.Release();
         ReadBackHold.Release();
         ReadBackFault.Disarm();
+        PreparedReportRefusal.Disarm();
+        DecisionHold.Release();
     }
 
-    private async Task<(string Tree, ILattice Router, IShardRootGrain Shard)> CreateTreeAsync(string prefix, int? maxLeafKeys = null)
+    private async Task<(string Tree, ILattice Router, IShardRootGrain Shard)> CreateTreeAsync(string prefix, int? maxLeafKeys = null, int shardCount = 1)
     {
         var tree = $"{prefix}-{Guid.NewGuid():N}";
         var registry = _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
-        await registry.RegisterAsync(tree, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = maxLeafKeys });
+        await registry.RegisterAsync(tree, new TreeRegistryEntry { ShardCount = shardCount, MaxLeafKeys = maxLeafKeys });
         return (tree, _cluster.GrainFactory.GetGrain<ILattice>(tree),
                 _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{tree}/0"));
     }
@@ -200,7 +210,10 @@ public sealed class AtomicWriteBackstopOriginalStampIntegrationTests
     {
         var (tree, router, shard) = await CreateTreeAsync(prefix, maxLeafKeys: 4);
         if (reactivateShardBeforeReadBack)
+        {
+            PreparedReportRefusal.Arm();
             ReadBackHold.Arm();
+        }
         CoordinatorHold.Arm();
         var write = router.SetManyAtomicAsync(
             new[] { "m", "z" }.Select(k => new KeyValuePair<string, byte[]>(k, Encoding.UTF8.GetBytes($"saga-{k}"))).ToList());
@@ -278,8 +291,9 @@ public sealed class AtomicWriteBackstopOriginalStampIntegrationTests
         Assert.That(await ReadAsync(router, "z"), Is.EqualTo("saga-z"));
         lock (recorded)
         {
-            Assert.That(recorded.Where(r => r.Tree == tree).Select(r => r.Reason), Is.EqualTo(new[] { LatticeMetrics.PrepareStampReadBackExhaustive }),
-                "the exhaustive pass found every stamp itself: no incomplete read, no batch retry");
+            Assert.That(recorded.Where(r => r.Tree == tree).Select(r => r.Reason),
+                Is.EqualTo(new[] { LatticeMetrics.PrepareStampReadBackUnreported, LatticeMetrics.PrepareStampReadBackExhaustive }),
+                "the refused report sent the saga to the read-back, whose exhaustive pass found every stamp itself: no incomplete read, no batch retry");
         }
     }
 
@@ -306,6 +320,7 @@ public sealed class AtomicWriteBackstopOriginalStampIntegrationTests
                 lock (recorded) recorded.Add((tree, reason));
             }));
         var (tree, router, _) = await CreateTreeAsync("readback-split");
+        PreparedReportRefusal.Arm();
         ReadBackHold.Arm();
         CoordinatorHold.Arm();
         var write = router.SetManyAtomicAsync(
@@ -394,6 +409,7 @@ public sealed class AtomicWriteBackstopOriginalStampIntegrationTests
         // No fallback to a dominating stamp: a read-back that never succeeds
         // fails the batch until the retries are spent, and the saga aborts.
         var (_, router, _) = await CreateTreeAsync("readback-abort");
+        PreparedReportRefusal.Arm();
         ReadBackFault.Arm();
 
         Assert.CatchAsync(async () => await router.SetManyAtomicAsync(
@@ -508,6 +524,65 @@ public sealed class AtomicWriteBackstopOriginalStampIntegrationTests
         }
     }
 
+    /// <summary>
+    /// While armed, refuses the coordinator's prepared dispatch exactly as a routing
+    /// tier on a silo that predates it does (issue #6900): the saga then writes the
+    /// batch through <see cref="ILattice.SetManyAsync"/> and reads its stamps back.
+    /// </summary>
+    private static class PreparedReportRefusal
+    {
+        private static int _armed;
+
+        internal static void Arm() => Volatile.Write(ref _armed, 1);
+
+        internal static void Disarm() => Volatile.Write(ref _armed, 0);
+
+        internal static bool Armed => Volatile.Read(ref _armed) == 1;
+    }
+
+    /// <summary>Holds the coordinator's commit decision while armed.</summary>
+    private static class DecisionHold
+    {
+        private static TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private static TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private static int _armed;
+
+        internal static Task Reached => _reached.Task;
+
+        internal static void Arm()
+        {
+            _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _armed, 1);
+        }
+
+        internal static void Release()
+        {
+            Volatile.Write(ref _armed, 0);
+            _released.TrySetResult();
+        }
+
+        internal static Task WaitIfArmedAsync()
+        {
+            if (Volatile.Read(ref _armed) == 0)
+                return Task.CompletedTask;
+            _reached.TrySetResult();
+            return _released.Task;
+        }
+    }
+
+    /// <summary>Counts the coordinator's read-back calls.</summary>
+    private static class ReadBackCalls
+    {
+        private static int _count;
+
+        internal static int Count => Volatile.Read(ref _count);
+
+        internal static void Reset() => Volatile.Write(ref _count, 0);
+
+        internal static void Record() => Interlocked.Increment(ref _count);
+    }
+
     private sealed class HookFilter : IOutgoingGrainCallFilter
     {
         public async Task Invoke(IOutgoingGrainCallContext context)
@@ -522,9 +597,15 @@ public sealed class AtomicWriteBackstopOriginalStampIntegrationTests
                         await CoordinatorHold.WaitIfArmedAsync();
                         break;
                     case "GetOriginalPrepareStampsAsync":
+                        ReadBackCalls.Record();
                         if (ReadBackFault.TryFault())
                             throw new TimeoutException("test: read-back refused");
                         await ReadBackHold.WaitIfArmedAsync();
+                        break;
+                    case nameof(ILatticePreparedDispatchGrain.SetManyPreparedAsync) when PreparedReportRefusal.Armed:
+                        throw new TypeLoadException(WalAppendFenceMethodProbe.UnresolvedAliasPrefix + " (test: a routing tier that predates the report)");
+                    case "MarkCommittedAsync":
+                        await DecisionHold.WaitIfArmedAsync();
                         break;
                 }
             }

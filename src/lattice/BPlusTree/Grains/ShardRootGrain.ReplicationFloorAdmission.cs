@@ -73,6 +73,7 @@ internal sealed partial class ShardRootGrain
     {
         nameof(IShardRootGrain.SetAsync) => true,
         nameof(IShardRootGrain.SetManyAsync) => true,
+        nameof(IShardRootGrain.SetManyPreparedAsync) => true,
         nameof(IShardRootGrain.DeleteAsync) => true,
         nameof(IShardRootGrain.MergeManyAsync) => true,
         nameof(IShardRootGrain.ApplyCrdtDeltaAsync) => true,

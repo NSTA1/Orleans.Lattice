@@ -1439,14 +1439,16 @@ public static class LatticeMetrics
             description: "Terminal transitions of SetManyAtomicAsync sagas, tagged by outcome.");
 
     /// <summary>
-    /// Counter incremented when an <c>AtomicWriteGrain</c> saga's read-back of its
-    /// keys' original prepare stamps (issue #4522) leaves its fast path. The read
-    /// must account for every entry before the execute phase ends, so the
-    /// committed-values backstop can apply each key at its own stamp. Tagged with
-    /// <see cref="TagTree"/> and <see cref="TagReason"/> =
-    /// <see cref="PrepareStampReadBackExhaustive"/> (the first pass missed a key,
-    /// so every shard was asked to read its whole leaf chain - expected after a
-    /// shard root reactivated or a split moved a bucket),
+    /// Counter incremented when an <c>AtomicWriteGrain</c> saga's original prepare
+    /// stamps (issue #4522) leave their fast path. The saga must hold every entry's
+    /// stamp before the execute phase ends, so the committed-values backstop can
+    /// apply each key at its own stamp; on the fast path its prepares report them
+    /// (issue #6900). Tagged with <see cref="TagTree"/> and <see cref="TagReason"/> =
+    /// <see cref="PrepareStampReadBackUnreported"/> (the prepares did not report
+    /// every stamp, so the saga read them back),
+    /// <see cref="PrepareStampReadBackExhaustive"/> (the read-back's first pass
+    /// missed a key, so every shard was asked to read its whole leaf chain -
+    /// expected after a shard root reactivated or a split moved a bucket),
     /// <see cref="PrepareStampReadBackFailed"/> (a read faulted) or
     /// <see cref="PrepareStampReadBackIncomplete"/> (a key was still not found).
     /// The last two fail the batch, which is retried and, once its retries are
@@ -1454,7 +1456,16 @@ public static class LatticeMetrics
     /// </summary>
     public static readonly Counter<long> AtomicWritePrepareStampReadBackSlowPath =
         Meter.CreateCounter<long>("orleans.lattice.atomic_write.prepare_stamp_read_back.slow_path", unit: "{read}",
-            description: "Atomic-write saga read-backs of original prepare stamps that left the fast path, tagged by tree and reason (exhaustive, read_failed, incomplete).");
+            description: "Atomic-write saga original prepare stamps that left the fast path, tagged by tree and reason (unreported, exhaustive, read_failed, incomplete).");
+
+    /// <summary>
+    /// <see cref="TagReason"/> value on <see cref="AtomicWritePrepareStampReadBackSlowPath"/>:
+    /// the saga asked its prepares to report each key's stamp, and the report did
+    /// not account for every key on the bound copy - a forward, a retried shard or
+    /// leaf call, a re-routed batch, or a silo that predates the report - so the
+    /// saga read the stamps back (issue #6900).
+    /// </summary>
+    public const string PrepareStampReadBackUnreported = "unreported";
 
     /// <summary>
     /// <see cref="TagReason"/> value on <see cref="AtomicWritePrepareStampReadBackSlowPath"/>:

@@ -419,8 +419,8 @@ write and the drain.
   carry `P` to the destination, which buckets the prepare at `P`.
 - A committed-values backstop the sweep applies carries `P` too.
 - The saga coordinator's own committed-values backstop carries `P`. Before
-  its execute phase ends, the coordinator reads every key's `P` back from
-  the bucket that holds it and persists the stamps with the execute-phase
+  its execute phase ends, the coordinator learns every key's `P` from the
+  bucket that holds it and persists the stamps with the execute-phase
   checkpoint, so a coordinator that reactivates after the decision still
   has them. Each terminal it sends to a shard carries the stamps of that
   shard's backstop keys, so a leaf that holds no bucket for a key - the
@@ -436,6 +436,19 @@ write and the drain.
 - The write-ahead log records whether a prepare's stamp is original, so
   replay rebuilds the same decision.
 
+The leaves report each key's `P` in their answer to the prepare itself, and
+the shard roots and the routing tier pass the stamps back to the
+coordinator, so on the common path it learns them with no separate round
+([#6900](https://github.com/NSTA1/Orleans.Lattice/issues/6900)). `P` is fixed
+the moment a leaf buckets the prepare: a split, a fold or a reactivation
+carries or replays the bucket at its own stamp. The report is used only when
+it is exact: on the first dispatch after the saga prepared in this
+activation, when every shard and leaf reported every key it was sent, on the
+copy the saga is bound to. A retried or re-routed dispatch, a saga resumed by
+another activation, a prepare a leaf forwarded to a sibling, and a silo that
+predates the report can each leave a bucket where the report does not reach,
+so the coordinator then reads the stamps back.
+
 The coordinator's read-back has no fallback. It reads every shard a prepare
 can have reached: the touched shards and every shard a split of them leads
 to. Each shard first reads the leaves it recorded the prepares reaching. If
@@ -448,7 +461,8 @@ checkpoint is written. A read that faults or still misses a key fails the
 batch, which the execute loop retries and, once its retries are spent,
 aborts, so a saga never commits without its stamps. The
 `orleans.lattice.atomic_write.prepare_stamp_read_back.slow_path` counter
-records each read-back that leaves the fast path (see
+records each saga whose prepares did not report its stamps (`unreported`)
+and each read-back that leaves its own fast path (see
 [Metrics](metrics.md)).
 
 `P` is carried only to a shard of the copy whose clocks minted it, or to a
@@ -943,12 +957,15 @@ exists to prevent.
   post-broadcast participant
   re-fetch that catches a shard a concurrent split added, and one cleanup
   call that tombstones the decision), a routing refresh, a split-forward
-  probe per touched shard, a read-back of each key's original prepare stamp
-  from each touched shard, and one terminal RPC per touched shard, whose
+  probe per touched shard, and one terminal RPC per touched shard, whose
   terminal WAL records are then appended as one batched write per WAL
-  partition. Neither probe adds to the saga's latency: the read-back's runs
-  alongside the prepare dispatch and the broadcast's alongside the decision
-  write, since neither depends on the step it overlaps. The probe, the read-back and the terminal interleave on the
+  partition. The prepares report each key's original prepare stamp in their
+  own answers, so the saga makes no separate round to learn them; only when
+  they cannot (a retried or re-routed dispatch, a resumed saga, or a silo
+  that predates the report) does it read them back from each touched shard
+  and every shard a split of them leads to. The broadcast's probe does not
+  add to the saga's latency: it runs alongside the decision write, which it
+  does not depend on. The probe, the read-back and the terminal interleave on the
   shard root with other sagas' and with writes, so sagas sharing a shard do
   not queue behind one another's; only a split, fold or resize transition on
   that shard excludes them. For large batches where atomicity is not required, prefer the

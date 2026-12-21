@@ -1176,6 +1176,21 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     Task<Dictionary<string, HybridLogicalClock?>?> GetOriginalPrepareStampsAsync(Guid transactionId);
 
     /// <summary>
+    /// An atomic-write saga's prepared batch write (issue #6900): writes
+    /// <paramref name="entries"/> exactly as <see cref="SetManyStampedAsync"/> does -
+    /// or as <see cref="SetManyAsync"/> does when <paramref name="routing"/> forces an
+    /// unstamped append - and reports each entry's original prepare stamp from the
+    /// bucket it landed in, as <see cref="GetOriginalPrepareStampsAsync"/> would, so the
+    /// saga need not read the stamps back in a separate round.
+    /// <see cref="PreparedSetManyResult.Stamps"/> is <see langword="null"/> unless this
+    /// leaf bucketed every entry under the ambient saga.
+    /// </summary>
+    /// <param name="entries">The saga's prepared entries routed to this leaf.</param>
+    /// <param name="routing">The shard-level routing the write is admitted under.</param>
+    [AlwaysInterleave]
+    Task<PreparedSetManyResult> SetManyPreparedAsync(List<KeyValuePair<string, byte[]>> entries, Grains.WalRoutingStamp routing);
+
+    /// <summary>
     /// Returns a <see cref="StateDelta"/> containing only the entries whose
     /// virtual slot is in <paramref name="sortedMovedSlots"/> and whose
     /// timestamp is newer than what <paramref name="sinceVersion"/> has seen,
