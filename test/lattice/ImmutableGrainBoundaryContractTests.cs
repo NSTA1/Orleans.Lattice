@@ -138,6 +138,13 @@ public sealed class ImmutableGrainBoundaryContractTests : ImmutableGrainBoundary
                 + "its own segment, and keeps no reference to the list. Its WalRecord elements are already shared on the "
                 + "separate batch appends this call replaces.",
             ["Orleans.Lattice.BPlusTree.OrphanedLeafRepairPage"] = ReadModel,
+            // Issue #6900: Stamps is built fresh per call - by the leaf from its bucket,
+            // by the routing tier's collector - and the producer keeps no reference. The
+            // shard root and routing tier collectors keep the first answer by reference
+            // but copy it before any merge (PreparedStampCollector), and the saga copies
+            // the stamps into its own map before persisting them.
+            ["Orleans.Lattice.BPlusTree.PreparedDispatchReport"] = ReadModel,
+            ["Orleans.Lattice.BPlusTree.PreparedSetManyResult"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.RoutingTableSnapshot"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardCountResult"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardCountWithMovedAwayPage"] = ReadModel,
