@@ -347,8 +347,8 @@ the purge has removed its registry row, and refuses the write until then.
   sheds, the coordinated sweep asks the estate load gate before a run and waits
   until it is overdue; a local sweep runs inside a GC pass the scheduler admits
   the same way, and the drive's retirement waits with the drive. A deferred start
-  is a `Start(p)` not yet taken, so every safety property here is unchanged and
-  nothing is retired on shedding's account. The weak fairness on `Start` now also
+  is a Start(p) step not yet taken, so every safety property here is unchanged and
+  nothing is retired on shedding's account. The weak fairness on Start now also
   assumes that deferral is bounded: work deferred for
   `EstateLoadSheddingMaxDeferral` runs as overdue work, the rule WalGcStarvationDrive
   checks under perpetual shedding (see its
