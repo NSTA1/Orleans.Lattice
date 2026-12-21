@@ -8768,7 +8768,11 @@ internal sealed partial class BPlusLeafGrain
             // its options, and with them the registry entry, before replaying), so
             // its slice reads are recorded against the account that serves them.
             StoragePressureRecorder.ForObservedWalPartition(
-                context.ActivationServices, treeId, partition));
+                context.ActivationServices, treeId, partition),
+            // Epic #6907 (#6911): inside a starvation drive the reads are
+            // background work, so a read given up at its deadline is a
+            // background stall outcome on the partition's account.
+            background: DriveSliceReadDeadline.Value is not null);
 
         // Reuse the head the sweep-order pre-pass already probed when it has
         // one, so ordering the sweep costs no extra grain call. A head probed

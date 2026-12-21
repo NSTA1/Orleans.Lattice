@@ -16,12 +16,15 @@ public sealed class ReplaySliceReaderPressureTests
         StoragePressureRecorder.For(StorageTargetKey.ForWalProvider("s1-slice-" + Guid.NewGuid().ToString("N")))!;
 
     private static ReplaySliceReader Create(
-        Func<CancellationToken, Task<IReadOnlyList<CommitLogSliceEntry>>> read, StoragePressureTally? pressure, TimeSpan deadline = default)
+        Func<CancellationToken, Task<IReadOnlyList<CommitLogSliceEntry>>> read,
+        StoragePressureTally? pressure,
+        TimeSpan deadline = default,
+        bool background = false)
     {
         var coordinator = Substitute.For<ILeafReplayCoordinatorGrain>();
         coordinator.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(call => read(call.ArgAt<CancellationToken>(3)));
-        return new ReplaySliceReader(coordinator, "pressure-tree", 2, readDeadline: deadline, pressure: pressure);
+        return new ReplaySliceReader(coordinator, "pressure-tree", 2, readDeadline: deadline, pressure: pressure, background: background);
     }
 
     [Test]
@@ -75,6 +78,33 @@ public sealed class ReplaySliceReaderPressureTests
             Assert.That(sample.Calls(StorageCallKind.Foreground), Is.EqualTo(1));
             Assert.That(sample.Failures(StorageCallKind.Foreground), Is.EqualTo(1));
             Assert.That(sample.ForegroundLatencySamples, Is.Zero, "a failed read is not a latency sample");
+        });
+    }
+
+    [Test]
+    public void A_drives_read_given_up_at_its_deadline_is_a_failed_background_call()
+    {
+        var tally = UniqueTally();
+        var reader = Create(
+            async token =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return [];
+            },
+            tally,
+            TimeSpan.FromMilliseconds(100),
+            background: true);
+
+        Assert.ThrowsAsync<ReplaySliceReadDeadlineExceededException>(
+            async () => await reader.ReadSliceAsync(-1, 9, onNarrowed: null, CancellationToken.None));
+
+        var sample = tally.Read();
+        Assert.Multiple(() =>
+        {
+            Assert.That(sample.Failures(StorageCallKind.Background), Is.EqualTo(1),
+                "estate load shedding reads a drive's deadline as a background stall outcome (#6911)");
+            Assert.That(sample.Calls(StorageCallKind.Foreground), Is.Zero);
+            Assert.That(sample.Failures(StorageCallKind.Foreground), Is.Zero);
         });
     }
 }

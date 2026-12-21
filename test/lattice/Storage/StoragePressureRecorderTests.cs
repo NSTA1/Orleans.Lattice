@@ -161,6 +161,69 @@ public sealed class StoragePressureRecorderTests
     }
 
     [Test]
+    public void Registered_lists_each_target_once_and_only_ever_grows_at_its_end()
+    {
+        var first = UniqueTally();
+        var before = StoragePressureRecorder.Registered;
+
+        var second = UniqueTally();
+        _ = StoragePressureRecorder.For(second.Target);
+        var after = StoragePressureRecorder.Registered;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Does.Contain(first));
+            Assert.That(after.Take(before.Length), Is.EqualTo(before), "every tally keeps its index");
+            Assert.That(after.Count(t => ReferenceEquals(t, second)), Is.EqualTo(1));
+            Assert.That(Array.IndexOf(after, second), Is.GreaterThan(Array.IndexOf(after, first)));
+        });
+    }
+
+    [Test]
+    public void ReadCounters_reads_the_window_counters_and_differences_two_readings()
+    {
+        var tally = UniqueTally();
+        tally.Record(StorageCallKind.Request, Fast, failed: true);
+        var earlier = tally.ReadCounters();
+
+        tally.Record(StorageCallKind.Request, Stall, failed: false);
+        tally.Record(StorageCallKind.Request, Fast, failed: false);
+        tally.Record(StorageCallKind.Foreground, Stall, failed: true);
+        tally.Record(StorageCallKind.Background, Fast, failed: true);
+        tally.Record(StorageCallKind.Background, Stall, failed: false);
+        tally.NoteRetry(503);
+        tally.NoteRetry(409);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(earlier, Is.EqualTo(new StoragePressureCounters(Requests: 1, ThrottleRetries: 0, Stalls: 0, BackgroundFailures: 0)));
+            Assert.That(tally.ReadCounters().Since(earlier), Is.EqualTo(
+                new StoragePressureCounters(Requests: 2, ThrottleRetries: 1, Stalls: 3, BackgroundFailures: 1)));
+        });
+    }
+
+    [Test]
+    public void Reading_the_registered_tallies_and_their_counters_allocates_nothing()
+    {
+        var tally = UniqueTally();
+        tally.Record(StorageCallKind.Background, Stall, failed: true);
+
+        var growth = AllocationProbe.Growth(
+            _ => tally,
+            (probe, iterations) =>
+            {
+                for (var i = 0; i < iterations; i++)
+                {
+                    AllocationProbe.ScalarSink += StoragePressureRecorder.Registered.Length + probe.ReadCounters().BackgroundFailures;
+                }
+            },
+            smallSize: 1_000,
+            largeSize: 10_000);
+
+        Assert.That(growth, Is.Zero);
+    }
+
+    [Test]
     public void The_default_sample_reads_zero()
     {
         var sample = default(StoragePressureSample);

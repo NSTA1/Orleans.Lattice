@@ -56,6 +56,12 @@ internal static class StoragePressureRecorder
 
     private static readonly ConcurrentDictionary<StorageTargetKey, StoragePressureTally> Tallies = new();
 
+    private static readonly object RegistrationLock = new();
+
+    // Copy-on-write and append-only, so a tally keeps its index for the life of
+    // the process and a reader holding an older array sees a prefix of the new one.
+    private static StoragePressureTally[] _registered = [];
+
     private static long _stallThresholdTicks = ToStopwatchTicks(DefaultStallThreshold);
 
     /// <summary>
@@ -96,8 +102,16 @@ internal static class StoragePressureRecorder
 
         return Tallies.TryGetValue(target, out var tally)
             ? tally
-            : Tallies.GetOrAdd(target, static key => new StoragePressureTally(key));
+            : Register(target);
     }
+
+    /// <summary>
+    /// Every target's tallies created so far, in creation order (epic #6907,
+    /// item #6911). Append-only: a tally keeps its index for the life of the
+    /// process, so a reader can keep per-target state in a parallel array.
+    /// Reading it allocates nothing, unlike <see cref="ReadAll"/>.
+    /// </summary>
+    internal static StoragePressureTally[] Registered => Volatile.Read(ref _registered);
 
     /// <summary>
     /// The tallies of WAL partition <paramref name="partition"/> of
@@ -195,6 +209,26 @@ internal static class StoragePressureRecorder
     /// <summary>Test-only: restores <see cref="DefaultStallThreshold"/>.</summary>
     internal static void ResetStallThresholdForTest() =>
         Volatile.Write(ref _stallThresholdTicks, ToStopwatchTicks(DefaultStallThreshold));
+
+    private static StoragePressureTally Register(StorageTargetKey target)
+    {
+        lock (RegistrationLock)
+        {
+            if (Tallies.TryGetValue(target, out var existing))
+            {
+                return existing;
+            }
+
+            var created = new StoragePressureTally(target);
+            var registered = _registered;
+            var grown = new StoragePressureTally[registered.Length + 1];
+            Array.Copy(registered, grown, registered.Length);
+            grown[^1] = created;
+            Volatile.Write(ref _registered, grown);
+            Tallies[target] = created;
+            return created;
+        }
+    }
 
     private static long ToStopwatchTicks(TimeSpan threshold)
     {

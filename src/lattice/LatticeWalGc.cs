@@ -403,6 +403,64 @@ public sealed class LatticeWalGc(
             startedTimestamp,
             failed: !completed && !cancellationToken.IsCancellationRequested);
 
+    /// <summary>
+    /// Records a materialiser-pin census read that failed the pass closed on a
+    /// timeout as a failed background call against the Lattice grain-state
+    /// target (epic #6907, item #6911): the pin grains hold their census in
+    /// grain state, so a census that timed out is evidence that account is not
+    /// serving background work. A census that failed for any other reason
+    /// records nothing, and recording never fails the pass.
+    /// </summary>
+    private void RecordCensusTimeout(Exception fault, long startedTimestamp)
+    {
+        if (!IsTimeout(fault))
+        {
+            return;
+        }
+
+        try
+        {
+            if (services.GetService(typeof(StorageTargetResolver)) is StorageTargetResolver targets)
+            {
+                StoragePressureRecorder.For(targets.GrainStateTarget)
+                    ?.RecordSince(StorageCallKind.Background, startedTimestamp, failed: true);
+            }
+        }
+        catch (Exception)
+        {
+            // A seam that records pressure never fails the pass it observes.
+        }
+    }
+
+    /// <summary>Whether <paramref name="fault"/> is, or wraps, a <see cref="TimeoutException"/>.</summary>
+    private static bool IsTimeout(Exception? fault)
+    {
+        for (var depth = 0; fault is not null && depth < 8; depth++)
+        {
+            if (fault is TimeoutException)
+            {
+                return true;
+            }
+
+            if (fault is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    if (IsTimeout(inner))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            fault = fault.InnerException;
+        }
+
+        return false;
+    }
+
     /// <inheritdoc />
     public Task<LatticeWalGcReport> RunOnceAsync(
         string treeName,
@@ -1191,12 +1249,15 @@ public sealed class LatticeWalGc(
         }
 
         IReadOnlyDictionary<string, HybridLogicalClock> pins;
+        var censusStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             pins = await ReadDurablePinsAsync(factory, treeName).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            RecordCensusTimeout(ex, censusStarted);
+
             // The durable pin store is unavailable on this pass. Fail closed
             // (issue #3576): block every partition so the pass trims nothing,
             // rather than falling back to the in-memory floor. The in-memory
@@ -2106,6 +2167,7 @@ public sealed class LatticeWalGc(
             return EmptyOverrideHolds;
         }
 
+        var censusStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             var shardCount = WalMaterialiserPinRouting.ResolveShardCount(optionsMonitor);
@@ -2133,6 +2195,7 @@ public sealed class LatticeWalGc(
         }
         catch (Exception ex)
         {
+            RecordCensusTimeout(ex, censusStarted);
             services.GetService<ILogger<LatticeWalGc>>()?.LogWarning(
                 ex, "WAL GC override-hold census unavailable for tree {Tree}: the holds could not be read.", treeName);
             return null;
@@ -2416,6 +2479,7 @@ public sealed class LatticeWalGc(
             return MaterialiserOffsetCoverage.None;
         }
 
+        var censusStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             var offsets = await ReadDurablePinOffsetsAsync(factory, treeName).ConfigureAwait(false);
@@ -2526,8 +2590,10 @@ public sealed class LatticeWalGc(
 
             return new MaterialiserOffsetCoverage(floor, covered, abstained, byPartition);
         }
-        catch
+        catch (Exception ex)
         {
+            RecordCensusTimeout(ex, censusStarted);
+
             // Durable pin store unavailable on this pass (including an older
             // pin grain without GetPinOffsetsAsync during a rolling upgrade).
             // This is NOT the same state as "no offset floor needed": it is

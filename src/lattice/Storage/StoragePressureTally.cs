@@ -142,6 +142,23 @@ internal sealed class StoragePressureTally
             buckets);
     }
 
+    /// <summary>
+    /// Reads the counters estate load shedding judges a window by (epic #6907,
+    /// item #6911) without allocating, unlike <see cref="Read"/>, so an
+    /// evaluator ticking on an idle silo costs nothing.
+    /// </summary>
+    internal StoragePressureCounters ReadCounters()
+    {
+        var figures = _figures;
+        return new StoragePressureCounters(
+            Volatile.Read(ref figures[CallsIndex(StorageCallKind.Request)]),
+            Volatile.Read(ref _throttleRetries),
+            Volatile.Read(ref figures[StallsIndex(StorageCallKind.Request)])
+                + Volatile.Read(ref figures[StallsIndex(StorageCallKind.Foreground)])
+                + Volatile.Read(ref figures[StallsIndex(StorageCallKind.Background)]),
+            Volatile.Read(ref figures[FailuresIndex(StorageCallKind.Background)]));
+    }
+
     /// <summary>The index of <paramref name="kind"/>'s call count in a figure array.</summary>
     internal static int CallsIndex(StorageCallKind kind) => (int)kind * FiguresPerKind + CallsOffset;
 
