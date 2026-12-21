@@ -677,7 +677,7 @@ internal sealed partial class BPlusLeafGrain
             _replayServiceRateController = null;
             _storageWithheldReplayPermits = 0;
             _replayStoragePressureGovernor = null;
-            Volatile.Write(ref _estateLoadGate, null);
+            Volatile.Write(ref _publishedEstateLoadGate, null);
             _replayProcessCpu = RealProcessCpu;
             Volatile.Write(ref _queuedReplayPermitWaiters, 0);
             Volatile.Write(ref _retainedReplayWaiters, 0);
@@ -2554,7 +2554,7 @@ internal sealed partial class BPlusLeafGrain
     /// (issue #6914). <see langword="null"/> until a leaf with one has resolved
     /// the gate, which reads as estate load shedding disabled.
     /// </summary>
-    private static IEstateLoadGate? _estateLoadGate;
+    private static IEstateLoadGate? _publishedEstateLoadGate;
 
     /// <summary>
     /// The GC share right now (<see cref="StarvationReplayShare"/>), from the
@@ -2567,7 +2567,7 @@ internal sealed partial class BPlusLeafGrain
     {
         var ceiling = Volatile.Read(ref _replayConcurrencyCeiling);
         var withheld = Volatile.Read(ref _withheldReplayPermits);
-        if (Volatile.Read(ref _estateLoadGate) is not { IsEnabled: true } estate)
+        if (Volatile.Read(ref _publishedEstateLoadGate) is not { IsEnabled: true } estate)
             return StarvationReplayShare(ceiling, withheld, storageWithheld: 0, shedding: false);
 
         // Read after the combined count: the governor raises its ledger before
@@ -2584,7 +2584,7 @@ internal sealed partial class BPlusLeafGrain
     private void PublishEstateLoadGate()
     {
         if (context.ActivationServices?.GetService<IEstateLoadGate>() is { } gate)
-            Volatile.Write(ref _estateLoadGate, gate);
+            Volatile.Write(ref _publishedEstateLoadGate, gate);
     }
 
     /// <summary>
@@ -2593,7 +2593,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     /// <param name="gate">The gate to publish, or <see langword="null"/> for none.</param>
     internal static void SeedEstateLoadGateForTest(IEstateLoadGate? gate)
-        => Volatile.Write(ref _estateLoadGate, gate);
+        => Volatile.Write(ref _publishedEstateLoadGate, gate);
 
     /// <summary>
     /// The replay permits still in circulation: <paramref name="ceiling"/> less
