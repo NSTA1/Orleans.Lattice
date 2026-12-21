@@ -149,6 +149,8 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.SetAsync),
         nameof(IShardRootGrain.SetBootstrapReadFenceAsync),
         nameof(IShardRootGrain.SetManyAsync),
+        // A saga's prepared batch: SetManyAsync, reporting the stamps it bucketed (issue #6900).
+        nameof(IShardRootGrain.SetManyPreparedAsync),
         nameof(IShardRootGrain.SnapshotWalHeadAsync),
         nameof(IShardRootGrain.SurveyOrphanedLeavesAsync),
         nameof(IShardRootGrain.UnmarkDeletedAsync),

@@ -1169,6 +1169,11 @@ internal sealed partial class AtomicWriteGrain(
             }
         }
 
+        // The checkpoint persisted Execute with nothing dispatched yet: the first
+        // dispatch of this transaction's prepares in this activation may take its
+        // stamps from the prepares' own answers (issue #6900).
+        _freshPrepareDispatchPending = state.State.Phase == AtomicWritePhase.Execute;
+
         // Guard rejected the batch: the saga is terminal in
         // PreconditionFailed with no prepare-phase writes issued (those happen
         // later, in ExecutePhaseAsync), so there is nothing to compensate.
@@ -3553,6 +3558,7 @@ internal sealed partial class AtomicWriteGrain(
     private async Task ExecutePhaseAsync()
     {
         var lattice = grainFactory.GetGrain<ILattice>(state.State.TreeId);
+        var preparedDispatch = PreparedDispatchFor(lattice);
 #if LATTICE_DIAG
         var swPhase = System.Diagnostics.Stopwatch.StartNew();
         DiagSink.Write($"[DIAG saga-execute-phase-enter] op={OperationKey} tree={state.State.TreeId} nextIndex={state.State.NextIndex} totalEntries={state.State.Entries.Count} retriesOnCurrentStep={state.State.RetriesOnCurrentStep}");
@@ -3693,6 +3699,8 @@ internal sealed partial class AtomicWriteGrain(
 
                 Exception? batchFailure = null;
                 PrefetchedClosure? readBackClosure = null;
+                PreparedDispatchReport? reported = null;
+                var reportStamps = false;
                 var batchStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -3772,9 +3780,14 @@ internal sealed partial class AtomicWriteGrain(
                     // each per-entry WAL record's AtomicBatchIndex
                     // from the saga's global slot (bucket-local
                     // position does not equal saga-global position).
-                    // The read-back's split-forward closure does not depend on
-                    // the dispatch, so it is resolved alongside it (issue #6896).
-                    readBackClosure = BeginReadBackClosure();
+                    // Issue #6900: the first dispatch after a fresh prepare takes
+                    // each key's original prepare stamp from the prepares' own
+                    // answers. Any other dispatch reads them back, and only then is
+                    // the read-back's split-forward closure resolved, alongside the
+                    // dispatch it does not depend on (issue #6896).
+                    reportStamps = TakeFreshPrepareDispatch(startIndex, preparedDispatch);
+                    if (!reportStamps)
+                        readBackClosure = BeginReadBackClosure();
                     using (LatticeAtomicBatchContext.With(
                         (state.State.AtomicBatchSize, startIndex),
                         indexMap,
@@ -3796,7 +3809,10 @@ internal sealed partial class AtomicWriteGrain(
                             // a routing activation still addressing another copy
                             // refuses the batch rather than placing it there
                             // (issue #4358), and the catch below re-binds.
-                            await lattice.SetManyAsync(slice).ConfigureAwait(true);
+                            if (reportStamps)
+                                reported = await SetManyReportingStampsAsync(preparedDispatch!, lattice, slice).ConfigureAwait(true);
+                            else
+                                await lattice.SetManyAsync(slice).ConfigureAwait(true);
                         }
                     }
                 }
@@ -3823,17 +3839,20 @@ internal sealed partial class AtomicWriteGrain(
                     }
                 }
 
-                // Issue #4522: read back each key's original prepare stamp
-                // while the buckets are still pending, and persist it with the
+                // Issue #4522: the saga holds each key's original prepare stamp
+                // while the buckets are still pending, and persists it with the
                 // checkpoint below, so the committed-values backstop can carry
-                // it. The read must account for every entry: one that faults or
-                // misses a key fails the batch, which is retried (re-preparing
+                // it. The prepares reported them (issue #6900), or they are read
+                // back now. The read must account for every entry: one that faults
+                // or misses a key fails the batch, which is retried (re-preparing
                 // is idempotent) and, once the retries are spent, aborts, so the
                 // saga never commits without each key's stamp.
                 var prevOriginalStamps = state.State.OriginalPrepareStamps;
                 var prevOriginalStampsTree = state.State.OriginalPrepareStampsPhysicalTreeId;
-                if (batchFailure is null)
+                if (batchFailure is null && !TryAdoptReportedStamps(reported))
                 {
+                    if (reportStamps)
+                        RecordReadBackSlowPath(state.State.BoundPhysicalTreeId ?? state.State.TreeId, LatticeMetrics.PrepareStampReadBackUnreported);
                     try
                     {
                         await ReadBackOriginalPrepareStampsAsync(readBackClosure).ConfigureAwait(true);

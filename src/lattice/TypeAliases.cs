@@ -993,6 +993,15 @@ internal static class TypeAliases
     internal const string IWalAppendFencePreArmCapable = "ol.xfp";
     internal const string IRoutedIncarnationCapable = "ol.xri";
 
+    /// <summary>Alias for a leaf's answer to a saga's prepared batch write (#6900).</summary>
+    internal const string PreparedSetManyResult = "ol.psr";
+
+    /// <summary>Alias for the routing tier's report of a saga's prepare stamps (#6900).</summary>
+    internal const string PreparedDispatchReport = "ol.pdr";
+
+    /// <summary>Alias for the routing tier's prepared-dispatch grain interface (#6900).</summary>
+    internal const string ILatticePreparedDispatchGrain = "ol.lpx";
+
     /// <summary>Alias for a page of a WAL partition's append-epoch directory (#5634).</summary>
     internal const string WalAppendEpochDirectoryPageState = "ol.xfd";
 

@@ -28,7 +28,8 @@ public partial class AtomicWriteGrainTests
         Action<IGrainFactory>? configureFactory = null,
         string? treeId = null,
         string? operationId = null,
-        IServiceProvider? activationServices = null)
+        IServiceProvider? activationServices = null,
+        bool preparedDispatch = false)
     {
         var effectiveTreeId = treeId ?? TreeId;
         var effectiveOperationId = operationId ?? OperationId;
@@ -41,7 +42,12 @@ public partial class AtomicWriteGrainTests
         }
 
         var grainFactory = Substitute.For<IGrainFactory>();
-        var lattice = Substitute.For<ILattice>();
+        // A routing tier that also implements the prepared dispatch takes the
+        // saga's first dispatch through it (issue #6900); the default double
+        // does not, so the saga writes through SetManyAsync and reads back.
+        var lattice = preparedDispatch
+            ? Substitute.For<ILattice, ILatticePreparedDispatchGrain>()
+            : Substitute.For<ILattice>();
         grainFactory.GetGrain<ILattice>(effectiveTreeId).Returns(lattice);
 
         // Raw-entry reads now flow saga → IShardRootGrain directly (not through

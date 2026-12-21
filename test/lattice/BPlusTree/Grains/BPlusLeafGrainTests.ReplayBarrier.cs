@@ -133,6 +133,8 @@ public partial class BPlusLeafGrainTests
         "SetStampedAsync", "GetOrSetStampedAsync", "SetIfVersionStampedAsync", "SetManyStampedAsync",
         "SetManyWherePredicateStampedAsync", "ApplyCrdtDeltaStampedAsync", "ApplyCrdtDeltaManyStampedAsync",
         "DeleteStampedAsync", "DeleteTrackedStampedAsync", "DeleteRangeAndNextSiblingStampedAsync",
+        // A saga's prepared batch, which reports the stamps it bucketed (issue #6900).
+        "SetManyPreparedAsync",
         // Range and enumeration reads.
         "CountAsync", "CountAndNextSiblingAsync", "GetAppendTailAsync", "CopyRowsForBulkLoadAsync", "GetStatsAsync", "GetStatsAndNextSiblingAsync", "GetKeysAsync", "GetKeysAndNextSiblingAsync", "GetEntriesAsync",
         "GetLiveEntriesAsync", "GetLiveRawEntriesAndNextSiblingAsync",

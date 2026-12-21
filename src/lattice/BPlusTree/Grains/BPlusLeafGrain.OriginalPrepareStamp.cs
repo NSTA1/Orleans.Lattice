@@ -337,13 +337,67 @@ internal sealed partial class BPlusLeafGrain
         var stamps = new Dictionary<string, HybridLogicalClock?>(bucket.Count, StringComparer.Ordinal);
         foreach (var (key, prepared) in bucket)
         {
-            stamps[key] = IsMarkedLwwPrepare(transactionId, key, deltaBucket)
-                ? prepared.Timestamp
-                : null;
+            stamps[key] = ReportedPrepareStamp(transactionId, key, prepared, deltaBucket);
         }
 
         return stamps;
     }
+
+    /// <inheritdoc />
+    public async Task<PreparedSetManyResult> SetManyPreparedAsync(List<KeyValuePair<string, byte[]>> entries, WalRoutingStamp routing)
+    {
+        // The routing is resolved synchronously at entry, as SetManyStampedAsync
+        // resolves it, so the admission mark captures this activation's closes.
+        var split = await SetManyCoreAsync(
+            entries, routing.ForcesUnstamped ? WalRoutingStamp.Unstamped : StampedRouting(routing));
+        return new PreparedSetManyResult { Split = split, Stamps = PreparedStampsOf(entries) };
+    }
+
+    /// <summary>
+    /// The original prepare stamp of each of <paramref name="entries"/>, read from the
+    /// ambient saga's bucket right after the batch was bucketed, exactly as
+    /// <see cref="GetOriginalPrepareStampsAsync"/> reports it (issue #6900); or
+    /// <see langword="null"/> when this leaf did not bucket every entry - the call is
+    /// not a saga prepare, an entry was forwarded to a sibling or its prepare was
+    /// dropped as late, or the batch was empty - so the saga reads them back instead.
+    /// </summary>
+    private Dictionary<string, HybridLogicalClock?>? PreparedStampsOf(List<KeyValuePair<string, byte[]>> entries)
+    {
+        var transactionId = LatticeTransactionContext.Current;
+        if (!LatticePreparedContext.Current
+            || transactionId == Guid.Empty
+            || entries.Count == 0
+            || _pendingTx is null
+            || !_pendingTx.TryGetValue(transactionId, out var bucket))
+        {
+            return null;
+        }
+
+        Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? deltaBucket = null;
+        _pendingTxDeltas?.TryGetValue(transactionId, out deltaBucket);
+
+        var stamps = new Dictionary<string, HybridLogicalClock?>(entries.Count, StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            if (!bucket.TryGetValue(entry.Key, out var prepared))
+                return null;
+
+            stamps[entry.Key] = ReportedPrepareStamp(transactionId, entry.Key, prepared, deltaBucket);
+        }
+
+        return stamps;
+    }
+
+    /// <summary>
+    /// The stamp a bucketed prepare is reported at: its own stamp when it is a marked
+    /// last-writer-wins prepare, otherwise <see langword="null"/>.
+    /// </summary>
+    private HybridLogicalClock? ReportedPrepareStamp(
+        Guid transactionId,
+        string key,
+        LwwValue<byte[]> prepared,
+        Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? deltaBucket) =>
+        IsMarkedLwwPrepare(transactionId, key, deltaBucket) ? prepared.Timestamp : null;
 
     /// <summary>
     /// The subset of <paramref name="stamps"/> for <paramref name="keys"/>, or

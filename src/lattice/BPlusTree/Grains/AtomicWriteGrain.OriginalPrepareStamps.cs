@@ -12,15 +12,27 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// fresh, dominating stamp, it overwrote any write acknowledged on that leaf
 /// after the prepare. The leaf applies a backstop key under last-writer-wins at
 /// its original stamp P instead when the delivery carries P
-/// (<see cref="LatticeOriginalPrepareStampContext"/>), so the coordinator reads
-/// each key's P back from the buckets that hold it and carries it on every
-/// terminal.
+/// (<see cref="LatticeOriginalPrepareStampContext"/>), so the coordinator learns
+/// each key's P from the buckets that hold it and carries it on every terminal.
 /// </para>
 /// <para>
-/// <b>Complete or not at all.</b> After its prepares, and before the checkpoint
-/// that ends the execute phase, the coordinator asks every shard a prepare can
-/// have reached - the touched shards and every shard a split of them leads to
-/// - for the saga's buckets
+/// <b>Reported by the prepare (issue #6900).</b> Each leaf mints P when it
+/// buckets the prepare, and P never changes after that: a split, a migration and a
+/// reactivation carry or replay the bucket at its own stamp. So on the first
+/// dispatch after a fresh prepare the coordinator asks the routing tier for the
+/// stamps in the prepares' own answers
+/// (<see cref="ILatticePreparedDispatchGrain.SetManyPreparedAsync"/>), and when the
+/// report accounts for every entry on the bound copy it needs no read-back round.
+/// The report is exact or absent: a dispatch that is not the transaction's first,
+/// a retried shard or leaf call, a forward, and a silo that predates the report
+/// each leave a key possibly bucketed where the report does not reach, and the
+/// coordinator reads the stamps back as below.
+/// </para>
+/// <para>
+/// <b>Complete or not at all.</b> Otherwise, after its prepares, and before the
+/// checkpoint that ends the execute phase, the coordinator asks every shard a
+/// prepare can have reached - the touched shards and every shard a split of them
+/// leads to - for the saga's buckets
 /// (<see cref="IShardRootGrain.GetOriginalPrepareStampsAsync"/>). Each shard
 /// first reads the leaves it recorded the prepares reaching; for any key that
 /// pass did not find, the coordinator asks again exhaustively, adding each
@@ -44,6 +56,90 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </summary>
 internal sealed partial class AtomicWriteGrain
 {
+    /// <summary>
+    /// Set once this activation's <see cref="PrepareAsync"/> has persisted the
+    /// execute phase, and taken by the first dispatch after it (issue #6900). Until
+    /// then no prepare of the saga's transaction has been dispatched anywhere, so a
+    /// report from that dispatch covers every bucket the saga has: a saga resumed by
+    /// another activation, a retried or re-bound batch, and a dispatch after a
+    /// routing refresh each read the stamps back.
+    /// </summary>
+    private bool _freshPrepareDispatchPending;
+
+    /// <summary>
+    /// The routing tier's prepared dispatch behind <paramref name="lattice"/>, or
+    /// <see langword="null"/> when the reference is not a grain reference that can
+    /// be re-addressed (a test double that does not implement it).
+    /// </summary>
+    private static ILatticePreparedDispatchGrain? PreparedDispatchFor(ILattice lattice) =>
+        lattice as ILatticePreparedDispatchGrain
+        ?? (lattice is GrainReference reference ? reference.AsReference<ILatticePreparedDispatchGrain>() : null);
+
+    /// <summary>
+    /// Whether the dispatch about to start - of the batch from
+    /// <paramref name="startIndex"/> - asks the prepares to report their stamps,
+    /// taking the fresh-prepare mark either way. Only the first dispatch of a
+    /// whole batch after a fresh prepare does.
+    /// </summary>
+    private bool TakeFreshPrepareDispatch(int startIndex, ILatticePreparedDispatchGrain? preparedDispatch)
+    {
+        var fresh = _freshPrepareDispatchPending;
+        _freshPrepareDispatchPending = false;
+        return fresh && startIndex == 0 && preparedDispatch is not null;
+    }
+
+    /// <summary>
+    /// Dispatches the batch through <paramref name="preparedDispatch"/> and returns
+    /// its report; a routing tier that predates the method writes the batch through
+    /// <paramref name="lattice"/> and reports nothing.
+    /// </summary>
+    private static async Task<PreparedDispatchReport?> SetManyReportingStampsAsync(
+        ILatticePreparedDispatchGrain preparedDispatch,
+        ILattice lattice,
+        List<KeyValuePair<string, byte[]>> slice)
+    {
+        try
+        {
+            return await preparedDispatch.SetManyPreparedAsync(slice).ConfigureAwait(true);
+        }
+        catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+        {
+            await lattice.SetManyAsync(slice).ConfigureAwait(true);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Records the stamps <paramref name="report"/> carries as the saga's original
+    /// prepare stamps, in memory, when it accounts for every entry on the bound
+    /// copy; the caller persists them with the batch checkpoint. Returns
+    /// <see langword="false"/> - and records nothing - otherwise, and the caller
+    /// reads them back (issue #6900).
+    /// </summary>
+    private bool TryAdoptReportedStamps(PreparedDispatchReport? report)
+    {
+        if (report is null
+            || state.State.TransactionId == Guid.Empty
+            || state.State.BoundPhysicalTreeId is not { Length: > 0 } physicalTreeId
+            || !string.Equals(report.PhysicalTreeId, physicalTreeId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        Dictionary<string, HybridLogicalClock>? stamps = null;
+        foreach (var entry in state.State.Entries)
+        {
+            if (!report.Stamps.TryGetValue(entry.Key, out var stamp))
+                return false;
+            if (stamp is { } p)
+                (stamps ??= new Dictionary<string, HybridLogicalClock>(state.State.Entries.Count, StringComparer.Ordinal))[entry.Key] = p;
+        }
+
+        state.State.OriginalPrepareStamps = stamps;
+        state.State.OriginalPrepareStampsPhysicalTreeId = physicalTreeId;
+        return true;
+    }
+
     /// <summary>
     /// Reads back the original prepare stamp of every entry from the bound copy
     /// and records them in the saga state, in memory; the caller persists them
@@ -216,7 +312,7 @@ internal sealed partial class AtomicWriteGrain
             new KeyValuePair<string, object?>(LatticeMetrics.TagTree, _metricTreeId ?? state.State.TreeId),
             new KeyValuePair<string, object?>(LatticeMetrics.TagReason, reason),
             LatticeTenantLabel.ForTree(state.State.TreeId));
-        if (reason != LatticeMetrics.PrepareStampReadBackExhaustive)
+        if (reason is LatticeMetrics.PrepareStampReadBackFailed or LatticeMetrics.PrepareStampReadBackIncomplete)
         {
             Logger.LogWarning(
                 "Saga {OperationKey} could not read back the original prepare stamps of its keys on {PhysicalTreeId} ({Reason}); the batch is retried, and the saga aborts if its retries are spent (issue #4522).",

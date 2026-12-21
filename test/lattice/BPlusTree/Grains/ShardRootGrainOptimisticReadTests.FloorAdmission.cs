@@ -138,6 +138,7 @@ public sealed partial class ShardRootGrainOptimisticReadTests
 
     [TestCase(nameof(IShardRootGrain.SetAsync), true)]
     [TestCase(nameof(IShardRootGrain.SetManyAsync), true)]
+    [TestCase(nameof(IShardRootGrain.SetManyPreparedAsync), true)]
     [TestCase(nameof(IShardRootGrain.DeleteAsync), true)]
     [TestCase(nameof(IShardRootGrain.MergeManyAsync), true)]
     [TestCase(nameof(IShardRootGrain.ApplyCrdtDeltaAsync), true)]

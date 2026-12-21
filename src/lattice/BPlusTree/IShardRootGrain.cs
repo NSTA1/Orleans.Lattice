@@ -403,6 +403,24 @@ internal interface IShardRootGrain : IGrainWithStringKey
     Task SetManyAsync(List<KeyValuePair<string, byte[]>> entries);
 
     /// <summary>
+    /// An atomic-write saga's prepared batch (issue #6900): writes
+    /// <paramref name="entries"/> exactly as <see cref="SetManyAsync"/> does, under the
+    /// same guards, interleaving and batch-drain accounting, and returns the original
+    /// prepare stamp of every entry as its leaves bucketed it - the answer
+    /// <see cref="GetOriginalPrepareStampsAsync"/> would give for these keys - so the
+    /// saga need not read the stamps back in a separate round.
+    /// </summary>
+    /// <param name="entries">The saga's prepared entries routed to this shard.</param>
+    /// <returns>
+    /// Each entry mapped to its stamp, or to <see langword="null"/> for a prepare that
+    /// is not a marked last-writer-wins prepare; <see langword="null"/> as a whole
+    /// when a leaf did not report every key it was sent, a leaf call was retried, or a
+    /// leaf's silo predates the report.
+    /// </returns>
+    [AlwaysInterleave]
+    Task<Dictionary<string, HybridLogicalClock?>?> SetManyPreparedAsync(List<KeyValuePair<string, byte[]>> entries);
+
+    /// <summary>
     /// Conditional bulk write: routes <paramref name="entries"/> to their
     /// owning leaves, where each entry is committed only if its <b>current</b>
     /// stored value satisfies <paramref name="predicate"/> (the guard). Returns

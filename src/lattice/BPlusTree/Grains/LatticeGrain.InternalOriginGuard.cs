@@ -1,11 +1,12 @@
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
-/// Defense-in-depth internal-origin assertion for the two <em>internal-only</em>
+/// Defense-in-depth internal-origin assertion for the <em>internal-only</em>
 /// grain interfaces <see cref="LatticeGrain"/> implements beside the public
 /// <see cref="ILattice"/> facade: <see cref="ISystemLattice"/> (the reserved
-/// system-tree bypass) and <see cref="IReplicationApplyGrain"/> (the replication
-/// apply seam).
+/// system-tree bypass), <see cref="IReplicationApplyGrain"/> (the replication
+/// apply seam) and <see cref="ILatticePreparedDispatchGrain"/> (an atomic-write
+/// saga's prepared dispatch).
 /// </summary>
 /// <remarks>
 /// <para>

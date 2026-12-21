@@ -163,7 +163,7 @@ public sealed class ShadowCutoverBoundSagaIntegrationTests
 
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
-            if (context.MethodName == nameof(IShardRootGrain.SetManyAsync)
+            if (context.MethodName is nameof(IShardRootGrain.SetManyAsync) or nameof(IShardRootGrain.SetManyPreparedAsync)
                 && Holds.TryGetValue(context.TargetId.Key.ToString()!, out var hold)
                 && hold.Entered.TrySetResult())
             {

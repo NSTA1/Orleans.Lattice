@@ -43,6 +43,7 @@ public sealed class IBPlusLeafGrainInterleavedWritesTests
 {
     [TestCase(nameof(IBPlusLeafGrain.SetAsync))]
     [TestCase(nameof(IBPlusLeafGrain.SetManyAsync))]
+    [TestCase(nameof(IBPlusLeafGrain.SetManyPreparedAsync))]
     [TestCase(nameof(IBPlusLeafGrain.DeleteAsync))]
     public void Mutation_method_is_marked_AlwaysInterleave(string methodName)
     {
