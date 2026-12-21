@@ -32,10 +32,16 @@ public partial class HotShardMonitorGrainTests
                     LatticeOptions options) CreateGrain(
         int physicalShardCount = 2,
         int virtualShardCount = 16,
-        LatticeOptions? options = null)
+        LatticeOptions? options = null,
+        IServiceProvider? activationServices = null,
+        FakePersistentState<HotShardMonitorState>? state = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("monitor", TreeId));
+        if (activationServices is not null)
+        {
+            context.ActivationServices.Returns(activationServices);
+        }
         var grainFactory = Substitute.For<IGrainFactory>();
         var reminderRegistry = Substitute.For<IReminderRegistry>();
         var optionsMonitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
@@ -101,7 +107,7 @@ public partial class HotShardMonitorGrainTests
         var grain = new HotShardMonitorGrain(
             context, grainFactory, reminderRegistry, optionsMonitor, optionsResolver,
             new LoggerFactory().CreateLogger<HotShardMonitorGrain>(),
-            new FakePersistentState<HotShardMonitorState>());
+            state ?? new FakePersistentState<HotShardMonitorState>());
         return (grain, grainFactory, lattice, splitGrain, registry, Shard, options);
     }
 

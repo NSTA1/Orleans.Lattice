@@ -42,8 +42,45 @@ internal sealed class LatticeStorageUsageGrain(
     /// </summary>
     private bool _cachedWalComplete;
 
+    /// <summary>
+    /// This activation's access to estate load shedding, used only by the
+    /// background deep poll (<see cref="GetPolledReportAsync"/>; epic #6907,
+    /// item #6915).
+    /// </summary>
+    private readonly EstateMaintenanceShedding _deepPollShedding = new(context);
+
+    /// <summary>The per-target deferral stamps of the deep poll's WAL scans.</summary>
+    private readonly WalUsageScanDeferral _scanDeferral = new();
+
+    /// <summary>
+    /// The admissions of the deep poll's scans in flight, reused across polls:
+    /// the grain serves one request at a time.
+    /// </summary>
+    private readonly List<EstateAdmission> _scanAdmissions = [];
+
+    /// <summary>
+    /// When the deep poll's shard fan-out - which activates shard roots and so
+    /// reads grain state - was first deferred, or <see langword="null"/>.
+    /// </summary>
+    private DateTimeOffset? _shardFanOutDeferredSince;
+
+    /// <summary>
+    /// The shard roots' figures from the last fan-out that sampled every shard,
+    /// which a deferred deep poll serves in place of a fresh fan-out. Activation
+    /// memory only.
+    /// </summary>
+    private ShardFigures? _lastShardFigures;
+
     /// <inheritdoc />
-    public async Task<TreeStorageUsageReport> GetReportAsync(bool forceRefresh, CancellationToken cancellationToken)
+    public Task<TreeStorageUsageReport> GetReportAsync(bool forceRefresh, CancellationToken cancellationToken)
+        => GetReportCoreAsync(forceRefresh, backgroundPoll: false, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<TreeStorageUsageReport> GetPolledReportAsync(CancellationToken cancellationToken)
+        => GetReportCoreAsync(forceRefresh: false, backgroundPoll: true, cancellationToken);
+
+    private async Task<TreeStorageUsageReport> GetReportCoreAsync(
+        bool forceRefresh, bool backgroundPoll, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         TreeRegistryEntry? entry = null;
@@ -63,10 +100,27 @@ internal sealed class LatticeStorageUsageGrain(
         }
 
         var routing = await ReportRouting.ResolveAsync(grainFactory, TreeId, entry, cancellationToken);
-        var (report, walComplete) = await BuildReportAsync(forceRefresh, options, routing, entry, cancellationToken);
-        _cached = report;
-        _cachedWalComplete = walComplete;
-        PublishToMetrics(report, options, walComplete);
+        var build = await BuildReportAsync(forceRefresh, backgroundPoll, options, routing, entry, cancellationToken);
+        var report = build.Report;
+        if (build.DeferredUnanswered)
+        {
+            // Shedding deferred a surface this activation has no figure for, so
+            // the report under-counts. Publishing it would blank the gauges the
+            // last poll left standing; caching it would serve the gap to callers
+            // that are never deferred.
+            return report;
+        }
+
+        if (!build.Deferred)
+        {
+            // A report carrying deferred figures is not cached: every caller
+            // other than the deep poll measures afresh rather than inheriting
+            // the poll's deferral.
+            _cached = report;
+            _cachedWalComplete = build.WalComplete;
+        }
+
+        PublishToMetrics(report, options, build.WalComplete);
         return report;
     }
 
@@ -131,7 +185,9 @@ internal sealed class LatticeStorageUsageGrain(
     /// <summary>
     /// Fans out to every physical shard root and WAL partition and assembles the
     /// report. Returns the report alongside whether the WAL surface was fully
-    /// accounted (see <see cref="_cachedWalComplete"/>).
+    /// accounted (see <see cref="_cachedWalComplete"/>), whether estate load
+    /// shedding deferred any surface, and whether a deferred surface had no
+    /// figure to stand in for it.
     /// <para>
     /// Both surface kinds share one <see cref="BoundedFanOut"/> gate sized by
     /// <see cref="LatticeOptions.MaxConcurrentStorageUsageSurfaces"/>, so a wide
@@ -143,9 +199,25 @@ internal sealed class LatticeStorageUsageGrain(
     /// batch and the WAL batch in sequence, so a throw from the first abandoned
     /// the second batch's tasks unobserved.
     /// </para>
+    /// <para>
+    /// <b>Estate load shedding</b> (<paramref name="backgroundPoll"/> only; epic
+    /// #6907, item #6915). The partitions of a WAL target that is shedding are
+    /// not scanned and carry their last measured figures. The shard fan-out
+    /// activates shard roots, which reads grain state, so it is deferred while
+    /// the grain-state target sheds and the shards' last complete figures are
+    /// served instead. Either way the report is
+    /// <see cref="TreeStorageUsageReport.Stale"/>, and
+    /// <see cref="TreeStorageUsageReport.OldestMeasuredAtUtc"/> is the oldest
+    /// figure it serves.
+    /// </para>
     /// </summary>
-    private async Task<(TreeStorageUsageReport Report, bool WalComplete)> BuildReportAsync(
-        bool forceRefresh, LatticeOptions options, RoutingInfo routing, TreeRegistryEntry? entry, CancellationToken cancellationToken)
+    private async Task<UsageBuild> BuildReportAsync(
+        bool forceRefresh,
+        bool backgroundPoll,
+        LatticeOptions options,
+        RoutingInfo routing,
+        TreeRegistryEntry? entry,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -174,70 +246,119 @@ internal sealed class LatticeStorageUsageGrain(
         var walBytes = new (long Retained, long Physical)[walPartitions];
         Array.Fill(walBytes, (-1L, -1L));
 
-        // Slots [0, shardCount) are shard roots; the remainder are WAL
-        // partitions. One gate covers both so the per-tree ceiling is a ceiling
-        // on outstanding usage reads of any kind.
-        await BoundedFanOut.RunAsync(
-            shardCount + walPartitions,
-            options.MaxConcurrentStorageUsageSurfaces,
-            async slot =>
+        // Only the background deep poll defers; its admissions are held until
+        // the fan-out settles so an overdue scan keeps its trickle token.
+        bool[]? walDeferred = null;
+        var shardsDeferred = false;
+        EstateAdmission shardAdmission = default;
+        var admitted = backgroundPoll ? _scanAdmissions : null;
+        try
+        {
+            if (admitted is not null)
             {
-                if (slot < shardCount)
+                walDeferred = _scanDeferral.Admit(_deepPollShedding, routing.PhysicalTreeId, pin, walPartitions, admitted);
+                (shardsDeferred, shardAdmission) = AdmitShardFanOut(shardCount);
+            }
+
+            // Slots [0, shardCount) are shard roots; the remainder are WAL
+            // partitions. One gate covers both so the per-tree ceiling is a ceiling
+            // on outstanding usage reads of any kind.
+            await BoundedFanOut.RunAsync(
+                shardCount + walPartitions,
+                options.MaxConcurrentStorageUsageSurfaces,
+                async slot =>
                 {
-                    var shardIndex = physicalShardIndices[slot];
-                    var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shardIndex}");
-                    shardUsages[slot] = await GetShardUsageAsync(shard, shardIndex, forceRefresh, cancellationToken);
-                }
-                else
-                {
-                    var partition = slot - shardCount;
-                    var wal = grainFactory.GetGrain<IWalShardGrain>($"{routing.PhysicalTreeId}/{partition}");
-                    walBytes[partition] = await GetWalByteSizesAsync(wal, partition, cancellationToken);
-                }
-            },
-            cancellationToken);
+                    if (slot < shardCount)
+                    {
+                        if (shardsDeferred) return;
+                        var shardIndex = physicalShardIndices[slot];
+                        var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shardIndex}");
+                        shardUsages[slot] = await GetShardUsageAsync(shard, shardIndex, forceRefresh, cancellationToken);
+                    }
+                    else
+                    {
+                        var partition = slot - shardCount;
+                        if (walDeferred?[partition] == true) return;
+                        var wal = grainFactory.GetGrain<IWalShardGrain>($"{routing.PhysicalTreeId}/{partition}");
+                        walBytes[partition] = await GetWalByteSizesAsync(wal, partition, cancellationToken);
+                    }
+                },
+                cancellationToken);
+        }
+        finally
+        {
+            shardAdmission.Dispose();
+            if (admitted is not null) WalUsageScanDeferral.Release(admitted);
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        var sampledAt = Time.GetUtcNow();
+        var treeIdentity = WalPartitionUsageCarry.TreeIdentity(routing.PhysicalTreeId, entry);
+        DateTimeOffset? oldestCarried = null;
+        var deferredUnanswered = false;
 
         long leafStateBytes = 0;
         long snapshotBytes = 0;
         long liveKeys = 0;
         var shardsComplete = true;
-        foreach (var usage in shardUsages)
+        if (shardsDeferred)
         {
-            if (usage is not { } u)
+            if (_lastShardFigures is { } last && string.Equals(last.TreeIdentity, treeIdentity, StringComparison.Ordinal))
             {
-                // The shard did not answer. Contributing its zeroes would
-                // understate the tree's real footprint while still presenting
-                // the report as complete - a silently wrong answer, which is
-                // worse than a flagged one. Contribute nothing and flag the
-                // report Partial instead, exactly as the WAL surface does.
+                leafStateBytes = last.LeafStateBytes;
+                snapshotBytes = last.SnapshotBytes;
+                liveKeys = last.LiveKeys;
+                oldestCarried = last.MeasuredAt;
+            }
+            else
+            {
                 shardsComplete = false;
-                continue;
+                deferredUnanswered = true;
+            }
+        }
+        else
+        {
+            foreach (var usage in shardUsages)
+            {
+                if (usage is not { } u)
+                {
+                    // The shard did not answer. Contributing its zeroes would
+                    // understate the tree's real footprint while still presenting
+                    // the report as complete - a silently wrong answer, which is
+                    // worse than a flagged one. Contribute nothing and flag the
+                    // report Partial instead, exactly as the WAL surface does.
+                    shardsComplete = false;
+                    continue;
+                }
+
+                leafStateBytes += u.LeafStateBytes;
+                snapshotBytes += u.SnapshotBytes;
+                liveKeys += u.LiveKeys;
             }
 
-            leafStateBytes += u.LeafStateBytes;
-            snapshotBytes += u.SnapshotBytes;
-            liveKeys += u.LiveKeys;
+            if (shardsComplete)
+                _lastShardFigures = new ShardFigures(treeIdentity, leafStateBytes, snapshotBytes, liveKeys, sampledAt);
         }
 
         long walRetainedBytes = 0;
         long walPhysicalBytes = 0;
         var walComplete = true;
-        var sampledAt = Time.GetUtcNow();
-        DateTimeOffset? oldestCarried = null;
-        _carry.Begin(WalPartitionUsageCarry.TreeIdentity(routing.PhysicalTreeId, entry), walPartitions);
+        _carry.Begin(treeIdentity, walPartitions);
         for (var partition = 0; partition < walBytes.Length; partition++)
         {
             // A partition whose scan was refused or failed takes its last
             // measured figures, when recent and measured on the same WAL; the
-            // report is then stale rather than partial (issue #6017).
+            // report is then stale rather than partial (issue #6017). One whose
+            // scan shedding deferred takes them whatever their age.
+            var scanDeferred = walDeferred?[partition] == true;
             var (retained, physical, carriedFrom) = _carry.Resolve(
                 partition,
                 WalPartitionUsageCarry.PartitionIdentity(pin, partition),
                 walBytes[partition].Retained,
                 walBytes[partition].Physical,
-                sampledAt);
+                sampledAt,
+                scanDeferred);
             if (carriedFrom is { } measuredAt && (oldestCarried is null || measuredAt < oldestCarried))
             {
                 oldestCarried = measuredAt;
@@ -250,6 +371,7 @@ internal sealed class LatticeStorageUsageGrain(
                 // figure stands in. The surface contributes 0 and the report
                 // is flagged Partial so a consumer renders it as "no data".
                 walComplete = false;
+                deferredUnanswered |= scanDeferred;
             }
             else
             {
@@ -287,8 +409,50 @@ internal sealed class LatticeStorageUsageGrain(
             WalMaxRetainedBytes = options.WalMaxRetainedBytes,
         };
 
-        return (report, walComplete);
+        return new UsageBuild(report, walComplete, shardsDeferred || walDeferred is not null, deferredUnanswered);
     }
+
+    /// <summary>
+    /// Asks whether the deep poll's shard fan-out may run now. It activates
+    /// shard roots, which reads grain state, so it is one item of work on the
+    /// grain-state target. The stamp is cleared when the fan-out is admitted and
+    /// when the tree has no shard to fan out to.
+    /// </summary>
+    private (bool Deferred, EstateAdmission Admission) AdmitShardFanOut(int shardCount)
+    {
+        if (shardCount == 0)
+        {
+            _shardFanOutDeferredSince = null;
+            return (false, default);
+        }
+
+        var admission = _deepPollShedding.AdmitGrainStateWork(EstateWorkKind.StorageUsagePoll, _shardFanOutDeferredSince);
+        if (!admission.MayRun)
+        {
+            _shardFanOutDeferredSince = admission.DeferredSince;
+            return (true, default);
+        }
+
+        _shardFanOutDeferredSince = null;
+        return (false, admission);
+    }
+
+    /// <summary>One assembled report and how it was assembled.</summary>
+    /// <param name="Report">The report.</param>
+    /// <param name="WalComplete">Whether every WAL partition reported its retained bytes.</param>
+    /// <param name="Deferred">Whether estate load shedding deferred any surface.</param>
+    /// <param name="DeferredUnanswered">Whether a deferred surface had no figure to stand in for it.</param>
+    private readonly record struct UsageBuild(
+        TreeStorageUsageReport Report, bool WalComplete, bool Deferred, bool DeferredUnanswered);
+
+    /// <summary>The shard roots' last complete figures, and the tree and time they were measured on.</summary>
+    /// <param name="TreeIdentity">The physical tree identity (<see cref="WalPartitionUsageCarry.TreeIdentity"/>).</param>
+    /// <param name="LeafStateBytes">The summed leaf-state bytes.</param>
+    /// <param name="SnapshotBytes">The summed snapshot bytes.</param>
+    /// <param name="LiveKeys">The summed live keys.</param>
+    /// <param name="MeasuredAt">When the fan-out sampled them.</param>
+    private sealed record ShardFigures(
+        string TreeIdentity, long LeafStateBytes, long SnapshotBytes, long LiveKeys, DateTimeOffset MeasuredAt);
 
     /// <summary>
     /// Reads one shard root's byte roll-up. Returns <see langword="null"/> when

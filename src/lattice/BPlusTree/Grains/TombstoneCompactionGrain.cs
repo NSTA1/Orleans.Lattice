@@ -21,6 +21,12 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// start of compaction and unregistered on completion; if the silo restarts, the
 /// keepalive fires and resumes the in-flight pass.
 /// </para>
+/// <para>
+/// Under estate load shedding (epic #6907, item #6915) a tick of a reminder-,
+/// ratio- or size-triggered pass, and the empty-leaf reclaim after a completed
+/// shard, wait while a storage target the tree's maintenance touches is
+/// shedding, and run once overdue. An operator pass is never deferred.
+/// </para>
 /// Key format: <c>{treeId}</c>.
 /// </summary>
 internal sealed class TombstoneCompactionGrain(
@@ -49,6 +55,39 @@ internal sealed class TombstoneCompactionGrain(
 
     private IGrainTimer? _compactionTimer;
     private readonly PublishEventsGate _eventsGate = new();
+
+    /// <summary>
+    /// This activation's access to estate load shedding (epic #6907, item
+    /// #6915): a timer tick of a reminder-, ratio- or size-triggered pass, and
+    /// the empty-leaf reclaim that follows a completed shard, defer while a
+    /// storage target the tree's maintenance touches is shedding. An operator
+    /// pass never defers.
+    /// </summary>
+    private readonly EstateMaintenanceShedding _compactionShedding = new(context);
+
+    /// <summary>When the pass's next tick was first deferred, or <see langword="null"/>. Activation memory only.</summary>
+    private DateTimeOffset? _tickDeferredSince;
+
+    /// <summary>
+    /// The empty-leaf reclaim a completed shard still owes because shedding
+    /// deferred it, or <see langword="null"/>. While one is owed the pass stays
+    /// open and each tick asks for it before any further compaction.
+    /// </summary>
+    private OwedReclaim? _owedReclaim;
+
+    /// <summary>When <see cref="_owedReclaim"/> was first deferred, or <see langword="null"/>.</summary>
+    private DateTimeOffset? _reclaimDeferredSince;
+
+    /// <summary>The tick deferral stamp. Test seam.</summary>
+    internal DateTimeOffset? TickDeferredSinceForTests => _tickDeferredSince;
+
+    /// <summary>The shard whose empty-leaf reclaim is owed, or <see langword="null"/>. Test seam.</summary>
+    internal int? OwedReclaimShardForTests => _owedReclaim?.ShardIndex;
+
+    /// <summary>A shard's empty-leaf reclaim that shedding deferred.</summary>
+    /// <param name="PhysicalTreeId">The physical tree the shard belongs to.</param>
+    /// <param name="ShardIndex">The physical shard index.</param>
+    private readonly record struct OwedReclaim(string PhysicalTreeId, int ShardIndex);
 
     /// <summary>
     /// Trigger label of the in-flight pass; written by
@@ -563,8 +602,108 @@ internal sealed class TombstoneCompactionGrain(
     /// Processes the next shard in the compaction pass. If all shards are done,
     /// completes the pass. Called by the grain timer tick; exposed as
     /// <c>internal</c> for unit testing without the Orleans timer infrastructure.
+    /// <para>
+    /// <b>Estate load shedding</b> (epic #6907, item #6915). Unless the pass is
+    /// an operator's, the tick first asks the estate load gate for the storage
+    /// targets the tree's maintenance touches - the grain-state target and the
+    /// tree's WAL partitions - and does nothing while they shed: the pass keeps
+    /// its place and the next tick asks again, carrying the deferral stamp, so
+    /// the tick runs once it is overdue. A reclaim owed from a completed shard
+    /// is asked for first, as its own item of work, and the pass neither moves
+    /// to the next shard nor completes until it has run.
+    /// </para>
     /// </summary>
     internal async Task ProcessNextShardAsync()
+    {
+        var gated = _currentTriggerKind != TriggerOperator;
+        if (_owedReclaim is not null)
+        {
+            await RunOwedReclaimAsync(gated);
+            return;
+        }
+
+        EstateAdmission tick = default;
+        if (gated)
+        {
+            tick = await _compactionShedding.AdmitTreeWorkAsync(
+                EstateWorkKind.TombstoneCompaction, state.State.PhysicalTreeId ?? TreeId, optionsResolver, _tickDeferredSince);
+            if (!tick.MayRun)
+            {
+                _tickDeferredSince = tick.DeferredSince;
+                return;
+            }
+        }
+
+        _tickDeferredSince = null;
+        using (tick)
+        {
+            await ProcessNextShardCoreAsync(gated);
+        }
+    }
+
+    /// <summary>
+    /// Runs the empty-leaf reclaim a completed shard still owes, unless shedding
+    /// defers it again.
+    /// </summary>
+    private async Task RunOwedReclaimAsync(bool gated)
+    {
+        var owed = _owedReclaim!.Value;
+        EstateAdmission admission = default;
+        if (gated)
+        {
+            admission = await _compactionShedding.AdmitTreeWorkAsync(
+                EstateWorkKind.EmptyLeafReclaim, owed.PhysicalTreeId, optionsResolver, _reclaimDeferredSince);
+            if (!admission.MayRun)
+            {
+                _reclaimDeferredSince = admission.DeferredSince;
+                return;
+            }
+        }
+
+        _owedReclaim = null;
+        _reclaimDeferredSince = null;
+        using (admission)
+        {
+            await ReclaimEmptyLeavesForShardAsync(owed.PhysicalTreeId, owed.ShardIndex);
+        }
+    }
+
+    /// <summary>
+    /// Reclaims the empty leaves of a shard whose compaction just completed, or,
+    /// when shedding defers the reclaim, records it as owed.
+    /// </summary>
+    private async Task ReclaimOrDeferAsync(string physicalTreeId, int shardIndex, bool gated)
+    {
+        EstateAdmission admission = default;
+        if (gated)
+        {
+            admission = await _compactionShedding.AdmitTreeWorkAsync(
+                EstateWorkKind.EmptyLeafReclaim, physicalTreeId, optionsResolver, deferredSince: null);
+            if (!admission.MayRun)
+            {
+                _owedReclaim = new OwedReclaim(physicalTreeId, shardIndex);
+                _reclaimDeferredSince = admission.DeferredSince;
+                return;
+            }
+        }
+
+        using (admission)
+        {
+            await ReclaimEmptyLeavesForShardAsync(physicalTreeId, shardIndex);
+        }
+    }
+
+    /// <summary>
+    /// Drops any deferred tick or owed reclaim, for a pass that has stopped.
+    /// </summary>
+    private void ForgetSheddingDeferrals()
+    {
+        _tickDeferredSince = null;
+        _owedReclaim = null;
+        _reclaimDeferredSince = null;
+    }
+
+    private async Task ProcessNextShardCoreAsync(bool gated)
     {
         var physicalShards = state.State.PhysicalShardIndices;
         if (physicalShards is null || physicalShards.Length == 0)
@@ -685,7 +824,7 @@ internal sealed class TombstoneCompactionGrain(
                     throw;
                 }
 
-                await ReclaimEmptyLeavesForShardAsync(physicalTreeId, shardIndex);
+                await ReclaimOrDeferAsync(physicalTreeId, shardIndex, gated);
             }
             else
             {
@@ -775,6 +914,7 @@ internal sealed class TombstoneCompactionGrain(
     internal async Task CompleteCompactionAsync()    {
         _compactionTimer?.Dispose();
         _compactionTimer = null;
+        ForgetSheddingDeferrals();
 
         // Snapshot before mutating so a transient WriteStateAsync failure
         // does not leave InProgress / cursor / topology cleared in-memory
@@ -871,6 +1011,7 @@ internal sealed class TombstoneCompactionGrain(
 
         _compactionTimer?.Dispose();
         _compactionTimer = null;
+        ForgetSheddingDeferrals();
 
         this.DeactivateOnIdle();
     }

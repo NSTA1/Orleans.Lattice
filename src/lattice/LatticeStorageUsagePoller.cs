@@ -2,6 +2,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 
 namespace Orleans.Lattice;
 
@@ -32,8 +33,9 @@ namespace Orleans.Lattice;
 /// <see cref="ILattice.GetStorageUsageAsync"/> and the operator-driven
 /// <see cref="ILatticeAdmin.RefreshStorageUsageAsync"/>, and - when
 /// <see cref="LatticeOptions.StorageUsageDeepPollInterval"/> is set to a
-/// positive value - on a separate, slower deep-poll cadence that calls the
-/// non-force <see cref="ILatticeAdmin.GetTotalStorageUsageAsync"/>. That deep
+/// positive value - on a separate, slower deep-poll cadence that runs the
+/// non-force deep read (<see cref="ILatticeAdmin.GetTotalStorageUsageAsync"/>'s
+/// roll-up, through the admin grain's poll surface). That deep
 /// read consumes each shard root's O(1) incrementally-maintained byte totals
 /// (it never walks the leaf chain), so it activates only the shard roots and
 /// never pins idle leaves resident. The deep poll defaults to disabled
@@ -48,6 +50,17 @@ namespace Orleans.Lattice;
 /// a tree's aggregator moves to another silo the old silo stops refreshing
 /// that series and it expires there once the horizon passes, so a migration
 /// does not leave a duplicate series behind for good.
+/// </para>
+/// <para>
+/// <b>Estate load shedding</b> (epic #6907, item #6915). Both polls defer
+/// the scan of each storage target that is shedding: the per-tree
+/// aggregators skip that target's WAL partitions (and, for the deep poll,
+/// the shard fan-out while the grain-state target sheds) and serve the last
+/// measured figures, flagged stale with their age, so the gauges stay
+/// populated. A deferred scan runs once it is overdue
+/// (<see cref="LatticeOptions.EstateLoadSheddingMaxDeferral"/>). The
+/// operator's <see cref="ILatticeAdmin.RefreshStorageUsageAsync"/> and
+/// <see cref="ILatticeAdmin.GetTotalStorageUsageAsync"/> are never deferred.
 /// </para>
 /// <para>
 /// The poller sets the sink's staleness horizon to a small multiple of its
@@ -164,11 +177,12 @@ internal sealed class LatticeStorageUsagePoller(
 
     /// <summary>
     /// Drives one poll cadence. The <paramref name="deep"/> loop calls the
-    /// admin grain's non-force deep aggregator
-    /// (<see cref="ILatticeAdmin.GetTotalStorageUsageAsync"/>) so the
-    /// snapshot-bytes, leaf-state-bytes, and total-bytes gauges populate; the
-    /// WAL loop calls <see cref="ILatticeAdmin.PollWalUsageAsync"/>. Both fire
-    /// immediately, then on their own interval.
+    /// admin grain's background deep poll
+    /// (<see cref="ILatticeAdminPollingGrain.PollDeepUsageAsync"/>, the
+    /// non-force deep aggregator) so the snapshot-bytes, leaf-state-bytes, and
+    /// total-bytes gauges populate; the WAL loop calls
+    /// <see cref="ILatticeAdmin.PollWalUsageAsync"/>. Both fire immediately,
+    /// then on their own interval.
     /// </summary>
     private async Task RunPollLoopAsync(TimeSpan interval, bool deep, CancellationToken stoppingToken)
     {
@@ -177,17 +191,22 @@ internal sealed class LatticeStorageUsagePoller(
         {
             try
             {
-                var admin = grainFactory.GetGrain<ILatticeAdmin>(LatticeConstants.AdminGrainKey);
                 if (deep)
                 {
                     // Non-force deep read: reads each shard root's O(1)
                     // incrementally-maintained byte totals; it never walks the
                     // leaf chain or activates per-leaf snapshot grains, so it
-                    // does not pin cold trees resident.
-                    await admin.GetTotalStorageUsageAsync(stoppingToken).ConfigureAwait(false);
+                    // does not pin cold trees resident. Read through the admin
+                    // grain's poll surface rather than the operator's roll-up
+                    // so that this background read, and only it, defers the
+                    // scan of a storage target that is shedding estate load
+                    // and serves its last figures instead (epic #6907).
+                    var polling = grainFactory.GetGrain<ILatticeAdminPollingGrain>(LatticeConstants.AdminGrainKey);
+                    await polling.PollDeepUsageAsync(stoppingToken).ConfigureAwait(false);
                 }
                 else
                 {
+                    var admin = grainFactory.GetGrain<ILatticeAdmin>(LatticeConstants.AdminGrainKey);
                     await admin.PollWalUsageAsync(stoppingToken).ConfigureAwait(false);
                 }
             }

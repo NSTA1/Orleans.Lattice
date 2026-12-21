@@ -29,6 +29,13 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// then in proportion to its own damage.
 /// </para>
 /// <para>
+/// <b>Estate load shedding</b> (epic #6907, item #6915). While a storage target
+/// the tree's maintenance touches is shedding, a sweep that would admit a new
+/// fold reports <see cref="ShardHealingDecision.EstateLoadShedding"/> instead
+/// and admits it once the target recovers or the deferral is overdue. Folds
+/// already in flight are still driven.
+/// </para>
+/// <para>
 /// Key format: <c>{treeId}</c>.
 /// </para>
 /// </summary>
@@ -58,6 +65,25 @@ internal sealed class ShardHealingOrchestratorGrain(
 
     private IGrainTimer? _timer;
     private bool _running;
+
+    /// <summary>
+    /// This activation's access to estate load shedding (epic #6907, item
+    /// #6915): admitting a new fold defers while a storage target the tree's
+    /// maintenance touches is shedding. A fold already in flight is driven as
+    /// usual.
+    /// </summary>
+    private readonly EstateMaintenanceShedding _foldShedding = new(context);
+
+    /// <summary>
+    /// When the fold this tree's sweeps keep selecting was first deferred, or
+    /// <see langword="null"/>. Carried only from one sweep to the next sweep
+    /// that defers it again: a sweep with no fold to admit clears it.
+    /// Activation memory only.
+    /// </summary>
+    private DateTimeOffset? _foldDeferredSince;
+
+    /// <summary>The fold deferral stamp. Test seam.</summary>
+    internal DateTimeOffset? FoldDeferredSinceForTests => _foldDeferredSince;
 
     /// <summary>
     /// Whether this activation's keepalive reminder is known to be registered.
@@ -360,6 +386,12 @@ internal sealed class ShardHealingOrchestratorGrain(
         var policy = ShardHealingPolicy.FromOptions(options);
         var nowUtc = TimeProvider.GetUtcNow().UtcDateTime;
 
+        // The fold deferral stamp survives only into a sweep that defers the
+        // fold again; every other outcome of this sweep means no fold is owed
+        // any more, so a stale stamp never jumps a later episode's queue.
+        var foldDeferredSince = _foldDeferredSince;
+        _foldDeferredSince = null;
+
         // Structural observation. The routing map and the tree's pinned base
         // shard count are all the cheap clauses need, so a healthy tree never
         // reaches a single shard grain. The map read goes through the silo's
@@ -497,7 +529,7 @@ internal sealed class ShardHealingOrchestratorGrain(
             await DriveInFlightFoldsAsync(physicalTreeId);
 
         if (decision == ShardHealingDecision.Admitted)
-            decision = await AdmitNextFoldAsync(map);
+            decision = await AdmitNextFoldAsync(map, physicalTreeId, foldDeferredSince);
 
         await PublishAsync(decision, shardCount, baseShardCount, nowUtc);
     }
@@ -604,10 +636,16 @@ internal sealed class ShardHealingOrchestratorGrain(
     /// <summary>
     /// Selects and starts the next fold, returning the decision actually
     /// reached: <see cref="ShardHealingDecision.Admitted"/> when a fold was
-    /// started, or <see cref="ShardHealingDecision.NoFoldablePair"/> when the
-    /// map offered none this sweep.
+    /// started, <see cref="ShardHealingDecision.NoFoldablePair"/> when the
+    /// map offered none this sweep, or
+    /// <see cref="ShardHealingDecision.EstateLoadShedding"/> when a storage
+    /// target the fold would touch is shedding estate load and its admission is
+    /// deferred (epic #6907, item #6915). A deferred fold records nothing; the
+    /// next sweep re-plans and asks again, carrying the deferral stamp, so the
+    /// fold is admitted once it is overdue.
     /// </summary>
-    private async Task<ShardHealingDecision> AdmitNextFoldAsync(ShardMap map)
+    private async Task<ShardHealingDecision> AdmitNextFoldAsync(
+        ShardMap map, string physicalTreeId, DateTimeOffset? foldDeferredSince)
     {
         var tracked = state.State.InFlightDonorShardIndices;
 
@@ -640,6 +678,16 @@ internal sealed class ShardHealingOrchestratorGrain(
             var survivor = _inFlightSurvivors[i];
             if (plan.DonorShardIndex == survivor || plan.SurvivorShardIndex == survivor)
                 return ShardHealingDecision.NoFoldablePair;
+        }
+
+        // Estate load shedding defers admitting the fold, before anything is
+        // recorded or started; folds already in flight were driven above.
+        using var admission = await _foldShedding.AdmitTreeWorkAsync(
+            EstateWorkKind.ShardHealingFold, physicalTreeId, optionsResolver, foldDeferredSince);
+        if (!admission.MayRun)
+        {
+            _foldDeferredSince = admission.DeferredSince;
+            return ShardHealingDecision.EstateLoadShedding;
         }
 
         // Record the intent BEFORE issuing the start, so the durable state can
@@ -807,6 +855,12 @@ internal sealed class ShardHealingOrchestratorGrain(
     /// write per tick. The in-memory copy is always current; only the durable
     /// copy lags, and only by observations that changed nothing.
     /// </para>
+    /// <para>
+    /// A sweep whose fold estate load shedding deferred is not flushed at all:
+    /// the deferral exists because the storage this write would land on is
+    /// saturated, and it is transient. The in-memory report shows it, and the
+    /// next sweep that reaches any other decision persists that one.
+    /// </para>
     /// </summary>
     private async Task PublishAsync(ShardHealingDecision decision, int shardCount, int baseShardCount, DateTime nowUtc)
     {
@@ -822,7 +876,7 @@ internal sealed class ShardHealingOrchestratorGrain(
         LatticeMetrics.ShardHealingBacklog.Record(backlog, treeTag, tenantTag);
         LatticeMetrics.ShardHealingDecisions.Add(1, treeTag, DecisionTag(decision), tenantTag);
 
-        if (changed) await WriteStateAsync();
+        if (changed && decision != ShardHealingDecision.EstateLoadShedding) await WriteStateAsync();
     }
 
     /// <summary>
@@ -842,6 +896,7 @@ internal sealed class ShardHealingOrchestratorGrain(
         ShardHealingDecision.Backpressure => LatticeMetrics.HealingBackpressureDecisionTag,
         ShardHealingDecision.AtCapacity => LatticeMetrics.HealingAtCapacityDecisionTag,
         ShardHealingDecision.NoFoldablePair => LatticeMetrics.HealingNoFoldablePairDecisionTag,
+        ShardHealingDecision.EstateLoadShedding => LatticeMetrics.HealingEstateLoadSheddingDecisionTag,
         _ => LatticeMetrics.HealingNotObservedDecisionTag,
     };
 

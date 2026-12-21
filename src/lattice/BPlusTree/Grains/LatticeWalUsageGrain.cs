@@ -12,6 +12,14 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// or shard root. This is the activation-free path that
 /// replaces the leaf-walk fan-out that
 /// <see cref="LatticeStorageUsageGrain"/> still performs on demand.
+/// <para>
+/// Only the WAL-usage poll (<see cref="ILatticeAdmin.PollWalUsageAsync"/>, the
+/// background poller's path) reaches this grain, so its scans defer under
+/// estate load shedding (epic #6907, item #6915): the partitions of a WAL
+/// target that is shedding are not scanned, and report their last measured
+/// figures, flagged <see cref="TreeWalUsageReport.Stale"/> with
+/// <see cref="TreeWalUsageReport.OldestMeasuredAtUtc"/> stating their age.
+/// </para>
 /// </summary>
 internal sealed class LatticeWalUsageGrain(
     IGrainContext context,
@@ -47,6 +55,25 @@ internal sealed class LatticeWalUsageGrain(
 
     /// <summary>Whether this activation has zero-primed the refused-scan counter.</summary>
     private bool _refusalsPrimed;
+
+    /// <summary>
+    /// This activation's access to estate load shedding (epic #6907, item
+    /// #6915): the poll defers the scan of each WAL target that is shedding and
+    /// serves its last measured figure, with its age, instead.
+    /// </summary>
+    private readonly EstateMaintenanceShedding _usagePollShedding = new(context);
+
+    /// <summary>The per-target deferral stamps of this tree's WAL scans.</summary>
+    private readonly WalUsageScanDeferral _scanDeferral = new();
+
+    /// <summary>
+    /// The admissions of the scans in flight, reused across fan-outs: the
+    /// fan-out is single-flight per activation.
+    /// </summary>
+    private readonly List<EstateAdmission> _scanAdmissions = [];
+
+    /// <summary>The number of WAL targets whose scan is deferred now. Test seam.</summary>
+    internal int DeferredScanTargetsForTest => _scanDeferral.DeferredTargetCount;
 
     /// <inheritdoc />
     public async Task<TreeWalUsageReport> GetWalUsageAsync(CancellationToken cancellationToken)
@@ -143,14 +170,35 @@ internal sealed class LatticeWalUsageGrain(
         var walPartitions = await optionsResolver.GetWalPartitionsAsync(physicalTreeId);
         var pin = await WalPartitionUsageCarry.ReadPinAsync(optionsResolver, TreeId, physicalTreeId, entry);
 
-        var walTasks = new Task<(long Retained, long Physical, bool BudgetExpired)>[walPartitions];
-        for (var partition = 0; partition < walPartitions; partition++)
+        // Estate load shedding: a WAL target that is shedding is not scanned;
+        // its partitions carry their last measured figures below. The scans
+        // of a clean target run as usual, and their admissions are held until
+        // they complete so an overdue scan keeps its trickle token meanwhile.
+        var admitted = _scanAdmissions;
+        (long Retained, long Physical, bool BudgetExpired)[] walSizes;
+        bool[]? deferred;
+        try
         {
-            var wal = grainFactory.GetGrain<IWalShardGrain>($"{physicalTreeId}/{partition}");
-            walTasks[partition] = GetByteSizesAsync(wal, partition, budgetToken);
-        }
+            deferred = _scanDeferral.Admit(_usagePollShedding, physicalTreeId, pin, walPartitions, admitted);
+            var walTasks = new Task<(long Retained, long Physical, bool BudgetExpired)>[walPartitions];
+            for (var partition = 0; partition < walPartitions; partition++)
+            {
+                if (deferred?[partition] == true)
+                {
+                    walTasks[partition] = DeferredScan;
+                    continue;
+                }
 
-        var walSizes = await Task.WhenAll(walTasks);
+                var wal = grainFactory.GetGrain<IWalShardGrain>($"{physicalTreeId}/{partition}");
+                walTasks[partition] = GetByteSizesAsync(wal, partition, budgetToken);
+            }
+
+            walSizes = await Task.WhenAll(walTasks);
+        }
+        finally
+        {
+            WalUsageScanDeferral.Release(admitted);
+        }
 
         var sampledAt = Time.GetUtcNow();
         _carry.Begin(WalPartitionUsageCarry.TreeIdentity(physicalTreeId, entry), walPartitions);
@@ -173,7 +221,8 @@ internal sealed class LatticeWalUsageGrain(
                 WalPartitionUsageCarry.PartitionIdentity(pin, partition),
                 measuredRetained,
                 measuredPhysical,
-                sampledAt);
+                sampledAt,
+                scanDeferred: deferred?[partition] == true);
             if (retained < 0)
             {
                 partial = true;
@@ -281,6 +330,13 @@ internal sealed class LatticeWalUsageGrain(
             metrics.PublishOverThreshold(metricTreeId, report.WalPhysicalBytes > ceiling);
         }
     }
+
+    /// <summary>
+    /// The result a deferred partition contributes in place of a scan: nothing
+    /// measured, and not a budget expiry. Shared, so a deferral allocates no task.
+    /// </summary>
+    private static readonly Task<(long Retained, long Physical, bool BudgetExpired)> DeferredScan =
+        Task.FromResult((-1L, -1L, false));
 
     /// <summary>
     /// Reads a WAL partition's logical retained total and its physical
