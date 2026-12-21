@@ -87,7 +87,7 @@ A target entering `Shedding`, or tripping again while resuming, logs a Warning n
 
 - The evidence tallies are process-wide while the governor is per silo, so in a test cluster running several silos in one process every silo's governor sees every silo's calls.
 - The replay-gate GC share is capped while *any* target sheds, not only the drives' own targets. It caps more often, never less.
-- The tenancy usage-metering service and the scaling package's WAL storage state source read deep storage usage on their own timers and are not deferred, because they feed quota and scaling decisions.
+- The tenancy usage-metering service and the scaling package's WAL storage state source read deep storage usage on their own timers and are not deferred, because they feed quota and scaling decisions; whether they should is tracked in [#6930](https://github.com/NSTA1/Orleans.Lattice/issues/6930).
 
 ## Formal model
 
