@@ -88,18 +88,23 @@ and writes against those trees while the normal workload runs. With
 `BENCH_ESTATE_MAINTENANCE=off` on the silos the same estate runs with no background
 maintenance, which is the control arm. `BENCH_STORAGE_CENSUS_SEC`,
 `BENCH_METRICS_DUMP_SEC` and `LATTICE_BENCH_AWAIT_DIAG_MS` attribute the storage
-traffic by account, operation and source.
+traffic by account, operation and source. Keep the foreground below what the rig
+completes without an estate (the `base` arm should complete its whole offer), so
+the arms do the same foreground work and their latency and failures compare.
 
 ```powershell
 $diag = @('BENCH_METRICS_DUMP_SEC=15', 'BENCH_STORAGE_CENSUS_SEC=15', 'LATTICE_BENCH_AWAIT_DIAG_MS=5000')
 $estate = @{
-	SiloCount = 2; WorkloadMode = 'set-point'; VehiclesPerSilo = 200; TickHz = 2; DurationSec = 180
+	SiloCount = 2; WorkloadMode = 'set-point'; VehiclesPerSilo = 25; TickHz = 2; DurationSec = 180
 	WalAccounts = 4; GrainStateAccounts = 1; StorageLatencyMs = 20; EstateBuildLatencyMs = 0
 	EstateTrees = 24; EstateKeysPerTree = 1024; EstateRounds = 4; EstateWalAccounts = 4
-	EstateIdleSec = 60; EstateProbeRate = 20; GrainCollectionAgeSec = 60
+	EstateIdleSec = 60; EstateProbeRate = 5; GrainCollectionAgeSec = 60
 }
 ./run-cohort.ps1 @estate -ImageTag cand -CohortTag on -ExtraSiloEnv $diag
 ./run-cohort.ps1 @estate -ImageTag cand -CohortTag off -ExtraSiloEnv ($diag + 'BENCH_ESTATE_MAINTENANCE=off')
+# No estate: idle as long as the estate's build and idle, so the foreground tree is as cold.
+$base = $estate.Clone(); 'EstateTrees', 'EstateKeysPerTree', 'EstateRounds', 'EstateWalAccounts', 'EstateBuildLatencyMs', 'EstateIdleSec', 'EstateProbeRate' | ForEach-Object { $base.Remove($_) }
+./run-cohort.ps1 @base -ImageTag cand -CohortTag base -ExtraSiloEnv $diag -ExtraProducerEnv 'BENCH_POSTSEED_SETTLE_SEC=280'
 ```
 
 A single WAL Azurite (`-WalAccounts 1 -EstateWalAccounts 1`) saturates while the

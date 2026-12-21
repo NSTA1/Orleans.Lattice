@@ -17,6 +17,7 @@ public class StorageCallCensusTests
     [TestCase("wal", "DELETE", "https://myaccount.table.core.windows.net/OrleansLatticeWal(PartitionKey='_lattice_trees%7C0',RowKey='x')", "acct=myaccount table=wal op=delete src=sys")]
     [TestCase("state", "PUT", "http://run-azurite-gs:10002/devstoreaccount1/OrleansLatticeGrainState(PartitionKey='azure-throughput_bplusleaf_d61bc20f',RowKey='leaf')", "acct=gs table=state op=upsert src=bplusleaf")]
     [TestCase("state", "GET", "http://run-azurite-gs:10002/devstoreaccount1/OrleansLatticeGrainState(PartitionKey='azure-throughput_shardroot_msl-x-estate-001_3',RowKey='shardroot')", "acct=gs table=state op=point-get src=shardroot.estate")]
+    [TestCase("state", "GET", "http://run-azurite-gs:10002/devstoreaccount1/OrleansLatticeGrainState(PartitionKey='azure-throughput__lattice_shard-handoff_msl-x-estate-003~57',RowKey='_lattice_shard-handoff')", "acct=gs table=state op=point-get src=_lattice_shard-handoff.estate")]
     public void SeriesKey_classifies_account_table_operation_and_source(string table, string method, string uri, string expected)
     {
         Assert.That(_census.SeriesKey(table, method, new Uri(uri)), Is.EqualTo(expected));

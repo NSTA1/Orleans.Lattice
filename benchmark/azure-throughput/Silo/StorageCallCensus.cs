@@ -173,6 +173,8 @@ internal sealed class StorageCallCensus
             // Orleans' Azure Table grain storage keys a row by
             // '<serviceId>_<grain type>_<key>' (the grain id's '/' sanitised to
             // '_'), so the grain type is the token after the first '_' of the key.
+            // A Lattice system grain's type itself starts with '_lattice_', which
+            // leaves that token empty; its row key (the state name) names it.
             var grainType = "other";
             var start = text.IndexOf("PartitionKey", StringComparison.Ordinal);
             if (start >= 0)
@@ -184,6 +186,18 @@ internal sealed class StorageCallCensus
                     var end = underscore + 1;
                     while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] == '.')) end++;
                     if (end > underscore + 1) grainType = text[(underscore + 1)..end].ToLowerInvariant();
+                }
+            }
+
+            if (grainType == "other")
+            {
+                var rowKey = text.IndexOf("RowKey='", StringComparison.Ordinal);
+                if (rowKey >= 0)
+                {
+                    var begin = rowKey + "RowKey='".Length;
+                    var end = begin;
+                    while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] is '_' or '-' or '.')) end++;
+                    if (end > begin) grainType = text[begin..end].ToLowerInvariant();
                 }
             }
 
