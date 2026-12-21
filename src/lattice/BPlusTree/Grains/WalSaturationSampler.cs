@@ -240,11 +240,18 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
     private readonly WalAcutePartitionLedger? _acutePartitions;
 
     // Per-(tree, shard) run of consecutive ticks with a flush-latency trip, for
-    // the partition-local half of the flush-latency input. Stamped with the tick
-    // it was last extended on, so a tick without a trip breaks the run without a
-    // reset sweep. Only maintained while the ledger is enabled.
+    // the partition-local half of the flush-latency input. Holds only the
+    // partitions whose run the latest tick extended: every other entry is
+    // dropped at the end of the flush-latency loop. Only extended while the
+    // ledger is enabled.
     private readonly Dictionary<(string TreeId, int Shard), (int Run, long Tick)> _partitionFlushLatencyRuns = new();
     private long _sampleTick;
+
+    /// <summary>The ledger this sampler notes acute partitions into, or <see langword="null"/>. Test seam.</summary>
+    internal WalAcutePartitionLedger? AcutePartitions => _acutePartitions;
+
+    /// <summary>Partitions with a live flush-latency run. Test seam for the map's bound.</summary>
+    internal int PartitionFlushLatencyRunCount => _partitionFlushLatencyRuns.Count;
 
     public WalSaturationSampler(
         WalSaturationSignal signal,
@@ -527,11 +534,10 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
 
             if (acutePartitions is not null && opts.WalSaturationFlushLatencyThreshold is not null)
             {
-                // The partition's own run of consecutive tripping ticks; a tick
-                // without a trip leaves the stamp behind and so breaks the run.
-                var run = _partitionFlushLatencyRuns.TryGetValue(kv.Key, out var last) && last.Tick == _sampleTick - 1
-                    ? last.Run + 1
-                    : 1;
+                // The partition's own run of consecutive tripping ticks. Every
+                // entry left in the map was extended on the previous tick (the
+                // rest are dropped below), so a tick without a trip ends a run.
+                var run = _partitionFlushLatencyRuns.TryGetValue(kv.Key, out var last) ? last.Run + 1 : 1;
                 _partitionFlushLatencyRuns[kv.Key] = (run, _sampleTick);
                 if (run >= opts.WalSaturationFlushLatencySampleWindows)
                 {
@@ -545,6 +551,20 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
             }
             acc.FlushLatencyTripDeltaInWindow += delta;
             acc.AttributedShard ??= shard;
+        }
+
+        // No tick, no run: drop every partition run this tick did not extend, so
+        // the map holds only partitions tripping now, never a deleted or idle
+        // tree's. Removal during enumeration is supported and allocates nothing.
+        if (_partitionFlushLatencyRuns.Count > 0)
+        {
+            foreach (var (key, entry) in _partitionFlushLatencyRuns)
+            {
+                if (entry.Tick != _sampleTick)
+                {
+                    _partitionFlushLatencyRuns.Remove(key);
+                }
+            }
         }
 
         // Snapshot the per-(tree, shard) cumulative durable pin-write

@@ -143,6 +143,9 @@ internal sealed class EstateLoadInputEvaluator : IHostedService, IDisposable
         _stallThreshold = options.EstateStorageStallThreshold;
     }
 
+    /// <summary>The WAL acute-partition ledger this evaluator drains, or <see langword="null"/>. Test seam.</summary>
+    internal WalAcutePartitionLedger? WalSaturation => _walSaturation;
+
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {

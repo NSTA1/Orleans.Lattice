@@ -368,6 +368,42 @@ public sealed partial class EstateLoadInputEvaluatorTests
     }
 
     [Test]
+    public async Task The_sampler_and_the_evaluator_an_AddLattice_silo_builds_share_one_ledger()
+    {
+        var services = new ServiceCollection();
+        var builder = Substitute.For<ISiloBuilder>();
+        builder.Services.Returns(services);
+        builder.AddLattice((_, _) => { });
+
+        // Every registration AddLattice made, but of its hosted services only
+        // these two, resolved through their own descriptors: a later factory
+        // registration that dropped the ledger would fail here, not silently
+        // disconnect the WAL saturation input.
+        IServiceCollection silo = new ServiceCollection();
+        foreach (var descriptor in services)
+        {
+            if (descriptor.ServiceType != typeof(IHostedService)
+                || descriptor.ImplementationType == typeof(WalSaturationSampler)
+                || descriptor.ImplementationType == typeof(EstateLoadInputEvaluator))
+            {
+                silo.Add(descriptor);
+            }
+        }
+
+        silo.AddLogging();
+        silo.AddSingleton(Substitute.For<IGrainFactory>());
+        await using var provider = silo.BuildServiceProvider();
+
+        var hosted = provider.GetServices<IHostedService>().ToArray();
+        var ledger = provider.GetRequiredService<WalAcutePartitionLedger>();
+        Assert.Multiple(() =>
+        {
+            Assert.That(hosted.OfType<WalSaturationSampler>().Single().AcutePartitions, Is.SameAs(ledger));
+            Assert.That(hosted.OfType<EstateLoadInputEvaluator>().Single().WalSaturation, Is.SameAs(ledger));
+        });
+    }
+
+    [Test]
     public void Members_reject_missing_arguments()
     {
         var input = new RecordingInput();

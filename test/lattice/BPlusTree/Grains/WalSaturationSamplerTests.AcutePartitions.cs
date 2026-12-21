@@ -122,6 +122,45 @@ public partial class WalSaturationSamplerTests
         }
     }
 
+    [Test]
+    public async Task SampleOnceAsync_drops_the_run_of_a_partition_that_stops_tripping()
+    {
+        var ledger = new WalAcutePartitionLedger();
+        ledger.Enable();
+        var sampler = CreateLedgerSampler(new LatticeOptions
+        {
+            WalSaturationFlushLatencyThreshold = TimeSpan.FromMilliseconds(1),
+            WalSaturationFlushLatencySampleWindows = 3,
+        }, ledger, out var signal);
+        var trips = WalCommitLogWriter._flushLatencyTripCounts;
+        try
+        {
+            trips[(_treeId, 0)] = 0;
+            trips[(_treeId, 1)] = 0;
+            await sampler.SampleOnceAsync(CancellationToken.None);
+            trips[(_treeId, 0)] = 1;
+            trips[(_treeId, 1)] = 1;
+            await sampler.SampleOnceAsync(CancellationToken.None);
+            var whileTripping = sampler.PartitionFlushLatencyRunCount;
+
+            // Partition 0 stops tripping; partition 1's tree is gone altogether.
+            trips.TryRemove((_treeId, 1), out _);
+            await sampler.SampleOnceAsync(CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(whileTripping, Is.EqualTo(2));
+                Assert.That(sampler.PartitionFlushLatencyRunCount, Is.Zero, "no tick, no run: the map holds only partitions tripping now");
+            });
+        }
+        finally
+        {
+            trips.TryRemove((_treeId, 0), out _);
+            trips.TryRemove((_treeId, 1), out _);
+            signal.ResetForTesting();
+        }
+    }
+
     [TestCase(WalSaturationCause.AdmissionDepth, WalSaturationState.Saturated)]
     [TestCase(WalSaturationCause.MaterialiserPinLatency, WalSaturationState.Throttled)]
     public async Task SampleOnceAsync_never_notes_admission_depth_or_pin_latency(WalSaturationCause cause, WalSaturationState reads)
