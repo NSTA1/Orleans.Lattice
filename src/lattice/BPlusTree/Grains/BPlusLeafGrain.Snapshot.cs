@@ -861,8 +861,9 @@ internal sealed partial class BPlusLeafGrain
     private int _fastCheckpointStallTicks;
 
     /// <summary>
-    /// How far live-advance steps raised the checkpoint signature since the last stall
-    /// check (#5851 B, BH1): movement the stall check does not count as progress.
+    /// How far live-advance steps, and catch-up reads capped below the head (#5941), raised
+    /// the checkpoint signature since the last stall check (#5851 B, BH1): movement the stall
+    /// check does not count as progress.
     /// </summary>
     private long _checkpointLiveAdvancedSinceStallCheck;
 
@@ -985,8 +986,10 @@ internal sealed partial class BPlusLeafGrain
         // #5851 B (a5e2e2ef's BH1): progress is a replay, or a catch-up to the head, which
         // the head probe below finds. A live-advance step moves the checkpoint only to the
         // leaf's own high and never past another author's records, so it does not reset the
-        // count; when anything else moved the checkpoint in the same tick, that wins. A
-        // rollback lowers the signature, and a negative delta is never progress either.
+        // count, and nor does a catch-up read capped at its targets (#5941), which leaves the
+        // other partitions to this check; when anything else moved the checkpoint in the same
+        // tick, that wins. A rollback lowers the signature, and a negative delta is never
+        // progress either.
         var liveAdvanced = _checkpointLiveAdvancedSinceStallCheck;
         _checkpointLiveAdvancedSinceStallCheck = 0;
         if (signature != _lastCheckpointProgressSignature)
@@ -3460,10 +3463,13 @@ internal sealed partial class BPlusLeafGrain
         // replay past the bound as well. A drive that never ran re-arms it (N1).
         // a5e2e2ef's W1-W5 widen the hold to concrete close heads alone, with the target
         // their head minus one: still one drive per tick, keyed by the target, and the
-        // drive's replay sets the checkpoint only to what it contiguously read (W1).
+        // drive's replay sets the checkpoint only to what it contiguously read (W1). #5941:
+        // whatever its cut finds, it reads only to those targets, never to the head, so a
+        // hand-off that keeps the cut declined no longer turns every raised bound into a read
+        // of every partition's tail.
         if (TakeReportedBoundCatchUp())
         {
-            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=reported-bound-catch-up", cutFirst: true);
+            await DispatchTimerDriveAsync(starvationPartitionCount, ReportedBoundCatchUpArm, cutFirst: true);
         }
     }
 
