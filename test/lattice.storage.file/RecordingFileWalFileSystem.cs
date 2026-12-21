@@ -14,6 +14,7 @@ internal sealed class RecordingFileWalFileSystem : IFileWalFileSystem
     private readonly List<IoEvent> _events = new();
     private int _faultsRemaining;
     private Hold? _armedHold;
+    private IoTarget? _armedHoldTarget;
 
     /// <summary>The kind of a recorded I/O event.</summary>
     internal enum IoKind
@@ -86,12 +87,22 @@ internal sealed class RecordingFileWalFileSystem : IFileWalFileSystem
     /// Arms a hold on the next <c>Flush(true)</c>. The caller must release it,
     /// normally in a <c>finally</c>, or the flushing thread stays blocked.
     /// </summary>
-    public Hold ArmHold()
+    public Hold ArmHold() => ArmHoldCore(target: null);
+
+    /// <summary>
+    /// Arms a hold on the next <c>Flush(true)</c> issued to
+    /// <paramref name="target"/>, letting flushes of the other file through.
+    /// The caller must release it, normally in a <c>finally</c>.
+    /// </summary>
+    public Hold ArmHold(IoTarget target) => ArmHoldCore(target);
+
+    private Hold ArmHoldCore(IoTarget? target)
     {
         var hold = new Hold();
         lock (_lock)
         {
             _armedHold = hold;
+            _armedHoldTarget = target;
         }
 
         return hold;
@@ -126,6 +137,14 @@ internal sealed class RecordingFileWalFileSystem : IFileWalFileSystem
         System.IO.File.Move(compactedPath, logPath, overwrite: true);
     }
 
+    /// <inheritdoc />
+    public bool TryRetainLog(string logPath, string retainedPath) =>
+        PhysicalFileWalFileSystem.Instance.TryRetainLog(logPath, retainedPath);
+
+    /// <inheritdoc />
+    public void DeleteRetainedLog(string retainedPath) =>
+        PhysicalFileWalFileSystem.Instance.DeleteRetainedLog(retainedPath);
+
     private void Record(IoKind kind, IoTarget target)
     {
         lock (_lock)
@@ -135,9 +154,9 @@ internal sealed class RecordingFileWalFileSystem : IFileWalFileSystem
     }
 
     /// <summary>Returns <see langword="true"/> when this flush must fault.</summary>
-    private bool BeforeFlushToDisk()
+    private bool BeforeFlushToDisk(IoTarget target)
     {
-        Hold? hold;
+        Hold? hold = null;
         lock (_lock)
         {
             if (_faultsRemaining > 0)
@@ -146,8 +165,11 @@ internal sealed class RecordingFileWalFileSystem : IFileWalFileSystem
                 return true;
             }
 
-            hold = _armedHold;
-            _armedHold = null;
+            if (_armedHoldTarget is null || _armedHoldTarget == target)
+            {
+                hold = _armedHold;
+                _armedHold = null;
+            }
         }
 
         hold?.Engage();
@@ -183,7 +205,7 @@ internal sealed class RecordingFileWalFileSystem : IFileWalFileSystem
                 return;
             }
 
-            if (owner.BeforeFlushToDisk())
+            if (owner.BeforeFlushToDisk(target))
             {
                 base.Flush(false);
                 owner.Record(IoKind.FlushToDiskFaulted, target);

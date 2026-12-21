@@ -322,7 +322,7 @@ services:
       # SIZE IT ABOVE 2x THE LARGEST TREE'S LOGICAL WORKING SET. This is not a
       # style preference, it is what makes the ceiling reachable. Compaction is
       # the mechanism that actually bounds the WAL, it is decided per shard in
-      # FileWalShard.CompactIfNeeded, and with CompactionMaximumDeadBytes
+      # FileWalShard.CompactionPolicyAdmits, and with CompactionMaximumDeadBytes
       # disabled by default the sole trigger is the 0.5 dead-byte ratio. Designed
       # steady-state physical occupancy is therefore about TWICE the live set.
       # Since #3107 this ceiling is compared against physical bytes, so a value
@@ -392,7 +392,7 @@ services:
       # shard whatever the ratio above says.
       #
       # WHY THIS EXISTS (issue #3223, measured on this box). FileWalShard
-      # .CompactIfNeeded is the only thing that returns bytes to the
+      # .CompactionPolicyAdmits decides the only rewrite that returns bytes to the
       # filesystem, and with this UNSET its only arm that can fire on a running
       # tree is the 0.5 dead-byte RATIO. A ratio is not a bound. It fires at
       # dead >= live, so designed steady state is TWICE the live set and the
