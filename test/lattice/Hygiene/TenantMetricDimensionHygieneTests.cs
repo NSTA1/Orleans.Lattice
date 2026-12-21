@@ -269,6 +269,12 @@ public sealed class TenantMetricDimensionHygieneTests
         "WalGcSchedulerBackoff",
         "WalGcSchedulerConsecutiveFaults",
         "WriteFailures",
+        // Estate load shedding (epic #6907) is scoped per storage target - a
+        // storage account shared by every tree and tenant on it - so no single
+        // tenant owns a transition, a deferral or a deferral age.
+        "EstateDeferralAge",
+        "EstateDeferredWork",
+        "EstateLoadSheddingTransitions",
         // repocontext.retrieval.ann.search - every approximate-plane outcome, tagged by
         // serving state (bootstrapping / exhaustive / approximate). Which plane answered
         // is a property of the HOST PROCESS: one index per repository and embedding

@@ -164,6 +164,10 @@ leave it off until every leaf has captured at least once, and only then roll bac
 | [`DigestCoalescingWindowMs`](#digestcoalescingwindowms) | `int` | 5 (measured sweet spot) | Yes (on each leaf's next activation) |
 | [`DigestPublishTimeout`](#digestpublishtimeout) | `TimeSpan` | 15 seconds | Yes (on each node's next activation) |
 | [`DirtyLeafFlushIntervalMs`](tombstone-compaction.md#dirtyleafflushintervalms) | `int` | 50 (ms) | Yes |
+| [`EstateLoadSheddingEnabled`](#estateloadsheddingenabled) | `bool` | `true` | Yes (per silo; read from the default options at silo start) |
+| [`EstateLoadSheddingMaxDeferral`](#estateloadsheddingmaxdeferral) | `TimeSpan` | 15 minutes | Yes (per silo; read from the default options at silo start) |
+| [`EstateLoadSheddingRecoveryWindow`](#estateloadsheddingrecoverywindow) | `TimeSpan` | 30 seconds | Yes (per silo; read from the default options at silo start) |
+| [`EstateStorageStallThreshold`](#estatestoragestallthreshold) | `TimeSpan` | 10 seconds | Yes (per silo; read from the default options at silo start) |
 | [`EventStreamProviderName`](#eventstreamprovidername) | `string` | `"Default"` | Yes (on next publish) |
 | [`HotShardConsolidationSkewRatio`](#hotshardconsolidationskewratio) | `double` | 1.15 | Yes |
 | [`HotShardMinShardEntries`](#hotshardminshardentries) | `int` | 1024 | Yes |
@@ -968,6 +972,46 @@ This is a per-silo knob read from the default (unnamed) options when the silo st
 ```csharp verify
 // Allow at most two concurrent retained-byte WAL scans on this silo.
 siloBuilder.ConfigureLattice(o => o.MaxConcurrentWalUsageScansPerSilo = 2);
+```
+
+### `EstateLoadSheddingEnabled`
+
+Whether this silo sheds background estate maintenance traffic per storage account while that account is saturated (default: `true`, [#6907](https://github.com/NSTA1/Orleans.Lattice/issues/6907)). The estate load governor judges each storage target - the storage account when the provider can name it, otherwise the provider's registration key - and moves it to shedding the moment a precise storage-pressure input trips on it: throttled or unavailable retries reaching the throttle ratio, a call taking at least [`EstateStorageStallThreshold`](#estatestoragestallthreshold), an acute WAL saturation verdict on a partition there, or a background call that failed on storage.
+
+While a target sheds, background estate work that touches it is deferred: WAL GC passes and reactivation drives, leaf coverage-lag drives, storage-usage polls, tombstone compaction and empty-leaf reclaim, and admitting new shard-healing folds and new hot-shard splits. Foreground reads, writes, activations and their replays, saga terminals, raising any hold, deactivation durability, operator-initiated operations and replication shipping are never deferred, and shedding never lifts or reinterprets a pin. The target resumes after [`EstateLoadSheddingRecoveryWindow`](#estateloadsheddingrecoverywindow) with no trip and releases deferred work in paced batches, never all at once. Work deferred for [`EstateLoadSheddingMaxDeferral`](#estateloadsheddingmaxdeferral) runs anyway. Transitions and deferrals are reported on the `orleans.lattice.estate.*` instruments (see [Metrics](metrics.md#estate-load-shedding-sourced-from-the-estate-load-governor)).
+
+Set it to `false` to admit all background work always. This is a per-silo knob read from the default (unnamed) options when the silo starts; per-tree overrides do not apply, and a changed value takes effect on the next silo start.
+
+```csharp verify
+// Never defer background estate work on this silo.
+siloBuilder.ConfigureLattice(o => o.EstateLoadSheddingEnabled = false);
+```
+
+### `EstateLoadSheddingMaxDeferral`
+
+How long background estate work may be deferred by estate load shedding before it runs anyway (default: 15 minutes). Overdue work runs while its target still sheds, holding the target's single trickle token, oldest first, so at most one overdue item per target per silo runs at a time. This keeps WAL GC making progress under perpetual saturation; it does not promise GC keeps up with the write rate. A trickle token held for longer than this is presumed abandoned and reclaimed. Must be positive; options validation rejects zero and negative values. A per-silo knob read from the default (unnamed) options when the silo starts.
+
+```csharp verify
+// Let deferred background work wait at most five minutes.
+siloBuilder.ConfigureLattice(o => o.EstateLoadSheddingMaxDeferral = TimeSpan.FromMinutes(5));
+```
+
+### `EstateLoadSheddingRecoveryWindow`
+
+How long a shedding storage target must go without any tripped input before it starts to resume (default: 30 seconds). Shedding starts on the first trip but ends only after this clean window, so a storage account is not driven straight back into saturation as soon as it recovers. A resuming target then releases deferred work in paced batches - a small first batch per five-second window, doubling while demand exceeds it - and returns to normal after a window in which every caller fitted; any trip while resuming sheds again at once. Must be positive; options validation rejects zero and negative values. A per-silo knob read from the default (unnamed) options when the silo starts.
+
+```csharp verify
+// Require a full minute without a trip before a storage account resumes.
+siloBuilder.ConfigureLattice(o => o.EstateLoadSheddingRecoveryWindow = TimeSpan.FromMinutes(1));
+```
+
+### `EstateStorageStallThreshold`
+
+How long a single storage call must take to count as a stall on its storage target, one of the inputs that moves the target to estate load shedding (default: 10 seconds). Measured on foreground and background calls alike. Must be positive; options validation rejects zero and negative values. A per-silo knob read from the default (unnamed) options when the silo starts.
+
+```csharp verify
+// Treat any storage call of five seconds or more as a stall.
+siloBuilder.ConfigureLattice(o => o.EstateStorageStallThreshold = TimeSpan.FromSeconds(5));
 ```
 
 ### `ShedSnapshotOpensWhenSaturated`
