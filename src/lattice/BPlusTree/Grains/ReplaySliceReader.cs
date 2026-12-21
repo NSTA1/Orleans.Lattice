@@ -85,6 +85,7 @@ internal sealed class ReplaySliceReader
     private readonly TimeSpan _readDeadline;
     private readonly int? _stampedShard;
     private readonly StoragePressureTally? _pressure;
+    private readonly StorageCallKind _deadlineKind;
 
     private int _budget;
 
@@ -148,6 +149,15 @@ internal sealed class ReplaySliceReader
     /// one. The process-wide aggregate the replay governor reads is recorded
     /// either way.
     /// </param>
+    /// <param name="background">
+    /// Whether the reads serve background work - a starvation drive - rather
+    /// than a caller (epic #6907, item #6911). A read such a reader gives up at
+    /// <paramref name="readDeadline"/> is recorded as a failed
+    /// <see cref="StorageCallKind.Background"/> call, which estate load shedding
+    /// reads as a background stall outcome on the partition's account. Its
+    /// successful reads are foreground calls either way, so the latency the
+    /// replay governor and the foreground histogram see is unchanged.
+    /// </param>
     internal ReplaySliceReader(
         ILeafReplayCoordinatorGrain coordinator,
         string treeId,
@@ -157,7 +167,8 @@ internal sealed class ReplaySliceReader
         string? reader = null,
         TimeSpan readDeadline = default,
         int? stampedShard = null,
-        StoragePressureTally? pressure = null)
+        StoragePressureTally? pressure = null,
+        bool background = false)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(treeId);
@@ -169,6 +180,7 @@ internal sealed class ReplaySliceReader
         _reader = reader;
         _stampedShard = stampedShard;
         _pressure = pressure;
+        _deadlineKind = background ? StorageCallKind.Background : StorageCallKind.Foreground;
         _readDeadline = readDeadline > TimeSpan.Zero ? readDeadline : Timeout.InfiniteTimeSpan;
         // Clamp rather than throw, and do not "tidy" this into agreement with
         // the validator. The two guards sit on the same value at seams where
@@ -333,8 +345,9 @@ internal sealed class ReplaySliceReader
             {
                 // The read did not answer within its deadline: a storage
                 // failure on the partition's target, and a stall when the
-                // deadline is at or above the stall threshold.
-                _pressure?.RecordSince(StorageCallKind.Foreground, readStarted, failed: true);
+                // deadline is at or above the stall threshold. A drive's read
+                // is background work (#6911).
+                _pressure?.RecordSince(_deadlineKind, readStarted, failed: true);
                 throw new ReplaySliceReadDeadlineExceededException(_treeId, _partition, fromExclusive, _readDeadline);
             }
             catch (Exception ex) when (_budget > 1 && BPlusLeafGrain.IsReadMemoryPressure(ex))

@@ -134,6 +134,13 @@ public static class LatticeServiceCollectionExtensions
         builder.Services.TryAddSingleton<IEstateLoadGate>(static sp => sp.GetRequiredService<EstateLoadGovernor>());
         builder.Services.TryAddSingleton<IEstateLoadInput>(static sp => sp.GetRequiredService<EstateLoadGovernor>());
         EstateLoadGovernor.EnsureInstrumentsRegistered();
+        // Per-silo estate load inputs (epic #6907, item #6911): every 5 s window
+        // the evaluator judges each storage target's recorded pressure, and the
+        // WAL partitions whose own acute saturation input crossed (noted by the
+        // saturation sampler into the ledger), and reports each target to the
+        // governor. Inert when estate load shedding is disabled.
+        builder.Services.TryAddSingleton<BPlusTree.Grains.WalAcutePartitionLedger>();
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EstateLoadInputEvaluator>());
         builder.Services.TryAddSingleton<BPlusTree.Grains.RowlessLeafQuarantine>();
         builder.Services.AddOptions<Operations.LatticeOperationOptions>();
         builder.Services.TryAddSingleton<Operations.ILatticeOperationSiloLiveness, Operations.ClusterMembershipOperationSiloLiveness>();
