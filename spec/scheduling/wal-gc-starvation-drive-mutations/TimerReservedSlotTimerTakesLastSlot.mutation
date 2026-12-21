@@ -6,8 +6,8 @@ PERTURBS: TimerDispatchDrive
 BOUNDS: LeafCount = 2
 
 --- FIND
-    /\ IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer")
+        IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer") /\ (overdueTimer \/ ~shedding)
 --- REPLACE
 \* MUTATION: timer steals the reserved sweep slot.
-    /\ IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("sweep")
+        IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("sweep") /\ (overdueTimer \/ ~shedding)
 --- END

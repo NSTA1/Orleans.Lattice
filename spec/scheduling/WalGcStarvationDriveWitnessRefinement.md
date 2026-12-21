@@ -11,7 +11,9 @@ competes for the activation turn. It runs at a deliberately small bound so it
 completes in seconds. It checks the original TurnNotHeldAcrossDrive obligation
 directly, and checks that every behaviour projects to a behaviour of the core
 by dropping the stall and call fields. See the core's
-[refinement note](WalGcStarvationDriveRefinement.md) for the shared protocol.
+[refinement note](WalGcStarvationDriveRefinement.md) for the shared protocol,
+including the estate load gate (#6907) that both modules share and that this
+module's configuration lets flap.
 
 ## Variable mapping
 
@@ -30,21 +32,25 @@ by dropping the stall and call fields. See the core's
 | `deleted` | Registry deletion prevents a new sweep reactivation. | `LatticeWalGcScheduler.TryReactivateBlockedLeafAsync`. |
 | `timely` | Explicit earned-prefix-and-banking premise, fixed for the execution. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`. |
 | `admitted` | Ghost admission history projected onto the initial floor holder. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. |
+| `shedding` | The estate load gate's verdict for the storage target of the pass's census, WAL partitions and drives, one target here; it may stay on forever or flap. | `IEstateLoadGate.TryAdmit`, `IEstateLoadGate.GetState`, `IEstateLoadGate.IsAnyTargetShedding`, `EstateLoadTargetMachine`. |
+| `overdue` | The due pass has been deferred for `EstateLoadSheddingMaxDeferral`, so the gate answers `Overdue`. The gate stamps the first deferral, the scheduler passes the stamp back on every re-check, and only collecting the tree clears it. | `IEstateLoadGate.TryAdmit`, `EstateAdmission.DeferredSince`, `LatticeWalGcScheduler.TryAdmitPass`. |
 
 ## Action mapping
 
 | Spec action | Protocol step | Code counterpart | Detector |
 |-------------|---------------|------------------|----------|
-| `GcPass` | Deliver the next eligible frozen-rank sweep attempt; policy may refuse. | `ShareBoundedTouchRunner.RunAsync`, `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `LatticeWalGcSchedulerCadenceTests.A_pass_with_one_free_replay_slot_spends_it_on_the_floor_holder_not_a_leaf_above_it`, `LatticeWalGcSchedulerCadenceTests.A_pass_re_drives_a_refused_floor_holder_once_a_sibling_frees_the_slot_instead_of_leaving_it_to_a_later_pass`. |
-| `PassRearm` | Finish the drained pass and admit a later cadence/backoff episode; preserve non-exhausted budget debt. | `LatticeWalGcScheduler.ObserveAndHealBlockedTreeAsync`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_refunds_admission_refusals_after_a_prior_completed_drive`. |
+| `GcPass` | Deliver the next eligible frozen-rank sweep attempt; policy may refuse. While the target sheds, fan-out and the GC share are one slot. | `ShareBoundedTouchRunner.RunAsync`, `BPlusLeafGrain.TryAcquireStarvationReplayPermit`, `BPlusLeafGrain.StarvationReplayShare`, `BPlusLeafGrain.SweepStarvationShare`, `LatticeWalGcScheduler.ObserveAndHealBlockedTreeAsync`. | Yes: `LatticeWalGcSchedulerCadenceTests.A_pass_with_one_free_replay_slot_spends_it_on_the_floor_holder_not_a_leaf_above_it`, `LatticeWalGcSchedulerCadenceTests.A_pass_re_drives_a_refused_floor_holder_once_a_sibling_frees_the_slot_instead_of_leaving_it_to_a_later_pass`, `LatticeWalGcSchedulerCadenceTests.Reactivation_fan_out_is_one_while_a_target_of_the_drives_sheds`. |
+| `PassRearm` | Finish the drained pass and admit a later cadence/backoff episode; preserve non-exhausted budget debt. While the target sheds, the next pass waits until its deferral is overdue. | `LatticeWalGcScheduler.ObserveAndHealBlockedTreeAsync`, `LatticeWalGcScheduler.TryAdmitPass`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_refunds_admission_refusals_after_a_prior_completed_drive`, `LatticeWalGcSchedulerCadenceTests.A_shedding_census_target_defers_the_pass_and_an_overdue_one_runs`. |
 | `TimerTick` | Check a live frozen checkpoint against the WAL head and invalidate the refresh witness at each threshold. | `BPlusLeafGrain.OnCoverageLagTimerTickAsync`, `BPlusLeafGrain.OnCheckpointStallFastTickAsync`, `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_caught_up_leaf_never_requests_a_replay_permit`, `BPlusLeafGrainTests.Coverage_stall_timer_refreshes_its_phase_on_every_refused_or_deferred_opportunity`, `BPlusLeafGrainTests.Fast_stall_check_never_drives_a_leaf_the_local_timeline_shows_caught_up`. |
-| `TimerDispatchDrive` | Deliver the interleaving one-shot callback, not a drive awaited by the timer turn. | `BPlusLeafGrain.DispatchTimerDriveAsync`. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`. |
+| `TimerDispatchDrive` | Deliver the interleaving one-shot callback, not a drive awaited by the timer turn. While the target sheds, a drive that is not overdue yields as it does to queued replays, and an overdue one is still held to the one-slot GC share. | `BPlusLeafGrain.DispatchTimerDriveAsync`, `BPlusLeafGrain.TryAdmitCoverageLagDrive`, `BPlusLeafGrain.YieldCoverageLagDriveToShedding`. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`, `BPlusLeafGrainTests.A_shed_catch_up_drive_takes_no_permit_makes_no_storage_call_and_stays_owed_and_resident`, `BPlusLeafGrainTests.An_overdue_drive_runs_returns_its_trickle_tokens_and_ends_its_deferral`. |
 | `DriveOpportunity` | Consume one budget opportunity, optionally bank one earned offset, and return capacity at the bound. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, `BPlusLeafGrain.ReleaseStarvationReplayPermit`. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_releases_its_replay_permit_while_the_slice_read_is_still_parked`, `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_advances_the_checkpoint_of_a_leaf_that_is_already_resident`. |
 | `ReArm` | Refresh the phase for this opportunity, including refused/deferred work. | `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_refreshes_its_phase_on_every_refused_or_deferred_opportunity`. |
 | `RefusalWindowTick` | An elapsed refusal window ends conditional timer yielding. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `StarvationReplayAdmissionTests.A_single_slot_share_stops_yielding_once_the_sweep_refusal_is_older_than_the_window`. |
 | `ColdReturn` | Ordinary holder returns physical capacity without changing GC reservations. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `WalGcStarvationDriveCoyoteTests.Sweep_timer_and_cold_returns_preserve_reservations_and_conditional_headroom`. |
 | `WalAppend` | Later WAL work makes a previously caught-up checkpoint eligible again. | `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_caught_up_leaf_never_requests_a_replay_permit`. |
 | `DeleteTree` | Deletion invalidates future reactivation, without rewinding durable pins. | `LatticeWalGcScheduler.TryReactivateBlockedLeafAsync`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_does_not_reactivate_a_blocked_leaf_of_a_deleted_tree`. |
+| `SheddingChange` | The load gate's verdict for the target changes: a tripped window enters shedding, and a clean recovery window followed by a paced release leaves it; a trip while resuming sheds again. | `IEstateLoadInput.ReportTrip`, `EstateLoadTargetMachine`, `EstateLoadGovernor`. | Yes: `EstateLoadTargetMachineTests.Trip_from_normal_enters_shedding_at_once_with_its_cause_and_evidence`, `EstateLoadTargetMachineTests.Shedding_stays_until_the_recovery_window_has_passed_clean_then_resumes`, `EstateLoadTargetMachineTests.A_window_in_which_every_caller_fit_releases_to_normal_with_the_episode_counts`, `EstateLoadTargetMachineTests.A_trip_while_resuming_returns_to_shedding_and_resets_the_release`. |
+| `DeferralExpires` | A due pass the gate deferred reaches `EstateLoadSheddingMaxDeferral` and is answered `Overdue`; its age survives a recovery and a new episode, and the scheduler re-asks often enough to keep its oldest-first place. | `IEstateLoadGate.TryAdmit`, `LatticeWalGcScheduler.TryAdmitPass`. | Yes: `LatticeWalGcSchedulerCadenceTests.A_deferral_keeps_its_stamp_through_a_recovery_and_a_new_episode_and_runs_overdue_at_max_deferral`, `LatticeWalGcSchedulerCadenceTests.Overdue_passes_take_the_census_trickle_token_oldest_first_whatever_the_registry_order`, `EstateLoadGovernorTests.Work_deferred_for_the_maximum_runs_overdue_on_the_trickle_token`. |
 | `CallArrive` | Queue a foreground call independently of parked background storage. | `BPlusLeafGrain.DispatchTimerDriveAsync`. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`. |
 | `CallServe` | Service the queued call when the timer turn has returned. | `BPlusLeafGrain.DispatchTimerDriveAsync`. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`. |
 | `Stutter` | No protocol step. | No production counterpart. | Not applicable. |
@@ -85,6 +91,10 @@ experiment for the relocated obligation. The CoreStepRefined experiments each
 break one action of this module so that it no longer projects to a core step;
 CoreInitRefinedRefusalWindowOpen starts in a state the core does not admit;
 CoreFairnessRefinedReArmUnfair removes a fairness condition the core requires.
+CoreStepRefinedSheddingChangeExpiresDeferral and
+CoreStepRefinedDeferralExpiryEndsShedding perturb the load gate's two
+environment actions (#6916) so that one step changes both the verdict and the
+deferral age, which no core step does.
 
 ## Detectors
 
@@ -115,7 +125,8 @@ parametric argument remain qualified below.
 ## Deliberate abstraction gaps
 
 - **Checked only at a small bound.** TLC checks the refinement only at this
-  module's small bound (`LeafCount = 1`, `Ceiling = 1`, `StallTicks = 1`). That
+  module's small bound (`LeafCount = 1`, `Ceiling = 1`, `StallTicks = 1`, with a
+  flapping load-gate verdict). That
   run does not range over two-leaf rank, running or credit states, or over the
   core's `Ceiling = 4`, and is supporting evidence only. A larger refinement
   instance was measured outside CI and did not finish within the twenty-minute

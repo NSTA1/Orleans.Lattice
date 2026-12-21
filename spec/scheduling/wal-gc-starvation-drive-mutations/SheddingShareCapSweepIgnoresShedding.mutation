@@ -1,0 +1,13 @@
+MODULE: SheddingShareCapSweepIgnoresShedding
+TARGET: SheddingShareCap
+CLASS: Action
+SUMMARY: a sweep touch sizes the GC share as if its target were not shedding
+PERTURBS: GcPass
+BOUNDS: LeafCount = 2
+
+--- FIND
+        IF CanAdmit("sweep") THEN DriveStart(l, "sweep") ELSE DriveRefused(l, "sweep")
+--- REPLACE
+\* MUTATION: the share is not capped at the sweep's reserved slot while shedding.
+        IF free > 0 /\ Cardinality(Running) < Share THEN DriveStart(l, "sweep") ELSE DriveRefused(l, "sweep")
+--- END

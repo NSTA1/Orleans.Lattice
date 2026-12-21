@@ -1,0 +1,13 @@
+MODULE: ClassPriorityShareUncappedWhileShedding
+TARGET: ClassPriority
+CLASS: Action
+SUMMARY: a drive probe keeps the full GC share while its storage target sheds
+PERTURBS: DriveAdmission
+BOUNDS: Ceiling = 4, Shedding = TRUE
+
+--- FIND
+           share == IF Shedding THEN 1 ELSE normal
+--- REPLACE
+\* MUTATION: shedding no longer caps the GC share at the sweep's reserved slot.
+           share == normal
+--- END

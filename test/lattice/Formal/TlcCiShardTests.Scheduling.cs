@@ -85,8 +85,8 @@ public sealed partial class TlcCiShardTests
             .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
         var expectedCounts = new Dictionary<string, int>(StringComparer.Ordinal)
         {
-            [TlcCiShard.Scheduling] = 135,
-            [SchedulingWorkloadBCategory] = 93,
+            [TlcCiShard.Scheduling] = 137,
+            [SchedulingWorkloadBCategory] = 102,
             [ReplayTwoPartitionsCategory] = 1,
             [ShippingCategory] = 27,
             [ShippingVariantsCategory] = 1,
@@ -94,7 +94,7 @@ public sealed partial class TlcCiShardTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(cases, Has.Length.EqualTo(257), "twelve-module source boundary; not a thirteen-module census");
+            Assert.That(cases, Has.Length.EqualTo(268), "twelve-module source boundary; not a thirteen-module census");
             Assert.That(counts, Is.EquivalentTo(expectedCounts));
             foreach (var data in cases)
                 Assert.That(Categories(data), Has.Exactly(1).Items, string.Join(", ", data.Arguments));

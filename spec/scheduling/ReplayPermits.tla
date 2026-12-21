@@ -5,7 +5,11 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Requests, Partitions, Ceiling, DepthPerPermit, GapLen, Slice,
-          HoldBudget, RequestBudget, ServiceWithheld
+          HoldBudget, RequestBudget, ServiceWithheld, GovernorWithheld, Shedding
+\* GovernorWithheld is the storage-pressure governor's part of the non-memory
+\* withheld baseline; Shedding is the estate load gate's verdict for the GC
+\* drives' storage target, fixed for a behaviour (#6907).
+ASSUME GovernorWithheld \in 0..ServiceWithheld /\ Shedding \in BOOLEAN
 VARIABLES holders, free, withheld, queue, status, role, observed,
           pressure, pressurePhase, drain, hung, holdLeft, deadline,
           frontier, banked, checkpoint, holes, ledger, opportunity, arrivalsClosed, dispatchEpoch,
@@ -22,6 +26,12 @@ Members(q) == {q[i] : i \in 1..Len(q)}
 Remove(q, r) == SelectSeq(q, LAMBDA x : x # r)
 Circulating == Ceiling - withheld
 DriveHolders == {r \in holders : role[r] = "Drive"}
+\* The GC drive share (#6914). While its storage target sheds it is one slot,
+\* the sweep's reserved slot. Otherwise it is half the permits that circulate
+\* without the governor's withholding, less that withholding, so the governor's
+\* permits come out of the GC share before the foreground's; never below one.
+GcShare == IF Shedding THEN 1
+           ELSE Max(1, (Ceiling - (withheld - GovernorWithheld)) \div 2 - GovernorWithheld)
 Bound(c) == IF c = "Bulk"
             THEN Max(1, DepthPerPermit * Circulating - Circulating)
             ELSE DepthPerPermit * Circulating
@@ -116,7 +126,7 @@ ClassPriority == [][
     /\ \A r \in Requests :
         (status[r] = "pending" /\ role[r] = "Drive" /\ status'[r] \in {"holding", "refused"}) =>
             ((status'[r] = "holding") =
-                (free > 0 /\ queue = <<>> /\ Cardinality(DriveHolders) < Max(1, Circulating \div 2)))
+                (free > 0 /\ queue = <<>> /\ Cardinality(DriveHolders) < GcShare))
 ]_vars
 \* The actual class guarantee is admission headroom, not six fair queues.
 PriorityReservation ==
@@ -300,7 +310,9 @@ CapacityOpportunity ==
 DriveAdmission(r) ==
     /\ status[r] = "pending" /\ role[r] = "Drive"
     \* G1: the non-queuing drive probe never takes a permit while a waiter is parked.
-    /\ LET accepted == free > 0 /\ queue = <<>> /\ Cardinality(DriveHolders) < Max(1, Circulating \div 2)
+    /\ LET normal == Max(1, (Ceiling - (withheld - GovernorWithheld)) \div 2 - GovernorWithheld)
+           share == IF Shedding THEN 1 ELSE normal
+           accepted == free > 0 /\ queue = <<>> /\ Cardinality(DriveHolders) < share
        IN /\ status' = [status EXCEPT ![r] = IF accepted THEN "holding" ELSE "refused"]
           /\ holders' = IF accepted THEN holders \cup {r} ELSE holders
           /\ free' = IF accepted THEN free - 1 ELSE free

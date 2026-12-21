@@ -1,0 +1,12 @@
+MODULE: FloorHolderEventuallyDrivenDeferralAgeOnlyWhileHealthy
+TARGET: FloorHolderEventuallyDriven
+CLASS: Temporal
+SUMMARY: the deferral age accrues only while the target is healthy, so it never expires under shedding
+PERTURBS: DeferralExpires
+
+--- FIND
+    /\ shedding /\ ~overdue
+--- REPLACE
+\* MUTATION: age the deferral from the last healthy reading, not from the first deferral.
+    /\ ~shedding /\ ~overdue
+--- END

@@ -575,6 +575,16 @@ from this specification.**
   alone, and the model shows the intent rule closes the double loss of the row and
   its record without it.
   Production symbols: `ILeafRowRecordGrain`.
+- **Estate load shedding defers trims (#6907).** While a storage target sheds,
+  the GC scheduler defers a pass whose census target sheds, and a pass skips the
+  head reads, scans and trims of every partition whose WAL target sheds, keeping
+  its trim floor as a failed head read does. A skipped or deferred `GcTrim` is a
+  step not taken, and a deferred census is never read as an empty one, so no new
+  trim appears and every safety property is unchanged. `GcTrim`'s weak fairness
+  now also assumes bounded deferral, which the overdue rule supplies and
+  WalGcStarvationDrive checks (see its
+  [refinement](../scheduling/WalGcStarvationDriveRefinement.md#estate-load-shedding)).
+  Production symbols: `IWalGcPartitionAdmission.MayCollect`, `LatticeWalGcScheduler.TryAdmitPass`.
 - **Shard moves.** Specified in `WalMove.tla`, not here.
   No production symbol: the behaviour is `WalMove`'s, mapped in that module's
   own refinement note.
