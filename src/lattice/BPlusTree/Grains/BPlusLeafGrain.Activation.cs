@@ -3102,10 +3102,15 @@ internal sealed partial class BPlusLeafGrain
     /// together - do not come back together. A drive that is admitted resets it.
     /// </para>
     /// </summary>
-    private async Task DriveStarvedCheckpointFromTimerAsync(int partitionCount, bool cutFirst = false)
+    private async Task DriveStarvedCheckpointFromTimerAsync(int partitionCount, string arm, bool cutFirst = false)
     {
         // #5851, N1: a drive that never ran its replay re-arms the reported-bound catch-up.
         var replayed = false;
+
+        // #5941: which arm's drives read the WAL, and what their cuts found, for the benchmark census.
+        var armCensus = AwaitDiagnostics.Enabled ? TimerDriveArmCensusName(arm) : null;
+        var slicesBefore = _replaySlicesRead;
+        var entriesBefore = _replaySliceEntries;
         try
         {
             if (IsProjectionStaleDriveLatched(partitionCount))
@@ -3187,6 +3192,11 @@ internal sealed partial class BPlusLeafGrain
                 }
 
                 CountDriveCut(cut);
+                if (armCensus is not null)
+                {
+                    AwaitDiagnostics.Count(string.Concat(armCensus, ".cut.", cut.ToString()));
+                }
+
                 if (cutStarted != 0L)
                 {
                     AwaitDiagnostics.Add(string.Concat("leaf.drive.ms.cut.", cut.ToString()), (long)Stopwatch.GetElapsedTime(cutStarted).TotalMilliseconds);
@@ -3269,8 +3279,18 @@ internal sealed partial class BPlusLeafGrain
             {
                 ReArmReportedBoundCatchUp();
             }
+
+            if (armCensus is not null)
+            {
+                AwaitDiagnostics.Add(string.Concat(armCensus, ".slices"), _replaySlicesRead - slicesBefore);
+                AwaitDiagnostics.Add(string.Concat(armCensus, ".slice-entries"), _replaySliceEntries - entriesBefore);
+            }
         }
     }
+
+    /// <summary>The census prefix of a coverage-lag timer drive's arm label, <c>leaf.drive.arm.&lt;arm&gt;</c> (#5941).</summary>
+    private static string TimerDriveArmCensusName(string arm) =>
+        string.Concat("leaf.drive.arm.", arm.StartsWith("arm=", StringComparison.Ordinal) ? arm.AsSpan(4) : arm.AsSpan());
 
     /// <summary>
     /// The one-shot interleaving timer carrying a coverage-lag starvation drive
@@ -3352,7 +3372,7 @@ internal sealed partial class BPlusLeafGrain
             _interleavedTimerDrive = null;
             using (AwaitDiagnostics.Begin("leaf.timer.coverage-lag", context.GrainId, arm))
             {
-                await DriveStarvedCheckpointFromTimerAsync(partitionCount, cutFirst);
+                await DriveStarvedCheckpointFromTimerAsync(partitionCount, arm, cutFirst);
             }
         }
     }
@@ -3363,7 +3383,7 @@ internal sealed partial class BPlusLeafGrain
         {
             using (AwaitDiagnostics.Begin("leaf.timer.coverage-lag.interleaved", context.GrainId, arm))
             {
-                await DriveStarvedCheckpointFromTimerAsync(partitionCount, cutFirst);
+                await DriveStarvedCheckpointFromTimerAsync(partitionCount, arm, cutFirst);
             }
         }
         finally
