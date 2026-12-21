@@ -119,6 +119,15 @@ public static class LatticeServiceCollectionExtensions
         // account behind a WAL partition or the grain-state provider, so estate
         // load shedding can scope pressure and deferral per account.
         builder.Services.TryAddSingleton<StorageTargetResolver>();
+        // Per-silo estate load governor (epic #6907): decides, per storage
+        // target, whether background estate work may run now (the gate), and
+        // takes the per-target storage-pressure verdicts (the input). One
+        // instance serves both seams. Its instruments are registered here so the
+        // deferred-work series are zero-primed from silo build.
+        builder.Services.TryAddSingleton<EstateLoadGovernor>();
+        builder.Services.TryAddSingleton<IEstateLoadGate>(static sp => sp.GetRequiredService<EstateLoadGovernor>());
+        builder.Services.TryAddSingleton<IEstateLoadInput>(static sp => sp.GetRequiredService<EstateLoadGovernor>());
+        EstateLoadGovernor.EnsureInstrumentsRegistered();
         builder.Services.TryAddSingleton<BPlusTree.Grains.RowlessLeafQuarantine>();
         builder.Services.AddOptions<Operations.LatticeOperationOptions>();
         builder.Services.TryAddSingleton<Operations.ILatticeOperationSiloLiveness, Operations.ClusterMembershipOperationSiloLiveness>();

@@ -1642,6 +1642,48 @@
       ]
     },
     {
+      "id": 84,
+      "title": "Estate load shedding - state and transitions per storage target (epic #6907)",
+      "description": "The estate load governor's state for each storage target that has tripped on a silo (orleans_lattice_estate_load_shedding_state: 0 normal, 1 shedding, 2 resuming), and its state transitions over the last five minutes (orleans_lattice_estate_load_shedding_transitions_total) by target, the state moved to, and cause. A target is a storage account (account:...) or a per-provider fallback (wal:..., grain-storage:...). It enters shedding on any tripped input (cause throttle, storage_stall, wal_saturation or background_stall): background estate work touching it is then deferred so foreground reads, writes and activations are not starved. It resumes once it has been clean for EstateLoadSheddingRecoveryWindow (cause recovered), releases deferred work in paced batches, and returns to normal (cause released) after a release window in which every caller fitted. The state gauge takes max by target across silos, since each silo judges its own targets. Neither series is zero-filled: a target has no series until it first trips on a silo, so this panel deliberately OMITS the 'or vector(0)' fallback.",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 1077 },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "STATE",
+          "expr": "max by (target) (orleans_lattice_estate_load_shedding_state{cluster=~\"$cluster\",instance=~\"$silo\"})",
+          "legendFormat": "{{target}} state"
+        },
+        {
+          "refId": "TRANSITIONS",
+          "expr": "sum by (target, state, cause) (increase(orleans_lattice_estate_load_shedding_transitions_total{cluster=~\"$cluster\",instance=~\"$silo\"}[5m]))",
+          "legendFormat": "{{target}} to {{state}} ({{cause}})"
+        }
+      ]
+    },
+    {
+      "id": 85,
+      "title": "Estate load shedding - deferred work and deferral age (epic #6907)",
+      "description": "Background estate work at the estate load gate by work kind and disposition (orleans_lattice_estate_deferred_work_total, rate), and the p95 time deferred work waited before it ran (orleans_lattice_estate_deferral_age_seconds). disposition=deferred counts an item once, when it is first deferred; resumed counts it when it later runs through a paced release or once its targets are normal; overdue counts it when it ran on its target's trickle token after EstateLoadSheddingMaxDeferral while the target still shed. deferred minus the other two is work still waiting. A deferral age near the maximum deferral with a rising overdue rate means a target is shedding perpetually: the trickle keeps WAL GC moving, but does not promise it keeps up with the write rate (read beside the WAL GC backlog). The deferred-work counter is zero-primed for every work kind and disposition at silo build, so a flat zero is a measured zero and this panel deliberately OMITS the 'or vector(0)' fallback.",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 1077 },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "DEFERRED",
+          "expr": "sum by (work, disposition) (rate(orleans_lattice_estate_deferred_work_total{cluster=~\"$cluster\",instance=~\"$silo\"}[5m]))",
+          "legendFormat": "{{work}} {{disposition}}/s"
+        },
+        {
+          "refId": "AGE",
+          "expr": "histogram_quantile(0.95, sum by (le, work) (rate(orleans_lattice_estate_deferral_age_seconds_bucket{cluster=~\"$cluster\",instance=~\"$silo\"}[5m])))",
+          "legendFormat": "{{work}} deferral age p95 (s)"
+        }
+      ]
+    },
+    {
       "id": 69,
       "title": "Leaf division fast path forfeited (rate)",
       "description": "Rate of leaf splits that could not place their pivot from the snapshot frame and fell back to the ordered key view (orleans_lattice_leaf_bisect_refusals_total), split by the refusal reason and by the cache surface that had already released the frame. What the fallback costs is decided by whether a frame is still attached at the refusal (issue #2856). reason=no_snapshot_attached is reported exactly when no frame is attached, so every row is already resident and the fallback materialises nothing: with detach_seam=none no frame was ever attached (a leaf replayed from the WAL); with any other detach_seam a frame WAS attached and the named surface had already materialised or discarded it, earlier and typically on the read path - the cost was paid there, not by the split. reason=too_few_rows also refuses with a frame still attached, but that frame holds fewer than two rows, so the fallback materialises at most one row from it. reason=frame_key_unreadable and reason=no_key_sorts_below_pivot are the expensive refusals: a frame is still attached, so the fallback itself materialises the whole remainder of the leaf and detaches the frame, resident and unsheddable for the life of the activation - on precisely the oversized leaf that can least afford the allocation. Any sustained non-zero rate carrying a detach_seam other than 'none' is operator-actionable and names the read-path seam that forfeited the frame; any non-zero rate of the two expensive reasons is a division paying for the whole leaf. Since issue #5607 the pivot is placed at the median of the whole leaf (the union of the frame's unhydrated rows and the resident rows, walked in key order), so removing hydrated rows can no longer produce reason=no_key_sorts_below_pivot: it is reachable only when the cache's row accounting disagrees with the rows it actually holds, and any non-zero rate of it is an anomaly signal rather than a routine cost.",
