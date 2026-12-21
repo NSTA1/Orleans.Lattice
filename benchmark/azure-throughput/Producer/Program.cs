@@ -532,8 +532,6 @@ static async Task RunOrleansClientProducerAsync(string[] args)
             {
                 estateProbe = new BenchEstateProbe(estate, EstateLattice, Console.WriteLine);
             }
-
-            Console.WriteLine($"[producer] estate-measure utc={DateTime.UtcNow:O}");
         }
 
         var generator = CreateChannelGenerator(vehicleCount, readKeySpace);
@@ -544,6 +542,9 @@ static async Task RunOrleansClientProducerAsync(string[] args)
             new NoOpBenchSaturationGate(),
             logger);
         using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // Brackets the measured window (the estate scenario cuts silo-side storage
+        // and counter series to it, #6917).
+        Console.WriteLine($"[producer] measure-start utc={DateTime.UtcNow:O}");
         var probeTask = estateProbe?.RunAsync(probeCts.Token) ?? Task.CompletedTask;
         try
         {
@@ -554,11 +555,7 @@ static async Task RunOrleansClientProducerAsync(string[] args)
         {
             probeCts.Cancel();
             await probeTask.ConfigureAwait(false);
-            if (estate.Enabled)
-            {
-                Console.WriteLine($"[producer] estate-measure-end utc={DateTime.UtcNow:O}");
-            }
-
+            Console.WriteLine($"[producer] measure-end utc={DateTime.UtcNow:O}");
             estateProbe?.ReportFinal();
         }
     }

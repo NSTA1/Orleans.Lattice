@@ -174,14 +174,14 @@ $counterMeasured = @{}
 $censusTotals = @{}
 $siloFaults = [ordered]@{ shardActivationTimeout = 0; walFlushTimeout = 0; saturated = 0 }
 
-# The estate scenario brackets its measured window with utc stamps; storage
-# windows and counter deltas are cut to it. Without them the whole run counts.
+# The producer brackets the measured window with utc stamps; storage windows
+# and counter deltas are cut to it. Without them the whole run counts.
 function Get-ProducerUtc([string] $pattern) {
 	$line = $producer | Where-Object { $_ -match $pattern } | Select-Object -Last 1
 	if ($line -and $line -match 'utc=(\S+)') { [DateTime]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } else { $null }
 }
-$measureStart = Get-ProducerUtc '\] estate-measure utc='
-$measureEnd = Get-ProducerUtc '\] estate-measure-end utc='
+$measureStart = Get-ProducerUtc '\] measure-start utc='
+$measureEnd = Get-ProducerUtc '\] measure-end utc='
 function ConvertFrom-Utc([string] $s) { [DateTime]::Parse($s, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
 
 foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
