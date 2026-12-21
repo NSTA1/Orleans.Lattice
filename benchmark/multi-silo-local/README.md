@@ -86,7 +86,7 @@ before the measured window (WAL GC passes, storage-usage polls, leaf coverage-la
 drives and compaction then work on them). `-EstateProbeRate` adds cold point reads
 and writes against those trees while the normal workload runs. With
 `BENCH_ESTATE_MAINTENANCE=off` on the silos the same estate runs with no background
-maintenance, which is the control arm. `BENCH_STORAGE_CENSUS_SEC`,
+maintenance, which is the control arm, and `BENCH_ESTATE_LOAD_SHEDDING=0` / `1` sets the estate load-shedding A/B variable (epic #6907). `BENCH_STORAGE_CENSUS_SEC`,
 `BENCH_METRICS_DUMP_SEC` and `LATTICE_BENCH_AWAIT_DIAG_MS` attribute the storage
 traffic by account, operation and source. Keep the foreground below what the rig
 completes without an estate (the `base` arm should complete its whole offer), so

@@ -43,4 +43,31 @@ public class LatticeCounterDumpReporterTests
                 "only the lattice meter is collected");
         });
     }
+
+    [Test]
+    public void Histograms_keep_their_sum_and_maximum_and_estate_tags_split_a_series()
+    {
+        // #6917: the deferral age is read as a mean and a maximum per work kind,
+        // and estate transitions per target and state.
+        var reporter = new LatticeCounterDumpReporter(dumpSec: 1);
+        using var listener = reporter.CreateListener();
+        listener.Start();
+
+        using var lattice = new Meter($"orleans.lattice.dumptest.{Guid.NewGuid():N}");
+        var age = lattice.CreateHistogram<double>("deferral_age");
+        var transitions = lattice.CreateCounter<long>("transitions");
+
+        age.Record(30, Tag("work", "wal_gc_pass"));
+        age.Record(910, Tag("work", "wal_gc_pass"));
+        transitions.Add(1, Tag("state", "shedding"), Tag("cause", "storage_stall"), Tag("target", "account:w0"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reporter.Totals["deferral_age|work=wal_gc_pass"], Is.EqualTo(2));
+            Assert.That(reporter.HistogramSummary("deferral_age|work=wal_gc_pass"), Is.EqualTo((940d, 910d)));
+            Assert.That(reporter.Totals["transitions|state=shedding|cause=storage_stall|target=account:w0"], Is.EqualTo(1));
+            Assert.That(reporter.HistogramSummary("transitions|state=shedding|cause=storage_stall|target=account:w0"), Is.Null,
+                "a counter has no histogram summary");
+        });
+    }
 }

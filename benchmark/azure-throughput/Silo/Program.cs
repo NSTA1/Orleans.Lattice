@@ -153,6 +153,9 @@
 //                           background maintenance cadences (#6917); unset
 //                           keeps each library default, 0 disables one, and
 //                           BENCH_ESTATE_MAINTENANCE=off disables them all.
+//   BENCH_ESTATE_LOAD_SHEDDING
+//                           1/0 sets LatticeOptions.EstateLoadSheddingEnabled
+//                           (epic #6907); unset keeps the library default (on).
 //   BENCH_PHASEA_REPORT_SEC stdout cadence for the Phase A diagnostic
 //                           reporter (default 10). Set to 0 to disable
 //                           the reporter entirely. Emits one
@@ -637,6 +640,10 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Logging.AddFilter("Orleans.Lattice.Storage.AzureTable", LogLevel.Information);
 builder.Logging.AddFilter("Orleans.Runtime.Catalog", LogLevel.Information);
 builder.Logging.AddFilter("Orleans.Runtime.ActivationData", LogLevel.Information);
+// #6917: the estate load governor logs entry to shedding at Warning but its
+// release and end-of-episode lines (with each episode's deferred, overdue and
+// resumed counts) at Information.
+builder.Logging.AddFilter("Orleans.Lattice.EstateLoadGovernor", LogLevel.Information);
 // Suppress two categories that emit a Warning per in-flight grain call
 // during the post-FINAL drain window (the host is stopping, activations
 // are being destroyed, the placement directory has been torn down). The
@@ -961,6 +968,21 @@ builder.UseOrleans(silo =>
     // Each knob left unset keeps the library default. BENCH_ESTATE_MAINTENANCE=off
     // turns every one of them off, the control arm of a competition A/B: the
     // same estate and foreground with no background maintenance at all.
+    // BENCH_ESTATE_LOAD_SHEDDING=0|1 sets LatticeOptions.EstateLoadSheddingEnabled
+    // (epic #6907; unset keeps the library default, on), the A/B variable of E1.
+    var estateLoadSheddingRaw = (Environment.GetEnvironmentVariable("BENCH_ESTATE_LOAD_SHEDDING") ?? string.Empty).Trim();
+    bool? estateLoadShedding = estateLoadSheddingRaw switch
+    {
+        "1" => true,
+        "0" => false,
+        _ when bool.TryParse(estateLoadSheddingRaw, out var parsed) => parsed,
+        _ => null,
+    };
+    if (estateLoadShedding is { } shedding)
+    {
+        silo.ConfigureLattice(o => o.EstateLoadSheddingEnabled = shedding);
+    }
+    Console.WriteLine($"[silo] estateLoadShedding={estateLoadShedding ?? LatticeOptions.DefaultEstateLoadSheddingEnabled} ({(estateLoadShedding is null ? "default" : "BENCH_ESTATE_LOAD_SHEDDING")})");
     var maintenanceOff = string.Equals(
         (Environment.GetEnvironmentVariable("BENCH_ESTATE_MAINTENANCE") ?? string.Empty).Trim(), "off", StringComparison.OrdinalIgnoreCase);
     static int? ReadOptionalSec(string name) =>

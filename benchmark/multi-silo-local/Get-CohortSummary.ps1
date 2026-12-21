@@ -26,7 +26,8 @@
 	  measured window when the producer bracketed it;
 	- counters: every [silo:metrics] counter matching -CounterPattern,
 	  summed across silos: its final total, and its growth inside the
-	  measured window ('measured');
+	  measured window ('measured'); a histogram (count) also carries the sum
+	  of its values inside the window ('measuredSum') and its run-wide 'max';
 	- census: the last [await-diag] census count per name, summed across silos;
 	- siloFaults: silo log lines naming an activation timeout, a WAL flush
 	  timeout or a saturation refusal, per kind.
@@ -38,7 +39,7 @@ param(
 	# [silo:metrics] counter keys (BENCH_METRICS_DUMP_SEC) reported under
 	# 'counters', summed across silos: background maintenance and activation
 	# health for the estate scenario (#6917).
-	[string] $CounterPattern = 'wal\.gc\.|storage\.usage|compaction|activation|replay\.permit|provider\.retry|provider\.phase2\.commit\.timeouts|snapshot|deactivation|starvation',
+	[string] $CounterPattern = 'estate\.|wal\.gc\.|storage\.usage|compaction|activation|replay\.permit|provider\.retry|provider\.phase2\.commit\.timeouts|snapshot|deactivation|starvation',
 	[string[]] $Instruments = @(
 		'set_many.duration', 'set_many.stage.duration',
 		'shard_root.set_many.local_apply.duration', 'shard_root.set_many.leaf_rpc.duration',
@@ -171,6 +172,8 @@ if ($estateBuild) {
 $storageRows = @{}
 $counterTotals = @{}
 $counterMeasured = @{}
+$histSum = @{}
+$histMax = @{}
 $censusTotals = @{}
 $siloFaults = [ordered]@{ shardActivationTimeout = 0; walFlushTimeout = 0; saturated = 0 }
 
@@ -188,6 +191,9 @@ foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
 	$lastCounter = @{}
 	$baseCounter = @{}
 	$endCounter = @{}
+	$lastHist = @{}
+	$baseHist = @{}
+	$endHist = @{}
 	$lastCensus = @{}
 	foreach ($line in Get-Content $log) {
 		if ($line.StartsWith('[silo:storage] ')) {
@@ -206,15 +212,17 @@ foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
 			continue
 		}
 		if ($line.StartsWith('[silo:metrics] ')) {
-			$m = [regex]::Match($line, '(?: utc=(\S+))? key=(\S+) total=([\d.]+)')
+			$m = [regex]::Match($line, '(?: utc=(\S+))? key=(\S+) total=([\d.]+)(?: sum=([\d.]+) max=([\d.]+))?')
 			if (-not $m.Success -or $m.Groups[2].Value -notmatch $CounterPattern) { continue }
 			$k = $m.Groups[2].Value
 			$v = [double]$m.Groups[3].Value
 			$lastCounter[$k] = $v
+			$h = if ($m.Groups[4].Success) { @([double]$m.Groups[4].Value, [double]$m.Groups[5].Value) } else { $null }
+			if ($h) { $lastHist[$k] = $h }
 			if ($m.Groups[1].Success) {
 				$utc = ConvertFrom-Utc $m.Groups[1].Value
-				if ($measureStart -and $utc -le $measureStart) { $baseCounter[$k] = $v }
-				if (-not $measureEnd -or $utc -le $measureEnd) { $endCounter[$k] = $v }
+				if ($measureStart -and $utc -le $measureStart) { $baseCounter[$k] = $v; if ($h) { $baseHist[$k] = $h } }
+				if (-not $measureEnd -or $utc -le $measureEnd) { $endCounter[$k] = $v; if ($h) { $endHist[$k] = $h } }
 			}
 			continue
 		}
@@ -232,6 +240,12 @@ foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
 		$atEnd = if ($endCounter.ContainsKey($k)) { $endCounter[$k] } else { $lastCounter[$k] }
 		$atStart = if ($baseCounter.ContainsKey($k)) { $baseCounter[$k] } else { 0 }
 		$counterMeasured[$k] = $(if ($counterMeasured.ContainsKey($k)) { $counterMeasured[$k] } else { 0 }) + ($atEnd - $atStart)
+		if ($lastHist.ContainsKey($k)) {
+			$hEnd = if ($endHist.ContainsKey($k)) { $endHist[$k] } else { $lastHist[$k] }
+			$hStart = if ($baseHist.ContainsKey($k)) { $baseHist[$k][0] } else { 0 }
+			$histSum[$k] = $(if ($histSum.ContainsKey($k)) { $histSum[$k] } else { 0 }) + ($hEnd[0] - $hStart)
+			$histMax[$k] = [Math]::Max($(if ($histMax.ContainsKey($k)) { $histMax[$k] } else { 0 }), $lastHist[$k][1])
+		}
 	}
 	foreach ($k in $lastCensus.Keys) { $censusTotals[$k] = $(if ($censusTotals.ContainsKey($k)) { $censusTotals[$k] } else { 0 }) + $lastCensus[$k] }
 }
@@ -242,7 +256,10 @@ $storage = foreach ($r in ($storageRows.Values | Sort-Object series)) {
 		p99Ms = $r.p99Ms; maxMs = $r.maxMs
 	}
 }
-$counters = foreach ($k in ($counterTotals.Keys | Sort-Object)) { [pscustomobject]@{ key = $k; total = $counterTotals[$k]; measured = $counterMeasured[$k] } }
+$counters = foreach ($k in ($counterTotals.Keys | Sort-Object)) {
+	# A histogram also carries its measured-window sum and its run-wide maximum.
+	[pscustomobject]@{ key = $k; total = $counterTotals[$k]; measured = $counterMeasured[$k]; measuredSum = $histSum[$k]; max = $histMax[$k] }
+}
 $census = foreach ($k in ($censusTotals.Keys | Sort-Object)) { [pscustomobject]@{ name = $k; count = $censusTotals[$k] } }
 
 [pscustomobject]@{
