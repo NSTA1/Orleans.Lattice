@@ -1821,7 +1821,12 @@ claimless view, and the leaf advances there by replay instead.
   unstamped watermark is passed. A close head is a target only when no close
   bearing on the leaf is deferred at any partition and no donor bound is pending: a
   deferred head is the arm's to resolve, never a replay's. The replay leaves the
-  checkpoint at its own contiguous read position, never at the target. A drive runs
+  checkpoint at its own contiguous read position, never at the target, and reads each
+  owed partition only to its target, never to the head, even when the drive's
+  consistent cut is not taken. It probes, classifies and reads nothing at a partition
+  that owes no catch-up: that partition is the stall drive's, and a read stopped at its
+  target is not stall progress, so the stall check still reaches it
+  ([#5941](https://github.com/NSTA1/Orleans.Lattice/issues/5941)). A drive runs
   once for each partition and target, again only when the target rises, and never
   on a write. A drive that is refused or deferred, or that otherwise does not run
   its replay, leaves the target owed for the next tick.
