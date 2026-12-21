@@ -11,12 +11,15 @@ namespace Orleans.Lattice.Storage.File;
 /// <c>(treeId, shardIndex)</c> write-ahead log. All public operations
 /// serialise through a per-shard async gate so a batch append (buffer +
 /// single write + fsync) is atomic with respect to concurrent reads,
-/// trims, and compaction. The on-disk representation is a segmented
+/// trims, and compaction. Compaction holds that gate only to snapshot the
+/// index and to swap the rewritten file in; the copy of the live payload
+/// between those two steps runs outside it, off the caller's thread (issue
+/// #6905). The on-disk representation is a segmented
 /// append-only log framed by <see cref="FileWalRecordFormat"/>; the
 /// in-memory index maps each live offset to the file position and length
 /// of its payload so reads seek directly to the bytes.
 /// </summary>
-internal sealed class FileWalShard : IDisposable
+internal sealed partial class FileWalShard : IDisposable
 {
     private readonly record struct IndexEntry(long Offset, long Position, int PayloadLength);
 
@@ -28,6 +31,12 @@ internal sealed class FileWalShard : IDisposable
     private readonly IWalReadPressureGovernor _governor;
     private readonly IFileWalFileSystem _fileSystem;
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    // Admits one compaction at a time. It is held for a whole rewrite, while
+    // _gate is held only for that rewrite's snapshot and swap (issue #6905).
+    // Not disposed: a compaction still copying when the shard is disposed
+    // releases it on its way out.
+    private readonly SemaphoreSlim _compactionSlot = new(1, 1);
 
     // Entries kept sorted ascending by offset. Out-of-order batch arrival
     // (LatticeOptions.WalMaxPendingBatches > 1) is handled by inserting at
@@ -764,7 +773,13 @@ internal sealed class FileWalShard : IDisposable
     /// </summary>
     internal long DeadEntries => _deadEntries;
 
-    /// <summary>Trims every entry with offset &lt;= <paramref name="throughOffsetInclusive"/>.</summary>
+    /// <summary>
+    /// Trims every entry with offset &lt;= <paramref name="throughOffsetInclusive"/>,
+    /// then evaluates the compaction policy. A compaction the policy admits has
+    /// replaced the log by the time the returned task completes, but its copy of
+    /// the live payload runs outside the gate and off the calling thread, so
+    /// appends and reads on this shard are served while it runs (issue #6905).
+    /// </summary>
     internal async Task TrimAsync(long throughOffsetInclusive, CancellationToken cancellationToken)
     {
         if (throughOffsetInclusive < 0L)
@@ -772,6 +787,8 @@ internal sealed class FileWalShard : IDisposable
             return;
         }
 
+        CompactionTrigger? admitted;
+        CompactionPass? pass = null;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -802,11 +819,23 @@ internal sealed class FileWalShard : IDisposable
                 _trimWatermark = throughOffsetInclusive;
             }
 
-            CompactIfNeeded();
+            admitted = EvaluateCompactionPolicy();
+            if (admitted is { } trigger)
+            {
+                pass = TryBeginCompaction(trigger);
+            }
         }
         finally
         {
             _gate.Release();
+        }
+
+        if (admitted is { } compaction)
+        {
+            // The trim is durable, so cancellation is no longer observed: it
+            // could only abandon the compaction the trim's own evaluation
+            // admitted, which ran to completion when it ran inline.
+            await CompactAsync(compaction, pass, CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -855,40 +884,67 @@ internal sealed class FileWalShard : IDisposable
     /// reached it, trading unbounded WAL growth for unbounded write
     /// amplification.
     /// </para>
+    /// <para>
+    /// A compaction it admits runs exactly as one admitted by
+    /// <see cref="TrimAsync"/> does: the returned task completes once the
+    /// rewritten log has replaced the old one, and the copy runs outside the
+    /// gate and off the calling thread.
+    /// </para>
     /// </summary>
     internal async Task EvaluateCompactionAsync(CancellationToken cancellationToken)
     {
+        CompactionTrigger? admitted;
+        CompactionPass? pass = null;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             EnsureLoaded();
-            CompactIfNeeded();
+            admitted = EvaluateCompactionPolicy();
+            if (admitted is { } trigger)
+            {
+                pass = TryBeginCompaction(trigger);
+            }
         }
         finally
         {
             _gate.Release();
+        }
+
+        if (admitted is { } compaction)
+        {
+            await CompactAsync(compaction, pass, cancellationToken).ConfigureAwait(false);
         }
     }
 
     /// <summary>
     /// Activation-time recovery. Forces a load (which rolls forward every
     /// committed batch and discards any torn/uncommitted tail) and then
-    /// reclaims trimmed on-disk space via compaction.
+    /// reclaims trimmed on-disk space via compaction. The returned task
+    /// completes once that compaction has replaced the log; appends and reads
+    /// on this shard are served while it copies.
     /// </summary>
     internal async Task ReconcileAsync(CancellationToken cancellationToken)
     {
+        var compact = false;
+        CompactionPass? pass = null;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             EnsureLoaded();
             if (_deadBytes > 0)
             {
-                Compact(CompactionTrigger.Reconcile);
+                compact = true;
+                pass = TryBeginCompaction(CompactionTrigger.Reconcile);
             }
         }
         finally
         {
             _gate.Release();
+        }
+
+        if (compact)
+        {
+            await CompactAsync(CompactionTrigger.Reconcile, pass, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -1269,23 +1325,37 @@ internal sealed class FileWalShard : IDisposable
         return buffer;
     }
 
-    private void CompactIfNeeded()
+    /// <summary>
+    /// Records the gate's inputs and applies the compaction policy to them,
+    /// returning the arm that admits a compaction or <see langword="null"/>
+    /// when none does. Called with the gate held, once per evaluation.
+    /// </summary>
+    private CompactionTrigger? EvaluateCompactionPolicy()
     {
         // Sampled before any arm is tested, so every evaluation is reported
         // whichever way it goes. That ordering is the point: an absent sample
         // now means the shard was never evaluated, which is a different fault
         // from a shard that is evaluated every sweep and correctly declines.
         RecordCompactionEvaluation();
+        return CompactionPolicyAdmits();
+    }
 
+    /// <summary>
+    /// The compaction policy itself, without the evaluation sample: the arm
+    /// that admits a compaction of the shard's present state, or
+    /// <see langword="null"/>. Called with the gate held.
+    /// </summary>
+    private CompactionTrigger? CompactionPolicyAdmits()
+    {
         if (_deadBytes < _options.CompactionMinimumDeadBytes)
         {
-            return;
+            return null;
         }
 
         var totalPayload = _retainedBytes + _deadBytes;
         if (totalPayload <= 0)
         {
-            return;
+            return null;
         }
 
         // The absolute ceiling is checked first and independently of the
@@ -1296,82 +1366,16 @@ internal sealed class FileWalShard : IDisposable
         var ceiling = _options.CompactionMaximumDeadBytes;
         if (ceiling > 0L && _deadBytes >= ceiling)
         {
-            Compact(CompactionTrigger.Ceiling);
-            return;
+            return CompactionTrigger.Ceiling;
         }
 
         if ((double)_deadBytes / totalPayload < _options.CompactionThreshold)
         {
-            return;
+            return null;
         }
 
-        Compact(CompactionTrigger.Ratio);
+        return CompactionTrigger.Ratio;
     }
-
-    private void Compact(CompactionTrigger trigger)
-    {
-        var reclaimed = _deadBytes;
-        var stream = _stream!;
-        var tempPath = _logPath + ".compacting";
-
-        var newEntries = new IndexEntry[_entries.Count];
-        long newWritePosition;
-        using (var temp = _fileSystem.CreateCompactionTarget(tempPath))
-        {
-            var writeBuffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
-            try
-            {
-                long position = 0;
-                for (var i = 0; i < _entries.Count; i++)
-                {
-                    var payload = ReadPayload(_entries[i]);
-                    var needed = FileWalRecordFormat.DataRecordLength(payload.Length);
-                    if (writeBuffer.Length < needed)
-                    {
-                        ArrayPool<byte>.Shared.Return(writeBuffer);
-                        writeBuffer = ArrayPool<byte>.Shared.Rent(needed);
-                    }
-
-                    var written = FileWalRecordFormat.WriteDataRecord(writeBuffer, _entries[i].Offset, payload);
-                    var payloadPosition = position
-                        + FileWalRecordFormat.DataPayloadOffset;
-                    temp.Write(writeBuffer, 0, written);
-                    newEntries[i] = new IndexEntry(_entries[i].Offset, payloadPosition, payload.Length);
-                    position += written;
-                }
-
-                var commitWritten = FileWalRecordFormat.WriteCommitRecord(writeBuffer, _entries.Count);
-                temp.Write(writeBuffer, 0, commitWritten);
-                position += commitWritten;
-
-                if (_trimWatermark >= 0)
-                {
-                    var trimWritten = FileWalRecordFormat.WriteTrimRecord(writeBuffer, _trimWatermark);
-                    temp.Write(writeBuffer, 0, trimWritten);
-                    position += trimWritten;
-                }
-
-                temp.Flush(_options.FlushToDisk);
-                newWritePosition = position;
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(writeBuffer);
-            }
-        }
-
-        stream.Dispose();
-        _fileSystem.ReplaceLog(tempPath, _logPath);
-        _stream = _fileSystem.OpenLog(_logPath);
-
-        _entries.Clear();
-        _entries.AddRange(newEntries);
-        _writePosition = newWritePosition;
-        _deadBytes = 0;
-        _deadEntries = 0;
-        RecordCompaction(trigger, reclaimed);
-    }
-
     /// <summary>
     /// Records one completed compaction and the dead bytes it released.
     /// <para>
