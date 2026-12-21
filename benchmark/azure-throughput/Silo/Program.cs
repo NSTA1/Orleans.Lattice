@@ -140,6 +140,19 @@
 //                           call count) per low-cardinality tag set, printed
 //                           when it changed and once more at shutdown
 //                           (issue #6902).
+//   BENCH_STORAGE_CENSUS_SEC
+//                           opt-in cadence (seconds; default 0, off) for
+//                           [silo:storage] lines: every WAL and grain-state
+//                           storage call timed as its caller sees it, by
+//                           account, table, operation and source (#6917;
+//                           see StorageCallCensus.cs).
+//   BENCH_ESTATE_MAINTENANCE, BENCH_WAL_GC_INTERVAL_SEC, BENCH_WAL_GC_MIN_INTERVAL_SEC,
+//   BENCH_WAL_GC_STARTUP_DELAY_SEC, BENCH_STORAGE_USAGE_POLL_SEC,
+//   BENCH_LEAF_COVERAGE_LAG_SEC, BENCH_LEAF_CHECKPOINT_STALL_CHECK_SEC,
+//   BENCH_TOMBSTONE_GRACE_SEC
+//                           background maintenance cadences (#6917); unset
+//                           keeps each library default, 0 disables one, and
+//                           BENCH_ESTATE_MAINTENANCE=off disables them all.
 //   BENCH_PHASEA_REPORT_SEC stdout cadence for the Phase A diagnostic
 //                           reporter (default 10). Set to 0 to disable
 //                           the reporter entirely. Emits one
@@ -606,6 +619,10 @@ Console.WriteLine($"[silo] saturationSampleMs={saturationSampleMs} saturationThr
 
 var builder = Host.CreateApplicationBuilder(args);
 
+// #6917: opt-in storage-call census (BENCH_STORAGE_CENSUS_SEC). Initialised
+// before any Azure Table client is built, because each client picks up the
+// census policy at construction.
+StorageCallCensus.Initialise(treeId);
 builder.Logging.ClearProviders();
 builder.Logging.AddSimpleConsole(o => { o.SingleLine = true; o.TimestampFormat = "HH:mm:ss "; });
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
@@ -634,6 +651,8 @@ builder.Services.AddHostedService<TcpIngestService>();
 builder.Services.AddHostedService<VehicleFleetSimulator.AzureThroughput.Silo.PhaseADiagnosticReporter>();
 // Issue #6902: opt-in cumulative dump of every lattice counter (BENCH_METRICS_DUMP_SEC).
 builder.Services.AddHostedService<VehicleFleetSimulator.AzureThroughput.Silo.LatticeCounterDumpReporter>();
+// #6917: storage-call census reporter; a no-op unless BENCH_STORAGE_CENSUS_SEC is set.
+builder.Services.AddHostedService<StorageCallCensusReporter>();
 // F-086: register the per-silo saturation-transition logger so each
 // transition lands a [silo:saturation] line on stdout. Pure
 // observability: the TCP-read loop in TcpIngestService consumes the
@@ -786,15 +805,15 @@ builder.UseOrleans(silo =>
             {
                 if (!string.IsNullOrWhiteSpace(grainStateConn))
                 {
-                    o.TableServiceClient = new TableServiceClient(grainStateConn);
+                    o.TableServiceClient = new TableServiceClient(grainStateConn, StorageCallCensus.ClientOptionsFor("state"));
                 }
                 else if (!string.IsNullOrWhiteSpace(storageConn))
                 {
-                    o.TableServiceClient = new TableServiceClient(storageConn);
+                    o.TableServiceClient = new TableServiceClient(storageConn, StorageCallCensus.ClientOptionsFor("state"));
                 }
                 else
                 {
-                    o.TableServiceClient = new TableServiceClient(new Uri(storageUri!), new DefaultAzureCredential());
+                    o.TableServiceClient = new TableServiceClient(new Uri(storageUri!), new DefaultAzureCredential(), StorageCallCensus.ClientOptionsFor("state"));
                 }
                 o.TableName = leafStorageTable;
             }
@@ -936,6 +955,40 @@ builder.UseOrleans(silo =>
         Console.WriteLine("[silo] BENCH_DISABLE_STORAGE_USAGE_POLLER=1 -> StorageUsagePollInterval=Zero (poller disabled)");
     }
 
+    // #6917 estate scenario: the cadence of the background maintenance that
+    // works on an estate - WAL GC passes and their reactivation drives, the
+    // storage-usage poller, leaf coverage-lag drives and tombstone compaction.
+    // Each knob left unset keeps the library default. BENCH_ESTATE_MAINTENANCE=off
+    // turns every one of them off, the control arm of a competition A/B: the
+    // same estate and foreground with no background maintenance at all.
+    var maintenanceOff = string.Equals(
+        (Environment.GetEnvironmentVariable("BENCH_ESTATE_MAINTENANCE") ?? string.Empty).Trim(), "off", StringComparison.OrdinalIgnoreCase);
+    static int? ReadOptionalSec(string name) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var value) && value >= 0 ? value : null;
+    var walGcIntervalSec = maintenanceOff ? 0 : ReadOptionalSec("BENCH_WAL_GC_INTERVAL_SEC");
+    var walGcMinIntervalSec = ReadOptionalSec("BENCH_WAL_GC_MIN_INTERVAL_SEC");
+    var walGcStartupDelaySec = ReadOptionalSec("BENCH_WAL_GC_STARTUP_DELAY_SEC");
+    var storageUsagePollSec = maintenanceOff ? 0 : ReadOptionalSec("BENCH_STORAGE_USAGE_POLL_SEC");
+    var leafCoverageLagSec = maintenanceOff ? 0 : ReadOptionalSec("BENCH_LEAF_COVERAGE_LAG_SEC");
+    var leafStallCheckSec = maintenanceOff ? 0 : ReadOptionalSec("BENCH_LEAF_CHECKPOINT_STALL_CHECK_SEC");
+    var tombstoneGraceSec = maintenanceOff ? 0 : ReadOptionalSec("BENCH_TOMBSTONE_GRACE_SEC");
+    silo.ConfigureLattice(o =>
+    {
+        // 0 disables the WAL GC scheduler (and with it its reactivation drives).
+        if (walGcIntervalSec is { } gc) o.WalGcInterval = TimeSpan.FromSeconds(gc);
+        if (walGcMinIntervalSec is { } gcMin) o.WalGcMinInterval = TimeSpan.FromSeconds(gcMin);
+        if (walGcStartupDelaySec is { } gcDelay) o.WalGcStartupDelay = TimeSpan.FromSeconds(gcDelay);
+        // 0 disables the WAL-usage poll.
+        if (storageUsagePollSec is { } poll) o.StorageUsagePollInterval = TimeSpan.FromSeconds(poll);
+        // 0 disables the coverage-lag bound and the checkpoint-stall check.
+        if (leafCoverageLagSec is { } lag) o.LeafSnapshotMaxCoverageLagSeconds = lag;
+        if (leafStallCheckSec is { } stall) o.LeafCheckpointStallCheckIntervalSeconds = stall;
+        // 0 disables tombstone compaction.
+        if (tombstoneGraceSec is { } grace) o.TombstoneGracePeriod = grace == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(grace);
+    });
+    static string Knob(int? sec) => sec is { } s ? $"{s}s" : "default";
+    Console.WriteLine($"[silo] maintenance mode={(maintenanceOff ? "off" : "on")} walGcInterval={Knob(walGcIntervalSec)} walGcMinInterval={Knob(walGcMinIntervalSec)} walGcStartupDelay={Knob(walGcStartupDelaySec)} storageUsagePoll={Knob(storageUsagePollSec)} leafCoverageLag={Knob(leafCoverageLagSec)} leafCheckpointStallCheck={Knob(leafStallCheckSec)} tombstoneGrace={Knob(tombstoneGraceSec)}");
+
     // Shared per-provider WAL tuning, applied identically to the default
     // account and to every keyed multi-account provider below, so a
     // multi-account experiment arm differs from the single-account baseline
@@ -957,10 +1010,18 @@ builder.UseOrleans(silo =>
                 ? TimeSpan.FromSeconds(phase2TimeoutSec)
                 : null;
         }
-        if (walConnectionReuse)
+        if (walConnectionReuse || StorageCallCensus.Instance is not null)
         {
+            var census = StorageCallCensus.Instance;
             walOptions.ConfigureClientOptions = clientOptions =>
             {
+                // #6917: time every WAL storage call as its caller sees it.
+                census?.AttachTo(clientOptions, "wal");
+                if (!walConnectionReuse)
+                {
+                    return;
+                }
+
                 var handler = new SocketsHttpHandler
                 {
                     PooledConnectionLifetime = TimeSpan.FromSeconds(walConnLifetimeSec),

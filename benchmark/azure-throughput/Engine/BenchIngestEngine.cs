@@ -287,13 +287,13 @@ internal sealed class BenchIngestEngine(
                         mvLagTag = lag < 0 ? "      mvLag=     n/a" : $" mvLag={lag,8:N0}";
                     }
                     Console.WriteLine($"[silo] t={elapsed,7:0.0}s ops={totalNow,12:N0} ops/sec={rate,10:N0} inFlight={inFlightNow,3}{failedTag}{mvLagTag}");
-                    if (readLatency is not null)
+                    if (opLatency is not null)
                     {
-                        if (elapsed >= ReadLatencySteadyFromSec) readLatency.MarkSteady();
-                        var windowLatency = readLatency.DrainWindow();
+                        if (elapsed >= ReadLatencySteadyFromSec) opLatency.MarkSteady();
+                        var windowLatency = opLatency.DrainWindow();
                         if (windowLatency.Count > 0)
                         {
-                            Console.WriteLine(FormattableString.Invariant($"[producer] read-latency t={elapsed:0.0}s {windowLatency.Format()}"));
+                            Console.WriteLine(FormattableString.Invariant($"[producer] {LatencyLinePrefix}-latency t={elapsed:0.0}s {windowLatency.Format()}"));
                         }
                     }
                     lastReport = now;
@@ -632,13 +632,13 @@ internal sealed class BenchIngestEngine(
         var satBackoffSec = Interlocked.Read(ref saturationBackoffMsTotal) / 1000.0;
         var offeredActive = (opsFinal + failedFinal) / Math.Max(0.001, activeElapsed);
         Console.WriteLine($"[silo] FINAL ops={opsFinal:N0} failed={failedFinal:N0} discarded={discardedFinal:N0} elapsed={totalElapsed:0.0}s active={activeElapsed:0.0}s ops/sec (avg)={avgTotal:N0} (active avg)={avgActive:N0} satRetries={satRetries:N0} satRecovered={satRecovered:N0} satExhausted={satExhausted:N0} satBackoff={satBackoffSec:0.0}s offeredPerSec={offeredActive:N0} unresolved={unresolvedEntries:N0} unresolvedFlushes={unresolvedFlushes:N0}");
-        if (readLatency is not null)
+        if (opLatency is not null)
         {
             // `steady` covers t >= 15s on the reporter clock, `total` the whole
             // run; the cold-cache share is their difference.
             var unit = settings.WorkloadMode == BenchWorkloadMode.GetMany ? "batch" : "key";
-            Console.WriteLine($"[producer] read-latency-final window=total unit={unit} {readLatency.Total().Format()}");
-            Console.WriteLine($"[producer] read-latency-final window=steady unit={unit} {readLatency.Steady().Format()}");
+            Console.WriteLine($"[producer] {LatencyLinePrefix}-latency-final window=total unit={unit} {opLatency.Total().Format()}");
+            Console.WriteLine($"[producer] {LatencyLinePrefix}-latency-final window=steady unit={unit} {opLatency.Steady().Format()}");
         }
 
         if (readVerifier is not null)
@@ -721,12 +721,20 @@ internal sealed class BenchIngestEngine(
     private long saturationRecoveredTotal;
     private long saturationExhaustedTotal;
 
-    // Client-side read latency (tree-size benchmark). Null for write modes, so
-    // the write paths pay nothing. Read on the reporter cadence and at FINAL.
-    private readonly BenchLatencyRecorder? readLatency =
+    // Client-side per-call latency: reads for the read modes (tree-size
+    // benchmark), point writes for set-point (estate scenario, #6917). Null for
+    // the batched and saga write modes, so those paths pay nothing. Read on the
+    // reporter cadence and at FINAL.
+    private readonly BenchLatencyRecorder? opLatency =
         settings.WorkloadMode is BenchWorkloadMode.GetPoint or BenchWorkloadMode.GetMany
+            or BenchWorkloadMode.SetPoint or BenchWorkloadMode.SetPointMv
             ? new BenchLatencyRecorder()
             : null;
+
+    // The read modes keep their historical "read-latency" lines, which
+    // tree-size-report.ps1 parses; set-point reports "write-latency".
+    private string LatencyLinePrefix =>
+        settings.WorkloadMode is BenchWorkloadMode.GetPoint or BenchWorkloadMode.GetMany ? "read" : "write";
 
     // Read correctness check against the preseed's deterministic values.
     // BENCH_READ_VERIFY_SAMPLE sets the stride (default 1, 0 disables).
@@ -865,7 +873,7 @@ internal sealed class BenchIngestEngine(
                     ct,
                     grainFactory,
                     settings.TreeId,
-                    readLatency,
+                    opLatency,
                 readVerifier).ConfigureAwait(false);
             }
             catch (BenchPointFanOutException partial)

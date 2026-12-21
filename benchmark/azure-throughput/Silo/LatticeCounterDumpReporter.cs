@@ -7,7 +7,7 @@
 // more when the host stops, it prints each total that changed since the last
 // dump:
 //
-//   [silo:metrics] t=60.0s key=orleans.lattice.leaf.activation_replays|outcome=completed total=1234
+//   [silo:metrics] t=60.0s utc=2026-12-21T12:00:00.0000000Z key=orleans.lattice.leaf.activation_replays|outcome=completed total=1234
 //
 // The [phaseA] reporter renders a fixed allowlist of latency instruments; this
 // dump exists to compare two arms series by series when the question is which
@@ -144,7 +144,7 @@ internal sealed class LatticeCounterDumpReporter : BackgroundService
             }
 
             _lastPrinted[key] = total;
-            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"[silo:metrics] t={t:0.0}s key={key} total={total:0.###}"));
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"[silo:metrics] t={t:0.0}s utc={DateTime.UtcNow:O} key={key} total={total:0.###}"));
         }
     }
 }

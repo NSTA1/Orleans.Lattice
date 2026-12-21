@@ -47,7 +47,8 @@ public static class BenchWorkloadDispatcher
     /// across the two trees. Ignored by the single-tree modes.</param>
     /// <param name="readLatency">Optional client-side latency recorder. The
     /// read modes record each successful <c>GetAsync</c> (per key) or
-    /// <c>GetManyAsync</c> (per batch) call into it; other modes ignore it.</param>
+    /// <c>GetManyAsync</c> (per batch) call into it, and the point-write
+    /// modes each successful <c>SetAsync</c>; other modes ignore it.</param>
     /// <param name="readVerifier">Optional correctness check. The read modes
     /// hand it every key and the value read (null when absent); other modes
     /// ignore it.</param>
@@ -130,7 +131,14 @@ public static class BenchWorkloadDispatcher
                 await FanOutAsync(
                     batch,
                     parallelism,
-                    (kvp, token) => lattice.SetAsync(kvp.Key, kvp.Value, token),
+                    readLatency is null
+                        ? (kvp, token) => lattice.SetAsync(kvp.Key, kvp.Value, token)
+                        : async (kvp, token) =>
+                        {
+                            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                            await lattice.SetAsync(kvp.Key, kvp.Value, token).ConfigureAwait(false);
+                            readLatency.RecordSince(started);
+                        },
                     ct).ConfigureAwait(false);
                 return batch.Count;
 

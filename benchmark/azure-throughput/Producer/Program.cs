@@ -486,6 +486,56 @@ static async Task RunOrleansClientProducerAsync(string[] args)
         }
 
         await PostSeedSettleAsync(settings.TreeId, ct).ConfigureAwait(false);
+
+        // Estate scenario (#6917): extra trees with a WAL backlog for the
+        // cluster's background maintenance to work on, plus a foreground probe
+        // of cold reads and writes against them during the measured window.
+        // Off (BENCH_ESTATE_TREES unset or 0) leaves the cohort unchanged.
+        var estate = BenchEstateSettings.FromEnvironment(Environment.GetEnvironmentVariable);
+        var clusterClients = hosts.Select(h => h.Services.GetRequiredService<IClusterClient>()).ToArray();
+        ILattice EstateLattice(int index) =>
+            clusterClients[index % clusterClients.Length].GetGrain<ILattice>(BenchEstateSettings.TreeIdFor(settings.TreeId, index));
+        BenchEstateProbe? estateProbe = null;
+        if (estate.Enabled)
+        {
+            Console.WriteLine($"[producer] estate {estate.Describe()} utc={DateTime.UtcNow:O}");
+            // Shape each estate tree before it is written: fewer shards, and its
+            // WAL spread over accounts exactly as the cohort's own tree is.
+            Func<int, CancellationToken, Task>? prepareEstateTree = estate.ShardCount > 0 || estate.WalAccounts > 1
+                ? async (index, token) =>
+                {
+                    var id = BenchEstateSettings.TreeIdFor(settings.TreeId, index);
+                    var estateLattice = EstateLattice(index);
+                    if (estate.ShardCount > 0)
+                    {
+                        await SubmitAndWaitForReshardAsync(estateLattice, id, estate.ShardCount, token).ConfigureAwait(false);
+                    }
+
+                    if (estate.WalAccounts > 1)
+                    {
+                        await WarmUpWithRetryAsync(estateLattice, id, token).ConfigureAwait(false);
+                        await BenchWalPlacement.SpreadAsync(
+                            clusterClient, id, LatticeOptions.DefaultWalPartitions, Math.Min(estate.WalAccounts, 1 + walExtraAccountUris.Length), "[producer]", token).ConfigureAwait(false);
+                    }
+                }
+                : null;
+            var built = await BenchEstate.BuildAsync(EstateLattice, estate, Console.WriteLine, ct, prepare: prepareEstateTree).ConfigureAwait(false);
+            Console.WriteLine(FormattableString.Invariant(
+                $"[producer] estate-build trees={estate.Trees} entries={built.Entries} failedAttempts={built.FailedAttempts} lostCalls={built.LostCalls} elapsedMs={built.Elapsed.TotalMilliseconds:F0} utc={DateTime.UtcNow:O}"));
+            if (estate.IdleSec > 0)
+            {
+                Console.WriteLine($"[producer] estate-idle sec={estate.IdleSec}");
+                await Task.Delay(TimeSpan.FromSeconds(estate.IdleSec), ct).ConfigureAwait(false);
+            }
+
+            if (estate.ProbeEnabled)
+            {
+                estateProbe = new BenchEstateProbe(estate, EstateLattice, Console.WriteLine);
+            }
+
+            Console.WriteLine($"[producer] estate-measure utc={DateTime.UtcNow:O}");
+        }
+
         var generator = CreateChannelGenerator(vehicleCount, readKeySpace);
         var engine = new BenchIngestEngine(
             clusterClient,
@@ -493,8 +543,24 @@ static async Task RunOrleansClientProducerAsync(string[] args)
             lifetime,
             new NoOpBenchSaturationGate(),
             logger);
-        await RunGeneratorAndDrainAsync(generator,
-            token => engine.DrainAsync(lattices, generator.Reader, token), ct).ConfigureAwait(false);
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var probeTask = estateProbe?.RunAsync(probeCts.Token) ?? Task.CompletedTask;
+        try
+        {
+            await RunGeneratorAndDrainAsync(generator,
+                token => engine.DrainAsync(lattices, generator.Reader, token), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            probeCts.Cancel();
+            await probeTask.ConfigureAwait(false);
+            if (estate.Enabled)
+            {
+                Console.WriteLine($"[producer] estate-measure-end utc={DateTime.UtcNow:O}");
+            }
+
+            estateProbe?.ReportFinal();
+        }
     }
     finally
     {
