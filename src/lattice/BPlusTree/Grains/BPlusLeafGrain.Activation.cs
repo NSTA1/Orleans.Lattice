@@ -677,6 +677,7 @@ internal sealed partial class BPlusLeafGrain
             _replayServiceRateController = null;
             _storageWithheldReplayPermits = 0;
             _replayStoragePressureGovernor = null;
+            Volatile.Write(ref _estateLoadGate, null);
             _replayProcessCpu = RealProcessCpu;
             Volatile.Write(ref _queuedReplayPermitWaiters, 0);
             Volatile.Write(ref _retainedReplayWaiters, 0);
@@ -726,6 +727,16 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="withheld">The withheld-permit count to simulate.</param>
     internal static void SeedWithheldReplayPermitsForTest(int withheld)
         => Volatile.Write(ref _withheldReplayPermits, withheld);
+
+    /// <summary>
+    /// Sets the storage-pressure governor's ledger directly. Test-only: the GC
+    /// share of issue #6914 takes those permits from the GC share first, and
+    /// reaching them for real needs a governor window. Seed the combined count,
+    /// which includes them, with <see cref="SeedWithheldReplayPermitsForTest"/>.
+    /// </summary>
+    /// <param name="storageWithheld">The storage-withheld permit count to simulate.</param>
+    internal static void SeedStorageWithheldReplayPermitsForTest(int storageWithheld)
+        => Volatile.Write(ref _storageWithheldReplayPermits, storageWithheld);
 
     /// <summary>
     /// Decides whether the caller's replay permit should be <b>withheld</b> rather
@@ -2194,6 +2205,7 @@ internal sealed partial class BPlusLeafGrain
         _replayAdmissionPhase = ReplayAdmissionPhase.ResolvingOptions;
         var options = await GetOptionsAsync();
         var gate = ResolveReplayConcurrencyGate(options, WalStoreIsRemote, ResolveLogger);
+        PublishEstateLoadGate();
         RestoreReplayStorageWhenIdle(gate, Stopwatch.GetTimestamp());
 
         // Read here, while the activation is known valid and before any permit
@@ -2484,10 +2496,104 @@ internal sealed partial class BPlusLeafGrain
     /// </param>
     /// <param name="origin">Who requested the drive.</param>
     internal static int StarvationReplayLimit(int ceiling, StarvationDriveOrigin origin)
+        => StarvationReplayLimitForShare(Math.Max(1, ceiling / 2), origin);
+
+    /// <summary>
+    /// How many process-wide GC slots may already be held for a starvation
+    /// drive of <paramref name="origin"/> to be admitted to a GC share of
+    /// <paramref name="share"/> slots: the whole share for a sweep drive, and
+    /// one less for a coverage-lag timer drive unless the share is a single
+    /// slot (issue #3575; see <see cref="StarvationReplayLimit"/>).
+    /// </summary>
+    /// <param name="share">The GC share, at least one slot (<see cref="StarvationReplayShare"/>).</param>
+    /// <param name="origin">Who requested the drive.</param>
+    internal static int StarvationReplayLimitForShare(int share, StarvationDriveOrigin origin)
+        => origin == StarvationDriveOrigin.CoverageLagTimer && share > 1 ? share - 1 : share;
+
+    /// <summary>
+    /// The process-wide GC share of replay permits: how many starvation drives
+    /// of either origin may hold a permit at once (issues #3480, #3610, #6914).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>While any storage target sheds</b> (epic #6907) the share is one slot,
+    /// the sweep's reserved slot: a drive of either origin is admitted only into
+    /// an empty share, and a coverage-lag timer drive yields that slot to a
+    /// refused sweep drive as at any single-slot share.
+    /// </para>
+    /// <para>
+    /// <b>Otherwise</b> it is half the permits that circulate without the
+    /// replay storage-pressure governor's withholding (issues #5877, #5971),
+    /// rounded down, less that withholding, and never below one. The governor's
+    /// permits therefore come out of the GC share before the foreground's half,
+    /// which keeps what it would have had without them. Memory and service-time
+    /// withholding still shrink both halves, as before. With no storage-withheld
+    /// permit this is exactly <see cref="StarvationReplayLimit"/>'s share of
+    /// <see cref="CirculatingReplayPermits"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="ceiling">The resolved replay permit ceiling.</param>
+    /// <param name="withheld">Every permit currently withheld from the gate, by any ledger.</param>
+    /// <param name="storageWithheld">The part of <paramref name="withheld"/> the storage-pressure governor withholds.</param>
+    /// <param name="shedding">Whether any storage target is shedding estate load.</param>
+    internal static int StarvationReplayShare(int ceiling, int withheld, int storageWithheld, bool shedding)
     {
-        var share = Math.Max(1, ceiling / 2);
-        return origin == StarvationDriveOrigin.CoverageLagTimer && share > 1 ? share - 1 : share;
+        if (shedding)
+            return 1;
+
+        var storage = Math.Max(0, storageWithheld);
+        var circulating = CirculatingReplayPermits(ceiling, Math.Max(0, withheld - storage));
+        return Math.Max(1, circulating / 2 - storage);
     }
+
+    /// <summary>
+    /// This silo's estate load gate (epic #6907), published from a leaf's
+    /// activation services each time it resolves the replay gate, so the
+    /// process-wide GC share and <see cref="SweepStarvationShare"/>, which the
+    /// WAL GC scheduler reads without a leaf, can see whether a target sheds
+    /// (issue #6914). <see langword="null"/> until a leaf with one has resolved
+    /// the gate, which reads as estate load shedding disabled.
+    /// </summary>
+    private static IEstateLoadGate? _estateLoadGate;
+
+    /// <summary>
+    /// The GC share right now (<see cref="StarvationReplayShare"/>), from the
+    /// gate's statics and the published estate load gate. With no gate, or
+    /// <see cref="LatticeOptions.EstateLoadSheddingEnabled"/> off, the share is
+    /// sized exactly as before issue #6914: the governor's withholding is not
+    /// separated out and nothing sheds.
+    /// </summary>
+    private static int CurrentStarvationReplayShare()
+    {
+        var ceiling = Volatile.Read(ref _replayConcurrencyCeiling);
+        var withheld = Volatile.Read(ref _withheldReplayPermits);
+        if (Volatile.Read(ref _estateLoadGate) is not { IsEnabled: true } estate)
+            return StarvationReplayShare(ceiling, withheld, storageWithheld: 0, shedding: false);
+
+        // Read after the combined count: the governor raises its ledger before
+        // the combined one and lowers it first, so a torn pair never sizes the
+        // share above both the share before the step and the share after it.
+        return StarvationReplayShare(
+            ceiling, withheld, Volatile.Read(ref _storageWithheldReplayPermits), estate.IsAnyTargetShedding);
+    }
+
+    /// <summary>
+    /// Publishes this activation's estate load gate for the GC share (issue
+    /// #6914). A silo without one leaves whatever was published in place.
+    /// </summary>
+    private void PublishEstateLoadGate()
+    {
+        if (context.ActivationServices?.GetService<IEstateLoadGate>() is { } gate)
+            Volatile.Write(ref _estateLoadGate, gate);
+    }
+
+    /// <summary>
+    /// Publishes <paramref name="gate"/> as the estate load gate the GC share
+    /// reads, or clears it. Test-only.
+    /// </summary>
+    /// <param name="gate">The gate to publish, or <see langword="null"/> for none.</param>
+    internal static void SeedEstateLoadGateForTest(IEstateLoadGate? gate)
+        => Volatile.Write(ref _estateLoadGate, gate);
 
     /// <summary>
     /// The replay permits still in circulation: <paramref name="ceiling"/> less
@@ -2519,7 +2625,9 @@ internal sealed partial class BPlusLeafGrain
     /// is this silo's reading: a leaf activated elsewhere is admitted against
     /// its own silo's share, which follows the same configuration, so the
     /// figure is an estimate there rather than a bound. Zero means no leaf has
-    /// sized the gate here yet, and so no share is known.
+    /// sized the gate here yet, and so no share is known. While any storage
+    /// target sheds it is one, so a pass touches one leaf at a time (issue
+    /// #6914).
     /// </remarks>
     internal static int SweepStarvationShare
     {
@@ -2528,9 +2636,7 @@ internal sealed partial class BPlusLeafGrain
             var ceiling = Volatile.Read(ref _replayConcurrencyCeiling);
             return ceiling <= 0
                 ? 0
-                : StarvationReplayLimit(
-                    CirculatingReplayPermits(ceiling, Volatile.Read(ref _withheldReplayPermits)),
-                    StarvationDriveOrigin.WalGcSweep);
+                : StarvationReplayLimitForShare(CurrentStarvationReplayShare(), StarvationDriveOrigin.WalGcSweep);
         }
     }
 
@@ -2546,7 +2652,10 @@ internal sealed partial class BPlusLeafGrain
     /// permits in circulation - the configured ceiling less any currently
     /// withheld (rounded down, with a floor of one; issue #3610). Per-tree GC
     /// touch limits do not bound their aggregate demand on this process-wide gate
-    /// (issue #3480). Within that share a coverage-lag timer drive never takes
+    /// (issue #3480). The storage-pressure governor's withheld permits come out
+    /// of that share first, and while any storage target sheds estate load the
+    /// share is a single slot (issue #6914; <see cref="StarvationReplayShare"/>).
+    /// Within that share a coverage-lag timer drive never takes
     /// the last free slot, which is kept for WAL GC sweep drives, and where the
     /// share is a single slot it yields that slot while a refused sweep drive is
     /// waiting (issue #3575).
@@ -2571,6 +2680,7 @@ internal sealed partial class BPlusLeafGrain
         _replayAdmissionPhase = ReplayAdmissionPhase.ResolvingOptions;
         var options = await GetOptionsAsync();
         var gate = ResolveReplayConcurrencyGate(options, WalStoreIsRemote, ResolveLogger);
+        PublishEstateLoadGate();
         _replayPermitTreeId = state.State.TreeId;
         _replayPermitMetricTreeId = MetricTreeId;
 
@@ -2627,7 +2737,9 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Reserves a process-wide GC slot and an immediately available shared
     /// replay permit for a drive of <paramref name="origin"/>, sizing the GC
-    /// share from the permits in circulation (issue #3610). A failed attempt
+    /// share from the permits in circulation (issue #3610), the storage
+    /// governor's withholding and estate load shedding (issue #6914;
+    /// <see cref="StarvationReplayShare"/>). A failed attempt
     /// retains neither and never joins a queue.
     /// </summary>
     /// <param name="gate">The per-silo replay concurrency gate.</param>
@@ -2647,13 +2759,14 @@ internal sealed partial class BPlusLeafGrain
     internal static bool TryAcquireStarvationReplayPermit(SemaphoreSlim gate, StarvationDriveOrigin origin, out bool timerReserve)
     {
         timerReserve = false;
-        var circulating = CirculatingReplayPermits(
-            Volatile.Read(ref _replayConcurrencyCeiling),
-            Volatile.Read(ref _withheldReplayPermits));
+        var share = CurrentStarvationReplayShare();
         var timer = origin == StarvationDriveOrigin.CoverageLagTimer;
 
+        // The single-slot rule reads the share as capped: while a target sheds
+        // the share is one slot whatever the ceiling, and the timer yields it to
+        // a refused sweep drive there too (issue #6914).
         if (timer
-            && StarvationReplayLimit(circulating, StarvationDriveOrigin.WalGcSweep) == 1
+            && share == 1
             && IsSweepDriveRefusalOutstanding())
         {
             timerReserve = true;
@@ -2672,7 +2785,7 @@ internal sealed partial class BPlusLeafGrain
             return false;
         }
 
-        var limit = StarvationReplayLimit(circulating, origin);
+        var limit = StarvationReplayLimitForShare(share, origin);
         var reserved = false;
         while (true)
         {
@@ -2681,7 +2794,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 // The timer's limit is one short of the share: a held count the
                 // sweep could still reach is the reserved slot, not a full share.
-                timerReserve = timer && held < StarvationReplayLimit(circulating, StarvationDriveOrigin.WalGcSweep);
+                timerReserve = timer && held < share;
                 break;
             }
             if (Interlocked.CompareExchange(ref _starvationReplayPermits, held + 1, held) == held)
@@ -2741,9 +2854,7 @@ internal sealed partial class BPlusLeafGrain
             return true;
         }
 
-        var limit = StarvationReplayLimit(
-            CirculatingReplayPermits(ceiling, Volatile.Read(ref _withheldReplayPermits)),
-            StarvationDriveOrigin.CoverageLagTimer);
+        var limit = StarvationReplayLimitForShare(CurrentStarvationReplayShare(), StarvationDriveOrigin.CoverageLagTimer);
         while (true)
         {
             var held = Volatile.Read(ref _timerCutDrives);
