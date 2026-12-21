@@ -980,6 +980,7 @@ internal sealed partial class BPlusLeafGrain
             _lastCheckpointProgressSignature = signature;
             _consecutiveCheckpointStallTicks = 0;
             _fastCheckpointStallTicks = 0;
+            ForgetCoverageLagDriveDeferralIfNotOwed();
             return false;
         }
 
@@ -1002,6 +1003,7 @@ internal sealed partial class BPlusLeafGrain
                 _consecutiveCheckpointStallTicks = 0;
                 _fastCheckpointStallTicks = 0;
                 _fastStallEvidenceSpent = false;
+                ForgetCoverageLagDriveDeferralIfNotOwed();
                 return false;
             }
         }
@@ -3179,7 +3181,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _fastStallEvidenceSpent = true;
-        await DispatchTimerDriveAsync(partitionCount, "arm=stalled-drive-fast", cutFirst: true);
+        await DispatchTimerDriveAsync(partitionCount, FastStalledDriveArm, cutFirst: true);
     }
 
     /// <summary>
@@ -3388,7 +3390,7 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
-            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=stalled-drive", cutFirst: true);
+            await DispatchTimerDriveAsync(starvationPartitionCount, StalledDriveArm, cutFirst: true);
             return;
         }
 
