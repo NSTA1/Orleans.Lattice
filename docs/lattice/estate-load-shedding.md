@@ -91,7 +91,12 @@ A target entering `Shedding`, or tripping again while resuming, logs a Warning n
 
 ## Formal model
 
-<!-- I: fill from F1 (#6916) once merged: WalGcStarvationDrive shedding/overdue, ReplayPermits Shedding/GovernorWithheld, PerpetualShedding variant, refinement rows. -->
+Two TLA+ scheduling specifications model shedding ([#6916](https://github.com/NSTA1/Orleans.Lattice/issues/6916)); see [spec/scheduling](../../spec/scheduling/README.md).
+
+- `WalGcStarvationDrive` adds the storage target's gate verdict as an environment input with no fairness, which may stay on for ever or flap. While it sheds, a new GC pass waits until its deferral is overdue, a timer drive runs only on an overdue reading, and the GC share is one slot. The deferral age is a strongly fair clock that neither a recovery nor a new episode restarts, so the floor-holding leaf is still driven under perpetual or flapping shedding. Dropping the overdue rule, restarting the age on every transition, or ageing only outside shedding each fails that liveness property, and each is a checked mutation. New safety properties `SheddingShareCap` (a GC drive is admitted only into an empty share while shedding) and `PassDeferredWhileShedding` hold, and a `PerpetualShedding` variant (two leaves, shedding from the first state, 572,824 distinct states) checks every property.
+- `ReplayPermits` adds the governor's withheld permits and the shedding verdict to the drive admission bound: the GC share is one slot while shedding, and otherwise half of what circulates without the governor's withholding, less that withholding.
+
+Every row is mapped to its production seam and detector test in [WalGcStarvationDriveRefinement.md](../../spec/scheduling/WalGcStarvationDriveRefinement.md#estate-load-shedding) and [ReplayPermitsRefinement.md](../../spec/scheduling/ReplayPermitsRefinement.md). Shedding only delays GC steps, which the WAL trim-floor and pin-retirement models read as a stutter. The refinement notes also record what is not modelled: the any-target verdict, the kill switch, the cut-read cap, and the overdue pass carrying its own drives.
 
 ## Evidence
 
