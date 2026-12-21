@@ -656,6 +656,51 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Per partition, the cap a reported-bound catch-up's replay reads to when its cut is not
+    /// taken (#5941); activation memory, allocated on the first such read and reused.
+    /// </summary>
+    private long[]? _catchUpReadCap;
+
+    /// <summary>
+    /// The read caps of a reported-bound catch-up whose cut was not taken (#5941): each
+    /// partition still below its recorded catch-up bound reads to that bound - the read the
+    /// arm owes (#5851, ruling 2 widened by W1-W5) - and every other partition is
+    /// <see cref="ReplayOutOfScope"/>, left to the stall drive. A replay to the head read
+    /// those partitions too, and on a tree whose cut a hand-off keeps declining the arm
+    /// re-arms on every raised bound, so each catch-up re-read every partition's tail.
+    /// </summary>
+    /// <param name="partitions">The tree's WAL partition count.</param>
+    /// <returns>The caps, or <see langword="null"/> when no partition still owes a read.</returns>
+    private long[]? TakeCatchUpReadCaps(int partitions)
+    {
+        if (_catchUpPending is not { } pending || pending.Length != partitions)
+        {
+            return null;
+        }
+
+        if (_catchUpReadCap is not { } caps || caps.Length != partitions)
+        {
+            caps = _catchUpReadCap = new long[partitions];
+        }
+
+        var owed = false;
+        for (var p = 0; p < partitions; p++)
+        {
+            if (pending[p] >= 0 && GetCurrentCheckpointForPartition(p) < pending[p])
+            {
+                caps[p] = pending[p];
+                owed = true;
+            }
+            else
+            {
+                caps[p] = ReplayOutOfScope;
+            }
+        }
+
+        return owed ? caps : null;
+    }
+
+    /// <summary>
     /// Re-arms every dispatched catch-up bound the leaf has not yet read past (#5851,
     /// a5e2e2ef's N1): called when a coverage-lag drive did not run its replay - deferred,
     /// refused, latched, already driving, timed out or faulted - so the next tick

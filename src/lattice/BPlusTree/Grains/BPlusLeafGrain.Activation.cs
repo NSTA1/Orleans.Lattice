@@ -3102,10 +3102,15 @@ internal sealed partial class BPlusLeafGrain
     /// together - do not come back together. A drive that is admitted resets it.
     /// </para>
     /// </summary>
-    private async Task DriveStarvedCheckpointFromTimerAsync(int partitionCount, bool cutFirst = false)
+    private async Task DriveStarvedCheckpointFromTimerAsync(int partitionCount, string arm, bool cutFirst = false)
     {
         // #5851, N1: a drive that never ran its replay re-arms the reported-bound catch-up.
         var replayed = false;
+
+        // #5941: which arm's drives read the WAL, and what their cuts found, for the benchmark census.
+        var armCensus = AwaitDiagnostics.Enabled ? TimerDriveArmCensusName(arm) : null;
+        var slicesBefore = _replaySlicesRead;
+        var entriesBefore = _replaySliceEntries;
         try
         {
             if (IsProjectionStaleDriveLatched(partitionCount))
@@ -3187,6 +3192,11 @@ internal sealed partial class BPlusLeafGrain
                 }
 
                 CountDriveCut(cut);
+                if (armCensus is not null)
+                {
+                    AwaitDiagnostics.Count(string.Concat(armCensus, ".cut.", cut.ToString()));
+                }
+
                 if (cutStarted != 0L)
                 {
                     AwaitDiagnostics.Add(string.Concat("leaf.drive.ms.cut.", cut.ToString()), (long)Stopwatch.GetElapsedTime(cutStarted).TotalMilliseconds);
@@ -3230,19 +3240,48 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
+            var readCap = cut == CutAdvanceOutcome.CatchUp ? _cutCatchUpBounds : null;
+            var cappedCatchUp = false;
+            if (readCap is null && string.Equals(arm, ReportedBoundCatchUpArm, StringComparison.Ordinal))
+            {
+                // #5941: the catch-up owes a read to each partition's recorded bound, and no
+                // further. Uncapped, a catch-up whose cut a hand-off declined replayed every
+                // partition to the head, and under sustained writes a raised bound re-arms it
+                // on every tick, so each catch-up re-read the tail of every partition - the
+                // stall drive's job, which still drives the partitions it leaves.
+                readCap = TakeCatchUpReadCaps(partitionCount);
+                if (readCap is null)
+                {
+                    // The cut, or a live advance since the dispatch, passed every bound.
+                    replayed = true;
+                    if (AwaitDiagnostics.Enabled)
+                        AwaitDiagnostics.Count("leaf.drive.catch-up.nothing-owed");
+                    return;
+                }
+
+                cappedCatchUp = true;
+                if (AwaitDiagnostics.Enabled)
+                    AwaitDiagnostics.Count("leaf.drive.catch-up.capped");
+            }
+
             try
             {
-                _replayReadCap = cut == CutAdvanceOutcome.CatchUp ? _cutCatchUpBounds : null;
+                _replayReadCap = readCap;
                 LeafStarvationDriveOutcome outcome;
                 try
                 {
+                    // #5941: a read capped below the head is not stall progress (BH1), so the
+                    // stall check still drives the partitions this catch-up left.
+                    if (cappedCatchUp)
+                        CappedCatchUpRead.Value = true;
                     outcome = await DriveStarvedCheckpointAsync(StarvationDriveOrigin.CoverageLagTimer);
                 }
                 finally
                 {
                     _replayReadCap = null;
+                    if (cappedCatchUp)
+                        CappedCatchUpRead.Value = false;
                 }
-
 
                 replayed = outcome is LeafStarvationDriveOutcome.Lifted or LeafStarvationDriveOutcome.NoAdvance;
                 if (outcome == LeafStarvationDriveOutcome.AdmissionRefused)
@@ -3269,8 +3308,31 @@ internal sealed partial class BPlusLeafGrain
             {
                 ReArmReportedBoundCatchUp();
             }
+
+            if (armCensus is not null)
+            {
+                AwaitDiagnostics.Add(string.Concat(armCensus, ".slices"), _replaySlicesRead - slicesBefore);
+                AwaitDiagnostics.Add(string.Concat(armCensus, ".slice-entries"), _replaySliceEntries - entriesBefore);
+            }
         }
     }
+
+    /// <summary>The census prefix of a coverage-lag timer drive's arm label, <c>leaf.drive.arm.&lt;arm&gt;</c> (#5941).</summary>
+    private static string TimerDriveArmCensusName(string arm) =>
+        string.Concat("leaf.drive.arm.", arm.StartsWith("arm=", StringComparison.Ordinal) ? arm.AsSpan(4) : arm.AsSpan());
+
+    /// <summary>The coverage-lag tick's arm label for a reported-bound catch-up drive (#5851, ruling 2).</summary>
+    internal const string ReportedBoundCatchUpArm = "arm=reported-bound-catch-up";
+
+    /// <summary>
+    /// Set in the async flow of a reported-bound catch-up whose replay is capped at its
+    /// targets (#5941), so the checkpoint advances that replay makes are not counted as
+    /// stall progress (<see cref="_checkpointLiveAdvancedSinceStallCheck"/>). An
+    /// <see cref="AsyncLocal{T}"/> rather than a field, as <see cref="DriveSliceReadDeadline"/>
+    /// is: a checkpoint hint or live advance interleaved on another turn keeps its own
+    /// accounting.
+    /// </summary>
+    private static readonly AsyncLocal<bool> CappedCatchUpRead = new();
 
     /// <summary>
     /// The one-shot interleaving timer carrying a coverage-lag starvation drive
@@ -3352,7 +3414,7 @@ internal sealed partial class BPlusLeafGrain
             _interleavedTimerDrive = null;
             using (AwaitDiagnostics.Begin("leaf.timer.coverage-lag", context.GrainId, arm))
             {
-                await DriveStarvedCheckpointFromTimerAsync(partitionCount, cutFirst);
+                await DriveStarvedCheckpointFromTimerAsync(partitionCount, arm, cutFirst);
             }
         }
     }
@@ -3363,7 +3425,7 @@ internal sealed partial class BPlusLeafGrain
         {
             using (AwaitDiagnostics.Begin("leaf.timer.coverage-lag.interleaved", context.GrainId, arm))
             {
-                await DriveStarvedCheckpointFromTimerAsync(partitionCount, cutFirst);
+                await DriveStarvedCheckpointFromTimerAsync(partitionCount, arm, cutFirst);
             }
         }
         finally
@@ -5813,6 +5875,16 @@ internal sealed partial class BPlusLeafGrain
             if (activationCut != ActivationCut.None && AwaitDiagnostics.Enabled)
             {
                 CountActivationReplayStart(activationCut, partition, persistedCheckpoint, checkpoint, probedHead, census);
+            }
+
+            // #5941: a partition a capped catch-up owes nothing is no part of its drive. It
+            // reads nothing, as a partition capped at its checkpoint would, and so asks the
+            // fall-off detector nothing either: its verdicts guard a read, and the stall drive
+            // that does read this partition still asks it.
+            if (IsReplayPartitionOutOfScope(partition))
+            {
+                partitionsAbsorbed++;
+                continue;
             }
 
             // Durable-frontier fall-off guard (issue #945: silent durable data
@@ -8280,6 +8352,11 @@ internal sealed partial class BPlusLeafGrain
                 // Outside the try, which would otherwise absorb it as a probe fault
                 // and fall through to a doomed ReplayPartitionAsync (issue #5100).
                 ThrowIfReplayCoordinatorWithdrawn();
+
+                // #5941: a capped catch-up reads nothing outside its scope, so it probes nothing there.
+                if (IsReplayPartitionOutOfScope(p))
+                    continue;
+
                 try
                 {
                     probes[p] = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{p}")
@@ -8294,6 +8371,8 @@ internal sealed partial class BPlusLeafGrain
             for (var p = 0; p < partitionCount; p++, awaited++)
             {
                 ThrowIfReplayCoordinatorWithdrawn();
+                if (probes[p] is null)
+                    continue;
 
                 try
                 {

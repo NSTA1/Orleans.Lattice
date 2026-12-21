@@ -214,21 +214,40 @@ internal sealed partial class BPlusLeafGrain
     /// Inclusive per-partition caps a drive's replay reads no further than (#6166), set for
     /// the duration of one capped catch-up; <see langword="null"/> otherwise. A cap only
     /// shortens the read, and the checkpoint moves only to what it read, so it never passes
-    /// a record it did not read.
+    /// a record it did not read. A partition capped at <see cref="ReplayOutOfScope"/> is no
+    /// part of the drive (#5941): it is neither probed, classified nor read.
     /// </summary>
     private long[]? _replayReadCap;
+
+    /// <summary>
+    /// The <see cref="_replayReadCap"/> value of a partition a capped catch-up owes nothing
+    /// (#5941): the drive leaves it to the stall drive, and reads, probes and classifies
+    /// nothing there.
+    /// </summary>
+    internal const long ReplayOutOfScope = long.MinValue;
 
     /// <summary>The catch-up targets <see cref="CutAdvanceOutcome.CatchUp"/> reported.</summary>
     internal long[]? CutCatchUpBoundsForReplay => _cutCatchUpBounds;
 
     /// <summary>
     /// The exclusive head a replay of <paramref name="partition"/> reads to: <paramref name="head"/>,
-    /// or one past the capped catch-up target while <see cref="_replayReadCap"/> is set.
+    /// or one past the capped catch-up target while <see cref="_replayReadCap"/> is set, or
+    /// zero - nothing to read - where the partition is out of the drive's scope.
     /// </summary>
-    private long CapReplayHead(int partition, long head) =>
-        _replayReadCap is { } cap && partition < cap.Length && cap[partition] >= 0 && cap[partition] + 1 < head
-            ? cap[partition] + 1
+    private long CapReplayHead(int partition, long head)
+    {
+        if (_replayReadCap is not { } cap || partition >= cap.Length)
+            return head;
+
+        var bound = cap[partition];
+        return bound == ReplayOutOfScope ? 0L
+            : bound >= 0 && bound + 1 < head ? bound + 1
             : head;
+    }
+
+    /// <summary>Whether a capped catch-up leaves <paramref name="partition"/> out of its drive (#5941).</summary>
+    private bool IsReplayPartitionOutOfScope(int partition) =>
+        _replayReadCap is { } cap && partition < cap.Length && cap[partition] == ReplayOutOfScope;
 
     /// <summary>
     /// Advances each partition to its consistent cut's head where the cut and a view read

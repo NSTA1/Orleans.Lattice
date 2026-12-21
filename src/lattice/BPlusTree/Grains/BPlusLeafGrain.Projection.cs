@@ -694,7 +694,14 @@ internal sealed partial class BPlusLeafGrain
         }
 
         (_pendingCheckpointOffsetsByPartition ??= new Dictionary<int, long>())[partition] = offset;
-        NoteCheckpointAdvanceOrigin(partition, live: liveStamp == (partition, offset));
+        var live = liveStamp == (partition, offset);
+        NoteCheckpointAdvanceOrigin(partition, live: live);
+        if (!live && CappedCatchUpRead.Value)
+        {
+            // #5941: a catch-up read capped below the head moves the checkpoint without
+            // being stall progress, as a live advance does not count (#5851 B, BH1).
+            _checkpointLiveAdvancedSinceStallCheck += offset - current;
+        }
 
         // Coalescing predicate: persist if either threshold has been
         // exceeded. Zero interval means every-entry mode.
