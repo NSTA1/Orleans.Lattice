@@ -1,0 +1,13 @@
+MODULE: ClassPriorityGovernorWithholdingSpread
+TARGET: ClassPriority
+CLASS: Action
+SUMMARY: the governor's withheld permits shrink the foreground share as much as the GC share
+PERTURBS: DriveAdmission
+BOUNDS: Ceiling = 5, ServiceWithheld = 1, GovernorWithheld = 1
+
+--- FIND
+    /\ LET normal == Max(1, (Ceiling - (withheld - GovernorWithheld)) \div 2 - GovernorWithheld)
+--- REPLACE
+\* MUTATION: size the share from every permit in circulation, as before #6914.
+    /\ LET normal == Max(1, Circulating \div 2)
+--- END

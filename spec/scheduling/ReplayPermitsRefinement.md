@@ -65,7 +65,7 @@ not evidence of an unconditional cold residency bound.
 | Spec variable | Protocol role | Code counterpart |
 |---------------|---------------|------------------|
 | `holders`, `free` | Physical ownership and available capacity. | `BPlusLeafGrain.AcquireReplayPermitAsync`, `BPlusLeafGrain.TryAcquireStarvationDrivePermitAsync`, `BPlusLeafGrain.FinishReplayPermit`, `BPlusLeafGrain.ReleaseStarvationReplayPermit`. |
-| `withheld` | Combined withheld capacity; service-owned baseline is separate. | `BPlusLeafGrain._withheldReplayPermits`, `BPlusLeafGrain._serviceWithheldReplayPermits`, `BPlusLeafGrain.TryWithholdReplayPermitOnPressure`, `BPlusLeafGrain.TryRestoreWithheldReplayPermit`. |
+| `withheld` | Combined withheld capacity; the non-memory baseline (`ServiceWithheld`, of which the storage governor owns `GovernorWithheld`) is separate. | `BPlusLeafGrain._withheldReplayPermits`, `BPlusLeafGrain._serviceWithheldReplayPermits`, `BPlusLeafGrain._storageWithheldReplayPermits`, `BPlusLeafGrain.TryWithholdReplayPermitOnPressure`, `BPlusLeafGrain.TryRestoreWithheldReplayPermit`. |
 | `queue`, `status`, `observed` | Pending observation, semaphore waiter and winning outcome. | `BPlusLeafGrain.TryAdmitReplayPermitWaiter`, `BPlusLeafGrain.AcquireReplayPermitAsync`, arrival/departure accounting. |
 | `role` | Admission policy, not a work-type-specific queue. | `LatticeReplayAdmissionContext.Current`; drive share admission is separate. |
 | `pressure`, `pressurePhase` | Finite external heap-pressure episode. | `ReplayHeapPressure`, memory-fault return disposition. |
@@ -91,7 +91,7 @@ The environment, caller, provider and owner boundaries are kept distinct.
 | `RefuseWait` | Refuse fresh excessive wait below depth, re-checking at the decision that a permit is not free with no waiter ahead. | `BPlusLeafGrain.AcquireReplayPermitAsync`, `BPlusLeafGrain.IsReplayPermitFreeWithNoWaiterAhead`, `BPlusLeafGrain.ThrowIfReplayAdmissionRefused`. | Yes: `BPlusLeafGrainTests.A_wait_exceeded_mean_refuses_below_the_admitted_waiter_bound` and `BPlusLeafGrainTests.A_wait_exceeded_reading_never_refuses_while_a_permit_is_free_and_no_waiter_is_ahead`. |
 | `RefuseDepth` | Refuse stalled over-depth arrival, with the same decision-time re-check. Bulk's own check excludes retained entries; any arrival at the current Interactive bound is refused. | `BPlusLeafGrain.TryAdmitReplayPermitWaiter`, `BPlusLeafGrain.AcquireReplayPermitAsync`, `BPlusLeafGrain.IsReplayPermitFreeWithNoWaiterAhead`, `BPlusLeafGrain.ThrowIfReplayAdmissionRefused`. | Yes: `BPlusLeafGrainTests.A_no_progress_queue_at_the_circulating_bound_is_refused` and `BPlusLeafGrainTests.A_bulk_arrival_excludes_retained_entries_but_is_refused_at_the_interactive_bound`. |
 | `RetainOnRefusal` | Refuse the caller fast while the Interactive replay's gate wait stays parked, below R = circulating permits; retainability is re-decided at acquisition. | `BPlusLeafGrain.AcquireReplayPermitAsync`, `BPlusLeafGrain.TryReserveReplayRetention`, `BPlusLeafGrain.EnterReplayRetention`, `BPlusLeafGrain.ThrowIfReplayAdmissionRefused`. | Yes: `BPlusLeafGrainTests.A_wait_exceeded_refusal_keeps_the_interactive_replay_parked_in_its_position`, `BPlusLeafGrainTests.A_retainable_arrival_passes_the_pre_rehydrate_check_and_parks_after_rehydrating` and `BPlusLeafGrainTests.A_retainable_reading_that_fills_up_during_the_rehydrate_is_refused_after_it_without_a_permit`. |
-| `DriveAdmission` | Try the nonqueueing drive share. Its free-permit conjunct is the semaphore's direct hand-off: a zero-timeout probe never takes a permit a parked waiter is owed (#5992 G1). A coverage-lag timer probe is also refused while `BPlusLeafGrain.IsReplayGateContended` reads a queued waiter or a recent contended wait (#6166); that refusal is a stutter of `DriveAdmission`, and it lapses within `ContendedReplayWaitWindow` once replays stop waiting, so weak fairness is unaffected. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `StarvationReplayAdmissionTests.Ordinary_replay_owners_do_not_consume_gc_reservations`, `StarvationReplayAdmissionTests.A_timer_drive_yields_to_a_queued_replay_and_the_sweep_does_not`, `StarvationReplayAdmissionTests.A_timer_drive_yields_to_a_recent_contended_wait_until_it_lapses`, `StarvationReplayAdmissionTests.Concurrent_acquisitions_cannot_exceed_the_gc_share` and `BPlusLeafGrainTests.A_drive_probe_is_refused_while_a_replay_waiter_is_parked_even_just_after_a_release`. |
+| `DriveAdmission` | Try the nonqueueing drive share: one slot while the drives' storage target sheds, and otherwise half the permits circulating without the storage governor's withholding, less that withholding. Its free-permit conjunct is the semaphore's direct hand-off: a zero-timeout probe never takes a permit a parked waiter is owed (#5992 G1). A coverage-lag timer probe is also refused while `BPlusLeafGrain.IsReplayGateContended` reads a queued waiter or a recent contended wait (#6166); that refusal is a stutter of `DriveAdmission`, and it lapses within `ContendedReplayWaitWindow` once replays stop waiting, so weak fairness is unaffected. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `StarvationReplayAdmissionTests.Ordinary_replay_owners_do_not_consume_gc_reservations`, `StarvationReplayAdmissionTests.A_timer_drive_yields_to_a_queued_replay_and_the_sweep_does_not`, `StarvationReplayAdmissionTests.A_timer_drive_yields_to_a_recent_contended_wait_until_it_lapses`, `StarvationReplayAdmissionTests.Concurrent_acquisitions_cannot_exceed_the_gc_share` and `BPlusLeafGrainTests.A_drive_probe_is_refused_while_a_replay_waiter_is_parked_even_just_after_a_release`. |
 | `Release` | Return physical ownership once. | `BPlusLeafGrain.FinishReplayPermit`, `BPlusLeafGrain.ReleaseStarvationReplayPermit`. | Yes: `BPlusLeafGrainTests.Activation_releases_the_replay_permit_when_the_post_acquire_observation_throws`. |
 | `Hang` | Environment parks a provider read. | `ReplaySliceReader.ReadSliceAsync`. | Yes: `BPlusLeafGrainTests.Cancelling_a_replay_returns_its_permit_before_uncooperative_storage_completes`. |
 | `ReplaySlice` | Complete and durably bank a reached prefix. | `BPlusLeafGrain.TryBankColdReplayProgressAsync`, incremental capture. | Yes: `BPlusLeafGrainTests.Cancelled_cold_replay_banks_the_re_read_frontier_as_durable_snapshot_coverage`. |
@@ -125,7 +125,7 @@ The environment, caller, provider and owner boundaries are kept distinct.
 | `BankingMonotone` | Cancellation preserves a durable resumable prefix. | Yes: `BPlusLeafGrainTests.Cancelled_cold_replay_banks_the_re_read_frontier_as_durable_snapshot_coverage`. |
 | `MemoryWithholding` | Pressure actually subtracts capacity independently of the floor. | Yes: `ReplayPermitsCoyoteTests.Memory_returns_and_priority_observations_preserve_the_gate_contract`. |
 | `RestoreOwnership` | Memory cannot restore service-owned capacity. | Yes: `BPlusLeafGrainTests.Clean_activation_memory_restore_cannot_return_a_service_owned_permit`. |
-| `ClassPriority` | Observed bounds use inherited class; cold owners do not consume GC reservations; a drive is accepted only with no waiter parked. | Yes: `ReplayPermitsCoyoteTests.Memory_returns_and_priority_observations_preserve_the_gate_contract`, `StarvationReplayAdmissionTests.Ordinary_replay_owners_do_not_consume_gc_reservations` and `BPlusLeafGrainTests.A_drive_probe_is_refused_while_a_replay_waiter_is_parked_even_just_after_a_release`. |
+| `ClassPriority` | Observed bounds use inherited class; cold owners do not consume GC reservations; a drive is accepted only with no waiter parked and below the GC share, which is one slot while its target sheds and otherwise loses the governor's withheld permits before the foreground does (#6914). | Yes: `ReplayPermitsCoyoteTests.Memory_returns_and_priority_observations_preserve_the_gate_contract`, `StarvationReplayAdmissionTests.Ordinary_replay_owners_do_not_consume_gc_reservations` and `BPlusLeafGrainTests.A_drive_probe_is_refused_while_a_replay_waiter_is_parked_even_just_after_a_release`. |
 | `ClassNonStarvation` | Both ambient classes progress in a finite stable cohort when existing holders complete and runtime opportunities continue; a retained entry may instead age out. | Yes: `BPlusLeafGrainTests.Finite_interactive_and_bulk_cohort_progresses_when_capacity_and_runtime_are_available`. |
 | `NoSelfSustainingBacklog` | Replacements rejoin the existing owner without generating waiter/permit residue. | Yes: `BPlusLeafGrainTests.Caller_deadlines_and_replacements_preserve_the_live_cold_owner` and `BPlusLeafGrainTests.Cancelled_queued_replay_replacements_leave_no_waiters_or_unowned_permits`. |
 | `ReplayConverges` | Durably shorter prefixes converge under recurring live-attempt storage completions. | Yes: `BPlusLeafGrainTests.Successive_interrupted_replays_advance_the_checkpoint_until_convergence` and `BPlusLeafGrainTests.Cancelled_cold_replay_banks_the_re_read_frontier_as_durable_snapshot_coverage`. |
@@ -467,9 +467,49 @@ clean complete-state controls and temporal counterexamples, including
 with the before/after probe source. No target recognition or outcome assertion
 was relaxed, and no Replay model, bound, premise or launch policy changed.
 
+<a id="estate-load-shedding"></a>
+
+## The GC share under estate load shedding
+
+Estate load shedding (#6907) changes the drive share in two ways, both read at
+each nonqueueing probe (#6914). While the drives' storage target sheds, the
+share is one slot, the sweep's reserved slot. The `Drive` role merges the sweep
+and coverage-lag timer probes; [WalGcStarvationDrive](WalGcStarvationDrive.tla)
+separates them and checks which may take that slot. And the storage-pressure
+governor's withheld permits come out of the GC share before the foreground's:
+the share is half the permits that circulate without the governor's
+withholding, less that withholding, and never below one. `GovernorWithheld` is
+the governor's part of the non-memory baseline `ServiceWithheld`, so memory
+restoration still cannot return it and RestoreOwnership is unchanged.
+
+`GcShare` states the rule for ClassPriority independently of the expression
+DriveAdmission evaluates. Every enrolled configuration sets `Shedding = FALSE`
+and `GovernorWithheld = 0`, where the share is the previous
+`Max(1, Circulating \div 2)`, so their reachable states and counts are
+unchanged. Two mutations check the two clauses at the smallest bounds that
+separate them: ClassPriorityShareUncappedWhileShedding at `Ceiling = 4` and
+`Shedding = TRUE`, where the uncapped share is two, and
+ClassPriorityGovernorWithholdingSpread at `Ceiling = 5`, `ServiceWithheld = 1`
+and `GovernorWithheld = 1`, where spreading the governor's permit over both
+shares leaves the GC two slots rather than one. Each matching-bound clean
+control explores 2,890,184 distinct states.
+
 <a id="non-circular-temporal-premises-and-limits"></a>
 
 ## Deliberate abstraction gaps
+
+- **The load gate's verdict is fixed for a behaviour.** `Shedding` is a
+  constant, so a target that starts or stops shedding within a behaviour is not
+  explored. The verdict is read only at a drive probe and changes only that
+  probe's outcome: a drive admitted before shedding began is an ordinary holder
+  afterwards and returns through BudgetOpportunity, and a refused probe takes no
+  permit and changes no queue. No other action reads it, and only ClassPriority
+  constrains the outcome, with the reading of the step it judges. The argument
+  that a changing verdict therefore breaks no property is not checked here;
+  [WalGcStarvationDrive](WalGcStarvationDrive.tla) does model a changing
+  verdict, for the GC protocol.
+  No production symbol: the gap states a bound of the model, not a production
+  mechanism.
 
 - **Class non-starvation assumes finite load and departing holders.**
   `ClassNonStarvation` covers both actual queued ambient classes. The external
@@ -669,6 +709,10 @@ TwoPartitions 4,061,816 / 38,634,041. A local run of the base at
 `DepthPerPermit = 2`, with the same memory-pressure walk-down, explores
 1,020,744 / 9,533,969 states with every property passing; it is evidence for the
 Interactive-bound disjunct at a second depth, not an enrolled configuration.
+
+Estate load shedding (#6916) adds the constants `Shedding` and
+`GovernorWithheld`. Every configuration sets them to `FALSE` and `0`, where the
+drive share is unchanged, so the three counts above stand.
 
 `TwoPartitions` exercises independent per-partition progress and durable
 coverage. `PartialPrefix` requires multiple completed slices to finish one gap;

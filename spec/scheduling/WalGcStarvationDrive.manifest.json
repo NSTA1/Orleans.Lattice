@@ -6,11 +6,11 @@
   ],
   "counts": {
     "invariants": 5,
-    "properties": 12,
-    "actions": 11,
-    "mutations": 23,
-    "behaviourRows": 26,
-    "distinctStates": 7160
+    "properties": 14,
+    "actions": 13,
+    "mutations": 29,
+    "behaviourRows": 30,
+    "distinctStates": 25088
   },
   "variants": {
     "ShareOne": {
@@ -18,6 +18,9 @@
     },
     "TwoLeaf": {
       "distinctStates": 849286
+    },
+    "PerpetualShedding": {
+      "distinctStates": 572824
     }
   }
 }

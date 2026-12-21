@@ -20,6 +20,12 @@ restated here as TurnReleased. The companion
 checks, as TLC properties, that it refines this core; see its
 [refinement note](WalGcStarvationDriveWitnessRefinement.md).
 
+Estate load shedding (#6907) adds the storage target's gate verdict,
+`shedding`, as an environment input with no fairness, so it may stay on
+forever or flap. While the target sheds, a new pass starts only once its
+deferral is `overdue`, a timer drive runs only on an overdue reading, and the
+GC share is one slot. See [Estate load shedding](#estate-load-shedding).
+
 ## Variable mapping
 
 | Spec variable | Protocol role | Code counterpart |
@@ -37,21 +43,25 @@ checks, as TLC properties, that it refines this core; see its
 | `deleted` | Physical-tree retirement (soft deletion, or a superseded or discarded resize tree) prevents a new sweep reactivation and a new timer drive. | `LatticeWalGcScheduler.TryReactivateBlockedLeafAsync`, `BPlusLeafGrain.ProbePhysicalTreeRetentionAsync` (both read `ITreeDeletionGrain.GetPhysicalRetentionAsync`). |
 | `timely` | Explicit earned-prefix-and-banking premise, fixed for the execution. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`. |
 | `admitted` | Ghost admission history projected onto the initial floor holder. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. |
+| `shedding` | The estate load gate's verdict for the storage target of the pass's census, WAL partitions and drives, one target here; it may stay on forever or flap. | `IEstateLoadGate.TryAdmit`. |
+| `overdue` | The due pass has been deferred for `EstateLoadSheddingMaxDeferral`, so the gate answers `Overdue`; collecting the tree resets it. | `IEstateLoadGate.TryAdmit`, `LatticeWalGcScheduler`. |
 
 ## Action mapping
 
 | Spec action | Protocol step | Code counterpart | Detector |
 |-------------|---------------|------------------|----------|
-| `GcPass` | Deliver the next eligible frozen-rank sweep attempt; policy may refuse. | `ShareBoundedTouchRunner.RunAsync`, `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `LatticeWalGcSchedulerCadenceTests.A_pass_with_one_free_replay_slot_spends_it_on_the_floor_holder_not_a_leaf_above_it`, `LatticeWalGcSchedulerCadenceTests.A_pass_re_drives_a_refused_floor_holder_once_a_sibling_frees_the_slot_instead_of_leaving_it_to_a_later_pass`. |
-| `PassRearm` | Finish the drained pass and admit a later cadence/backoff episode; preserve non-exhausted budget debt. | `LatticeWalGcScheduler.ObserveAndHealBlockedTreeAsync`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_refunds_admission_refusals_after_a_prior_completed_drive`. |
+| `GcPass` | Deliver the next eligible frozen-rank sweep attempt; policy may refuse. While the target sheds, fan-out and the GC share are one slot. | `ShareBoundedTouchRunner.RunAsync`, `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `LatticeWalGcSchedulerCadenceTests.A_pass_with_one_free_replay_slot_spends_it_on_the_floor_holder_not_a_leaf_above_it`, `LatticeWalGcSchedulerCadenceTests.A_pass_re_drives_a_refused_floor_holder_once_a_sibling_frees_the_slot_instead_of_leaving_it_to_a_later_pass`. |
+| `PassRearm` | Finish the drained pass and admit a later cadence/backoff episode; preserve non-exhausted budget debt. While the target sheds, the next pass waits until its deferral is overdue. | `LatticeWalGcScheduler.ObserveAndHealBlockedTreeAsync`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_refunds_admission_refusals_after_a_prior_completed_drive`. |
 | `TimerTick` | Check a live frozen checkpoint against the WAL head and invalidate the refresh witness at each threshold. | `BPlusLeafGrain.OnCoverageLagTimerTickAsync`, `BPlusLeafGrain.OnCheckpointStallFastTickAsync`, `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_caught_up_leaf_never_requests_a_replay_permit`, `BPlusLeafGrainTests.Coverage_stall_timer_refreshes_its_phase_on_every_refused_or_deferred_opportunity`, `BPlusLeafGrainTests.Fast_stall_check_never_drives_a_leaf_the_local_timeline_shows_caught_up`. |
-| `TimerDispatchDrive` | Deliver the interleaving one-shot callback, not a drive awaited by the timer turn; a retired tree takes the `DriveRefused` branch before any permit is requested. | `BPlusLeafGrain.DispatchTimerDriveAsync`, `BPlusLeafGrain.DriveStarvedCheckpointFromTimerAsync`. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`. |
+| `TimerDispatchDrive` | Deliver the interleaving one-shot callback, not a drive awaited by the timer turn; a retired tree takes the `DriveRefused` branch before any permit is requested. While the target sheds, a drive that is not overdue yields as it does to queued replays, and an overdue one is still held to the one-slot GC share. | `BPlusLeafGrain.DispatchTimerDriveAsync`, `BPlusLeafGrain.DriveStarvedCheckpointFromTimerAsync`. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`. |
 | `DriveOpportunity` | Consume one budget opportunity, optionally bank one earned offset, and return capacity at the bound. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, `BPlusLeafGrain.ReleaseStarvationReplayPermit`. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_releases_its_replay_permit_while_the_slice_read_is_still_parked`, `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_advances_the_checkpoint_of_a_leaf_that_is_already_resident`. |
 | `ReArm` | Refresh the phase for this opportunity, including refused/deferred work. | `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_refreshes_its_phase_on_every_refused_or_deferred_opportunity`. |
 | `RefusalWindowTick` | An elapsed refusal window ends conditional timer yielding. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `StarvationReplayAdmissionTests.A_single_slot_share_stops_yielding_once_the_sweep_refusal_is_older_than_the_window`. |
 | `ColdReturn` | Ordinary holder returns physical capacity without changing GC reservations. | `BPlusLeafGrain.TryAcquireStarvationReplayPermit`. | Yes: `WalGcStarvationDriveCoyoteTests.Sweep_timer_and_cold_returns_preserve_reservations_and_conditional_headroom`. |
 | `WalAppend` | Later WAL work makes a previously caught-up checkpoint eligible again. | `BPlusLeafGrain.IsCheckpointStalledBehindLiveDataAsync`. | Yes: `BPlusLeafGrainTests.Coverage_stall_timer_caught_up_leaf_never_requests_a_replay_permit`. |
 | `DeleteTree` | Deletion invalidates future reactivation, without rewinding durable pins. | `LatticeWalGcScheduler.TryReactivateBlockedLeafAsync`, `BPlusLeafGrain.StandDownRetiredTreeLeaf`. | Yes: `LatticeWalGcSchedulerCadenceTests.ExecuteAsync_does_not_reactivate_a_blocked_leaf_of_a_deleted_tree`, `BPlusLeafGrainTests.Coverage_stall_timer_does_not_drive_a_leaf_of_a_deleted_tree`. |
+| `SheddingChange` | The load gate's verdict for the target changes: a tripped window enters shedding, and a clean recovery window followed by a paced release leaves it. | `IEstateLoadGate.TryAdmit`. | Pending: the S2 (#6910) gate state-machine test. |
+| `DeferralExpires` | A due pass the gate deferred reaches `EstateLoadSheddingMaxDeferral` and is answered `Overdue`; its age survives a recovery and a new episode. | `IEstateLoadGate.TryAdmit`, `LatticeWalGcScheduler`. | Pending: the C1 (#6912) overdue-trickle test. |
 | `Stutter` | No protocol step. | No production counterpart. | Not applicable. |
 
 ## Property mapping
@@ -71,7 +81,9 @@ checks, as TLC properties, that it refines this core; see its
 | `FirstTouchAlone` | The first floor holder runs to settlement before sibling launch. | Yes: `LatticeWalGcSchedulerCadenceTests.A_pass_with_one_free_replay_slot_spends_it_on_the_floor_holder_not_a_leaf_above_it`. |
 | `BudgetReleases` | The outer bounded drive frame releases capacity even while inner read-only storage is parked. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_releases_its_replay_permit_while_the_slice_read_is_still_parked`. |
 | `PinMonotone` | Actual earned checkpoint progress does not rewind. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_advances_the_checkpoint_of_a_leaf_that_is_already_resident`. |
-| `FloorHolderEventuallyDriven` | Returned capacity plus finite competition and real sweep opportunities eventually permit work on the initial floor holder. | Yes: `WalGcStarvationDriveCoyoteTests.Sweep_timer_and_cold_returns_preserve_reservations_and_conditional_headroom`. |
+| `SheddingShareCap` | While the target sheds, a GC drive of either origin is admitted only into an empty share: the sweep's reserved slot. | Pending: the C3 (#6914) replay-gate test. |
+| `PassDeferredWhileShedding` | While the census target sheds, a due tree is not collected until its deferral is overdue. | Pending: the C1 (#6912) scheduler deferral test. |
+| `FloorHolderEventuallyDriven` | Returned capacity plus finite competition and real sweep opportunities eventually permit work on the initial floor holder, including while the target sheds forever or flaps, through the overdue rule. | Yes: `WalGcStarvationDriveCoyoteTests.Sweep_timer_and_cold_returns_preserve_reservations_and_conditional_headroom`. |
 | `FloorAdvances` | With earned bounded-prefix banking and stable finite WAL work, repeated passes eventually catch up. | Yes: `BPlusLeafGrainTests.DriveStarvedCheckpointAsync_advances_the_checkpoint_of_a_leaf_that_is_already_resident`, `LatticeWalGcSchedulerCadenceTests.A_pass_re_drives_a_refused_floor_holder_once_a_sibling_frees_the_slot_instead_of_leaving_it_to_a_later_pass`. |
 | `TurnReleased` | A timer that dispatched or was refused returns its exclusive turn rather than holding it across a drive. | Yes: `BPlusLeafGrainTests.Coverage_timer_dispatch_releases_the_turn_while_storage_is_pending`. |
 
@@ -88,10 +100,13 @@ checks, as TLC properties, that it refines this core; see its
 TypeOK, PermitConservation, ShareRespected, NoAwaitedDrive and RearmRefreshes
 are state safety. TimerReservedSlot, NoDeletedTreeReactivation,
 NoAskWithoutWalAhead, RefusalNotCharged, NearestFirst, RetryAfterSibling,
-FirstTouchAlone, BudgetReleases and PinMonotone are action safety.
-FloorHolderEventuallyDriven, FloorAdvances and TurnReleased are temporal
-liveness. The base and ShareOne configurations both retain the entire
-checked-property set; ShareOne only withholds more of the floor so the
+FirstTouchAlone, BudgetReleases, PinMonotone, SheddingShareCap and
+PassDeferredWhileShedding are action safety. FloorHolderEventuallyDriven,
+FloorAdvances and TurnReleased are temporal liveness. Every configuration
+retains the entire checked-property set. The one-leaf base lets the target
+flap; PerpetualShedding keeps two leaves' target shedding for ever; TwoLeaf and
+ShareOne fix `SheddingValues = {FALSE}` and check the protocol without
+shedding at its original bounds, ShareOne withholding more of the floor so the
 single-slot share and its refusal window are exercised. No temporal check is
 omitted for budget.
 
@@ -103,6 +118,17 @@ is a transition splice. Each original obligation keeps its historical
 experiment under its original name. TurnReleasedTimerRefusalKeepsTurn is new:
 it makes a refused timer drive keep the timer turn, which only the temporal
 TurnReleased property can reject.
+
+The six estate-load-shedding mutations (#6916) are action perturbations too.
+FloorHolderEventuallyDrivenNoOverdueRule drops the overdue rule from
+PassRearm; FloorHolderEventuallyDrivenDeferralResetByFlapping restarts the
+deferral age at every SheddingChange; and
+FloorHolderEventuallyDrivenDeferralAgeOnlyWhileHealthy ages it only outside
+shedding. Each leaves a behaviour in which the floor holder is never driven.
+PassDeferredWhileSheddingRearmIgnoresShedding collects a due tree without the
+gate. ShareRespectedOverdueTimerBypassesShare lets an overdue timer drive take
+a free permit outside the GC share, and SheddingShareCapSweepIgnoresShedding
+sizes a sweep's share as if its target were healthy.
 
 ## Detectors
 
@@ -192,6 +218,69 @@ re-checks the original TurnNotHeldAcrossDrive and its mutation, so the original
 assertion is relocated rather than dropped. RearmRefreshesReArmNoJitter keeps
 its historical name; it skips the phase refresh and does not model randomness.
 
+<a id="estate-load-shedding"></a>
+
+## Estate load shedding
+
+Estate load shedding (#6907) lets a storage target that is saturated defer
+background estate work. The gate (#6910) answers `Admit`, `Defer` or
+`Overdue`. This section states how the core models it and what it proves.
+
+**The verdict is an unfair environment.** `shedding` is the gate's verdict for
+the one storage target the model gives the pass's census, its WAL partitions
+and its drives. `SheddingChange` carries no fairness, so a behaviour may shed
+for ever, never shed, or flap. `SheddingValues` restricts the verdicts a
+configuration admits.
+
+**What shedding defers.** A new pass, the scheduler collecting a due tree,
+waits while the target sheds unless the pass is overdue (#6912): that is the
+guard on `PassRearm`, and PassDeferredWhileShedding checks it. A pass already
+collected keeps delivering its touches at one slot, because `GcPass`'s fan-out
+and the admission share are `GcShare`, one slot while shedding (#6912's
+reactivation fan-out of one, #6914's cap). A timer drive yields while the
+target sheds unless its leaf's own deferral is overdue (#6913), and an overdue
+one is still held to the one-slot share (#6914). SheddingShareCap checks that
+any GC drive admitted during shedding enters an empty share; ShareRespected and
+TimerReservedSlot keep their meaning over `GcShare`.
+
+**The overdue rule and its fairness.** `overdue` is the due pass's deferral
+age reaching `EstateLoadSheddingMaxDeferral`. `DeferralExpires` is enabled
+while the target sheds and a pass is due, and collecting the tree resets it.
+Its fairness is strong, because a flapping target enables it only now and
+then, and production's age is a wall clock: it is recorded at the first
+deferral and cleared only when the pass runs, so a pass deferred infinitely
+often is eventually overdue. Under perpetual shedding the action is
+continuously enabled and strong fairness reduces to the weak fairness #6916
+names. Once the pass is overdue, `PassRearm` stays enabled whatever the
+verdict, and its existing weak fairness collects the tree.
+FloorHolderEventuallyDriven and FloorAdvances therefore hold under perpetual
+and flapping shedding. Three mutations show each part of the rule is needed:
+dropping the overdue guard, restarting the age at each transition, and ageing
+only outside shedding each leave the floor holder undriven.
+
+**Configurations.** The one-leaf base admits both verdicts and every
+transition between them. PerpetualShedding has two leaves whose target sheds
+from the first state for ever, at `Ceiling = 2`: the share is one slot
+throughout, so a larger ceiling adds only free permits and cold owners. TwoLeaf
+and ShareOne fix `SheddingValues = {FALSE}`. Every shedding variable and guard
+is then inert (`shedding` and `overdue` stay `FALSE`, `GcShare` is `Share`), so
+they check the protocol without shedding exactly as before, at the same state
+counts.
+
+**Shedding is a stutter for WAL safety.** Trim-floor and pin-retirement safety
+are unchanged. Shedding adds no step: it delays GC steps or takes none. In
+[WalDurability](../wal/WalDurability.tla) the trim is `GcTrim`, and in
+[WalPinRetirement](../wal/WalPinRetirement.tla) the sweepers and the drive take
+`Start`, `Enum`, `Read`, `Decide` and `Done` steps. A deferred pass, a skipped
+WAL partition and a yielded drive are steps not yet taken, so every finite
+prefix of a shedding behaviour is a prefix of a behaviour of those
+specifications, and their invariants and action properties, which are
+prefix-closed, still hold. A skipped partition keeps its trim floor exactly as
+a failed head read already does, and a deferred census is never an empty
+census, so no new trim step appears. Their liveness rests on weak fairness of
+those GC steps; under shedding the steps are delayed only boundedly, by the
+overdue rule checked here, which is the added premise.
+
 ## Deliberate abstraction gaps
 
 - **Fairness is on delivered GcPass opportunities.** Weak fairness is on
@@ -279,6 +368,29 @@ its historical name; it skips the phase refresh and does not model randomness.
   enrolled and no three-leaf liveness claim is made.
   No production symbol: the gap describes how the instance is checked, not a
   production mechanism.
+- **One storage target.** The model gives the census, the WAL partitions and
+  the drives one target. Production resolves each WAL partition's target and
+  the grain-state target separately: a census target that sheds defers the
+  pass, while a WAL target that sheds skips only its partitions' head reads,
+  scans and trims. That skip is a stutter of trims this model does not
+  represent, and the one-slot share follows any shedding target.
+  No production symbol: the gap states how the model abstracts the storage
+  topology, not a production mechanism.
+- **A timer's deferral age is a reading.** A leaf's timer deferral is not a
+  clock here: `TimerDispatchDrive` reads `overdueTimer` nondeterministically at
+  each dispatch during shedding. The core therefore admits every overdue
+  schedule production can take and checks the share cap on each, but proves
+  nothing about how long a timer drive waits. No property depends on timer
+  progress; the floor holder's progress comes from sweeps.
+  No production symbol: the gap is a modelling abstraction with no single
+  production owner.
+- **Trickle tokens and paced resume are not modelled.** Production runs
+  overdue work with one trickle token per target per silo, oldest first, and
+  spreads deferred trees' due times over the resume window (#3402). With one
+  tree and one target the model's overdue pass is the only one, and a delay is
+  a stutter, so neither changes a checked property.
+  No production symbol: the gap states a bound of the model, not a production
+  mechanism.
 
 ## Disposition of the original model
 
@@ -333,7 +445,8 @@ fairness in both modules. Admission is still derived from the policy inside
 `GcPass`, `PassRearm`, `RefusalWindowTick`, and the per-leaf `TimerTick`,
 `TimerDispatchDrive`, `DriveOpportunity` and `ReArm` keep their original weak
 fairness in both modules. `CallServe` keeps its weak fairness in the witness,
-where the call queue exists. `CoreFairnessRefined` checks that the witness's
+where the call queue exists. `DeferralExpires`, added by #6916, is strongly
+fair in both. `CoreFairnessRefined` checks that the witness's
 fairness implies the core's under the refinement mapping.
 
 ### Composition for any leaf count
@@ -350,9 +463,16 @@ differs from the accepted original model (inventory CC2E78FC, model
 `LeafCount` with `Leaves == 1..LeafCount`; the `fresh` variable with
 `wvars == <<vars, fresh>>`, `MarkedInit` and `MarkedStep`; and the appended
 `AbsLeaf`, `Core` instance and the three `CoreInitRefined`, `CoreStepRefined`
-and `CoreFairnessRefined` definitions. Every action body, `Next`, every
-property and every fairness conjunct is byte-identical to the original. A
-statement about the witness at `Leaves = 1..n` is therefore a statement about
+and `CoreFairnessRefined` definitions, and in the estate load gate added by
+#6916: the `SheddingValues` constant, the `shedding` and `overdue` variables,
+`GcShare` in place of `Share` in `Limit`, `CanAdmit`, `TimerReservedSlot` and
+`GcPass`, the guards of `PassRearm` and `TimerDispatchDrive`, the
+`SheddingChange` and `DeferralExpires` actions with strong fairness on the
+second, and the `SheddingShareCap` and `PassDeferredWhileShedding` properties.
+At `SheddingValues = {FALSE}` every one of those additions is inert, and every
+other action body, `Next`, every property and every fairness conjunct is
+byte-identical to the original. A statement about the witness at
+`Leaves = 1..n` and `SheddingValues = {FALSE}` is therefore a statement about
 the original model at `Leaves = {1, ..., n}`.
 
 **Refinement mapping.** `AbsLeaf` maps each leaf record to the same record
@@ -364,8 +484,9 @@ sources, that every action other than `TimerTick`, `ReArm`, `CallArrive` and
 on those two syntactic facts and on nothing about the size of `Leaves`.
 
 **Constant domain.** The argument is stated only for well-formed constants:
-`LeafCount`, `Ceiling` and `DriveBudget` positive integers, and `Withheld`,
-`RefusedSweepHold` and `StallTicks` natural numbers. Every committed
+`LeafCount`, `Ceiling` and `DriveBudget` positive integers, `Withheld`,
+`RefusedSweepHold` and `StallTicks` natural numbers, and `SheddingValues` a
+non-empty subset of `BOOLEAN`. Every committed
 configuration lies in this domain. Neither module declares an `ASSUME` for it,
 and nothing below is claimed for other integer values. "For any constants"
 below means any constants in this domain.
@@ -374,9 +495,10 @@ below means any constants in this domain.
    witness `Init` is the core `Init` with `stall` and `call` added to each leaf
    record. Applying `AbsLeaf` removes exactly those fields, so the projection
    of every witness initial state satisfies `Core!Init`, for any constants.
-2. **The nine identical actions (argued).** `GcPass`, `PassRearm`,
+2. **The eleven identical actions (argued).** `GcPass`, `PassRearm`,
    `TimerDispatchDrive(l)`, `DriveOpportunity(l)`, `RefusalWindowTick`,
-   `ColdReturn`, `WalAppend`, `DeleteTree` and `Stutter` have the same text in
+   `ColdReturn`, `WalAppend`, `DeleteTree`, `SheddingChange`,
+   `DeferralExpires` and `Stutter` have the same text in
    both modules. Their guards, choices and next-state expressions read only
    projected fields, and each update of `leaf` is either an `EXCEPT` on
    projected fields or, in `DriveOpportunity`, a comprehension over `Leaves`
@@ -411,6 +533,10 @@ at the witness bound; it is a test of the lemma, not its proof.
   that changes `vars` changes a projected field (none of these actions writes
   only `stall` or `call`). Witness weak fairness therefore gives core weak
   fairness.
+- `DeferralExpires` carries strong fairness in both modules. By lemma 2 it is
+  enabled in a witness state exactly when it is enabled in the projected core
+  state, and each of its steps changes `overdue`, so witness strong fairness
+  gives core strong fairness.
 - `TimerTick(l)`, finite stall progress: suppose the core `TimerTick(l)` is
   continuously enabled from some point, so `timer = "new"`, `turn = "idle"` and
   `~deleted` hold from then on. Then the witness `TimerTick(l)` is
@@ -452,8 +578,10 @@ constrains `stall` and `call`.
   continuously enabled, and `WF_vars(CallServe(l))` serves the call.
 
 So whenever the core satisfies its properties at given `LeafCount`, `Ceiling`,
-`Withheld`, `DriveBudget` and `RefusedSweepHold`, the original model satisfies
-all 17 of its properties at those constants with any natural `StallTicks`.
+`Withheld`, `DriveBudget`, `RefusedSweepHold` and `SheddingValues`, the
+witness satisfies them, with `TurnNotHeldAcrossDrive`, at those constants with
+any natural `StallTicks`, and at `SheddingValues = {FALSE}` so does the
+original model, all 17 of its properties.
 
 **Where each claim is checked.**
 
@@ -464,6 +592,7 @@ all 17 of its properties at those constants with any natural `StallTicks`.
 | lemmas 1 to 5 and fairness transfer at any constants | argued above |
 | the same lemmas at `LeafCount = 1`, `Ceiling = 1`, `StallTicks = 1` | TLC, witness cfg |
 | core properties at one leaf, `TwoLeaf` and `ShareOne` | TLC, core cfgs |
+| core properties under shedding: one leaf with a flapping target, two leaves shedding for ever | TLC, core base cfg and `PerpetualShedding` |
 | original properties at the original BASE constants | core `TwoLeaf` (TLC) plus the argument above |
 
 The direction is one way: every witness behaviour projects to a core
@@ -489,8 +618,13 @@ These are covered by:
 - `ShareOne`: two leaves with three floor permits withheld, with every
   property. It covers a single-slot share, which `TwoLeaf` does not reach; it
   is not a larger state space.
+- `PerpetualShedding`: two leaves whose target sheds for ever, at
+  `Ceiling = 2`, with every property. It covers the one-slot share across
+  leaves, an overdue timer drive contending with the sweep, and the overdue
+  rule at two leaves.
 - seven mutants bounded to `LeafCount = 2`, listed in the table below. Each gets
-  a clean control at its own bounds as well as the base control.
+  a clean control at its own bounds as well as the base control. Since #6916
+  those controls inherit the base's flapping target.
 
 The three-leaf bound of the rejected `SingleSlotShare` variant is not enrolled.
 Its liveness run did not finish within the CI cap and carries no claim.
@@ -550,12 +684,16 @@ The 50 original arms map as follows.
 New experiments, beyond the original 50 arms:
 
 - `TurnReleasedTimerRefusalKeepsTurn`, in the core.
+- the six estate-load-shedding mutations described under
+  [Mutation classification](#mutation-classification), in the core, two of
+  them bounded to two leaves.
 - 12 refinement mutants in the witness: `CoreFairnessRefinedReArmUnfair`,
   `CoreInitRefinedRefusalWindowOpen` and ten `CoreStepRefined` mutants
   (`AppendWithoutHead`, `ColdReturnDropsPermit`, `DeleteMarksAppend`,
   `PinWithoutTimelyStorage`, `RearmKeepsLead`, `ReArmSkipsRefresh`,
   `SweepAfterDeletion`, `TickKeepsRefresh`, `TimerRefusalAsSweep`,
-  `WindowCollapses`).
+  `WindowCollapses`), and two more for the load gate's environment actions
+  (`SheddingChangeExpiresDeferral`, `DeferralExpiryEndsShedding`).
 ### Premises kept
 
 The redesign keeps every premise of the original model:

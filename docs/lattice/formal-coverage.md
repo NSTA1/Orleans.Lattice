@@ -76,7 +76,7 @@ once, either here or in the
 | Tenant quotas | 3 | 34 | 32 | 39 | [Quota admission](../../spec/tenant-quotas/README.md) |
 | Tenant rate budgets | 1 | 14 | 23 | 22 | [Rate-budget leases](../../spec/tenant-rate-budget/README.md) |
 | Tenant isolation | 1 | 31 | 29 | 40 | [Isolation epochs and leases](../../spec/tenant-isolation/README.md) |
-| Scheduling and progress | 12 | 230 | 290 | 154 | [Verified Scheduling and Progress](verified-scheduling.md) |
+| Scheduling and progress | 12 | 240 | 296 | 154 | [Verified Scheduling and Progress](verified-scheduling.md) |
 | Schema enforcement and versioning | 9 | 150 | 178 | 301 | [Schema enforcement and versioning](../../spec/schema/README.md) |
 | Schema and view composition | 1 | 23 | 23 | 28 | [Schema and view composition](../../spec/schema-view/README.md) |
 
@@ -318,6 +318,18 @@ outcomes establish final bucket compatibility.
 The [GC scope](verified-scheduling.md#gc-starvation-drive-progress) retains the
 finite-load, capacity, runtime and timely-banking premises; jitter and fairness
 do not establish bounded latency.
+
+### Estate load shedding
+
+Estate load shedding (#6916) adds six mutations and four behaviour rows to the
+GC core, two mutations and two behaviour rows to the clocked witness, and two
+mutations to `ReplayPermits`, whose rows already cover the drive share. The GC
+core gains the `PerpetualShedding` configuration, and its one-leaf base and the
+witness let the load-gate verdict flap. The
+[GC refinement](../../spec/scheduling/WalGcStarvationDriveRefinement.md#estate-load-shedding)
+and the
+[replay refinement](../../spec/scheduling/ReplayPermitsRefinement.md#estate-load-shedding)
+state what each proves.
 
 ## Focused materialised-view companions
 

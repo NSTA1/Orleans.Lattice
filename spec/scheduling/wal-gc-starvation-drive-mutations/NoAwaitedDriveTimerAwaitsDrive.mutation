@@ -5,12 +5,12 @@ SUMMARY: the timer retains its exclusive turn across replay
 PERTURBS: TimerDispatchDrive
 
 --- FIND
-    /\ IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer")
-       THEN DriveStart(l, "timer")
+        IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer") /\ (overdueTimer \/ ~shedding)
+        THEN DriveStart(l, "timer")
 --- REPLACE
-    /\ IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer")
+        IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer") /\ (overdueTimer \/ ~shedding)
 \* MUTATION: timer holds the non-interleaving turn across the external drive.
-       THEN DriveStartWith(l, "timer", "timer")
+        THEN DriveStartWith(l, "timer", "timer")
 --- END
 --- FIND
 DriveStart(l, origin) ==

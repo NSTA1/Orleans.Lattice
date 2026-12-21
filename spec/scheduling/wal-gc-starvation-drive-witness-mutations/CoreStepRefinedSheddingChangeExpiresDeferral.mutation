@@ -1,0 +1,12 @@
+MODULE: CoreStepRefinedSheddingChangeExpiresDeferral
+TARGET: CoreStepRefined
+CLASS: Action
+SUMMARY: the witness's shedding transition also marks the deferred pass overdue
+PERTURBS: SheddingChange
+
+--- FIND
+    /\ shedding' = ~shedding /\ UNCHANGED overdue
+--- REPLACE
+\* MUTATION: one environment step changes both the verdict and the deferral age.
+    /\ shedding' = ~shedding /\ overdue' = TRUE
+--- END

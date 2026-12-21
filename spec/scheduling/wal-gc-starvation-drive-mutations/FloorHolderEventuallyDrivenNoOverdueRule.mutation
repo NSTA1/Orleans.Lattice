@@ -1,0 +1,12 @@
+MODULE: FloorHolderEventuallyDrivenNoOverdueRule
+TARGET: FloorHolderEventuallyDriven
+CLASS: Temporal
+SUMMARY: a pass deferred by shedding waits for shedding to end, which it may never do
+PERTURBS: PassRearm
+
+--- FIND
+    /\ (~shedding \/ overdue)
+--- REPLACE
+\* MUTATION: drop the overdue rule, so a deferred pass runs only once shedding ends.
+    /\ ~shedding
+--- END

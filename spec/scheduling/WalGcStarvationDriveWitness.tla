@@ -4,10 +4,12 @@ EXTENDS Naturals, Integers, FiniteSets, TLC
 \* One finite timer cohort competes with a repeated GC opportunity. Ordinary
 \* owners may remain hung. Progress needs returned physical capacity AND timely
 \* storage, not just a GC reservation or weak fairness on a storage action.
-CONSTANTS LeafCount, Ceiling, Withheld, DriveBudget, StallTicks, RefusedSweepHold
+CONSTANTS LeafCount, Ceiling, Withheld, DriveBudget, StallTicks, RefusedSweepHold, SheddingValues
 Leaves == 1..LeafCount
-VARIABLES leaf, free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank
-vars == <<leaf, free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank>>
+VARIABLES leaf, free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank,
+    shedding, overdue
+vars == <<leaf, free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank,
+    shedding, overdue>>
 \* Witness-only initial-state marker: TRUE exactly in the initial state of a
 \* behaviour and FALSE after its first step, so the core Init obligation is a
 \* modelled invariant rather than a reading of TLC's search depth.
@@ -16,12 +18,17 @@ wvars == <<vars, fresh>>
 Max(a, b) == IF a > b THEN a ELSE b
 Circulating == Max(1, Ceiling - Withheld)
 Share == Max(1, Circulating \div 2)
+\* While the storage target sheds, the GC share is the sweep's reserved slot
+\* (#6914): one slot, which the single-slot rules below then govern.
+GcShare == IF shedding THEN 1 ELSE Share
+\* The estate load gate's reading, which every protocol step leaves unchanged.
+gate == <<shedding, overdue>>
 Running == {l \in Leaves : leaf[l].drive # "none"}
 Sweeps == {l \in Leaves : leaf[l].drive = "sweep"}
-Limit(origin) == IF origin = "timer" /\ Share > 1 THEN Share - 1 ELSE Share
+Limit(origin) == IF origin = "timer" /\ GcShare > 1 THEN GcShare - 1 ELSE GcShare
 CanAdmit(origin) ==
     /\ free > 0 /\ Cardinality(Running) < Limit(origin)
-    /\ ~(origin = "timer" /\ Share = 1 /\ hold > 0)
+    /\ ~(origin = "timer" /\ GcShare = 1 /\ hold > 0)
 Eligible == {l \in Leaves :
     /\ leaf[l].pin < head /\ leaf[l].drive = "none" /\ leaf[l].attempts < 2
     /\ (leaf[l].touch = "queued" \/
@@ -62,11 +69,12 @@ TypeOK ==
     /\ admitted \subseteq {1}
     /\ leadDone \in BOOLEAN
     /\ rank \in [Leaves -> 0..(Cardinality(Leaves) - 1)]
+    /\ shedding \in BOOLEAN /\ overdue \in BOOLEAN
 PermitConservation == free + cold + Cardinality(Running) = Circulating
 ShareRespected == Cardinality(Running) <= Share
 TimerReservedSlot == [][\A l \in Leaves :
     leaf[l].drive = "none" /\ leaf'[l].drive = "timer"
-        => Cardinality(Running) < Limit("timer") /\ ~(Share = 1 /\ hold > 0)]_vars
+        => Cardinality(Running) < Limit("timer") /\ ~(GcShare = 1 /\ hold > 0)]_vars
 NoDeletedTreeReactivation == [][\A l \in Leaves :
     leaf[l].drive = "none" /\ leaf'[l].drive # "none" => ~deleted]_vars
 NoAskWithoutWalAhead == [][\A l \in Leaves :
@@ -87,6 +95,10 @@ BudgetReleases == [][\A l \in Leaves :
     leaf[l].drive # "none" /\ leaf[l].left = 1 /\ leaf'[l].left = 0
         => leaf'[l].drive = "none"]_vars
 PinMonotone == [][\A l \in Leaves : leaf'[l].pin >= leaf[l].pin]_vars
+SheddingShareCap == [][\A l \in Leaves :
+    shedding /\ leaf[l].drive = "none" /\ leaf'[l].drive # "none" => Running = {}]_vars
+PassDeferredWhileShedding == [][(\E l \in Leaves :
+    leaf[l].touch # "queued" /\ leaf'[l].touch = "queued") => ~shedding \/ overdue]_vars
 FloorHolderEventuallyDriven ==
     (<>[](cold = 0 /\ ~deleted)) => <>(1 \in admitted \/ leaf[1].pin = head)
 FloorAdvances ==
@@ -105,6 +117,7 @@ Init ==
     /\ deleted = FALSE /\ timely \in BOOLEAN /\ admitted = {}
     /\ leadDone = FALSE
     /\ rank = [l \in Leaves |-> l - 1]
+    /\ shedding \in SheddingValues /\ overdue = FALSE
 
 \* Admission is the policy result of a delivered sweep/timer opportunity.
 \* No fairness is placed on either successful or refused admission.
@@ -123,6 +136,7 @@ DriveStart(l, origin) ==
     /\ hold' = IF origin = "sweep" THEN 0 ELSE hold
     /\ admitted' = IF origin = "sweep" /\ l = 1 THEN {1} ELSE admitted
     /\ rank' = IF origin = "sweep" THEN RanksAfterSweep(l) ELSE rank
+    /\ UNCHANGED gate
     /\ UNCHANGED <<cold, head, appended, deleted, timely, leadDone>>
 
 DriveRefused(l, origin) ==
@@ -134,23 +148,26 @@ DriveRefused(l, origin) ==
         ![l].timer = IF origin = "timer" THEN "rearm" ELSE @]
     /\ hold' = IF origin = "sweep" THEN RefusedSweepHold ELSE hold
     /\ leadDone' = IF origin = "sweep" THEN TRUE ELSE leadDone
+    /\ UNCHANGED gate
     /\ UNCHANGED <<free, cold, head, appended, deleted, timely, admitted, rank>>
 
 GcPass ==
     /\ ~deleted /\ Eligible # {}
     /\ leadDone \/ Sweeps = {}
-    /\ Cardinality(Sweeps) < Share
+    /\ Cardinality(Sweeps) < GcShare
     /\ \E l \in Nearest :
         IF CanAdmit("sweep") THEN DriveStart(l, "sweep") ELSE DriveRefused(l, "sweep")
 
 PassRearm ==
     /\ ~deleted /\ Eligible = {} /\ Sweeps = {}
     /\ \E l \in Leaves : leaf[l].pin < head
+    /\ (~shedding \/ overdue)
     /\ leaf' = [l \in Leaves |-> [leaf[l] EXCEPT
         !.touch = "queued", !.credit = FALSE, !.retries = 0,
         !.attempts = IF @ = 2 THEN 0 ELSE @]]
     /\ leadDone' = FALSE
     /\ rank' = RankForPass
+    /\ overdue' = FALSE /\ UNCHANGED shedding
     /\ UNCHANGED <<free, cold, hold, head, appended, deleted, timely, admitted>>
 
 TimerTick(l) ==
@@ -161,13 +178,15 @@ TimerTick(l) ==
            ![l].refreshed = FALSE,
            ![l].timer = IF leaf[l].pin < head /\ leaf[l].drive = "none" THEN "dispatch" ELSE "rearm",
            ![l].turn = IF leaf[l].pin < head /\ leaf[l].drive = "none" THEN "timer" ELSE "idle"]
+    /\ UNCHANGED gate
     /\ UNCHANGED <<free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank>>
 
 TimerDispatchDrive(l) ==
     /\ leaf[l].timer = "dispatch"
-    /\ IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer")
-       THEN DriveStart(l, "timer")
-       ELSE DriveRefused(l, "timer")
+    /\ \E overdueTimer \in BOOLEAN :
+        IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer") /\ (overdueTimer \/ ~shedding)
+        THEN DriveStart(l, "timer")
+        ELSE DriveRefused(l, "timer")
 
 \* One opportunity includes the budget/continuation work that returns the
 \* outer frame's permit even when the read-only inner operation stays hung.
@@ -189,6 +208,7 @@ DriveOpportunity(l) ==
            ELSE advanced
     /\ free' = IF leaf[l].left = 1 THEN free + 1 ELSE free
     /\ leadDone' = (leadDone \/ (leaf[l].left = 1 /\ leaf[l].drive = "sweep"))
+    /\ UNCHANGED gate
     /\ UNCHANGED <<cold, hold, head, appended, deleted, timely, admitted, rank>>
 
 ReArm(l) ==
@@ -197,32 +217,57 @@ ReArm(l) ==
         leaf' = [leaf EXCEPT ![l].stall = IF leaf[l].round = 0 THEN -jitter ELSE 0,
             ![l].refreshed = TRUE, ![l].round = @ + 1,
             ![l].timer = IF leaf[l].round = 0 THEN "new" ELSE "done"]
+    /\ UNCHANGED gate
     /\ UNCHANGED <<free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank>>
 
 RefusalWindowTick ==
     /\ hold > 0 /\ hold' = hold - 1
+    /\ UNCHANGED gate
     /\ UNCHANGED <<leaf, free, cold, head, appended, deleted, timely, admitted, leadDone, rank>>
 
 ColdReturn ==
     /\ cold > 0 /\ cold' = cold - 1 /\ free' = free + 1
+    /\ UNCHANGED gate
     /\ UNCHANGED <<leaf, hold, head, appended, deleted, timely, admitted, leadDone, rank>>
 
 WalAppend ==
     /\ ~appended /\ ~deleted /\ head' = head + 1 /\ appended' = TRUE
+    /\ UNCHANGED gate
     /\ UNCHANGED <<leaf, free, cold, hold, deleted, timely, admitted, leadDone, rank>>
 
 DeleteTree ==
     /\ ~deleted /\ deleted' = TRUE
     /\ UNCHANGED <<leaf, free, cold, hold, head, appended, timely, admitted, leadDone, rank>>
+    /\ UNCHANGED gate
+
+\* The estate load gate's verdict for the storage target (#6910), among the
+\* SheddingValues the configuration admits. No fairness: the target may shed
+\* forever, or flap.
+SheddingChange ==
+    /\ (~shedding) \in SheddingValues
+    /\ shedding' = ~shedding /\ UNCHANGED overdue
+    /\ UNCHANGED <<leaf, free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank>>
+
+\* A due pass the gate defers has waited EstateLoadSheddingMaxDeferral and is
+\* now Overdue (#6910). The deferral age is a clock: it keeps running across
+\* shedding episodes and restarts only when a pass starts.
+DeferralExpires ==
+    /\ shedding /\ ~overdue
+    /\ ~deleted /\ Eligible = {} /\ Sweeps = {}
+    /\ \E q \in Leaves : leaf[q].pin < head
+    /\ overdue' = TRUE /\ UNCHANGED shedding
+    /\ UNCHANGED <<leaf, free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank>>
 
 CallArrive(l) ==
     /\ leaf[l].call = "new"
     /\ leaf' = [leaf EXCEPT ![l].call = "queued"]
+    /\ UNCHANGED gate
     /\ UNCHANGED <<free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank>>
 
 CallServe(l) ==
     /\ leaf[l].call = "queued" /\ leaf[l].turn = "idle"
     /\ leaf' = [leaf EXCEPT ![l].call = "done"]
+    /\ UNCHANGED gate
     /\ UNCHANGED <<free, cold, hold, head, appended, deleted, timely, admitted, leadDone, rank>>
 
 Stutter == UNCHANGED vars
@@ -238,6 +283,8 @@ Next ==
     \/ ColdReturn
     \/ WalAppend
     \/ DeleteTree
+    \/ SheddingChange
+    \/ DeferralExpires
     \/ \E l \in Leaves : CallArrive(l)
     \/ \E l \in Leaves : CallServe(l)
     \/ Stutter
@@ -252,6 +299,7 @@ Spec ==
     /\ WF_vars(GcPass)
     /\ WF_vars(PassRearm)
     /\ WF_vars(RefusalWindowTick)
+    /\ SF_vars(DeferralExpires)
     /\ \A l \in Leaves :
         /\ WF_vars(TimerTick(l))
         /\ WF_vars(TimerDispatchDrive(l))

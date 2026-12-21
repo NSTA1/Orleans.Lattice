@@ -1,6 +1,6 @@
 # ReplayPermits mutation catalogue
 
-The 36 anchored mutations cover every checked property, including TypeOK, and
+The 38 anchored mutations cover every checked property, including TypeOK, and
 every behavioural Next action, including environment actions. Read the
 [refinement](../ReplayPermitsRefinement.md) for the approved cold-lifetime
 correction and the explicit temporal premises. All 29 original one-target pairs
@@ -53,6 +53,8 @@ edits do not claim direct action coverage.
 | `ReplayConvergesDiscardsBanking` | Anchored `ReplaySlice` action perturbation. |
 | `ClassPriorityRequestIgnoresClass` | Anchored `Request` action perturbation. |
 | `ClassPriorityDriveCountsColdOwners` | Anchored `DriveAdmission` action perturbation; ordinary owners must not consume GC reservations. |
+| `ClassPriorityShareUncappedWhileShedding` | Anchored `DriveAdmission` action perturbation; shedding no longer caps the GC share at one slot (#6916). |
+| `ClassPriorityGovernorWithholdingSpread` | Anchored `DriveAdmission` action perturbation; the governor's withheld permits shrink both shares instead of the GC share first (#6916). |
 | `ColdCancellationReleasesIgnoresCancelledHolder` | Anchored `BudgetOpportunity` perturbation retains a genuinely cancelled owner. |
 | `ColdDeadlineIsolationCancelsOwner` | Anchored `ClientDeadline` perturbation cancels an independent cold lifetime. |
 | `ColdDeadlineIsolationAbandonsOwner` | Anchored `ClientDeadline` perturbation directly retires/releases the shared owner without changing its cancellation membership. |
