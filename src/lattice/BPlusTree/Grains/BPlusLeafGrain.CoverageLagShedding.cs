@@ -30,8 +30,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <see cref="EstateAdmissionDecision.Overdue"/> once the drive has been deferred for
 /// <see cref="LatticeOptions.EstateLoadSheddingMaxDeferral"/>. An overdue drive runs as
 /// any other does, still admitted to the replay gate's GC share. The stamp is cleared
-/// only once a drive has run; a drive the gate admitted but that did not run - refused
-/// by the replay gate, say - keeps it, so contention cannot restart its deferral age.
+/// once a drive has run, or once the stall check finds the drive no longer owed
+/// (<see cref="ForgetCoverageLagDriveDeferralIfNotOwed"/>). A drive the gate admitted
+/// but that did not run - refused by the replay gate, say - keeps it, so contention
+/// cannot restart its deferral age.
 /// </para>
 /// <para>
 /// <b>Never deferred.</b> Only the coverage-lag timer's drives consult the gate. The
@@ -64,7 +66,8 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// When this activation's coverage-lag drive was first deferred by the estate load
-    /// gate, or <see langword="null"/> when its last drive ran or none was ever deferred.
+    /// gate, or <see langword="null"/> when none is deferred: never deferred, run since, or
+    /// no longer owed.
     /// </summary>
     private DateTimeOffset? _coverageLagDriveDeferredSince;
 
@@ -161,6 +164,23 @@ internal sealed partial class BPlusLeafGrain
 
         if (AwaitDiagnostics.Enabled)
             AwaitDiagnostics.Count("leaf.drive.shed.deferred");
+    }
+
+    /// <summary>
+    /// Forgets the coverage-lag drive's deferral once the drive it stamped is no longer owed
+    /// (#6913). The stall check calls this when it finds the checkpoint moved by a replay,
+    /// or no partition checkpointed, and so has no stall to drive. The stamp is kept while a
+    /// reported-bound catch-up read is still owed, because that drive is still pending. Left
+    /// in place, a stamp from a drive the replay gate refused and later progress made moot
+    /// would be the oldest on its targets, so the next episode's first deferral would be
+    /// overdue at once and take a trickle token ahead of work that genuinely is.
+    /// </summary>
+    private void ForgetCoverageLagDriveDeferralIfNotOwed()
+    {
+        if (_coverageLagDriveDeferredSince is not null && !IsOwingReportedBoundCatchUp())
+        {
+            _coverageLagDriveDeferredSince = null;
+        }
     }
 
     /// <summary>

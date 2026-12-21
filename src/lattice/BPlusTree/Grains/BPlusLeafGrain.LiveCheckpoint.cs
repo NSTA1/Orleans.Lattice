@@ -646,7 +646,7 @@ internal sealed partial class BPlusLeafGrain
 
         for (var p = 0; p < pending.Length; p++)
         {
-            if (pending[p] >= 0 && GetCurrentCheckpointForPartition(p) < pending[p])
+            if (OwesCatchUpRead(pending, p))
             {
                 return true;
             }

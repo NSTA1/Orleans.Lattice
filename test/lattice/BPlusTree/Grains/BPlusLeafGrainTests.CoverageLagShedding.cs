@@ -287,6 +287,123 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
+    [NonParallelizable]
+    public async Task A_deferral_whose_drive_other_progress_made_moot_is_not_carried_into_the_next_episode()
+    {
+        // A stale stamp is the oldest on its targets, so carried into a later episode it is
+        // overdue at once and takes the trickle token ahead of work that genuinely is.
+        BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        var held = 0;
+        SemaphoreSlim? gate = null;
+        try
+        {
+            var wal = new GrowingWal();
+            wal.GrowTo(0);
+            var (grain, _, _, _) = CreateLeafForCoverageRepair(
+                persistedCheckpoint: 0,
+                treeId: UniqueCoverageRepairTreeId("shed-stamp-moot"),
+                maxConcurrentReplays: TimerAdmissionCeiling,
+                replayCoordinator: wal.Coordinator);
+            await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
+            using (LatticeApplyOffsetContext.BeginScope(0, 0))
+            {
+                await ((ILeafProjection)grain).SetCheckpointOffsetAsync(0, CancellationToken.None);
+            }
+
+            wal.GrowTo(20);
+            await grain.IsCheckpointStalledBehindLiveDataAsync(1, CancellationToken.None);
+            var shedding = new SheddingGate();
+            grain.UseEstateLoadSheddingForTest(shedding);
+
+            await grain.DispatchTimerDriveAsync(1, BPlusLeafGrain.StalledDriveArm);
+            shedding.Decision = EstateAdmissionDecision.Admit;
+            gate = BPlusLeafGrain.ReplayConcurrencyGateForTest!;
+            held = HoldTimerShare(gate);
+            await grain.DispatchTimerDriveAsync(1, BPlusLeafGrain.StalledDriveArm);
+            var stampAfterRefusal = grain.CoverageLagDriveDeferredSinceForTest;
+            ReleaseTimerShare(gate, held);
+            held = 0;
+
+            // Another replay, not this drive, reads the leaf to the head: the stall is gone.
+            using (LatticeApplyOffsetContext.BeginScope(0, 20))
+            {
+                await ((ILeafProjection)grain).SetCheckpointOffsetAsync(20, CancellationToken.None);
+            }
+
+            var stalled = await grain.IsCheckpointStalledBehindLiveDataAsync(1, CancellationToken.None);
+            var stampAfterProgress = grain.CoverageLagDriveDeferredSinceForTest;
+
+            // A later episode, past the refusal's backoff: the first deferral is stamped afresh.
+            shedding.Decision = EstateAdmissionDecision.Defer;
+            var asked = shedding.Asks.Count;
+            for (var opportunity = 0; opportunity < 8 && shedding.Asks.Count == asked; opportunity++)
+            {
+                await grain.DispatchTimerDriveAsync(1, BPlusLeafGrain.StalledDriveArm);
+            }
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(stampAfterRefusal, Is.EqualTo(shedding.FirstDeferredAt), "precondition: the drive the replay gate refused kept its deferral");
+                Assert.That(stalled, Is.False, "precondition: the stall check saw the checkpoint moved by a replay");
+                Assert.That(stampAfterProgress, Is.Null, "the deferral outlived the drive it stamped");
+                Assert.That(shedding.Asks, Has.Count.GreaterThan(asked), "precondition: a later opportunity asked the gate");
+                Assert.That(shedding.Asks[^1].DeferredSince, Is.Null,
+                    "the next episode's first deferral presented the stale stamp, so it would be overdue at once");
+            });
+        }
+        finally
+        {
+            if (gate is not null)
+            {
+                ReleaseTimerShare(gate, held);
+            }
+
+            BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Progress_keeps_a_deferral_while_its_catch_up_read_is_still_owed()
+    {
+        BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        try
+        {
+            var (grain, shedding) = await SheddingCatchUpLeafAsync("shed-stamp-owed");
+            await grain.IsCheckpointStalledBehindLiveDataAsync(1, CancellationToken.None);
+            Assert.That(grain.TakeReportedBoundCatchUp(), Is.True, "precondition: the bound is owed");
+            await grain.DispatchTimerDriveAsync(1, BPlusLeafGrain.ReportedBoundCatchUpArm);
+
+            using (LatticeApplyOffsetContext.BeginScope(0, 3))
+            {
+                await ((ILeafProjection)grain).SetCheckpointOffsetAsync(3, CancellationToken.None);
+            }
+
+            await grain.IsCheckpointStalledBehindLiveDataAsync(1, CancellationToken.None);
+            var belowTheBound = grain.CoverageLagDriveDeferredSinceForTest;
+
+            using (LatticeApplyOffsetContext.BeginScope(0, 5))
+            {
+                await ((ILeafProjection)grain).SetCheckpointOffsetAsync(5, CancellationToken.None);
+            }
+
+            await grain.IsCheckpointStalledBehindLiveDataAsync(1, CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(belowTheBound, Is.EqualTo(shedding.FirstDeferredAt),
+                    "progress short of the catch-up bound forgot the deferral of a drive still owed");
+                Assert.That(grain.CoverageLagDriveDeferredSinceForTest, Is.Null,
+                    "progress past the catch-up bound left the deferral of a drive no longer owed");
+            });
+        }
+        finally
+        {
+            BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
+        }
+    }
+
+    [Test]
     public async Task Deactivation_captures_persists_and_publishes_its_pin_while_coverage_lag_drives_shed()
     {
         var wal = new GrowingWal();

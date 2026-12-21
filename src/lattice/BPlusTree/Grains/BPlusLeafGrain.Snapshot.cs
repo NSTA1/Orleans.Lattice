@@ -980,6 +980,7 @@ internal sealed partial class BPlusLeafGrain
             _lastCheckpointProgressSignature = signature;
             _consecutiveCheckpointStallTicks = 0;
             _fastCheckpointStallTicks = 0;
+            ForgetCoverageLagDriveDeferralIfNotOwed();
             return false;
         }
 
@@ -1002,6 +1003,7 @@ internal sealed partial class BPlusLeafGrain
                 _consecutiveCheckpointStallTicks = 0;
                 _fastCheckpointStallTicks = 0;
                 _fastStallEvidenceSpent = false;
+                ForgetCoverageLagDriveDeferralIfNotOwed();
                 return false;
             }
         }
