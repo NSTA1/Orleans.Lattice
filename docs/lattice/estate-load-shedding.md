@@ -1,0 +1,98 @@
+---
+agent_spec: "docs/agents/api/lattice.json"
+---
+
+# Estate load shedding
+
+This document is the design reference for estate load shedding: how each silo defers its own background maintenance against a storage account that is saturated, so that foreground reads, writes and activations keep that account's capacity ([#6907](https://github.com/NSTA1/Orleans.Lattice/issues/6907)). It complements the per-tree write back-pressure in [WAL Saturation Signal](wal-saturation-signal.md), which tells *callers* to slow down; estate load shedding is the silo slowing down *itself*. The options are described under [`EstateLoadSheddingEnabled`](configuration.md#estateloadsheddingenabled) and the instruments under [Metrics](metrics.md#estate-load-shedding-sourced-from-the-estate-load-governor).
+
+## Motivation
+
+An estate is every tree a cluster hosts, including the many that receive no foreground traffic at all. Their maintenance still runs: WAL garbage-collection passes and the leaf reactivation drives they request, leaf coverage-lag drives, storage-usage polls, tombstone compaction and empty-leaf reclaim, shard-healing folds and hot-shard splits. All of it reads and writes the same storage accounts as foreground work, and before #6907 none of it backed off when an account saturated.
+
+Measured on the local two-silo rig with four WAL storage accounts and 24 idle estate trees, with every maintenance cadence at its default, 85% of WAL calls named an idle tree, foreground point writes fell from 99 to 4 keys per second, and write p99 rose from 0.46 s to 43.5 s. The calls of 10 s or more sat on two of the four accounts only: saturation is a property of one storage account, not of the cluster.
+
+## The unit: one storage target
+
+Shedding judges a *storage target* (`StorageTargetKey`): the storage account a call reaches, named by its endpoint (`account:{host[:port][/account]}`), or, when the provider cannot name its account, a per-provider fallback (`wal:{catalogKey}` for a WAL provider, `grain-storage:{name}` for grain state). WAL partitions resolve to their target through the tree's placement pin, so a WAL move or a spread across accounts moves the target with the partition. The Orleans Azure Table grain storage cannot name its account, so Lattice grain state is the target `grain-storage:lattice` even when it shares an account with the WAL.
+
+Every silo judges every target on its own evidence. There is no cluster-wide coordination and nothing is persisted: a restarted silo starts with every target `Normal`.
+
+## Evidence and inputs
+
+Calls are recorded where they are made, against the target they reach: the WAL Azure Table pipeline (requests, throttle retries and per-attempt latency), a timing decorator over the Lattice grain-state provider, the replay slice reader, the WAL shard's append call, and the WAL GC's own head reads, scans, trims and census reads. Recording is a handful of interlocked increments and allocates nothing.
+
+Every 5 seconds a per-silo evaluator reads each target's window and reports it to the governor. A target trips when any of these held in the window, and the transition's `cause` names the first that did:
+
+| Input | `cause` | Trips when |
+|---|---|---|
+| Throttling | `throttle` | Throttle or unavailability retries (HTTP 408, 429, 500, 502, 503, 504) were at least 1% of at least 50 storage requests. |
+| Acute WAL saturation | `wal_saturation` | A WAL partition placed on the target crossed its *own* Saturated threshold for dispatch timeouts, provider failures or flush latency. A tree spread across accounts therefore sheds only the account whose partition saturated. Drain lag, pin-write latency and admission depth never trip: they are retention or pipelining signals that deferring GC would make worse. |
+| Background stall | `background_stall` | A background call failed on storage: a WAL GC head read, scan page or trim, a materialiser-pin census that timed out, or a starvation drive's slice read given up at its deadline. |
+| Stall | `storage_stall` | Any call, foreground or background, took at least [`EstateStorageStallThreshold`](configuration.md#estatestoragestallthreshold) (10 s). |
+
+A window in which nothing tripped counts toward recovery.
+
+## States
+
+| State | Entered | Left | Background work on the target |
+|---|---|---|---|
+| `Normal` | At start, and after a resuming window in which every caller fitted | On any trip | Admitted, at the cost of one volatile read. |
+| `Shedding` | On any trip, immediately | After [`EstateLoadSheddingRecoveryWindow`](configuration.md#estateloadsheddingrecoverywindow) (30 s) with no trip | Deferred, unless overdue. |
+| `Resuming` | When the recovery window passed with no trip | On any trip (back to `Shedding`), or after a window in which every caller fitted (to `Normal`) | Released in paced batches: 4 in the first 5-second window, doubling each window whose batch was exhausted. |
+
+The release is level-triggered and paced, so a recovered account is not met by every deferred item at once (the lesson of [#3402](https://github.com/NSTA1/Orleans.Lattice/issues/3402)); doubling bounds a resume to about log2 of the backlog in windows.
+
+## Bounded deferral
+
+A consumer keeps one deferral stamp per pending item, set by the gate at the item's first deferral and cleared when the item runs or stops being owed. A recovery in which the item did not run, or a new shedding episode, leaves the stamp, so its age keeps accruing. Work deferred for [`EstateLoadSheddingMaxDeferral`](configuration.md#estateloadsheddingmaxdeferral) (15 min) is overdue and runs even while its target still sheds, holding that target's single *trickle token*: at most one overdue item per target per silo runs at a time, oldest stamp first. A contender that stops asking for a minute loses its place, and a token held longer than the maximum deferral is reclaimed. This keeps WAL GC making progress under perpetual saturation; it does not promise GC keeps up with the write rate.
+
+## What is deferred, and what never is
+
+| Work | Deferred while its targets shed | Never deferred |
+|---|---|---|
+| WAL GC pass | The whole pass when the grain-state (census) target sheds: the tree keeps its due time. Only the partitions of a shedding WAL target otherwise: each keeps its trim floor exactly as a failed head read does, is never proven empty, and the tree's interval does not relax. A deferred tree resumes at a jittered point in the recovery window. | An explicit `ILatticeWalGc.RunOnceAsync` caller. Holds are passive and stay in force: the deleted-tree hold ([#3930](https://github.com/NSTA1/Orleans.Lattice/issues/3930)), resize and undo retention, and a `never_checkpointed` pin is never driven or lifted on shedding's account. |
+| GC reactivation drives and the orphan-pin sweep | Reactivation drives are one item over every target they touch, run one at a time while any of them sheds, and run under the pass's own token when the pass is overdue. The coordinated orphan-pin sweep asks for its own census admission and keeps its demand pending while deferred. | The orphan-pin sweep run inside an admitted pass. |
+| Leaf coverage-lag drives | Every timer drive arm, treated exactly as a yield to queued replays ([#5851](https://github.com/NSTA1/Orleans.Lattice/issues/5851)): no permit, no storage call, the owed catch-up stays owed and its residency hold renews. Targets are the WAL accounts of the partitions the drive would read (only the owed ones for a capped catch-up, [#5941](https://github.com/NSTA1/Orleans.Lattice/issues/5941)) and the grain-state account. | Deactivation checkpoint persist, coverage capture and pin publish; activation replays; the bank step. |
+| Replay-gate GC share | While any target sheds, starvation drives share a single slot (the sweep's reserved slot); the replay storage-pressure governor's withheld permits always come out of the GC share before the foreground half ([#6914](https://github.com/NSTA1/Orleans.Lattice/issues/6914)). | The foreground share; at least one permit always circulates. |
+| Storage-usage polls | The WAL scan of each shedding target, and the deep poll's shard fan-out while the grain-state target sheds. The last figures are served, flagged `Stale` with their age in `OldestMeasuredAtUtc`. | `ILatticeAdmin.RefreshStorageUsageAsync`, `ILatticeAdmin.GetTotalStorageUsageAsync` and `ILattice.GetStorageUsageAsync`. |
+| Tombstone compaction and empty-leaf reclaim | The tick of a reminder-, ratio- or size-triggered pass, and a completed shard's empty-leaf reclaim (as its own item). | An operator-triggered compaction pass. |
+| Shard healing | Admitting a new fold (decision `estate_load_shedding`). | A fold already in flight. |
+| Hot-shard splits | Admitting a new split, and the monitor's activation-time write. | The alias stand-down writes, which are routing-safety records. |
+
+Shedding never touches foreground reads and writes, saga terminals, raising a hold, replication shipping, or any operator-initiated operation, and a deferred or skipped read is never taken for an empty one: deferring work only ever retains more WAL.
+
+## Turning it off
+
+```csharp verify
+siloBuilder.ConfigureLattice(o => o.EstateLoadSheddingEnabled = false);
+```
+
+With it off the governor runs no timer and admits every item at once, the input evaluator never starts (so nothing ever trips), and the replay gate's GC share is sized exactly as before #6907. Per-target call tallies are still kept; they are a few counters per storage target.
+
+## Observability
+
+| Instrument | Kind | Tags |
+|---|---|---|
+| `orleans.lattice.estate.load_shedding.state` | Observable gauge (`0` normal, `1` shedding, `2` resuming) | `target` |
+| `orleans.lattice.estate.load_shedding.transitions` | Counter | `state`, `cause`, `target` |
+| `orleans.lattice.estate.deferred_work` | Counter | `work`, `disposition` (`deferred`, `overdue`, `resumed`) |
+| `orleans.lattice.estate.deferral_age` | Histogram (s) | `work` |
+
+A target entering `Shedding`, or tripping again while resuming, logs a Warning naming the target, the cause and the input readings. Its paced release and its return to `Normal` each log an Information; the second carries the episode's duration and its deferred, overdue and resumed counts. See [Metrics](metrics.md#estate-load-shedding-sourced-from-the-estate-load-governor) for the series and the Overview dashboard panels.
+
+`AddLattice` wraps the grain storage registered under the Lattice provider name in a timing decorator, so Orleans' own storage instruments (`provider_type_name`) and the storage logger category name the decorator's type for Lattice state.
+
+## Known limits
+
+- The evidence tallies are process-wide while the governor is per silo, so in a test cluster running several silos in one process every silo's governor sees every silo's calls.
+- The replay-gate GC share is capped while *any* target sheds, not only the drives' own targets. It caps more often, never less.
+- The tenancy usage-metering service and the scaling package's WAL storage state source read deep storage usage on their own timers and are not deferred, because they feed quota and scaling decisions.
+
+## Formal model
+
+<!-- I: fill from F1 (#6916) once merged: WalGcStarvationDrive shedding/overdue, ReplayPermits Shedding/GovernorWithheld, PerpetualShedding variant, refinement rows. -->
+
+## Evidence
+
+<!-- I: fill from E1 (#6917) Phase B once merged: enabled vs disabled ABBA/BAAB, the longer-than-15-minute run, the single-account variant. -->

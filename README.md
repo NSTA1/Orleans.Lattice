@@ -401,6 +401,7 @@ For internals (the "how"):
 - [WAL Storage Providers](docs/lattice/wal-storage-providers.md) - `IWalStorageProvider` durability seam, in-memory default, optional Azure Table and local-file backends.
 - [WAL Tuning](docs/lattice/wal-tuning.md) - how `WalMaxPendingBatches` and `WalPartitions` interact with a durable backend's throughput envelope; default sizing rules and the storage-account ceiling above which the cap stops helping.
 - [WAL Saturation Signal](docs/lattice/wal-saturation-signal.md) - the per-tree, three-state back-pressure surface (`IWalSaturationSignal`, `IWalSaturationObserver`) that lets callers throttle offered load before silent queueing on the writer-side admission gate.
+- [Estate Load Shedding](docs/lattice/estate-load-shedding.md) - how each silo defers its own background maintenance (WAL GC, coverage-lag drives, usage polls, compaction, folds and splits) per storage account while that account is saturated, with bounded deferral and a paced resume.
 
 For the complete catalogues:
 
