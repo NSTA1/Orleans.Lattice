@@ -246,6 +246,15 @@ public sealed class SaturationAwareRetryPolicy : HttpPipelinePolicy
             && exception.Message.Contains(ShortCircuitReasonMarker, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="message"/>'s response
+    /// is this policy's synthetic 503, so the attempt never reached storage
+    /// (epic #6907, item #6909). A type test; it allocates nothing.
+    /// </summary>
+    /// <param name="message">The message whose attempt just completed.</param>
+    internal static bool IsShortCircuitResponse(HttpMessage message) =>
+        message.HasResponse && message.Response is SaturatedResponse;
+
     private static void ApplySyntheticSaturatedResponse(HttpMessage message)
     {
         message.Response = new SaturatedResponse();

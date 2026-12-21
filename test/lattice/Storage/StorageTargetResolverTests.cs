@@ -242,6 +242,92 @@ public sealed class StorageTargetResolverTests
         Assert.That(descriptor.Lifetime, Is.EqualTo(ServiceLifetime.Singleton));
     }
 
+    [Test]
+    public async Task TryResolveObservedWalPartition_follows_the_pin_this_silo_last_read()
+    {
+        var catalog = new CountingCatalog { ["a"] = Provider(AccountA), ["b"] = Provider(AccountB) };
+        var registry = Substitute.For<ILatticeRegistry>();
+        var optionsResolver = BuildOptionsResolver(catalog, null, registry);
+        var resolver = new StorageTargetResolver(optionsResolver, new ServiceCollection().BuildServiceProvider());
+
+        Assert.That(resolver.TryResolveObservedWalPartition(Tree, 0, out _), Is.False, "no pin has been read yet");
+
+        registry.GetWalPlacementAsync(Tree).Returns(Task.FromResult(WalPlacementPin.Create().WithPartition(0, "a", newVersion: 1)));
+        await optionsResolver.GetWalPlacementSnapshotAsync(Tree);
+        Assert.That(resolver.TryResolveObservedWalPartition(Tree, 0, out var before), Is.True);
+
+        registry.GetWalPlacementAsync(Tree).Returns(Task.FromResult(WalPlacementPin.Create().WithPartition(0, "b", newVersion: 2)));
+        await optionsResolver.GetWalPlacementSnapshotAsync(Tree);
+        Assert.That(resolver.TryResolveObservedWalPartition(Tree, 0, out var after), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before.Value, Is.EqualTo("account:" + AccountA));
+            Assert.That(after.Value, Is.EqualTo("account:" + AccountB), "a WAL move is followed at the next read");
+        });
+    }
+
+    [Test]
+    public async Task TryResolveObservedWalPartition_reads_the_pin_carried_by_a_registry_entry()
+    {
+        var catalog = new CountingCatalog
+        {
+            [IWalStorageProviderCatalog.DefaultProviderKey] = Provider(AccountA),
+            ["b"] = Provider(AccountB),
+        };
+        var registry = Substitute.For<ILatticeRegistry>();
+        registry.GetEntryAsync(Tree).Returns(Task.FromResult<TreeRegistryEntry?>(new TreeRegistryEntry
+        {
+            MaxLeafKeys = LatticeConstants.DefaultMaxLeafKeys,
+            MaxInternalChildren = LatticeConstants.DefaultMaxInternalChildren,
+            ShardCount = LatticeConstants.DefaultShardCount,
+            WalPlacement = WalPlacementPin.Create().WithPartition(1, "b", newVersion: 1),
+        }));
+        var optionsResolver = BuildOptionsResolver(catalog, null, registry);
+        var resolver = new StorageTargetResolver(optionsResolver, new ServiceCollection().BuildServiceProvider());
+
+        await optionsResolver.ResolveAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolver.TryResolveObservedWalPartition(Tree, 0, out var zero) ? zero.Value : null, Is.EqualTo("account:" + AccountA));
+            Assert.That(resolver.TryResolveObservedWalPartition(Tree, 1, out var one) ? one.Value : null, Is.EqualTo("account:" + AccountB));
+            Assert.That(resolver.TryResolveObservedWalPartition(LatticeConstants.SystemTreePrefix + "registry", 0, out var system), Is.True,
+                "a system tree resolves its default placement without a registry read");
+            Assert.That(system.Value, Is.EqualTo("account:" + AccountA));
+            Assert.That(() => resolver.TryResolveObservedWalPartition(null!, 0, out _), Throws.ArgumentNullException);
+        });
+    }
+
+    [Test]
+    public async Task The_recorder_resolves_tallies_through_the_services_a_seam_holds()
+    {
+        var catalog = new CountingCatalog { ["a"] = Provider(AccountA) };
+        var registry = Substitute.For<ILatticeRegistry>();
+        registry.GetWalPlacementAsync(Tree).Returns(Task.FromResult(WalPlacementPin.Create().WithPartition(0, "a", newVersion: 1)));
+        var optionsResolver = BuildOptionsResolver(catalog, null, registry);
+        var services = new ServiceCollection()
+            .AddSingleton(sp => new StorageTargetResolver(optionsResolver, sp))
+            .BuildServiceProvider();
+        var unregistered = new ServiceCollection().BuildServiceProvider();
+        var plain = Substitute.For<IWalStorageProvider>();
+
+        var beforeRead = StoragePressureRecorder.ForObservedWalPartition(services, Tree, 0);
+        await optionsResolver.GetWalPlacementSnapshotAsync(Tree);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(beforeRead, Is.Null, "no pin read yet");
+            Assert.That(StoragePressureRecorder.ForObservedWalPartition(services, Tree, 0)?.Target.Value, Is.EqualTo("account:" + AccountA));
+            Assert.That(StoragePressureRecorder.ForObservedWalPartition(unregistered, Tree, 0), Is.Null);
+            Assert.That(StoragePressureRecorder.ForObservedWalPartition(null, Tree, 0), Is.Null);
+            Assert.That(StoragePressureRecorder.ForWalProvider(services, plain, "s1-plain")?.Target, Is.EqualTo(StorageTargetKey.ForWalProvider("s1-plain")));
+            Assert.That(StoragePressureRecorder.ForWalProvider(unregistered, plain, "s1-plain"), Is.Null);
+            Assert.That(StoragePressureRecorder.ForWalProvider(services, null, "s1-plain"), Is.Null);
+            Assert.That(StoragePressureRecorder.ForWalProvider(services, plain, null), Is.Null);
+        });
+    }
+
     private static IWalStorageProvider Provider(string identity)
     {
         var provider = Substitute.For<IWalStorageProvider, IStorageAccountIdentity>();
@@ -253,11 +339,18 @@ public sealed class StorageTargetResolverTests
         CountingCatalog catalog, LatticeOptions? options = null, IServiceProvider? services = null) =>
         new(BuildOptionsResolver(catalog, options), services ?? new ServiceCollection().BuildServiceProvider());
 
-    private static LatticeOptionsResolver BuildOptionsResolver(CountingCatalog catalog, LatticeOptions? options)
+    private static LatticeOptionsResolver BuildOptionsResolver(
+        CountingCatalog catalog, LatticeOptions? options, ILatticeRegistry? registry = null)
     {
         var monitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
         monitor.Get(Arg.Any<string>()).Returns(options ?? new LatticeOptions());
-        return new LatticeOptionsResolver(Substitute.For<IGrainFactory>(), monitor, logger: null, walProviderCatalog: catalog);
+        var factory = Substitute.For<IGrainFactory>();
+        if (registry is not null)
+        {
+            factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
+        }
+
+        return new LatticeOptionsResolver(factory, monitor, logger: null, walProviderCatalog: catalog);
     }
 
     /// <summary>A dictionary-backed catalog that counts the lookups the resolver makes.</summary>

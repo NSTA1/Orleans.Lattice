@@ -84,6 +84,7 @@ internal sealed class ReplaySliceReader
     private readonly string? _reader;
     private readonly TimeSpan _readDeadline;
     private readonly int? _stampedShard;
+    private readonly StoragePressureTally? _pressure;
 
     private int _budget;
 
@@ -139,6 +140,14 @@ internal sealed class ReplaySliceReader
     /// activation and request-driven replay (issues #6447, #6026); the other
     /// sites read unbounded.
     /// </param>
+    /// <param name="pressure">
+    /// The storage pressure tallies of the partition's storage target (epic
+    /// #6907, item #6909), or <see langword="null"/> when the site could not
+    /// name it. Every successful read is recorded against it as a foreground
+    /// call, and a read given up at <paramref name="readDeadline"/> as a failed
+    /// one. The process-wide aggregate the replay governor reads is recorded
+    /// either way.
+    /// </param>
     internal ReplaySliceReader(
         ILeafReplayCoordinatorGrain coordinator,
         string treeId,
@@ -147,7 +156,8 @@ internal sealed class ReplaySliceReader
         WalKeyFilter filter = default,
         string? reader = null,
         TimeSpan readDeadline = default,
-        int? stampedShard = null)
+        int? stampedShard = null,
+        StoragePressureTally? pressure = null)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(treeId);
@@ -158,6 +168,7 @@ internal sealed class ReplaySliceReader
         _filter = filter;
         _reader = reader;
         _stampedShard = stampedShard;
+        _pressure = pressure;
         _readDeadline = readDeadline > TimeSpan.Zero ? readDeadline : Timeout.InfiniteTimeSpan;
         // Clamp rather than throw, and do not "tidy" this into agreement with
         // the validator. The two guards sit on the same value at seams where
@@ -312,13 +323,18 @@ internal sealed class ReplaySliceReader
                 AwaitDiagnostics.Elapsed("leaf.replay.slice", "leaf.replay.slice.us", readStarted, "leaf.replay.slice.over-1s");
                 // The storage-pressure governor's latency signal (issue #5877):
                 // successful reads only, so a cancelled or faulted read cannot
-                // skew the p99 the governor compares against its baseline.
-                ReplayStoragePressure.RecordSliceRead(
-                    System.Diagnostics.Stopwatch.GetTimestamp() - readStarted);
+                // skew the p99 the governor compares against its baseline. The
+                // partition's own target is recorded beside the aggregate (#6909).
+                StoragePressureRecorder.RecordSliceRead(
+                    _pressure, System.Diagnostics.Stopwatch.GetTimestamp() - readStarted);
             }
             catch (OperationCanceledException) when (
                 deadline is { IsCancellationRequested: true } && !cancellationToken.IsCancellationRequested)
             {
+                // The read did not answer within its deadline: a storage
+                // failure on the partition's target, and a stall when the
+                // deadline is at or above the stall threshold.
+                _pressure?.RecordSince(StorageCallKind.Foreground, readStarted, failed: true);
                 throw new ReplaySliceReadDeadlineExceededException(_treeId, _partition, fromExclusive, _readDeadline);
             }
             catch (Exception ex) when (_budget > 1 && BPlusLeafGrain.IsReadMemoryPressure(ex))

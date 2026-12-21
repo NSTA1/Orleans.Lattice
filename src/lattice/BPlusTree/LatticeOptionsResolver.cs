@@ -136,6 +136,56 @@ internal sealed class LatticeOptionsResolver(
     private readonly ConcurrentDictionary<string, string> _metricTreeIds = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// The default placement pin a tree with no recorded placement resolves to,
+    /// shared so observing it allocates nothing. Never mutated: every
+    /// <see cref="State.WalPlacementPin"/> transition returns a new pin.
+    /// </summary>
+    private static readonly State.WalPlacementPin DefaultWalPlacement = State.WalPlacementPin.Create();
+
+    /// <summary>
+    /// The WAL placement pin this resolver most recently read for each tree, from
+    /// any registry entry or placement read it made (epic #6907, item #6909). Not
+    /// a cache that any read is served from: <see cref="GetWalPlacementSnapshotAsync"/>
+    /// still reads fresh. It only lets a caller that holds no pin - a replaying
+    /// leaf - name the storage target of a partition without a registry round
+    /// trip, as of this silo's latest read. Bounded by the trees this silo has
+    /// resolved; the latest observation wins.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, State.WalPlacementPin> _observedWalPlacements = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The WAL placement pin this silo most recently read for
+    /// <paramref name="treeId"/>, without I/O. A system tree always reads the
+    /// default pin, which is what the registry-free path resolves it to.
+    /// </summary>
+    /// <param name="treeId">The physical tree.</param>
+    /// <param name="pin">The observed pin when the method returns <see langword="true"/>.</param>
+    /// <returns><see langword="false"/> when no registry entry or pin has been read for the tree yet.</returns>
+    internal bool TryGetObservedWalPlacement(string treeId, out State.WalPlacementPin pin)
+    {
+        ArgumentNullException.ThrowIfNull(treeId);
+        if (treeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
+        {
+            pin = DefaultWalPlacement;
+            return true;
+        }
+
+        return _observedWalPlacements.TryGetValue(treeId, out pin!);
+    }
+
+    private void ObserveWalPlacement(string treeId, State.TreeRegistryEntry? entry)
+    {
+        if (entry is not null)
+            ObserveWalPlacement(treeId, entry.WalPlacement ?? DefaultWalPlacement);
+    }
+
+    private void ObserveWalPlacement(string treeId, State.WalPlacementPin? pin)
+    {
+        if (pin is not null)
+            _observedWalPlacements[treeId] = pin;
+    }
+
+    /// <summary>
     /// Returns the creation-time logical identity already loaded for a physical
     /// tree. This never performs I/O and does not follow mutable aliases.
     /// </summary>
@@ -154,7 +204,7 @@ internal sealed class LatticeOptionsResolver(
             treeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
             return treeId;
         var entry = await _registryReads.GetEntryAsync(treeId).ConfigureAwait(false);
-        CacheMetricTreeId(treeId, entry);
+        ObserveRegistryEntry(treeId, entry);
         return GetMetricTreeId(treeId);
     }
 
@@ -171,11 +221,17 @@ internal sealed class LatticeOptionsResolver(
             return (treeId, LatticeConstants.DefaultSystemTreeWalPartitions);
 
         var entry = await _registryReads.GetEntryAsync(treeId).ConfigureAwait(false);
-        CacheMetricTreeId(treeId, entry);
+        ObserveRegistryEntry(treeId, entry);
         var partitions = _walPartitionsCache.TryGetValue(treeId, out var cached)
             ? cached
             : CacheWalPartitions(treeId, entry);
         return (GetMetricTreeId(treeId), partitions);
+    }
+
+    private void ObserveRegistryEntry(string treeId, State.TreeRegistryEntry? entry)
+    {
+        CacheMetricTreeId(treeId, entry);
+        ObserveWalPlacement(treeId, entry);
     }
 
     private void CacheMetricTreeId(string treeId, State.TreeRegistryEntry? entry)
@@ -359,7 +415,7 @@ internal sealed class LatticeOptionsResolver(
 #endif
         }
 
-        CacheMetricTreeId(treeId, entry);
+        ObserveRegistryEntry(treeId, entry);
         return entry;
     }
 
@@ -478,7 +534,7 @@ internal sealed class LatticeOptionsResolver(
     private async Task<int> LoadWalPartitionsSlowAsync(string treeId)
     {
         var entry = await _registryReads.GetEntryAsync(treeId).ConfigureAwait(false);
-        CacheMetricTreeId(treeId, entry);
+        ObserveRegistryEntry(treeId, entry);
         return CacheWalPartitions(treeId, entry);
     }
 
@@ -736,7 +792,9 @@ internal sealed class LatticeOptionsResolver(
     private async Task<State.WalPlacementPin> LoadWalPlacementAsync(string treeId)
     {
         var registry = grainFactory.GetLatticeRegistry();
-        return await registry.GetWalPlacementAsync(treeId).ConfigureAwait(false);
+        var pin = await registry.GetWalPlacementAsync(treeId).ConfigureAwait(false);
+        ObserveWalPlacement(treeId, pin);
+        return pin;
     }
 
     /// <summary>
@@ -947,7 +1005,7 @@ internal sealed class LatticeOptionsResolver(
     internal ResolvedLatticeOptions Resolve(string treeId, State.TreeRegistryEntry? entry)
     {
         ArgumentNullException.ThrowIfNull(treeId);
-        CacheMetricTreeId(treeId, entry);
+        ObserveRegistryEntry(treeId, entry);
         return BuildResolved(treeId, entry);
     }
 
@@ -985,7 +1043,7 @@ internal sealed class LatticeOptionsResolver(
         if (entry is null)
             return null;
 
-        CacheMetricTreeId(treeId, entry);
+        ObserveRegistryEntry(treeId, entry);
         return BuildResolved(treeId, entry);
     }
 
@@ -1011,7 +1069,7 @@ internal sealed class LatticeOptionsResolver(
         if (entry is null)
             return null;
 
-        CacheMetricTreeId(treeId, entry);
+        ObserveRegistryEntry(treeId, entry);
         return (BuildResolved(treeId, entry), entry);
     }
 

@@ -302,6 +302,55 @@ public sealed class LatticeWalGc(
         }
     }
 
+    /// <summary>
+    /// Resolves the storage pressure tallies of every partition's storage
+    /// target under <paramref name="pin"/> (epic #6907, item #6909), so the
+    /// pass's own head reads, scan pages and trims are recorded as background
+    /// calls against the account each one reaches. An entry is
+    /// <see langword="null"/> when the silo registers no
+    /// <see cref="StorageTargetResolver"/> (a bare-<see cref="IServiceProvider"/>
+    /// construction), or when the partition's target cannot be resolved; a
+    /// seam that records pressure never fails the pass it observes.
+    /// </summary>
+    private StoragePressureTally?[] ResolvePartitionPressure(string treeName, BPlusTree.State.WalPlacementPin pin, int partitions)
+    {
+        var pressure = new StoragePressureTally?[Math.Max(1, partitions)];
+        if (OptionsResolver is null || services.GetService(typeof(StorageTargetResolver)) is not StorageTargetResolver targets)
+        {
+            return pressure;
+        }
+
+        for (var partition = 0; partition < pressure.Length; partition++)
+        {
+            try
+            {
+                pressure[partition] = StoragePressureRecorder.For(targets.ResolveWalPartition(treeName, pin, partition));
+            }
+            catch (Exception)
+            {
+                pressure[partition] = null;
+            }
+        }
+
+        return pressure;
+    }
+
+    /// <summary>The tallies of <paramref name="partition"/> in <paramref name="pressure"/>, or <see langword="null"/>.</summary>
+    private static StoragePressureTally? PressureOf(StoragePressureTally?[]? pressure, int partition) =>
+        pressure is not null && (uint)partition < (uint)pressure.Length ? pressure[partition] : null;
+
+    /// <summary>
+    /// Records one completed WAL GC provider call against
+    /// <paramref name="pressure"/>: a failure unless it ended because the pass
+    /// itself was cancelled.
+    /// </summary>
+    private static void RecordBackgroundCall(
+        StoragePressureTally? pressure, long startedTimestamp, bool completed, CancellationToken cancellationToken) =>
+        pressure?.RecordSince(
+            StorageCallKind.Background,
+            startedTimestamp,
+            failed: !completed && !cancellationToken.IsCancellationRequested);
+
     /// <inheritdoc />
     public async Task<LatticeWalGcReport> RunOnceAsync(
         string treeName,
@@ -339,6 +388,7 @@ public sealed class LatticeWalGc(
         var pin = OptionsResolver is { } pinResolver
             ? await pinResolver.GetWalPlacementSnapshotAsync(treeName).ConfigureAwait(false)
             : BPlusTree.State.WalPlacementPin.Create();
+        var partitionPressure = ResolvePartitionPressure(treeName, pin, partitions);
 
         IWalStorageProvider? ResolvePartitionProvider(int partition)
         {
@@ -404,7 +454,7 @@ public sealed class LatticeWalGc(
         //      for that reason is always matched by a real offset at (3), and the
         //      offset-floor stop protects everything above it.
         var (trimHeadBounds, walEmptySeed) = await ReadTrimHeadBoundsAsync(
-            treeName, partitions, ResolvePartitionProvider, cancellationToken).ConfigureAwait(false);
+            treeName, partitions, ResolvePartitionProvider, cancellationToken, partitionPressure).ConfigureAwait(false);
         var overrideHolds = await ReadOverrideHoldsAsync(treeName).ConfigureAwait(false);
         var offsetCoverage = await ComputeMaterialiserOffsetFloorAsync(treeName).ConfigureAwait(false);
         var offsetFloor = offsetCoverage.Floor;
@@ -419,7 +469,7 @@ public sealed class LatticeWalGc(
         var floorResult = await ApplyDurableMaterialiserFloorAsync(
             treeName, minCursor, partitions, offsetCoverage.CoveredConsumerIds,
             offsetCoverage.AbstainedConsumerIds, cancellationToken,
-            ResolvePartitionProvider, overrideHolds, walEmptySeed).ConfigureAwait(false);
+            ResolvePartitionProvider, overrideHolds, walEmptySeed, partitionPressure).ConfigureAwait(false);
         // Fail closed when either durable census could not be read (issue
         // #3576). The two reads are the ONLY evidence of the retention holders
         // the in-memory registry cannot see - dormant leaves after a restart,
@@ -865,7 +915,7 @@ public sealed class LatticeWalGc(
                     tenantTag);
             }
 
-            var shardScan = await TrimShardAsync(partitionProvider, treeName, partition, PartitionCursor(partition), PartitionTtlCeiling(partition), causalStable, blockedFloor, partitionOffsetFloor, PartitionOffsetAdmission(partition), ConsumerOffsetFloor(partition), holdHasBudget, trimHeadBounds[partition], cancellationToken, BeforeTrim(partition)).ConfigureAwait(false);
+            var shardScan = await TrimShardAsync(partitionProvider, treeName, partition, PartitionCursor(partition), PartitionTtlCeiling(partition), causalStable, blockedFloor, partitionOffsetFloor, PartitionOffsetAdmission(partition), ConsumerOffsetFloor(partition), holdHasBudget, trimHeadBounds[partition], cancellationToken, BeforeTrim(partition), PressureOf(partitionPressure, partition)).ConfigureAwait(false);
             totalTrimmed += shardScan.EligibleCount;
             retainedBacklog |= IsRetentionStop(shardScan.StopReason);
             RecordTrimStop(treeName, partition, shardScan.StopReason);
@@ -1036,7 +1086,8 @@ public sealed class LatticeWalGc(
         CancellationToken cancellationToken,
         Func<int, IWalStorageProvider?>? resolvePartitionProvider,
         IReadOnlySet<string>? overrideHolds = null,
-        sbyte[]? walEmptySeed = null)
+        sbyte[]? walEmptySeed = null,
+        StoragePressureTally?[]? partitionPressure = null)
     {
         var factory = GrainFactory;
         if (factory is null)
@@ -1422,7 +1473,8 @@ public sealed class LatticeWalGc(
                         probePartition,
                         resolvePartitionProvider,
                         walEmptyByPartition ??= new sbyte[Math.Max(1, partitions)],
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken,
+                        PressureOf(partitionPressure, probePartition)).ConfigureAwait(false);
 
                 if (!reportExempt)
                 {
@@ -1542,7 +1594,8 @@ public sealed class LatticeWalGc(
         int partition,
         Func<int, IWalStorageProvider?> resolvePartitionProvider,
         sbyte[] cache,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        StoragePressureTally? pressure = null)
     {
         if ((uint)partition >= (uint)cache.Length)
         {
@@ -1572,10 +1625,20 @@ public sealed class LatticeWalGc(
             }
             else
             {
-                var highest = await provider
-                    .GetHighestOffsetAsync(treeName, partition, cancellationToken)
-                    .ConfigureAwait(false);
-                empty = highest < 0;
+                var headReadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                var headReadCompleted = false;
+                try
+                {
+                    var highest = await provider
+                        .GetHighestOffsetAsync(treeName, partition, cancellationToken)
+                        .ConfigureAwait(false);
+                    headReadCompleted = true;
+                    empty = highest < 0;
+                }
+                finally
+                {
+                    RecordBackgroundCall(pressure, headReadStarted, headReadCompleted, cancellationToken);
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1857,7 +1920,8 @@ public sealed class LatticeWalGc(
         string treeName,
         int partitions,
         Func<int, IWalStorageProvider?> resolvePartitionProvider,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        StoragePressureTally?[]? partitionPressure = null)
     {
         var bounds = new long[Math.Max(1, partitions)];
         var emptySeed = new sbyte[bounds.Length];
@@ -1882,11 +1946,14 @@ public sealed class LatticeWalGc(
                 continue;
             }
 
+            var headReadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            var headReadCompleted = false;
             try
             {
                 var head = await provider
                     .GetHighestOffsetAsync(treeName, partition, cancellationToken)
                     .ConfigureAwait(false);
+                headReadCompleted = true;
                 bounds[partition] = head;
                 emptySeed[partition] = head < 0 ? (sbyte)1 : (sbyte)-1;
                 var confirmed = TryGetLiveHeadBound((treeName, partition), provider, requireConfirmed: false, out var previousHead)
@@ -1901,6 +1968,10 @@ public sealed class LatticeWalGc(
                     "WAL GC could not read the head of partition {Partition} of tree {Tree}; the partition is not trimmed on this pass.",
                     partition,
                     treeName);
+            }
+            finally
+            {
+                RecordBackgroundCall(PressureOf(partitionPressure, partition), headReadStarted, headReadCompleted, cancellationToken);
             }
         }
 
@@ -3094,7 +3165,8 @@ public sealed class LatticeWalGc(
         bool durabilityHold,
         long scanHeadBound,
         CancellationToken cancellationToken,
-        Func<long, Task>? beforeTrim = null)
+        Func<long, Task>? beforeTrim = null,
+        StoragePressureTally? pressure = null)
     {
         var cacheKey = (treeId, shardIndex);
         if (_trimStops.TryRemove(cacheKey, out var cached)
@@ -3132,101 +3204,115 @@ public sealed class LatticeWalGc(
             var pageEntries = 0;
             var lastSeenOffset = fromOffsetExclusive;
             var boundReached = false;
-            await foreach (var walEntry in provider
-                .ReadAsync(treeId, shardIndex, fromOffsetExclusive, ScanPageSize, cancellationToken)
-                .ConfigureAwait(false))
+
+            // One scan page is one background call on the partition's account
+            // (epic #6907, #6909), timed from the read until the walk leaves it.
+            var pageReadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            var pageReadCompleted = false;
+            try
             {
-                // Head bound (issue #4641). The pass read this partition's head
-                // BEFORE it read the override holds, and a leaf raises its hold
-                // durably BEFORE it appends a write stamped below its clock, so any
-                // such write past the head was appended after a hold this pass may
-                // not have seen. It is left for the next pass, which will see the
-                // hold. Ends the scan as running out of entries does: nothing past
-                // the bound is retained on this pass's account.
-                if (walEntry.Offset > scanHeadBound)
+                await foreach (var walEntry in provider
+                    .ReadAsync(treeId, shardIndex, fromOffsetExclusive, ScanPageSize, cancellationToken)
+                    .ConfigureAwait(false))
                 {
-                    // The bound may be a head cached by an earlier pass; an
-                    // entry past it means the shard is being written, so the
-                    // next pass reads the head afresh (issue #6790).
-                    _headBounds.TryRemove(cacheKey, out _);
-                    boundReached = true;
-                    break;
-                }
+                    // Head bound (issue #4641). The pass read this partition's head
+                    // BEFORE it read the override holds, and a leaf raises its hold
+                    // durably BEFORE it appends a write stamped below its clock, so any
+                    // such write past the head was appended after a hold this pass may
+                    // not have seen. It is left for the next pass, which will see the
+                    // hold. Ends the scan as running out of entries does: nothing past
+                    // the bound is retained on this pass's account.
+                    if (walEntry.Offset > scanHeadBound)
+                    {
+                        // The bound may be a head cached by an earlier pass; an
+                        // entry past it means the shard is being written, so the
+                        // next pass reads the head afresh (issue #6790).
+                        _headBounds.TryRemove(cacheKey, out _);
+                        boundReached = true;
+                        break;
+                    }
 
-                pageEntries++;
-                entriesSeen++;
-                lastSeenOffset = walEntry.Offset;
-                retainedMutation = walEntry.Mutation;
+                    pageEntries++;
+                    entriesSeen++;
+                    lastSeenOffset = walEntry.Offset;
+                    retainedMutation = walEntry.Mutation;
 
-                // Durability hold (issue #3300). No durable materialiser offset
-                // floor exists for this tree, so there is no evidence that any
-                // leaf has applied any of what follows; retain it rather than
-                // release it on the strength of an absent check.
-                //
-                // Placed after entriesSeen++ so an EMPTY shard never reaches it
-                // and still reports Empty: a shard with nothing in it has
-                // nothing to protect, and putting it on a retention arm would
-                // make every idle shard in a hold-configured fleet look like a
-                // stranded one.
-                //
-                // Placed before the offset-floor gate below because that gate
-                // is a no-op when the floor is null - `offsetFloor is { } floor`
-                // is exactly the fail-open through which #3300 released eleven
-                // hours of writes. This is the branch that closes it, and the
-                // caller has already decided the hold has budget left.
-                if (durabilityHold && offsetFloor is null)
-                {
-                    stopReason = WalGcTrimStopReason.DurabilityHold;
-                    stop = true;
-                    break;
-                }
-
-                // Offset-space retention floor: never trim an entry ABOVE the
-                // lowest durably-applied leaf checkpoint offset, even when it is
-                // HLC-eligible. This is what keeps a low-HLC / high-offset reap
-                // entry readable until the slowest leaf has applied it. The
-                // checkpoint offset itself is last-applied and trimmable (the
-                // HLC floor already trims through it for a healthy WAL), so the
-                // floor only diverges from HLC eligibility for entries strictly
-                // above it. Offsets are scanned ascending, so the first entry
-                // above the floor stops the pass just like a non-eligible entry.
-                if (offsetFloor is { } floor && walEntry.Offset > floor)
-                {
-                    // Recorded separately from the eligibility stop below
-                    // (issue #3149). The two look identical from outside - both
-                    // are "the scan stopped here" - but they indict different
-                    // subsystems, and this one is the arm on which a tree can be
-                    // stranded indefinitely while every floor-state series it
-                    // publishes reads healthy.
-                    stopReason = WalGcTrimStopReason.OffsetFloor;
-                    stop = true;
-                    break;
-                }
-
-                var eligibility = ClassifyEligibility(
-                    walEntry.Mutation, walEntry.Offset, minCursor, ttlCeiling, causalStable, blockedFloor, offsetAdmission, consumerOffsetFloor);
-                if (eligibility == WalGcTrimEligibility.Eligible)
-                {
-                    lastEligibleOffset = walEntry.Offset;
-                    eligibleCount++;
-                }
-                else
-                {
-                    // First non-eligible entry stops the scan: offsets
-                    // are dense and the conservative shape forbids
-                    // jumping over a pinned entry to trim a later one.
+                    // Durability hold (issue #3300). No durable materialiser offset
+                    // floor exists for this tree, so there is no evidence that any
+                    // leaf has applied any of what follows; retain it rather than
+                    // release it on the strength of an absent check.
                     //
-                    // Which clause refused it is carried through to the arm
-                    // (issue #3155). The three clauses are independent and indict
-                    // a consumer cursor, a replication origin and a buffering
-                    // receiver respectively, so reporting them as one stop leaves
-                    // a stranded tree observable but its holder unnameable - the
-                    // same collapse this instrument was added to remove one level
-                    // up.
-                    stopReason = ClassifyIneligibility(eligibility);
-                    stop = true;
-                    break;
+                    // Placed after entriesSeen++ so an EMPTY shard never reaches it
+                    // and still reports Empty: a shard with nothing in it has
+                    // nothing to protect, and putting it on a retention arm would
+                    // make every idle shard in a hold-configured fleet look like a
+                    // stranded one.
+                    //
+                    // Placed before the offset-floor gate below because that gate
+                    // is a no-op when the floor is null - `offsetFloor is { } floor`
+                    // is exactly the fail-open through which #3300 released eleven
+                    // hours of writes. This is the branch that closes it, and the
+                    // caller has already decided the hold has budget left.
+                    if (durabilityHold && offsetFloor is null)
+                    {
+                        stopReason = WalGcTrimStopReason.DurabilityHold;
+                        stop = true;
+                        break;
+                    }
+
+                    // Offset-space retention floor: never trim an entry ABOVE the
+                    // lowest durably-applied leaf checkpoint offset, even when it is
+                    // HLC-eligible. This is what keeps a low-HLC / high-offset reap
+                    // entry readable until the slowest leaf has applied it. The
+                    // checkpoint offset itself is last-applied and trimmable (the
+                    // HLC floor already trims through it for a healthy WAL), so the
+                    // floor only diverges from HLC eligibility for entries strictly
+                    // above it. Offsets are scanned ascending, so the first entry
+                    // above the floor stops the pass just like a non-eligible entry.
+                    if (offsetFloor is { } floor && walEntry.Offset > floor)
+                    {
+                        // Recorded separately from the eligibility stop below
+                        // (issue #3149). The two look identical from outside - both
+                        // are "the scan stopped here" - but they indict different
+                        // subsystems, and this one is the arm on which a tree can be
+                        // stranded indefinitely while every floor-state series it
+                        // publishes reads healthy.
+                        stopReason = WalGcTrimStopReason.OffsetFloor;
+                        stop = true;
+                        break;
+                    }
+
+                    var eligibility = ClassifyEligibility(
+                        walEntry.Mutation, walEntry.Offset, minCursor, ttlCeiling, causalStable, blockedFloor, offsetAdmission, consumerOffsetFloor);
+                    if (eligibility == WalGcTrimEligibility.Eligible)
+                    {
+                        lastEligibleOffset = walEntry.Offset;
+                        eligibleCount++;
+                    }
+                    else
+                    {
+                        // First non-eligible entry stops the scan: offsets
+                        // are dense and the conservative shape forbids
+                        // jumping over a pinned entry to trim a later one.
+                        //
+                        // Which clause refused it is carried through to the arm
+                        // (issue #3155). The three clauses are independent and indict
+                        // a consumer cursor, a replication origin and a buffering
+                        // receiver respectively, so reporting them as one stop leaves
+                        // a stranded tree observable but its holder unnameable - the
+                        // same collapse this instrument was added to remove one level
+                        // up.
+                        stopReason = ClassifyIneligibility(eligibility);
+                        stop = true;
+                        break;
+                    }
                 }
+
+                pageReadCompleted = true;
+            }
+            finally
+            {
+                RecordBackgroundCall(pressure, pageReadStarted, pageReadCompleted, cancellationToken);
             }
 
             if (boundReached)
@@ -3372,7 +3458,17 @@ public sealed class LatticeWalGc(
             await beforeTrim(lastEligibleOffset).ConfigureAwait(false);
         }
 
-        await provider.TrimAsync(treeId, shardIndex, lastEligibleOffset, cancellationToken).ConfigureAwait(false);
+        var trimStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        var trimCompleted = false;
+        try
+        {
+            await provider.TrimAsync(treeId, shardIndex, lastEligibleOffset, cancellationToken).ConfigureAwait(false);
+            trimCompleted = true;
+        }
+        finally
+        {
+            RecordBackgroundCall(pressure, trimStarted, trimCompleted, cancellationToken);
+        }
 
         // Cached only once the trim has landed: the retained entry is then the
         // shard's first, which is what the next pass's cached check assumes.

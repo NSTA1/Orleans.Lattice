@@ -83,11 +83,49 @@ internal sealed class StorageTargetResolver
                 return cached;
             }
 
-            var resolved = Identify(WalAppendFenceStorage.Resolve(_services))
-                ?? StorageTargetKey.ForGrainStorage(LatticeOptions.StorageProviderName);
+            var resolved = IdentifyGrainStorage(WalAppendFenceStorage.Resolve(_services));
             _grainStateTarget = resolved;
             return resolved;
         }
+    }
+
+    /// <summary>
+    /// The target of a grain-state provider registered under
+    /// <see cref="LatticeOptions.StorageProviderName"/>: its account when it
+    /// implements <see cref="IStorageAccountIdentity"/> and names a usable one,
+    /// otherwise <c>grain-storage:lattice</c>. The rule behind
+    /// <see cref="GrainStateTarget"/>, shared with the grain-state timing
+    /// decorator so the two never disagree.
+    /// </summary>
+    /// <param name="storage">The grain storage provider, or <see langword="null"/> when none is registered.</param>
+    internal static StorageTargetKey IdentifyGrainStorage(object? storage) =>
+        Identify(storage) ?? StorageTargetKey.ForGrainStorage(LatticeOptions.StorageProviderName);
+
+    /// <summary>
+    /// Resolves the target backing <paramref name="partition"/> of
+    /// <paramref name="treeId"/> under the placement pin this silo most recently
+    /// read for the tree (see
+    /// <see cref="LatticeOptionsResolver.TryGetObservedWalPlacement"/>), for a
+    /// caller that holds no pin of its own - a replaying leaf. No registry read
+    /// is made: a leaf resolves its options, and with them the tree's registry
+    /// entry and pin, before it replays, so the pin is as fresh as this silo's
+    /// latest read. A cached lookup allocates nothing.
+    /// </summary>
+    /// <param name="treeId">The physical tree whose WAL partition is resolved.</param>
+    /// <param name="partition">The WAL partition index.</param>
+    /// <param name="target">The partition's target when the method returns <see langword="true"/>.</param>
+    /// <returns><see langword="false"/> when this silo has read no pin for the tree yet.</returns>
+    public bool TryResolveObservedWalPartition(string treeId, int partition, out StorageTargetKey target)
+    {
+        ArgumentNullException.ThrowIfNull(treeId);
+        if (!_optionsResolver.TryGetObservedWalPlacement(treeId, out var pin))
+        {
+            target = default;
+            return false;
+        }
+
+        target = ResolveWalPartition(treeId, pin, partition);
+        return true;
     }
 
     /// <summary>

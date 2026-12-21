@@ -116,6 +116,15 @@ internal sealed partial class WalShardGrain(
     private string _providerKey = IWalStorageProviderCatalog.DefaultProviderKey;
 
     /// <summary>
+    /// The storage pressure tallies of the account <see cref="_provider"/>
+    /// writes (epic #6907, item #6909), resolved whenever the provider is, or
+    /// <see langword="null"/> when the silo registers no
+    /// <see cref="StorageTargetResolver"/>. Every append provider call is
+    /// recorded against it as a foreground call.
+    /// </summary>
+    private StoragePressureTally? _storagePressure;
+
+    /// <summary>
     /// When <see langword="true"/>, this activation is fenced for an in-progress
     /// administrative placement move: new appends are refused with
     /// <see cref="LatticeWalQuiescingException"/> so the move coordinator can
@@ -419,6 +428,7 @@ internal sealed partial class WalShardGrain(
         _provider = resolution.Provider;
         _placementVersion = resolution.PlacementVersion;
         _providerKey = resolution.ProviderKey;
+        _storagePressure = StoragePressureRecorder.ForWalProvider(context.ActivationServices, _provider, _providerKey);
         if (resolution.FenceExpiresUtcTicks is { } fenceExpiresUtcTicks)
         {
             var remaining = TimeSpan.FromTicks(Math.Max(0, fenceExpiresUtcTicks - TimeProvider.System.GetUtcNow().UtcTicks));
@@ -2633,6 +2643,8 @@ internal sealed partial class WalShardGrain(
             var encodedArray = segments.ToArray();
             var offsetsArray = offsets.ToArray();
             var providerStartTicks = Stopwatch.GetTimestamp();
+            var providerCallReturned = false;
+            CancellationTokenSource? drainAtFlush = null;
             try
             {
                 // Bound the provider call with the configured flush
@@ -2676,6 +2688,7 @@ internal sealed partial class WalShardGrain(
                 // every linked token in one shot regardless of when the
                 // flush started.
                 var drainSnapshot = _drainCts;
+                drainAtFlush = drainSnapshot;
                 using var deadline = (flushTimeout == Timeout.InfiniteTimeSpan, drainSnapshot) switch
                 {
                     (true, null) => null,
@@ -2713,6 +2726,7 @@ internal sealed partial class WalShardGrain(
                     // Stage=ProviderCallReturned.
                     slot.Stage = WalFlushStage.ProviderCallReturned;
                     slot.StageStartedTicks = Stopwatch.GetTimestamp();
+                    providerCallReturned = true;
                 }
                 catch (OperationCanceledException oce)
                     when (deadline is not null && deadline.IsCancellationRequested)
@@ -2774,7 +2788,16 @@ internal sealed partial class WalShardGrain(
                 // so the histogram covers the throttled / faulted tail
                 // as well as the happy path. The HandleFlushFailureAsync
                 // catch below subsumes the fault accounting downstream.
+                var providerElapsedTicks = Stopwatch.GetTimestamp() - providerStartTicks;
                 var providerMs = Stopwatch.GetElapsedTime(providerStartTicks).TotalMilliseconds;
+
+                // Epic #6907 (#6909): the append as a foreground call on the
+                // account it writes. A deactivation drain cancelling the call
+                // is this activation's own doing, not a storage failure.
+                _storagePressure?.Record(
+                    StorageCallKind.Foreground,
+                    providerElapsedTicks,
+                    failed: !providerCallReturned && drainAtFlush?.IsCancellationRequested != true);
                 LatticeMetrics.WalAppendProviderDuration.Record(
                     providerMs,
                     new System.Diagnostics.TagList
@@ -3566,7 +3589,8 @@ internal sealed partial class WalShardGrain(
         int shardIndex,
         IWalStorageProvider provider,
         CancellationToken cancellationToken,
-        long placementVersion = 0)
+        long placementVersion = 0,
+        string? providerKey = null)
     {
         ArgumentNullException.ThrowIfNull(treeId);
         ArgumentNullException.ThrowIfNull(provider);
@@ -3575,6 +3599,8 @@ internal sealed partial class WalShardGrain(
         _shardIndex = shardIndex;
         _provider = provider;
         _placementVersion = placementVersion;
+        _providerKey = providerKey ?? _providerKey;
+        _storagePressure = StoragePressureRecorder.ForWalProvider(context.ActivationServices, _provider, _providerKey);
         // Mirror OnActivateAsync's metric-tag initialisation so the
         // test seam observes the same (tree, shard) tag attribution
         // on every metric record (including the deactivation hook

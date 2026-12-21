@@ -255,7 +255,13 @@ internal sealed partial class BPlusLeafGrain
             // and the counter's priming together, starting at the configured
             // width (issue #2898).
             var sliceReader = new ReplaySliceReader(
-                coordinator, treeId, partition, (await GetOptionsAsync()).WalReplaySliceBudget, ownership.Filter);
+                coordinator,
+                treeId,
+                partition,
+                (await GetOptionsAsync()).WalReplaySliceBudget,
+                ownership.Filter,
+                pressure: StoragePressureRecorder.ForObservedWalPartition(
+                    context.ActivationServices, treeId, partition));
 
             while (fromExclusive < toInclusive)
             {

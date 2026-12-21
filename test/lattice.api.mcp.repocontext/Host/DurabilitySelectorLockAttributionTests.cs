@@ -60,6 +60,21 @@ public sealed class DurabilitySelectorLockAttributionTests
         return services.BuildServiceProvider();
     }
 
+    /// <summary>
+    /// The Lattice store under the per-target storage pressure decorator that
+    /// <c>AddLattice</c> installs over every Lattice grain-state provider (epic
+    /// #6907, item #6909); that decorator is always the outermost layer.
+    /// </summary>
+    private static object? UnderPressureDecorator(object? storage) =>
+        storage is StoragePressureGrainStorage pressure ? pressure.Inner : storage;
+
+    private static IGrainStorage LatticeStore(IServiceProvider provider)
+    {
+        var storage = provider.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
+        Assert.That(storage, Is.InstanceOf<StoragePressureGrainStorage>(), "AddLattice times every Lattice grain-state call");
+        return (IGrainStorage)UnderPressureDecorator(storage)!;
+    }
+
     [Test]
     public void The_sqlite_arm_resolves_the_lattice_store_through_the_attributing_decorator()
     {
@@ -68,7 +83,7 @@ public sealed class DurabilitySelectorLockAttributionTests
             (RepoContextHostConfiguration.GrainStorageKey, "sqlite"),
             (RepoContextHostConfiguration.SqlitePathKey, "/mnt/data/repo.db"));
 
-        var storage = provider.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
+        var storage = LatticeStore(provider);
 
         Assert.That(storage, Is.InstanceOf<RepoContextLockAttributingGrainStorage>());
         var decorator = (RepoContextLockAttributingGrainStorage)storage;
@@ -136,9 +151,9 @@ public sealed class DurabilitySelectorLockAttributionTests
             }
         }
 
-        Assert.That(resolved.OfType<RepoContextLockAttributingGrainStorage>().Count(), Is.EqualTo(1),
+        Assert.That(resolved.Select(UnderPressureDecorator).OfType<RepoContextLockAttributingGrainStorage>().Count(), Is.EqualTo(1),
             "Orleans registers the provider's lifecycle participant by casting the keyed storage. It must "
-            + "still resolve - to the decorator, which forwards - or the provider never initialises.");
+            + "still resolve - to the decorators, which forward - or the provider never initialises.");
     }
 
     [Test]
@@ -163,7 +178,7 @@ public sealed class DurabilitySelectorLockAttributionTests
             (RepoContextHostConfiguration.GrainStorageKey, "postgres"),
             (RepoContextHostConfiguration.PostgresConnectionKey, "Host=db.internal;Database=repocontext"));
 
-        var storage = provider.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
+        var storage = LatticeStore(provider);
 
         Assert.That(storage, Is.InstanceOf<AdoNetGrainStorage>(),
             "The decorator classifies SQLite result codes, so it is installed on the SQLite arm only.");

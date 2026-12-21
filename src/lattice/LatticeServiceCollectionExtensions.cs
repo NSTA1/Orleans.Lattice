@@ -75,6 +75,12 @@ public static class LatticeServiceCollectionExtensions
 
         configureStorage(builder, LatticeOptions.StorageProviderName);
 
+        // Epic #6907 (#6909): time every grain-state call against the provider's
+        // storage target, so estate load shedding can see a stalled or failing
+        // grain-state account. The provider is host-owned and its client carries
+        // no Lattice pipeline policy, so the decorator is the only seam there is.
+        StoragePressureGrainStorage.Decorate(builder.Services);
+
         // Install the Lattice grain-storage serializer after the storage
         // provider is registered, so it displaces the Orleans JSON default
         // that a provider would otherwise be post-configured with. It writes

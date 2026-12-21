@@ -31,4 +31,17 @@ public sealed partial class AzureTableWalStorageProvider : IStorageAccountIdenti
             return identity;
         }
     }
+
+    /// <summary>
+    /// The storage pressure tallies of this provider's account (epic #6907,
+    /// item #6909), which the pipeline's <see cref="RetryAttemptTrackingPolicy"/>
+    /// records every request and retry against, or <see langword="null"/> when
+    /// the account cannot be named. The key is the one
+    /// <see cref="StorageTargetResolver"/> resolves this provider to, so the
+    /// pipeline's figures and the core seams' figures land on one target.
+    /// </summary>
+    internal StoragePressureTally? StoragePressure =>
+        StorageTargetKey.TryForAccount(((IStorageAccountIdentity)this).StorageAccountIdentity, out var account)
+            ? StoragePressureRecorder.For(account)
+            : null;
 }
