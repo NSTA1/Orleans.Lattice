@@ -131,6 +131,27 @@ internal sealed partial class LatticeWalGcScheduler(
         loggerFactory?.CreateLogger(FloorHolderClassificationLogCategory) ?? logger;
 
     /// <summary>
+    /// The log category of the per-sweep and per-leaf progress lines of the
+    /// dormant floor-holder repair arm ("driving N dormant floor-holding pins"
+    /// and "drove leaf ... graded it on the offset axis"), a child of this
+    /// scheduler's own category. Repair episodes recur on a healthy, written
+    /// tree, so these lines are a steady stream; a host that wants them quiet
+    /// can raise this category alone and keep the episode start and end lines,
+    /// which summarise the same work. A filter on the parent category still
+    /// covers it.
+    /// </summary>
+    internal const string FloorHolderRepairLogCategory =
+        "Orleans.Lattice.LatticeWalGcScheduler.FloorHolderRepair";
+
+    /// <summary>
+    /// The logger for <see cref="FloorHolderRepairLogCategory"/>. Without a
+    /// logger factory (a test constructing the scheduler directly) it is the
+    /// scheduler's own logger.
+    /// </summary>
+    private readonly ILogger _floorHolderRepairLogger =
+        loggerFactory?.CreateLogger(FloorHolderRepairLogCategory) ?? logger;
+
+    /// <summary>
     /// Longest delay <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/>
     /// accepts. A larger value throws <see cref="ArgumentOutOfRangeException"/>
     /// synchronously, so every delay this scheduler arms is clamped to it
@@ -3217,7 +3238,7 @@ internal sealed partial class LatticeWalGcScheduler(
                 // and leave them all untestable by perturbation.
                 if (_repairableFloorHolders.TryGetValue(treeId, out var repairableHolders))
                 {
-                    logger.LogInformation(
+                    _floorHolderRepairLogger.LogInformation(
                         "WAL GC is driving {Count} dormant floor-holding pins on tree {Tree} through the reactivation remedy. Its cursor floor reports usable, so no blocking report names these consumers. Two populations qualify. A sampled holder whose own pin frontier is at or below the blocking sentinel - which the floor skipped because its consumer is present in the live registry - is classified checkpointed_uncovered, and a proven durable checkpoint over an unusable pin is a coverage hole whose repair can only run inside an activation the dormant leaf does not have. A sampled holder whose frontier is usable is classified checkpointed_coverage_unknown and asserts no coverage hole; it is driven when its durable checkpoint offset sits on its partition's offset floor, and since issue #3310 also when it sits above that floor provided a holder AT the same partition's floor was admitted on the same sweep, because a scanned-through checkpoint advances only during replay and so freezes when the leaf deactivates, and that advance likewise needs an activation the dormant leaf does not have (issues #3168, #3178). A pin above a floor that WAS admitted becomes the floor once that partition level drains, so driving it is prefetch rather than the waste issue #3168 measured; a pin above a floor that was NOT admitted is still not driven, because that partition floor can never drain.",
                         repairableHolders.ConsumerIds.Count,
                         treeId);
@@ -5897,7 +5918,7 @@ internal sealed partial class LatticeWalGcScheduler(
                     recorded = LeafStarvationDriveOutcome.NoAdvance;
                 }
 
-                logger.LogInformation(
+                _floorHolderRepairLogger.LogInformation(
                     "WAL GC drove leaf {Leaf} on tree {Tree} for floor-holding pin {Consumer} and graded it on the offset axis: the leaf reported {Drive}, and this consumer's own durable pin offset went from {PinOffsetBefore} to {PinOffsetAfter}, recorded as {Recorded}. The leaf's verdict is leaf-wide and reports its pins usable rather than moved, so only this pin advancing is evidence its partition offset floor can move. A drive that does not advance it withholds the heal credit and stays eligible under the unchanged retry cooldown until its budget is spent and it is reported abandoned (issue #3185).",
                     leafGrainId,
                     treeId,

@@ -969,6 +969,17 @@ public static class RepoContextHostBuilder
         // Information lines (repair episodes, unblocked trees, retired orphan pins)
         // and every warning are untouched.
         logging.AddFilter("Orleans.Lattice.LatticeWalGcScheduler.FloorHolderClassification", LogLevel.Warning);
+
+        // The dormant floor-holder repair arm writes one "driving N dormant
+        // floor-holding pins" line per sweep and one "drove leaf ... graded it on
+        // the offset axis" line per leaf, each carrying a long fixed explanation.
+        // Repair episodes recur indefinitely on a healthy container, so on the
+        // local container these were about 36% of all log text in a 30-minute
+        // steady-state window. The episode
+        // start and end lines, which stay on the scheduler's own category, report
+        // the same work: when it began, how long it took and how many consumers
+        // it drove.
+        logging.AddFilter("Orleans.Lattice.LatticeWalGcScheduler.FloorHolderRepair", LogLevel.Warning);
     }
 
     /// <summary>

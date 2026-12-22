@@ -142,7 +142,8 @@ public sealed partial class LatticeWalGcSchedulerCadenceTests
         FakePinStore pins,
         IGrainStorage? storage,
         VirtualTimeProvider time,
-        int walPartitions = 1)
+        int walPartitions = 1,
+        Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null)
     {
         var gc = Substitute.For<ILatticeWalGc>();
         gc.RunOnceAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
@@ -157,7 +158,10 @@ public sealed partial class LatticeWalGcSchedulerCadenceTests
 
         return (
             CreateScheduler(
-                factory, gc, OrphanSweepOptions(walPartitions: walPartitions), time, leafStateStorage: storage),
+                factory, gc, OrphanSweepOptions(walPartitions: walPartitions), time,
+                logger: loggerFactory is null ? null : new Microsoft.Extensions.Logging.Logger<LatticeWalGcScheduler>(loggerFactory),
+                leafStateStorage: storage,
+                loggerFactory: loggerFactory),
             leaves);
     }
 
