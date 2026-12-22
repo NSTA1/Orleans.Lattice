@@ -1921,6 +1921,18 @@ internal sealed partial class BPlusLeafGrain
 
             captureStartedAt = Stopwatch.GetTimestamp();
 
+            // A projection rebuild or a clear discards this activation's rows, so what is
+            // left in the cache proves nothing about the log (issue #6961). A starvation
+            // drive that overlaps a rebuild replays only the records a trimmed log still
+            // serves and reaches its head, so a capture here would claim full coverage and
+            // replace the stored snapshot that held the rest. Tested after the last await
+            // before the rows are copied; the next activation captures as usual.
+            if (_replayBarrierRetired)
+            {
+                ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
+                return;
+            }
+
             if (_warmRescueInFlight && CheckWarmRescue(partitionCount, captureOwned: true) is { } rescueDecline)
             {
                 DeclineWarmRescue(rescueDecline);

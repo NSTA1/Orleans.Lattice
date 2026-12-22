@@ -1688,6 +1688,13 @@ internal sealed partial class BPlusLeafGrain(
         // the predicate. We allocate the matched/written lists lazily on the
         // first hit so an all-guarded-out batch stays allocation-free past the
         // single dictionary probe per key.
+        // A projection rebuild has emptied the cache, so the guard would judge rows it
+        // cannot see, or older ones an overlapping drive has replayed (issue #6961).
+        // Nothing is written yet and there is no await from here to the end of the guard
+        // pass, so the caller retries on the next activation, which holds the rows.
+        if (_projectionDiscarded)
+            throw CreateDiscardedProjectionRefusal();
+
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         List<KeyValuePair<string, byte[]>>? matched = null;
         List<string>? writtenKeys = null;
@@ -2287,7 +2294,10 @@ internal sealed partial class BPlusLeafGrain(
         // tombstone into the pending bucket - committing the saga must
         // make the absence durable (the caller's pre-saga value is
         // captured separately by the saga coordinator).
-        if (!isPrepared && (!Cache.TryGetRow(key, out var existing) || existing.IsTombstone))
+        // A delete that interleaves with a projection rebuild finds an emptied
+        // cache, not an absent row: it is recorded, or the row would come back
+        // when the leaf reactivates (issue #6961).
+        if (!isPrepared && !_projectionDiscarded && (!Cache.TryGetRow(key, out var existing) || existing.IsTombstone))
         {
             return new LeafDeleteResult { Split = recovered };
         }

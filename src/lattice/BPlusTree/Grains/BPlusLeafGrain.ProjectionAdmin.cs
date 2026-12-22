@@ -38,6 +38,23 @@ internal sealed partial class BPlusLeafGrain
             Link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling },
         });
 
+    /// <summary>
+    /// Set once <see cref="RebuildProjectionFromWalAsync"/> has emptied this
+    /// activation's cache (issue #6961). The activation lives on until its
+    /// deactivation, and interleaved calls reach it meanwhile, but its cache no
+    /// longer says anything about the rows the leaf owns.
+    /// </summary>
+    private bool _projectionDiscarded;
+
+    /// <summary>
+    /// The refusal a conditional write receives on an activation whose projection a
+    /// rebuild has discarded (issue #6961): nothing was applied, and both the shard root
+    /// and its caller retry it, as they do a replay-barrier refusal.
+    /// </summary>
+    private LatticeSaturatedException CreateDiscardedProjectionRefusal()
+        => CreatePointReplayTimeoutRefusal(new TimeoutException(
+            $"Leaf '{context.GrainId}' of tree '{state.State.TreeId}' is rebuilding its projection."));
+
     /// <inheritdoc />
     public async Task<LeafChainLink> RebuildProjectionAndNextSiblingAsync()
     {
@@ -96,6 +113,7 @@ internal sealed partial class BPlusLeafGrain
         // monotonically from replayed entries, and a fresh-from-zero
         // clock would silently re-accept stale entries that the
         // pre-rebuild leaf had already merged past.
+        _projectionDiscarded = true;
         Cache.Clear();
         state.State.ProjectionHash = null;
 
@@ -188,13 +206,23 @@ internal sealed partial class BPlusLeafGrain
 
         // Step 2 - persist the cleared projection slots. PersistAsync
         // routes through state.WriteStateAsync and surfaces transient
-        // storage failures so the operator can retry; the leaf state
-        // is left in the pre-persist (cleared) shape on a partial
-        // failure, which a retry repairs because it repeats the clear
-        // before the next persist attempt. Until then this activation
-        // keeps running with the cleared projection: the replay barrier
-        // is already retired and the deactivation below is not reached.
-        await PersistAsync();
+        // storage failures so the operator can retry. The activation is
+        // deactivated either way (issue #6961): kept alive after a failed
+        // persist it would answer reads from the emptied cache, and an
+        // empty-leaf reclaim would find no live row and delete the leaf
+        // together with its snapshot. The next activation comes up from
+        // whatever row is stored, and a retry repeats the reset there.
+        try
+        {
+            await PersistAsync();
+        }
+        catch
+        {
+            context.Deactivate(new DeactivationReason(
+                DeactivationReasonCode.ApplicationError,
+                "Leaf projection rebuild failed to persist the reset projection."));
+            throw;
+        }
 
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG rebuild-persisted] gid={context.GrainId} entryCount={Cache.Count} checkpoint={state.State.ProjectionCheckpointOffset}");

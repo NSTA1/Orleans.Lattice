@@ -1536,10 +1536,9 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// <para>
     /// Asynchronous failure mode: a transient storage failure on the
     /// persist surfaces back to the caller with the durable row still in
-    /// its pre-rebuild shape, but with this activation's in-memory
-    /// projection already cleared and the activation not deactivated, so
-    /// the call should be retried. A subsequent successful call completes
-    /// the rebuild from a clean state.
+    /// its pre-rebuild shape. This activation, whose in-memory projection is
+    /// already cleared, is deactivated all the same, so the leaf comes back
+    /// from the stored row and serves as before. The call should be retried.
     /// </para>
     /// <para>
     /// The captured link is returned without reactivating the leaf the rebuild

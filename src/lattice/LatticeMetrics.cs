@@ -5626,6 +5626,8 @@ public static class LatticeMetrics
     /// re-read nothing it could honestly claim (issue #4451). Claiming the
     /// checkpoint there would assert coverage over rows the cache does not hold.
     /// It is transient: the leaf captures normally once its replay converges.
+    /// So is a capture declined on an activation whose rows a projection rebuild
+    /// has discarded (issue #6961); the next activation captures as usual.
     /// </para>
     /// </summary>
     public static readonly KeyValuePair<string, object?> SnapshotDeclineNoCoverageClaim =
