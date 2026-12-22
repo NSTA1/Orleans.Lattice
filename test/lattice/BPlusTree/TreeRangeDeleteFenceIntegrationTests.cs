@@ -18,11 +18,13 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// close re-claims it once per WAL partition and records its heads in every shard's
 /// marker; a rejected walk re-stamps only under its own intent (rule 3), and
 /// otherwise goes on unstamped, so the delete always completes with its 10.2.0
-/// result.
+/// result. Runs with the range-delete window and without it (#6941): the second is the
+/// marker shape v10.6.0 writes, and a leaf must see the same thing in both.
 /// </summary>
-[TestFixture]
+[TestFixture(true)]
+[TestFixture(false)]
 [Category("Integration")]
-public sealed class TreeRangeDeleteFenceIntegrationTests
+public sealed class TreeRangeDeleteFenceIntegrationTests(bool window)
 {
     private ClusterFixture _fixture = null!;
     private TestCluster _cluster = null!;
@@ -30,7 +32,7 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
-        _fixture = new ClusterFixture();
+        _fixture = new ClusterFixture { NoRangeDeleteWindow = !window };
         await _fixture.InitializeAsync();
         _cluster = _fixture.Cluster;
     }
@@ -104,10 +106,15 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
 
         for (var shard = 0; shard < Shards; shard++)
         {
-            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State ?? throw new InvalidOperationException("The row read returned no state.");
+            var stored = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).State ?? throw new InvalidOperationException("The row read returned no state.");
+            var marker = await _cluster.ReadRefinedShardMarkerAsync(Storage, Name, shard);
             var close = marker.Closes.Single(c => c.Token.StartsWith("rd:", StringComparison.Ordinal));
             Assert.Multiple(() =>
             {
+                Assert.That(stored.Open.Values.Count(r => r.LowInclusive is null && r.HighExclusive is null), Is.EqualTo(window ? 1 : 0),
+                    $"shard {shard} holds the window's one token over the whole key range, or none");
+                Assert.That(stored.Closes.Count(c => c.Token.StartsWith("rd:", StringComparison.Ordinal)), Is.EqualTo(window ? 0 : 1),
+                    $"shard {shard}'s own row records the close only without a window");
                 Assert.That(marker.Open, Is.Empty, $"shard {shard}'s marker is closed");
                 Assert.That(close.LowInclusive, Is.EqualTo("c"));
                 Assert.That(close.HighExclusive, Is.EqualTo("x"));
@@ -145,7 +152,7 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
 
         for (var shard = 0; shard < Shards; shard++)
         {
-            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).RequiredState();
+            var marker = await _cluster.ReadRefinedShardMarkerAsync(Storage, Name, shard);
             Assert.Multiple(() =>
             {
                 Assert.That(marker.Open, Is.Empty, $"shard {shard}'s marker is closed");
@@ -157,6 +164,33 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
         var generation = await RoutingGenerationSlots.ReadAsync(Storage, Name, 0, WalRoutingInitiator.TreeRangeDelete);
         Assert.That(generation.Generation, Is.GreaterThanOrEqualTo(2), "a close re-claimed above the generation the deletes were handed");
         Assert.That(await tree.CountAsync(), Is.EqualTo(26 - Deletes));
+    }
+
+    [Test]
+    public async Task A_leaf_asking_its_shard_root_is_held_by_an_open_delete_it_overlaps_and_by_no_other()
+    {
+        const string Name = "rd-fence-leaf-view";
+        await NewTreeAsync(Name);
+        var fence = _cluster.Client.GetGrain<ITreeRangeDeleteFenceGrain>(Name);
+        var shard = _cluster.Client.GetGrain<IShardRootGrain>($"{Name}/0");
+        var leaf = await shard.GetLeftmostLeafIdAsync() ?? throw new InvalidOperationException("The shard has no leaf.");
+        var intent = Guid.NewGuid();
+        await fence.OpenIntentAsync(intent, "c", "f", DateTime.UtcNow.AddMinutes(5).Ticks, [0, 1]);
+
+        var overlapping = await shard.GetLiveAdvanceViewAsync(leaf, "e", "h");
+        var disjoint = await shard.GetLiveAdvanceViewAsync(leaf, "f", "h");
+        await fence.CloseIntentAsync(intent);
+        var closed = await shard.GetLiveAdvanceViewAsync(leaf, "e", "h");
+        var unaffected = await shard.GetLiveAdvanceViewAsync(leaf, "f", "h");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(overlapping.HeldOpen, Is.True);
+            Assert.That(disjoint.HeldOpen, Is.False);
+            Assert.That(closed.HeldOpen, Is.False);
+            Assert.That(closed.CloseHeads, Is.Not.Null, "an overlapping leaf re-arms by replaying to the close's heads");
+            Assert.That(unaffected.CloseHeads, Is.Null, "a disjoint one owes no replay");
+        });
     }
 
     [Test]

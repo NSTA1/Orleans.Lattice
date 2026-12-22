@@ -241,6 +241,76 @@ public sealed class HandOffMarkerRowRoundTripTests
         }
     }
 
+    private static TreeRangeDeleteFenceState SampleWindowRow(Guid token, Guid delete) => new()
+    {
+        Generation = 4,
+        ClaimedGeneration = 4,
+        Intents = { [token] = new TreeRangeDeleteIntent { IntentId = token, DeadlineUtcTicks = 43, Shards = [0, 2] } },
+        Window = new TreeRangeDeleteWindow
+        {
+            IntentId = token,
+            Deletes = { [delete] = new TreeRangeDeleteIntent { IntentId = delete, StartInclusive = "a", EndExclusive = "b", DeadlineUtcTicks = 42 } },
+            Open = { ["rd:d"] = new HandOffMarkerRange { Token = "rd:d", LowInclusive = "a", HighExclusive = "b" } },
+            Closes = { new HandOffClose { Token = "rd:c", LowInclusive = "c", HighExclusive = "d", Heads = [6, 7] } },
+            CompactedHeads = [1, 2],
+            Sequence = 3,
+            Closing = true,
+            LastUsedUtcTicks = 44,
+        },
+    };
+
+    [Test]
+    public void A_fence_row_with_a_range_delete_window_round_trips_in_json_and_binary()
+    {
+        var token = Guid.NewGuid();
+        var delete = Guid.NewGuid();
+        var row = SampleWindowRow(token, delete);
+
+        foreach (var round in new[] { JsonRoundTrip(row), BinaryRoundTrip(row) })
+        {
+            var window = round.Window ?? throw new InvalidOperationException("The window was dropped.");
+            Assert.Multiple(() =>
+            {
+                Assert.That(window.IntentId, Is.EqualTo(token));
+                Assert.That(window.Deletes[delete].EndExclusive, Is.EqualTo("b"));
+                Assert.That(window.Deletes[delete].DeadlineUtcTicks, Is.EqualTo(42));
+                Assert.That(window.Open["rd:d"].HighExclusive, Is.EqualTo("b"));
+                Assert.That(window.Closes.Single().Heads, Is.EqualTo(new long[] { 6, 7 }));
+                Assert.That(window.Closes.Single().LowInclusive, Is.EqualTo("c"));
+                Assert.That(window.CompactedHeads, Is.EqualTo(new long[] { 1, 2 }));
+                Assert.That(window.Sequence, Is.EqualTo(3));
+                Assert.That(window.Closing, Is.True);
+                Assert.That(window.LastUsedUtcTicks, Is.EqualTo(44));
+            });
+        }
+    }
+
+    [Test]
+    public void A_fence_row_rewritten_by_the_v10_6_0_type_keeps_the_token_and_drops_the_window_so_it_holds()
+    {
+        // #6941: a silo rolled back to v10.6.0 reads the row, knows no window and writes it back.
+        var token = Guid.NewGuid();
+        var delete = Guid.NewGuid();
+        using var services = Services();
+        var current = services.GetRequiredService<Serializer<TreeRangeDeleteFenceState>>();
+        var older = services.GetRequiredService<Serializer<TreeRangeDeleteFenceStateV1060>>();
+
+        var read = older.Deserialize(current.SerializeToArray(SampleWindowRow(token, delete))) ?? throw new InvalidOperationException("Round-trip produced null.");
+        var back = current.Deserialize(older.SerializeToArray(read)) ?? throw new InvalidOperationException("Round-trip produced null.");
+
+        var marker = new ShardHandOffState { Initialised = true };
+        HandOffMarkerCore.Open(marker, TreeRangeDeleteFenceGrain.MarkerToken(token), null, null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.Generation, Is.EqualTo(4));
+            Assert.That(read.Intents.Keys, Is.EqualTo(new[] { token }), "the older fence sees the token, never the delete under it");
+            Assert.That(read.Intents[token].Shards, Is.EqualTo(new[] { 0, 2 }), "and closes it on every shard it is open on");
+            Assert.That(back.Window, Is.Null);
+            Assert.That(back.Intents.Keys, Is.EqualTo(new[] { token }));
+            Assert.That(HandOffMarkerCore.IsHeldOpen(marker, "x", "z"), Is.True, "with no window to name it, the token holds every leaf");
+        });
+    }
+
     [Test]
     public void An_absent_marker_reads_as_uninitialised_with_nothing_open()
     {
@@ -256,4 +326,22 @@ public sealed class HandOffMarkerRowRoundTripTests
             Assert.That(leaf.Open, Is.Empty);
         });
     }
+}
+
+/// <summary>The fence's state as v10.6.0 shipped it, field for field, with no window (#6941).</summary>
+[GenerateSerializer]
+[Alias("test.TreeRangeDeleteFenceStateV1060")]
+internal sealed class TreeRangeDeleteFenceStateV1060
+{
+    /// <summary>The generation.</summary>
+    [Id(0)]
+    public long Generation { get; set; }
+
+    /// <summary>The claimed generation.</summary>
+    [Id(1)]
+    public long ClaimedGeneration { get; set; }
+
+    /// <summary>The open intents.</summary>
+    [Id(2)]
+    public Dictionary<Guid, TreeRangeDeleteIntent> Intents { get; set; } = new();
 }

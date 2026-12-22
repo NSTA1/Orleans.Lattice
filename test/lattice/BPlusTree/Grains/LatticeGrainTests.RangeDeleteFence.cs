@@ -13,7 +13,10 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// </summary>
 public partial class LatticeGrainTests
 {
-    private static (LatticeGrain Grain, ITreeRangeDeleteFenceGrain Fence) CreateFencedRangeDeleteGrain()
+    private static (LatticeGrain Grain, ITreeRangeDeleteFenceGrain Fence) CreateFencedRangeDeleteGrain() =>
+        CreateFencedRangeDeleteGrain(out _);
+
+    private static (LatticeGrain Grain, ITreeRangeDeleteFenceGrain Fence) CreateFencedRangeDeleteGrain(out IShardRootGrain shard)
     {
         var gate = Substitute.For<IWalAppendFenceGate>();
         gate.IsOpen.Returns(true);
@@ -22,7 +25,7 @@ public partial class LatticeGrainTests
         var fence = Substitute.For<ITreeRangeDeleteFenceGrain>();
         fence.OpenIntentAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<long>(), Arg.Any<int[]>()).Returns(3);
         factory.GetGrain<ITreeRangeDeleteFenceGrain>("my-tree", null).Returns(fence);
-        var shard = SetupShardRoot(factory);
+        shard = SetupShardRoot(factory);
         shard.DeleteRangeBoundedStampedAsync("b", "d", null, Arg.Any<RangeDeleteFenceTicket>())
             .Returns(new ShardRangeDeletePage { Deleted = 2 });
         shard.DeleteRangeBoundedAsync("b", "d").Returns(new ShardRangeDeletePage { Deleted = 2 });
@@ -73,7 +76,8 @@ public partial class LatticeGrainTests
     [Test]
     public async Task DeleteRangeAsync_reports_an_intent_whose_open_failed_and_deletes_unfenced()
     {
-        var (grain, fence) = CreateFencedRangeDeleteGrain();
+        // For one, a fence that cannot finish an interrupted window close (#6941).
+        var (grain, fence) = CreateFencedRangeDeleteGrain(out var shard);
         var intent = Guid.Empty;
         fence.OpenIntentAsync(Arg.Do<Guid>(id => intent = id), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<long>(), Arg.Any<int[]>())
             .ThrowsAsync(new TimeoutException());
@@ -83,5 +87,8 @@ public partial class LatticeGrainTests
 
         Assert.That(deleted, Is.EqualTo(2));
         await fence.Received(1).EndWalksAsync(intent);
+        await shard.Received(1).DeleteRangeBoundedAsync("b", "d");
+        await shard.DidNotReceive().DeleteRangeBoundedStampedAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<LatticePredicateNode?>(), Arg.Any<RangeDeleteFenceTicket>());
     }
 }

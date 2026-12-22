@@ -30,7 +30,19 @@ internal sealed class TreeRangeDeleteFenceState : ILatticeBinaryPersistedState
     [Id(1)]
     public long ClaimedGeneration { get; set; }
 
-    /// <summary>The open intents, by intent id.</summary>
+    /// <summary>
+    /// The open intents, by intent id: each delete with markers of its own, and the
+    /// range-delete window's token (<see cref="Window"/>), but never a delete under the window.
+    /// </summary>
     [Id(2)]
     public Dictionary<Guid, TreeRangeDeleteIntent> Intents { get; set; } = new();
+
+    /// <summary>
+    /// The open range-delete window (#6941), or <see langword="null"/>. While it is set,
+    /// <see cref="Intents"/> holds its token's intent; both are written and removed together.
+    /// A build that predates it drops it on a rewrite, which leaves the token an ordinary
+    /// open intent that holds every leaf until its deadline.
+    /// </summary>
+    [Id(3)]
+    public TreeRangeDeleteWindow? Window { get; set; }
 }

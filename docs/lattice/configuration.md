@@ -229,6 +229,7 @@ leave it off until every leaf has captured at least once, and only then roll bac
 | [`ProjectionRebuildPolicy`](#projectionrebuildpolicy) | `ProjectionRebuildPolicy` | `SnapshotThenWal` | Yes |
 | [`PublishEvents`](#publishevents) | `bool` | `false` | Yes |
 | [`QueueCapacity`](queues.md) | `int?` | `null` (unbounded) | Yes |
+| [`RangeDeleteWindowIdleTimeout`](#rangedeletewindowidletimeout) | `TimeSpan` | 5 minutes | Yes |
 | [`RetryPolicy`](#retry-policy-options) | `ILatticeRetryPolicy?` | `null` (no retry) | Yes |
 | [`ShardForwardTimeout`](#shardforwardtimeout) | `TimeSpan` | 15 seconds | Yes (on each shard root's next activation) |
 | [`BulkAppendCatchUpBudget`](#bulkappendcatchupbudget) | `TimeSpan` | 10 seconds | Yes (on each shard root's next activation) |
@@ -1289,6 +1290,14 @@ This option can be changed freely at any time.
 When `true`, Lattice publishes `LatticeTreeEvent` notifications on the Orleans stream namespace `orleans.lattice.events` covering per-key writes, atomic-write completions, splits, compactions, snapshots, resizes, reshards, and tree-lifecycle transitions (default: `false`, opt-in per tree). Consumers subscribe via `LatticeExtensions.SubscribeToEventsAsync`. Publication is fire-and-forget and log-and-swallow, so a missing or misconfigured stream provider never breaks the write path. Per-tree overrides applied via `ILattice.SetPublishEventsEnabledAsync` are persisted on the tree's registry entry and override the silo-wide default. The one exception is `TreePurged`: a purge removes the tree's registry entry, and the override with it, before it publishes, so the tree's configured `PublishEvents` decides whether that event is published. See [Events](events.md).
 
 This option can be changed freely at any time. Per-tree overrides take effect on the publishing activation immediately; other activations refresh within a few seconds.
+
+### `RangeDeleteWindowIdleTimeout`
+
+How long a tree's range-delete window outlives the last range delete that used it (default: 5 minutes; `TimeSpan.Zero` opens no window). Before a range delete appends anything, every shard must hold the leaves it can reach on the replay-based checkpoint advance. Without a window each delete writes a marker on every shard and closes it again. With one, the first delete of a burst writes one marker per shard over the whole key range, each delete then records its own range in the tree's range-delete fence row only, and each shard takes the window's closes in one write when it ends. See [Hand-off fences](wal.md#hand-off-fences).
+
+A longer window spares marker writes to deletes that are further apart. While one is open, a leaf's checkpoint tick may cost its shard root one more storage read, and a shard root still on a build that predates the window (during a rolling upgrade) holds all its leaves on the replay-based advance, which is slower and never unsafe. The fence checks the window about once a minute, so it ends up to a minute late. A negative value is rejected.
+
+This option can be changed at any time; setting it to zero ends an open window at the fence's next check once no delete is using it.
 
 ### `ShardForwardTimeout`
 

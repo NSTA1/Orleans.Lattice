@@ -53,9 +53,12 @@ internal sealed partial class TreeRangeDeleteFenceGrain(
     IReminderRegistry reminderRegistry,
     LatticeOptionsResolver optionsResolver,
     ILogger<TreeRangeDeleteFenceGrain> logger,
-    [PersistentState("tree-range-delete-fence", LatticeOptions.StorageProviderName)]
+    [PersistentState(TreeRangeDeleteFenceGrain.StateName, LatticeOptions.StorageProviderName)]
     IPersistentState<TreeRangeDeleteFenceState> state) : ITreeRangeDeleteFenceGrain, IRemindable, IGrainBase
 {
+    /// <summary>The state name of the fence's row, which a shard root reads straight from storage (#6941).</summary>
+    internal const string StateName = "tree-range-delete-fence";
+
     /// <summary>
     /// The name of the per-tree reminder that closes intents past their deadline, and every
     /// close an activation left unfinished. Registered by the first open and unregistered
@@ -76,7 +79,8 @@ internal sealed partial class TreeRangeDeleteFenceGrain(
     private string TreeId => context.GrainId.Key.ToString()!;
 
     /// <summary>The marker token a range-delete intent opens on every shard root.</summary>
-    internal static string MarkerToken(Guid intentId) => string.Concat("rd:", intentId.ToString("N"));
+    internal static string MarkerToken(Guid intentId) =>
+        string.Concat(HandOffMarkerCore.RangeDeleteTokenPrefix, intentId.ToString("N"));
 
     /// <inheritdoc />
     public async Task<long> OpenIntentAsync(Guid intentId, string startInclusive, string endExclusive, long deadlineUtcTicks, int[] shards)
@@ -89,54 +93,72 @@ internal sealed partial class TreeRangeDeleteFenceGrain(
             throw new ArgumentException("A range-delete intent needs an id.", nameof(intentId));
         }
 
-        if (state.State.Intents.TryGetValue(intentId, out var existing))
+        if (FindDelete(intentId) is { } existing)
         {
             if (existing.Closing)
             {
                 throw new InvalidOperationException($"Range-delete intent {intentId:N} of tree '{TreeId}' is already closing.");
             }
 
+            if (state.State.Window?.Deletes.ContainsKey(intentId) is true)
+            {
+                // Recorded, but perhaps not yet durable or not yet covered on every shard.
+                await OpenUnderWindowAsync(existing, shards);
+            }
+
             return state.State.Generation;
         }
 
         await EnsureGenerationClaimedAsync();
-
-        // Persisted before any marker opens, so a crash leaves an intent the reminder
-        // closes, closing whatever markers it had opened.
-        state.State.Intents[intentId] = new TreeRangeDeleteIntent
+        var intent = new TreeRangeDeleteIntent
         {
             IntentId = intentId,
             StartInclusive = startInclusive,
             EndExclusive = endExclusive,
             DeadlineUtcTicks = deadlineUtcTicks,
-            Shards = (int[])shards.Clone(),
         };
-        await state.WriteStateAsync();
+        if (WindowIdleTimeout > TimeSpan.Zero)
+        {
+            await OpenUnderWindowAsync(intent, shards);
+        }
+        else
+        {
+            intent.Shards = (int[])shards.Clone();
+            await OpenOnOwnMarkersAsync(intent);
+        }
+
+        LatticeMetrics.RecordHandOffMarker(LatticeMetrics.HandOffKindRangeDelete, opened: true, TreeId);
+        return state.State.Generation;
+    }
+
+    /// <summary>Opens <paramref name="intent"/> with a range-scoped marker of its own on every shard, with no window.</summary>
+    private async Task OpenOnOwnMarkersAsync(TreeRangeDeleteIntent intent)
+    {
+        // Persisted before any marker opens, so a crash leaves an intent the reminder
+        // closes, closing whatever markers it had opened.
+        state.State.Intents[intent.IntentId] = intent;
+        await WriteRowAsync();
         await EnsureReminderAsync();
 
-        var token = MarkerToken(intentId);
-        var opens = new Task[shards.Length];
-        for (var i = 0; i < shards.Length; i++)
+        var token = MarkerToken(intent.IntentId);
+        var opens = new Task[intent.Shards.Length];
+        for (var i = 0; i < opens.Length; i++)
         {
-            opens[i] = ShardRoot(shards[i]).OpenHandOffMarkerAsync(token, startInclusive, endExclusive);
+            opens[i] = ShardRoot(intent.Shards[i]).OpenHandOffMarkerAsync(token, intent.StartInclusive, intent.EndExclusive);
         }
 
         await Task.WhenAll(opens);
-        LatticeMetrics.RecordHandOffMarker(LatticeMetrics.HandOffKindRangeDelete, opened: true, TreeId);
-        return state.State.Generation;
     }
 
     /// <inheritdoc />
     public Task<long?> GetOpenIntentGenerationAsync(Guid intentId) =>
         Task.FromResult<long?>(
-            state.State.Intents.TryGetValue(intentId, out var intent) && !intent.Closing
-                ? state.State.Generation
-                : null);
+            FindDelete(intentId) is { Closing: false } ? state.State.Generation : null);
 
     /// <inheritdoc />
     public async Task CloseIntentAsync(Guid intentId)
     {
-        if (state.State.Intents.TryGetValue(intentId, out var intent))
+        if (FindDelete(intentId) is { } intent)
         {
             await CloseCoreAsync([intent]);
         }
@@ -147,6 +169,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain(
     {
         // Reports of ended walks are for intents this drops; their close must not run after it.
         CancelCoalescedClose();
+        _windowShards.Clear();
 
         var storage = WalAppendFenceStorage.Resolve(context.ActivationServices)
             ?? throw new InvalidOperationException(
@@ -190,7 +213,9 @@ internal sealed partial class TreeRangeDeleteFenceGrain(
         }
 
         await CloseDueIntentsAsync();
+        await CloseIdleWindowAsync();
 
+        // An open window keeps its token's intent, so it keeps the reminder too.
         if (state.State.Intents.Count == 0)
         {
             await UnregisterReminderAsync();
@@ -227,7 +252,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain(
             }
 
             state.State.Generation = floor + 1;
-            await state.WriteStateAsync();
+            await WriteRowAsync();
         }
     }
 
@@ -277,7 +302,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain(
                 state.State.ClaimedGeneration = Math.Max(state.State.ClaimedGeneration, generation);
                 if (persistClaim)
                 {
-                    await state.WriteStateAsync();
+                    await WriteRowAsync();
                 }
 
                 return heads;
@@ -290,7 +315,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain(
             }
 
             state.State.Generation = Math.Max(state.State.Generation, refusedAbove) + 1;
-            await state.WriteStateAsync();
+            await WriteRowAsync();
         }
     }
 

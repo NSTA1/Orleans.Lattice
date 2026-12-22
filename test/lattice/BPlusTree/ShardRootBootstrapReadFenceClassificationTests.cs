@@ -71,6 +71,7 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.ClearShadowForwardAsync),
         // Epic #5605 hand-off markers: fence bookkeeping, no stored value.
         nameof(IShardRootGrain.CloseHandOffMarkerAsync),
+        nameof(IShardRootGrain.CloseRangeDeleteWindowAsync),
         nameof(IShardRootGrain.CompleteSplitAsync),
         nameof(IShardRootGrain.DeleteAsync),
         nameof(IShardRootGrain.DeleteRangeAsync),

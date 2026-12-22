@@ -596,6 +596,22 @@ internal interface IShardRootGrain : IGrainWithStringKey
     Task CloseHandOffMarkerAsync(string token, long[] heads);
 
     /// <summary>
+    /// Ends the tree's range-delete window on this shard root (#6941): in one marker write,
+    /// removes the window's <paramref name="token"/> and takes over the closes the fence's row
+    /// held for it, each over its own range. Idempotent.
+    /// </summary>
+    /// <param name="token">The window's marker token.</param>
+    /// <param name="closes">The closes of the deletes under the window, oldest first.</param>
+    /// <param name="compactedHeads">The per-partition maximum of the closes the window no longer retains.</param>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>, as for <see cref="OpenHandOffMarkerAsync"/>. A
+    /// shard root on an older build answers with the definite "method unknown" failure, and
+    /// the fence closes the token with <see cref="CloseHandOffMarkerAsync"/> instead.
+    /// </remarks>
+    [AlwaysInterleave]
+    Task CloseRangeDeleteWindowAsync(string token, List<State.HandOffClose> closes, long[] compactedHeads);
+
+    /// <summary>
     /// Work-bounded probe for a range delete's issue stamp (issue #4530): walks
     /// the same leaves <see cref="DeleteRangeBoundedAsync"/> would for
     /// [<paramref name="startInclusive"/>, <paramref name="endExclusive"/>) and

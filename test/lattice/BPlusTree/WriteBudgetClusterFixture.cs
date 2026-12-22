@@ -22,6 +22,12 @@ public sealed class WriteBudgetClusterFixture
     // Static because TestCluster builds the silo configurator itself.
     private static WriteRecordingGrainStorage.Log _log = new();
 
+    /// <summary>
+    /// A tree whose range-delete window ends at the first reminder tick after its last delete,
+    /// so a test can measure a whole burst by ticking the fence itself.
+    /// </summary>
+    public const string BurstTreeId = "write-budget-delete-burst";
+
     /// <summary>The cluster under test.</summary>
     public TestCluster Cluster { get; private set; } = null!;
 
@@ -66,6 +72,8 @@ public sealed class WriteBudgetClusterFixture
                 o.WalPartitions = WalPartitions;
                 o.WalMaterialiserPinShards = 8;
             });
+
+            siloBuilder.ConfigureLattice(BurstTreeId, o => o.RangeDeleteWindowIdleTimeout = TimeSpan.FromTicks(1));
 
             // Without the durable cursor reporter a newborn leaf seeds no birth pin.
             siloBuilder.AddWalCursorRegistry();
