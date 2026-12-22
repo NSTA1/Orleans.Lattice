@@ -1,0 +1,22 @@
+# Pairs with AcknowledgedKeyNeverAbsent. The acknowledgement is what every property counts from.
+MODULE: AcknowledgedBeforeStored
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: a forwarded write is acknowledged though the sibling did not store it
+PERTURBS: WriteForwarded
+
+--- FIND
+    /\ StoreAtSibling(del, wst = "forward")
+    /\ wst' = "idle"
+    /\ unborn' 
+--- REPLACE
+    \* MUTATION: the row is not stored
+    /\ last' = last + 1
+    /\ acked' = last + 1
+    /\ tombs' = tombs
+    /\ srow' = 0
+    /\ log' = last + 1
+    /\ UNCHANGED <<drow, copied>>
+    /\ wst' = "idle"
+    /\ unborn' 
+--- END

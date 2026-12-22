@@ -141,7 +141,9 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
   and never into an empty row (#6965). It asks again after its append, because a
   division does not wait for a write admitted while it is waiting for earlier ones
   (`BPlusLeafGrain.HasMovedRight`).
-  The leaf cache passes on a miss at or above the published split key. Scans and
+  The leaf cache passes on a miss at or above the published split key.
+  [`DivisionReads.tla`](DivisionReads.tla) models these reads and conditional writes.
+  Scans and
   counts do not have this treatment: beside a batch's division a reverse scan can miss
   moved rows. Pinned by
   `ShardRootGrainSplitLinkTests.A_run_yields_to_a_waiting_serial_turn_between_divisions_and_never_before_the_link`,

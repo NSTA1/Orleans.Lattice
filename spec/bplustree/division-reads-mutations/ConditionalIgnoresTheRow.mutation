@@ -1,0 +1,18 @@
+# Pairs with ConditionalDecidesOnCurrentRow. The leaf that commits must decide.
+MODULE: ConditionalIgnoresTheRow
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: the sibling runs a forwarded conditional write as a plain set
+PERTURBS: ConditionalAtSibling
+
+--- FIND
+    /\ IF Live(srow)
+       THEN UNCHANGED <<rows, clock, blind>>
+       ELSE StoreAtSibling(FALSE, cst = "sibling") /\ blind' = (blind \/ Blind(srow))
+
+--- REPLACE
+    \* MUTATION: the sibling's row is not looked at
+    /\ StoreAtSibling(FALSE, cst = "sibling")
+    /\ blind' = (blind \/ Blind(0))
+
+--- END

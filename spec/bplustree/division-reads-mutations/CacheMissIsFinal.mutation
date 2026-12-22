@@ -1,0 +1,17 @@
+# Pairs with AcknowledgedKeyNeverAbsent. The cache drops every moved key when the division starts, so it knows nothing about them.
+MODULE: CacheMissIsFinal
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the leaf cache answers a key it dropped itself
+PERTURBS: ReadAtCache
+
+--- FIND
+    /\ IF rkey = "moved" /\ phase # "idle"
+       THEN rst' = "donor" /\ UNCHANGED <<rkey, rfloor, absent, older, blind>>
+
+--- REPLACE
+    \* MUTATION: the miss is not passed to the donor
+    /\ IF rkey = "moved" /\ phase # "idle"
+       THEN Answer(0)
+
+--- END
