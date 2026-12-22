@@ -45,7 +45,7 @@ The release is level-triggered and paced, so a recovered account is not met by e
 
 ## Bounded deferral
 
-A consumer keeps one deferral stamp per pending item, set by the gate at the item's first deferral and cleared when the item runs or stops being owed. A recovery in which the item did not run, or a new shedding episode, leaves the stamp, so its age keeps accruing. Work deferred for [`EstateLoadSheddingMaxDeferral`](configuration.md#estateloadsheddingmaxdeferral) (15 min) is overdue and runs even while its target still sheds, holding that target's single *trickle token*: at most one overdue item per target per silo runs at a time, oldest stamp first. A contender that stops asking for a minute loses its place, and a token held longer than the maximum deferral is reclaimed. This keeps WAL GC making progress under perpetual saturation; it does not promise GC keeps up with the write rate.
+A consumer keeps one deferral stamp per pending item, set by the gate at the item's first deferral and cleared when the item runs or stops being owed. A recovery in which the item did not run, or a new shedding episode, leaves the stamp, so its age keeps accruing. Work deferred for [`EstateLoadSheddingMaxDeferral`](configuration.md#estateloadsheddingmaxdeferral) (15 min) is overdue and runs even while its target still sheds, holding that target's single *trickle token*: at most one overdue item per target per silo runs at a time, oldest stamp first. A contender that stops asking for a minute loses its place, and a token held longer than the maximum deferral is reclaimed. Overdue makes an item eligible, not due: it runs the next time it is offered and its turn for the token comes, so through a long episode an item's deferral age can exceed the maximum (about 38 minutes against 15 in the evidence below). This keeps WAL GC making progress under perpetual saturation; it does not promise GC keeps up with the write rate.
 
 ## What is deferred, and what never is
 
@@ -88,6 +88,8 @@ A target entering `Shedding`, or tripping again while resuming, logs a Warning n
 - The evidence tallies are process-wide while the governor is per silo, so in a test cluster running several silos in one process every silo's governor sees every silo's calls.
 - The replay-gate GC share is capped while *any* target sheds, not only the drives' own targets. It caps more often, never less.
 - The tenancy usage-metering service and the scaling package's WAL storage state source read deep storage usage on their own timers and are not deferred, because they feed quota and scaling decisions; whether they should is tracked in [#6930](https://github.com/NSTA1/Orleans.Lattice/issues/6930).
+- Shedding spends WAL to protect storage: while a target sheds, WAL GC runs far fewer passes and the retained WAL grows (1.5 to 3 times in the evidence below) until the target recovers.
+- A deferred catch-up runs later and larger. Over a whole run shedding read less WAL, but each late slice cost more range queries, and a never-checkpointed leaf collected after its residency hold lapsed rebuilds cold on the read that next activates it. Both are tracked in [#6934](https://github.com/NSTA1/Orleans.Lattice/issues/6934).
 
 ## Formal model
 
@@ -100,7 +102,31 @@ Every row is mapped to its production seam and detector test in [WalGcStarvation
 
 ## Evidence
 
-<!-- I: fill from E1 (#6917) Phase B once merged: enabled vs disabled ABBA/BAAB, the longer-than-15-minute run, the single-account variant. -->
+Measured on the local two-silo rig ([#6917](https://github.com/NSTA1/Orleans.Lattice/issues/6917)): four WAL storage accounts and one grain-state account on Azurite, with 20 ms of injected network latency. The host was shared, so every comparison is between arms interleaved in one run - off, on, on, off - never across runs.
+
+### Saturated grain storage, default collection age
+
+The headline run used the final code at the default 15-minute grain collection age: a 100k-key tree read at 2 point reads/s, a 24-tree estate, a mixed probe of 5 calls/s across the estate trees, and 30 minutes measured per arm. Grain storage was saturated in every arm (35,000 to 50,000 calls of 10 s or more per arm); the WAL accounts never stalled.
+
+| Per arm | Off (first / last) | On (middle two) |
+|---|---|---|
+| Foreground reads completed (about 3,600 offered) | 3,425 / 3,457 | 3,563 / 3,569 |
+| Foreground read p50 | 2.2 to 2.4 ms | 2.2 to 2.4 ms |
+| Foreground read p95 | 39.9 / 39.9 s | 27.0 / 12.4 s |
+| Foreground read p99 | 146 / 108 s | 83 / 70 s |
+| Foreground read max | 268 / 190 s | 216 / 167 s |
+| Estate probe calls failed | 146 / 103 | 69 / 36 |
+| WAL GC passes run | 372 / 292 | 24 / 36 |
+| Retained WAL backlog, mean | 3.1 / 1.4 MB | 9.8 / 3.4 MB |
+| Silo working set, mean over both silos | 1,499 / 1,518 MiB | 1,783 / 1,482 MiB |
+
+Shedding cut the foreground read tail by about 40% at p99 (127 s to 77 s, averaged over the arms) and more than halved the probe's failures, without moving the median. It paid in WAL: GC ran about a tenth as many passes and the retained backlog was 1.5 to 3 times larger, though GC still trimmed under the overdue trickle. Only the kinds the table above lists as deferrable were ever deferred, and no foreground replay was refused admission. Over the whole run, including the seed before the measured window, shedding read less WAL rather than more - fast-stall drive slices fell from 13.4k / 13.8k to 8.9k / 10.7k and drive entries from 1.34M / 1.37M to 0.69M / 0.92M - because a deferred catch-up runs later and larger, not more often. The same catch-ups landing inside the window instead of before it is why the measured window alone shows more drive reads with shedding on.
+
+### Where shedding does not help
+
+- **Storage not saturated.** With the same estate and no account saturated, foreground write throughput was the same either way (86 to 98 keys/s off, 93 to 100 on).
+- **An account saturated by foreground cold activations.** With every estate tree's WAL on one account, only that account shed and its background refusals almost vanished (storage-usage scan refusals fell from about 2,500 to between 11 and 348), but foreground collapsed in both arms: the load was activation replays, which shedding never defers.
+- **Background maintenance alone.** On this rig the estate's maintenance never saturated an account by itself, so the case shows nothing either way.
 
 ### A deferred drive must not leave its debt to the next read
 
