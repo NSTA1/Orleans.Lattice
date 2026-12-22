@@ -152,6 +152,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         const string Name = "purge-fence-rows";
         var tree = await NewTreeAsync(Name);
         await tree.DeleteRangeAsync("c", "x");
+        await _cluster.WaitForRangeDeleteClosesAsync(Storage, Name);
         var markersBefore = await MarkerGenerationsAsync(Name);
         var generationRowsBefore = await GenerationRowsAsync(Name);
         var fenceBefore = await FenceStateAsync(Name);
@@ -457,6 +458,7 @@ public sealed class TreeFenceRowPurgeIntegrationTests
         const string Name = "recover-fence-rows";
         var tree = await NewTreeAsync(Name);
         await tree.DeleteRangeAsync("c", "x");
+        await _cluster.WaitForRangeDeleteClosesAsync(Storage, Name);
         var markersBefore = await MarkerGenerationsAsync(Name);
         var generationRowsBefore = await GenerationRowsAsync(Name);
         var fenceBefore = await FenceStateAsync(Name);

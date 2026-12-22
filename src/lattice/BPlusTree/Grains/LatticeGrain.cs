@@ -3756,7 +3756,9 @@ internal sealed partial class LatticeGrain(
         // Epic #5605, member 2: fence the delete at the tree before any shard appends.
         // Every shard's walk is stamped with the tree's range-delete generation the
         // intent hands out; the close re-claims it once per WAL partition when every
-        // walk has returned. With the gate closed, or if the intent cannot be opened,
+        // walk has returned. The close only re-arms leaves, so the delete reports the end
+        // of its walks and does not wait for it (#6940).
+        // With the gate closed, or if the intent cannot be opened,
         // the walks go through the existing method and are appended unstamped, which
         // is always safe.
         var ticket = await OpenRangeDeleteIntentAsync(physicalTreeId, physicalShards, startInclusive, endExclusive);
@@ -3769,7 +3771,7 @@ internal sealed partial class LatticeGrain(
         {
             if (ticket is { } opened)
             {
-                await CloseRangeDeleteIntentAsync(physicalTreeId, opened.IntentId);
+                _ = ReportRangeDeleteWalksEndedAsync(physicalTreeId, opened.IntentId);
             }
         }
     }
@@ -3784,8 +3786,9 @@ internal sealed partial class LatticeGrain(
     /// <summary>
     /// Opens a range-delete intent at the tree's fence (epic #5605, member 2), or
     /// returns <see langword="null"/> when the append-fence gate is closed or the open
-    /// fails. A failed open is closed again, best effort; an intent the close misses
-    /// is closed by the fence's reminder at its deadline.
+    /// fails. A failed open is reported ended, best effort: the open may still be queued
+    /// or half done at the fence. An intent the report misses is closed by the fence's
+    /// reminder at its deadline.
     /// </summary>
     private async Task<RangeDeleteFenceTicket?> OpenRangeDeleteIntentAsync(
         string physicalTreeId,
@@ -3818,26 +3821,38 @@ internal sealed partial class LatticeGrain(
                 ex,
                 "Tree {TreeId}: could not open a range-delete intent; the delete runs unfenced and its records are appended unstamped (epic #5605).",
                 physicalTreeId);
-            await CloseRangeDeleteIntentAsync(physicalTreeId, intentId);
+            _ = ReportRangeDeleteWalksEndedAsync(physicalTreeId, intentId);
             return null;
         }
     }
 
     /// <summary>
-    /// Closes range-delete intent <paramref name="intentId"/>, best effort: a failure is
-    /// logged and left to the fence's reminder, which closes the intent at its deadline.
+    /// Reports that every walk of range-delete intent <paramref name="intentId"/> has ended,
+    /// so the fence may close it (#6940). Run in the background, never awaited by the delete.
+    /// A fence on an older build does not know the report, and only on that definite failure
+    /// is it asked to close the intent at once, as that build's own callers do. Any other
+    /// failure is logged and left to the fence's reminder, which closes the intent at its
+    /// deadline. Never throws.
     /// </summary>
-    private async Task CloseRangeDeleteIntentAsync(string physicalTreeId, Guid intentId)
+    private async Task ReportRangeDeleteWalksEndedAsync(string physicalTreeId, Guid intentId)
     {
         try
         {
-            await grainFactory.GetGrain<ITreeRangeDeleteFenceGrain>(physicalTreeId).CloseIntentAsync(intentId);
+            var fence = grainFactory.GetGrain<ITreeRangeDeleteFenceGrain>(physicalTreeId);
+            try
+            {
+                await fence.EndWalksAsync(intentId);
+            }
+            catch (Exception methodUnknown) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(methodUnknown))
+            {
+                await fence.CloseIntentAsync(intentId);
+            }
         }
         catch (Exception ex)
         {
             logger.LogDebug(
                 ex,
-                "Tree {TreeId}: could not close range-delete intent {IntentId}; the fence's reminder closes it at its deadline (epic #5605).",
+                "Tree {TreeId}: could not report the end of range-delete intent {IntentId}; the fence's reminder closes it at its deadline (epic #5605).",
                 physicalTreeId,
                 intentId);
         }

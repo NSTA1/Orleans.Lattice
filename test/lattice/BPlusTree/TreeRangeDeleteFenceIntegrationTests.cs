@@ -93,6 +93,7 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
         using var listener = ListenUnstamped(Name, "range_delete_unfenced", () => Interlocked.Increment(ref unfenced));
 
         var deleted = await tree.DeleteRangeAsync("c", "x");
+        await _cluster.WaitForRangeDeleteClosesAsync(Storage, Name);
 
         var partitions = await PartitionsAsync(Name);
         Assert.Multiple(() =>
@@ -122,6 +123,40 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
         }
 
         Assert.That(await tree.CountAsync(), Is.EqualTo(5));
+    }
+
+    [Test]
+    public async Task Sequential_range_deletes_share_closes_and_leave_every_marker_closed()
+    {
+        // #6940: a delete returns before its intent closes, and the fence closes the
+        // intents of a run of deletes together, on its own timer and with no reminder tick.
+        const string Name = "rd-fence-coalesced";
+        const int Deletes = 6;
+        var tree = await NewTreeAsync(Name);
+
+        for (var i = 0; i < Deletes; i++)
+        {
+            var start = (char)('c' + i);
+            Assert.That(await tree.DeleteRangeAsync(start.ToString(), ((char)(start + 1)).ToString()), Is.EqualTo(1));
+        }
+
+        await _cluster.WaitForRangeDeleteClosesAsync(Storage, Name);
+
+        for (var shard = 0; shard < Shards; shard++)
+        {
+            var marker = (await HandOffMarkerRows.ReadShardAsync(Storage, Name, shard)).RequiredState();
+            Assert.Multiple(() =>
+            {
+                Assert.That(marker.Open, Is.Empty, $"shard {shard}'s marker is closed");
+                Assert.That(marker.Closes.Count(c => c.Token.StartsWith("rd:", StringComparison.Ordinal)), Is.EqualTo(Deletes),
+                    $"shard {shard} records every delete's close over its own range");
+            });
+        }
+
+        var generation = await RoutingGenerationSlots.ReadAsync(Storage, Name, 0, WalRoutingInitiator.TreeRangeDelete);
+        Assert.That(generation.Generation, Is.InRange(2, Deletes),
+            "the deletes shared closes: fewer than one re-claim per delete raised the generation above the first");
+        Assert.That(await tree.CountAsync(), Is.EqualTo(26 - Deletes));
     }
 
     [Test]

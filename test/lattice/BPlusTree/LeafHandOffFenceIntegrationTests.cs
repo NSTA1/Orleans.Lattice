@@ -265,6 +265,7 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
         }
 
         await tree.DeleteRangeAsync("k030", "k090");
+        await _cluster.WaitForRangeDeleteClosesAsync(Storage, physical);
 
         var after = new long[partitions];
         for (var p = 0; p < partitions; p++)
