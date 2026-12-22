@@ -1010,15 +1010,7 @@ internal sealed partial class BPlusLeafGrain(
             (recovered, var decider) = await ResolveConditionalWriteLeafAsync(key);
             if (decider is { } target)
             {
-                var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(target);
-                var decided = await WalFenceSeamRetry.RunAsync(
-                    () => ForwardedStampedOrPlainAsync(
-                        target,
-                        routing,
-                        () => sibling.GetOrSetStampedAsync(key, value, routing),
-                        () => sibling.GetOrSetAsync(key, value)),
-                    WalFenceSeamRetry.CallerLeaf,
-                    state.State.TreeId);
+                var decided = await ForwardGetOrSetAsync(target, key, value, routing);
                 return decided with { Split = SplitResult.Combine(recovered, SplitResult.Forward(decided.Split)) };
             }
 
@@ -1064,15 +1056,7 @@ internal sealed partial class BPlusLeafGrain(
             (recovered, var decider) = await ResolveConditionalWriteLeafAsync(key);
             if (decider is { } target)
             {
-                var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(target);
-                var decided = await WalFenceSeamRetry.RunAsync(
-                    () => ForwardedStampedOrPlainAsync(
-                        target,
-                        routing,
-                        () => sibling.SetIfVersionStampedAsync(key, value, expectedVersion, routing),
-                        () => sibling.SetIfVersionAsync(key, value, expectedVersion)),
-                    WalFenceSeamRetry.CallerLeaf,
-                    state.State.TreeId);
+                var decided = await ForwardSetIfVersionAsync(target, key, value, expectedVersion, routing);
                 return decided with { Split = SplitResult.Combine(recovered, SplitResult.Forward(decided.Split)) };
             }
         }

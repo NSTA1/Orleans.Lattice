@@ -134,9 +134,13 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
         TopologyHold.Disarm();
         OldLeaves.Disarm();
         ConditionalWriteArrival.Disarm();
+        AppendHold.Disarm();
+        ForwardedReply.Disarm();
     }
 
-    private static readonly string[] Purposes = ["read", "conditional", "raw", "direct", "deleted", "cas-get-or-set", "cas-create-only", "cas-expected-version", "resize", "resize-old-leaf", "resize-old-leaf-stuck", "split-old-leaf"];
+    private static readonly string[] Purposes = [
+        "read", "conditional", "raw", "crdt-overfill", "crdt-Counter", "crdt-Set", "crdt-CounterBatch", "crdt-late-Counter", "crdt-late-Set", "crdt-late-CounterBatch", "crdt-lost-Counter", "crdt-lost-Set", "crdt-lost-CounterBatch",
+        "direct", "deleted", "cas-get-or-set", "cas-create-only", "cas-expected-version", "resize", "resize-old-leaf", "resize-old-leaf-stuck", "split-old-leaf"];
 
     private static string TreeName(string purpose, SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)
         => $"split-window-{purpose}-{window}-{division}-{(asyncCompletion ? "async" : "inline")}{(batchTrigger ? "-batch" : "")}".ToLowerInvariant();
@@ -492,6 +496,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, ReadWindowHoldFilter>();
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, CompanionWriteHoldFilter>();
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, WriteCarrierFilter>();
+            siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, CrdtCallFilter>();
             siloBuilder.Services.AddSingleton<IIncomingGrainCallFilter, ConditionalWriteArrivalFilter>();
         }
     }

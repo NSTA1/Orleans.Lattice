@@ -237,9 +237,27 @@ internal sealed partial class BPlusLeafGrain
     private async Task<CrdtApplyResult> ApplyCrdtDeltaRoutedAsync(string key, LatticeMergeMode mode, byte[] deltaBytes, long expiresAtTicks, WalRoutingStamp routing)
     {
         await AwaitReplayBarrierAsync();
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(deltaBytes);
+        SplitResult? recovered = null;
+        if (MayBeDecidedElsewhere(key))
+        {
+            // The delta must be folded into the key's full state, so it goes to the leaf
+            // that holds it (issue #6965). Folded here, once a division has moved the row,
+            // it would start an empty state.
+            EnsureInternalOrigin(LatticeOperation.CrdtApply);
+            (recovered, var decider) = await ResolveConditionalWriteLeafAsync(key);
+            if (decider is { } target)
+            {
+                var forwarded = await ForwardCrdtDeltaAsync(target, key, mode, deltaBytes, expiresAtTicks, routing);
+                return forwarded with { Split = SplitResult.Combine(recovered, forwarded.Split) };
+            }
+        }
+
         try
         {
-            return await ApplyCrdtDeltaCoreAsync(key, mode, deltaBytes, expiresAtTicks, batch: null, routing);
+            var applied = await ApplyCrdtDeltaCoreAsync(key, mode, deltaBytes, expiresAtTicks, batch: null, routing);
+            return recovered is null ? applied : applied with { Split = WithRecovered(recovered, applied.Split) };
         }
         catch (WalStampBelowFloorException refusal) when (AbsorbClockFloorRefusalAndRethrow(refusal))
         {
@@ -437,6 +455,11 @@ internal sealed partial class BPlusLeafGrain
                 }
             }
 
+            if (batch is null && HasMovedRight(key, out var movedTo))
+            {
+                return await ForwardAppendedCrdtDeltaAsync(movedTo, key, mode, deltaBytes, expiresAtTicks, routing, crdtRecord, crdtOffset);
+            }
+
             // step 5a (apply) - merge the post-merge state into the leaf
             // projection through the standard StoreEntry funnel so the
             // projection-digest XOR and per-key delivery sequence advance
@@ -500,6 +523,17 @@ internal sealed partial class BPlusLeafGrain
                 }
             }
 
+            if (batch is null && HasMovedRight(key, out var movedTo))
+            {
+                return await ForwardAppendedCrdtDeltaAsync(movedTo, key, mode, deltaBytes, expiresAtTicks, routing, crdtRecord, crdtOffset);
+            }
+
+            // A division that is moving this key may have taken the row while the append
+            // was awaited. The state read above is still complete and is stored again
+            // below, for the division's last sweep to carry over, but the row's digest
+            // contribution has already been folded out.
+            var rowStillHere = hasExistingRow && Cache.TryPeekRow(key, out _, out _);
+
             var buffer = _crdtSerializeBuffer ??= new System.Buffers.ArrayBufferWriter<byte>();
             var serializeInto = shape.SerializeStateInto!;
 
@@ -511,7 +545,7 @@ internal sealed partial class BPlusLeafGrain
                 EnsureProjectionHashInitialized();
                 Span<byte> oldContribution = stackalloc byte[ProjectionHashSize];
                 var hasOld = false;
-                if (hasExistingRow)
+                if (rowStillHere)
                 {
                     if (!existingDeferred && existing.Value is { Length: > 0 })
                     {
@@ -592,11 +626,9 @@ internal sealed partial class BPlusLeafGrain
         SplitResult? splitResult = null;
         if (batch is null && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
         {
-            splitResult = await SplitAsync(ownMutationScopes: 1);
-            if (splitResult is not null)
-            {
-                await PublishSplitDigestAsync(splitResult.PromotedKey);
-            }
+            // Behind the gate every other division takes (issue #6965). Beside a division
+            // another call was running, this used to resume that one or start a second.
+            splitResult = await SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
         }
 
         // step 5 (observer) - publish under a commit-log scope so a
@@ -674,12 +706,163 @@ internal sealed partial class BPlusLeafGrain
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.CrdtApply);
-        using var _mutationScope = EnterMutationScope();
         ArgumentNullException.ThrowIfNull(deltas);
-        if (deltas.Count == 0)
+
+        SplitResult? splits = null;
+        var pending = deltas;
+        while (pending.Count > 0)
         {
-            return null;
+            if (AnyMayBeDecidedElsewhere(pending))
+            {
+                var (recovered, local, forwarded) = await ForwardMovedCrdtDeltasAsync(pending, mode, routing);
+                splits = SplitResult.Combine(splits, SplitResult.Combine(recovered, forwarded));
+                pending = local;
+                if (pending.Count == 0)
+                {
+                    break;
+                }
+            }
+
+            // A division can begin while the batch is being applied. The deltas of keys it
+            // may move are handed back and go round again.
+            var (split, deferred) = await ApplyCrdtDeltaManyLocalAsync(pending, mode, routing);
+            splits = WithRecovered(splits, split);
+            if (deferred is null)
+            {
+                break;
+            }
+
+            pending = deferred;
         }
+
+        return splits;
+    }
+
+    private bool AnyMayBeDecidedElsewhere(List<KeyValuePair<string, byte[]>> deltas)
+    {
+        foreach (var (key, _) in deltas)
+        {
+            if (MayBeDecidedElsewhere(key))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Finishes any division in flight, sends each delta whose key this leaf no longer
+    /// covers to the leaf that does, grouped by leaf, and returns the rest with every split
+    /// to link.
+    /// </summary>
+    private async Task<(SplitResult? Recovered, List<KeyValuePair<string, byte[]>> Local, SplitResult? Forwarded)> ForwardMovedCrdtDeltasAsync(
+        List<KeyValuePair<string, byte[]>> deltas, LatticeMergeMode mode, WalRoutingStamp routing)
+    {
+        var (recovered, _) = await ResolveConditionalWriteLeafAsync(deltas[0].Key);
+        var local = new List<KeyValuePair<string, byte[]>>(deltas.Count);
+        Dictionary<GrainId, List<KeyValuePair<string, byte[]>>>? moved = null;
+        foreach (var delta in deltas)
+        {
+            if (!HasMovedRight(delta.Key, out var target))
+            {
+                local.Add(delta);
+                continue;
+            }
+
+            moved ??= [];
+            if (!moved.TryGetValue(target, out var bucket))
+            {
+                moved[target] = bucket = [];
+            }
+
+            bucket.Add(delta);
+        }
+
+        SplitResult? forwarded = null;
+        if (moved is not null)
+        {
+            foreach (var (target, bucket) in moved)
+            {
+                var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(target);
+                forwarded = SplitResult.Combine(forwarded, SplitResult.Forward(await WalFenceSeamRetry.RunAsync(
+                    () => ForwardedStampedOrPlainAsync(
+                        target,
+                        routing,
+                        () => sibling.ApplyCrdtDeltaManyStampedAsync(bucket, mode, routing),
+                        () => sibling.ApplyCrdtDeltaManyAsync(bucket, mode)),
+                    WalFenceSeamRetry.CallerLeaf,
+                    state.State.TreeId)));
+            }
+        }
+
+        return (recovered, local, forwarded);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="key"/> now lies past this leaf's range, and the leaf that
+    /// covers it. Asked again after an append, because a write admitted while a division was
+    /// waiting for earlier ones is not waited for itself.
+    /// </summary>
+    private bool HasMovedRight(string key, out GrainId target)
+    {
+        target = default;
+        return IsPastRange(key) && TryResolveSpanForwardTarget(key, out target, out _);
+    }
+
+    /// <summary>
+    /// Sends one typed delta to the leaf that holds the key's full state. The call can be
+    /// repeated: every CRDT type absorbs a delta it already holds, so a retry here or by the
+    /// caller changes nothing.
+    /// </summary>
+    private async Task<CrdtApplyResult> ForwardCrdtDeltaAsync(
+        GrainId target, string key, LatticeMergeMode mode, byte[] deltaBytes, long expiresAtTicks, WalRoutingStamp routing)
+    {
+        var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(target);
+        var applied = await WalFenceSeamRetry.RunAsync(
+            () => ForwardedStampedOrPlainAsync(
+                target,
+                routing,
+                () => sibling.ApplyCrdtDeltaStampedAsync(key, mode, deltaBytes, expiresAtTicks, routing),
+                () => sibling.ApplyCrdtDeltaAsync(key, mode, deltaBytes, expiresAtTicks)),
+            WalFenceSeamRetry.CallerLeaf,
+            state.State.TreeId);
+        return applied with { Split = SplitResult.Forward(applied.Split) };
+    }
+
+    /// <summary>
+    /// Forwards a delta that is already in this leaf's log, whose key left the leaf's range
+    /// while it was being appended. The leaf that covers the key folds it and logs it as its
+    /// own.
+    /// </summary>
+    private async Task<CrdtApplyResult> ForwardAppendedCrdtDeltaAsync(
+        GrainId target,
+        string key,
+        LatticeMergeMode mode,
+        byte[] deltaBytes,
+        long expiresAtTicks,
+        WalRoutingStamp routing,
+        WalRecord? appended,
+        long offset)
+    {
+        var forwarded = await ForwardCrdtDeltaAsync(target, key, mode, deltaBytes, expiresAtTicks, routing);
+        if (appended is { } record)
+        {
+            MarkLiveAppendApplied(record, offset);
+        }
+
+        return forwarded;
+    }
+
+    /// <summary>
+    /// Applies the deltas this leaf covers. Returns the split it made, and the deltas it did
+    /// not apply because a division began meanwhile, or <see langword="null"/>.
+    /// </summary>
+    private async Task<(SplitResult? Split, List<KeyValuePair<string, byte[]>>? Deferred)> ApplyCrdtDeltaManyLocalAsync(
+        List<KeyValuePair<string, byte[]>> deltas, LatticeMergeMode mode, WalRoutingStamp routing)
+    {
+        using var _mutationScope = EnterMutationScope();
+        List<KeyValuePair<string, byte[]>>? deferred = null;
 
         using var commitScope = EnterCommitScope();
 
@@ -695,9 +878,16 @@ internal sealed partial class BPlusLeafGrain
         // carries the same joined value. A non-idempotent apply-before-append path
         // must not rely on these retries.
         var walEntries = new List<WalRecord>(deltas.Count);
-        foreach (var (key, deltaBytes) in deltas)
+        foreach (var delta in deltas)
         {
-            await ApplyCrdtDeltaCoreAsync(key, mode, deltaBytes, expiresAtTicks: 0, walEntries, routing);
+            // No await separates this check from the row lookup it protects.
+            if (HasInterruptedSplit || HasMovedRight(delta.Key, out _))
+            {
+                (deferred ??= []).Add(delta);
+                continue;
+            }
+
+            await ApplyCrdtDeltaCoreAsync(delta.Key, mode, delta.Value, expiresAtTicks: 0, walEntries, routing);
         }
 
         if (walEntries.Count > 0)
@@ -741,15 +931,13 @@ internal sealed partial class BPlusLeafGrain
         SplitResult? splitResult = null;
         if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
         {
-            splitResult = await SplitAsync(ownMutationScopes: 1);
-            if (splitResult is not null)
-            {
-                await PublishSplitDigestAsync(splitResult.PromotedKey);
-            }
+            // Behind the gate every other division takes (issue #6965). Beside a division
+            // another call was running, this used to resume that one or start a second.
+            splitResult = await SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
         }
 
         await PublishDigestUpwardAfterWriteAsync(splitResult);
-        return splitResult;
+        return (splitResult, deferred);
     }
 
     /// <summary>

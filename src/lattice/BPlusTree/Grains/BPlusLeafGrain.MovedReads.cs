@@ -126,6 +126,35 @@ internal sealed partial class BPlusLeafGrain
             : (recovered, null);
     }
 
+    // The two forwards are methods of their own so that their closures are allocated only
+    // when a call is forwarded, not by every conditional write.
+    private Task<GetOrSetResult> ForwardGetOrSetAsync(GrainId target, string key, byte[] value, WalRoutingStamp routing)
+    {
+        var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(target);
+        return WalFenceSeamRetry.RunAsync(
+            () => ForwardedStampedOrPlainAsync(
+                target,
+                routing,
+                () => sibling.GetOrSetStampedAsync(key, value, routing),
+                () => sibling.GetOrSetAsync(key, value)),
+            WalFenceSeamRetry.CallerLeaf,
+            state.State.TreeId);
+    }
+
+    private Task<CasResult> ForwardSetIfVersionAsync(
+        GrainId target, string key, byte[] value, HybridLogicalClock expectedVersion, WalRoutingStamp routing)
+    {
+        var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(target);
+        return WalFenceSeamRetry.RunAsync(
+            () => ForwardedStampedOrPlainAsync(
+                target,
+                routing,
+                () => sibling.SetIfVersionStampedAsync(key, value, expectedVersion, routing),
+                () => sibling.SetIfVersionAsync(key, value, expectedVersion)),
+            WalFenceSeamRetry.CallerLeaf,
+            state.State.TreeId);
+    }
+
     /// <summary>
     /// Adds the division a conditional write waited for to what its commit returned, unless
     /// the commit already hands the same division back as still unlinked.
