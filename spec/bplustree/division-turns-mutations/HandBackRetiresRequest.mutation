@@ -1,0 +1,15 @@
+# Pairs with QuietLeafComesBackUnder. The leaf may still be over capacity after that division.
+MODULE: HandBackRetiresRequest
+TARGET: QuietLeafComesBackUnder
+CLASS: Temporal
+SUMMARY: a write that hands back a division retires the leaf's request
+PERTURBS: HandBack
+
+--- FIND
+       ELSE UNCHANGED <<req, run>>
+
+--- REPLACE
+       \* MUTATION: linking is taken for having nothing left to divide
+       ELSE req' = [req EXCEPT ![l] = FALSE] /\ UNCHANGED run
+
+--- END

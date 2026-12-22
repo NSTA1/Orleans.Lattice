@@ -1,0 +1,26 @@
+# Pairs with DivisionEventuallyCompletes. Back-to-back serial turns then park the run every time it is counted, and the division never starts.
+MODULE: YieldBeforeFirstDivision
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a run just counted parks for a waiting turn before it has divided at all
+PERTURBS: Park
+
+--- FIND
+    \/ run[l] = "fresh"
+
+--- REPLACE
+    \* MUTATION: the first division yields too
+    \/ run[l] = "fresh" /\ ~TurnActive
+
+--- END
+
+--- FIND
+    /\ run[l] = "between"
+    /\ TurnActive
+
+--- REPLACE
+    \* MUTATION: a run that has not divided parks
+    /\ run[l] \in {"fresh", "between"}
+    /\ TurnActive
+
+--- END

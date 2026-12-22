@@ -1,0 +1,12 @@
+# Pairs with TypeOK. The leaf is not bounded while a division prepares: writes keep landing and find the gate held. Saturation is the abstraction that keeps the model finite.
+MODULE: LeafGrowsWhileDivisionPrepares
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the leaf size does not saturate
+PERTURBS: Apply
+
+--- FIND
+![l] = IF @ < MaxSize THEN @ + 1 ELSE @]
+--- REPLACE
+![l] = @ + 1] \* MUTATION: no saturation
+--- END

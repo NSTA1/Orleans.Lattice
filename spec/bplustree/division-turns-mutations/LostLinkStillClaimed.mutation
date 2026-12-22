@@ -1,0 +1,15 @@
+# Pairs with DivisionEventuallyCompletes. A lost link must leave the division for someone else to link.
+MODULE: LostLinkStillClaimed
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a write whose link was lost still counts as linking it
+PERTURBS: WriteLinkLost
+
+--- FIND
+    /\ mark' = [mark EXCEPT ![wleaf[w]] = "left"]
+
+--- REPLACE
+    \* MUTATION: the division is not released
+    /\ mark' = mark
+
+--- END

@@ -1,0 +1,15 @@
+# Pairs with DivisionEventuallyCompletes. The held gate then stops the root's run for the leaf as well.
+MODULE: InlineStallsAfterDrain
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: an inline division whose drain has finished never records its intent
+PERTURBS: WriteIntent
+
+--- FIND
+    /\ wst' = [wst EXCEPT ![w] = "moving"]
+
+--- REPLACE
+    \* MUTATION: the division does not go on
+    /\ wst' = wst
+
+--- END

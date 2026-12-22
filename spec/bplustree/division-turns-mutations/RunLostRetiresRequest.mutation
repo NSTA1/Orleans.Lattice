@@ -1,0 +1,18 @@
+# Pairs with DivisionEventuallyCompletes. Nobody would divide the leaf until its next write.
+MODULE: RunLostRetiresRequest
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a run that is lost takes the request with it
+PERTURBS: RunLost
+
+--- FIND
+    /\ oldD' = oldD \ {l}
+    /\ UNCHANGED <<size, req, refused, wVars, drain, turn, kind, oldW, owed, declined, full>>
+
+--- REPLACE
+    /\ oldD' = oldD \ {l}
+    \* MUTATION: the request is dropped with the run
+    /\ req' = [req EXCEPT ![l] = FALSE]
+    /\ UNCHANGED <<size, refused, wVars, drain, turn, kind, oldW, owed, declined, full>>
+
+--- END

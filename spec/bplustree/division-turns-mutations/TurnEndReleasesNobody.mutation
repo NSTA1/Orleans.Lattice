@@ -1,0 +1,15 @@
+# Pairs with DivisionEventuallyCompletes. A parked run has no other wake-up, and it keeps the leaf's request outstanding.
+MODULE: TurnEndReleasesNobody
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a serial turn ends without releasing the runs parked behind it
+PERTURBS: TurnEnds
+
+--- FIND
+    /\ turn \in {"running", "drained"}
+
+--- REPLACE
+    \* MUTATION: a turn that did not drain never releases
+    /\ turn = "drained"
+
+--- END

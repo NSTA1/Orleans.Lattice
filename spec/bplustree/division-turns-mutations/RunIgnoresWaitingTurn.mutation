@@ -1,0 +1,35 @@
+# Pairs with SerialTurnEventuallyRuns. The lasso in which the turn never runs. The ceiling is removed as well, because with it the wait is long but finite; RunKeepsDividing pins the wait's length.
+MODULE: RunIgnoresWaitingTurn
+TARGET: SerialTurnEventuallyRuns
+CLASS: Temporal
+SUMMARY: a counted run keeps dividing while a serial turn waits, with no ceiling on its divisions
+PERTURBS: Park, RunReachesCeiling
+
+--- FIND
+    \/ run[l] = "between" /\ ~TurnActive
+--- REPLACE
+    \* MUTATION: the run does not look for a waiting turn
+    \/ run[l] = "between"
+--- END
+
+--- FIND
+    /\ run[l] = "between"
+    /\ TurnActive
+
+--- REPLACE
+    /\ run[l] = "between"
+    \* MUTATION: the run never yields
+    /\ FALSE
+    /\ TurnActive
+
+--- END
+
+--- FIND
+RunReachesCeiling(l) ==
+    /\ run[l] = "between"
+--- REPLACE
+RunReachesCeiling(l) ==
+    \* MUTATION: no ceiling
+    /\ FALSE
+    /\ run[l] = "between"
+--- END
