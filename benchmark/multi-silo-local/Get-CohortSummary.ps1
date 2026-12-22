@@ -112,6 +112,13 @@ $instrumentRows = foreach ($r in ($rows.Values | Sort-Object instrument, phase))
 	}
 }
 
+function ConvertTo-MiB([string] $s) {
+	$m = [regex]::Match($s, '^([\d.]+)\s*([KMG]i?B)')
+	if (-not $m.Success) { return 0.0 }
+	$v = [double]$m.Groups[1].Value
+	switch -Regex ($m.Groups[2].Value) { '^K' { $v / 1024 } '^M' { $v } '^G' { $v * 1024 } }
+}
+
 $cpu = @()
 $statsPath = Join-Path $RunDir 'stats.csv'
 if (Test-Path $statsPath) {
@@ -123,6 +130,9 @@ if (Test-Path $statsPath) {
 			container = $g.Name
 			meanCpu = [Math]::Round(($values | Measure-Object -Average).Average, 1)
 			peakCpu = [Math]::Round(($values | Measure-Object -Maximum).Maximum, 1)
+			# docker stats memory, e.g. '812.4MiB' or '1.21GiB', in MiB.
+			meanMemMiB = [Math]::Round((($g.Group | ForEach-Object { ConvertTo-MiB $_.mem }) | Measure-Object -Average).Average, 0)
+			peakMemMiB = [Math]::Round((($g.Group | ForEach-Object { ConvertTo-MiB $_.mem }) | Measure-Object -Maximum).Maximum, 0)
 		}
 	}
 }
@@ -171,6 +181,7 @@ if ($estateBuild) {
 
 $storageRows = @{}
 $counterTotals = @{}
+$gaugeRows = @{}
 $counterMeasured = @{}
 $histSum = @{}
 $histMax = @{}
@@ -195,6 +206,7 @@ foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
 	$baseHist = @{}
 	$endHist = @{}
 	$lastCensus = @{}
+	$siloGauges = @{}
 	foreach ($line in Get-Content $log) {
 		if ($line.StartsWith('[silo:storage] ')) {
 			$m = [regex]::Match($line, ' utc=(\S+) (acct=\S+ table=\S+ op=\S+ src=\S+) count=(\d+) err=(\d+) slow=(\d+) p50Ms=([\d.]+) p99Ms=([\d.]+) maxMs=([\d.]+)')
@@ -226,6 +238,18 @@ foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
 			}
 			continue
 		}
+		if ($line.StartsWith('[silo:gauge] ')) {
+			$m = [regex]::Match($line, ' utc=(\S+) key=(\S+) value=([\d.]+)')
+			if ($m.Success) {
+				$utc = ConvertFrom-Utc $m.Groups[1].Value
+				if ((-not $measureStart -or $utc -gt $measureStart) -and (-not $measureEnd -or $utc -le $measureEnd)) {
+					$gk = $m.Groups[2].Value
+					if (-not $siloGauges.ContainsKey($gk)) { $siloGauges[$gk] = [System.Collections.Generic.List[double]]::new() }
+					$siloGauges[$gk].Add([double]$m.Groups[3].Value)
+				}
+			}
+			continue
+		}
 		if ($line.StartsWith('[await-diag] state=census ')) {
 			$m = [regex]::Match($line, ' region=(\S+) .* count=(\d+)')
 			if ($m.Success) { $lastCensus[$m.Groups[1].Value] = [long]$m.Groups[2].Value }
@@ -247,6 +271,14 @@ foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
 			$histSum[$k] = $(if ($histSum.ContainsKey($k)) { $histSum[$k] } else { 0 }) + ($hEnd[0] - $hStart)
 			$histMax[$k] = [Math]::Max($(if ($histMax.ContainsKey($k)) { $histMax[$k] } else { 0 }), $lastHist[$k][1])
 		}
+	}
+	# A gauge's samples inside the window, per silo; the cluster figure sums the silos' means and maxima.
+	foreach ($gk in $siloGauges.Keys) {
+		$vals = $siloGauges[$gk]
+		if (-not $gaugeRows.ContainsKey($gk)) { $gaugeRows[$gk] = [pscustomobject]@{ key = $gk; meanSum = 0.0; maxSum = 0.0; samples = 0 } }
+		$gaugeRows[$gk].meanSum += ($vals | Measure-Object -Average).Average
+		$gaugeRows[$gk].maxSum += ($vals | Measure-Object -Maximum).Maximum
+		$gaugeRows[$gk].samples += $vals.Count
 	}
 	foreach ($k in $lastCensus.Keys) { $censusTotals[$k] = $(if ($censusTotals.ContainsKey($k)) { $censusTotals[$k] } else { 0 }) + $lastCensus[$k] }
 }
@@ -285,5 +317,6 @@ $census = foreach ($k in ($censusTotals.Keys | Sort-Object)) { [pscustomobject]@
 	census = @($census)
 	measureStartUtc = $measureStart
 	measureEndUtc = $measureEnd
+	gauges = @($gaugeRows.Values | Sort-Object key)
 	siloFaults = [pscustomobject]$siloFaults
 }

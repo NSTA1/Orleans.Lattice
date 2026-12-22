@@ -70,4 +70,35 @@ public class LatticeCounterDumpReporterTests
                 "a counter has no histogram summary");
         });
     }
+
+    [Test]
+    public void Allowlisted_gauges_report_their_latest_sample_summed_over_collapsed_tags()
+    {
+        // #6917: the resident leaf working set is state, read at each dump.
+        var reporter = new LatticeCounterDumpReporter(dumpSec: 1);
+        using var listener = reporter.CreateListener();
+        listener.Start();
+
+        using var lattice = new Meter($"orleans.lattice.dumptest.{Guid.NewGuid():N}");
+        var resident = 5L;
+        lattice.CreateObservableGauge(
+            "orleans.lattice.leaf.residency.registrations",
+            () => new[]
+            {
+                new Measurement<long>(resident, Tag("tree", "t1")),
+                new Measurement<long>(3, Tag("tree", "t2")),
+            });
+        lattice.CreateObservableGauge("orleans.lattice.unlisted.gauge", () => 7L);
+
+        reporter.SampleGauges(listener);
+        resident = 9;
+        reporter.SampleGauges(listener);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reporter.Gauges["orleans.lattice.leaf.residency.registrations"], Is.EqualTo(12),
+                "the latest sample, summed over the tree tags the key drops");
+            Assert.That(reporter.Gauges.ContainsKey("orleans.lattice.unlisted.gauge"), Is.False);
+        });
+    }
 }
