@@ -409,11 +409,13 @@ public class LatticeOptions
     public int CompactionLeafBatchSize { get; set; } = DefaultCompactionLeafBatchSize;
 
     /// <summary>
-    /// Coalescing window (in milliseconds) for shard-root dirty-leaf marks.
+    /// How soon (in milliseconds) a shard root persists its dirty-leaf marks after the
+    /// first delete that follows a quiet spell.
     /// Every routed <c>Delete</c> stamps the destination leaf into an
-    /// in-memory pending-marks map; a grain timer on the shard root drains
-    /// the map and calls <c>WriteStateAsync</c> exactly once per interval,
-    /// regardless of how many distinct leaves were dirtied. Snapshot reads from
+    /// in-memory pending-marks map; a grain timer on the shard root ticks at this
+    /// interval and persists the pending marks with one <c>WriteStateAsync</c>,
+    /// regardless of how many distinct leaves were dirtied. While deletes keep
+    /// arriving, <see cref="DirtyLeafStreamFlushIntervalMs"/> spaces those writes out. Snapshot reads from
     /// the compaction coordinator (<c>GetDirtyLeavesSinceLastCompactionAsync</c>)
     /// read the in-memory marks directly rather than flushing them first; drain
     /// calls (<c>ClearDirtyLeavesUpToAsync</c>) and clean deactivation flush pending
@@ -423,10 +425,26 @@ public class LatticeOptions
     /// signal against eliminating the per-Delete storage write from the
     /// shard-root hot path. Set to <c>0</c> to disable timer coalescing: every
     /// first-call-per-leaf-per-window starts a best-effort flush immediately,
-    /// without awaiting it on the write path.
+    /// without awaiting it on the write path, and
+    /// <see cref="DirtyLeafStreamFlushIntervalMs"/> has no effect.
     /// </para>
     /// </summary>
     public int DirtyLeafFlushIntervalMs { get; set; } = DefaultDirtyLeafFlushIntervalMs;
+
+    /// <summary>
+    /// The least time (in milliseconds) between two writes of a shard root's dirty-leaf
+    /// marks while deletes keep arriving. The first delete after a quiet spell of this length
+    /// is still persisted within <see cref="DirtyLeafFlushIntervalMs"/>.
+    /// <para>
+    /// Only an unclean stop loses a mark, and what it costs is space, never data: the leaf
+    /// keeps its tombstones until a compaction pass finds the shard's dirty set empty and
+    /// walks every leaf, or until the leaf is deleted from again. A larger value writes the
+    /// shard root less often during a stream of deletes and lets such a stop lose more marks.
+    /// Default <c>5000 ms</c>. Set to <c>0</c> or less to write once per
+    /// <see cref="DirtyLeafFlushIntervalMs"/> instead.
+    /// </para>
+    /// </summary>
+    public int DirtyLeafStreamFlushIntervalMs { get; set; } = DefaultDirtyLeafStreamFlushIntervalMs;
 
     /// <summary>
     /// Number of leaf caches each shard root pre-warms when
@@ -626,6 +644,9 @@ public class LatticeOptions
     /// per window, removing the per-Delete storage write from the hot path.
     /// </summary>
     public const int DefaultDirtyLeafFlushIntervalMs = 50;
+
+    /// <summary>Default value for <see cref="DirtyLeafStreamFlushIntervalMs"/> (5 s).</summary>
+    public const int DefaultDirtyLeafStreamFlushIntervalMs = 5_000;
 
     /// <summary>
     /// Default value for <see cref="LeafCachePreWarmCount"/> (<c>8</c>).

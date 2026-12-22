@@ -21,10 +21,11 @@ const int Rounds = 16;
 const int BatchesPerRound = 8;
 const int KeysPerBatch = 32;
 const int ValueBytes = 8192;
+const int PointDeletes = 2048;
 
 if (!Settings.TryParse(args, out var settings))
 {
-    Console.Error.WriteLine("usage: <count | lock:<ms> | delay:<ms> | trace> [walPartitions=8] [pinShards=8] [shardCounts=2,64]");
+    Console.Error.WriteLine("usage: <count | lock:<ms> | delay:<ms> | trace> [walPartitions=8] [pinShards=8] [shardCounts=2,64] [dirtyLeafStreamFlushMs=5000]");
     return 1;
 }
 
@@ -131,12 +132,29 @@ async Task RunAsync(int shardCount)
 
         // Work an operation left behind still has to be written, so the stream is only
         // finished once the store falls quiet.
-        var settled = await CountingStorage.SettleAsync(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(60));
+        // The wait outlasts the dirty-leaf hint's interval, or its last write would be missed.
+        var quiet = TimeSpan.FromMilliseconds(settings.DirtyLeafStreamFlushMs) + TimeSpan.FromSeconds(1);
+        var settled = await CountingStorage.SettleAsync(quiet, TimeSpan.FromSeconds(60));
         var drainedMs = Math.Max(streamMs, Stopwatch.GetElapsedTime(streamStart, settled).TotalMilliseconds);
         var streamWrites = Delta(streamBefore, CountingStorage.Snapshot());
 
+        await admin.CreateTreeAsync("points", shardCount: shardCount);
+        var points = grains.GetGrain<ILattice>("points");
+        await points.SetManyAsync(Enumerable.Range(0, PointDeletes).Select(static i => new KeyValuePair<string, byte[]>($"p{i:x8}", [1])).ToList());
+        await CountingStorage.SettleAsync(quiet, TimeSpan.FromSeconds(60));
+        var pointsBefore = CountingStorage.Snapshot();
+        var pointsStart = Stopwatch.GetTimestamp();
+        for (var i = 0; i < PointDeletes; i++)
+        {
+            await points.DeleteAsync($"p{i:x8}");
+        }
+
+        var pointsMs = Stopwatch.GetElapsedTime(pointsStart).TotalMilliseconds;
+        await CountingStorage.SettleAsync(quiet, TimeSpan.FromSeconds(60));
+        var pointWrites = Delta(pointsBefore, CountingStorage.Snapshot());
+
         report.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"== mode={settings.Mode} walPartitions={settings.WalPartitions} pinShards={settings.PinShards} shards={shardCount}"));
+            $"== mode={settings.Mode} walPartitions={settings.WalPartitions} pinShards={settings.PinShards} shards={shardCount} dirtyLeafStreamFlushMs={settings.DirtyLeafStreamFlushMs}"));
         foreach (var group in ops.GroupBy(static o => o.Name).OrderBy(static g => g.Key, StringComparer.Ordinal))
         {
             Report(group.Key, group.ToList());
@@ -147,6 +165,9 @@ async Task RunAsync(int shardCount)
         report.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"Closed loop, one caller: {ops.Count} operations, {Keys} keys written in {streamMs:F0} ms ({Keys / streamMs * 1000:F0} keys/s); store quiet at {drainedMs:F0} ms ({Keys / drainedMs * 1000:F0} keys/s); {total} grain-state writes, {(double)total / ops.Count:F1} per operation"));
         report.WriteLine("   by row type: " + Format(streamWrites, 1));
+        report.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"Point-delete loop, one caller: {PointDeletes} deletes in {pointsMs:F0} ms ({PointDeletes / pointsMs * 1000:F0}/s); {pointWrites.Values.Sum()} grain-state writes"));
+        report.WriteLine("   by row type: " + Format(pointWrites, 1));
         if (settings.Trace)
         {
             var path = Path.Combine(AppContext.BaseDirectory, $"trace-{shardCount}shards.txt");
@@ -203,6 +224,7 @@ static IHost BuildHost(Settings settings, string walDir)
             o.MaxValueSizeBytes = 48 * 1024;
             o.WalPartitions = settings.WalPartitions;
             o.WalMaterialiserPinShards = settings.PinShards;
+            o.DirtyLeafStreamFlushIntervalMs = settings.DirtyLeafStreamFlushMs;
         });
         silo.AddLatticeSchemaEnforcement();
         silo.AddLatticeSchemaApi();
@@ -266,12 +288,12 @@ static string Format(Dictionary<string, int> byType, int per) =>
 internal sealed record Op(string Name, double Ms, Dictionary<string, int> Writes, int Splits, string? Trace);
 
 /// <summary>The command line.</summary>
-internal sealed record Settings(string Mode, double LockMs, double DelayMs, bool Trace, int WalPartitions, int PinShards, int[] ShardCounts)
+internal sealed record Settings(string Mode, double LockMs, double DelayMs, bool Trace, int WalPartitions, int PinShards, int[] ShardCounts, int DirtyLeafStreamFlushMs)
 {
     public static bool TryParse(string[] args, out Settings settings)
     {
-        settings = new("count", 0, 0, false, 8, 8, [2, 64]);
-        if (args.Length > 4)
+        settings = new("count", 0, 0, false, 8, 8, [2, 64], LatticeOptions.DefaultDirtyLeafStreamFlushIntervalMs);
+        if (args.Length > 5)
         {
             return false;
         }
@@ -322,7 +344,13 @@ internal sealed record Settings(string Mode, double LockMs, double DelayMs, bool
             }
         }
 
-        settings = settings with { WalPartitions = walPartitions, PinShards = pinShards, ShardCounts = shardCounts };
+        var streamFlushMs = settings.DirtyLeafStreamFlushMs;
+        if (args.Length > 4 && !int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out streamFlushMs))
+        {
+            return false;
+        }
+
+        settings = settings with { DirtyLeafStreamFlushMs = streamFlushMs, WalPartitions = walPartitions, PinShards = pinShards, ShardCounts = shardCounts };
         return true;
     }
 

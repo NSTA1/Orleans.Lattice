@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
 
@@ -83,25 +84,32 @@ public sealed class WriteBudgetTests
             WriteBudgets.MarkerWritesPerRangeDeletePerShard * shardCount,
             $"shard marker writes per range delete over {shardCount} shards");
 
+    // The hint is written from a grain timer, which carries no operation's name, so it is
+    // counted by row, and for a full stream interval after the last delete.
     [Test]
-    public async Task A_burst_of_deletes_writes_the_dirty_leaf_hint_within_budget()
+    public async Task A_stream_of_deletes_writes_the_dirty_leaf_hint_within_budget()
     {
         const string TreeId = "write-budget-hint";
-        var betweenDeletes = TimeSpan.FromMilliseconds(LatticeOptions.DefaultDirtyLeafFlushIntervalMs * 6);
+        const int Deletes = 6;
+        var streamInterval = TimeSpan.FromMilliseconds(LatticeOptions.DefaultDirtyLeafStreamFlushIntervalMs);
+        var betweenDeletes = TimeSpan.FromMilliseconds(LatticeOptions.DefaultDirtyLeafFlushIntervalMs * 5);
         var tree = await _fixture.CreateTreeAsync(TreeId, shardCount: 1);
         await tree.SetManyAsync(Keys(0, KeysPerBatch * 2));
         await SettleAsync();
 
         var from = _fixture.Log.Landed.Count;
-        for (var i = 0; i < WriteBudgets.DeletesPerBurst; i++)
+        var started = Stopwatch.GetTimestamp();
+        for (var i = 0; i < Deletes; i++)
         {
             await tree.DeleteAsync(Key(i));
             await Task.Delay(betweenDeletes);
         }
 
+        var intervals = (int)Math.Ceiling(Stopwatch.GetElapsedTime(started) / streamInterval);
+        await Task.Delay(streamInterval);
         await SettleAsync();
         var hints = _fixture.Log.Landed.Skip(from).Count(static w => w.RowType == ShardRoot && w.Key == TreeId + "/0");
-        AssertBudget([hints], WriteBudgets.DirtyHintWritesPerBurst, $"dirty-leaf hint writes for {WriteBudgets.DeletesPerBurst} deletes");
+        AssertBudget([hints], 1 + (WriteBudgets.DirtyHintWritesPerStreamInterval * intervals), $"dirty-leaf hint writes for {Deletes} deletes");
     }
 
     private static void AssertBudget(IEnumerable<int> measured, int budget, string what, bool mayBeZero = false)
