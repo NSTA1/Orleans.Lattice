@@ -32,17 +32,23 @@ internal static class WriteBudgets
     public const int PinSlotWritesPerBirthSeed = WriteBudgetClusterFixture.WalPartitions;
 
     /// <summary>
-    /// Writes a range delete awaits whatever the shard count: the fence's own four and one
-    /// generation claim per WAL partition. R1 (#6940) takes the close off the call, which
-    /// leaves the fence's opening write.
+    /// Writes a range delete awaits whatever the shard count: the fence's opening write. The
+    /// close runs behind the call (#6940).
     /// </summary>
-    public const int RangeDeleteAwaitedFixed = 4 + WriteBudgetClusterFixture.WalPartitions;
+    public const int RangeDeleteAwaitedFixed = 1;
 
     /// <summary>
-    /// Writes a range delete awaits for each shard: its marker's open and its close. R1 (#6940)
-    /// removes the close, and R2 (#6941) the open once a burst's token is open.
+    /// Writes a range delete awaits for each shard: its marker's open. R2 (#6941) removes it
+    /// once a burst's token is open.
     /// </summary>
-    public const int RangeDeleteAwaitedPerShard = 2;
+    public const int RangeDeleteAwaitedPerShard = 1;
+
+    /// <summary>
+    /// Fence-row and generation-claim writes per isolated range delete, on the call or behind
+    /// it: the fence's open, its closing mark and its removal, and one claim per WAL partition
+    /// (#6940). Deletes that share a close share all but the first.
+    /// </summary>
+    public const int FenceWritesPerRangeDelete = 3 + WriteBudgetClusterFixture.WalPartitions;
 
     /// <summary>
     /// <c>_lattice_shard-handoff</c> writes per range delete for each shard, on the call or
