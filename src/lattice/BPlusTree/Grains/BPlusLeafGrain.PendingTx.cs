@@ -659,7 +659,7 @@ internal sealed partial class BPlusLeafGrain
         // _pendingTx (which may still be null).
         if (_pendingTx is null || !_pendingTx.Remove(transactionId, out var bucket))
         {
-            RemovePendingTxOffsetsForTransaction(transactionId);
+            RemovePendingTxOffsetsForTransaction(transactionId, committed: true);
             (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
             RecordTerminalLanded(transactionId);
 #if LATTICE_DIAG
@@ -1039,7 +1039,7 @@ internal sealed partial class BPlusLeafGrain
                 AdvanceProjectionClock(terminalStamp);
         }
 
-        RemovePendingTxOffsetsForTransaction(transactionId);
+        RemovePendingTxOffsetsForTransaction(transactionId, committed: true);
         // Durable, per-key record of what this terminal settled here without a
         // marked prepare stamp (issue #4545). A marked last-writer-wins key is
         // stored at its stamp P, so any stamped marker for it is released by the
@@ -1188,7 +1188,7 @@ internal sealed partial class BPlusLeafGrain
         // as it discards the pending LWW value.
         _pendingTxDeltas?.Remove(transactionId);
         _pendingTxBatches?.Remove(transactionId);
-        RemovePendingTxOffsetsForTransaction(transactionId);
+        RemovePendingTxOffsetsForTransaction(transactionId, committed: false);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         // The discarded keys keep (abort) or already carry (a late orphan behind a
         // landed terminal) the value the decision implies (issue #4545).
@@ -2029,7 +2029,7 @@ internal sealed partial class BPlusLeafGrain
     /// this helper removes all of them so the per-partition clamp
     /// frees up correctly on every partition once the saga terminates.
     /// </summary>
-    private void RemovePendingTxOffsetsForTransaction(Guid transactionId)
+    private void RemovePendingTxOffsetsForTransaction(Guid transactionId, bool committed)
     {
         // Issue #2165. The saga's durable replay records are released at the
         // same moment its in-memory clamp is, and unconditionally: the records
@@ -2037,7 +2037,7 @@ internal sealed partial class BPlusLeafGrain
         // LATER activation finds no _pendingTxOffsets entry to remove yet must
         // still clear the ledger. Returning early on an empty offset map would
         // strand the record forever and leak the leaf's state row.
-        ResolveUnresolvedReplayWorkForTransaction(transactionId);
+        ResolveUnresolvedReplayWorkForTransaction(transactionId, committed);
 
         if (_pendingTxOffsets is null || _pendingTxOffsets.Count == 0)
             return;

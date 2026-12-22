@@ -994,6 +994,12 @@ deferred entry until the second pass applies it. An unresolved prepare
 is always recorded (issue #2183), because nothing drains a prepare whose
 saga never terminates.
 
+A snapshot captured while such a record is unapplied claims the
+checkpoint without holding the record's effect, so it names the record.
+The leaf keeps the record until a later snapshot holds the effect, and an
+activation applies a recorded entry below the snapshot's coverage only if
+the snapshot names it (issue #6964).
+
 Steady-state activations are unaffected: a single-slice replay with no
 deferred terminals still flushes exactly once at the end of the first
 pass, the same net timing as the old end-of-replay reconciliation.

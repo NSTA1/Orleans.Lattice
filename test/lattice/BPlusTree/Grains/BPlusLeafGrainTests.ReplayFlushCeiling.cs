@@ -660,6 +660,8 @@ public partial class BPlusLeafGrainTests
         Assert.That(await grain.GetAsync("z7"), Is.Not.Null, "out-of-range key is untouched");
         Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(5L),
             "Reconciliation still converges on partition 0's applied frontier.");
+        // An applied record leaves only once a snapshot taken after it is stored (issue #6964).
+        await grain.CaptureSnapshotAsync();
         Assert.That(state.State.UnresolvedReplayWork ?? [], Is.Empty,
             "Once pass 2 drains the terminal the record is resolved, so the ledger does not grow without bound.");
     }
@@ -1472,6 +1474,8 @@ public partial class BPlusLeafGrainTests
             + "advancing the checkpoint past it must not silently drop it.");
         Assert.That(resumed.PendingTransactionCount, Is.Zero,
             "The reconstructed terminal must resolve the reconstructed prepare.");
+        // An applied record leaves only once a snapshot taken after it is stored (issue #6964).
+        await resumed.CaptureSnapshotAsync();
         Assert.That(state.State.UnresolvedReplayWork, Is.Null.Or.Empty,
             "Resolved work must be struck off the durable record rather than accumulating.");
     }

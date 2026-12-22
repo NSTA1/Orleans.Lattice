@@ -419,9 +419,12 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// </para>
     /// <para>
     /// <see langword="null"/> or empty in the steady state: entries are struck
-    /// off the moment their work resolves (a terminal drains, a saga commits or
+    /// off when their work resolves (a terminal drains, a saga commits or
     /// aborts), so the list tracks outstanding sagas and undrained terminals,
-    /// never the replayed record count. <c>LatticeOptions.MaxDurableUnresolvedReplayWork</c>
+    /// never the replayed record count. An entry a stored snapshot claims past
+    /// without holding its effect is that effect's only other copy, so it stays,
+    /// applied, until a later snapshot holds it (issue #6964; see
+    /// <see cref="LeafSnapshotBlob.UnappliedReplayRecords"/>). <c>LatticeOptions.MaxDurableUnresolvedReplayWork</c>
     /// bounds the <b>deferred terminals</b>: past that bound a terminal is not
     /// recorded and the ceiling falls back to the pre-#2165 clamping behaviour
     /// for it, which is safe because pass 2 re-reads and drains it. A resident

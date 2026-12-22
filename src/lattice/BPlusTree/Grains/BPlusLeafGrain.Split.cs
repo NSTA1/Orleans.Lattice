@@ -384,6 +384,15 @@ internal sealed partial class BPlusLeafGrain
             return false;
         }
 
+        // A capture taken mid-replay can find a range delete recorded but not yet
+        // applied. The sibling would start reading past it, so the rows it covers would
+        // stay live there (issue #6964). The replay applies it before it ends, and the
+        // next capture divides the leaf.
+        if (HasUnappliedRangeDelete())
+        {
+            return false;
+        }
+
         var splits = 0;
         while (splits < MaxByteOverflowSplitsPerPass
                && IsLeafOverCapacity(maxLeafKeys, maxLeafBytes))

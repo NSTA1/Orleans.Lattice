@@ -1,0 +1,399 @@
+using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Tests.Fakes;
+using Orleans.Runtime;
+using Orleans.Serialization;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// Issue #6964. A replay defers a saga's commit and a range delete until every partition is
+/// absorbed, and records each in the leaf's row so its checkpoint can pass it (issue #2165). A
+/// snapshot taken meanwhile claims that checkpoint without holding the deferred effect, so the
+/// record is the effect's only other copy until a snapshot taken after it is stored.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    private const int DeferredWorkPartitions = 2;
+
+    /// <summary>
+    /// A leaf over two WAL partitions and a real snapshot store. Its row and its snapshot are
+    /// copied as they are written, and every activation starts from the copies, so a crash loses
+    /// exactly what was never written.
+    /// </summary>
+    private sealed class DeferredWorkLeaf
+    {
+        private static readonly ServiceProvider Serialization = new ServiceCollection().AddSerializer().BuildServiceProvider();
+
+        private readonly Guid _key = Guid.NewGuid();
+        private LeafNodeState _row = new() { TreeId = MaterialiserTreeId };
+
+        internal GrowingWal[] Wal { get; } = [new(), new()];
+        internal FakePersistentState<LeafNodeState> State { get; private set; } = null!;
+        internal BPlusLeafGrain Grain { get; private set; } = null!;
+        internal IBPlusLeafGrain Sibling { get; } = CreateSibling();
+        internal LeafSnapshotBlob? Stored { get; set; }
+        internal long MaxLeafBytes { get; init; }
+        internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
+
+        /// <summary>The snapshot store runs on a silo that predates the snapshot's list of unapplied records.</summary>
+        internal bool StoreIsOlder { get; set; }
+
+        /// <summary>What the store does with the next saves; <see langword="null"/> keeps them.</summary>
+        internal Func<LeafSnapshotBlob, LeafSnapshotSaveOutcome>? OnSave { get; set; }
+
+        internal LeafNodeState Row => _row;
+
+        private static IBPlusLeafGrain CreateSibling()
+        {
+            var context = Substitute.For<IGrainContext>();
+            context.GrainId.Returns(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+            var sibling = Substitute.For<IBPlusLeafGrain, IGrainBase>();
+            ((IGrainBase)sibling).GrainContext.Returns(context);
+            return sibling;
+        }
+
+        private static T Copy<T>(T value) => Serialization.GetRequiredService<DeepCopier<T>>().Copy(value)!;
+
+        internal void EditRow(Action<LeafNodeState> edit) => edit(_row);
+
+        internal async Task ActivateAsync()
+        {
+            State = new FakePersistentState<LeafNodeState> { State = Copy(_row), OnWriteState = row => _row = Copy(row) };
+
+            var store = Substitute.For<ILeafSnapshotStorageGrain>();
+            store.LoadAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+            {
+                var blob = Stored is null ? null : Copy(Stored);
+                if (blob is not null) blob.StoreKeepsUnappliedReplayRecords = !StoreIsOlder;
+                return Task.FromResult(blob);
+            });
+            store.SaveAsync(Arg.Any<LeafSnapshotBlob>(), Arg.Any<CancellationToken>()).Returns(call =>
+            {
+                var blob = Copy(call.ArgAt<LeafSnapshotBlob>(0));
+                if (StoreIsOlder) blob.UnappliedReplayRecords = null;
+                var outcome = OnSave?.Invoke(blob) ?? LeafSnapshotSaveOutcome.Kept;
+                if (outcome == LeafSnapshotSaveOutcome.Kept) Stored = blob;
+                return Task.FromResult(outcome);
+            });
+
+            var factory = Substitute.For<IGrainFactory>();
+            factory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(store);
+            factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(Sibling);
+            factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(Sibling);
+            for (var p = 0; p < Wal.Length; p++)
+                factory.GetGrain<ILeafReplayCoordinatorGrain>($"{MaterialiserTreeId}/{p}").Returns(Wal[p].Coordinator);
+
+            var services = new ServiceCollection();
+            services.AddSingleton(Substitute.For<ICommitLogReader>());
+            services.AddSingleton(Substitute.For<ILeafCursorReporter>());
+            var context = Substitute.For<IGrainContext>();
+            context.GrainId.Returns(GrainId.Create("leaf", _key.ToString("N")));
+            context.ActivationServices.Returns(services.BuildServiceProvider());
+
+            var options = TestOptionsResolver.Create(
+                baseOptions: new LatticeOptions
+                {
+                    WalPartitions = DeferredWorkPartitions,
+                    MaterialiserCheckpointInterval = TimeSpan.Zero,
+                    LeafSnapshotReClassifyEveryNCheckpoints = 1,
+                    MaxLeafBytes = MaxLeafBytes,
+                    MaxDurableUnresolvedReplayWork = Cap,
+                },
+                maxLeafKeys: 128,
+                shardCount: 1,
+                factory: factory);
+            Grain = new BPlusLeafGrain(context, State, factory, options,
+                TestMutationObservers.NoObservers(), TestOriginClusterIdResolver.Default());
+            await LeafActivationHarness.ActivateAsync(Grain, CancellationToken.None);
+        }
+
+        /// <summary>Ends the activation: cleanly, or by a crash after one more ordinary row write.</summary>
+        internal async Task RestartAsync(bool cleanly)
+        {
+            if (cleanly)
+            {
+                await ((IGrainBase)Grain).OnDeactivateAsync(
+                    new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+            }
+            else
+            {
+                await Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+            }
+
+            await ActivateAsync();
+        }
+
+        /// <summary>A saga's prepare and an unrelated row in partition 1, and its commit in partition 0.</summary>
+        internal static (DeferredWorkLeaf Leaf, string Key) WithCommittedSaga(
+            Guid saga, bool stampOriginal = false, int cap = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork)
+        {
+            var key = DeferredWorkKey(1);
+            var leaf = new DeferredWorkLeaf { Cap = cap };
+            leaf.Wal[0].GrowTo(1, _ => BuildTerminal(saga, committed: true));
+            leaf.Wal[1].GrowTo(2, o => o == 1
+                ? BuildPreparedSet(saga, key, DeferredWorkValue("saga"), hlcPhysical: 100) with { PrepareStampOriginal = stampOriginal }
+                : BuildCommittedSet(DeferredWorkKey(1, 1), DeferredWorkValue("other"), hlcPhysical: 110));
+            return (leaf, key);
+        }
+    }
+
+    private static string DeferredWorkKey(int partition, int n = 0) => Enumerable.Range(0, 4096)
+        .Select(i => $"key{i:D4}").Where(k => WalPartitionHash.Compute(k, DeferredWorkPartitions) == partition).Skip(n).First();
+
+    private static byte[] DeferredWorkValue(string value) => Encoding.UTF8.GetBytes(value);
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Committed_saga_write_survives_the_restart_after_a_replay_that_deferred_its_commit(bool cleanly)
+    {
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid());
+        await leaf.ActivateAsync();
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("saga")), "precondition: the replay applied the commit");
+
+        for (var restart = 0; restart < 3; restart++)
+        {
+            await leaf.RestartAsync(cleanly);
+            Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("saga")), $"restart {restart}");
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Range_delete_survives_the_restart_after_a_replay_that_deferred_it(bool cleanly)
+    {
+        var (key, other) = (DeferredWorkKey(1), DeferredWorkKey(1, 1));
+        var leaf = new DeferredWorkLeaf();
+        leaf.Wal[0].GrowTo(1, _ => BuildDeleteRange(key, key + "\0", hlcPhysical: 300, treeId: MaterialiserTreeId));
+        leaf.Wal[1].GrowTo(2, o => BuildCommittedSet(o == 1 ? key : other, DeferredWorkValue("v"), hlcPhysical: 100));
+        await leaf.ActivateAsync();
+        Assert.That(await leaf.Grain.GetAsync(key), Is.Null, "precondition: the replay applied the delete");
+
+        for (var restart = 0; restart < 3; restart++)
+        {
+            await leaf.RestartAsync(cleanly);
+            Assert.That(await leaf.Grain.GetAsync(key), Is.Null, $"restart {restart}");
+            Assert.That(await leaf.Grain.GetAsync(other), Is.EqualTo(DeferredWorkValue("v")));
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Saga_write_replayed_before_its_commit_arrives_survives_the_next_restart(bool cleanly)
+    {
+        var saga = Guid.NewGuid();
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(saga);
+        var commits = new GrowingWal();
+        leaf.Wal[0] = commits;
+
+        // The leaf restarts while the saga is undecided; then the commit arrives.
+        await leaf.ActivateAsync();
+        commits.GrowTo(1, _ => BuildTerminal(saga, committed: true));
+        await leaf.Grain.ApplyTxTerminalAsync(saga, committed: true);
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("saga")), "precondition: the commit landed");
+
+        for (var restart = 0; restart < 3; restart++)
+        {
+            await leaf.RestartAsync(cleanly);
+            Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("saga")), $"restart {restart}");
+        }
+    }
+
+    [Test]
+    public async Task Record_whose_effect_the_snapshot_holds_leaves_the_row_and_the_snapshot_names_nothing()
+    {
+        var (leaf, _) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid());
+        await leaf.ActivateAsync();
+        Assert.That(leaf.Stored!.UnappliedReplayRecords, Is.Not.Empty, "precondition: the mid-replay snapshot names what it lacks");
+        Assert.That(leaf.Row.UnresolvedReplayWork, Is.Not.Empty, "precondition: the row still holds it");
+
+        await leaf.RestartAsync(cleanly: true);
+        await leaf.RestartAsync(cleanly: false);
+
+        Assert.That(leaf.Stored!.UnappliedReplayRecords, Is.Not.Null.And.Empty);
+        Assert.That(leaf.Row.UnresolvedReplayWork, Is.Null.Or.Empty);
+    }
+
+    /// <summary>
+    /// A crash after the snapshot that holds a record's effect, before the row write that drops
+    /// the record. The snapshot may also hold later changes the record must not undo: the row it
+    /// would overwrite, or the gap a delete left once its tombstone was reaped.
+    /// </summary>
+    [TestCase("newer")]
+    [TestCase("newer-migrated")]
+    [TestCase("reaped")]
+    public async Task Record_the_stored_snapshot_holds_is_not_applied_again(string later)
+    {
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid());
+        await leaf.ActivateAsync();
+        await ((IGrainBase)leaf.Grain).OnDeactivateAsync(
+            new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+        leaf.EditRow(row => Assert.That(row.UnresolvedReplayWork, Is.Not.Empty, "precondition: the row write did not happen yet"));
+
+        var rows = new List<LeafSnapshotRow>();
+        foreach (var row in leaf.Stored!.EnumerateRows())
+        {
+            if (row.Key != key)
+                rows.Add(row);
+            else if (later != "reaped")
+                rows.Add(new LeafSnapshotRow(key, new LwwValue<byte[]>
+                {
+                    Value = DeferredWorkValue("newer"),
+                    Timestamp = new HybridLogicalClock { WallClockTicks = 500 },
+                    IsMigrated = later == "newer-migrated",
+                }));
+        }
+        leaf.Stored.Rows = rows;
+        leaf.Stored.EncodedRows = null;
+
+        await leaf.ActivateAsync();
+
+        Assert.That(await leaf.Grain.GetAsync(key), later == "reaped" ? Is.Null : Is.EqualTo(DeferredWorkValue("newer")));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Saga_write_survives_when_the_store_refuses_or_fails_capture(bool refuses)
+    {
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid());
+        // The failing store lands only the save taken mid-replay, and still reports a fault, as a
+        // lost reply does. The leaf cannot tell, so it must assume the snapshot claims past the saga.
+        leaf.OnSave = blob => refuses ? LeafSnapshotSaveOutcome.Declined : Land(blob);
+        await leaf.ActivateAsync();
+
+        for (var restart = 0; restart < 3; restart++)
+        {
+            await leaf.RestartAsync(cleanly: restart == 2);
+            Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("saga")), $"restart {restart}");
+        }
+
+        LeafSnapshotSaveOutcome Land(LeafSnapshotBlob blob)
+        {
+            if (blob.UnappliedReplayRecords is { Length: > 0 })
+                leaf.Stored = blob;
+            throw new IOException("the reply was lost");
+        }
+    }
+
+    [Test]
+    public async Task Applied_records_that_wait_for_a_snapshot_take_no_ledger_slot()
+    {
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid(), cap: 2);
+        await leaf.ActivateAsync();
+        Assert.That(leaf.State.State.UnresolvedReplayWork, Has.Count.EqualTo(2), "precondition: applied records fill the cap");
+
+        // Another deferred record arrives, past the head of its window so nothing else admits it.
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        leaf.Wal[0].GrowTo(3, o => o == 2
+            ? BuildCommittedSet(DeferredWorkKey(0), DeferredWorkValue("v"), hlcPhysical: 120)
+            : BuildDeleteRange(key, key + "\0", hlcPhysical: 300, treeId: MaterialiserTreeId));
+        // Partition 1 has more to read, so it is read last and partition 0 has to defer.
+        leaf.Wal[1].GrowTo(12, o => BuildCommittedSet(DeferredWorkKey(1, (int)o), DeferredWorkValue("v"), hlcPhysical: 130));
+        var refused = await RecordMeasurementsAsync(
+            LatticeMetrics.LeafDeferredTerminalsDroppedAtCap, () => leaf.Grain.DriveStarvedCheckpointAsync());
+
+        Assert.That(refused.Where(m => Equals(m.Tags[LatticeMetrics.TagTree], MaterialiserTreeId)).Sum(m => m.Value), Is.Zero,
+            "a refused record holds the checkpoint back");
+        Assert.That(await leaf.Grain.GetAsync(key), Is.Null);
+    }
+
+    [Test]
+    public async Task Older_snapshot_store_keeps_no_record_that_could_undo_a_newer_row()
+    {
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid());
+        leaf.StoreIsOlder = true;
+        await leaf.ActivateAsync();
+
+        Assert.That(leaf.State.State.UnresolvedReplayWork?.Where(e => e.Mutation.Key == key), Is.Null.Or.Empty,
+            "a store that drops the list cannot tell a later activation that its rows hold the effect");
+    }
+
+    [Test]
+    public async Task Older_snapshot_store_does_not_let_a_kept_record_undo_a_newer_row()
+    {
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid(), stampOriginal: true);
+        leaf.StoreIsOlder = true;
+        await leaf.ActivateAsync();
+        Assert.That(leaf.Row.UnresolvedReplayWork, Is.Not.Empty, "precondition: the row still holds the record");
+        leaf.Stored!.EncodedRows = null;
+        leaf.Stored.Rows = [new LeafSnapshotRow(key, new LwwValue<byte[]>
+        {
+            Value = DeferredWorkValue("newer"),
+            Timestamp = new HybridLogicalClock { WallClockTicks = 500 },
+            IsMigrated = true,
+        })];
+
+        await leaf.ActivateAsync();
+
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("newer")));
+    }
+
+    // A rolling upgrade from v10.6.0: the leaf's silo is new, its snapshot store's may not be yet.
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Row_and_snapshot_v10_6_0_left_mid_replay_are_repaired(bool storeIsOlder)
+    {
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid(), stampOriginal: true);
+        LeafNodeState? midReplayRow = null;
+        LeafSnapshotBlob? midReplaySnapshot = null;
+        leaf.OnSave = blob =>
+        {
+            if (blob.UnappliedReplayRecords is { Length: > 0 })
+                (midReplayRow, midReplaySnapshot) = (leaf.Row, blob);
+            return LeafSnapshotSaveOutcome.Kept;
+        };
+        await leaf.ActivateAsync();
+        leaf.OnSave = null;
+
+        // What v10.6.0 leaves when it stops there: the same row, and a snapshot with no list.
+        leaf.EditRow(row => row.UnresolvedReplayWork = midReplayRow!.UnresolvedReplayWork);
+        midReplaySnapshot!.UnappliedReplayRecords = null;
+        leaf.Stored = midReplaySnapshot;
+        leaf.StoreIsOlder = storeIsOlder;
+        await leaf.ActivateAsync();
+
+        for (var restart = 0; restart < 3; restart++)
+        {
+            await leaf.RestartAsync(cleanly: restart == 1);
+            Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("saga")), $"restart {restart}");
+        }
+    }
+
+    [Test]
+    public async Task Projection_rebuild_keeps_the_records_the_stored_snapshot_lacks()
+    {
+        var (leaf, key) = DeferredWorkLeaf.WithCommittedSaga(Guid.NewGuid());
+        await leaf.ActivateAsync();
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        leaf.Wal[0].TrimThrough(1);
+        leaf.Wal[1].TrimThrough(2);
+
+        await leaf.Grain.RebuildProjectionFromWalAsync();
+        await leaf.ActivateAsync();
+
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("saga")));
+    }
+
+    [Test]
+    public async Task Capture_does_not_divide_a_leaf_while_a_deferred_range_delete_is_unapplied()
+    {
+        var (deleted, big) = (DeferredWorkKey(1, 3), new string('x', 512));
+        var leaf = new DeferredWorkLeaf { MaxLeafBytes = 1024 };
+        var moved = new List<KeyValuePair<string, LwwValue<byte[]>>>();
+        leaf.Sibling.MergeEntriesAsync(Arg.Do<Dictionary<string, LwwValue<byte[]>>>(moved.AddRange)).Returns(Task.CompletedTask);
+        leaf.Wal[0].GrowTo(1, _ => BuildDeleteRange(deleted, deleted + "\0", hlcPhysical: 300, treeId: MaterialiserTreeId));
+        leaf.Wal[1].GrowTo(4, o => BuildCommittedSet(DeferredWorkKey(1, (int)o - 1), DeferredWorkValue(big), hlcPhysical: 100));
+
+        await leaf.ActivateAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+
+        Assert.That(moved.Where(row => row.Key == deleted && !row.Value.IsTombstone), Is.Empty,
+            "the sibling starts past the range delete, so a live row moved to it would stay live");
+        Assert.That(moved, Is.Not.Empty, "the leaf divides once the delete is applied");
+    }
+}

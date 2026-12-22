@@ -877,7 +877,27 @@ internal sealed class LeafSnapshotStorageGrain(
             // lazily recomputes and caches the correct total from the merged rows.
             SnapshotBytes = 0L,
             SnapshotOffsetsByPartition = mergedOffsets,
+            UnappliedReplayRecords = MergeUnappliedReplayRecords(existing, incoming),
         };
+    }
+
+    /// <summary>
+    /// The records missing from the merged rows (issue #6964). A record one side names is
+    /// still missing unless the other side covers it and does not name it, in which case that
+    /// side's rows, and so the merged ones, hold its effect. Unknown when either side is.
+    /// </summary>
+    private static UnappliedReplayRecord[]? MergeUnappliedReplayRecords(LeafSnapshotBlob existing, LeafSnapshotBlob incoming)
+    {
+        if (existing.UnappliedReplayRecords is not { } stored || incoming.UnappliedReplayRecords is not { } offered)
+        {
+            return null;
+        }
+
+        return [.. stored.Where(record => !Holds(incoming, offered, record))
+            .Union(offered.Where(record => !Holds(existing, stored, record)))];
+
+        static bool Holds(LeafSnapshotBlob blob, UnappliedReplayRecord[] missing, UnappliedReplayRecord record) =>
+            EffectiveOffset(blob, record.Partition) >= record.Offset && !missing.Contains(record);
     }
 
     /// <summary>
@@ -934,6 +954,7 @@ internal sealed class LeafSnapshotStorageGrain(
             return Task.FromResult<LeafSnapshotBlob?>(null);
         }
 
+        state.State.StoreKeepsUnappliedReplayRecords = true;
         return Task.FromResult<LeafSnapshotBlob?>(state.State);
     }
 

@@ -1946,6 +1946,11 @@ internal sealed partial class BPlusLeafGrain
                 ?? (_cacheUnanchored
                     ? BuildUnanchoredCoverage(partitionCount)
                     : BuildCheckpointCoverage(partitionCount, checkpoint));
+            // The recorded replay work these rows do and do not hold, read in this same
+            // turn for the same reason (issue #6964).
+            var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
+            var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
+            var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);
             var cacheRows = Cache.EnumerateRows();
             var rowCount = Cache.Count;
             var buffer = ArrayPool<LeafSnapshotRow>.Shared.Rent(rowCount);
@@ -2106,6 +2111,7 @@ internal sealed partial class BPlusLeafGrain
                 // rather than re-walking every row at capture time.
                 SnapshotBytes = Cache.StateBytes,
                 SnapshotOffsetsByPartition = perPartitionOffsets,
+                UnappliedReplayRecords = unappliedRecords,
             };
 
             // Record what the store KEPT, never what this capture offered it
@@ -2145,6 +2151,7 @@ internal sealed partial class BPlusLeafGrain
                 // what it did not do is advance durability, which surfaces as
                 // the pin not moving rather than as a storage failure.
                 LogSnapshotCaptureDeclinedByStore(stagedSegmentCount > 0);
+                WithdrawSnapshotOffer(offeredBefore);
                 captureSucceeded = true;
                 return;
             }
@@ -2178,8 +2185,14 @@ internal sealed partial class BPlusLeafGrain
             // tail reads to republish the pin after a capture landed, since its
             // cursor report ran before this capture (issue #3599).
             RecordDurableSnapshotCoverage(blob);
+            ReleaseReplayWorkHeldBySnapshot(replayWorkHeld);
             _snapshotKeptRevision++;
             captureSucceeded = true;
+            if (_storeKeepsUnappliedReplayRecords != true
+                && (unappliedRecords.Length > 0 || HasReplayWorkAwaitingSnapshot))
+            {
+                await LearnWhetherStoreKeepsUnappliedReplayRecordsAsync(snapshotGrain, cancellationToken);
+            }
         }
         finally
         {
@@ -2686,9 +2699,10 @@ internal sealed partial class BPlusLeafGrain
         // partition's current checkpoint against its recorded durable coverage
         // so no partition can be starved of capture, and so a projection that
         // is already fully covered still short-circuits without a redundant
-        // byte-identical blob write.
+        // byte-identical blob write. Applied replay work the stored snapshot
+        // lacks needs one too (issue #6964).
         var recheckPartitionCount = Math.Max(1, resolved.WalPartitions);
-        var anyPartitionNeedsCapture = false;
+        var anyPartitionNeedsCapture = HasReplayWorkAwaitingSnapshot;
         for (var p = 0; p < recheckPartitionCount; p++)
         {
             if (GetCurrentCheckpointForPartition(p) > DurableSnapshotCoverageForPartition(p))
@@ -2894,7 +2908,7 @@ internal sealed partial class BPlusLeafGrain
         // not hit this gap) short-circuits here with no allocation.
         var resolved = await GetOptionsAsync();
         var partitionCount = Math.Max(1, resolved.WalPartitions);
-        var anyPartitionNeedsCapture = false;
+        var anyPartitionNeedsCapture = HasReplayWorkAwaitingSnapshot;
         for (var p = 0; p < partitionCount; p++)
         {
             if (GetCurrentCheckpointForPartition(p) > DurableSnapshotCoverageForPartition(p))
@@ -4650,6 +4664,7 @@ internal sealed partial class BPlusLeafGrain
         // bit-for-bit; recomputing from scratch is the only way to
         // guarantee equivalence with a from-zero replay.
         state.State.ProjectionHash = null;
+        AdoptUnappliedReplayRecords(blob);
 
         // Drop the cached XxHash128 hasher so the next contribution
         // allocates a fresh instance. Mirrors the rebuild seam in

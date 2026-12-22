@@ -65,6 +65,8 @@ public partial class BPlusLeafGrainTests
         var measurements = await RecordMeasurementsAsync(
             LatticeMetrics.LeafDeferredTerminalsDroppedAtCap,
             () => LeafActivationHarness.ActivateAsync(grain, CancellationToken.None));
+        // An applied record leaves only once a snapshot taken after it is stored (issue #6964).
+        await grain.CaptureSnapshotAsync();
 
         Assert.Multiple(() =>
         {
