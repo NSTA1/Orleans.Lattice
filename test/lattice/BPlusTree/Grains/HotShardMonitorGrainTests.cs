@@ -248,13 +248,15 @@ public partial class HotShardMonitorGrainTests
         };
         var (grain, _, _, splitGrain, _, shardOf, _) = CreateGrain(options: opts);
         // Shard 0 is already splitting (counts as 1 in-flight). Shard 1 is hot
-        // but the cap is reached so no new split is triggered this tick.
+        // but the cap is reached so no new split is triggered this tick. The
+        // running one is asked to make sure something drives it (issue #6969).
         shardOf(0).IsSplittingAsync().Returns(true);
         shardOf(1).StubHotness(new ShardHotness { Reads = 10_000, Writes = 0, Window = TimeSpan.FromSeconds(10) });
 
         await grain.RunSamplingPassAsync();
 
         await splitGrain.DidNotReceive().SplitAsync(Arg.Any<int>());
+        await splitGrain.Received(1).EnsureDrivenAsync();
     }
 
     [Test]

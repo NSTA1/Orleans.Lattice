@@ -508,7 +508,12 @@ internal sealed class TreeReshardGrain(
         var eligible = new List<(int Shard, int Slots)>(splittingIndices.Count);
         for (int i = 0; i < splittingIndices.Count; i++)
         {
-            if (splittingTasks[i].Result) { inFlight++; continue; }
+            if (splittingTasks[i].Result)
+            {
+                inFlight++;
+                ShardMigrationResizeInterlock.EnsureMigrationDriven(grainFactory, TreeId, splittingIndices[i]);
+                continue;
+            }
             eligible.Add((splittingIndices[i], splittingSlotCounts[i]));
         }
 
@@ -614,6 +619,8 @@ internal sealed class TreeReshardGrain(
 
             if (progress.InProgress)
             {
+                // A fold saved by an earlier version may have no motor (issue #6969).
+                ConsolidationGrain(tracked[i]).EnsureDrivenAsync().Ignore();
                 survivors.Add(progress.SurvivorShardIndex);
                 continue;
             }

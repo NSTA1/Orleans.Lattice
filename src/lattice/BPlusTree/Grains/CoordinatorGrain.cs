@@ -23,7 +23,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <item><description>Implement <see cref="ProcessNextPhaseAsync"/> as the
 /// per-tick phase-machine hook.</description></item>
 /// <item><description>Call <see cref="StartCoordinatorAsync"/> once intent
-/// has been persisted to begin processing.</description></item>
+/// has been persisted to begin processing. A coordinator with steps between that
+/// write and the end of its start that can fail calls it just before the write
+/// instead, and <see cref="StopCoordinatorAsync"/> when the start is undone, so no
+/// failure can leave saved work that nothing drives (issue #6969).</description></item>
 /// <item><description>Call <see cref="CompleteCoordinatorAsync"/> after
 /// persisting the terminal state transition.</description></item>
 /// </list>
@@ -306,12 +309,33 @@ internal abstract class CoordinatorGrain<TSelf>(
     /// </summary>
     protected async Task CompleteCoordinatorAsync()
     {
+        await StopCoordinatorAsync();
+        this.DeactivateOnIdle();
+    }
+
+    /// <summary>
+    /// Undoes <see cref="StartCoordinatorAsync"/>: disposes the phase-processing
+    /// timer and unregisters the keepalive reminder, leaving the activation in
+    /// place. For a start that is backed out after the coordinator was anchored.
+    /// </summary>
+    protected async Task StopCoordinatorAsync()
+    {
         _phaseTimer?.Dispose();
         _phaseTimer = null;
         WithdrawFromPhaseTickCensus();
         await UnregisterKeepaliveAsync();
-        this.DeactivateOnIdle();
     }
+
+    /// <summary>
+    /// Starts the coordinator when its persisted state says work is in progress
+    /// and this activation has no phase timer. That is so after a restart whose
+    /// keepalive has not fired yet, and for good when an earlier version saved its
+    /// intent and failed before it registered the keepalive (issue #6969). The
+    /// timer never interleaves with another turn and is armed at most once per
+    /// activation, so a coordinator that is already driven is left alone.
+    /// </summary>
+    protected Task StartIfUndrivenAsync() =>
+        InProgress && _phaseTimer is null ? StartCoordinatorAsync() : Task.CompletedTask;
 
     /// <summary>
     /// Whether this coordinator abandons its in-flight saga when a phase tick

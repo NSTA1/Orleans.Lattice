@@ -671,7 +671,11 @@ internal sealed class HotShardMonitorGrain(
             // counter, surviving silo restarts and monitor reactivation.
             var inFlight = 0;
             for (int i = 0; i < shardCount; i++)
-                if (statusTasks[i].Result.IsSplitting) inFlight++;
+            {
+                if (!statusTasks[i].Result.IsSplitting) continue;
+                inFlight++;
+                ShardMigrationResizeInterlock.EnsureMigrationDriven(grainFactory, TreeId, physicalShards[i]);
+            }
 
             // Emit the per-tree in-flight migration count every pass, regardless of
             // whether the cluster gate is enabled, so operators can compute the

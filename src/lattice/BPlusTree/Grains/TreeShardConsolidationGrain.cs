@@ -258,23 +258,23 @@ internal sealed class TreeShardConsolidationGrain(
         {
             // Idempotent re-entry for the same target; refused for a different
             // one so a driver cannot silently re-aim an in-flight fold.
+            await StartIfUndrivenAsync();
             if (state.State.SurvivorShardIndex == survivorShardIndex) return;
             throw new InvalidOperationException(
                 $"A consolidation of shard {donorShardIndex} into shard {state.State.SurvivorShardIndex} is already in progress for tree '{TreeId}'.");
         }
 
         await InitiateConsolidationStateAsync(donorShardIndex, survivorShardIndex);
-
-        // A donor that already owns nothing leaves InProgress false: the pair
-        // is already consolidated and there is no work to anchor a reminder on.
-        if (!state.State.InProgress) return;
-
-        await StartCoordinatorAsync();
     }
 
+    /// <inheritdoc />
+    public Task EnsureDrivenAsync() => StartIfUndrivenAsync();
+
     /// <summary>
-    /// Validates the pair, persists the consolidation intent, and opens the
-    /// donor's shadow-write window onto the survivor. Leaves
+    /// Validates the pair, starts the coordinator, persists the consolidation
+    /// intent, and opens the donor's shadow-write window onto the survivor. The
+    /// coordinator is started before the intent is saved, so a failure after that
+    /// leaves a fold that is still driven to its end (issue #6969). Leaves
     /// <see cref="TreeShardConsolidationState.InProgress"/> <see langword="false"/>
     /// when the donor already owns no virtual slot, which is what makes
     /// consolidating an already-consolidated pair a clean no-op. Exposed as
@@ -398,11 +398,13 @@ internal sealed class TreeShardConsolidationGrain(
 
         try
         {
+            await StartCoordinatorAsync();
             await state.WriteStateAsync();
         }
         catch
         {
             Restore(previous);
+            await StopCoordinatorAsync();
             throw;
         }
 
@@ -413,16 +415,15 @@ internal sealed class TreeShardConsolidationGrain(
         {
             await donor.BeginSplitAsync(survivorShardIndex, plan.DonorSlots, plan.VirtualShardCount);
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex) when (ex is not LatticeSaturatedException)
         {
             // The donor acquired a migration record between the IsSplittingAsync
-            // pre-check above and this call. Unwind the intent just persisted
-            // rather than leaving this coordinator InProgress with no reminder
-            // anchored on it: StartAsync short-circuits on InProgress, so a
-            // half-committed intent would deadlock the pair - never idle, never
-            // driven, and never restartable.
-            Restore(previous);
-            await state.WriteStateAsync();
+            // pre-check above and this call. Unwind the intent just persisted:
+            // resuming later would drive a slot plan the other migration has
+            // since invalidated. A saturated donor is not a refusal - it may have
+            // opened its record before it faulted - so it is left to the
+            // coordinator, which re-asserts the record.
+            await UndoStartAsync();
             throw;
         }
 
@@ -432,8 +433,7 @@ internal sealed class TreeShardConsolidationGrain(
         if (await ShardMigrationResizeInterlock.ResizeHoldsShardMigrationsAsync(grainFactory, TreeId))
         {
             await donor.AbortSplitAsync();
-            Restore(previous);
-            await state.WriteStateAsync();
+            await UndoStartAsync();
             throw new InvalidOperationException(
                 $"Shard {donorShardIndex} of tree '{TreeId}' cannot be consolidated while a resize of the tree is in progress or can still be undone.");
         }
@@ -441,9 +441,7 @@ internal sealed class TreeShardConsolidationGrain(
         // Carry prepares that landed on the donor before the window opened onto
         // the survivor before the drain may start (issue #5125). A failed sweep
         // leaves the fold in BeginShadowWrite, whose recovery re-runs the whole
-        // sweep, so it delays the drain rather than letting it start unguarded;
-        // returning instead of throwing lets StartAsync anchor the coordinator
-        // that drives that recovery.
+        // sweep, so it delays the drain rather than letting it start unguarded.
         try
         {
             await RetroactiveSweepPreparedMutationsAsync();
@@ -461,6 +459,53 @@ internal sealed class TreeShardConsolidationGrain(
         Logger.LogInformation(
             "Consolidation {OperationId} started on tree {TreeId}: folding {SlotCount} virtual slot(s) from shard {Donor} into shard {Survivor}.",
             state.State.OperationId, TreeId, plan.DonorSlots.Length, donorShardIndex, survivorShardIndex);
+
+        async Task UndoStartAsync()
+        {
+            Restore(previous);
+            try
+            {
+                await state.WriteStateAsync();
+            }
+            catch
+            {
+                // The saved intent stands, so the keepalive stays: it reactivates
+                // the coordinator from what was saved, and the resume backs out.
+                this.DeactivateOnIdle();
+                throw;
+            }
+
+            await StopCoordinatorAsync();
+        }
+    }
+
+    /// <summary>
+    /// Whether the plan saved before the donor's record was open still holds: the
+    /// donor owns every slot it was to give up, and the survivor is still routed
+    /// to. Until the record is open another migration can take either shard.
+    /// </summary>
+    private async Task<bool> PlanStillHoldsAsync()
+    {
+        var registry = grainFactory.GetLatticeRegistry();
+        var entry = await registry.GetEntryAsync(TreeId);
+        var map = await RegistryEntryShardMap.ResolveAsync(registry, optionsResolver, TreeId, entry);
+        foreach (var slot in DonorSlots)
+            if (slot >= map.Slots.Length || map.Slots[slot] != state.State.DonorShardIndex) return false;
+        return ShardConsolidationPlanner.CountOwnedSlots(map, state.State.SurvivorShardIndex) > 0;
+    }
+
+    /// <summary>
+    /// Abandons a fold resumed before its drain whose plan was overtaken: it
+    /// stopped before its donor opened a record for it, and since then the donor
+    /// has refused it or the routing map has changed (issue #6969). Nothing has
+    /// moved, so a later fold can be proposed afresh.
+    /// </summary>
+    private async Task AbandonOvertakenAsync(bool ownsDonorRecord)
+    {
+        Logger.LogWarning(
+            "Consolidation {OperationId} of shard {Donor} into shard {Survivor} on tree {TreeId} abandoned before its drain: the pair was no longer available to it when it resumed.",
+            state.State.OperationId, state.State.DonorShardIndex, state.State.SurvivorShardIndex, TreeId);
+        await AbandonUnreportedAsync(donorFrozen: !ownsDonorRecord);
     }
 
     /// <summary>
@@ -646,7 +691,19 @@ internal sealed class TreeShardConsolidationGrain(
     internal async Task ReopenShadowWriteAsync()
     {
         var donor = await GetDonorAsync();
-        await donor.BeginSplitAsync(state.State.SurvivorShardIndex, DonorSlots, VirtualShardCount);
+        try
+        {
+            await donor.BeginSplitAsync(state.State.SurvivorShardIndex, DonorSlots, VirtualShardCount);
+        }
+        catch (InvalidOperationException ex) when (ex is not LatticeSaturatedException)
+        {
+            // Only this coordinator folds the donor into the survivor, and a split
+            // always aims at a fresh index, so a record with this aim is its own
+            // and must not be left behind.
+            if (await donor.GetMigrationTargetShardIndexAsync() == state.State.SurvivorShardIndex) throw;
+            await AbandonOvertakenAsync(ownsDonorRecord: false);
+            return;
+        }
 
         // A resize that started between this fold persisting its intent and
         // opening the donor's record could not see the fold (issue #4452).
@@ -656,6 +713,12 @@ internal sealed class TreeShardConsolidationGrain(
                 "Consolidation {OperationId} of shard {Donor} into shard {Survivor} on tree {TreeId} abandoned before its drain: a resize of the tree holds shard migrations.",
                 state.State.OperationId, state.State.DonorShardIndex, state.State.SurvivorShardIndex, TreeId);
             await AbandonUnreportedAsync(donorFrozen: false);
+            return;
+        }
+
+        if (!await PlanStillHoldsAsync())
+        {
+            await AbandonOvertakenAsync(ownsDonorRecord: true);
             return;
         }
 

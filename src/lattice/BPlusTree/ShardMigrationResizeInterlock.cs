@@ -134,6 +134,25 @@ internal static class ShardMigrationResizeInterlock
         }
     }
 
+    /// <summary>
+    /// Asks both coordinators a migration of shard <paramref name="shardIndex"/>
+    /// can belong to, to restart it if nothing is driving it (issue #6969). A
+    /// shard's migration record names no coordinator, and one stuck by an earlier
+    /// version is resumed by nothing else. Not awaited: a coordinator that is
+    /// driven may be busy for as long as its step runs, and one that cannot answer
+    /// - including on a silo too old to implement the method - is asked again by
+    /// the next observer.
+    /// </summary>
+    internal static void EnsureMigrationDriven(IGrainFactory grainFactory, string treeId, int shardIndex)
+    {
+        ArgumentNullException.ThrowIfNull(grainFactory);
+        ArgumentNullException.ThrowIfNull(treeId);
+
+        var key = $"{treeId}/{shardIndex}";
+        grainFactory.GetGrain<ITreeShardSplitGrain>(key).EnsureDrivenAsync().Ignore();
+        grainFactory.GetGrain<ITreeShardConsolidationGrain>(key).EnsureDrivenAsync().Ignore();
+    }
+
     private static async Task<bool> ReadHoldAsync(
         IGrainFactory grainFactory, string treeId, Func<ITreeResizeGrain, Task<bool>> holds, State.TreeRegistryEntry? preloadedEntry = null)
     {
