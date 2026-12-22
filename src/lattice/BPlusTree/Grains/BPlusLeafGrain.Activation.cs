@@ -3447,8 +3447,9 @@ internal sealed partial class BPlusLeafGrain
             }
             else
             {
-                // #6913: the drive ran, so its deferral, if it had one, is over.
-                _coverageLagDriveDeferredSince = null;
+                // #6913: the drive ran, so its deferral, if it had one, is over, and so is
+                // the residency hold the deferral took.
+                EndCoverageLagDriveDeferral();
             }
 
             shedding.Dispose();

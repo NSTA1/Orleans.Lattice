@@ -528,7 +528,8 @@ internal sealed partial class BPlusLeafGrain
     /// frees. The hold lapses once the leaf has read nothing further for
     /// <see cref="MaxOwedCatchUpResidency"/>, after which it is collected as before, and is
     /// renewed if it progresses again. Called when a bound is recorded and on each
-    /// coverage-lag tick; allocates nothing.
+    /// coverage-lag tick; allocates nothing. It shares the activation's keep-alive with the
+    /// hold a shed coverage-lag drive takes (#6913), through <see cref="RequestResidency"/>.
     /// </summary>
     internal void HoldResidentWhileOwingCatchUp()
     {
@@ -539,7 +540,7 @@ internal sealed partial class BPlusLeafGrain
                 _catchUpOwedSince = 0;
                 _catchUpHoldLapsed = false;
                 _catchUpDriveDenied = false;
-                DelayDeactivation(TimeSpan.Zero);
+                RequestResidency(renew: false);
                 if (AwaitDiagnostics.Enabled)
                     AwaitDiagnostics.Count("leaf.catch-up.residency.released");
             }
@@ -592,7 +593,37 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        DelayDeactivation(OwedCatchUpResidencyHold);
+        RequestResidency(renew: true);
+    }
+
+    /// <summary>Whether the owed catch-up's hold is keeping this activation resident: held and not lapsed (#6166).</summary>
+    private bool IsHoldingResidentForCatchUp => _catchUpOwedSince != 0 && !_catchUpHoldLapsed;
+
+    /// <summary>
+    /// Applies this activation's residency request after one of its holds renewed or ended:
+    /// the longest any active hold asks for. The runtime keeps one keep-alive deadline per
+    /// activation, set by the last <see cref="DelayDeactivation"/> call, and a zero span
+    /// clears it whoever set it, so neither the owed catch-up's hold (#6166) nor a shed
+    /// coverage-lag drive's (#6913) may call it alone: ending one would drop the other.
+    /// Both ask for <see cref="OwedCatchUpResidencyHold"/> from their latest renewal, so a
+    /// renewal sets that deadline, and an ending restores the default only when no other
+    /// hold is active; otherwise the deadline the other hold last set stands. A lapsed hold
+    /// asks for nothing. Allocates nothing.
+    /// </summary>
+    /// <param name="renew">
+    /// <see langword="true"/> when an active hold renews; <see langword="false"/> when a
+    /// hold has just ended.
+    /// </param>
+    private void RequestResidency(bool renew)
+    {
+        if (renew)
+        {
+            DelayDeactivation(OwedCatchUpResidencyHold);
+        }
+        else if (!IsHoldingResidentForCatchUp && !IsHoldingResidentForShedDrive)
+        {
+            DelayDeactivation(TimeSpan.Zero);
+        }
     }
 
     /// <summary>Delays idle collection of this activation by <paramref name="span"/>; zero restores the default.</summary>
