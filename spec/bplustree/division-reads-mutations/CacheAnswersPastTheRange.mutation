@@ -1,0 +1,19 @@
+# Pairs with AcknowledgedKeyNeverAbsent. This is #6977: the leaf was never divided, so its cache took every miss as final.
+MODULE: CacheAnswersPastTheRange
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the leaf cache answers a key past the leaf's range
+PERTURBS: ReadAtCache
+
+--- FIND
+    /\ IF rkey = "past" \/ (rkey = "moved" /\ phase # "idle")
+       THEN rst' = "donor" /\ UNCHANGED <<rkey, rfloor, absent, older, blind>>
+       ELSE Answer(IF rkey = "moved" THEN drow ELSE 1)
+
+--- REPLACE
+    \* MUTATION: only a key the division took is passed on
+    /\ IF rkey = "moved" /\ phase # "idle"
+       THEN rst' = "donor" /\ UNCHANGED <<rkey, rfloor, absent, older, blind>>
+       ELSE Answer(CASE rkey = "moved" -> drow [] rkey = "stays" -> 1 [] OTHER -> 0)
+
+--- END

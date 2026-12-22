@@ -1,0 +1,20 @@
+# Pairs with AcknowledgedKeyNeverAbsent. A resumed division delivers the birth again after rows have moved.
+MODULE: BirthEmptiesTheSibling
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: a birth delivered again replaces the sibling's rows
+PERTURBS: Birth
+
+--- FIND
+    /\ ~born
+    /\ born' = TRUE
+    /\ UNCHANGED <<phase, durable, run, chained, chainDur, linked>>
+    /\ UNCHANGED <<rows, clock,
+--- REPLACE
+    \* MUTATION: the birth is not idempotent
+    /\ born' = TRUE
+    /\ srow' = 0
+    /\ UNCHANGED <<drow, log, copied>>
+    /\ UNCHANGED <<phase, durable, run, chained, chainDur, linked>>
+    /\ UNCHANGED <<clock,
+--- END

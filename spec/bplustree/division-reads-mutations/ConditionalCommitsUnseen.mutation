@@ -1,0 +1,15 @@
+# Pairs with ConditionalDecidesOnCurrentRow. The decision and the write are then two unrelated operations.
+MODULE: ConditionalCommitsUnseen
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: the commit does not carry what the decision saw
+PERTURBS: ConditionalCommits
+
+--- FIND
+    /\ blind' = (blind \/ Blind(cseen))
+
+--- REPLACE
+    \* MUTATION: the row the decision saw is forgotten
+    /\ blind' = (blind \/ Blind(0))
+
+--- END

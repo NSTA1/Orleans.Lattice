@@ -1,0 +1,17 @@
+# Pairs with AcknowledgedKeyNeverAbsent. A donor that crashed after the transfer would come back not knowing that a sibling holds its row.
+MODULE: IntentNotPersisted
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the division starts before its intent is durable
+PERTURBS: Begin
+
+--- FIND
+    /\ phase' = "intent"
+    /\ durable' = "intent"
+
+--- REPLACE
+    /\ phase' = "intent"
+    \* MUTATION: the intent is only in memory
+    /\ durable' = durable
+
+--- END

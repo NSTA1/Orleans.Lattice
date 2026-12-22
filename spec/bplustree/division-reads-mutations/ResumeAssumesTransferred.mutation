@@ -1,0 +1,20 @@
+# Pairs with ReadNotOlderThanAcknowledged. The donor's log gave the rows back when it activated, and they would outlive the newer ones the sibling takes.
+MODULE: ResumeAssumesTransferred
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: a resumed division narrows without moving the rows again
+PERTURBS: Resume
+
+--- FIND
+    /\ ~run
+    /\ run' = TRUE
+    /\ UNCHANGED <<phase, durable, born, chained, chainDur, linked>>
+
+--- REPLACE
+    /\ ~run
+    /\ run' = TRUE
+    \* MUTATION: the rows are assumed to be gone
+    /\ phase' = "narrowed"
+    /\ UNCHANGED <<durable, born, chained, chainDur, linked>>
+
+--- END

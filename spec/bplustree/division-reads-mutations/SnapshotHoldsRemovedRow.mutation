@@ -1,0 +1,14 @@
+# Pairs with ReadNotOlderThanAcknowledged. The claim and the rows must be taken in one step.
+MODULE: SnapshotHoldsRemovedRow
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: a donor comes back from a snapshot that claims the newest record but holds the first row
+PERTURBS: Crash
+
+--- FIND
+ELSE log
+
+--- REPLACE
+ELSE 1
+
+--- END
