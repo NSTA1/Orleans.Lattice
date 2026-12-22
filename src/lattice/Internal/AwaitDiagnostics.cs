@@ -35,6 +35,9 @@ internal static class AwaitDiagnostics
     /// <summary>Completed-await lines emitted per region per second before suppression.</summary>
     internal const int DoneLinesPerRegionPerSecond = 20;
 
+    /// <summary>Event lines (<see cref="Event"/>) emitted per region per second before suppression.</summary>
+    internal const int EventLinesPerRegionPerSecond = 200;
+
     /// <summary>
     /// Watchdog periods between census reports (issue #6166). A census line carries a
     /// cumulative count, so reporting every period only repeated it; at the default
@@ -72,6 +75,26 @@ internal static class AwaitDiagnostics
         var id = Interlocked.Increment(ref _nextId);
         InFlight[id] = new Pending(region, grain.ToString(), detail, Stopwatch.GetTimestamp());
         return new Scope(id);
+    }
+
+    /// <summary>
+    /// Writes one <c>state=event</c> line for <paramref name="grain"/> under <paramref name="region"/>
+    /// whatever its duration, so a benchmark can join one grain's events across its
+    /// activations (a deferred drive, a deactivation, the next activation's replay), which
+    /// may run on different silos; the line carries a UTC timestamp to order them. At most
+    /// <see cref="EventLinesPerRegionPerSecond"/> per region per second; the excess is folded
+    /// into the next pending summary as a suppressed count. A no-op when the diagnostic is
+    /// disabled. Pass a constant region: it is the key.
+    /// </summary>
+    internal static void Event(string region, GrainId grain, string? detail)
+    {
+        if (!Enabled)
+            return;
+
+        EnsureWatchdog();
+        var stats = Regions.GetOrAdd(string.Concat("event.", region), static _ => new RegionStats(EventLinesPerRegionPerSecond));
+        if (stats.TryAdmitDoneLine(0))
+            Write(FormatLine("event", region, 0, grain.ToString(), string.Create(CultureInfo.InvariantCulture, $"utc={DateTime.UtcNow:O} {detail}")));
     }
 
     /// <summary>Times one task under <paramref name="region"/>; returns the task unchanged when disabled.</summary>
@@ -333,7 +356,7 @@ internal static class AwaitDiagnostics
 
     private sealed record Pending(string Region, string Grain, string? Detail, long Started);
 
-    private sealed class RegionStats
+    private sealed class RegionStats(int linesPerSecond = DoneLinesPerRegionPerSecond)
     {
         private readonly object _gate = new();
         private long _windowSecond = -1;
@@ -352,7 +375,7 @@ internal static class AwaitDiagnostics
                     _emittedInWindow = 0;
                 }
 
-                if (_emittedInWindow < DoneLinesPerRegionPerSecond)
+                if (_emittedInWindow < linesPerSecond)
                 {
                     _emittedInWindow++;
                     return true;

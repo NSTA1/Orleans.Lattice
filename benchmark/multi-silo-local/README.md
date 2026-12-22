@@ -68,8 +68,53 @@ daemon, so nothing here filters by name prefix or prunes.
 | `-SiloCpus`, `-SiloMemory`, `-ProducerCpus` | `2`, `3g`, `3` | Container limits. |
 | `-ExtraSiloEnv` | none | Extra `NAME=value` silo variables, for A/B arms. |
 | `-KeyGrowth` | off | `BENCH_KEY_GROWTH=1` on the producer: every tick writes a fresh key per vehicle, so the tree grows for the whole run and its leaves keep dividing (the insert-heavy shape for leaf-split changes). |
+| `-EstateTrees`, `-EstateKeysPerTree`, `-EstateRounds` | `0` (off), `2048`, `4` | The estate scenario (below): extra trees, each key written `-EstateRounds` times, built before the measured window. |
+| `-EstateShardCount`, `-EstateWalAccounts`, `-EstateBuildParallelism` | `0` (64 shards), `1` (`w0` only), `4` | Shape of each estate tree and how many are built at once. `-EstateWalAccounts` spreads an estate tree's WAL as `-WalAccounts` spreads the cohort's tree. |
+| `-EstateBuildLatencyMs` | `-1` (as `-StorageLatencyMs`) | netem delay while the estate is built; every Azurite switches to `-StorageLatencyMs` when the producer reports the build done. |
+| `-EstateIdleSec` | `0` | Idle seconds between the build and the measured window, so estate grains deactivate. |
+| `-EstateProbeRate`, `-EstateProbeConcurrency`, `-EstateProbeWritePercent`, `-EstateProbeTimeoutSec` | `0` (off), `32`, `50`, `30` | Foreground point reads and writes per second against random estate trees during the measured window, with a client deadline per call. |
+| `-GrainCollectionAgeSec` | `0` (Orleans default, 15 min) | Silo `BENCH_GRAIN_COLLECTION_AGE_SEC`; a short age makes estate grains cold between probes. |
+| `-ExtraProducerEnv` | none | Extra `NAME=value` producer variables. |
 | `-TraceSilo` | off | Writes an EventPipe CPU-sampling trace per silo, finalised at the graceful stop (`dotnet-trace report <file> topN`). |
 | `-KeepContainers` | off | Leave the containers running for inspection. |
+
+## Estate scenario (#6917)
+
+Reproduces storage saturation from background estate maintenance competing with
+foreground work. `-EstateTrees` builds a set of extra trees with a WAL backlog
+before the measured window (WAL GC passes, storage-usage polls, leaf coverage-lag
+drives and compaction then work on them). `-EstateProbeRate` adds cold point reads
+and writes against those trees while the normal workload runs. With
+`BENCH_ESTATE_MAINTENANCE=off` on the silos the same estate runs with no background
+maintenance, which is the control arm, and `BENCH_ESTATE_LOAD_SHEDDING=0` / `1` sets the estate load-shedding A/B variable (epic #6907). `BENCH_STORAGE_CENSUS_SEC`,
+`BENCH_METRICS_DUMP_SEC` and `LATTICE_BENCH_AWAIT_DIAG_MS` attribute the storage
+traffic by account, operation and source. The metrics dump also samples the resident
+leaf working set and the shedding state each interval (`[silo:gauge]` lines), and the
+summary reports them as `gauges` (window mean and maximum, summed over silos) beside
+each container's CPU and memory. Keep the foreground below what the rig
+completes without an estate (the `base` arm should complete its whole offer), so
+the arms do the same foreground work and their latency and failures compare.
+
+```powershell
+$diag = @('BENCH_METRICS_DUMP_SEC=15', 'BENCH_STORAGE_CENSUS_SEC=15', 'LATTICE_BENCH_AWAIT_DIAG_MS=5000')
+$estate = @{
+	SiloCount = 2; WorkloadMode = 'set-point'; VehiclesPerSilo = 25; TickHz = 2; DurationSec = 180
+	WalAccounts = 4; GrainStateAccounts = 1; StorageLatencyMs = 20; EstateBuildLatencyMs = 0
+	EstateTrees = 24; EstateKeysPerTree = 1024; EstateRounds = 4; EstateWalAccounts = 4
+	EstateIdleSec = 60; EstateProbeRate = 5; GrainCollectionAgeSec = 60
+}
+./run-cohort.ps1 @estate -ImageTag cand -CohortTag on -ExtraSiloEnv $diag
+./run-cohort.ps1 @estate -ImageTag cand -CohortTag off -ExtraSiloEnv ($diag + 'BENCH_ESTATE_MAINTENANCE=off')
+# No estate: idle as long as the estate's build and idle, so the foreground tree is as cold.
+$base = $estate.Clone(); 'EstateTrees', 'EstateKeysPerTree', 'EstateRounds', 'EstateWalAccounts', 'EstateBuildLatencyMs', 'EstateIdleSec', 'EstateProbeRate' | ForEach-Object { $base.Remove($_) }
+./run-cohort.ps1 @base -ImageTag cand -CohortTag base -ExtraSiloEnv $diag -ExtraProducerEnv 'BENCH_POSTSEED_SETTLE_SEC=280'
+```
+
+A single WAL Azurite (`-WalAccounts 1 -EstateWalAccounts 1`) saturates while the
+estate is still being built, even at 0 ms injected latency, so use several WAL
+accounts. To show one saturated account next to clean ones, keep
+`-EstateWalAccounts 1` with `-WalAccounts` above 1: the estate's WAL then lands on
+`w0` only, while the cohort's tree is spread over every account.
 
 ## Outputs
 
@@ -85,3 +130,12 @@ which `Get-CohortSummary.ps1` writes:
   number in progress at once (Little's law), cluster-wide.
 - `cpu`: mean and peak CPU per container role while the producer ran, so a cell
   limited by a silo's CPU quota or by an Azurite instance is visible as such.
+- `latency`: the producer's per-call `read-latency-final` / `write-latency-final`
+  lines (read modes and `set-point`).
+- `estate`, `storage`, `counters`, `census`, `siloFaults`: the estate scenario's
+  build and probe results (quantiles per operation and outcome, failures by
+  class), the storage-call census merged across silos, `[silo:metrics]` counters
+  (final totals and their growth inside the measured window), `[await-diag]`
+  census counts, and silo log lines naming an activation timeout, a WAL flush
+  timeout or a saturation refusal. Storage windows and counter growth are cut to
+  the measured window the producer brackets.

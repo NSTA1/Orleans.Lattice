@@ -200,8 +200,21 @@ internal sealed partial class BPlusLeafGrain
         }
 
         if (AwaitDiagnostics.Enabled)
+        {
             AwaitDiagnostics.Count("leaf.drive.shed.deferred");
+            // #6917: per arm, and the activation's first deferral as an event keyed by the leaf.
+            AwaitDiagnostics.Count(string.Concat(TimerDriveArmCensusName(arm), ".shed-deferrals"));
+            if (_diagShedDeferralsThisActivation++ == 0)
+                AwaitDiagnostics.Event("leaf.drive.shed.first-deferral", context.GrainId, string.Concat("tree=", state.State.TreeId ?? "-", " ", arm));
+            _diagLastShedArm = arm;
+        }
     }
+
+    /// <summary>Benchmark census only (#6917): coverage-lag drives this activation deferred to shedding.</summary>
+    private int _diagShedDeferralsThisActivation;
+
+    /// <summary>Benchmark census only (#6917): the arm of this activation's last deferred drive.</summary>
+    private string? _diagLastShedArm;
 
     /// <summary>
     /// Forgets the coverage-lag drive's deferral once the drive it stamped is no longer owed

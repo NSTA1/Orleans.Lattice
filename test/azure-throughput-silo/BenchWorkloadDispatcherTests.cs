@@ -112,6 +112,20 @@ public class BenchWorkloadDispatcherTests
     }
 
     [Test]
+    public async Task SetPoint_records_every_write_in_the_latency_recorder()
+    {
+        // #6917: the estate scenario reads foreground write p99 from set-point.
+        var lattice = Substitute.For<ILattice>();
+        var recorder = new BenchLatencyRecorder();
+
+        await BenchWorkloadDispatcher.DispatchAsync(
+            BenchWorkloadMode.SetPoint, lattice, BuildBatch(),
+            atomicBatchSize: 64, parallelism: 8, ct: default, readLatency: recorder);
+
+        Assert.That(recorder.Total().Count, Is.EqualTo(BatchCount));
+    }
+
+    [Test]
     public async Task SetPointMv_dispatches_one_SetAsync_per_entry_identically_to_SetPoint()
     {
         // set-point-mv must drive the exact same foreground write path as
