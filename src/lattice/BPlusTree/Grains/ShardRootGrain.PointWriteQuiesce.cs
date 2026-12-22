@@ -581,7 +581,7 @@ internal sealed partial class ShardRootGrain
                 ? AwaitDiagnostics.Begin(
                     "shard.serial-drain-wait",
                     this.GetGrainId(),
-                    $"method={_serialTurnOwner} pointInFlight={_interleavedPointWritesInFlight}")
+                    $"method={_serialTurnOwner} pointInFlight={_interleavedPointWritesInFlight} divisionsInFlight={_leafDivisionsInFlight}")
                 : default)
             {
                 while (SerialExcludedCallsInFlight)

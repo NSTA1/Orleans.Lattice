@@ -21,6 +21,9 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
     /// <summary>Which write reads its row back while the division is held.</summary>
     public enum MirroredWrite
     {
+        /// <summary>A batch write whose own division is deferred.</summary>
+        OwnBatch,
+
         /// <summary>A point write whose own division is deferred.</summary>
         OwnPoint,
 
@@ -30,6 +33,8 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
 
     private static readonly byte[] Rewritten = Encoding.UTF8.GetBytes("rewritten");
 
+    [TestCase(MirroredWrite.OwnBatch, Division.First)]
+    [TestCase(MirroredWrite.OwnBatch, Division.Later)]
     [TestCase(MirroredWrite.OwnPoint, Division.First)]
     [TestCase(MirroredWrite.OwnPoint, Division.Later)]
     [TestCase(MirroredWrite.OtherBatch, Division.First)]

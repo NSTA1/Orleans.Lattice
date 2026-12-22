@@ -14,7 +14,11 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// </summary>
 /// <remarks>
 /// Each operation is repeated, and its median is held to the budget: an occasional extra
-/// background publish does not fail the test, and a write added to every operation does.
+/// background publish does not fail the test, and a write added to every operation does. A
+/// split is counted by row over everything written until the cluster falls quiet, because the
+/// shard root runs the division behind the call, where the operation's name need not follow.
+/// Timers of other leaves write in that window too and can only add, so there the lowest
+/// repetition is held to the budget.
 /// </remarks>
 [TestFixture]
 [Category("Integration")]
@@ -52,23 +56,32 @@ public sealed class WriteBudgetTests
         AssertBudget(
             _splits.Select(static s => s.Batch.Awaited.Count(w => w.RowType != PinSlot || SeedsPinsOf(s.Sibling, w))),
             WriteBudgets.SplitBatchAwaited,
-            $"writes a split-bearing batch awaits ({ByRowType(_splits[^1].Batch.Awaited)}; landed after it returned: {_splits.Sum(static s => s.Batch.Own.Count - s.Batch.Awaited.Count)})",
+            $"writes a split-bearing batch awaits ({ByRowType(_splits[^1].Batch.Awaited)}; landed after it returned: {_splits.Sum(static s => s.Batch.All.Count - s.Batch.Awaited.Count)})",
             mayBeZero: true);
 
     [Test]
+    public void A_split_makes_its_budget_of_writes_on_the_call_or_behind_it() =>
+        AssertBudget(
+            _splits.Select(static s => s.Batch.All.Count(w => w.RowType != PinSlot || SeedsPinsOf(s.Sibling, w))),
+            WriteBudgets.WritesPerSplit,
+            $"writes per split ({ByRowType(_splits[^1].Batch.All)})",
+            lowest: true);
+
+    [Test]
     public void A_split_writes_its_parent_node_within_budget() =>
-        AssertBudget(_splits.Select(static s => s.Batch.Own.Count(static w => w.RowType == InternalNode)), WriteBudgets.ParentWritesPerSplit, "parent-node writes per split");
+        AssertBudget(_splits.Select(static s => s.Batch.All.Count(static w => w.RowType == InternalNode)), WriteBudgets.ParentWritesPerSplit, "parent-node writes per split", lowest: true);
 
     [Test]
     public void A_split_writes_the_sibling_leaf_within_budget() =>
-        AssertBudget(_splits.Select(static s => s.Batch.Own.Count(w => w.RowType == LeafRow && w.Key == s.Sibling)), WriteBudgets.SiblingLeafWritesPerSplit, "sibling-leaf writes per split");
+        AssertBudget(_splits.Select(static s => s.Batch.All.Count(w => w.RowType == LeafRow && w.Key == s.Sibling)), WriteBudgets.SiblingLeafWritesPerSplit, "sibling-leaf writes per split", lowest: true);
 
     [Test]
     public void A_newborn_leaf_seeds_its_pins_within_budget() =>
         AssertBudget(
-            _splits.Select(static s => s.Batch.Own.Count(w => SeedsPinsOf(s.Sibling, w))),
+            _splits.Select(static s => s.Batch.All.Count(w => SeedsPinsOf(s.Sibling, w))),
             WriteBudgets.PinSlotWritesPerBirthSeed,
-            "pin-slot writes per birth seed");
+            "pin-slot writes per birth seed",
+            lowest: true);
 
     // A range delete creates no leaf, so every pin write it sets off is a report no caller waits for.
     [TestCase(2)]
@@ -153,17 +166,17 @@ public sealed class WriteBudgetTests
         AssertBudget([hints], 1 + (WriteBudgets.DirtyHintWritesPerStreamInterval * intervals), $"dirty-leaf hint writes for {Deletes} deletes");
     }
 
-    private static void AssertBudget(IEnumerable<int> measured, int budget, string what, bool mayBeZero = false)
+    private static void AssertBudget(IEnumerable<int> measured, int budget, string what, bool mayBeZero = false, bool lowest = false)
     {
         var counts = measured.Order().ToArray();
-        var median = counts[counts.Length / 2];
-        TestContext.Out.WriteLine($"{what}: {median} against a budget of {budget} (all: {string.Join(", ", counts)})");
+        var typical = lowest ? counts[0] : counts[counts.Length / 2];
+        TestContext.Out.WriteLine($"{what}: {typical} against a budget of {budget} (all: {string.Join(", ", counts)})");
         if (!mayBeZero)
         {
-            Assert.That(counts[^1], Is.GreaterThan(0), $"vacuousness guard: {what} were never seen; has the row type changed?");
+            Assert.That(lowest ? counts[0] : counts[^1], Is.GreaterThan(0), $"vacuousness guard: {what} were never seen; has the row type changed?");
         }
 
-        Assert.That(median, Is.LessThanOrEqualTo(budget), $"{what}, sorted over {counts.Length} repetitions: {string.Join(", ", counts)}");
+        Assert.That(typical, Is.LessThanOrEqualTo(budget), $"{what}, sorted over {counts.Length} repetitions: {string.Join(", ", counts)}");
     }
 
     private static bool SeedsPinsOf(string leaf, WriteRecordingGrainStorage.Entry write) =>
@@ -188,7 +201,7 @@ public sealed class WriteBudgetTests
         {
             var batch = Keys(b * KeysPerBatch, KeysPerBatch);
             var measured = await MeasureAsync(() => tree.SetManyAsync(batch));
-            var born = measured.Own.Where(static w => w.RowType == LeafBirthRecord).Select(static w => w.Key).Distinct().ToArray();
+            var born = measured.All.Where(static w => w.RowType == LeafBirthRecord).Select(static w => w.Key).Distinct().ToArray();
             Assert.That(born, Has.Length.EqualTo(1), "each measured batch must split exactly one leaf");
             _splits.Add(new Split(measured, born[0]));
         }

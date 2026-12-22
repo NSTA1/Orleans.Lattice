@@ -2158,10 +2158,7 @@ internal sealed partial class BPlusLeafGrain(
             }
             if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
             {
-                // A batch write carries its division, as before #5847: see
-                // BPlusLeafGrain.SplitCompletion.cs for why only a point write
-                // offers it to the shard root.
-                splitResult = await SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
+                splitResult = await SplitOrRequestCompletionAsync(options);
             }
             if (stranded is not null)
             {
