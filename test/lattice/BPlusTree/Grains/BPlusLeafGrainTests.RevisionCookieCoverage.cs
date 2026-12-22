@@ -318,6 +318,10 @@ public partial class BPlusLeafGrainTests
         ((IGrainBase)sibling).GrainContext.Returns(siblingContext);
         sibling.InitializeSiblingAsync(Arg.Any<SiblingInitialization>()).Returns(Task.CompletedTask);
         sibling.SetCheckpointOffsetHintsAsync(Arg.Any<long[]>()).Returns(Task.CompletedTask);
+
+        // The donor asks the sibling for a key it no longer holds (issue #6951). Answering
+        // absent leaves the reads below showing whether the donor still holds the row.
+        sibling.GetAsync(Arg.Any<string>()).Returns((byte[]?)null);
         var migrated = new List<string>();
         sibling.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
             .Returns(call =>

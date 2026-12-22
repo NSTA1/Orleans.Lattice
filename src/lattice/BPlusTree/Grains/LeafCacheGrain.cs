@@ -52,8 +52,8 @@ internal sealed class LeafCacheGrain(
     /// leaf would serve a read for has a row here: resident, tombstoned, or
     /// payload-evicted (the <c>Value is null &amp;&amp; !IsTombstone</c>
     /// sentinel, which the read paths delegate to the leaf). The read paths
-    /// rely on it without consulting the leaf: a key that misses this mirror is
-    /// answered as absent - <see cref="GetAsync"/> returns <c>null</c>,
+    /// rely on it without consulting the leaf: a key that misses this mirror, and
+    /// that a split has not taken (see below), is answered as absent - <see cref="GetAsync"/> returns <c>null</c>,
     /// <see cref="ExistsAsync"/> returns <c>false</c>, and
     /// <see cref="GetManyAsync"/> omits it - which the caller cannot tell from a
     /// genuinely absent key. Every path that writes or removes a row preserves
@@ -74,11 +74,15 @@ internal sealed class LeafCacheGrain(
     ///   <item><b>Tombstones and TTL</b>: a tombstone row is retained and expiry
     ///   is judged here with the same predicate the leaf uses, so both answer
     ///   absent together.</item>
-    ///   <item><b>Split and moved-away prunes</b>: remove only keys the leaf is
-    ///   giving up - at or above its published split key, which the division
-    ///   hands to the new sibling, or in a sealed slot, which the read paths
-    ///   reject with <see cref="StaleShardRoutingException"/> before ever
-    ///   reaching the miss.</item>
+    ///   <item><b>Split prune</b>: removes the keys at or above the leaf's
+    ///   published split key, which the division hands to the new sibling. The
+    ///   key is published when the division starts and reads are routed here
+    ///   until it is linked, so a miss at or above <see cref="_splitKey"/> is
+    ///   delegated to the leaf, which knows where the row is (issue
+    ///   #6951).</item>
+    ///   <item><b>Moved-away prune</b>: removes only keys in a sealed slot, which
+    ///   the read paths reject with <see cref="StaleShardRoutingException"/>
+    ///   before ever reaching the miss.</item>
     ///   <item><b>Interleaving</b>: the activation is non-reentrant, so no read
     ///   observes the gap between a resync's clear and its repopulation.</item>
     ///   <item><b>Failure mid-refresh</b>: every await in
@@ -92,6 +96,16 @@ internal sealed class LeafCacheGrain(
     /// </para>
     /// </summary>
     private readonly LeafPayloadCache _cache = new();
+
+    /// <summary>The primary leaf's published split key as of the last refresh.</summary>
+    private string? _splitKey;
+
+    /// <summary>
+    /// Whether a key with no row here may have been handed to the leaf's new sibling, so
+    /// that only the leaf can say whether it exists.
+    /// </summary>
+    private bool MayHaveBeenSplitOff(string key) =>
+        _splitKey is { } splitKey && string.CompareOrdinal(key, splitKey) >= 0;
 
 #if LATTICE_DIAG
     /// <summary>
@@ -294,7 +308,8 @@ internal sealed class LeafCacheGrain(
         // keys. Without this branch the read below would return the null
         // payload as a false miss.
         var payloadEvicted = live && cached.Value is null;
-        if (_pendingKeys.Contains(key) || (live && cached.IsMigrated) || payloadEvicted)
+        var splitOff = !found && MayHaveBeenSplitOff(key);
+        if (_pendingKeys.Contains(key) || (live && cached.IsMigrated) || payloadEvicted || splitOff)
         {
 #if LATTICE_DIAG
             DiagSink.Write($"[DIAG cache-delegate-get] silo={DiagSiloTag} cache-gid={context.GrainId} primary={PrimaryLeafId} key={key} reason={(_pendingKeys.Contains(key) ? "pending" : cached.IsMigrated ? "migrated" : "evicted")}");
@@ -302,7 +317,7 @@ internal sealed class LeafCacheGrain(
             // A pure payload-eviction miss (not pending, not migrated) is a
             // capacity-driven miss - record it so the eviction budget's cost
             // is visible on the existing cache-miss instrument.
-            if (payloadEvicted && !_pendingKeys.Contains(key) && !cached.IsMigrated)
+            if ((payloadEvicted && !_pendingKeys.Contains(key) && !cached.IsMigrated) || splitOff)
                 LatticeMetrics.CacheMisses.Add(1, CacheTreeTag(), CacheTenantTag());
             var leaf = PrimaryLeaf;
             return await leaf.GetAsync(key);
@@ -330,10 +345,11 @@ internal sealed class LeafCacheGrain(
         // IsMigrated=true entries must delegate so the leaf's shadow
         // guard runs against the per-tree TxRegistry).
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        var hasCached = _cache.TryPeek(key, out var cached)
+        var found = _cache.TryPeek(key, out var cached);
+        var hasCached = found
             && !cached.IsTombstone
             && !cached.IsExpired(nowTicks);
-        if (_pendingKeys.Contains(key) || (hasCached && cached.IsMigrated))
+        if (_pendingKeys.Contains(key) || (hasCached && cached.IsMigrated) || (!found && MayHaveBeenSplitOff(key)))
         {
             var leaf = PrimaryLeaf;
             return await leaf.ExistsAsync(key);
@@ -411,8 +427,11 @@ internal sealed class LeafCacheGrain(
             {
                 mustDelegate = true;
             }
-            else if (_cache.TryPeek(key, out probe)
-                && !probe.IsTombstone
+            else if (!_cache.TryPeek(key, out probe))
+            {
+                mustDelegate = MayHaveBeenSplitOff(key);
+            }
+            else if (!probe.IsTombstone
                 && !probe.IsExpired(nowTicks))
             {
                 // Delegate a live entry when it is a cross-shard migration
@@ -708,6 +727,7 @@ internal sealed class LeafCacheGrain(
         // now belong to the new sibling (keys >= SplitKey). This is idempotent
         // and safe to apply on every refresh - pruning a key that doesn't
         // exist is a no-operation.
+        _splitKey = delta.SplitKey;
         if (delta.SplitKey is not null)
         {
             var splitKey = delta.SplitKey;

@@ -1077,17 +1077,17 @@ internal sealed partial class ShardRootGrain(
                 // copy kept its existing one.
                 var result = await TraverseForGetOrSetAsync(key, value, routing);
 
-                // If the key was already live, no write occurred - return existing value.
-                if (result.ExistingValue is not null)
-                {
-                    return result.ExistingValue;
-                }
-
-                // A write occurred - propagate any split.
+                // Propagate any split, whether or not a write occurred.
                 var splitResult = result.Split;
                 while (splitResult is not null)
                 {
                     splitResult = await PromoteRootAsync(splitResult);
+                }
+
+                // If the key was already live, no write occurred - return existing value.
+                if (result.ExistingValue is not null)
+                {
+                    return result.ExistingValue;
                 }
 
                 // shadow-forward the write to the split target if applicable.
@@ -1152,16 +1152,16 @@ internal sealed partial class ShardRootGrain(
                 // not leak a phantom value onto the destination.
                 var result = await TraverseForSetIfVersionAsync(key, value, expectedVersion, routing);
 
-                if (!result.Success)
-                {
-                    return false;
-                }
-
-                // A write occurred - propagate any split.
+                // Propagate any split, whether or not a write occurred.
                 var splitResult = result.Split;
                 while (splitResult is not null)
                 {
                     splitResult = await PromoteRootAsync(splitResult);
+                }
+
+                if (!result.Success)
+                {
+                    return false;
                 }
 
                 // shadow-forward the write to the split target if applicable.

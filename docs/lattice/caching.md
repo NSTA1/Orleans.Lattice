@@ -53,6 +53,10 @@ flowchart LR
 - **Freshness bound**: Cached reads are bounded by `CacheTtl + one delta round-trip`. See [Consistency](consistency.md#read-cache-staleness) for the full per-operation contract.
 - **Why keep a local cache at all?**: The cursor comparison fast-path makes the delta call cheap when nothing has changed, but the local dictionary of last-writer-wins entries avoids deserialising the full entry set on every read. When the primary returns a non-empty delta, only the changed entries are merged - the rest are already in memory.
 - **Split-aware pruning**: When a delta reports that the primary leaf has split, the cache removes all entries with keys ≥ the split key from its local dictionary. These entries now belong to a different leaf and would otherwise become stale ghosts in the cache.
+  The leaf publishes the split key when its division starts, before reads are
+  routed to the new leaf, so the cache does not answer a miss at or above that
+  key itself. It asks the primary leaf, which reads the row from wherever the
+  division has put it.
 - **Migrated-entry delegation and moved-away pruning**: An entry
   arriving from a cross-shard migration is flagged as migrated
   on the destination leaf until a higher-HLC non-migrated write

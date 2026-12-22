@@ -120,15 +120,28 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
 - **Reads, scans and topology operations during a division.** The model routes a
   key to the donor or the sibling by the link state alone and has no read or
   topology action. In production the parent still routes a moved key to the donor
-  until the link, and the donor no longer holds it. Inline, the shard root's write
-  turn carrying the division held every serial operation off until it finished;
-  a root-driven division is counted against serial operations in the same way, so
-  reads, scans, counts, statistics and every topology change wait for it as they
-  waited for that write. Pinned by
-  `LeafSplitPointReadWindowIntegrationTests.Point_reads_while_a_division_is_held_return_every_acknowledged_value`
+  until the link, and the donor no longer holds it. A division a point write carries,
+  or one the shard root drives, holds every serial operation off until it finishes,
+  so reads, scans, counts, statistics and every topology change wait for it. A
+  division a batch write carries holds none of them off, so they run beside it.
+  By-key calls are correct there because the leaf answers them (#6951). A read looks
+  at the donor's own rows first, a tombstone being an answer, and a miss goes to the
+  leaf the key moved to, once the chain names it
+  (`BPlusLeafGrain.TryResolveMovedReadTarget`). `GetOrSet` and `SetIfVersion` finish
+  the division and then go whole to the leaf that covers the key, so the leaf that
+  commits is the one that decides (`BPlusLeafGrain.ResolveConditionalWriteLeafAsync`).
+  The leaf cache passes on a miss at or above the published split key. Scans and
+  counts do not have this treatment: beside a batch's division a reverse scan can miss
+  moved rows. Pinned by
+  `LeafSplitPointReadWindowIntegrationTests.Point_reads_while_a_division_is_held_return_every_acknowledged_value`,
+  `LeafSplitPointReadWindowIntegrationTests.Conditional_writes_while_a_division_is_held_decide_against_the_moved_value`,
+  `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`,
+  `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`,
+  `LeafSplitPointReadWindowIntegrationTests.A_key_deleted_on_a_dividing_leaf_reads_as_absent`
   and
-  `LeafSplitPointReadWindowIntegrationTests.Conditional_writes_while_a_division_is_held_decide_against_the_moved_value`.
-  Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`, `ShardRootGrain.RunLeafDivisionAsync`.
+  `LeafDivisionSiloLossIntegrationTests.A_write_forwarded_before_the_narrowed_range_is_persisted_survives_the_donors_loss`.
+  Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`, `ShardRootGrain.RunLeafDivisionAsync`,
+  `BPlusLeafGrain.TryResolveMovedReadTarget`, `BPlusLeafGrain.ResolveConditionalWriteLeafAsync`.
 - **A write reads its own row back during a division.** The shard root reads back
   the rows it stored to mirror them to a resize's destination and to forward them to
   an adaptive split's target, and that read can reach the donor after the row has

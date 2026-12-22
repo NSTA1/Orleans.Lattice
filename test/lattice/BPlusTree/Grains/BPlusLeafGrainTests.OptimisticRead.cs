@@ -171,6 +171,13 @@ public partial class BPlusLeafGrainTests
         Assert.That(await split, Is.Not.Null);
         var after = await grain.GetWithVersionAsync("a");
         Assert.That(after.LeafRoutingGeneration, Is.GreaterThan(before.LeafRoutingGeneration));
-        Assert.That((await grain.GetWithVersionAsync("e")).LeafRoutingEpoch, Is.EqualTo(Guid.Empty));
+
+        // The sibling answers for the moved key with a proof of its own, which says nothing
+        // about this leaf and must not be returned as if it did (issue #6951).
+        sibling.GetWithVersionAsync("e").Returns(new VersionedValue { Value = [1], LeafRoutingEpoch = Guid.NewGuid(), LeafRoutingGeneration = 7 });
+        var moved = await grain.GetWithVersionAsync("e");
+        Assert.That(moved.Value, Is.EqualTo(new byte[] { 1 }));
+        Assert.That(moved.LeafRoutingEpoch, Is.EqualTo(Guid.Empty));
+        Assert.That(moved.LeafRoutingGeneration, Is.Zero);
     }
 }

@@ -758,7 +758,8 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
+        var found = Cache.TryGetRow(key, out var lww);
+        if (found && !lww.IsTombstone && !lww.IsExpired(nowTicks))
         {
             // Migration-window shadow guard. A migrated entry on this
             // destination leaf carries the source's pre-saga snapshot
@@ -787,7 +788,7 @@ internal sealed partial class BPlusLeafGrain(
         // DIAG: single-key returning null.
         DiagSink.Write($"[DIAG read1-null] gid={context.GrainId} key={key}");
 #endif
-        return null;
+        return found ? null : await GetMovedAsync(key);
     }
 
     /// <summary>
@@ -838,10 +839,11 @@ internal sealed partial class BPlusLeafGrain(
                 return null;
             default:
                 // FallThroughToPreSaga: InFlight, Aborted, or an already-terminal
-                // orphan bucket - surface the pre-saga value from Entries.
-                if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
-                    return lww.Value;
-                return null;
+                // orphan bucket - surface the pre-saga value from Entries. The bucket
+                // stays here when a division moves the row, so the row may be elsewhere.
+                if (!Cache.TryGetRow(key, out var lww))
+                    return await GetMovedAsync(key);
+                return !lww.IsTombstone && !lww.IsExpired(nowTicks) ? lww.Value : null;
         }
     }
 
@@ -863,7 +865,8 @@ internal sealed partial class BPlusLeafGrain(
 
         var canStamp = CanStampOptimisticRead(key);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
+        var found = Cache.TryGetRow(key, out var lww);
+        if (found && !lww.IsTombstone && !lww.IsExpired(nowTicks))
         {
             // Shadowed migrated values need the serial read's registry check.
             if (lww.IsMigrated && TryGetShadowedSagas(key, out _))
@@ -877,6 +880,11 @@ internal sealed partial class BPlusLeafGrain(
                 LeafRoutingEpoch = canStamp ? _leafRoutingEpoch : default,
                 LeafRoutingGeneration = canStamp ? _leafRoutingGeneration : 0,
             };
+        }
+
+        if (!found && await GetMovedWithVersionAsync(key) is { } moved)
+        {
+            return moved;
         }
 
         return new VersionedValue
@@ -909,7 +917,9 @@ internal sealed partial class BPlusLeafGrain(
                 return new VersionedValue();
             default:
                 // FallThroughToPreSaga: InFlight, Aborted, or already-terminal orphan.
-                if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
+                if (!Cache.TryGetRow(key, out var lww))
+                    return await GetMovedWithVersionAsync(key) ?? new VersionedValue();
+                if (!lww.IsTombstone && !lww.IsExpired(nowTicks))
                     return new VersionedValue
                     {
                         Value = lww.Value,
@@ -938,7 +948,9 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        return Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks);
+        return Cache.TryGetRow(key, out var lww)
+            ? !lww.IsTombstone && !lww.IsExpired(nowTicks)
+            : await ExistsMovedAsync(key);
     }
 
     private async Task<bool> ExistsWithPendingAsync(string key, Guid txid, LwwValue<byte[]> pendingValue)
@@ -958,7 +970,9 @@ internal sealed partial class BPlusLeafGrain(
                 return false;
             default:
                 // FallThroughToPreSaga: InFlight, Aborted, or already-terminal orphan.
-                return Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks);
+                return Cache.TryGetRow(key, out var lww)
+                    ? !lww.IsTombstone && !lww.IsExpired(nowTicks)
+                    : await ExistsMovedAsync(key);
         }
     }
 
@@ -987,15 +1001,46 @@ internal sealed partial class BPlusLeafGrain(
             return new GetOrSetResult { ExistingValue = existing.Value };
         }
 
+        // The leaf that commits the write must be the one that finds the key absent
+        // (issue #6951): a division can have moved the row, and a plain set forwarded to
+        // where it went would overwrite an acknowledged value.
+        SplitResult? recovered = null;
+        if (MayBeDecidedElsewhere(key))
+        {
+            (recovered, var decider) = await ResolveConditionalWriteLeafAsync(key);
+            if (decider is { } target)
+            {
+                var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(target);
+                var decided = await WalFenceSeamRetry.RunAsync(
+                    () => ForwardedStampedOrPlainAsync(
+                        target,
+                        routing,
+                        () => sibling.GetOrSetStampedAsync(key, value, routing),
+                        () => sibling.GetOrSetAsync(key, value)),
+                    WalFenceSeamRetry.CallerLeaf,
+                    state.State.TreeId);
+                return decided with { Split = SplitResult.Combine(recovered, SplitResult.Forward(decided.Split)) };
+            }
+
+            // The wait let other calls in, so the key is looked up again.
+            if (!IsKeyPending(key)
+                && Cache.TryGetRow(key, out existing)
+                && !existing.IsTombstone
+                && !existing.IsExpired(DateTimeOffset.UtcNow.Ticks))
+            {
+                return new GetOrSetResult { ExistingValue = existing.Value, Split = recovered };
+            }
+        }
+
         // Key is absent, tombstoned, expired, or pending - delegate to the write path and wrap the result.
-        return await GetOrSetWriteAsync(key, value, routing);
+        return await GetOrSetWriteAsync(key, value, recovered, routing);
     }
 
-    private async Task<GetOrSetResult> GetOrSetWriteAsync(string key, byte[] value, WalRoutingStamp routing)
+    private async Task<GetOrSetResult> GetOrSetWriteAsync(string key, byte[] value, SplitResult? recovered, WalRoutingStamp routing)
     {
         await AwaitReplayBarrierAsync();
         var splitResult = await SetCoreAsync(key, value, 0L, routing);
-        return new GetOrSetResult { Split = splitResult };
+        return new GetOrSetResult { Split = WithRecovered(recovered, splitResult) };
     }
 
     public Task<CasResult> SetIfVersionAsync(string key, byte[] value, HybridLogicalClock expectedVersion) =>
@@ -1010,6 +1055,28 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
+
+        // As GetOrSetCoreAsync: the leaf that commits is the one that checks the version
+        // (issue #6951).
+        SplitResult? recovered = null;
+        if (MayBeDecidedElsewhere(key))
+        {
+            (recovered, var decider) = await ResolveConditionalWriteLeafAsync(key);
+            if (decider is { } target)
+            {
+                var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(target);
+                var decided = await WalFenceSeamRetry.RunAsync(
+                    () => ForwardedStampedOrPlainAsync(
+                        target,
+                        routing,
+                        () => sibling.SetIfVersionStampedAsync(key, value, expectedVersion, routing),
+                        () => sibling.SetIfVersionAsync(key, value, expectedVersion)),
+                    WalFenceSeamRetry.CallerLeaf,
+                    state.State.TreeId);
+                return decided with { Split = SplitResult.Combine(recovered, SplitResult.Forward(decided.Split)) };
+            }
+        }
+
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         // Pending-tx isolation: a key with an in-flight saga prepare is
         // invisible to CAS - treat it as absent so expectedVersion must
@@ -1027,7 +1094,7 @@ internal sealed partial class BPlusLeafGrain(
         {
             if (existing.Timestamp != expectedVersion)
             {
-                return new CasResult { Success = false, CurrentVersion = existing.Timestamp };
+                return new CasResult { Success = false, CurrentVersion = existing.Timestamp, Split = recovered };
             }
         }
         else
@@ -1035,15 +1102,15 @@ internal sealed partial class BPlusLeafGrain(
             // Key is absent, tombstoned, or pending - expectedVersion must be Zero.
             if (expectedVersion != HybridLogicalClock.Zero)
             {
-                return new CasResult { Success = false, CurrentVersion = HybridLogicalClock.Zero };
+                return new CasResult { Success = false, CurrentVersion = HybridLogicalClock.Zero, Split = recovered };
             }
         }
 
         // Version matches - delegate to the async write path.
-        return await SetIfVersionWriteAsync(key, value, routing);
+        return await SetIfVersionWriteAsync(key, value, recovered, routing);
     }
 
-    private async Task<CasResult> SetIfVersionWriteAsync(string key, byte[] value, WalRoutingStamp routing)
+    private async Task<CasResult> SetIfVersionWriteAsync(string key, byte[] value, SplitResult? recovered, WalRoutingStamp routing)
     {
         await AwaitReplayBarrierAsync();
         var splitResult = await SetCoreAsync(key, value, 0L, routing);
@@ -1053,7 +1120,7 @@ internal sealed partial class BPlusLeafGrain(
         {
             Success = true,
             CurrentVersion = newVersion,
-            Split = splitResult
+            Split = WithRecovered(recovered, splitResult)
         };
     }
 
@@ -1076,6 +1143,7 @@ internal sealed partial class BPlusLeafGrain(
         // ResolveReadOutcome reads that view through TxDecisionView, and fails
         // closed when the fan-out has no view at all (issue #3641).
         var result = new Dictionary<string, byte[]>(keys.Count);
+        Dictionary<GrainId, List<string>>? moved = null;
         foreach (var key in keys)
         {
             // Moved-away seal. See GetAsync for the rationale.
@@ -1122,7 +1190,20 @@ internal sealed partial class BPlusLeafGrain(
                 // Entries value (or a strictly-later saga's value).
             }
 
-            if (Cache.TryGetRow(key, out var lww) && !lww.IsTombstone && !lww.IsExpired(nowTicks))
+            if (!Cache.TryGetRow(key, out var lww))
+            {
+                if (TryResolveMovedReadTarget(key, out var movedTo))
+                {
+                    moved ??= [];
+                    if (!moved.TryGetValue(movedTo, out var movedKeys))
+                        moved[movedTo] = movedKeys = [];
+                    movedKeys.Add(key);
+                }
+
+                continue;
+            }
+
+            if (!lww.IsTombstone && !lww.IsExpired(nowTicks))
             {
                 // Migration-window shadow guard. See GetAsync for the
                 // full rationale: when the surfacing entry is a
@@ -1155,6 +1236,17 @@ internal sealed partial class BPlusLeafGrain(
 #endif
             }
         }
+
+        if (moved is not null)
+        {
+            foreach (var (movedTo, movedKeys) in moved)
+            {
+                // The predicate travels with the call, as it reached this one.
+                foreach (var (key, value) in await grainFactory.GetGrain<IBPlusLeafGrain>(movedTo).GetManyAsync(movedKeys))
+                    result[key] = value;
+            }
+        }
+
         return result;
     }
 

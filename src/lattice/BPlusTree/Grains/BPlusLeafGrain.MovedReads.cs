@@ -3,7 +3,8 @@ using Orleans.Lattice.Primitives;
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
-/// Where a read goes for a key a division has moved off this leaf (issue #6959).
+/// Where a call goes for a key a division has moved off this leaf (issues #6951 and
+/// #6959).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -24,6 +25,11 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// interleaved, so two neighbours forwarding to each other would each wait for the
 /// other. A forwarded read takes no mutation scope and no split gate, so it never
 /// waits for the division.
+/// </para>
+/// <para>
+/// A conditional write must be decided by the leaf that commits it, so it does wait: it
+/// finishes the division as any write does, and then goes whole to the leaf that covers
+/// the key.
 /// </para>
 /// </remarks>
 internal sealed partial class BPlusLeafGrain
@@ -59,6 +65,81 @@ internal sealed partial class BPlusLeafGrain
 
         target = sibling;
         return true;
+    }
+
+    /// <summary>The value of a key this leaf holds no row for.</summary>
+    private Task<byte[]?> GetMovedAsync(string key) =>
+        TryResolveMovedReadTarget(key, out var target)
+            ? grainFactory.GetGrain<IBPlusLeafGrain>(target).GetAsync(key)
+            : Task.FromResult<byte[]?>(null);
+
+    /// <summary>Whether a key this leaf holds no row for exists.</summary>
+    private Task<bool> ExistsMovedAsync(string key) =>
+        TryResolveMovedReadTarget(key, out var target)
+            ? grainFactory.GetGrain<IBPlusLeafGrain>(target).ExistsAsync(key)
+            : Task.FromResult(false);
+
+    /// <summary>
+    /// The versioned value of a key this leaf holds no row for, or <see langword="null"/>
+    /// when its absence here is final. The routing stamps are dropped: they describe the
+    /// leaf that answered, not this one, which is the leaf the caller would send its next
+    /// optimistic read to.
+    /// </summary>
+    private async Task<VersionedValue?> GetMovedWithVersionAsync(string key) =>
+        TryResolveMovedReadTarget(key, out var target)
+            ? await grainFactory.GetGrain<IBPlusLeafGrain>(target).GetWithVersionAsync(key)
+                with { LeafRoutingEpoch = default, LeafRoutingGeneration = 0 }
+            : null;
+
+    /// <summary>
+    /// Whether another leaf may be the one to decide a conditional write of
+    /// <paramref name="key"/>: a division is in flight here, or the key is past this leaf's
+    /// range. Never true for a key below the range, which keeps going left as a plain set.
+    /// </summary>
+    private bool MayBeDecidedElsewhere(string key) => HasInterruptedSplit || IsPastRange(key);
+
+    private bool IsPastRange(string key) =>
+        state.State.HighKeyExclusive is { } high && string.CompareOrdinal(key, high) >= 0;
+
+    /// <summary>
+    /// Finishes any division in flight and returns the leaf that decides a conditional
+    /// write of <paramref name="key"/>, or <see langword="null"/> when it is this one. The
+    /// mutation scope covers the wait only, as the write that follows opens its own.
+    /// </summary>
+    private async Task<(SplitResult? Recovered, GrainId? Decider)> ResolveConditionalWriteLeafAsync(string key)
+    {
+        SplitResult? recovered = null;
+        using (EnterMutationScope())
+        {
+            do
+            {
+                if (NeedsSplitRecovery)
+                {
+                    recovered = SplitResult.Combine(recovered, await RecoverSplitForWriteAsync());
+                }
+            }
+            while (HasInterruptedSplit);
+        }
+
+        return IsPastRange(key) && TryResolveSpanForwardTarget(key, out var target, out _)
+            ? (recovered, target)
+            : (recovered, null);
+    }
+
+    /// <summary>
+    /// Adds the division a conditional write waited for to what its commit returned, unless
+    /// the commit already hands the same division back as still unlinked.
+    /// </summary>
+    private static SplitResult? WithRecovered(SplitResult? recovered, SplitResult? committed)
+    {
+        if (recovered is not null
+            && (committed?.NewSiblingId == recovered.NewSiblingId
+                || committed?.Additional?.Any(s => s.NewSiblingId == recovered.NewSiblingId) == true))
+        {
+            return committed;
+        }
+
+        return SplitResult.Combine(recovered, committed);
     }
 
     /// <summary>
