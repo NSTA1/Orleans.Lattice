@@ -17,7 +17,7 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// </summary>
 [TestFixture]
 [Category("Integration")]
-public sealed class BoundedWalkDuringDivisionIntegrationTests
+public sealed partial class BoundedWalkDuringDivisionIntegrationTests
 {
     private const int LeafKeys = 8;
     private const string UnboundedPages = "divide-unbounded-pages";
@@ -122,12 +122,15 @@ public sealed class BoundedWalkDuringDivisionIntegrationTests
         Assert.That(await PresentAsync(tree, inRange), Is.Empty, "acknowledged, yet older keys are alive");
     }
 
-    /// <summary>Overfills the second leaf of the tree and returns once its division is held.</summary>
-    private static async Task<Task> DivideAsync(ILattice tree, byte[]? value = null, bool partWay = false)
+    /// <summary>
+    /// Overfills the leaf that holds <paramref name="at"/>, by default the second one, and
+    /// returns once its division is held.
+    /// </summary>
+    private static async Task<Task> DivideAsync(ILattice tree, byte[]? value = null, bool partWay = false, string at = "k-004")
     {
         DivisionHook.HoldDivision(partWay);
         var batch = Enumerable.Range(0, LeafKeys)
-            .Select(i => KeyValuePair.Create($"k-004-{i}", value ?? [2]))
+            .Select(i => KeyValuePair.Create($"{at}-{i}", value ?? [2]))
             .ToList();
         var write = tree.SetManyAsync(batch);
         await DivisionHook.DivisionHeld.WaitAsync(Limit);
@@ -192,6 +195,10 @@ public sealed class BoundedWalkDuringDivisionIntegrationTests
         private static string? _walkMethod;
         private static int _armed;
         private static GrainId _donor;
+        private static TaskCompletionSource _readHeld = New();
+        private static TaskCompletionSource _releaseRead = New();
+        private static bool _holdReadOfDonor;
+        private static bool _olderLeaves;
 
         public static List<string> MovedKeys { get; } = [];
 
@@ -212,6 +219,19 @@ public sealed class BoundedWalkDuringDivisionIntegrationTests
 
         public static void ReleaseDivision() => _releaseDivision.TrySetResult();
 
+        public static Task ReadHeld => _readHeld.Task;
+
+        /// <summary>Holds the shard root's next key read of the dividing leaf.</summary>
+        public static void HoldReadOfDividingLeaf() => _holdReadOfDonor = true;
+
+        public static void ReleaseRead() => _releaseRead.TrySetResult();
+
+        /// <summary>
+        /// Makes every leaf answer as v10.6.0 does: for its own rows only, and without saying
+        /// that it is dividing.
+        /// </summary>
+        public static void AnswerAsOlderLeaves() => _olderLeaves = true;
+
         public static void ReleaseWalk() => _releaseWalk.TrySetResult();
 
         public static void Disarm()
@@ -225,6 +245,11 @@ public sealed class BoundedWalkDuringDivisionIntegrationTests
             _walkHeld = New();
             _releaseWalk = New();
             _donor = default;
+            _holdReadOfDonor = false;
+            _olderLeaves = false;
+            _releaseRead.TrySetResult();
+            _readHeld = New();
+            _releaseRead = New();
             MovedKeys.Clear();
         }
 
@@ -236,6 +261,22 @@ public sealed class BoundedWalkDuringDivisionIntegrationTests
                 _walker = null;
                 _walkHeld.TrySetResult();
                 await _releaseWalk.Task;
+            }
+
+            if (_holdReadOfDonor
+                && caller is ShardRootGrain
+                && context.TargetId == _donor
+                && context.MethodName == nameof(IBPlusLeafGrain.GetKeysAsync))
+            {
+                _holdReadOfDonor = false;
+                _readHeld.TrySetResult();
+                await _releaseRead.Task;
+            }
+
+            if (_olderLeaves && caller is BPlusLeafGrain && context.MethodName == nameof(IBPlusLeafGrain.GetKeysAsync))
+            {
+                context.Result = new List<string>();
+                return;
             }
 
             if (caller is BPlusLeafGrain && Volatile.Read(ref _armed) != 0)
@@ -270,6 +311,15 @@ public sealed class BoundedWalkDuringDivisionIntegrationTests
             }
 
             await context.Invoke();
+            if (_olderLeaves)
+            {
+                context.Result = context.Result switch
+                {
+                    LeafPrevChainLink link => new LeafPrevChainLink { KeyRange = link.KeyRange, PrevSibling = link.PrevSibling },
+                    LeafCountPage page => page with { Link = page.Link with { Dividing = false } },
+                    _ => context.Result,
+                };
+            }
         }
 
         private static async Task HoldAsync()
@@ -296,6 +346,7 @@ public sealed class BoundedWalkDuringDivisionIntegrationTests
                 options.MaxLeavesPerScanPage = 1000;
                 options.LeafHydrationResidentBytes = 64 * 1024;
             });
+            ConfigureScanTrees(siloBuilder);
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddOutgoingGrainCallFilter<DivisionHook>();
         }

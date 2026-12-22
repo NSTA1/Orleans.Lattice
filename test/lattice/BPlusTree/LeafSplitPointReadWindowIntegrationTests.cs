@@ -141,7 +141,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
     }
 
     private static readonly string[] Purposes = [
-        "read", "conditional", "raw", "crdt-overfill", "crdt-Counter", "crdt-Set", "crdt-CounterBatch", "crdt-late-Counter", "crdt-late-Set", "crdt-late-CounterBatch", "crdt-lost-Counter", "crdt-lost-Set", "crdt-lost-CounterBatch",
+        "read", "conditional", "raw", "range", "range-middle", "crdt-overfill", "crdt-Counter", "crdt-Set", "crdt-CounterBatch", "crdt-late-Counter", "crdt-late-Set", "crdt-late-CounterBatch", "crdt-lost-Counter", "crdt-lost-Set", "crdt-lost-CounterBatch",
         "direct", "deleted", "cas-get-or-set", "cas-create-only", "cas-expected-version", "resize", "resize-old-leaf", "resize-old-leaf-stuck", "split-old-leaf"];
 
     private static string TreeName(string purpose, SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)

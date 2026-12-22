@@ -17,4 +17,16 @@ internal readonly record struct LeafChainLink
 
     /// <summary>The leaf's right sibling, as <see cref="IBPlusLeafGrain.GetNextSiblingAsync"/> returns it.</summary>
     [Id(1)] public GrainId? NextSibling { get; init; }
+
+    /// <summary>
+    /// Whether the leaf was dividing when it gave the count or keys this link came with, and
+    /// so answered for the whole range it declares, the half on <see cref="NextSibling"/>
+    /// included (#6966). Set only by <see cref="IBPlusLeafGrain.CountAndNextSiblingAsync"/> and
+    /// <see cref="IBPlusLeafGrain.GetKeysAndNextSiblingAsync"/>; <see langword="false"/> from an
+    /// older build.
+    /// </summary>
+    [Id(2)] public bool Dividing { get; init; }
+
+    /// <summary>Whether that answer already reached the end of the chain.</summary>
+    public bool AnsweredToTheEnd => Dividing && KeyRange.HighKeyExclusive is null;
 }
