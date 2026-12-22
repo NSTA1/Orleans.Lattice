@@ -1243,7 +1243,7 @@ internal sealed class TreeSnapshotGrain(
                     if (sourceMap.Resolve(entry.Key) == shardIndex) entries.Add(entry);
                 }
             }
-            if (!walk.MoveNext(page.Link)) break;
+            if (!await walk.MoveNextAsync(page.Link)) break;
         }
 
         if (offline)

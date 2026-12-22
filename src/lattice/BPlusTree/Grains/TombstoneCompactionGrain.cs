@@ -1371,7 +1371,7 @@ internal sealed class TombstoneCompactionGrain(
 
                 RowlessLeaves.Release(physicalTreeId, leafId);
 
-                if (!walk.MoveNext(page.Link)) break;
+                if (!await walk.MoveNextAsync(page.Link)) break;
             }
 
             // Cursor semantics:

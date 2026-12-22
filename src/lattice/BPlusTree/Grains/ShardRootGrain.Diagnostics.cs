@@ -298,7 +298,7 @@ internal sealed partial class ShardRootGrain
                     link = page.Link;
                 }
 
-                if (!walk.MoveNext(link)) break;
+                if (!await walk.MoveNextAsync(link)) break;
 
                 // Bankable checkpoint (issue 2807): the counts cover exactly
                 // the leaves up to this boundary and the next batch resumes at
@@ -511,7 +511,7 @@ internal sealed partial class ShardRootGrain
             usage = Add(usage, await ReadLeafUsageAsync(
                 walk.CurrentLeafId!.Value.GetGuidKey(), page.Stats, cancellationToken));
 
-            if (!walk.MoveNext(page.Link)) break;
+            if (!await walk.MoveNextAsync(page.Link)) break;
 
             // Bankable checkpoint (issue 2807). A banked page always carries a
             // resume key, which is exactly what keeps the caller's re-anchor

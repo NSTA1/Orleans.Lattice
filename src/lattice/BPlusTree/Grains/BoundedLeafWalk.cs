@@ -32,6 +32,14 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// same rule the bounded range-delete and page-fill walks follow.
 /// </para>
 /// <para>
+/// <b>Never stop on a leaf that is dividing (#6968).</b> A division moves rows to a
+/// new sibling before the old leaf narrows its high bound, so until then that bound
+/// lies past the sibling and a pass resumed there would skip the moved rows. The
+/// sibling declares its own low bound before the old leaf links it, so a walk about
+/// to stop asks the next leaf where it begins and goes on to it when that is below
+/// the bound. The question costs one call per stop.
+/// </para>
+/// <para>
 /// <b>Forward progress.</b> A pass always visits at least one leaf before it
 /// can yield, and the resume key it emits lies strictly beyond the leaf it
 /// yielded on, so a resumed walk can never re-derive the position it started
@@ -212,16 +220,16 @@ internal sealed class BoundedLeafWalk
         // caller already read CurrentLeaf, which every call site does, so a
         // leaf costs one resolution per visit.
         var link = await CurrentLeaf.GetKeyRangeAndNextSiblingAsync();
-        return Advance(link);
+        return await AdvanceAsync(link);
     }
 
     /// <summary>
-    /// <see cref="MoveNextAsync"/> for a caller that already holds the current
+    /// <see cref="MoveNextAsync()"/> for a caller that already holds the current
     /// leaf's <paramref name="link"/>, read in the same leaf turn as the payload
     /// it processed (for example
     /// <see cref="IBPlusLeafGrain.GetDeltaSinceAndNextSiblingAsync"/> or
     /// <see cref="IBPlusLeafGrain.GetLiveRawEntriesAndNextSiblingAsync"/>), so
-    /// advancing past the leaf costs no further grain call.
+    /// advancing past the leaf costs no further grain call unless the pass stops there.
     /// <para>
     /// The link is read after the payload in the same turn, so it describes the
     /// leaf the payload came from: a split that lands afterwards moves keys the
@@ -232,13 +240,10 @@ internal sealed class BoundedLeafWalk
     /// usable high bound - the walk keeps going rather than yield there.
     /// </para>
     /// </summary>
-    internal bool MoveNext(LeafChainLink link)
-    {
-        if (_leafId is null) return false;
-        return Advance(link);
-    }
+    internal ValueTask<bool> MoveNextAsync(LeafChainLink link) =>
+        _leafId is null ? new(false) : AdvanceAsync(link);
 
-    private bool Advance(LeafChainLink link)
+    private async ValueTask<bool> AdvanceAsync(LeafChainLink link)
     {
         _budget.RecordLeafVisited();
         var next = link.NextSibling;
@@ -267,7 +272,9 @@ internal sealed class BoundedLeafWalk
         // no page for a caller to derive a continuation from, so the
         // forward-progress rule the page fills need does not apply; the resume
         // key below is what guarantees progress instead.
-        if (_budget.ShouldYield() && BankableResumeKey is { } high)
+        if (_budget.ShouldYield()
+            && BankableResumeKey is { } high
+            && await CanStopBeforeAsync(_grainFactory, next.Value, high))
         {
             _leafId = null;
             _leaf = null;
@@ -279,6 +286,30 @@ internal sealed class BoundedLeafWalk
         _leafId = next;
         _leaf = null;
         return true;
+    }
+
+    /// <summary>
+    /// Whether a walk that has finished with a leaf may stop there and resume at that
+    /// leaf's high bound, <paramref name="high"/>: true unless <paramref name="next"/>,
+    /// the leaf it links, begins below it, which means that the leaf is dividing and
+    /// that a resumed walk would skip the rows already moved (#6968).
+    /// </summary>
+    internal static async Task<bool> CanStopBeforeAsync(IGrainFactory grainFactory, GrainId next, string high)
+    {
+        LeafChainLink link;
+        try
+        {
+            link = await grainFactory.GetGrain<IBPlusLeafGrain>(next).GetKeyRangeAndNextSiblingAsync();
+        }
+        catch (LeafStateRowLostException)
+        {
+            // It cannot say where it begins. Going on to it gives the fault to the
+            // caller, which already handles a leaf it cannot visit.
+            return false;
+        }
+
+        // A leaf with no low bound predates them. A dividing leaf's sibling is born with one.
+        return link.KeyRange.LowKeyInclusive is not { } low || string.CompareOrdinal(low, high) >= 0;
     }
 
     /// <summary>

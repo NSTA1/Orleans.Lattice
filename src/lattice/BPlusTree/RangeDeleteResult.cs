@@ -9,7 +9,9 @@ namespace Orleans.Lattice;
 /// has observed at least one key whose ordinal comparison is
 /// <c>&gt;= endExclusive</c> - i.e. all subsequent leaves in the chain
 /// are guaranteed to lie strictly beyond the delete range and do not need
-/// to be walked.
+/// to be walked. A leaf that is dividing at a key inside the range reports
+/// <c>false</c> whatever keys it holds, because rows it has already moved are on
+/// the next leaf.
 /// </para>
 /// <para>
 /// The shard-root coordinator uses <see cref="PastRange"/> to
