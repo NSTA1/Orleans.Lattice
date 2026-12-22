@@ -126,10 +126,11 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
     }
 
     [Test]
-    public async Task Sequential_range_deletes_share_closes_and_leave_every_marker_closed()
+    public async Task Sequential_range_deletes_leave_every_marker_closed_over_its_own_range()
     {
-        // #6940: a delete returns before its intent closes, and the fence closes the
-        // intents of a run of deletes together, on its own timer and with no reminder tick.
+        // #6940: a delete returns before its intent closes, and the fence closes it on its
+        // own timer, with no reminder tick. How many deletes share a close depends on how
+        // fast they follow each other, so the unit fixture asserts that on a manual clock.
         const string Name = "rd-fence-coalesced";
         const int Deletes = 6;
         var tree = await NewTreeAsync(Name);
@@ -154,8 +155,7 @@ public sealed class TreeRangeDeleteFenceIntegrationTests
         }
 
         var generation = await RoutingGenerationSlots.ReadAsync(Storage, Name, 0, WalRoutingInitiator.TreeRangeDelete);
-        Assert.That(generation.Generation, Is.InRange(2, Deletes),
-            "the deletes shared closes: fewer than one re-claim per delete raised the generation above the first");
+        Assert.That(generation.Generation, Is.GreaterThanOrEqualTo(2), "a close re-claimed above the generation the deletes were handed");
         Assert.That(await tree.CountAsync(), Is.EqualTo(26 - Deletes));
     }
 
