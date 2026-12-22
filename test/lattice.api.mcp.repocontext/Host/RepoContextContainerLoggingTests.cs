@@ -55,6 +55,26 @@ public sealed class RepoContextContainerLoggingTests
     }
 
     [Test]
+    public void ConfigureContainerLogging_quietens_the_wal_gc_floor_holder_repair_progress_lines()
+    {
+        using var services = BuildContainerLogging();
+        var factory = ContainerLoggerFactory(services);
+
+        var repair = factory.CreateLogger(LatticeWalGcScheduler.FloorHolderRepairLogCategory);
+        var scheduler = factory.CreateLogger<LatticeWalGcScheduler>();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(repair.IsEnabled(LogLevel.Information), Is.False,
+                "the per-sweep and per-leaf floor-holder repair lines must be filtered out of the container log");
+            Assert.That(repair.IsEnabled(LogLevel.Warning), Is.True,
+                "warnings on the repair category must still reach the container log");
+            Assert.That(scheduler.IsEnabled(LogLevel.Information), Is.True,
+                "the repair episode start and end lines stay on the scheduler's own category at Information");
+        });
+    }
+
+    [Test]
     public void ConfigureContainerLogging_quietens_polly_success_lines_and_keeps_its_retries()
     {
         using var services = BuildContainerLogging();
