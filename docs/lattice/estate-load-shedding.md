@@ -53,7 +53,7 @@ A consumer keeps one deferral stamp per pending item, set by the gate at the ite
 |---|---|---|
 | WAL GC pass | The whole pass when the grain-state (census) target sheds: the tree keeps its due time. Only the partitions of a shedding WAL target otherwise: each keeps its trim floor exactly as a failed head read does, is never proven empty, and the tree's interval does not relax. A deferred tree resumes at a jittered point in the recovery window. | An explicit `ILatticeWalGc.RunOnceAsync` caller. Holds are passive and stay in force: the deleted-tree hold ([#3930](https://github.com/NSTA1/Orleans.Lattice/issues/3930)), resize and undo retention, and a `never_checkpointed` pin is never driven or lifted on shedding's account. |
 | GC reactivation drives and the orphan-pin sweep | Reactivation drives are one item over every target they touch, run one at a time while any of them sheds, and run under the pass's own token when the pass is overdue. The coordinated orphan-pin sweep asks for its own census admission and keeps its demand pending while deferred. | The orphan-pin sweep run inside an admitted pass. |
-| Leaf coverage-lag drives | Every timer drive arm, treated exactly as a yield to queued replays ([#5851](https://github.com/NSTA1/Orleans.Lattice/issues/5851)): no permit, no storage call, the owed catch-up stays owed and its residency hold renews. Targets are the WAL accounts of the partitions the drive would read (only the owed ones for a capped catch-up, [#5941](https://github.com/NSTA1/Orleans.Lattice/issues/5941)) and the grain-state account. | Deactivation checkpoint persist, coverage capture and pin publish; activation replays; the bank step. |
+| Leaf coverage-lag drives | Every timer drive arm, treated exactly as a yield to queued replays ([#5851](https://github.com/NSTA1/Orleans.Lattice/issues/5851)): no permit, no storage call, the owed catch-up stays owed and its residency hold renews. The leaf itself is held resident from the first deferral until the drive runs or stops being owed, so it is not idle-collected with the debt left to the read that next activates it ([#6913](https://github.com/NSTA1/Orleans.Lattice/issues/6913)); the hold shares the activation's keep-alive with the catch-up's, stops renewing once it has stood for the maximum deferral (so residency ends at most that plus ten minutes after the deferral), and the resident leaf working set still deactivates a held leaf. Targets are the WAL accounts of the partitions the drive would read (only the owed ones for a capped catch-up, [#5941](https://github.com/NSTA1/Orleans.Lattice/issues/5941)) and the grain-state account. | Deactivation checkpoint persist, coverage capture and pin publish; activation replays; the bank step. |
 | Replay-gate GC share | While any target sheds, starvation drives share a single slot (the sweep's reserved slot); the replay storage-pressure governor's withheld permits always come out of the GC share before the foreground half ([#6914](https://github.com/NSTA1/Orleans.Lattice/issues/6914)). | The foreground share; at least one permit always circulates. |
 | Storage-usage polls | The WAL scan of each shedding target, and the deep poll's shard fan-out while the grain-state target sheds. The last figures are served, flagged `Stale` with their age in `OldestMeasuredAtUtc`. | `ILatticeAdmin.RefreshStorageUsageAsync`, `ILatticeAdmin.GetTotalStorageUsageAsync` and `ILattice.GetStorageUsageAsync`. |
 | Tombstone compaction and empty-leaf reclaim | The tick of a reminder-, ratio- or size-triggered pass, and a completed shard's empty-leaf reclaim (as its own item). | An operator-triggered compaction pass. |
@@ -101,3 +101,21 @@ Every row is mapped to its production seam and detector test in [WalGcStarvation
 ## Evidence
 
 <!-- I: fill from E1 (#6917) Phase B once merged: enabled vs disabled ABBA/BAAB, the longer-than-15-minute run, the single-account variant. -->
+
+### A deferred drive must not leave its debt to the next read
+
+The first measurement of shedding ([#6917](https://github.com/NSTA1/Orleans.Lattice/issues/6917)) found that a leaf whose stall drive was deferred could be idle-collected still owing it, and the read that next activated it replayed the whole debt. With a 100k-key tree read at 8 point reads/s, a 60-second collection age, and the 24-tree estate spread over four WAL accounts on the local two-silo rig, those reactivations owed about 40,000 offsets each and replayed in a median of 33-35 seconds. Deferral had not saved the work; it had moved it onto the foreground path and let it grow. Holding the leaf resident while its drive is deferred ([#6913](https://github.com/NSTA1/Orleans.Lattice/issues/6913)) removes that. Measured in ABBA order with shedding on in every arm:
+
+| Per arm | Before (first / last) | Held resident (middle two) |
+|---|---|---|
+| Leaves idle-collected owing a deferred drive | 522 / ~180 | 0 / 0 |
+| Reactivations after such a collection: replay p50 | 35.3 / 32.5 s | none |
+| Reactivations after a deferred drive that ran: replay p50 | 2 / 2 ms | 1 / 2 ms |
+| Foreground reads completed | 390 / 1,169 | 2,883 / 3,174 |
+| Foreground read p99 | 51.7 / 79.8 s | 45.4 / 56.4 s |
+| Foreground reads failed | 127 / 50 | 14 / 23 |
+| Leaf activations failed | 1,592 / 784 | 133 / 246 |
+| Resident leaf bytes, mean over both silos | 4.0 / 10.7 MiB | 17.9 / 18.7 MiB |
+| Silo working set, mean over both silos | 1,555 / 1,540 MiB | 1,533 / 1,542 MiB |
+
+The host was shared, so absolute throughput drifted across the run, but every pairing favours the held arms. The worst single read in one held arm (257 s) coincided with two grain-state stall episodes that the other held arm did not see. The cost is memory: more leaves stay resident, here 8-15 MiB more against a residency budget of 576 MiB per silo, with no measurable change to the silos' working set. A 60-second collection age exaggerates cold activations, so these figures show the mechanism rather than a production-sized gain.
