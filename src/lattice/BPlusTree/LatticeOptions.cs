@@ -271,9 +271,10 @@ public class LatticeOptions
     public long MaxLeafBytes { get; set; } = DefaultMaxLeafBytes;
 
     /// <summary>
-    /// Whether a point write that leaves a leaf over capacity (<c>MaxLeafKeys</c>
-    /// or <see cref="MaxLeafBytes"/>) under concurrent load is acknowledged before
-    /// the leaf divides (default <see langword="true"/>; issue #5847).
+    /// Whether a batch write, or a point write under concurrent load, that leaves a
+    /// leaf over capacity (<c>MaxLeafKeys</c> or <see cref="MaxLeafBytes"/>) is
+    /// acknowledged before the leaf divides (default <see langword="true"/>; issues
+    /// #5847 and #6942).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -282,23 +283,29 @@ public class LatticeOptions
     /// hand-off marker, transfers the upper half of the rows and closes the
     /// marker - several storage round trips. Run inline, all of them land on the
     /// latency of the one write that happened to tip the leaf over, which is
-    /// what lifts insert p99 on a growing tree.
+    /// what lifts write p99 on a growing tree.
     /// </para>
     /// <para>
-    /// When <see langword="true"/>, a point write that does so offers the
-    /// division to its shard root; a batch write still divides inline, since a
-    /// pending division holds serial operations off and a batch write never did.
-    /// If the shard root has
-    /// another write in flight it takes the
-    /// division, and the write is acknowledged at once; the shard root then has
-    /// the leaf divide and links the new sibling, exactly as it links a division
-    /// a write returns. Every serial operation on that shard root - reads, scans,
-    /// counts, statistics and every topology change - waits for the pending
-    /// division as it waited for the write that divided inline, so nothing a
-    /// client observes through the tree changes. A lone writer, or a write while
-    /// a serial operation or a deactivation is in progress, still divides inline.
+    /// When <see langword="true"/>, such a write offers the division to its shard
+    /// root, which takes a batch write's always and a point write's only while it
+    /// has another write in flight. The write is acknowledged at once; the shard
+    /// root then has the leaf divide and links the new sibling, exactly as it links
+    /// a division a write returns. Every serial operation on that shard root -
+    /// reads, scans, counts, statistics and every topology change - waits for a
+    /// division the shard root is running, as it waited for a point write that
+    /// divided inline, so no such operation sees that division half-done. It does
+    /// not wait for a batch write that divides inline (#6951). That wait is bounded
+    /// (issue #6942): the shard root lets a waiting serial operation run between
+    /// divisions, and holds only a few divisions at a time.
+    /// </para>
+    /// <para>
+    /// A write still divides inline when it is a lone point writer, while a serial
+    /// operation or a deactivation is in progress, while the shard root holds as
+    /// many divisions as it will, or when it finds its leaf at twice either
+    /// capacity bound. Merges and typed CRDT writes always do: the shard root runs
+    /// both as serial operations, during which it takes no division.
     /// One division is in flight per leaf at a time; further over-capacity writes
-    /// while it runs return at once. A division that declines to start (commits
+    /// while it is pending return at once, short of that twice-capacity bound. A division that declines to start (commits
     /// admitted before the heads did not drain, or another turn holds the split
     /// gate) or that the shard root loses is re-requested by the leaf after a
     /// short back-off, and a leaf that activates with a division it had not

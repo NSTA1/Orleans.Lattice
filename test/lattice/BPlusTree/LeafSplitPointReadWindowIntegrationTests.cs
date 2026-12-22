@@ -14,12 +14,14 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// Key-addressed operations on keys a leaf division moves, issued while that
 /// division is held part-way through (issue #5847).
 /// <para>
-/// Asynchronous completion takes a division off the write that made it due only
-/// under concurrent load, when the shard root has another write in flight; every
-/// asynchronous case therefore holds a companion write in flight on the shard root
-/// while the triggering write runs, and
+/// Asynchronous completion takes a division off the point write that made it due
+/// only under concurrent load, when the shard root has another write in flight;
+/// every asynchronous case a point write triggers therefore holds a companion write
+/// in flight on the shard root while the triggering write runs, and
 /// <see cref="A_lone_writer_divides_inline_with_asynchronous_completion_on"/> pins
-/// that without one the write still carries its division.
+/// that without one the write still carries its division. A batch write's division
+/// is taken even from a lone writer (issue #6942), so the batch-triggered cases run
+/// with no companion.
 /// </para>
 /// <para>
 /// A division hands the upper half of the donor's rows to a new sibling and
@@ -133,8 +135,8 @@ public sealed class LeafSplitPointReadWindowIntegrationTests
 
     private static readonly string[] Purposes = ["read", "conditional"];
 
-    private static string TreeName(string purpose, SplitReadWindow window, Division division, bool asyncCompletion)
-        => $"split-window-{purpose}-{window}-{division}-{(asyncCompletion ? "async" : "inline")}".ToLowerInvariant();
+    private static string TreeName(string purpose, SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)
+        => $"split-window-{purpose}-{window}-{division}-{(asyncCompletion ? "async" : "inline")}{(batchTrigger ? "-batch" : "")}".ToLowerInvariant();
 
     /// <summary>
     /// The key of the companion write an asynchronous case holds in flight. It
@@ -156,10 +158,16 @@ public sealed class LeafSplitPointReadWindowIntegrationTests
     [TestCase(SplitReadWindow.Link, Division.Later, true)]
     [TestCase(SplitReadWindow.DivisionCall, Division.First, true)]
     [TestCase(SplitReadWindow.DivisionCall, Division.Later, true)]
+    [TestCase(SplitReadWindow.Transfer, Division.First, true, true)]
+    [TestCase(SplitReadWindow.Transfer, Division.Later, true, true)]
+    [TestCase(SplitReadWindow.Link, Division.First, true, true)]
+    [TestCase(SplitReadWindow.Link, Division.Later, true, true)]
+    [TestCase(SplitReadWindow.DivisionCall, Division.First, true, true)]
+    [TestCase(SplitReadWindow.DivisionCall, Division.Later, true, true)]
     public async Task Point_reads_while_a_division_is_held_return_every_acknowledged_value(
-        SplitReadWindow window, Division division, bool asyncCompletion)
+        SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)
     {
-        var held = await HoldDivisionAsync("read", window, division, asyncCompletion);
+        var held = await HoldDivisionAsync("read", window, division, asyncCompletion, batchTrigger);
         var lattice = held.Lattice;
 
         var acknowledged = Enumerable.Range(0, held.AcknowledgedCount).ToList();
@@ -207,10 +215,13 @@ public sealed class LeafSplitPointReadWindowIntegrationTests
     [TestCase(SplitReadWindow.Link, Division.Later, true)]
     [TestCase(SplitReadWindow.DivisionCall, Division.First, true)]
     [TestCase(SplitReadWindow.DivisionCall, Division.Later, true)]
+    [TestCase(SplitReadWindow.Transfer, Division.Later, true, true)]
+    [TestCase(SplitReadWindow.Link, Division.Later, true, true)]
+    [TestCase(SplitReadWindow.DivisionCall, Division.First, true, true)]
     public async Task Conditional_writes_while_a_division_is_held_decide_against_the_moved_value(
-        SplitReadWindow window, Division division, bool asyncCompletion)
+        SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)
     {
-        var held = await HoldDivisionAsync("conditional", window, division, asyncCompletion);
+        var held = await HoldDivisionAsync("conditional", window, division, asyncCompletion, batchTrigger);
         var lattice = held.Lattice;
 
         // The two highest acknowledged keys: always in the moved upper half.
@@ -250,9 +261,9 @@ public sealed class LeafSplitPointReadWindowIntegrationTests
     /// it over. Returns once the division has reached the held call.
     /// </summary>
     private async Task<HeldDivision> HoldDivisionAsync(
-        string purpose, SplitReadWindow window, Division division, bool asyncCompletion)
+        string purpose, SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger)
     {
-        var treeName = TreeName(purpose, window, division, asyncCompletion);
+        var treeName = TreeName(purpose, window, division, asyncCompletion, batchTrigger);
         var registry = _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
         await registry.RegisterAsync(treeName, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = MaxLeafKeys });
         var lattice = _cluster.Client.GetGrain<ILattice>(treeName);
@@ -282,10 +293,11 @@ public sealed class LeafSplitPointReadWindowIntegrationTests
         var donor = (await RightmostLeafAsync(shard)).Id;
         var leavesBefore = (await ChainAsync(shard)).Count;
 
-        // Asynchronous completion defers a division only while the shard root has
-        // another write in flight, so hold one there for the triggering write.
+        // Asynchronous completion defers a point write's division only while the shard
+        // root has another write in flight, so hold one there for the triggering write.
+        // A lone batch write's is deferred, so it runs with no companion.
         Task? companion = null;
-        if (asyncCompletion)
+        if (asyncCompletion && !batchTrigger)
         {
             CompanionWriteHold.Arm();
             companion = lattice.SetAsync(CompanionKey, Encoding.UTF8.GetBytes("companion"));
@@ -301,7 +313,9 @@ public sealed class LeafSplitPointReadWindowIntegrationTests
         // asynchronously it is acknowledged first and the donor divides on a
         // turn of its own.
         var triggerIndex = written;
-        var trigger = lattice.SetAsync(Key(triggerIndex), Value(triggerIndex));
+        var trigger = batchTrigger
+            ? lattice.SetManyAsync([new(Key(triggerIndex), Value(triggerIndex))])
+            : lattice.SetAsync(Key(triggerIndex), Value(triggerIndex));
 
         var reached = await Task.WhenAny(ReadWindowHold.Entered, Task.Delay(HoldReachedTimeout)) == ReadWindowHold.Entered;
         Assert.That(reached, Is.True,

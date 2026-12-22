@@ -197,20 +197,22 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// shard root takes it, it returns <see langword="true"/> once the request is
     /// registered; the root then has the leaf divide
     /// (<see cref="IBPlusLeafGrain.CompleteRequestedDivisionAsync"/>) and links the
-    /// result exactly as it links a division a write returns. While the division
-    /// is pending every serial call on this shard root waits for it, as it waited
-    /// for the write that divided inline, so reads, scans, statistics and topology
-    /// operations observe the tree as they did. Idempotent: a request for a leaf
+    /// result exactly as it links a division a write returns. While a division
+    /// runs every serial call on this shard root waits for it, as it waited
+    /// for a point write that divided inline, so reads, scans, statistics and topology
+    /// operations observe the tree as they did; the shard root lets a waiting serial
+    /// call run before it starts another. Idempotent: a request for a leaf
     /// whose division is already pending is absorbed and returns
     /// <see langword="true"/>.
     /// <para>
-    /// A request a write makes (<paramref name="requestedByWrite"/>) is taken only
-    /// when the shard root has another write in flight, so that the division would
-    /// otherwise sit on a write's latency under concurrent load. Otherwise - a lone
-    /// writer, a serial turn in progress, or a deactivation pending - it returns
-    /// <see langword="false"/> and the write divides inline, as it always has.
-    /// A request with no write behind it (the leaf's re-request after a back-off,
-    /// or an activation that found an unfinished division) is always taken.
+    /// A request a write makes (<paramref name="requestedByWrite"/>) is declined -
+    /// it returns <see langword="false"/> and the write divides inline - for a lone
+    /// point writer, while a serial turn is in progress, and while a deactivation is
+    /// pending; a batch write's is otherwise taken even with no other write in
+    /// flight (issue #6942). Any request, including one with no write behind it (the
+    /// leaf's re-request after a back-off, or an activation that found an unfinished
+    /// division), is declined while the shard root already holds as many divisions
+    /// as it will; such a leaf re-requests after a back-off.
     /// </para>
     /// </summary>
     /// <remarks>
