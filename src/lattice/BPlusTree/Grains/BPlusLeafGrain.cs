@@ -2600,7 +2600,14 @@ internal sealed partial class BPlusLeafGrain(
         // removed from hydrated blocks earlier in this activation (#2841).
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         List<string>? keysToDelete = null;
-        var pastRange = Cache.HasKeyAtOrAboveWithoutHydrating(endExclusive);
+
+        // Keys past the range do not end the walk while a division that began inside
+        // it is moving rows, lowest first: the moved ones are on the new sibling,
+        // which the walk must still visit (#6968).
+        var dividingInRange = HasInterruptedSplit
+            && state.State.SplitKey is { } movingFrom
+            && string.CompareOrdinal(movingFrom, endExclusive) < 0;
+        var pastRange = !dividingInRange && Cache.HasKeyAtOrAboveWithoutHydrating(endExclusive);
 
         // #6963: rows of slots a split or fold moved away are tombstoned like any other - the
         // migration's last drain may still carry them across - but their owner counts them, so

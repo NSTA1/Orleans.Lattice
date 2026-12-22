@@ -31,6 +31,7 @@ public partial class ShardRootGrainCountWorkBoundTests
         public required ShardRootGrain Grain { get; init; }
         public required Func<int> LeafCountCalls { get; init; }
         public required int TotalKeys { get; init; }
+        public required IGrainFactory Factory { get; init; }
     }
 
     /// <summary>
@@ -149,6 +150,7 @@ public partial class ShardRootGrainCountWorkBoundTests
                 TestMutationObservers.NoObservers()),
             LeafCountCalls = () => Volatile.Read(ref countCalls),
             TotalKeys = leafCount * keysPerLeaf,
+            Factory = factory,
         };
     }
 
@@ -286,6 +288,26 @@ public partial class ShardRootGrainCountWorkBoundTests
         var h = CreateChain(leafCount: 40, keysPerLeaf: 2, maxLeavesPerBatch: 4, emptyLeaves: true);
 
         Assert.That(await h.Grain.AnyAsync(), Is.False);
+    }
+
+    [Test]
+    public async Task A_probe_that_would_stop_on_a_dividing_leaf_finds_the_keys_it_moved_to_its_sibling()
+    {
+        // Leaf 1 has moved its keys to a sibling and not narrowed its range yet (#6968).
+        var h = CreateChain(leafCount: 4, keysPerLeaf: 2, maxLeavesPerBatch: 2, emptyLeaves: true);
+        var siblingId = GrainId.Create("bplusleaf", "leaf1-right");
+        var sibling = LeafSubstituteCombinedCalls.CreateComposed();
+        sibling.CountAsync(null, null).Returns(1);
+        sibling.GetNextSiblingAsync().Returns(GrainId.Create("bplusleaf", "leaf2"));
+        sibling.Separate().GetKeyRangeAsync().Returns(new LeafKeyRange
+        {
+            LowKeyInclusive = "k001-001",
+            HighKeyExclusive = "k002-000",
+        });
+        h.Factory.GetGrain<IBPlusLeafGrain>(siblingId).Returns(sibling);
+        h.Factory.GetGrain<IBPlusLeafGrain>(GrainId.Create("bplusleaf", "leaf1")).GetNextSiblingAsync().Returns(siblingId);
+
+        Assert.That(await h.Grain.AnyAsync(), Is.True);
     }
 
     [Test]

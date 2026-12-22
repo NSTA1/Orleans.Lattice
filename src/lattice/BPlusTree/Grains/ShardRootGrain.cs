@@ -2507,22 +2507,22 @@ internal sealed partial class ShardRootGrain(
             // where the next leaf begins. When a leaf declares no high bound
             // there is no safe key to resume from, so the walk continues rather
             // than risk truncating - the same "only stop where you can resume"
-            // rule the read-path bound follows.
-            if (scan.Budget.ShouldYield())
-            {
-                var bounds = page.KeyRange;
-                if (bounds.HighKeyExclusive is { } high
-                    && string.CompareOrdinal(high, startInclusive) > 0
-                    && string.CompareOrdinal(high, endExclusive) < 0)
-                {
-                    resumeFrom = high;
-                    break;
-                }
-            }
-
+            // rule the read-path bound follows. A leaf that is dividing is not a
+            // stopping point either: its high bound still covers rows that have
+            // moved to the sibling it links (#6968).
             var nextSibling = page.NextSibling;
             if (nextSibling is null)
                 break;
+
+            if (scan.Budget.ShouldYield()
+                && page.KeyRange.HighKeyExclusive is { } high
+                && string.CompareOrdinal(high, startInclusive) > 0
+                && string.CompareOrdinal(high, endExclusive) < 0
+                && await BoundedLeafWalk.CanStopBeforeAsync(grainFactory, nextSibling.Value, high))
+            {
+                resumeFrom = high;
+                break;
+            }
 
             leafId = nextSibling.Value;
         }
@@ -2939,7 +2939,10 @@ internal sealed partial class ShardRootGrain(
                     scan,
                     new ShardAnyPage { Found = false, ResumeFromInclusive = boundary });
 
-                if (scan.Budget.ShouldYield())
+                // Not on a leaf that is dividing (#6968): the resumed probe would skip
+                // its new sibling, and could call a shard that holds keys empty.
+                if (scan.Budget.ShouldYield()
+                    && await BoundedLeafWalk.CanStopBeforeAsync(grainFactory, next.Value, boundary))
                 {
                     return new ShardAnyPage { Found = false, ResumeFromInclusive = boundary };
                 }

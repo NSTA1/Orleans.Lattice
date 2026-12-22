@@ -1036,7 +1036,7 @@ internal sealed class TreeShardConsolidationGrain(
                 {
                     var page = await walk.CurrentLeaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, vsc);
                     visit(page);
-                    if (!walk.MoveNext(page.Link)) break;
+                    if (!await walk.MoveNextAsync(page.Link)) break;
                 }
 
                 return walk.LeavesVisited;
@@ -1459,7 +1459,7 @@ internal sealed class TreeShardConsolidationGrain(
                         }
                     }
 
-                    if (!walk.MoveNext(page.Link)) break;
+                    if (!await walk.MoveNextAsync(page.Link)) break;
                 }
 
                 // Flush before the cursor is persisted, so the recorded

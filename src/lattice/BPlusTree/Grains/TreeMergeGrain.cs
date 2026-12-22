@@ -657,7 +657,7 @@ internal sealed class TreeMergeGrain(
                 await Task.WhenAll(tasks);
             }
 
-            if (!walk.MoveNext(page.Link)) break;
+            if (!await walk.MoveNextAsync(page.Link)) break;
         }
 
         return (walk.Completed, walk.ResumeFromInclusive);

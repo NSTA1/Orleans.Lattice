@@ -461,12 +461,12 @@ public class BoundedLeafWalkTests
 
     /// <summary>
     /// A caller that already read the leaf's chain link with its payload
-    /// advances through <see cref="BoundedLeafWalk.MoveNext"/> to exactly the
-    /// same positions as <see cref="BoundedLeafWalk.MoveNextAsync"/>, without a
-    /// further call to the leaf.
+    /// advances to exactly the same positions as one that lets the walk read it,
+    /// without a further call to the leaf. The one call is the question a pass puts to
+    /// the next leaf before it stops (#6968).
     /// </summary>
     [Test]
-    public async Task MoveNext_with_a_held_link_matches_MoveNextAsync_without_calling_the_leaf()
+    public async Task MoveNextAsync_with_a_held_link_calls_no_leaf_but_the_one_after_its_stop()
     {
         var (factory, shard, leafIds) = Chain(5);
         var walk = await BoundedLeafWalk.StartAsync(factory, shard, null, new LeafWalkBudget(2, null));
@@ -480,7 +480,7 @@ public class BoundedLeafWalkTests
                 KeyRange = await leaf.Separate().GetKeyRangeAsync(),
                 NextSibling = await leaf.GetNextSiblingAsync(),
             };
-            if (!walk.MoveNext(link)) break;
+            if (!await walk.MoveNextAsync(link)) break;
         }
 
         await Assert.MultipleAsync(async () =>
@@ -489,8 +489,11 @@ public class BoundedLeafWalkTests
             Assert.That(walk.Completed, Is.False);
             Assert.That(walk.ResumeFromInclusive, Is.EqualTo(Key(2)));
             Assert.That(walk.LeavesVisited, Is.EqualTo(2));
-            foreach (var id in leafIds)
-                await factory.GetGrain<IBPlusLeafGrain>(id).DidNotReceive().GetKeyRangeAndNextSiblingAsync();
+            for (var i = 0; i < leafIds.Length; i++)
+            {
+                await factory.GetGrain<IBPlusLeafGrain>(leafIds[i])
+                    .Received(i == 2 ? 1 : 0).GetKeyRangeAndNextSiblingAsync();
+            }
         });
     }
 
@@ -500,12 +503,12 @@ public class BoundedLeafWalkTests
     /// and keep going, never yield without a resume position.
     /// </summary>
     [Test]
-    public async Task MoveNext_with_a_default_key_range_does_not_yield()
+    public async Task MoveNextAsync_with_a_default_key_range_does_not_yield()
     {
         var (factory, shard, leafIds) = Chain(3);
         var walk = await BoundedLeafWalk.StartAsync(factory, shard, null, new LeafWalkBudget(1, null));
 
-        var advanced = walk.MoveNext(new LeafChainLink { NextSibling = leafIds[1] });
+        var advanced = await walk.MoveNextAsync(new LeafChainLink { NextSibling = leafIds[1] });
 
         Assert.Multiple(() =>
         {
@@ -517,14 +520,16 @@ public class BoundedLeafWalkTests
     }
 
     [Test]
-    public async Task MoveNext_on_a_leafless_walk_returns_false()
+    public async Task MoveNextAsync_on_a_leafless_walk_returns_false()
     {
         var (factory, shard, _) = Chain(0);
         var walk = await BoundedLeafWalk.StartAsync(factory, shard, null, new LeafWalkBudget(1, null));
 
+        var moved = await walk.MoveNextAsync(default);
+
         Assert.Multiple(() =>
         {
-            Assert.That(walk.MoveNext(default), Is.False);
+            Assert.That(moved, Is.False);
             Assert.That(walk.Completed, Is.True);
             Assert.That(walk.LeavesVisited, Is.Zero);
         });
@@ -549,5 +554,62 @@ public class BoundedLeafWalkTests
             Assert.That(walk.ResumeFromInclusive, Is.Null);
             Assert.That(walk.LeavesVisited, Is.Zero);
         });
+    }
+
+    /// <summary>
+    /// Leaf 1 is dividing (#6968): it links the sibling its upper rows moved to, but it
+    /// still declares the high bound it had before.
+    /// </summary>
+    private static (GrainId Sibling, IBPlusLeafGrain SiblingLeaf) Divide(IGrainFactory factory, GrainId[] leafIds)
+    {
+        var sibling = GrainId.Create("leaf", "leaf-1-right");
+        var siblingLeaf = LeafSubstituteCombinedCalls.CreateComposed();
+        factory.GetGrain<IBPlusLeafGrain>(sibling).Returns(siblingLeaf);
+        siblingLeaf.GetNextSiblingAsync().Returns(Task.FromResult<GrainId?>(leafIds[2]));
+        siblingLeaf.Separate().GetKeyRangeAsync().Returns(Task.FromResult(new LeafKeyRange
+        {
+            LowKeyInclusive = "k0001m",
+            HighKeyExclusive = Key(2),
+        }));
+        factory.GetGrain<IBPlusLeafGrain>(leafIds[1]).GetNextSiblingAsync().Returns(Task.FromResult<GrainId?>(sibling));
+        return (sibling, siblingLeaf);
+    }
+
+    [TestCase(null)]
+    [TestCase("k0001")]
+    [TestCase("k0001m")]
+    [TestCase("k0001z")]
+    public async Task A_pass_never_stops_between_a_dividing_leaf_and_its_new_sibling(string? resumeFrom)
+    {
+        var (factory, shard, leafIds) = Chain(4);
+        var (sibling, _) = Divide(factory, leafIds);
+
+        // The parent does not link the sibling yet, so every key of the old range
+        // resolves to the dividing leaf.
+        shard.GetLeafIdForKeyAsync("k0001m").Returns(Task.FromResult<GrainId?>(leafIds[1]));
+        shard.GetLeafIdForKeyAsync("k0001z").Returns(Task.FromResult<GrainId?>(leafIds[1]));
+
+        var (visited, _, resume, _) =
+            await RunPassAsync(factory, shard, resumeFrom, new LeafWalkBudget(resumeFrom is null ? 2 : 1, null));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(visited, Does.Contain(leafIds[1]).And.Contain(sibling));
+            Assert.That(resume, Is.EqualTo(Key(2)), "it stops after the sibling, whose bound is its own");
+        });
+    }
+
+    [Test]
+    public async Task A_pass_goes_on_to_a_next_leaf_that_has_lost_its_row_instead_of_stopping_before_it()
+    {
+        var (factory, shard, leafIds) = Chain(4);
+        var (sibling, siblingLeaf) = Divide(factory, leafIds);
+        siblingLeaf.Separate().GetKeyRangeAsync().Returns(
+            Task.FromException<LeafKeyRange>(new LeafStateRowLostException(sibling.ToString(), null, "test", null)));
+
+        var walk = await BoundedLeafWalk.StartAsync(factory, shard, Key(1), new LeafWalkBudget(1, null));
+
+        Assert.That(await walk.MoveNextAsync(), Is.True);
+        Assert.That(walk.CurrentLeafId, Is.EqualTo(sibling), "the caller meets the fault itself");
     }
 }

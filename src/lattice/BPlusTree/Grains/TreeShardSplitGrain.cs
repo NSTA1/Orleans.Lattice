@@ -1097,7 +1097,7 @@ internal sealed class TreeShardSplitGrain(
                         }
                     }
 
-                    if (!walk.MoveNext(page.Link)) break;
+                    if (!await walk.MoveNextAsync(page.Link)) break;
                 }
 
                 // Flush before returning, so the cursor this pass persists is
