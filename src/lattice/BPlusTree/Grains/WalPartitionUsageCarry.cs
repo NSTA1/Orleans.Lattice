@@ -22,7 +22,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <see cref="MaxCarryAge"/> after it was measured. Past that the partition is
 /// reported unavailable again and the report is partial, as before: a figure
 /// that old is no longer an estimate an operator would accept for a quota or
-/// a capacity decision.
+/// a capacity decision. A scan that estate load shedding deferred is the one
+/// exception (epic #6907): it was not refused or failed but deliberately not
+/// attempted, the gate bounds how long it can wait, and the report states the
+/// figure's age, so its last figure is carried whatever its age.
 /// </para>
 /// <para>
 /// <b>Identity.</b> A carried figure is only valid for the WAL it was measured
@@ -90,12 +93,19 @@ internal sealed class WalPartitionUsageCarry
     /// <param name="retained">The measured retained bytes, or <c>-1</c>.</param>
     /// <param name="physical">The measured physical bytes, or <c>-1</c>.</param>
     /// <param name="now">The sample time.</param>
+    /// <param name="scanDeferred">
+    /// Whether the scan was not attempted because estate load shedding deferred
+    /// it (epic #6907). A deferred partition carries its last figure whatever its
+    /// age: the gate bounds how long a scan can be deferred, and the report
+    /// states the figure's age, so the last measurement is served rather than
+    /// nothing. Identity still applies.
+    /// </param>
     /// <returns>
     /// The figures to report, and the time the carried figure was measured when
     /// one was used.
     /// </returns>
     internal (long Retained, long Physical, DateTimeOffset? CarriedFrom) Resolve(
-        int partition, string partitionIdentity, long retained, long physical, DateTimeOffset now)
+        int partition, string partitionIdentity, long retained, long physical, DateTimeOffset now, bool scanDeferred = false)
     {
         if (string.Equals(partitionIdentity, UnreadablePinIdentity, StringComparison.Ordinal))
         {
@@ -111,7 +121,7 @@ internal sealed class WalPartitionUsageCarry
         if (_last.TryGetValue(partition, out var previous))
         {
             if (string.Equals(previous.PartitionIdentity, partitionIdentity, StringComparison.Ordinal)
-                && now - previous.MeasuredAt <= MaxCarryAge)
+                && (scanDeferred || now - previous.MeasuredAt <= MaxCarryAge))
             {
                 return (previous.Retained, physical >= 0 ? physical : previous.Physical, previous.MeasuredAt);
             }

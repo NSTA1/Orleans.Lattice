@@ -13,11 +13,33 @@
 	  divided by the observed wall-clock, i.e. the average number of such
 	  operations in progress at once (Little's law), cluster-wide;
 	- cpu: mean and peak CPU% per container role while the producer ran.
+
+	The estate scenario (#6917) adds, when its lines are present:
+
+	- latency: the producer's read-/write-latency-final lines (per-call client
+	  latency of the main workload);
+	- estate: the estate build line, the probe's final quantiles per op and
+	  outcome (ok, all), its failures by class and its issued/shed totals;
+	- storage: [silo:storage] census windows merged across silos per
+	  account, table, operation and source (count, errors, calls >= 10 s,
+	  count-weighted p50, worst window p99 and max), cut to the estate's
+	  measured window when the producer bracketed it;
+	- counters: every [silo:metrics] counter matching -CounterPattern,
+	  summed across silos: its final total, and its growth inside the
+	  measured window ('measured'); a histogram (count) also carries the sum
+	  of its values inside the window ('measuredSum') and its run-wide 'max';
+	- census: the last [await-diag] census count per name, summed across silos;
+	- siloFaults: silo log lines naming an activation timeout, a WAL flush
+	  timeout or a saturation refusal, per kind.
 #>
 [CmdletBinding()]
 param(
 	[Parameter(Mandatory)] [string] $RunDir,
 	[double] $SteadyFromSec = 15,
+	# [silo:metrics] counter keys (BENCH_METRICS_DUMP_SEC) reported under
+	# 'counters', summed across silos: background maintenance and activation
+	# health for the estate scenario (#6917).
+	[string] $CounterPattern = 'estate\.|wal\.gc\.|storage\.usage|compaction|activation|replay\.permit|provider\.retry|provider\.phase2\.commit\.timeouts|snapshot|deactivation|starvation',
 	[string[]] $Instruments = @(
 		'set_many.duration', 'set_many.stage.duration',
 		'shard_root.set_many.local_apply.duration', 'shard_root.set_many.leaf_rpc.duration',
@@ -90,6 +112,13 @@ $instrumentRows = foreach ($r in ($rows.Values | Sort-Object instrument, phase))
 	}
 }
 
+function ConvertTo-MiB([string] $s) {
+	$m = [regex]::Match($s, '^([\d.]+)\s*([KMG]i?B)')
+	if (-not $m.Success) { return 0.0 }
+	$v = [double]$m.Groups[1].Value
+	switch -Regex ($m.Groups[2].Value) { '^K' { $v / 1024 } '^M' { $v } '^G' { $v * 1024 } }
+}
+
 $cpu = @()
 $statsPath = Join-Path $RunDir 'stats.csv'
 if (Test-Path $statsPath) {
@@ -101,10 +130,170 @@ if (Test-Path $statsPath) {
 			container = $g.Name
 			meanCpu = [Math]::Round(($values | Measure-Object -Average).Average, 1)
 			peakCpu = [Math]::Round(($values | Measure-Object -Maximum).Maximum, 1)
+			# docker stats memory, e.g. '812.4MiB' or '1.21GiB', in MiB.
+			meanMemMiB = [Math]::Round((($g.Group | ForEach-Object { ConvertTo-MiB $_.mem }) | Measure-Object -Average).Average, 0)
+			peakMemMiB = [Math]::Round((($g.Group | ForEach-Object { ConvertTo-MiB $_.mem }) | Measure-Object -Maximum).Maximum, 0)
 		}
 	}
 }
 
+$quantiles = 'count=([\d,]+) p50Ms=([\d.]+) p95Ms=([\d.]+) p99Ms=([\d.]+)(?: p999Ms=([\d.]+))? maxMs=([\d.]+)'
+function ConvertTo-Quantiles([System.Text.RegularExpressions.Match] $m, [int] $first) {
+	[pscustomobject]@{
+		count = [long]($m.Groups[$first].Value -replace ',', '')
+		p50Ms = [double]$m.Groups[$first + 1].Value
+		p95Ms = [double]$m.Groups[$first + 2].Value
+		p99Ms = [double]$m.Groups[$first + 3].Value
+		p999Ms = if ($m.Groups[$first + 4].Success) { [double]$m.Groups[$first + 4].Value } else { $null }
+		maxMs = [double]$m.Groups[$first + 5].Value
+	}
+}
+
+$latency = foreach ($line in $producer) {
+	$m = [regex]::Match($line, "\] (read|write)-latency-final window=(\w+) unit=(\w+) $quantiles")
+	if ($m.Success) {
+		$q = ConvertTo-Quantiles $m 4
+		$q | Add-Member -NotePropertyMembers @{ op = $m.Groups[1].Value; window = $m.Groups[2].Value; unit = $m.Groups[3].Value } -PassThru
+	}
+}
+
+$estate = $null
+$estateBuild = $producer | Where-Object { $_ -match '\] estate-build trees=' } | Select-Object -Last 1
+if ($estateBuild) {
+	$probe = foreach ($line in $producer) {
+		$m = [regex]::Match($line, "\] estate-probe-final op=(\w+) outcome=(\w+) window=(\w+) $quantiles")
+		if ($m.Success) {
+			$q = ConvertTo-Quantiles $m 4
+			$q | Add-Member -NotePropertyMembers @{ op = $m.Groups[1].Value; outcome = $m.Groups[2].Value; window = $m.Groups[3].Value } -PassThru
+		}
+	}
+	$failures = foreach ($line in $producer) {
+		$m = [regex]::Match($line, '\] estate-probe-failures op=(\w+) class=(\S+) count=(\d+)')
+		if ($m.Success) { [pscustomobject]@{ op = $m.Groups[1].Value; class = $m.Groups[2].Value; count = [long]$m.Groups[3].Value } }
+	}
+	$estate = [pscustomobject]@{
+		build = ($estateBuild -replace '^.*\] estate-build ', '')
+		probeSummary = (($producer | Where-Object { $_ -match '\] estate-probe-summary ' } | Select-Object -Last 1) -replace '^.*\] estate-probe-summary ', '')
+		probe = @($probe)
+		failures = @($failures)
+	}
+}
+
+$storageRows = @{}
+$counterTotals = @{}
+$gaugeRows = @{}
+$counterMeasured = @{}
+$histSum = @{}
+$histMax = @{}
+$censusTotals = @{}
+$siloFaults = [ordered]@{ shardActivationTimeout = 0; walFlushTimeout = 0; saturated = 0 }
+
+# The producer brackets the measured window with utc stamps; storage windows
+# and counter deltas are cut to it. Without them the whole run counts.
+function Get-ProducerUtc([string] $pattern) {
+	$line = $producer | Where-Object { $_ -match $pattern } | Select-Object -Last 1
+	if ($line -and $line -match 'utc=(\S+)') { [DateTime]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } else { $null }
+}
+$measureStart = Get-ProducerUtc '\] measure-start utc='
+$measureEnd = Get-ProducerUtc '\] measure-end utc='
+function ConvertFrom-Utc([string] $s) { [DateTime]::Parse($s, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
+
+foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
+	$lastCounter = @{}
+	$baseCounter = @{}
+	$endCounter = @{}
+	$lastHist = @{}
+	$baseHist = @{}
+	$endHist = @{}
+	$lastCensus = @{}
+	$siloGauges = @{}
+	foreach ($line in Get-Content $log) {
+		if ($line.StartsWith('[silo:storage] ')) {
+			$m = [regex]::Match($line, ' utc=(\S+) (acct=\S+ table=\S+ op=\S+ src=\S+) count=(\d+) err=(\d+) slow=(\d+) p50Ms=([\d.]+) p99Ms=([\d.]+) maxMs=([\d.]+)')
+			if (-not $m.Success) { continue }
+			$utc = ConvertFrom-Utc $m.Groups[1].Value
+			if (($measureStart -and $utc -le $measureStart) -or ($measureEnd -and $utc -gt $measureEnd)) { continue }
+			$key = $m.Groups[2].Value
+			if (-not $storageRows.ContainsKey($key)) { $storageRows[$key] = [pscustomobject]@{ series = $key; count = 0L; err = 0L; slow = 0L; p50w = 0.0; p99Ms = 0.0; maxMs = 0.0 } }
+			$r = $storageRows[$key]
+			$c = [long]$m.Groups[3].Value
+			$r.count += $c; $r.err += [long]$m.Groups[4].Value; $r.slow += [long]$m.Groups[5].Value
+			$r.p50w += $c * [double]$m.Groups[6].Value
+			$r.p99Ms = [Math]::Max($r.p99Ms, [double]$m.Groups[7].Value)
+			$r.maxMs = [Math]::Max($r.maxMs, [double]$m.Groups[8].Value)
+			continue
+		}
+		if ($line.StartsWith('[silo:metrics] ')) {
+			$m = [regex]::Match($line, '(?: utc=(\S+))? key=(\S+) total=([\d.]+)(?: sum=([\d.]+) max=([\d.]+))?')
+			if (-not $m.Success -or $m.Groups[2].Value -notmatch $CounterPattern) { continue }
+			$k = $m.Groups[2].Value
+			$v = [double]$m.Groups[3].Value
+			$lastCounter[$k] = $v
+			$h = if ($m.Groups[4].Success) { @([double]$m.Groups[4].Value, [double]$m.Groups[5].Value) } else { $null }
+			if ($h) { $lastHist[$k] = $h }
+			if ($m.Groups[1].Success) {
+				$utc = ConvertFrom-Utc $m.Groups[1].Value
+				if ($measureStart -and $utc -le $measureStart) { $baseCounter[$k] = $v; if ($h) { $baseHist[$k] = $h } }
+				if (-not $measureEnd -or $utc -le $measureEnd) { $endCounter[$k] = $v; if ($h) { $endHist[$k] = $h } }
+			}
+			continue
+		}
+		if ($line.StartsWith('[silo:gauge] ')) {
+			$m = [regex]::Match($line, ' utc=(\S+) key=(\S+) value=([\d.]+)')
+			if ($m.Success) {
+				$utc = ConvertFrom-Utc $m.Groups[1].Value
+				if ((-not $measureStart -or $utc -gt $measureStart) -and (-not $measureEnd -or $utc -le $measureEnd)) {
+					$gk = $m.Groups[2].Value
+					if (-not $siloGauges.ContainsKey($gk)) { $siloGauges[$gk] = [System.Collections.Generic.List[double]]::new() }
+					$siloGauges[$gk].Add([double]$m.Groups[3].Value)
+				}
+			}
+			continue
+		}
+		if ($line.StartsWith('[await-diag] state=census ')) {
+			$m = [regex]::Match($line, ' region=(\S+) .* count=(\d+)')
+			if ($m.Success) { $lastCensus[$m.Groups[1].Value] = [long]$m.Groups[2].Value }
+			continue
+		}
+		if ($line -match 'ShardActivationTimeoutException') { $siloFaults.shardActivationTimeout++ }
+		if ($line -match 'WalFlushTimeout') { $siloFaults.walFlushTimeout++ }
+		if ($line -match 'LatticeSaturatedException') { $siloFaults.saturated++ }
+	}
+	foreach ($k in $lastCounter.Keys) {
+		$counterTotals[$k] = $(if ($counterTotals.ContainsKey($k)) { $counterTotals[$k] } else { 0 }) + $lastCounter[$k]
+		# A series first printed after the window closed had not moved inside it.
+		$atEnd = if ($endCounter.ContainsKey($k)) { $endCounter[$k] } elseif ($measureEnd) { 0 } else { $lastCounter[$k] }
+		$atStart = if ($baseCounter.ContainsKey($k)) { $baseCounter[$k] } else { 0 }
+		$counterMeasured[$k] = $(if ($counterMeasured.ContainsKey($k)) { $counterMeasured[$k] } else { 0 }) + ($atEnd - $atStart)
+		if ($lastHist.ContainsKey($k)) {
+			$hEnd = if ($endHist.ContainsKey($k)) { $endHist[$k] } elseif ($measureEnd) { @(0, 0) } else { $lastHist[$k] }
+			$hStart = if ($baseHist.ContainsKey($k)) { $baseHist[$k][0] } else { 0 }
+			$histSum[$k] = $(if ($histSum.ContainsKey($k)) { $histSum[$k] } else { 0 }) + ($hEnd[0] - $hStart)
+			$histMax[$k] = [Math]::Max($(if ($histMax.ContainsKey($k)) { $histMax[$k] } else { 0 }), $lastHist[$k][1])
+		}
+	}
+	# A gauge's samples inside the window, per silo; the cluster figure sums the silos' means and maxima.
+	foreach ($gk in $siloGauges.Keys) {
+		$vals = $siloGauges[$gk]
+		if (-not $gaugeRows.ContainsKey($gk)) { $gaugeRows[$gk] = [pscustomobject]@{ key = $gk; meanSum = 0.0; maxSum = 0.0; samples = 0 } }
+		$gaugeRows[$gk].meanSum += ($vals | Measure-Object -Average).Average
+		$gaugeRows[$gk].maxSum += ($vals | Measure-Object -Maximum).Maximum
+		$gaugeRows[$gk].samples += $vals.Count
+	}
+	foreach ($k in $lastCensus.Keys) { $censusTotals[$k] = $(if ($censusTotals.ContainsKey($k)) { $censusTotals[$k] } else { 0 }) + $lastCensus[$k] }
+}
+$storage = foreach ($r in ($storageRows.Values | Sort-Object series)) {
+	[pscustomobject]@{
+		series = $r.series; count = $r.count; err = $r.err; slow = $r.slow
+		p50Ms = if ($r.count -gt 0) { [Math]::Round($r.p50w / $r.count, 1) } else { $null }
+		p99Ms = $r.p99Ms; maxMs = $r.maxMs
+	}
+}
+$counters = foreach ($k in ($counterTotals.Keys | Sort-Object)) {
+	# A histogram also carries its measured-window sum and its run-wide maximum.
+	[pscustomobject]@{ key = $k; total = $counterTotals[$k]; measured = $counterMeasured[$k]; measuredSum = $histSum[$k]; max = $histMax[$k] }
+}
+$census = foreach ($k in ($censusTotals.Keys | Sort-Object)) { [pscustomobject]@{ name = $k; count = $censusTotals[$k] } }
 [pscustomobject]@{
 	run = $meta.run
 	siloCount = $meta.siloCount
@@ -121,4 +310,13 @@ if (Test-Path $statsPath) {
 	observedWallSec = $wallSec
 	instruments = @($instrumentRows)
 	cpu = @($cpu)
+	latency = @($latency)
+	estate = $estate
+	storage = @($storage)
+	counters = @($counters)
+	census = @($census)
+	measureStartUtc = $measureStart
+	measureEndUtc = $measureEnd
+	gauges = @($gaugeRows.Values | Sort-Object key)
+	siloFaults = [pscustomobject]$siloFaults
 }

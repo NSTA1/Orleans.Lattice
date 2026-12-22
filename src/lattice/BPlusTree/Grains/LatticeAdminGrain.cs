@@ -17,7 +17,7 @@ internal sealed partial class LatticeAdminGrain(
     LatticeOptionsResolver? optionsResolver = null,
     IWalStorageProviderCatalog? walProviderCatalog = null,
     IWalRecordEncoder? walRecordEncoder = null,
-    IOptionsMonitor<LatticeOptions>? optionsMonitor = null) : ILatticeAdmin, ILatticeAdminTrackedGrain, IGrainBase
+    IOptionsMonitor<LatticeOptions>? optionsMonitor = null) : ILatticeAdmin, ILatticeAdminTrackedGrain, ILatticeAdminPollingGrain, IGrainBase
 {
     IGrainContext IGrainBase.GrainContext => context;
 
@@ -42,11 +42,28 @@ internal sealed partial class LatticeAdminGrain(
 
     /// <inheritdoc />
     public Task<ClusterStorageUsageReport> GetTotalStorageUsageAsync(CancellationToken cancellationToken = default)
-        => BuildRollupAsync(forceRefresh: false, cancellationToken);
+        => BuildRollupAsync(TreeUsageRead.Cached, cancellationToken);
 
     /// <inheritdoc />
     public Task<ClusterStorageUsageReport> RefreshStorageUsageAsync(CancellationToken cancellationToken = default)
-        => BuildRollupAsync(forceRefresh: true, cancellationToken);
+        => BuildRollupAsync(TreeUsageRead.Refresh, cancellationToken);
+
+    /// <inheritdoc />
+    public Task PollDeepUsageAsync(CancellationToken cancellationToken = default)
+        => BuildRollupAsync(TreeUsageRead.Poll, cancellationToken);
+
+    /// <summary>How the roll-up reads each tree's usage.</summary>
+    private enum TreeUsageRead
+    {
+        /// <summary>The non-force read: a report within the tree's cache TTL is served.</summary>
+        Cached,
+
+        /// <summary>The operator's forced refresh, never cached and never deferred.</summary>
+        Refresh,
+
+        /// <summary>The background deep poll, which defers the scans of shedding storage targets.</summary>
+        Poll,
+    }
 
     /// <summary>
     /// The WAL-usage poll currently running on behalf of every caller, or a
@@ -134,7 +151,7 @@ internal sealed partial class LatticeAdminGrain(
         }
     }
 
-    private async Task<ClusterStorageUsageReport> BuildRollupAsync(bool forceRefresh, CancellationToken cancellationToken)
+    private async Task<ClusterStorageUsageReport> BuildRollupAsync(TreeUsageRead read, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -168,7 +185,7 @@ internal sealed partial class LatticeAdminGrain(
         var reports = await BoundedFanOut.RunAsync(
             treeIds.Count,
             MaxConcurrentUsageTrees,
-            slot => GetTreeUsageAsync(treeIds[slot], forceRefresh, budgetToken, cancellationToken),
+            slot => GetTreeUsageAsync(treeIds[slot], read, budgetToken, cancellationToken),
             cancellationToken);
 
 
@@ -222,12 +239,14 @@ internal sealed partial class LatticeAdminGrain(
     /// </para>
     /// </summary>
     private async Task<TreeStorageUsageReport> GetTreeUsageAsync(
-        string treeId, bool forceRefresh, CancellationToken budgetToken, CancellationToken callerToken)
+        string treeId, TreeUsageRead read, CancellationToken budgetToken, CancellationToken callerToken)
     {
         try
         {
             var usage = grainFactory.GetGrain<ILatticeStorageUsage>(treeId);
-            return await usage.GetReportAsync(forceRefresh, budgetToken);
+            return read == TreeUsageRead.Poll
+                ? await usage.GetPolledReportAsync(budgetToken)
+                : await usage.GetReportAsync(forceRefresh: read == TreeUsageRead.Refresh, budgetToken);
         }
         catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
         {

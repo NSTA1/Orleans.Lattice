@@ -3604,6 +3604,93 @@ public class LatticeOptions
     public const int DefaultMaxConcurrentWalUsageScansPerSilo = 4;
 
     /// <summary>
+    /// Whether this silo sheds background estate maintenance traffic per
+    /// storage account while that account is saturated (epic #6907).
+    /// <para>
+    /// The estate load governor judges each storage target - a storage account
+    /// when the provider can name it, otherwise the provider's registration key
+    /// - and moves it to shedding the moment a precise storage-pressure input
+    /// trips on it. While a target sheds, background estate work that touches
+    /// it (WAL GC passes and reactivation drives, leaf coverage-lag drives,
+    /// storage-usage polls, tombstone compaction and empty-leaf reclaim, new
+    /// shard-healing folds and new hot-shard splits) is deferred, so foreground
+    /// reads, writes and activations are not starved. Foreground work, raising
+    /// any hold, deactivation durability, operator-initiated operations and
+    /// replication shipping are never deferred, and shedding never lifts or
+    /// reinterprets a pin. Work deferred for
+    /// <see cref="EstateLoadSheddingMaxDeferral"/> runs anyway, one item at a
+    /// time per target per silo, so WAL GC keeps making progress.
+    /// </para>
+    /// This is a silo-wide knob read from the default (unnamed) options when
+    /// the silo starts; per-tree overrides do not apply and a later change takes
+    /// effect on the next silo start. Defaults to
+    /// <see cref="DefaultEstateLoadSheddingEnabled"/> (<see langword="true"/>).
+    /// Set to <see langword="false"/> to admit all background work always.
+    /// </summary>
+    public bool EstateLoadSheddingEnabled { get; set; } = DefaultEstateLoadSheddingEnabled;
+
+    /// <summary>Default value for <see cref="EstateLoadSheddingEnabled"/> (<see langword="true"/>).</summary>
+    public const bool DefaultEstateLoadSheddingEnabled = true;
+
+    /// <summary>
+    /// How long a single storage call must take to count as a stall on its
+    /// storage target, one of the inputs that moves the target to estate load
+    /// shedding (see <see cref="EstateLoadSheddingEnabled"/>). Measured on
+    /// foreground and background calls alike.
+    /// <para>
+    /// Silo-wide, read from the default (unnamed) options when the silo starts.
+    /// Defaults to <see cref="DefaultEstateStorageStallThreshold"/> (10
+    /// seconds). Must be positive; options validation rejects zero and negative
+    /// values.
+    /// </para>
+    /// </summary>
+    public TimeSpan EstateStorageStallThreshold { get; set; } = DefaultEstateStorageStallThreshold;
+
+    /// <summary>Default value for <see cref="EstateStorageStallThreshold"/> (10 seconds).</summary>
+    public static readonly TimeSpan DefaultEstateStorageStallThreshold = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How long a shedding storage target must go without any tripped input
+    /// before it starts to resume (see <see cref="EstateLoadSheddingEnabled"/>).
+    /// Shedding starts on the first trip but ends only after this clean
+    /// window, so a storage account is not driven straight back into
+    /// saturation as soon as it recovers. A resuming target then releases
+    /// deferred work in paced batches, never all at once, and sheds again on
+    /// any trip.
+    /// <para>
+    /// Silo-wide, read from the default (unnamed) options when the silo starts.
+    /// Defaults to <see cref="DefaultEstateLoadSheddingRecoveryWindow"/> (30
+    /// seconds). Must be positive; options validation rejects zero and
+    /// negative values.
+    /// </para>
+    /// </summary>
+    public TimeSpan EstateLoadSheddingRecoveryWindow { get; set; } = DefaultEstateLoadSheddingRecoveryWindow;
+
+    /// <summary>Default value for <see cref="EstateLoadSheddingRecoveryWindow"/> (30 seconds).</summary>
+    public static readonly TimeSpan DefaultEstateLoadSheddingRecoveryWindow = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long background estate work may be deferred by estate load shedding
+    /// before it runs anyway (see <see cref="EstateLoadSheddingEnabled"/>).
+    /// Overdue work runs while its target still sheds, holding the target's
+    /// single trickle token, oldest first, so at most one overdue item per
+    /// target per silo runs at a time. This keeps WAL GC making progress under
+    /// perpetual saturation; it does not promise GC keeps up with the write
+    /// rate. A trickle token held for longer than this is presumed abandoned
+    /// and reclaimed.
+    /// <para>
+    /// Silo-wide, read from the default (unnamed) options when the silo starts.
+    /// Defaults to <see cref="DefaultEstateLoadSheddingMaxDeferral"/> (15
+    /// minutes). Must be positive; options validation rejects zero and negative
+    /// values.
+    /// </para>
+    /// </summary>
+    public TimeSpan EstateLoadSheddingMaxDeferral { get; set; } = DefaultEstateLoadSheddingMaxDeferral;
+
+    /// <summary>Default value for <see cref="EstateLoadSheddingMaxDeferral"/> (15 minutes).</summary>
+    public static readonly TimeSpan DefaultEstateLoadSheddingMaxDeferral = TimeSpan.FromMinutes(15);
+
+    /// <summary>
     /// Wall-clock budget a cluster-wide storage-usage roll-up
     /// (<see cref="ILatticeAdmin.GetTotalStorageUsageAsync"/>) may spend sampling
     /// trees before it stops dispatching and returns what it has.

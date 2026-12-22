@@ -980,6 +980,7 @@ internal sealed partial class BPlusLeafGrain
             _lastCheckpointProgressSignature = signature;
             _consecutiveCheckpointStallTicks = 0;
             _fastCheckpointStallTicks = 0;
+            ForgetCoverageLagDriveDeferralIfNotOwed();
             return false;
         }
 
@@ -1002,6 +1003,7 @@ internal sealed partial class BPlusLeafGrain
                 _consecutiveCheckpointStallTicks = 0;
                 _fastCheckpointStallTicks = 0;
                 _fastStallEvidenceSpent = false;
+                ForgetCoverageLagDriveDeferralIfNotOwed();
                 return false;
             }
         }
@@ -3179,7 +3181,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _fastStallEvidenceSpent = true;
-        await DispatchTimerDriveAsync(partitionCount, "arm=stalled-drive-fast", cutFirst: true);
+        await DispatchTimerDriveAsync(partitionCount, FastStalledDriveArm, cutFirst: true);
     }
 
     /// <summary>
@@ -3310,6 +3312,9 @@ internal sealed partial class BPlusLeafGrain
         // #6166: renew, or release, the residency an owed catch-up holds.
         HoldResidentWhileOwingCatchUp();
 
+        // #6913: renew the residency a shed coverage-lag drive holds, until its bound.
+        RenewShedDriveResidency();
+
         // Issue #5572. A leaf's own live writes advance its checkpoint here,
         // without a replay, whenever that is safe (BPlusLeafGrain.LiveCheckpoint.cs).
         // Running first is what keeps a live-written leaf off the starved arm
@@ -3388,7 +3393,7 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
-            await DispatchTimerDriveAsync(starvationPartitionCount, "arm=stalled-drive", cutFirst: true);
+            await DispatchTimerDriveAsync(starvationPartitionCount, StalledDriveArm, cutFirst: true);
             return;
         }
 

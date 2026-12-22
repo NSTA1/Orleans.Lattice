@@ -23,8 +23,18 @@ public class WalOrphanPinSweepGrainTests
     {
         public List<(string TreeId, bool Classify)> Calls { get; } = [];
 
+        public List<DateTimeOffset?> AdmitCalls { get; } = [];
+
+        public Func<DateTimeOffset?, EstateAdmission> Admit { get; set; } = since => EstateAdmission.Admit(since);
+
         public Exception? Throw { get; set; }
         public bool Unavailable { get; set; }
+
+        public EstateAdmission AdmitSweep(DateTimeOffset? deferredSince)
+        {
+            AdmitCalls.Add(deferredSince);
+            return Admit(deferredSince);
+        }
 
         public Task<WalOrphanPinSweepOutcome?> RunAsync(
             string treeId,
@@ -178,6 +188,48 @@ public class WalOrphanPinSweepGrainTests
             Assert.That(recovered!.Available, Is.True);
             Assert.That(recovered.Classified, Is.True);
             Assert.That(recovered.Generation, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task A_sweep_deferred_by_estate_load_shedding_reads_nothing_keeps_its_demand_and_stamp_and_runs_when_overdue()
+    {
+        // Epic #6907, item #6912. The sweep reads the grain-state census on this
+        // grain's own timer, outside any scheduler pass, so it asks for its own
+        // admission. Deferred, it must not read storage, must stay pending rather
+        // than report itself unavailable (which would send every silo to sweep
+        // locally), and must carry its first deferral to the next tick.
+        var (grain, runner, clock) = Create();
+        var firstDeferral = clock.GetUtcNow();
+        runner.Admit = since => EstateAdmission.Defer(since ?? firstDeferral);
+        await grain.RequestSweepAsync(classifyFloorHolders: true);
+
+        await grain.ProcessNextPhaseAsync();
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await grain.ProcessNextPhaseAsync();
+
+        var pending = await grain.RequestSweepAsync(classifyFloorHolders: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runner.Calls, Is.Empty, "a deferred sweep reads nothing.");
+            Assert.That(runner.AdmitCalls, Is.EqualTo(new DateTimeOffset?[] { null, firstDeferral }),
+                "each tick carries the first deferral's stamp.");
+            Assert.That(pending, Is.Null, "a deferred sweep is still pending, never unavailable.");
+        });
+
+        var gate = Substitute.For<IEstateLoadGate>();
+        runner.Admit = since => EstateAdmission.Overdue(since!.Value, gate, ticket: 7);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await grain.ProcessNextPhaseAsync();
+
+        gate.Received(1).ReleaseTrickleTokens(7);
+        var outcome = await grain.RequestSweepAsync(classifyFloorHolders: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runner.AdmitCalls[^1], Is.EqualTo(firstDeferral));
+            Assert.That(runner.Calls, Is.EqualTo(new[] { (TreeId, true) }),
+                "the overdue sweep runs once, with the classification its deferred demand asked for.");
+            Assert.That(outcome!.Generation, Is.EqualTo(1));
         });
     }
 

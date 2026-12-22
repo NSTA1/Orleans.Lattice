@@ -234,6 +234,20 @@ the convergence premise. ReplayAdmission assumes admission has settled; cold
 replay may legitimately wait until activation-lifetime cancellation, and this
 model does not impose a new cold-residency deadline.
 
+Estate load shedding (#6907) adds one condition to those premises: deferral
+is bounded. While a storage target sheds, the background work that supplies
+some of these opportunities - leaf coverage-lag drives that bank checkpoint,
+snapshot and pin progress, and WAL GC passes and their reactivation drives - is
+deferred. A service opportunity in this model is therefore a delivered one,
+and the premise holds under shedding only because work deferred for
+`EstateLoadSheddingMaxDeferral` runs anyway as overdue work, one trickle token
+per target per silo. [WalGcStarvationDrive](WalGcStarvationDrive.tla) checks
+that rule under perpetual shedding. A target that sheds forever with no
+deferral bound would void the premise rather than refute a property here.
+Foreground and activation replays, deactivation durability and replication
+shipping are never deferred, so the replay and durability completions above
+do not depend on it.
+
 ## Deliberate abstraction gaps
 
 - **One bounded drain scenario.** No second permit-pool model, cross-scenario

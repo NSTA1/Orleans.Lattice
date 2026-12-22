@@ -4,7 +4,7 @@ agent_spec: "docs/agents/api/lattice.json"
 
 # WAL saturation back-pressure signal
 
-This document is the design reference for the per-tree saturation signal exposed by `IWalSaturationSignal`, `IWalSaturationObserver`, and `WalSaturationStateChange`. It complements the call-site reference in [`api.md`](api.md#wal-saturation-back-pressure) and the operational sizing context in [`wal-tuning.md`](wal-tuning.md#when-lifting-the-cap-stops-helping).
+This document is the design reference for the per-tree saturation signal exposed by `IWalSaturationSignal`, `IWalSaturationObserver`, and `WalSaturationStateChange`. It complements the call-site reference in [`api.md`](api.md#wal-saturation-back-pressure) and the operational sizing context in [`wal-tuning.md`](wal-tuning.md#when-lifting-the-cap-stops-helping). The signal asks *callers* to slow down; the silo's own background maintenance backs off separately, per storage account, through [estate load shedding](estate-load-shedding.md), whose WAL saturation input reads each partition's own dispatch-timeout, provider-failure and flush-latency thresholds.
 
 ## Motivation
 

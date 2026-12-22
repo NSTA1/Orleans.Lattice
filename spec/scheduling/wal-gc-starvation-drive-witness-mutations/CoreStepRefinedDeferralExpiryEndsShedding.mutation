@@ -1,0 +1,12 @@
+MODULE: CoreStepRefinedDeferralExpiryEndsShedding
+TARGET: CoreStepRefined
+CLASS: Action
+SUMMARY: the witness reads an expired deferral as its target recovering
+PERTURBS: DeferralExpires
+
+--- FIND
+    /\ overdue' = TRUE /\ UNCHANGED shedding
+--- REPLACE
+\* MUTATION: an overdue pass is treated as if the target had stopped shedding.
+    /\ overdue' = TRUE /\ shedding' = FALSE
+--- END

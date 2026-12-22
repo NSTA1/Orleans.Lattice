@@ -1,0 +1,12 @@
+MODULE: FloorHolderEventuallyDrivenDeferralResetByFlapping
+TARGET: FloorHolderEventuallyDriven
+CLASS: Temporal
+SUMMARY: every shedding transition restarts the deferral age, so a flapping target defers GC forever
+PERTURBS: SheddingChange
+
+--- FIND
+    /\ shedding' = ~shedding /\ UNCHANGED overdue
+--- REPLACE
+\* MUTATION: a new shedding episode forgets how long the pass has been deferred.
+    /\ shedding' = ~shedding /\ overdue' = FALSE
+--- END

@@ -8,13 +8,13 @@ BOUNDS: LeafCount = 2
 --- FIND
     /\ ~deleted /\ Eligible # {}
     /\ leadDone \/ Sweeps = {}
-    /\ Cardinality(Sweeps) < Share
+    /\ Cardinality(Sweeps) < GcShare
     /\ \E l \in Nearest :
 --- REPLACE
 \* MUTATION: refusal spins rather than waiting for the observed sibling return.
     /\ ~deleted /\ SpinEligible # {}
     /\ leadDone \/ Sweeps = {}
-    /\ Cardinality(Sweeps) < Share
+    /\ Cardinality(Sweeps) < GcShare
     /\ \E l \in SpinNearest :
 --- END
 --- FIND

@@ -980,8 +980,16 @@ public sealed class AzureTableWalStorageOptions
     /// pre-built <see cref="ServiceClient"/> mode (the host owns the
     /// pipeline).
     /// </para>
+    /// <para>
+    /// When <paramref name="pressure"/> is non-<c>null</c> the
+    /// <see cref="RetryAttemptTrackingPolicy"/> attached to the pipeline is
+    /// bound to that storage target (epic #6907, item #6909), so every
+    /// attempt and retry is recorded against the account; otherwise the
+    /// shared <see cref="RetryAttemptTrackingPolicy.Instance"/> is attached.
+    /// </para>
     /// </summary>
-    internal TableServiceClient BuildServiceClient(IWalSaturationSignal? saturationSignal = null)
+    internal TableServiceClient BuildServiceClient(
+        IWalSaturationSignal? saturationSignal = null, StoragePressureTally? pressure = null)
     {
         Validate();
 
@@ -1034,7 +1042,9 @@ public sealed class AzureTableWalStorageOptions
         // above) - hosts using that path attach
         // RetryAttemptTrackingPolicy.Instance themselves if they want
         // the counter populated.
-        clientOptions.AddPolicy(RetryAttemptTrackingPolicy.Instance, HttpPipelinePosition.PerRetry);
+        clientOptions.AddPolicy(
+            pressure is null ? RetryAttemptTrackingPolicy.Instance : new RetryAttemptTrackingPolicy(pressure),
+            HttpPipelinePosition.PerRetry);
 
         // Layered alongside RetryAttemptTrackingPolicy for the same
         // reason: PerRetry attachment AFTER the host's

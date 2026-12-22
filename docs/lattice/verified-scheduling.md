@@ -33,12 +33,12 @@ The scheduling seams are:
 | `WalDispatchMerge` | Writer carriers that share one admission slot among the dispatches that found every slot in use, carry their calls in waves with one call in flight, and return the slot when the last member finishes. |
 | `ShardRootTurnExclusion` | A shard root's quiesce guard: point writes and saga resolution calls interleave, split, fold and resize serial turns exclude them, and a deactivation fences point writes but never a resolution. |
 | `WalBackPressure` | Cached tree/partition classification, writer/saga/snapshot/receiver/view responses and signal-independent relief. |
-| `ReplayPermits` | Physical permit conservation, memory withholding, class-sensitive queue admission, bounded warm drives and intentionally shared cold-owner lifetimes. |
+| `ReplayPermits` | Physical permit conservation, memory withholding, class-sensitive queue admission, bounded warm drives, intentionally shared cold-owner lifetimes, and the GC drive share under estate load shedding and governor withholding. |
 | `ReplicationShipping` | FIFO physical-source windows, pump-local feedback, fail-closed receiver retention and conditional deferral progress. |
 | `MaterialiserDrain` | Online-copy slots, leaf replay/checkpoint/pin progress, finite-budget WAL shutdown, cooperative view service and stable-identity live routing. |
 | `SagaReadProgress` | Consistent multi-key decision cuts, bounded gated fallback, pressure-independent terminals and original caller acknowledgement after completion durability. |
 | `TagIndexReconcile` | A single durable probe/repair sweep, successful baseline publication, per-phase tree work and timer/reminder recovery. |
-| `WalGcStarvationDrive` | Frozen per-pass floor-first touch order, share admission, refusal accounting, returned drive ownership and conditional durable floor progress. |
+| `WalGcStarvationDrive` | Frozen per-pass floor-first touch order, share admission, refusal accounting, returned drive ownership and conditional durable floor progress, including under perpetual estate load shedding. |
 | `WalGcStarvationDriveWitness` | A clocked turn/call witness and bounded projection onto the GC core, including explicit model-to-model refinement obligations. |
 
 The scheduling jobs in [CI run 40588708711](https://github.com/NSTA1/Orleans.Lattice/actions/runs/40588708711)
@@ -245,6 +245,9 @@ Leaf replay respects the exclusive head. Checkpoint publication follows
 consumption; a durable pin cannot exceed either the persisted checkpoint or
 durable snapshot coverage. Admission completion and eventual storage success
 are separate premises. A cold owner is not assigned a new residency deadline.
+Under estate load shedding the background drives that bank that progress are
+delivered only because deferral is bounded: work deferred for
+`EstateLoadSheddingMaxDeferral` runs anyway as overdue work.
 
 Views retain positive service under all supplied pressure arms. Offered load
 is bounded between successful service opportunities, not sampler ticks.
@@ -267,6 +270,10 @@ Available, held and memory-withheld permits account for the physical ceiling.
 Memory pressure keeps at least one permit circulating; restoration returns only
 capacity actually withheld. Class priority uses observed depth and the floored
 Bulk margin, not a contractual FIFO guarantee from the admission semaphore.
+Background drives may hold at most the GC share. While their storage target
+sheds that share is one slot, the sweep's reserved slot, and the
+storage-pressure governor's withheld permits come out of the GC share before
+the foreground's.
 
 Conditional progress requires returned physical capacity, delivered runtime
 opportunities and durable banking of an earned replay prefix. PartialPrefix
@@ -300,6 +307,18 @@ adds call delivery and checks its projection onto the core at its own bounded
 instance. Its refinement obligations are not additional production guarantees.
 Refreshing a rearm offset is not a deterministic jitter-fairness theorem, and
 neither runtime fairness nor an abstract drive budget bounds wall-clock latency.
+
+Estate load shedding (#6907) lets a storage target that is saturated defer GC
+passes and coverage-lag timer drives. The core models the gate's verdict as an
+environment input that may stay on forever, or flap. While it sheds, a new pass
+waits until its deferral is overdue, a timer drive runs only when its own
+deferral is overdue, and the GC share is one slot. The deferral age keeps
+running across shedding episodes, so the floor holder is still eventually
+driven under perpetual or flapping shedding. That is progress, not a promise
+that GC keeps up with the write rate. Shedding only delays GC steps, which
+leaves the WAL trim-floor and pin-retirement safety models unchanged; the
+[refinement](../../spec/scheduling/WalGcStarvationDriveRefinement.md#estate-load-shedding)
+records the argument.
 
 ## Replication shipping and receiver progress
 

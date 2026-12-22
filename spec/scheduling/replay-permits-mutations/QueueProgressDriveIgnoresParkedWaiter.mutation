@@ -5,7 +5,7 @@ SUMMARY: a non-queuing drive probe takes a released permit while a replay waiter
 PERTURBS: DriveAdmission
 
 --- FIND
-    /\ LET accepted == free > 0 /\ queue = <<>> /\ Cardinality(DriveHolders) < Max(1, Circulating \div 2)
+           accepted == free > 0 /\ queue = <<>> /\ Cardinality(DriveHolders) < share
 --- REPLACE
-    /\ LET accepted == free > 0 /\ Cardinality(DriveHolders) < Max(1, Circulating \div 2)
+           accepted == free > 0 /\ Cardinality(DriveHolders) < share
 --- END

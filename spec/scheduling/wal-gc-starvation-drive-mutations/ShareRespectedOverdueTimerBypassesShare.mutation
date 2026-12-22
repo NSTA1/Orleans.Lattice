@@ -1,0 +1,13 @@
+MODULE: ShareRespectedOverdueTimerBypassesShare
+TARGET: ShareRespected
+CLASS: Invariant
+SUMMARY: an overdue timer drive takes a free permit outside the GC share while its target sheds
+PERTURBS: TimerDispatchDrive
+BOUNDS: LeafCount = 2, Ceiling = 2
+
+--- FIND
+        IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer") /\ (overdueTimer \/ ~shedding)
+--- REPLACE
+\* MUTATION: overdue work runs anyway, but no longer within the GC share.
+        IF ~deleted /\ leaf[l].drive = "none" /\ (IF shedding THEN overdueTimer /\ free > 0 ELSE CanAdmit("timer"))
+--- END

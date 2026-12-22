@@ -640,6 +640,17 @@ and maintenance activations whenever more than one permit circulates. While
 only one does - a ceiling of one, or a larger ceiling at the withholding
 floor - drives and activations share that single permit.
 
+With [`EstateLoadSheddingEnabled`](configuration.md#estateloadsheddingenabled) on,
+background drives yield before activations do (issue #6914). The replay
+storage-pressure governor's withheld permits come out of the share first: it is
+half the permits that would circulate without the governor's withholding, less
+that withholding, with a minimum of one, so activations keep the half they
+would have had without it. And while any storage target on the silo sheds
+estate load, the share is a single slot whatever the ceiling: a drive of either
+origin is admitted only while no other drive holds a slot, the WAL GC sweep
+touches one leaf at a time, and a coverage-lag timer drive leaves the slot to a
+refused sweep drive, as at any single-slot share.
+
 Drive requests come from these callers, and they do not compete for that share on
 equal terms (issue #3575):
 

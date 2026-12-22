@@ -193,6 +193,27 @@ internal sealed class LatticeOptionsValidator : IValidateOptions<LatticeOptions>
                 $"{nameof(LatticeOptions.MaxConcurrentWalUsageScansPerSilo)} must be greater than or equal to 1 "
                 + "(it bounds how many retained-byte WAL usage scans one silo runs at once; a scan past the bound is refused, not queued).");
         }
+        if (options.EstateStorageStallThreshold <= TimeSpan.Zero)
+        {
+            return ValidateOptionsResult.Fail(
+                $"{nameof(LatticeOptions.EstateStorageStallThreshold)} must be positive "
+                + "(a storage call at least this long counts as a stall on its storage target; "
+                + $"set {nameof(LatticeOptions.EstateLoadSheddingEnabled)} to false to turn estate load shedding off).");
+        }
+        if (options.EstateLoadSheddingRecoveryWindow <= TimeSpan.Zero)
+        {
+            return ValidateOptionsResult.Fail(
+                $"{nameof(LatticeOptions.EstateLoadSheddingRecoveryWindow)} must be positive "
+                + "(a shedding storage target resumes only after this long with no tripped input; "
+                + $"set {nameof(LatticeOptions.EstateLoadSheddingEnabled)} to false to turn estate load shedding off).");
+        }
+        if (options.EstateLoadSheddingMaxDeferral <= TimeSpan.Zero)
+        {
+            return ValidateOptionsResult.Fail(
+                $"{nameof(LatticeOptions.EstateLoadSheddingMaxDeferral)} must be positive "
+                + "(background estate work deferred this long runs anyway on its target's trickle token; "
+                + $"set {nameof(LatticeOptions.EstateLoadSheddingEnabled)} to false to turn estate load shedding off).");
+        }
         if (options.MaxLeafReplayEntries < 1)
             return ValidateOptionsResult.Fail($"{nameof(LatticeOptions.MaxLeafReplayEntries)} must be greater than or equal to 1.");
         if (options.MaterialiserCheckpointEntries < 1)

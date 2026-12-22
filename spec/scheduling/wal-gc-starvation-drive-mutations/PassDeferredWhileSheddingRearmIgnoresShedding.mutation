@@ -1,0 +1,12 @@
+MODULE: PassDeferredWhileSheddingRearmIgnoresShedding
+TARGET: PassDeferredWhileShedding
+CLASS: Action
+SUMMARY: a new pass starts while its target sheds before its deferral is overdue
+PERTURBS: PassRearm
+
+--- FIND
+    /\ (~shedding \/ overdue)
+--- REPLACE
+\* MUTATION: the scheduler collects a due tree without consulting the load gate.
+    /\ TRUE
+--- END

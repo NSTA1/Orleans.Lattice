@@ -888,6 +888,9 @@ public static class LatticeMetrics
     /// <summary><see cref="TagDecision"/> = <c>no_foldable_pair</c> on <see cref="ShardHealingDecisions"/>.</summary>
     public static readonly KeyValuePair<string, object?> HealingNoFoldablePairDecisionTag = new(TagDecision, "no_foldable_pair");
 
+    /// <summary><see cref="TagDecision"/> = <c>estate_load_shedding</c> on <see cref="ShardHealingDecisions"/>.</summary>
+    public static readonly KeyValuePair<string, object?> HealingEstateLoadSheddingDecisionTag = new(TagDecision, "estate_load_shedding");
+
     /// <summary><see cref="TagDecision"/> = <c>not_observed</c> on <see cref="ShardHealingDecisions"/>.</summary>
     public static readonly KeyValuePair<string, object?> HealingNotObservedDecisionTag = new(TagDecision, "not_observed");
 
@@ -11942,4 +11945,133 @@ public static class LatticeMetrics
                 new KeyValuePair<string, object?>(TagKind, kind),
                 opened ? HandOffMarkerOpened : HandOffMarkerClosed,
             });
+
+    // --- Estate load shedding (estate load governor, epic #6907) -----------
+
+    /// <summary>
+    /// Tag naming the storage target an estate load-shedding series is about:
+    /// <c>account:{identity}</c> for a storage account, or a per-provider
+    /// fallback (<c>wal:{catalogKey}</c>, <c>grain-storage:{name}</c>). Never
+    /// carries a credential. Carried by
+    /// <see cref="EstateLoadSheddingTransitions"/> and the
+    /// <see cref="EstateLoadSheddingStateGaugeName"/> gauge.
+    /// </summary>
+    public const string TagEstateTarget = "target";
+
+    /// <summary>
+    /// Tag naming the estate load-shedding state a target moved to
+    /// (<c>normal</c>, <c>shedding</c> or <c>resuming</c>) on
+    /// <see cref="EstateLoadSheddingTransitions"/>.
+    /// </summary>
+    public const string TagEstateState = "state";
+
+    /// <summary>
+    /// Tag naming why an estate load-shedding transition happened on
+    /// <see cref="EstateLoadSheddingTransitions"/>: the input that tripped it
+    /// (<c>throttle</c>, <c>storage_stall</c>, <c>wal_saturation</c>,
+    /// <c>background_stall</c>), <c>recovered</c> for the move from shedding to
+    /// resuming, or <c>released</c> for the move from resuming to normal.
+    /// </summary>
+    public const string TagEstateCause = "cause";
+
+    /// <summary>
+    /// Tag naming the kind of background estate work on
+    /// <see cref="EstateDeferredWork"/> and <see cref="EstateDeferralAge"/>:
+    /// <c>wal_gc_pass</c>, <c>gc_reactivation_drive</c>,
+    /// <c>coverage_lag_drive</c>, <c>storage_usage_poll</c>,
+    /// <c>tombstone_compaction</c>, <c>empty_leaf_reclaim</c>,
+    /// <c>shard_healing_fold</c> or <c>hot_shard_split</c>.
+    /// </summary>
+    public const string TagEstateWork = "work";
+
+    /// <summary>
+    /// Tag naming what happened to an item of background estate work on
+    /// <see cref="EstateDeferredWork"/>: <c>deferred</c>, <c>overdue</c> or
+    /// <c>resumed</c>.
+    /// </summary>
+    public const string TagEstateDisposition = "disposition";
+
+    /// <summary>
+    /// Instrument name of the observable gauge reporting each storage target's
+    /// estate load-shedding state on this silo: <c>0</c> normal, <c>1</c>
+    /// shedding, <c>2</c> resuming. Tagged with <see cref="TagEstateTarget"/>
+    /// and the platform tenant sentinel only; the state is the value, not a
+    /// label, so a recovered target's series reads <c>0</c> rather than leaving
+    /// a stale shedding series behind. A target is reported once it has
+    /// tripped on this silo and from then on; a target that never tripped has
+    /// no series, and is normal. A process hosting several silos reports each
+    /// target once, at its most severe state across them.
+    /// </summary>
+    public const string EstateLoadSheddingStateGaugeName = "orleans.lattice.estate.load_shedding.state";
+
+    /// <summary>Instrument name of <see cref="EstateLoadSheddingTransitions"/>.</summary>
+    public const string EstateLoadSheddingTransitionsName = "orleans.lattice.estate.load_shedding.transitions";
+
+    /// <summary>
+    /// Counter of estate load-shedding state transitions per storage target
+    /// (epic #6907), tagged with <see cref="TagEstateState"/> (the state moved
+    /// to), <see cref="TagEstateCause"/>, <see cref="TagEstateTarget"/> and the
+    /// platform tenant sentinel. A target enters shedding on any tripped input,
+    /// resumes once it has been clean for
+    /// <see cref="LatticeOptions.EstateLoadSheddingRecoveryWindow"/>, and is
+    /// released to normal after a paced release. Not zero-primed: the target
+    /// population is learned at runtime, so a target has no series until its
+    /// first transition.
+    /// </summary>
+    public static readonly Counter<long> EstateLoadSheddingTransitions =
+        Meter.CreateCounter<long>(EstateLoadSheddingTransitionsName, unit: "{transition}",
+            description: "Estate load-shedding state transitions per storage target, tagged by the state moved to (normal, shedding, resuming), cause (throttle, storage_stall, wal_saturation, background_stall, recovered, released) and target.");
+
+    /// <summary>Instrument name of <see cref="EstateDeferredWork"/>.</summary>
+    public const string EstateDeferredWorkName = "orleans.lattice.estate.deferred_work";
+
+    /// <summary>
+    /// Counter of background estate work items at the estate load gate (epic
+    /// #6907), tagged with <see cref="TagEstateWork"/>,
+    /// <see cref="TagEstateDisposition"/> and the platform tenant sentinel. An
+    /// item is counted <c>deferred</c> once, when it is first deferred, and
+    /// then exactly once more when it runs: <c>resumed</c> through a paced
+    /// release or once its targets are normal, or <c>overdue</c> on a trickle
+    /// token after <see cref="LatticeOptions.EstateLoadSheddingMaxDeferral"/>.
+    /// <c>deferred</c> minus the other two is the work still waiting. Every
+    /// work and disposition pair is zero-primed when the silo builds, so a flat
+    /// zero is a measured zero.
+    /// </summary>
+    public static readonly Counter<long> EstateDeferredWork =
+        Meter.CreateCounter<long>(EstateDeferredWorkName, unit: "{item}",
+            description: "Background estate work items at the estate load gate, tagged by work kind and disposition (deferred: first deferred; resumed: run after a deferral; overdue: run on a trickle token after the maximum deferral).");
+
+    /// <summary>Instrument name of <see cref="EstateDeferralAge"/>.</summary>
+    public const string EstateDeferralAgeName = "orleans.lattice.estate.deferral_age";
+
+    /// <summary>
+    /// Bucket boundaries of <see cref="EstateDeferralAge"/>, in seconds. They
+    /// bracket the default recovery window (30 s) and the default maximum
+    /// deferral (900 s), so the bucket above 900 isolates work that ran on the
+    /// overdue trickle. Declared above the histogram that consumes it: an
+    /// advice field declared below is read as <see langword="null"/> and the
+    /// histogram is built with no buckets.
+    /// </summary>
+    private static readonly InstrumentAdvice<double> EstateDeferralAgeAdvice = new()
+    {
+        HistogramBucketBoundaries =
+        [
+            5d, 15d, 30d, 60d, 120d, 300d, 600d, 900d, 1_200d, 1_800d, 3_600d,
+        ],
+    };
+
+    /// <summary>
+    /// Histogram of how long background estate work was deferred before it ran
+    /// (epic #6907), in seconds, tagged with <see cref="TagEstateWork"/> and the
+    /// platform tenant sentinel. Recorded once per deferred item when it runs,
+    /// whether resumed or overdue; work that was never deferred records
+    /// nothing. Read beside <c>orleans.lattice.wal.gc.backlog_bytes</c>: the
+    /// overdue trickle keeps WAL GC moving under perpetual saturation, but does
+    /// not promise it keeps up with the write rate.
+    /// </summary>
+    public static readonly Histogram<double> EstateDeferralAge =
+        Meter.CreateHistogram<double>(EstateDeferralAgeName, unit: "s",
+            description: "Seconds background estate work was deferred before it ran (resumed or overdue), tagged by work kind.",
+            tags: null,
+            advice: EstateDeferralAgeAdvice);
 }

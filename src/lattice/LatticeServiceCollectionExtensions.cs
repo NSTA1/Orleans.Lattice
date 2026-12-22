@@ -75,6 +75,12 @@ public static class LatticeServiceCollectionExtensions
 
         configureStorage(builder, LatticeOptions.StorageProviderName);
 
+        // Epic #6907 (#6909): time every grain-state call against the provider's
+        // storage target, so estate load shedding can see a stalled or failing
+        // grain-state account. The provider is host-owned and its client carries
+        // no Lattice pipeline policy, so the decorator is the only seam there is.
+        StoragePressureGrainStorage.Decorate(builder.Services);
+
         // Install the Lattice grain-storage serializer after the storage
         // provider is registered, so it displaces the Orleans JSON default
         // that a provider would otherwise be post-configured with. It writes
@@ -115,6 +121,26 @@ public static class LatticeServiceCollectionExtensions
         builder.Services.TryAddEnumerable(
             ServiceDescriptor.Singleton<ILifecycleParticipant<ISiloLifecycle>, BPlusTree.Grains.WalFenceSeamRetryBudget>());
         builder.Services.AddSingleton<LatticeOptionsResolver>();
+        // Per-silo storage-target identity (epic #6907): names the storage
+        // account behind a WAL partition or the grain-state provider, so estate
+        // load shedding can scope pressure and deferral per account.
+        builder.Services.TryAddSingleton<StorageTargetResolver>();
+        // Per-silo estate load governor (epic #6907): decides, per storage
+        // target, whether background estate work may run now (the gate), and
+        // takes the per-target storage-pressure verdicts (the input). One
+        // instance serves both seams. Its instruments are registered here so the
+        // deferred-work series are zero-primed from silo build.
+        builder.Services.TryAddSingleton<EstateLoadGovernor>();
+        builder.Services.TryAddSingleton<IEstateLoadGate>(static sp => sp.GetRequiredService<EstateLoadGovernor>());
+        builder.Services.TryAddSingleton<IEstateLoadInput>(static sp => sp.GetRequiredService<EstateLoadGovernor>());
+        EstateLoadGovernor.EnsureInstrumentsRegistered();
+        // Per-silo estate load inputs (epic #6907, item #6911): every 5 s window
+        // the evaluator judges each storage target's recorded pressure, and the
+        // WAL partitions whose own acute saturation input crossed (noted by the
+        // saturation sampler into the ledger), and reports each target to the
+        // governor. Inert when estate load shedding is disabled.
+        builder.Services.TryAddSingleton<BPlusTree.Grains.WalAcutePartitionLedger>();
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EstateLoadInputEvaluator>());
         builder.Services.TryAddSingleton<BPlusTree.Grains.RowlessLeafQuarantine>();
         builder.Services.AddOptions<Operations.LatticeOperationOptions>();
         builder.Services.TryAddSingleton<Operations.ILatticeOperationSiloLiveness, Operations.ClusterMembershipOperationSiloLiveness>();

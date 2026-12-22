@@ -61,7 +61,7 @@ internal static class ShardedGrainStorageExtensions
             shardNames[i] = $"bench-grain-state-{i}";
             builder.AddAzureTableGrainStorage(shardNames[i], (AzureTableStorageOptions o) =>
             {
-                o.TableServiceClient = new TableServiceClient(connection);
+                o.TableServiceClient = new TableServiceClient(connection, StorageCallCensus.ClientOptionsFor("state"));
                 o.TableName = tableName;
             });
         }

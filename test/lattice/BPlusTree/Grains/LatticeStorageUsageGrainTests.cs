@@ -47,11 +47,16 @@ public sealed partial class LatticeStorageUsageGrainTests
         LatticeOptions? options = null,
         string? treeId = null,
         Func<int, Task<long>>? walPhysicalBehaviour = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IServiceProvider? activationServices = null)
     {
         var tree = treeId ?? TreeId;
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("ol.lsu", tree));
+        if (activationServices is not null)
+        {
+            context.ActivationServices.Returns(activationServices);
+        }
 
         var factory = Substitute.For<IGrainFactory>();
         options ??= new LatticeOptions();

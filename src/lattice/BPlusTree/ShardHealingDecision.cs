@@ -101,4 +101,14 @@ internal enum ShardHealingDecision
     /// the in-flight fold leaves behind.
     /// </summary>
     NoFoldablePair = 11,
+
+    /// <summary>
+    /// The tree is over-split, every gate is open and a foldable pair was
+    /// selected, but a storage target the fold would touch is shedding estate
+    /// load (epic #6907), so admitting it is deferred until the target recovers
+    /// or the deferral is overdue
+    /// (<see cref="LatticeOptions.EstateLoadSheddingMaxDeferral"/>). Folds
+    /// already in flight continue. Transient, and never persisted on its own.
+    /// </summary>
+    EstateLoadShedding = 12,
 }

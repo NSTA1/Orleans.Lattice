@@ -34,8 +34,11 @@ public sealed class SnapshotStorageCleanupClusterFixture
         Cluster = builder.Build();
         await Cluster.DeployAsync();
 
-        Storage = (EnumerableMemoryGrainStorage)((Cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo."))
+        // AddLattice times every Lattice grain-state call behind a decorator
+        // (epic #6907, #6909); the enumerable store is the provider beneath it.
+        var registered = ((Cluster.Primary as InProcessSiloHandle)?.SiloHost?.Services ?? throw new InvalidOperationException("The primary silo is not an in-process silo."))
             .GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
+        Storage = (EnumerableMemoryGrainStorage)(registered is StoragePressureGrainStorage pressure ? pressure.Inner : registered);
     }
 
     public async Task DisposeAsync()

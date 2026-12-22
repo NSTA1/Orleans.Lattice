@@ -14,13 +14,13 @@ TurnOccupancy is a fully discovered module, not a helper exemption.
 | WalDispatchMerge | 7 | 2 | 15 | 15 | 22 | 2022 |
 | ShardRootTurnExclusion | 5 | 4 | 11 | 12 | 17 | 3473 |
 | WalBackPressure | 6 | 16 | 18 | 34 | 38 | 135464 |
-| ReplayPermits | 10 | 16 | 21 | 36 | 45 | 1020744 |
+| ReplayPermits | 10 | 16 | 21 | 38 | 45 | 1020744 |
 | MaterialiserDrain | 6 | 8 | 21 | 21 | 33 | 1076 |
 | SagaReadProgress | 3 | 5 | 6 | 11 | 12 | 2451 |
 | TagIndexReconcile | 3 | 6 | 12 | 15 | 19 | 2784 |
 | ReplicationShipping | 4 | 12 | 19 | 26 | 33 | 527689 |
-| WalGcStarvationDrive | 5 | 12 | 11 | 23 | 26 | 7160 |
-| WalGcStarvationDriveWitness | 2 | 3 | 13 | 14 | 13 | 7906 |
+| WalGcStarvationDrive | 5 | 14 | 13 | 29 | 30 | 25088 |
+| WalGcStarvationDriveWitness | 2 | 3 | 15 | 16 | 15 | 25892 |
 
 ## Instances and progress premises
 
@@ -256,7 +256,10 @@ Stable offered load counts writes between successful service opportunities,
 including pauses and storage completion, not between sampler ticks. Minimum
 service must cover that offered load. Replay admission must have settled;
 successful replay and durability completions are separate progress premises,
-not a new deadline imposed on a cold activation owner.
+not a new deadline imposed on a cold activation owner. Under estate load
+shedding those opportunities are delivered only because deferral is bounded:
+background drives and GC passes deferred for `EstateLoadSheddingMaxDeferral`
+run as overdue work, the rule the GC starvation-drive model checks below.
 
 Rebuild and reconcile retain the physical source identity while refreshing
 the owning logical row's live routing after a split/stale-root response.
@@ -314,8 +317,12 @@ holders remain reachable. Fair opportunities are not bounded wall-clock service.
 
 All three configurations retain all ten invariants, sixteen properties and six
 temporal branches. PartialPrefix requires multiple completed slices to finish
-one coverage gap. Thirty-six one-target paired experiments cover the checked
-clauses and environment steps; Stutter alone is non-behavioural. The forty-five
+one coverage gap. Thirty-eight one-target paired experiments cover the checked
+clauses and environment steps; Stutter alone is non-behavioural. While the
+drives' storage target sheds the GC share is one slot, and the storage
+governor's withheld permits come out of the GC share before the foreground's
+(#6914); the enrolled configurations neither shed nor withhold for the
+governor, and two bounded pairs check those clauses. The forty-five
 behaviour rows map to twenty-seven distinct production methods.
 `WorkConservingRefusal` (#5992 A1) re-checks a free permit with no waiter ahead
 at every refusal decision; it changes transitions, not the reachable states.
@@ -432,15 +439,30 @@ table of checked versus argued claims, are in the core
 
 The leaf count is the `LeafCount` constant. The one-leaf base is the fast
 gate; the cross-leaf ordering, credit and shared-slot paths are checked by the
-two-leaf `TwoLeaf` and `ShareOne` variants and by the seven mutants that carry a
-`LeafCount = 2` bound.
+two-leaf `TwoLeaf`, `ShareOne` and `PerpetualShedding` variants and by the nine
+mutants that carry a `LeafCount = 2` bound.
+
+Estate load shedding (#6907) adds the storage target's gate verdict as an
+environment input with no fairness, which may stay on forever. While it sheds,
+a new pass waits until its deferral is overdue, a timer drive runs only on an
+overdue reading, and the GC share is one slot. The deferral age is a strongly
+fair clock, so the floor holder is still driven under perpetual or flapping
+shedding; dropping the overdue rule, restarting the age on every transition or
+ageing only outside shedding each fails that liveness. `SheddingValues` names
+the verdicts a configuration admits: the base lets the verdict flap,
+`PerpetualShedding` sheds from the first state, and `TwoLeaf` and `ShareOne`
+never shed, so they check the protocol without shedding at unchanged counts.
+Shedding only delays GC steps, a stutter for the WAL trim-floor and
+pin-retirement models; the [refinement](WalGcStarvationDriveRefinement.md#estate-load-shedding)
+records that argument.
 
 | Instance | Distinct states | Checked boundary |
 | --- | ---: | --- |
-| WalGcStarvationDrive Base | 7,160 | One leaf, all safety and temporal checks. |
-| WalGcStarvationDrive TwoLeaf | 849,286 | Two leaves, all safety and temporal checks. |
-| WalGcStarvationDrive ShareOne | 171,308 | Two leaves, single-slot share and refusal window, all checks. |
-| WalGcStarvationDriveWitness Base | 7,906 | Stall clock and call queue, one leaf, refinement onto the core. |
+| WalGcStarvationDrive Base | 25,088 | One leaf, a flapping load-gate verdict, all safety and temporal checks. |
+| WalGcStarvationDrive TwoLeaf | 849,286 | Two leaves, no shedding, all safety and temporal checks. |
+| WalGcStarvationDrive ShareOne | 171,308 | Two leaves, no shedding, single-slot share and refusal window, all checks. |
+| WalGcStarvationDrive PerpetualShedding | 572,824 | Two leaves, `Ceiling = 2`, shedding for ever, all checks. |
+| WalGcStarvationDriveWitness Base | 25,892 | Stall clock and call queue, one leaf, a flapping verdict, refinement onto the core. |
 
 The TLC gate compares each run with its manifest and fails on any mismatch.
 
@@ -464,7 +486,7 @@ production units, paired counterexamples and cooperative Coyote boundary.
 
 All scheduling-directory bases, variants and mutations route before the broad
 Wal prefix to five deterministic-only shards, partitioning the twelve-module
-population 135/93/1/27/1 (257 cases): TlcShardScheduling holds ReplayPermits
+population 137/102/1/27/1 (268 cases): TlcShardScheduling holds ReplayPermits
 base/PartialPrefix and WalBackPressure, MaterialiserDrain, WalAdmission,
 WalDispatchMerge, ShardRootTurnExclusion, WalGcStarvationDriveWitness and
 TurnOccupancy;

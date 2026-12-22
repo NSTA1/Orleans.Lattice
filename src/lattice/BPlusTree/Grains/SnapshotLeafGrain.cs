@@ -720,7 +720,12 @@ internal sealed class SnapshotLeafGrain(
             // replay memory working for it. The starting width is configured
             // per tree (issue #2898), which matters most at exactly this site.
             var sliceReader = new ReplaySliceReader(
-                coordinator, MetricTreeId, partition, optionsMonitor.Get(_treeId).WalReplaySliceBudget);
+                coordinator,
+                MetricTreeId,
+                partition,
+                optionsMonitor.Get(_treeId).WalReplaySliceBudget,
+                pressure: StoragePressureRecorder.ForObservedWalPartition(
+                    context.ActivationServices, _treeId, partition));
 
             while (fromExclusive < toInclusive)
             {

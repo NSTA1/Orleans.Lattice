@@ -89,6 +89,15 @@ internal sealed partial class BPlusLeafGrain(
                 // The owed catch-up is held only in memory: the next activation pays it.
                 AwaitDiagnostics.Count(string.Concat("leaf.deactivate.owing-catch-up.", reason.ReasonCode.ToString()));
             }
+
+            // #6917: whether this activation ends with a coverage-lag drive the estate
+            // load gate deferred, so a benchmark can join it to the next activation's replay.
+            AwaitDiagnostics.Event(
+                "leaf.deactivate",
+                context.GrainId,
+                string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"tree={state.State.TreeId ?? "-"} reason={reason.ReasonCode} shedDeferrals={_diagShedDeferralsThisActivation} owedDeferredDrive={(_coverageLagDriveDeferredSince is null ? 0 : 1)} owingCatchUp={(IsOwingReportedBoundCatchUp() ? 1 : 0)} lastShedArm={_diagLastShedArm ?? "-"}"));
         }
 
         // Stop the coverage-lag bound before any teardown work. The

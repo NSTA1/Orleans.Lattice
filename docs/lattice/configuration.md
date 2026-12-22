@@ -164,6 +164,10 @@ leave it off until every leaf has captured at least once, and only then roll bac
 | [`DigestCoalescingWindowMs`](#digestcoalescingwindowms) | `int` | 5 (measured sweet spot) | Yes (on each leaf's next activation) |
 | [`DigestPublishTimeout`](#digestpublishtimeout) | `TimeSpan` | 15 seconds | Yes (on each node's next activation) |
 | [`DirtyLeafFlushIntervalMs`](tombstone-compaction.md#dirtyleafflushintervalms) | `int` | 50 (ms) | Yes |
+| [`EstateLoadSheddingEnabled`](#estateloadsheddingenabled) | `bool` | `true` | Yes (per silo; read from the default options at silo start) |
+| [`EstateLoadSheddingMaxDeferral`](#estateloadsheddingmaxdeferral) | `TimeSpan` | 15 minutes | Yes (per silo; read from the default options at silo start) |
+| [`EstateLoadSheddingRecoveryWindow`](#estateloadsheddingrecoverywindow) | `TimeSpan` | 30 seconds | Yes (per silo; read from the default options at silo start) |
+| [`EstateStorageStallThreshold`](#estatestoragestallthreshold) | `TimeSpan` | 10 seconds | Yes (per silo; read from the default options at silo start) |
 | [`EventStreamProviderName`](#eventstreamprovidername) | `string` | `"Default"` | Yes (on next publish) |
 | [`HotShardConsolidationSkewRatio`](#hotshardconsolidationskewratio) | `double` | 1.15 | Yes |
 | [`HotShardMinShardEntries`](#hotshardminshardentries) | `int` | 1024 | Yes |
@@ -968,6 +972,46 @@ This is a per-silo knob read from the default (unnamed) options when the silo st
 ```csharp verify
 // Allow at most two concurrent retained-byte WAL scans on this silo.
 siloBuilder.ConfigureLattice(o => o.MaxConcurrentWalUsageScansPerSilo = 2);
+```
+
+### `EstateLoadSheddingEnabled`
+
+Whether this silo sheds background estate maintenance traffic per storage account while that account is saturated (default: `true`, [#6907](https://github.com/NSTA1/Orleans.Lattice/issues/6907)). The estate load governor judges each storage target - the storage account when the provider can name it, otherwise the provider's registration key - and moves it to shedding the moment a precise storage-pressure input trips on it in a 5-second window: throttled or unavailable retries reaching 1% of at least 50 requests, an acute WAL saturation verdict (dispatch timeouts, provider failures or flush latency) on a partition placed there, a background call that failed on storage (a WAL GC read or trim, a materialiser-pin census that timed out, or a starvation drive's slice read given up at its deadline), or a call taking at least [`EstateStorageStallThreshold`](#estatestoragestallthreshold). The WAL saturation input is the partition's own: a tree whose partitions span accounts sheds only the account whose partition saturated, and drain-lag, pin-latency and admission-depth verdicts never trip it.
+
+While a target sheds, background estate work that touches it is deferred: WAL GC passes and reactivation drives, leaf coverage-lag drives, storage-usage polls, tombstone compaction and empty-leaf reclaim, and admitting new shard-healing folds and new hot-shard splits. Foreground reads, writes, activations and their replays, saga terminals, raising any hold, deactivation durability, operator-initiated operations and replication shipping are never deferred, and shedding never lifts or reinterprets a pin. The target resumes after [`EstateLoadSheddingRecoveryWindow`](#estateloadsheddingrecoverywindow) with no trip and releases deferred work in paced batches, never all at once. Work deferred for [`EstateLoadSheddingMaxDeferral`](#estateloadsheddingmaxdeferral) runs anyway. A leaf whose coverage-lag drive is deferred stays resident until the drive runs or is no longer owed, for at most `EstateLoadSheddingMaxDeferral` plus ten minutes, so its debt is paid in the background rather than by the read that next activates it; the resident leaf working set still deactivates such a leaf when it needs the memory ([#6913](https://github.com/NSTA1/Orleans.Lattice/issues/6913)). On the WAL replay gate, background starvation drives yield first: while any target sheds their GC share is a single slot, and the replay storage-pressure governor's withheld permits come out of that share before activations lose any ([#6914](https://github.com/NSTA1/Orleans.Lattice/issues/6914); see [Starvation-drive admission](projection-rebuild.md#starvation-drive-admission)). Transitions and deferrals are reported on the `orleans.lattice.estate.*` instruments (see [Metrics](metrics.md#estate-load-shedding-sourced-from-the-estate-load-governor)).
+
+Set it to `false` to admit all background work always and size the replay gate's GC share as before. This is a per-silo knob read from the default (unnamed) options when the silo starts; per-tree overrides do not apply, and a changed value takes effect on the next silo start.
+
+```csharp verify
+// Never defer background estate work on this silo.
+siloBuilder.ConfigureLattice(o => o.EstateLoadSheddingEnabled = false);
+```
+
+### `EstateLoadSheddingMaxDeferral`
+
+How long background estate work may be deferred by estate load shedding before it runs anyway (default: 15 minutes). Overdue work runs while its target still sheds, holding the target's single trickle token, oldest first, so at most one overdue item per target per silo runs at a time. This keeps WAL GC making progress under perpetual saturation; it does not promise GC keeps up with the write rate. A trickle token held for longer than this is presumed abandoned and reclaimed. Must be positive; options validation rejects zero and negative values. A per-silo knob read from the default (unnamed) options when the silo starts.
+
+```csharp verify
+// Let deferred background work wait at most five minutes.
+siloBuilder.ConfigureLattice(o => o.EstateLoadSheddingMaxDeferral = TimeSpan.FromMinutes(5));
+```
+
+### `EstateLoadSheddingRecoveryWindow`
+
+How long a shedding storage target must go without any tripped input before it starts to resume (default: 30 seconds). Shedding starts on the first trip but ends only after this clean window, so a storage account is not driven straight back into saturation as soon as it recovers. A resuming target then releases deferred work in paced batches - a small first batch per five-second window, doubling while demand exceeds it - and returns to normal after a window in which every caller fitted; any trip while resuming sheds again at once. Must be positive; options validation rejects zero and negative values. A per-silo knob read from the default (unnamed) options when the silo starts.
+
+```csharp verify
+// Require a full minute without a trip before a storage account resumes.
+siloBuilder.ConfigureLattice(o => o.EstateLoadSheddingRecoveryWindow = TimeSpan.FromMinutes(1));
+```
+
+### `EstateStorageStallThreshold`
+
+How long a single storage call must take to count as a stall on its storage target, one of the inputs that moves the target to estate load shedding (default: 10 seconds). Measured on foreground and background calls alike. Must be positive; options validation rejects zero and negative values. A per-silo knob read from the default (unnamed) options when the silo starts.
+
+```csharp verify
+// Treat any storage call of five seconds or more as a stall.
+siloBuilder.ConfigureLattice(o => o.EstateStorageStallThreshold = TimeSpan.FromSeconds(5));
 ```
 
 ### `ShedSnapshotOpensWhenSaturated`
@@ -1999,7 +2043,7 @@ Service-rate probing and storage-pressure stepping beneath the configured replay
 
 The controller compares completed permit holds, not raw hold latency. During sustained queued demand it probes one fewer circulating permit, and keeps the reduction only if measured service rate does not fall. Each observation needs at least **30 seconds and eight completions**. Replay work enrolls with a generation after physical acquisition and before work starts. After a limit change every hold enrolled before that change must complete before a new comparison window starts, including long cold holds; a fixed settling delay would not exclude those. Completion removes enrollment and records its sample under the accounting lock before physical release, so reacquisition and delayed diagnostics cannot corrupt the old-work census. At the floor it periodically tries one service-owned permit back to detect improved parallelism. Unsuccessful probes are reversed; four observation windows separate recovery probes, and an accepted probe has a one-window cooldown. Demand epochs, faults and memory changes invalidate comparisons; an ungraded probe is reversed only when the live heap permits it. Low or intermittent demand does not license a new reduction.
 
-**Separate ownership, shared bound.** Memory recovery restores only memory-owned permits. The controller alone restores service-owned permits, and neither ledger can withhold the last circulating permit or exceed the original ceiling. The GC share and admission depth use the combined withheld count. Service adaptations reuse `orleans.lattice.wal.replay.permit_adaptations` with `trigger=service_time` on both outcomes, zero-primed only when enabled. Their difference is the service-owned level; the existing withheld gauge reports the combined level. Starvation drives contribute completed holds but do not themselves make service-rate decisions, so background-only demand does not train the controller.
+**Separate ownership, shared bound.** Memory recovery restores only memory-owned permits. The controller alone restores service-owned permits, and neither ledger can withhold the last circulating permit or exceed the original ceiling. Admission depth uses the combined withheld count, and so does the GC share, except that with [`EstateLoadSheddingEnabled`](#estateloadsheddingenabled) on the storage-pressure governor's permits come out of the GC share first ([#6914](https://github.com/NSTA1/Orleans.Lattice/issues/6914)). Service adaptations reuse `orleans.lattice.wal.replay.permit_adaptations` with `trigger=service_time` on both outcomes, zero-primed only when enabled. Their difference is the service-owned level; the existing withheld gauge reports the combined level. Starvation drives contribute completed holds but do not themselves make service-rate decisions, so background-only demand does not train the controller.
 
 **Storage pressure (issue #5877).** The same option also enables a storage-pressure governor with a third ledger of its own. It closes a window every 30 seconds and calls it *pressured* when the storage provider retried throttled or unavailable requests (HTTP 408, 429, 500, 502, 503 or 504) on at least 1% of the window's replay slice reads, or when the window's replay slice-read p99 reached twice its baseline. That latency is measured around the whole slice read, so it includes in-process queueing as well as storage time: on a CPU-bound host it rises when the silo itself is saturated, and the governor then walks the ceiling down toward the CPU knee even while storage is healthy. That is the intended way a default of 32 settles on a small host, and it is why the reason is tagged `replay_latency` rather than as storage. Because a ceiling walked down queues more work behind fewer permits, latency alone cannot see the knee move back, so the latency arm is bound to CPU (issue #5971): it withholds only while the process's CPU utilisation over the window is at or above 85% of the CPU it can obtain, and a window that is not throttled, has activations queued for a permit and runs below 60% returns half the withheld permits (at least one) whatever its latency, tagged `storage_recovery`. Throttle retries still withhold regardless of CPU. Latency is bucketed four buckets per power of two, so a bucket overstates a read by at most about 19% and a small drift across a power of two is not read as a doubling. Neither verdict is reached on thin evidence: a window needs at least 50 reads for the throttle ratio and 20 for the p99, and a sparser window steps neither way. The baseline is averaged from unpressured windows only, and latency is not judged until it is seeded. A pressured window withholds a quarter of the circulating permits (at least one) and starts a one-window cooldown; one permit returns after three consecutive clean windows. A quiet silo produces no judged windows, so once four windows' worth of time has passed with only sparse reads and no throttle retry at all, every storage-withheld permit is returned in one step, at the next activation's permit request; the next storm starts at the full ceiling. Retries on any storage request the provider makes count, including WAL appends and grain-state writes, not only replay reads. Fast down and slow up keeps a recovering storage account from being driven straight back into throttling. Each step moves one physical permit per replay release, never takes the last permit, and never raises the gate above the resolved ceiling, configured or default. Steps reuse `orleans.lattice.wal.replay.permit_adaptations` with `trigger=storage_throttle` or `trigger=replay_latency` on the withheld arm and `trigger=storage_recovery` or `trigger=storage_idle` on the restored arm, zero-primed only when enabled; `orleans.lattice.wal.replay.permits_effective` publishes the walked ceiling. Today only the Azure Table provider reports retries; any provider's slice latency is measured.
 

@@ -6,8 +6,8 @@ PERTURBS: TimerDispatchDrive
 BOUNDS: Ceiling = 2
 
 --- FIND
-    /\ IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer")
+        IF ~deleted /\ leaf[l].drive = "none" /\ CanAdmit("timer") /\ (overdueTimer \/ ~shedding)
 --- REPLACE
 \* MUTATION: no refusal-window headroom in the single-slot corner.
-    /\ IF ~deleted /\ leaf[l].drive = "none" /\ free > 0 /\ Cardinality(Running) < Share
+        IF ~deleted /\ leaf[l].drive = "none" /\ free > 0 /\ Cardinality(Running) < Share /\ (overdueTimer \/ ~shedding)
 --- END

@@ -233,13 +233,34 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
 
+    // Epic #6907 (#6911): the partitions whose own acute input crossed its
+    // Saturated threshold, for estate load shedding to attribute to the account
+    // each one is placed on. Null when the host registers no ledger; inert until
+    // the ledger is enabled.
+    private readonly WalAcutePartitionLedger? _acutePartitions;
+
+    // Per-(tree, shard) run of consecutive ticks with a flush-latency trip, for
+    // the partition-local half of the flush-latency input. Holds only the
+    // partitions whose run the latest tick extended: every other entry is
+    // dropped at the end of the flush-latency loop. Only extended while the
+    // ledger is enabled.
+    private readonly Dictionary<(string TreeId, int Shard), (int Run, long Tick)> _partitionFlushLatencyRuns = new();
+    private long _sampleTick;
+
+    /// <summary>The ledger this sampler notes acute partitions into, or <see langword="null"/>. Test seam.</summary>
+    internal WalAcutePartitionLedger? AcutePartitions => _acutePartitions;
+
+    /// <summary>Partitions with a live flush-latency run. Test seam for the map's bound.</summary>
+    internal int PartitionFlushLatencyRunCount => _partitionFlushLatencyRuns.Count;
+
     public WalSaturationSampler(
         WalSaturationSignal signal,
         WalSaturationObserverDispatcher dispatcher,
         IOptionsMonitor<LatticeOptions> options,
         ILogger<WalSaturationSampler> logger,
-        IWalCursorRegistry cursors)
-        : this(signal, dispatcher, options, logger, TimeProvider.System, cursors)
+        IWalCursorRegistry cursors,
+        WalAcutePartitionLedger? acutePartitions = null)
+        : this(signal, dispatcher, options, logger, TimeProvider.System, cursors, acutePartitions)
     {
     }
 
@@ -254,7 +275,8 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
         IOptionsMonitor<LatticeOptions> options,
         ILogger<WalSaturationSampler> logger,
         TimeProvider time,
-        IWalCursorRegistry cursors)
+        IWalCursorRegistry cursors,
+        WalAcutePartitionLedger? acutePartitions = null)
     {
         ArgumentNullException.ThrowIfNull(signal);
         ArgumentNullException.ThrowIfNull(dispatcher);
@@ -268,6 +290,7 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
         _options = options;
         _logger = logger;
         _time = time;
+        _acutePartitions = acutePartitions;
     }
 
     /// <inheritdoc />
@@ -367,6 +390,15 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
     /// </summary>
     internal async ValueTask SampleOnceAsync(CancellationToken cancellationToken)
     {
+        var opts = _options.Get(string.Empty);
+
+        // Epic #6907 (#6911): each partition whose OWN acute counter crosses its
+        // Saturated threshold below is noted for estate load shedding, which
+        // attributes it to the storage account the partition is placed on. Only
+        // while a consumer drains the ledger.
+        var acutePartitions = _acutePartitions is { IsEnabled: true } ledger ? ledger : null;
+        _sampleTick++;
+
         // Snapshot every live partition tracker's depth + cap once per
         // tick. The tracker map is concurrent and the snapshot is
         // allocation-bounded by the live (tree, partition) cardinality.
@@ -433,6 +465,11 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
             var delta = current - prior;
             if (delta <= 0) continue;
 
+            if (acutePartitions is not null && delta >= opts.WalSaturationDispatchTimeoutThreshold)
+            {
+                acutePartitions.Note(treeId, shard, WalSaturationCause.DispatchTimeouts);
+            }
+
             if (!perTree.TryGetValue(treeId, out var acc))
             {
                 acc = RentAccumulator(treeId);
@@ -458,6 +495,13 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
 
             var delta = current - prior;
             if (delta <= 0) continue;
+
+            if (acutePartitions is not null
+                && opts.WalSaturationProviderFailureRateThreshold > 0
+                && delta >= opts.WalSaturationProviderFailureRateThreshold)
+            {
+                acutePartitions.Note(treeId, shard, WalSaturationCause.ProviderFailures);
+            }
 
             if (!perTree.TryGetValue(treeId, out var acc))
             {
@@ -488,12 +532,39 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
             var delta = current - prior;
             if (delta <= 0) continue;
 
+            if (acutePartitions is not null && opts.WalSaturationFlushLatencyThreshold is not null)
+            {
+                // The partition's own run of consecutive tripping ticks. Every
+                // entry left in the map was extended on the previous tick (the
+                // rest are dropped below), so a tick without a trip ends a run.
+                var run = _partitionFlushLatencyRuns.TryGetValue(kv.Key, out var last) ? last.Run + 1 : 1;
+                _partitionFlushLatencyRuns[kv.Key] = (run, _sampleTick);
+                if (run >= opts.WalSaturationFlushLatencySampleWindows)
+                {
+                    acutePartitions.Note(treeId, shard, WalSaturationCause.FlushLatency);
+                }
+            }
+
             if (!perTree.TryGetValue(treeId, out var acc))
             {
                 acc = RentAccumulator(treeId);
             }
             acc.FlushLatencyTripDeltaInWindow += delta;
             acc.AttributedShard ??= shard;
+        }
+
+        // No tick, no run: drop every partition run this tick did not extend, so
+        // the map holds only partitions tripping now, never a deleted or idle
+        // tree's. Removal during enumeration is supported and allocates nothing.
+        if (_partitionFlushLatencyRuns.Count > 0)
+        {
+            foreach (var (key, entry) in _partitionFlushLatencyRuns)
+            {
+                if (entry.Tick != _sampleTick)
+                {
+                    _partitionFlushLatencyRuns.Remove(key);
+                }
+            }
         }
 
         // Snapshot the per-(tree, shard) cumulative durable pin-write
@@ -531,7 +602,6 @@ internal sealed class WalSaturationSampler : IHostedService, IDisposable
 
         _priorInitialised = true;
 
-        var opts = _options.Get(string.Empty);
         var dispatchThreshold = opts.WalSaturationDispatchTimeoutThreshold;
         var providerFailureThreshold = opts.WalSaturationProviderFailureRateThreshold;
         var throttledRatio = opts.WalSaturationThrottledRatio;

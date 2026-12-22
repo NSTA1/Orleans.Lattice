@@ -57,9 +57,9 @@ public sealed partial class CiMemberPullRequestTieringTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(shards["formal-tlc-scheduling"], Does.Contain("135-case group")
+            Assert.That(shards["formal-tlc-scheduling"], Does.Contain("137-case group")
                 .And.Contain("136598167648").And.Contain("48.03"));
-            Assert.That(shards["formal-tlc-scheduling-workload-b"], Does.Contain("93-case group")
+            Assert.That(shards["formal-tlc-scheduling-workload-b"], Does.Contain("102-case group")
                 .And.Contain("136598167781").And.Contain("33.07"));
             Assert.That(shards["formal-tlc-scheduling-replay-two-partitions"], Does.Contain("dedicated")
                 .And.Contain("136598167701").And.Contain("105.14"));

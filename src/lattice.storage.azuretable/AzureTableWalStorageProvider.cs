@@ -3072,7 +3072,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
                 return _tableClient!;
             }
 
-            var client = _options.BuildServiceClient(_saturationSignal).GetTableClient(_options.TableName);
+            var client = _options.BuildServiceClient(_saturationSignal, StoragePressure).GetTableClient(_options.TableName);
             await client.CreateIfNotExistsAsync(cancellationToken).ConfigureAwait(false);
             _tableClient = client;
             Volatile.Write(ref _tableInitialised, 1);

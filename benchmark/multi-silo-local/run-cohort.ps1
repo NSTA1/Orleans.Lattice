@@ -69,7 +69,33 @@ param(
 	# Producer BENCH_KEY_GROWTH=1: a fresh key per vehicle per tick, so leaves keep dividing.
 	[switch] $KeyGrowth,
 	[switch] $TraceSilo,
-	[switch] $KeepContainers
+	[switch] $KeepContainers,
+	# Estate scenario (#6917): -EstateTrees > 0 builds that many extra trees
+	# with a WAL backlog (each key written -EstateRounds times) before the
+	# measured window, and -EstateProbeRate > 0 runs foreground point reads and
+	# writes against them during it. Estate trees keep library-default options,
+	# so their WAL lands on the default account (w0) whatever -WalAccounts is.
+	[ValidateRange(0, 999)] [int] $EstateTrees = 0,
+	# netem delay while the estate is built; the Azurites switch to
+	# -StorageLatencyMs once the producer reports the build done. -1 (the
+	# default) keeps -StorageLatencyMs throughout.
+	[ValidateRange(-1, 200)] [int] $EstateBuildLatencyMs = -1,
+	[int] $EstateKeysPerTree = 2048,
+	[int] $EstateRounds = 4,
+	[int] $EstateBuildParallelism = 4,
+	# Shards per estate tree (0 = library default, 64) and WAL accounts each
+	# estate tree's partitions are spread across (1 = the default account, w0).
+	[int] $EstateShardCount = 0,
+	[ValidateRange(1, 16)] [int] $EstateWalAccounts = 1,
+	[int] $EstateIdleSec = 0,
+	[int] $EstateProbeRate = 0,
+	[int] $EstateProbeConcurrency = 32,
+	[ValidateRange(0, 100)] [int] $EstateProbeWritePercent = 50,
+	[int] $EstateProbeTimeoutSec = 30,
+	# Silo BENCH_GRAIN_COLLECTION_AGE_SEC; 0 keeps the Orleans default (15 min).
+	[int] $GrainCollectionAgeSec = 0,
+	# Extra NAME=value producer variables, as -ExtraSiloEnv is for the silos.
+	[string[]] $ExtraProducerEnv = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -101,6 +127,15 @@ function Remove-RunContainers {
 	docker network rm $network *> $null
 }
 
+function Set-AzuriteLatency([string] $name, [int] $ms, [string] $verb) {
+	Invoke-Docker run --rm --network "container:$name" --cap-add NET_ADMIN lattice-msl-netem:local `
+		qdisc $verb dev eth0 root netem delay "${ms}ms" limit 100000 | Out-Null
+}
+
+# The estate scenario can build at one latency and measure at another.
+$initialLatencyMs = if ($EstateTrees -gt 0 -and $EstateBuildLatencyMs -ge 0) { $EstateBuildLatencyMs } else { $StorageLatencyMs }
+$latencySwitchPending = $initialLatencyMs -ne $StorageLatencyMs
+
 $vehicleCount = $VehiclesPerSilo * $SiloCount
 $flushConcurrency = $FlushConcurrencyPerSilo * $SiloCount
 $clientCount = [Math]::Min(64, $ClientsPerSilo * $SiloCount)
@@ -115,6 +150,9 @@ $meta = [ordered]@{
 	siloCpus = $SiloCpus; siloMemory = $SiloMemory; producerCpus = $ProducerCpus
 	revision = (docker image inspect "lattice-msl-silo:$ImageTag" --format '{{ index .Config.Labels "lattice.msl.revision" }}' 2>$null)
 	extraSiloEnv = $ExtraSiloEnv; keyGrowth = [bool]$KeyGrowth; startedUtc = (Get-Date).ToUniversalTime().ToString('o')
+	estateTrees = $EstateTrees; estateKeysPerTree = $EstateKeysPerTree; estateRounds = $EstateRounds; estateBuildLatencyMs = $EstateBuildLatencyMs; estateShardCount = $EstateShardCount; estateWalAccounts = $EstateWalAccounts
+	estateIdleSec = $EstateIdleSec; estateProbeRate = $EstateProbeRate; estateProbeWritePercent = $EstateProbeWritePercent
+	grainCollectionAgeSec = $GrainCollectionAgeSec; extraProducerEnv = $ExtraProducerEnv
 }
 $meta | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json') -Encoding utf8
 Write-Host "[msl] run=$run n=$SiloCount tag=$ImageTag ($($meta.revision)) workload=$WorkloadMode offered=$($vehicleCount * $TickHz) keys/s walAccounts=$WalAccounts latency=${StorageLatencyMs}ms" -ForegroundColor Cyan
@@ -131,9 +169,8 @@ try {
 		Invoke-Docker run -d --name $name --hostname $name --network $network --label $label `
 			mcr.microsoft.com/azure-storage/azurite:latest `
 			azurite-table --tableHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --loose --silent | Out-Null
-		if ($StorageLatencyMs -gt 0) {
-			Invoke-Docker run --rm --network "container:$name" --cap-add NET_ADMIN lattice-msl-netem:local `
-				qdisc add dev eth0 root netem delay "${StorageLatencyMs}ms" limit 100000 | Out-Null
+		if ($initialLatencyMs -gt 0 -or $latencySwitchPending) {
+			Set-AzuriteLatency $name $initialLatencyMs 'add'
 		}
 	}
 	foreach ($name in $azurites) {
@@ -174,6 +211,7 @@ try {
 	for ($i = 1; $i -lt $WalAccounts; $i++) { $siloEnv += "BENCH_WAL_EXTRA_ACCOUNT_CONN_$i=$(Get-AzuriteConn "$run-azurite-w$i")" }
 	$siloEnv += "BENCH_GRAIN_STATE_ACCOUNTS=$GrainStateAccounts"
 	for ($i = 1; $i -lt $GrainStateAccounts; $i++) { $siloEnv += "BENCH_GRAIN_STATE_CONN_$i=$(Get-AzuriteConn "$run-azurite-g$i")" }
+	if ($GrainCollectionAgeSec -gt 0) { $siloEnv += "BENCH_GRAIN_COLLECTION_AGE_SEC=$GrainCollectionAgeSec" }
 	foreach ($kv in $ExtraSiloEnv) {
 		if ($kv -notmatch '^[A-Z0-9_]+=') { throw "ExtraSiloEnv entry '$kv' is not NAME=value." }
 		$siloEnv += $kv
@@ -240,13 +278,39 @@ try {
 		"BENCH_WARMUP_BUDGET_SEC=$WarmUpBudgetSec"
 	)
 	if ($KeyGrowth) { $prodEnv += 'BENCH_KEY_GROWTH=1' }
+	if ($EstateTrees -gt 0) {
+		$prodEnv += @(
+			"BENCH_ESTATE_TREES=$EstateTrees",
+			"BENCH_ESTATE_KEYS_PER_TREE=$EstateKeysPerTree",
+			"BENCH_ESTATE_ROUNDS=$EstateRounds",
+			"BENCH_ESTATE_BUILD_PARALLELISM=$EstateBuildParallelism",
+			"BENCH_ESTATE_SHARD_COUNT=$EstateShardCount",
+			"BENCH_ESTATE_WAL_ACCOUNTS=$EstateWalAccounts",
+			"BENCH_ESTATE_IDLE_SEC=$EstateIdleSec",
+			"BENCH_ESTATE_PROBE_RATE=$EstateProbeRate",
+			"BENCH_ESTATE_PROBE_CONCURRENCY=$EstateProbeConcurrency",
+			"BENCH_ESTATE_PROBE_WRITE_PERCENT=$EstateProbeWritePercent",
+			"BENCH_ESTATE_PROBE_TIMEOUT_SEC=$EstateProbeTimeoutSec"
+		)
+	}
+	foreach ($kv in $ExtraProducerEnv) {
+		if ($kv -notmatch '^[A-Z0-9_]+=') { throw "ExtraProducerEnv entry '$kv' is not NAME=value." }
+		$prodEnv += $kv
+	}
 	$prodArgs = @($prodEnv | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-producer" --network $network --label $label --cpus $ProducerCpus `
 		@prodArgs "lattice-msl-producer:$ImageTag" | Out-Null
 
-	$ceiling = (Get-Date).AddSeconds($DurationSec + $WarmUpBudgetSec + $InFlightTailBudgetSec + 300)
+	# The estate build has no fixed duration: allow it an hour on top of its idle wait.
+	$estateAllowance = if ($EstateTrees -gt 0) { 3600 + $EstateIdleSec } else { 0 }
+	$ceiling = (Get-Date).AddSeconds($DurationSec + $WarmUpBudgetSec + $InFlightTailBudgetSec + 300 + $estateAllowance)
 	while ((docker inspect -f '{{.State.Running}}' "$run-producer") -eq 'true') {
 		if ((Get-Date) -gt $ceiling) { Write-Warning '[msl] producer exceeded its ceiling; stopping it.'; docker stop "$run-producer" *> $null; break }
+		if ($latencySwitchPending -and ((docker logs --tail 200 "$run-producer" 2>&1) -match '\] estate-build trees=')) {
+			foreach ($name in $azurites) { Set-AzuriteLatency $name $StorageLatencyMs 'change' }
+			$latencySwitchPending = $false
+			Write-Host "[msl] estate built; storage latency ${initialLatencyMs}ms -> ${StorageLatencyMs}ms" -ForegroundColor DarkGray
+		}
 		Start-Sleep -Seconds 2
 	}
 }

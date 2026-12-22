@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests;
@@ -59,6 +60,20 @@ public sealed class LatticeStorageUsagePollerTests
         public int Count => Volatile.Read(ref _count);
 
         public void Increment() => Interlocked.Increment(ref _count);
+    }
+
+    /// <summary>
+    /// The admin grain's background-poll surface, counting each deep poll.
+    /// </summary>
+    private static ILatticeAdminPollingGrain DeepPolling(CallCounter deepPolls)
+    {
+        var polling = Substitute.For<ILatticeAdminPollingGrain>();
+        polling.PollDeepUsageAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            deepPolls.Increment();
+            return Task.CompletedTask;
+        });
+        return polling;
     }
 
     /// <summary>
@@ -231,14 +246,10 @@ public sealed class LatticeStorageUsagePollerTests
             walPolls.Increment();
             return Task.CompletedTask;
         });
-        admin.GetTotalStorageUsageAsync(Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                deepPolls.Increment();
-                return new ClusterStorageUsageReport();
-            });
+        var polling = DeepPolling(deepPolls);
         var factory = Substitute.For<IGrainFactory>();
         factory.GetGrain<ILatticeAdmin>(LatticeConstants.AdminGrainKey).Returns(admin);
+        factory.GetGrain<ILatticeAdminPollingGrain>(LatticeConstants.AdminGrainKey).Returns(polling);
 
         var poller = CreatePoller(
             factory,
@@ -255,9 +266,11 @@ public sealed class LatticeStorageUsagePollerTests
         await poller.StopAsync(CancellationToken.None);
 
         await admin.ReceivedWithAnyArgs().PollWalUsageAsync(default);
-        await admin.ReceivedWithAnyArgs().GetTotalStorageUsageAsync(default);
-        // The deep poll uses the non-force aggregator; it must never invoke the
+        await polling.ReceivedWithAnyArgs().PollDeepUsageAsync(default);
+        // The deep poll is the admin grain's deferrable poll read; it must never
+        // invoke the operator's roll-up, which is never deferred, nor the
         // operator-driven force-refresh that re-walks every leaf.
+        await admin.DidNotReceive().GetTotalStorageUsageAsync(Arg.Any<CancellationToken>());
         await admin.DidNotReceive().RefreshStorageUsageAsync(Arg.Any<CancellationToken>());
     }
 
@@ -266,14 +279,10 @@ public sealed class LatticeStorageUsagePollerTests
     {
         var deepPolls = new CallCounter();
         var admin = Substitute.For<ILatticeAdmin>();
-        admin.GetTotalStorageUsageAsync(Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                deepPolls.Increment();
-                return new ClusterStorageUsageReport();
-            });
+        var polling = DeepPolling(deepPolls);
         var factory = Substitute.For<IGrainFactory>();
         factory.GetGrain<ILatticeAdmin>(LatticeConstants.AdminGrainKey).Returns(admin);
+        factory.GetGrain<ILatticeAdminPollingGrain>(LatticeConstants.AdminGrainKey).Returns(polling);
 
         var poller = CreatePoller(
             factory,
@@ -292,7 +301,7 @@ public sealed class LatticeStorageUsagePollerTests
             "the deep loop must reach the admin grain repeatedly on its own cadence");
         await poller.StopAsync(CancellationToken.None);
 
-        await admin.ReceivedWithAnyArgs().GetTotalStorageUsageAsync(default);
+        await polling.ReceivedWithAnyArgs().PollDeepUsageAsync(default);
         await admin.DidNotReceive().PollWalUsageAsync(Arg.Any<CancellationToken>());
     }
 
@@ -306,8 +315,6 @@ public sealed class LatticeStorageUsagePollerTests
             walPolls.Increment();
             return Task.CompletedTask;
         });
-        admin.GetTotalStorageUsageAsync(Arg.Any<CancellationToken>())
-            .Returns(new ClusterStorageUsageReport());
         var factory = Substitute.For<IGrainFactory>();
         factory.GetGrain<ILatticeAdmin>(LatticeConstants.AdminGrainKey).Returns(admin);
 

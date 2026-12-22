@@ -1,7 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
 using Azure.Core;
 using Azure.Core.Pipeline;
-using Orleans.Lattice.BPlusTree.Grains;
 
 namespace Orleans.Lattice.Storage.AzureTable;
 
@@ -46,6 +46,16 @@ namespace Orleans.Lattice.Storage.AzureTable;
 /// <see cref="LatticeMetrics.ProviderRetryExhausted"/>, which fires
 /// rarely and already carries shard tags.
 /// </para>
+/// <para>
+/// <b>Storage pressure per account (epic #6907, item #6909).</b> An
+/// instance bound to a storage target also records every attempt that
+/// reached storage as a request against that target, with its latency
+/// (a transport fault is a failed request), and notes each retry against
+/// the target as well as the process-wide tally the replay governor
+/// reads. <see cref="AzureTableWalStorageProvider"/> binds the instance
+/// it attaches to its own account; <see cref="Instance"/> names no
+/// target and feeds the process-wide tally only.
+/// </para>
 /// </summary>
 public sealed class RetryAttemptTrackingPolicy : HttpPipelinePolicy
 {
@@ -62,25 +72,92 @@ public sealed class RetryAttemptTrackingPolicy : HttpPipelinePolicy
     /// Shared instance. The policy is stateless across messages (it
     /// keys all per-attempt state off the <see cref="HttpMessage"/>
     /// itself), so a single instance is safe to attach to every
-    /// <see cref="HttpPipeline"/> the provider builds.
+    /// <see cref="HttpPipeline"/> the provider builds. It names no
+    /// storage target, so it feeds the process-wide pressure tally
+    /// only; the provider attaches a target-bound instance instead.
     /// </summary>
     public static readonly RetryAttemptTrackingPolicy Instance = new();
+
+    // The storage pressure tallies of the account every request through this
+    // pipeline reaches (epic #6907, item #6909), or null for Instance.
+    private readonly StoragePressureTally? _pressure;
+
+    /// <summary>
+    /// Creates a policy that records requests and retries against no storage
+    /// target; equivalent to <see cref="Instance"/>.
+    /// </summary>
+    public RetryAttemptTrackingPolicy()
+    {
+    }
+
+    /// <summary>
+    /// Creates a policy bound to the storage target of the pipeline it is
+    /// attached to (epic #6907, item #6909): every attempt is recorded as a
+    /// <see cref="StorageCallKind.Request"/> with its latency, and every retry
+    /// is noted against <paramref name="pressure"/> as well as the process-wide
+    /// tally.
+    /// </summary>
+    /// <param name="pressure">The target's tallies, or <see langword="null"/> for none.</param>
+    internal RetryAttemptTrackingPolicy(StoragePressureTally? pressure)
+    {
+        _pressure = pressure;
+    }
+
+    /// <summary>The tallies this policy records against, or <see langword="null"/>.</summary>
+    internal StoragePressureTally? Pressure => _pressure;
 
     /// <inheritdoc/>
     public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
     {
         RecordIfRetry(message);
-        ProcessNext(message, pipeline);
+        var started = Stopwatch.GetTimestamp();
+        var completed = false;
+        try
+        {
+            ProcessNext(message, pipeline);
+            completed = true;
+        }
+        finally
+        {
+            RecordAttempt(message, started, completed);
+        }
     }
 
     /// <inheritdoc/>
     public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
     {
         RecordIfRetry(message);
-        await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
+        var started = Stopwatch.GetTimestamp();
+        var completed = false;
+        try
+        {
+            await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
+            completed = true;
+        }
+        finally
+        {
+            RecordAttempt(message, started, completed);
+        }
     }
 
-    private static void RecordIfRetry(HttpMessage message)
+    /// <summary>
+    /// Records one attempt as a storage request against the pipeline's target:
+    /// its latency, and a failure when it surfaced no response (a transport
+    /// fault). An attempt the saturation short-circuit answered synthetically
+    /// never reached storage, so it is not a request.
+    /// </summary>
+    private void RecordAttempt(HttpMessage message, long started, bool completed)
+    {
+        if (_pressure is null || (completed && SaturationAwareRetryPolicy.IsShortCircuitResponse(message)))
+        {
+            return;
+        }
+
+        var cancelled = !completed && message.CancellationToken.IsCancellationRequested;
+        _pressure.RecordSince(StorageCallKind.Request, started, failed: !completed && !cancelled);
+    }
+
+    private void RecordIfRetry(HttpMessage message)
     {
         // First attempt for this message: stamp the marker and return.
         // The PerRetry pipeline position guarantees we are re-invoked
@@ -100,7 +177,7 @@ public sealed class RetryAttemptTrackingPolicy : HttpPipelinePolicy
         // still increments and dashboards can separate transport
         // retries from HTTP-status retries.
         var status = message.HasResponse ? message.Response.Status : 0;
-        ReplayStoragePressure.NoteStorageRetry(status);
+        StoragePressureRecorder.NoteStorageRetry(_pressure, status);
         LatticeMetrics.ProviderRetryAttempts.Add(1,
             new KeyValuePair<string, object?>(LatticeMetrics.TagStatus,
                 status.ToString(CultureInfo.InvariantCulture)),
