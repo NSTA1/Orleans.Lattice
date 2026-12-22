@@ -14,12 +14,14 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// Key-addressed operations on keys a leaf division moves, issued while that
 /// division is held part-way through (issue #5847).
 /// <para>
-/// Asynchronous completion takes a division off the write that made it due only
-/// under concurrent load, when the shard root has another write in flight; every
-/// asynchronous case therefore holds a companion write in flight on the shard root
-/// while the triggering write runs, and
+/// Asynchronous completion takes a division off the point write that made it due
+/// only under concurrent load, when the shard root has another write in flight;
+/// every asynchronous case a point write triggers therefore holds a companion write
+/// in flight on the shard root while the triggering write runs, and
 /// <see cref="A_lone_writer_divides_inline_with_asynchronous_completion_on"/> pins
-/// that without one the write still carries its division.
+/// that without one the write still carries its division. A batch write's division
+/// is taken even from a lone writer (issue #6942), so the batch-triggered cases run
+/// with no companion.
 /// </para>
 /// <para>
 /// A division hands the upper half of the donor's rows to a new sibling and
@@ -169,6 +171,12 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
     [TestCase(SplitReadWindow.Transfer, Division.Later, false, true)]
     [TestCase(SplitReadWindow.Link, Division.First, false, true)]
     [TestCase(SplitReadWindow.Link, Division.Later, false, true)]
+    [TestCase(SplitReadWindow.Transfer, Division.First, true, true)]
+    [TestCase(SplitReadWindow.Transfer, Division.Later, true, true)]
+    [TestCase(SplitReadWindow.Link, Division.First, true, true)]
+    [TestCase(SplitReadWindow.Link, Division.Later, true, true)]
+    [TestCase(SplitReadWindow.DivisionCall, Division.First, true, true)]
+    [TestCase(SplitReadWindow.DivisionCall, Division.Later, true, true)]
     public async Task Point_reads_while_a_division_is_held_return_every_acknowledged_value(
         SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)
     {
@@ -220,10 +228,13 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
     [TestCase(SplitReadWindow.Link, Division.Later, true)]
     [TestCase(SplitReadWindow.DivisionCall, Division.First, true)]
     [TestCase(SplitReadWindow.DivisionCall, Division.Later, true)]
+    [TestCase(SplitReadWindow.Transfer, Division.Later, true, true)]
+    [TestCase(SplitReadWindow.Link, Division.Later, true, true)]
+    [TestCase(SplitReadWindow.DivisionCall, Division.First, true, true)]
     public async Task Conditional_writes_while_a_division_is_held_decide_against_the_moved_value(
-        SplitReadWindow window, Division division, bool asyncCompletion)
+        SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)
     {
-        var held = await HoldDivisionAsync("conditional", window, division, asyncCompletion);
+        var held = await HoldDivisionAsync("conditional", window, division, asyncCompletion, batchTrigger);
         var lattice = held.Lattice;
 
         // The two highest acknowledged keys: always in the moved upper half.
@@ -303,10 +314,11 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
             await beforeTrigger(lattice, shard, triggerIndex);
         }
 
-        // Asynchronous completion defers a division only while the shard root has
-        // another write in flight, so hold one there for the triggering write.
+        // Asynchronous completion defers a point write's division only while the shard
+        // root has another write in flight, so hold one there for the triggering write.
+        // A lone batch write's is deferred, so it runs with no companion.
         Task? companion = null;
-        if (asyncCompletion)
+        if (asyncCompletion && !batchTrigger)
         {
             CompanionWriteHold.Arm();
             companion = lattice.SetAsync(CompanionKey, Encoding.UTF8.GetBytes("companion"));

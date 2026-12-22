@@ -8,16 +8,24 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 internal static class WriteBudgets
 {
     /// <summary>
-    /// Writes a batch that splits one leaf awaits. S1 (#6942) takes the split off the call,
-    /// which leaves what a plain batch awaits.
+    /// Writes a batch that splits one leaf awaits: what a plain batch awaits, since the shard
+    /// root runs the division behind the call.
     /// </summary>
-    public const int SplitBatchAwaited = 22;
+    public const int SplitBatchAwaited = 0;
 
     /// <summary>
-    /// Writes to the parent node per split: the donor's digest publish, and the link, which
-    /// carries the sibling's digest (S3, #6944).
+    /// Every write a split-bearing batch leads to, on the call or behind it. The budgets below
+    /// bound three of its rows; this one catches a write added to any other. An item that
+    /// lowers one of them lowers this with it.
     /// </summary>
-    public const int ParentWritesPerSplit = 2;
+    public const int WritesPerSplit = 23;
+
+    /// <summary>
+    /// Writes to the parent node per split: the donor's digest publish, the link, which
+    /// carries the sibling's digest (S3, #6944), and the batch's own digest publish, which any
+    /// plain batch makes and a division that outlasts the coalescing window does not absorb.
+    /// </summary>
+    public const int ParentWritesPerSplit = 3;
 
     /// <summary>
     /// Writes to the new sibling's leaf row per split: its birth, which records its parent

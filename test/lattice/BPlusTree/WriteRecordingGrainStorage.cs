@@ -46,7 +46,7 @@ internal sealed class WriteRecordingGrainStorage(IGrainStorage inner, WriteRecor
         var operation = RequestContext.Get(OperationKey) as string;
 
         // Read before the first await: the grain may go on changing the object it is writing.
-        string[] pinned = operation is not null && state is WalMaterialiserPinState pins ? [.. pins.Pins.Keys] : [];
+        string[] pinned = state is WalMaterialiserPinState pins ? [.. pins.Pins.Keys] : [];
         if (operation is not null)
         {
             await Task.Delay(log.PricePerWrite);
@@ -73,7 +73,7 @@ internal sealed class WriteRecordingGrainStorage(IGrainStorage inner, WriteRecor
         /// awaits from those it only sets off: a call that does not wait for a write returns
         /// before that write can land.
         /// </summary>
-        public TimeSpan PricePerWrite { get; init; } = TimeSpan.FromMilliseconds(10);
+        public TimeSpan PricePerWrite { get; init; } = TimeSpan.FromMilliseconds(50);
 
         /// <summary>The writes landed so far.</summary>
         public IReadOnlyList<Entry> Landed => _entries.ToArray();
