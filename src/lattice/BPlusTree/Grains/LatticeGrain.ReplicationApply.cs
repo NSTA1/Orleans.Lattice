@@ -382,19 +382,38 @@ internal sealed partial class LatticeGrain
             CancellationToken.None);
     }
 
+    /// <summary>
+    /// Walks a replicated range delete over every shard that owns part of its range, and again
+    /// over the owners of every slot that moved meanwhile (#6962; see
+    /// <see cref="DeleteRangeAsyncCore"/>). The stamp is the source's, so every pass carries it.
+    /// </summary>
     private async Task ApplyDeleteRangeCoreAsync(string startInclusive, string endExclusive)
     {
-        var (physicalTreeId, shardMap) = await GetRoutingAsync();
-        StampReplicationObserverIdentity(physicalTreeId);
-        var physicalShards = shardMap.GetPhysicalShardIndices();
-        var tasks = new Task<int>[physicalShards.Count];
-        for (var i = 0; i < physicalShards.Count; i++)
+        var routing = await GetRoutingAsync();
+        var shards = routing.Map.GetPhysicalShardIndices();
+        long? firstWalksEnded = null;
+        while (true)
         {
-            var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{physicalShards[i]}");
-            tasks[i] = shard.DeleteRangeAsync(startInclusive, endExclusive);
-        }
+            StampReplicationObserverIdentity(routing.PhysicalTreeId);
+            var tasks = new Task<int>[shards.Count];
+            for (var i = 0; i < shards.Count; i++)
+            {
+                var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shards[i]}");
+                tasks[i] = shard.DeleteRangeAsync(startInclusive, endExclusive);
+            }
 
-        await Task.WhenAll(tasks);
+            await Task.WhenAll(tasks);
+            firstWalksEnded ??= System.Diagnostics.Stopwatch.GetTimestamp();
+            var current = await ConfirmRoutingAsync(routing, CancellationToken.None);
+            shards = ChangedSlotOwners(routing, current);
+            if (shards.Count == 0)
+            {
+                return;
+            }
+
+            ThrowIfRangeDeleteCannotSettle(firstWalksEnded.Value);
+            routing = current;
+        }
     }
 
     /// <inheritdoc />

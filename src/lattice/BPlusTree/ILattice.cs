@@ -503,6 +503,11 @@ public interface ILattice : IGrainWithStringKey
     /// by walking the leaf chain and tombstoning matching entries in bulk.
     /// Returns the total number of keys that were tombstoned across all shards.
     /// </summary>
+    /// <exception cref="TimeoutException">
+    /// The tree's shards were still being split or merged after the delete's budget for that
+    /// ran out, or the call timed out. Part of the range may have been deleted. Repeating the
+    /// call is safe.
+    /// </exception>
     Task<int> DeleteRangeAsync(string startInclusive, string endExclusive, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -517,6 +522,11 @@ public interface ILattice : IGrainWithStringKey
     /// <c>DeleteRangeAsync&lt;T&gt;</c> extension, which compiles the predicate
     /// expression to IR.
     /// </summary>
+    /// <exception cref="TimeoutException">
+    /// The tree's shards were still being split or merged after the delete's budget for that
+    /// ran out, or the call timed out. Part of the range may have been deleted. Repeating the
+    /// call is safe.
+    /// </exception>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     Task<int> DeleteRangeWherePredicateAsync(LatticePredicateNode predicate, string startInclusive, string endExclusive, CancellationToken cancellationToken = default);
 

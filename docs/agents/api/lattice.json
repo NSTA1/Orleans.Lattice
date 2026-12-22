@@ -2190,7 +2190,7 @@
         "source": "src/lattice/LatticeIdempotencyContext.cs#LatticeIdempotencyContext"
       },
       "concurrency": {
-        "rule": "Range delete fans out to every physical shard, pins one HLC for the whole request with LatticeHlcOverrideContext, and each leaf applies LWW tombstones for the matched keys.",
+        "rule": "Range delete fans out to every physical shard, pins one HLC for the whole request with LatticeHlcOverrideContext, and each leaf applies LWW tombstones for the matched keys. It confirms its shard map against the registry before it stamps and after the walks, and walks slots that moved again under the same HLC. If the map does not settle it throws TimeoutException: part of the range may be deleted, and repeating the call is safe.",
         "source": "src/lattice/BPlusTree/Grains/LatticeGrain.cs#DeleteRangeAsyncCore"
       },
       "sources": [
