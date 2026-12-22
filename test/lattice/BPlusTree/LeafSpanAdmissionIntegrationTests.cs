@@ -179,7 +179,7 @@ public class LeafSpanAdmissionIntegrationTests
 
         await Leaf(f.Donor).SetAsync(f.OutOfSpanKey, value);
 
-        var onDonor = await Leaf(f.Donor).GetAsync(f.OutOfSpanKey);
+        var onDonor = await LeafStoredRow.ReadAsync(Leaf(f.Donor), f.OutOfSpanKey);
         var onDeclaring = await Leaf(f.Declaring).GetAsync(f.OutOfSpanKey);
         var throughRouter = await router.GetAsync(f.OutOfSpanKey);
 
@@ -226,7 +226,7 @@ public class LeafSpanAdmissionIntegrationTests
         ]);
 
         var inOnDonor = await Leaf(f.Donor).GetAsync(inSpanKey);
-        var outOnDonor = await Leaf(f.Donor).GetAsync(f.OutOfSpanKey);
+        var outOnDonor = await LeafStoredRow.ReadAsync(Leaf(f.Donor), f.OutOfSpanKey);
         var outOnDeclaring = await Leaf(f.Declaring).GetAsync(f.OutOfSpanKey);
 
         Assert.Multiple(() =>
@@ -260,7 +260,7 @@ public class LeafSpanAdmissionIntegrationTests
             [f.OutOfSpanKey] = new LwwValue<byte[]> { Value = outValue, Timestamp = stamp },
         });
 
-        var mergedOnDonor = await Leaf(f.Donor).GetAsync(f.OutOfSpanKey);
+        var mergedOnDonor = await LeafStoredRow.ReadAsync(Leaf(f.Donor), f.OutOfSpanKey);
         var mergedOnDeclaring = await Leaf(f.Declaring).GetAsync(f.OutOfSpanKey);
 
         Assert.Multiple(() =>
@@ -328,7 +328,7 @@ public class LeafSpanAdmissionIntegrationTests
             },
             isCrossShardMigration: true);
 
-        var mergedOnDonor = await Leaf(f.Donor).GetAsync(f.OutOfSpanKey);
+        var mergedOnDonor = await LeafStoredRow.ReadAsync(Leaf(f.Donor), f.OutOfSpanKey);
         var mergedOnDeclaring = await Leaf(f.Declaring).GetAsync(f.OutOfSpanKey);
 
         Assert.Multiple(() =>
@@ -399,7 +399,7 @@ public class LeafSpanAdmissionIntegrationTests
             ScoreAtLeast(500));
 
         var inThroughRouter = await router.GetAsync(inSpanKey);
-        var outOnDonor = await Leaf(f.Donor).GetAsync(f.OutOfSpanKey);
+        var outOnDonor = await LeafStoredRow.ReadAsync(Leaf(f.Donor), f.OutOfSpanKey);
         var outOnDeclaring = await Leaf(f.Declaring).GetAsync(f.OutOfSpanKey);
 
         Assert.Multiple(() =>
