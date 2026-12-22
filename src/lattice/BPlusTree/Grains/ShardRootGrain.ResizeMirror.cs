@@ -50,13 +50,17 @@ internal sealed partial class ShardRootGrain
     /// original prepare stamp; any other write as the rows the apply stored. A
     /// no-op when no resize mirror is active. Throws when a prepared key's bucket
     /// cannot be found, so the write fails rather than mirror an unmarked
-    /// prepare that R would stamp on its own clock.
+    /// prepare that R would stamp on its own clock. <paramref name="rowsWritten"/> is
+    /// <see langword="false"/> for a write that reported it stored nothing, whose keys
+    /// may have no row; any other key with no row fails the write, see
+    /// <see cref="AppliedRowsAsync"/>.
     /// </summary>
     private async Task MirrorAppliedWritesAsync<TState>(
         IReadOnlyCollection<string> keys,
         TState preparedState,
         Func<IShardRootGrain, TState, Task> preparedForward,
-        Func<TState, IReadOnlyList<TState>>? preparedSplitPerKey = null)
+        Func<TState, IReadOnlyList<TState>>? preparedSplitPerKey = null,
+        bool rowsWritten = true)
     {
         if (keys.Count == 0 || TryGetShadowTarget() is null)
             return;
@@ -77,7 +81,7 @@ internal sealed partial class ShardRootGrain
             return;
         }
 
-        await MirrorAppliedRowsAsync(keys);
+        await MirrorAppliedRowsAsync(keys, missing: rowsWritten ? MissingRow.Fail : MissingRow.Omit);
     }
 
     /// <summary>
@@ -86,14 +90,15 @@ internal sealed partial class ShardRootGrain
     /// resize mirror is active. The write paths that carry no forwardable
     /// operation of their own - a typed CRDT delta apply, and the retry of a bulk
     /// append - mirror through it (issue #4618). <paramref name="joinCrdt"/>
-    /// is passed to <see cref="MirrorRowsAsync"/>.
+    /// is passed to <see cref="MirrorRowsAsync"/>, and <paramref name="missing"/> to
+    /// <see cref="AppliedRowsAsync"/>.
     /// </summary>
-    private async Task MirrorAppliedRowsAsync(IReadOnlyCollection<string> keys, bool joinCrdt = true)
+    private async Task MirrorAppliedRowsAsync(IReadOnlyCollection<string> keys, bool joinCrdt = true, MissingRow missing = MissingRow.Fail)
     {
         if (keys.Count == 0 || TryGetShadowTarget() is null)
             return;
 
-        await MirrorRowsAsync(await AppliedRowsAsync(keys), joinCrdt);
+        await MirrorRowsAsync(await AppliedRowsAsync(keys, missing), joinCrdt);
     }
 
     /// <summary>
@@ -190,11 +195,70 @@ internal sealed partial class ShardRootGrain
         return keys;
     }
 
+    /// <summary>What <see cref="AppliedRowsAsync"/> does about a key with no row.</summary>
+    private enum MissingRow
+    {
+        /// <summary>The caller has just stored the key: look again, then fail the write.</summary>
+        Fail,
+
+        /// <summary>
+        /// An earlier call stored the key, and it may have been deleted and compacted since:
+        /// look again, then omit it.
+        /// </summary>
+        OmitAfterRetry,
+
+        /// <summary>The key may never have had a row: omit it.</summary>
+        Omit,
+    }
+
     /// <summary>
     /// The rows this shard's leaves hold for <paramref name="keys"/>, tombstones
-    /// included, at their own stamps. A key with no row is omitted.
+    /// included, at their own stamps. <paramref name="onMissing"/> says what a key with no
+    /// row means to the caller.
+    /// <para>
+    /// A row the caller has just stored is missing only because a leaf division is moving
+    /// it. Once a resize's snapshot has passed a key its mirror is the only carrier of a
+    /// later write, so skipping the row would lose an acknowledged write at the swap. A leaf
+    /// answers for a row it has moved itself, but one from before issue #6959 does not, and
+    /// during a rolling upgrade it can serve this shard. So a missing row is looked up again
+    /// from the root, which finds it once the division is linked, for up to
+    /// <see cref="LatticeOptions.LeafRetirementRetryDeadline"/>; then the write fails, and
+    /// its caller retries it.
+    /// </para>
     /// </summary>
-    private async Task<Dictionary<string, LwwValue<byte[]>>> AppliedRowsAsync(IReadOnlyCollection<string> keys)
+    private async Task<Dictionary<string, LwwValue<byte[]>>> AppliedRowsAsync(IReadOnlyCollection<string> keys, MissingRow onMissing)
+    {
+        var rows = new Dictionary<string, LwwValue<byte[]>>(keys.Count, StringComparer.Ordinal);
+        var missing = await ReadAppliedRowsAsync(keys, rows);
+        if (missing is null || onMissing == MissingRow.Omit)
+            return rows;
+
+        var deadline = DateTime.UtcNow + LeafRetirementRetryDeadline;
+        for (var attempt = 0; missing is not null; attempt++)
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                if (onMissing == MissingRow.OmitAfterRetry)
+                    return rows;
+
+                throw new InvalidOperationException(
+                    $"Shard '{context.GrainId}' found no row for {missing.Count} key(s) it had just stored, the first of them '{missing[0]}', so it could not mirror them to the resize destination (issue #6959); the write must be retried.");
+            }
+
+            await Task.Delay(NextLeafRetirementDelay(attempt, remaining));
+            missing = await ReadAppliedRowsAsync(missing, rows);
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Adds the row each of <paramref name="keys"/> routes to into <paramref name="rows"/>,
+    /// and returns the keys that had none, or <see langword="null"/>.
+    /// </summary>
+    private async Task<List<string>?> ReadAppliedRowsAsync(
+        IReadOnlyCollection<string> keys, Dictionary<string, LwwValue<byte[]>> rows)
     {
         var reads = new List<(string Key, Task<LwwEntry?> Read)>(keys.Count);
         foreach (var key in keys)
@@ -205,13 +269,15 @@ internal sealed partial class ShardRootGrain
             reads.Add((key, grainFactory.GetGrain<IBPlusLeafGrain>(leafId).GetRawEntryAsync(key)));
         }
 
-        var rows = new Dictionary<string, LwwValue<byte[]>>(reads.Count, StringComparer.Ordinal);
+        List<string>? missing = null;
         foreach (var (key, read) in reads)
         {
             if (await read is { } row)
                 rows[key] = row.ToLwwValue();
+            else
+                (missing ??= []).Add(key);
         }
 
-        return rows;
+        return missing;
     }
 }

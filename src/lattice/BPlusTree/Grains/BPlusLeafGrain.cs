@@ -1185,7 +1185,12 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.Read);
         if (Cache.TryGetRow(key, out var lww))
             return new LwwEntry(key, lww, Cache.GetMergeMode(key));
-        return null;
+
+        // A write's shadow forward and resize mirror read their row back through here and
+        // skip a missing one, so a moved row must be found, not reported absent.
+        return TryResolveMovedReadTarget(key, out var movedTo)
+            ? await grainFactory.GetGrain<IBPlusLeafGrain>(movedTo).GetRawEntryAsync(key)
+            : null;
     }
 
     /// <inheritdoc />
@@ -1202,13 +1207,24 @@ internal sealed partial class BPlusLeafGrain(
         // the win the saga's PrepareAsync capture loop targets.
         var cache = Cache;
         var result = new List<LwwEntry?>(keys.Count);
+        Dictionary<GrainId, List<int>>? moved = null;
         foreach (var key in keys)
         {
             if (cache.TryGetRow(key, out var lww))
+            {
                 result.Add(new LwwEntry(key, lww, cache.GetMergeMode(key)));
-            else
-                result.Add(null);
+                continue;
+            }
+
+            NoteMovedRawRead(key, result.Count, ref moved);
+            result.Add(null);
         }
+
+        if (moved is not null)
+        {
+            await FillMovedRawReadsAsync(keys, result, moved, visible: false);
+        }
+
         return result;
     }
 

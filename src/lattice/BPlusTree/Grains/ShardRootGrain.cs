@@ -2213,7 +2213,8 @@ internal sealed partial class ShardRootGrain(
                 // mirror ships the tombstone row at this copy's own stamp (issue
                 // #4522). This differs from the adaptive-split path, where
                 // post-swap cleanup restores convergence within one tree.
-                await MirrorAppliedWritesAsync(MirroredKey(key), key, static (t, s) => t.DeleteAsync(s));
+                // A delete that found nothing to delete stored no tombstone.
+                await MirrorAppliedWritesAsync(MirroredKey(key), key, static (t, s) => t.DeleteAsync(s), rowsWritten: result);
                 return result;
             }
             catch (WalRoutingGenerationStaleException routingStale)

@@ -182,6 +182,38 @@ public sealed class ResizeMirrorCrdtAndBulkIntegrationTests
         }
     }
 
+    /// <summary>
+    /// The append may have completed long ago, so one of its rows can be deleted and
+    /// compacted by the time it is redelivered. That absence is final, and the redelivery
+    /// must not fail on it (issue #6959).
+    /// </summary>
+    [Test]
+    public async Task A_retried_bulk_append_succeeds_when_one_of_its_rows_was_deleted_and_compacted()
+    {
+        var source = $"rmcrdt-bulkreaped-{Guid.NewGuid():N}";
+        var destination = $"{source}-r";
+        var registry = _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        await registry.RegisterAsync(source, new TreeRegistryEntry { ShardCount = 1 });
+        await registry.RegisterAsync(destination, new TreeRegistryEntry { ShardCount = 1 });
+        var sourceShard = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{source}/0");
+        var chunk = Enumerable.Range(0, 5)
+            .Select(i => new KeyValuePair<string, byte[]>($"bk-{i}", Encoding.UTF8.GetBytes($"v{i}")))
+            .ToList();
+        await sourceShard.BulkAppendAsync("reaped-op", chunk);
+        await sourceShard.DeleteAsync("bk-2");
+        await Task.Delay(50);
+        var leaf = _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>((await sourceShard.GetLeftmostLeafIdAsync())!.Value);
+        await leaf.CompactTombstonesAsync(TimeSpan.Zero);
+        Assert.That(await leaf.GetRawEntryAsync("bk-2"), Is.Null, "PRECONDITION: the deleted row was compacted away");
+        await sourceShard.BeginShadowForwardAsync(destination, OperationId, source);
+
+        await sourceShard.BulkAppendAsync("reaped-op", chunk);
+
+        var dest = _cluster.GrainFactory.GetGrain<ILattice>(destination);
+        Assert.That(await dest.GetAsync("bk-2"), Is.Null);
+        Assert.That(await dest.GetAsync("bk-4"), Is.EqualTo(Encoding.UTF8.GetBytes("v4")), "the rows it still has are mirrored");
+    }
+
     [TestCase(true, TestName = "A_saga_prepared_CRDT_delta_and_a_non_atomic_increment_both_reach_the_destination_terminal_first")]
     [TestCase(false, TestName = "A_saga_prepared_CRDT_delta_and_a_non_atomic_increment_both_reach_the_destination_increment_first")]
     public async Task A_saga_prepared_CRDT_delta_and_a_non_atomic_increment_both_reach_the_destination(bool terminalFirst)

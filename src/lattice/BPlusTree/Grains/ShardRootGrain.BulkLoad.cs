@@ -1001,10 +1001,12 @@ internal sealed partial class ShardRootGrain
         // here to its destination. A retry of an append that already completed
         // (or whose graft it resumes) mirrors by reading its rows back, so a
         // crash between the apply and its mirror is covered by the caller's
-        // same-operation retry.
+        // same-operation retry. The apply may be long past, or the row may have lost to a
+        // later delete, so a row that has since been compacted away is not a failure
+        // (issue #6959).
         if (state.State.LastCompletedBulkOperationId == operationId)
         {
-            await MirrorAppliedRowsAsync(MirroredKeys(sortedEntries), joinCrdt: false);
+            await MirrorAppliedRowsAsync(MirroredKeys(sortedEntries), joinCrdt: false, MissingRow.OmitAfterRetry);
             return;
         }
 
@@ -1016,7 +1018,7 @@ internal sealed partial class ShardRootGrain
             if (state.State.PendingBulkGraft.OperationId == operationId)
             {
                 await CompleteBulkGraftAsync();
-                await MirrorAppliedRowsAsync(MirroredKeys(sortedEntries), joinCrdt: false);
+                await MirrorAppliedRowsAsync(MirroredKeys(sortedEntries), joinCrdt: false, MissingRow.OmitAfterRetry);
                 return;
             }
             await CompleteBulkGraftAsync();
@@ -1453,7 +1455,8 @@ internal sealed partial class ShardRootGrain
         for (var i = 0; i < belowEdge; i++)
             keys.Add(sortedEntries[i].Key);
 
-        var rows = await AppliedRowsAsync(keys);
+        // Not required: whether each key has a row at all is the question here.
+        var rows = await AppliedRowsAsync(keys, MissingRow.Omit);
         var redelivery = true;
         for (var i = 0; i < belowEdge && redelivery; i++)
         {

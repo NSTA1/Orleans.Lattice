@@ -129,3 +129,19 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
   and
   `LeafSplitPointReadWindowIntegrationTests.Conditional_writes_while_a_division_is_held_decide_against_the_moved_value`.
   Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`, `ShardRootGrain.RunLeafDivisionAsync`.
+- **A write reads its own row back during a division.** The shard root reads back
+  the rows it stored to mirror them to a resize's destination and to forward them to
+  an adaptive split's target, and that read can reach the donor after the row has
+  moved and before the link. Once a resize's snapshot has passed the key, the mirror
+  is the only carrier, so a row skipped there is an acknowledged write lost at the
+  swap. A donor therefore answers a raw read it holds no row for from the leaf the
+  key moved to, a local tombstone being an answer and the sibling being asked only
+  once the chain names it (`BPlusLeafGrain.TryResolveMovedReadTarget`). A mirror
+  never skips a row the write stored: it looks it up again from the root, then fails
+  the write (`ShardRootGrain.AppliedRowsAsync`), which also covers a donor from
+  before this change. A split's forward may miss, because the drain after the source
+  refuses the slot carries the row. Pinned by
+  `LeafSplitPointReadWindowIntegrationTests.A_write_whose_row_a_division_moves_during_a_resize_survives_the_swap`,
+  `LeafSplitPointReadWindowIntegrationTests.A_mirror_whose_leaf_reports_a_moved_row_absent_waits_for_the_link_or_fails_the_write`,
+  `LeafSplitPointReadWindowIntegrationTests.A_split_drains_a_row_its_write_could_not_forward`
+  and `BPlusLeafGrainTests.Raw_read_of_a_tombstone_in_the_moved_half_is_answered_here`.
