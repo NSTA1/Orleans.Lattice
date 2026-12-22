@@ -18,9 +18,9 @@ internal sealed record GetOrSetResult
     [Id(0)] public byte[]? ExistingValue { get; init; }
 
     /// <summary>
-    /// A split result if the write caused the leaf to split, otherwise <c>null</c>.
-    /// Always <c>null</c> when <see cref="ExistingValue"/> is not <c>null</c>
-    /// (no write occurred).
+    /// A split result if the write caused the leaf to split, or if the call waited for a
+    /// division still to be linked, which it can do without writing (issue #6951);
+    /// otherwise <c>null</c>.
     /// </summary>
     [Id(1)] public SplitResult? Split { get; init; }
 

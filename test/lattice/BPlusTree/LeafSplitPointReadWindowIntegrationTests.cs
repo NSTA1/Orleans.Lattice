@@ -133,9 +133,10 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
         ForwardReadHold.Disarm();
         TopologyHold.Disarm();
         OldLeaves.Disarm();
+        ConditionalWriteArrival.Disarm();
     }
 
-    private static readonly string[] Purposes = ["read", "conditional", "raw", "resize", "resize-old-leaf", "resize-old-leaf-stuck", "split-old-leaf"];
+    private static readonly string[] Purposes = ["read", "conditional", "raw", "direct", "deleted", "cas-get-or-set", "cas-create-only", "cas-expected-version", "resize", "resize-old-leaf", "resize-old-leaf-stuck", "split-old-leaf"];
 
     private static string TreeName(string purpose, SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)
         => $"split-window-{purpose}-{window}-{division}-{(asyncCompletion ? "async" : "inline")}{(batchTrigger ? "-batch" : "")}".ToLowerInvariant();
@@ -160,10 +161,14 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
     [TestCase(SplitReadWindow.Link, Division.Later, true)]
     [TestCase(SplitReadWindow.DivisionCall, Division.First, true)]
     [TestCase(SplitReadWindow.DivisionCall, Division.Later, true)]
+    [TestCase(SplitReadWindow.Transfer, Division.First, false, true)]
+    [TestCase(SplitReadWindow.Transfer, Division.Later, false, true)]
+    [TestCase(SplitReadWindow.Link, Division.First, false, true)]
+    [TestCase(SplitReadWindow.Link, Division.Later, false, true)]
     public async Task Point_reads_while_a_division_is_held_return_every_acknowledged_value(
-        SplitReadWindow window, Division division, bool asyncCompletion)
+        SplitReadWindow window, Division division, bool asyncCompletion, bool batchTrigger = false)
     {
-        var held = await HoldDivisionAsync("read", window, division, asyncCompletion);
+        var held = await HoldDivisionAsync("read", window, division, asyncCompletion, batchTrigger);
         var lattice = held.Lattice;
 
         var acknowledged = Enumerable.Range(0, held.AcknowledgedCount).ToList();
@@ -487,6 +492,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, ReadWindowHoldFilter>();
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, CompanionWriteHoldFilter>();
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, WriteCarrierFilter>();
+            siloBuilder.Services.AddSingleton<IIncomingGrainCallFilter, ConditionalWriteArrivalFilter>();
         }
     }
 

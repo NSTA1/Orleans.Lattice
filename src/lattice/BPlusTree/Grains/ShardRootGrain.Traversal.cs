@@ -1414,16 +1414,11 @@ internal sealed partial class ShardRootGrain
             var leafGrain = ResolveLeafGrain(leafId);
             var result = await LeafGetOrSetAsync(leafGrain, key, value, routing);
 
-            // If the key was already live, no write occurred - no splits to propagate.
-            if (result.ExistingValue is not null)
-            {
-                return result;
-            }
-
-            // Propagate splits up the tree.
+            // Propagate splits up the tree. A call that wrote nothing can still report a
+            // division it waited for.
             var splitResult = await PropagateSplitAsync(result.Split, path);
 
-            return new GetOrSetResult { Split = splitResult };
+            return result with { Split = splitResult };
         }
         finally
         {
@@ -1440,21 +1435,11 @@ internal sealed partial class ShardRootGrain
             var leafGrain = ResolveLeafGrain(leafId);
             var result = await LeafSetIfVersionAsync(leafGrain, key, value, expectedVersion, routing);
 
-            // If CAS failed, no write occurred - no splits to propagate.
-            if (!result.Success)
-            {
-                return result;
-            }
-
-            // Propagate splits up the tree.
+            // Propagate splits up the tree. A refused call can still report a division it
+            // waited for.
             var splitResult = await PropagateSplitAsync(result.Split, path);
 
-            return new CasResult
-            {
-                Success = true,
-                CurrentVersion = result.CurrentVersion,
-                Split = splitResult
-            };
+            return result with { Split = splitResult };
         }
         finally
         {
