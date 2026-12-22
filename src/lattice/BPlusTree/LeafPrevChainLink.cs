@@ -18,4 +18,28 @@ internal readonly record struct LeafPrevChainLink
 
     /// <summary>The leaf's left sibling, as <see cref="IBPlusLeafGrain.GetPrevSiblingAsync"/> returns it.</summary>
     [Id(1)] public GrainId? PrevSibling { get; init; }
+
+    /// <summary>
+    /// The right sibling, when the leaf's last division created it (#6966);
+    /// <see langword="null"/> otherwise, and from an older build.
+    /// </summary>
+    [Id(2)] public GrainId? DividedInto { get; init; }
+
+    /// <summary>Whether that division is still moving rows.</summary>
+    [Id(3)] public bool Dividing { get; init; }
+
+    /// <summary>
+    /// How long ago that division ended, or the leaf activated if that is later. Meaningful
+    /// only with <see cref="DividedInto"/> and without <see cref="Dividing"/>.
+    /// </summary>
+    [Id(4)] public TimeSpan SinceDivision { get; init; }
+
+    /// <summary>
+    /// Whether the division that made <see cref="DividedInto"/> was still under way at some
+    /// point after <paramref name="timestamp"/>, a reading of <see cref="System.Diagnostics.Stopwatch"/>
+    /// taken here. What the sibling answered since then may lack rows. Errs towards yes.
+    /// </summary>
+    public bool DividedSince(long timestamp) =>
+        DividedInto is not null
+        && (Dividing || SinceDivision <= System.Diagnostics.Stopwatch.GetElapsedTime(timestamp));
 }

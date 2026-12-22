@@ -2758,7 +2758,10 @@ internal sealed partial class BPlusLeafGrain(
         return await CountAsync(null, null);
     }
 
-    public async Task<int> CountAsync(string? startInclusive, string? endExclusive)
+    public async Task<int> CountAsync(string? startInclusive, string? endExclusive) =>
+        (await CountWithLinkAsync(startInclusive, endExclusive)).Count;
+
+    private async Task<LeafCountPage> CountWithLinkAsync(string? startInclusive, string? endExclusive)
     {
         // Issue #6718: a count is a range read and walks cold leaves in sequence
         // exactly as a key or entry scan does, so it takes the same fast refusal
@@ -2769,6 +2772,14 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
+
+        // #6966: a count over the half a division is moving needs the keys, to count one
+        // that is on both leaves once.
+        if (TryGetMovingHalf(endExclusive, out _, out _))
+        {
+            var (keys, link) = await GetKeysWithLinkAsync(startInclusive, endExclusive, null, null, null);
+            return new LeafCountPage { Count = keys.Count, Link = link };
+        }
 
         // Honor the in-progress split boundary exactly as GetKeysAsync
         // does. During CompleteSplitAsync the donor's NextSibling already
@@ -2901,7 +2912,7 @@ internal sealed partial class BPlusLeafGrain(
             count++;
         }
 
-        return count;
+        return new LeafCountPage { Count = count, Link = CurrentReadLink() };
     }
 
     public async Task<LeafStats> GetStatsAsync()
@@ -3518,7 +3529,14 @@ internal sealed partial class BPlusLeafGrain(
         {
             KeyRange = CurrentKeyRange(),
             PrevSibling = state.State.PrevSibling,
+            DividedInto = LastDivisionSibling,
+            Dividing = LastDivisionSibling is not null && HasInterruptedSplit,
+            SinceDivision = LastDivisionSibling is not null ? Stopwatch.GetElapsedTime(_lastDivided) : default,
         });
+
+    /// <summary>The right sibling when the last division created it, else <see langword="null"/>.</summary>
+    private GrainId? LastDivisionSibling =>
+        state.State.SplitSiblingId is { } sibling && state.State.NextSibling == sibling ? sibling : null;
 
     private LeafKeyRange CurrentKeyRange() => new()
     {
@@ -4587,13 +4605,13 @@ internal sealed partial class BPlusLeafGrain(
     }
 
     /// <inheritdoc />
-    public async Task<(List<string> Keys, LeafChainLink Link)> GetKeysAndNextSiblingAsync(string? startInclusive, string? endExclusive)
-    {
-        var keys = await GetKeysAsync(startInclusive, endExclusive);
-        return (keys, new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling });
-    }
+    public Task<(List<string> Keys, LeafChainLink Link)> GetKeysAndNextSiblingAsync(string? startInclusive, string? endExclusive) =>
+        GetKeysWithLinkAsync(startInclusive, endExclusive, null, null, null);
 
-    public async Task<List<string>> GetKeysAsync(string? startInclusive = null, string? endExclusive = null, string? afterExclusive = null, string? beforeExclusive = null, LatticePredicateNode? predicate = null)
+    public async Task<List<string>> GetKeysAsync(string? startInclusive = null, string? endExclusive = null, string? afterExclusive = null, string? beforeExclusive = null, LatticePredicateNode? predicate = null) =>
+        (await GetKeysWithLinkAsync(startInclusive, endExclusive, afterExclusive, beforeExclusive, predicate)).Keys;
+
+    private async Task<(List<string> Keys, LeafChainLink Link)> GetKeysWithLinkAsync(string? startInclusive, string? endExclusive, string? afterExclusive, string? beforeExclusive, LatticePredicateNode? predicate)
     {
         // Fast-path eligibility is a property of the predicate tree alone, so it
         // is loop-invariant across every row this call folds. Resolve it once
@@ -4719,12 +4737,28 @@ internal sealed partial class BPlusLeafGrain(
             keys.Add(key);
         }
         if (keys.Count != orderedPrefix) keys.Sort(OrdinalStringOrder.Comparison);
+
+        // Taken in the turn that read the rows, so the range it declares is the one they
+        // answer for, whatever happens while the sibling is asked (#6966).
+        var link = CurrentReadLink();
         PublishLeafExpiryHorizon(context.GrainId, earliestExpiry);
         // Issue #2823: this answer resolved prepared writes against the
         // registry, whose decisions can change with nothing written here. See
         // PublishLeafTransactionalRead.
         if (pendingKeys.Count > 0)
             PublishLeafTransactionalRead(context.GrainId);
+
+        if (TryGetMovingHalf(scanEnd, out var sibling, out var movingFrom))
+        {
+            await AddMovedRowsAsync(
+                keys,
+                OwnDecisions(movingFrom, scanEnd, outcomes, pendingKeys, nowTicks),
+                sibling,
+                OrdinalStrings.MaxBound(movingFrom, scanStart)!,
+                scanEnd,
+                (leaf, from) => leaf.GetKeysAsync(from, endExclusive, afterExclusive, beforeExclusive, predicate),
+                static key => key);
+        }
 
         var elapsedMs = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
         LatticeMetrics.LeafScanDuration.Record(elapsedMs,
@@ -4734,7 +4768,7 @@ internal sealed partial class BPlusLeafGrain(
 #if LATTICE_DIAG
         DiagLeafRead("keys", startInclusive, endExclusive, afterExclusive, keys.Count, keys.Count > 0 ? keys[0] : null, keys.Count > 0 ? keys[^1] : null, pendingKeys.Count);
 #endif
-        return keys;
+        return (keys, link);
     }
 
 #if LATTICE_DIAG
@@ -4848,6 +4882,18 @@ internal sealed partial class BPlusLeafGrain(
         // Issue #2823: see the sibling GetKeysAsync above.
         if (pendingKeys.Count > 0)
             PublishLeafTransactionalRead(context.GrainId);
+
+        if (TryGetMovingHalf(scanEnd, out var sibling, out var movingFrom))
+        {
+            await AddMovedRowsAsync(
+                entries,
+                OwnDecisions(movingFrom, scanEnd, outcomes, pendingKeys, nowTicks),
+                sibling,
+                OrdinalStrings.MaxBound(movingFrom, scanStart)!,
+                scanEnd,
+                (leaf, from) => leaf.GetEntriesAsync(from, endExclusive, afterExclusive, beforeExclusive, predicate),
+                static entry => entry.Key);
+        }
 
         var elapsedMs = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
         LatticeMetrics.LeafScanDuration.Record(elapsedMs,

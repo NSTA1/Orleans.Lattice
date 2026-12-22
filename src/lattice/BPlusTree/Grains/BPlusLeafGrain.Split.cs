@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.Primitives;
 
@@ -1772,6 +1773,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         state.State.HighKeyExclusive = splitKey;
+        _lastDivided = Stopwatch.GetTimestamp();
         state.State.OldNextSibling = null;
         state.State.SplitInFlight = false;
 
