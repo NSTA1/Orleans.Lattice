@@ -122,9 +122,19 @@ stateDiagram-v2
    shard reactivation therefore leaves the reclaim retryable; the coordinator
    does not publish the survivor in the routing map until that retry succeeds.
 
-The coordinator state is persisted before any side effect, so a silo crash
-mid-split is recovered by the keepalive reminder, which resumes from the
-last persisted phase; every phase is idempotent.
+The keepalive reminder is registered and the coordinator state is persisted before
+any side effect, so a silo crash mid-split, or a fault while the split is starting,
+is recovered by the reminder, which resumes from the last persisted phase; every
+phase is idempotent. A split that stopped before *S*'s shadow-write window opened is
+abandoned instead when another migration has taken *S* in the meantime. Shard
+consolidation folds start and resume the same way.
+
+v10.6.0 persisted the state first, so a fault during the start could
+leave a split that nothing resumed: the shard could not be split again, and every
+online resize of the tree was refused. A coordinator that has no driver is now
+restarted by the next hot-shard sampling pass, reshard tick, healing sweep or refused
+resize that meets its migration, so such a split finishes after an upgrade without
+operator action (issue #6969).
 
 A split is bound to the physical tree the logical tree resolved to when it
 started, and that binding is persisted, so a coordinator resumed after a

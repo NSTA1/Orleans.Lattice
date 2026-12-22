@@ -296,7 +296,12 @@ public partial class TreeReshardGrainTests
         await grain.MigrateAsync();
 
         for (int i = 0; i < 4; i++)
+        {
             await splits[i].DidNotReceive().SplitAsync(Arg.Any<int>());
+            // The two it waits for are asked to make sure something drives them:
+            // a split stuck by an earlier version would hold the reshard for good.
+            await splits[i].Received(i < 2 ? 1 : 0).EnsureDrivenAsync();
+        }
     }
 
     [Test]

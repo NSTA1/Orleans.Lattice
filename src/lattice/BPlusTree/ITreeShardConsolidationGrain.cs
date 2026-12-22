@@ -37,7 +37,7 @@ internal interface ITreeShardConsolidationGrain : IGrainWithStringKey
     /// <para>
     /// Idempotent in three distinct ways, all of which a driver relies on:
     /// re-issuing the call for the same survivor while the fold is in flight
-    /// is a no-op; issuing it for a donor that already owns no virtual slot is
+    /// only makes sure that something is driving it; issuing it for a donor that already owns no virtual slot is
     /// a no-op because the pair is already consolidated; and issuing it for a
     /// <em>different</em> survivor while a fold is in flight is refused with
     /// <see cref="InvalidOperationException"/> rather than silently
@@ -83,6 +83,12 @@ internal interface ITreeShardConsolidationGrain : IGrainWithStringKey
     /// </para>
     /// </summary>
     Task<bool> CancelAsync();
+
+    /// <summary>
+    /// Restarts an in-flight fold that nothing is driving, and does nothing
+    /// otherwise. See <see cref="ITreeShardSplitGrain.EnsureDrivenAsync"/>.
+    /// </summary>
+    Task EnsureDrivenAsync();
 
     /// <summary>
     /// Returns <see langword="true"/> when the coordinator is idle - either no

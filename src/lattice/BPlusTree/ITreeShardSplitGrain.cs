@@ -24,7 +24,7 @@ internal interface ITreeShardSplitGrain : IGrainWithStringKey
     /// by a reminder so it survives silo restarts.
     /// <para>
     /// Idempotent: if a split for the same source shard is already in
-    /// progress, this call is a no-op. Throws
+    /// progress, this call only makes sure that something is driving it. Throws
     /// <see cref="InvalidOperationException"/> if a split for a different
     /// source shard is in progress.
     /// </para>
@@ -37,6 +37,14 @@ internal interface ITreeShardSplitGrain : IGrainWithStringKey
     /// for a triggered split. No-op if no split is in progress.
     /// </summary>
     Task RunSplitPassAsync();
+
+    /// <summary>
+    /// Restarts an in-progress split that nothing is driving, and does nothing
+    /// otherwise. A version before issue #6969 was fixed could save a split and
+    /// fail before it registered the keepalive that resumes it; the shard then
+    /// reports a migration for good, so whoever observes the migration calls this.
+    /// </summary>
+    Task EnsureDrivenAsync();
 
     /// <summary>
     /// Returns <c>true</c> when the coordinator is idle - either no split

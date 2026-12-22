@@ -914,10 +914,11 @@ internal sealed class TreeResizeGrain(
         // unfenced, and a bootstrap that arms its fence after this read sees the
         // resize in flight and waits.
         string? refusal;
+        int? migratingShard = null;
         try
         {
-            refusal = await ShardMigrationResizeInterlock.FindMigratingShardAsync(grainFactory, currentPhysical, shardIndices)
-                is { } migrating
+            migratingShard = await ShardMigrationResizeInterlock.FindMigratingShardAsync(grainFactory, currentPhysical, shardIndices);
+            refusal = migratingShard is { } migrating
                 ? $"{ShardMigrationResizeInterlock.MigrationInProgressRefusalPrefix} on shard {migrating} of tree '{TreeId}'; resize refused until it completes."
                 : await TreeBootstrapReadFence.FindFencedShardAsync(grainFactory, currentPhysical, shardIndices) is { } fenced
                     ? $"A snapshot bootstrap is draining into tree '{TreeId}' (shard {fenced} is read-fenced); resize refused until the bootstrap completes."
@@ -950,6 +951,11 @@ internal sealed class TreeResizeGrain(
             // Restoring a completed predecessor keeps it undoable for the rest of
             // its soft-delete window.
             await WriteResizeStateAsync();
+
+            // Only once this resize no longer holds splits, or the restarted
+            // split would back out for it.
+            if (migratingShard is { } stalled)
+                ShardMigrationResizeInterlock.EnsureMigrationDriven(grainFactory, TreeId, stalled);
             throw new InvalidOperationException(refusal);
         }
 

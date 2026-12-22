@@ -49,6 +49,8 @@ public partial class TreeShardConsolidationGrainTests
         public required IShardRootGrain Survivor { get; init; }
         public required CallLog Log { get; init; }
         public required FakeTimeProvider Clock { get; init; }
+        public required IReminderRegistry Reminders { get; init; }
+        public required ITimerRegistry Timers { get; init; }
 
         /// <summary>
         /// Live view of the map the fake registry currently holds. Read through
@@ -105,7 +107,8 @@ public partial class TreeShardConsolidationGrainTests
         // activation's service provider, so a test that drives StartAsync
         // end-to-end needs a timer registry wired in.
         var services = Substitute.For<IServiceProvider>();
-        services.GetService(typeof(ITimerRegistry)).Returns(Substitute.For<ITimerRegistry>());
+        var timers = Substitute.For<ITimerRegistry>();
+        services.GetService(typeof(ITimerRegistry)).Returns(timers);
         context.ActivationServices.Returns(services);
 
         var grainFactory = Substitute.For<IGrainFactory>();
@@ -211,6 +214,8 @@ public partial class TreeShardConsolidationGrainTests
             Survivor = survivor,
             Log = log,
             Clock = clock,
+            Reminders = reminderRegistry,
+            Timers = timers,
             PersistedMapAccessor = () => persistedMap,
             SetPersistedMap = m => persistedMap = m,
         };

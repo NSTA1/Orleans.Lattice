@@ -575,6 +575,9 @@ internal sealed class ShardHealingOrchestratorGrain(
 
             if (progress.InProgress)
             {
+                // A fold saved by an earlier version may have no motor (issue #6969).
+                ConsolidationGrain(donor).EnsureDrivenAsync().Ignore();
+                LegacyConsolidationGrain(physicalTreeId, donor)?.EnsureDrivenAsync().Ignore();
                 _inFlightSurvivors.Add(progress.SurvivorShardIndex);
                 continue;
             }
