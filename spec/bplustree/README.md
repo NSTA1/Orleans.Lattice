@@ -16,6 +16,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`BPlusReclaimRecovery.tla`](BPlusReclaimRecovery.tla) | The durable retirement, unlink, route removal, successor back-link repair, clear, and recovery ordering for a reclaimed leaf. |
 | [`SplitLinkTurns.tla`](SplitLinkTurns.tla) | The grain turns of a split linked from inside the donor's capture turn: the seeding callbacks a parent overflow sends back to the donor, the leaf's persist-write gate, and the clear latch. |
 | [`SplitGateCycles.tla`](SplitGateCycles.tla) | The cross-grain wait-for graph of two adjacent leaves' split gates: foreground, capture and nested-capture splits, the sibling setter, consolidation, the root's link gate with its defer-and-drain path, a parent overflow and cascade, and deactivation. |
+| [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, and a crash of the donor. |
 
 ## Counts
 
@@ -27,6 +28,7 @@ refinement note mapping each construct to production and to detector tests.
 | `BPlusReclaimRecovery` | 6 | 1 | 9 | 9 | 15 | 24 |
 | `SplitLinkTurns` | 7 | 1 | 14 | 15 | 21 | 33 |
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
+| `DivisionReads` | 5 | 1 | 24 | 32 | 28 | 101547 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -55,6 +57,9 @@ for the module's cfg.
 | [`SplitGateCycles.cfg`](SplitGateCycles.cfg) / [`SplitGateCycles.manifest.json`](SplitGateCycles.manifest.json) | The two-leaf split-gate instance and its verified gate counts. |
 | [`split-gate-cycles-mutations/`](split-gate-cycles-mutations/) | Controlled defects for every behavior in `SplitGateCycles`. |
 | [`SplitGateCyclesRefinement.md`](SplitGateCyclesRefinement.md) | The split-gate wait-for model mapped to production and detector tests. |
+| [`DivisionReads.cfg`](DivisionReads.cfg) / [`DivisionReads.manifest.json`](DivisionReads.manifest.json) | The one-division instance, with three versions of the moved key and one donor crash, and its verified gate counts. |
+| [`division-reads-mutations/`](division-reads-mutations/) | Controlled defects for every behavior in `DivisionReads`. |
+| [`DivisionReadsRefinement.md`](DivisionReadsRefinement.md) | The division read and conditional-write model mapped to production and detector tests. |
 
 ## Properties checked
 
@@ -104,6 +109,11 @@ for the module's cfg.
 | `DeferredOnlyForCapture` | Invariant | Only a capture link is deferred, and a deferred link never holds the root's link gate. |
 | `NoWaitCycle` | Invariant | Some in-flight turn can always step, so no set of turns waits only on each other. |
 | `EveryLinkLands` | Liveness | Every split that reaches the root is eventually linked. |
+| `AcknowledgedKeyNeverAbsent` | Invariant | A read that starts after a write is acknowledged never finds the key absent, unless a delete at least as new removed it. |
+| `ReadNotOlderThanAcknowledged` | Invariant | Such a read returns the acknowledged version or a newer one. |
+| `ConditionalDecidesOnCurrentRow` | Invariant | `GetOrSet` and a create-only `SetIfVersion` never replace an acknowledged value the deciding leaf did not see. |
+| `SiblingNeverReadBeforeBirth` | Invariant | No read or write reaches the new sibling before its birth row exists. |
+| `ReadCompletes` | Liveness | A read completes wherever it is sent, and waits for no division. |
 
 ## Defects this specification found
 
@@ -129,7 +139,11 @@ marker until the successor back link is repaired and the victim is cleared, and
 that crash recovery eventually completes the obligation. `SplitLinkTurns`
 checks the wait-for graph of one capture-path link through a parent overflow,
 and that admitting the seeding callbacks into the busy leaf neither overlaps
-two writes on its row nor lets a write land after a clear. `SplitGateCycles` checks the wait-for graph across two leaves, the root's link gate and the parents, with every turn that holds or waits on a split gate, and that every link still lands. The models do not
+two writes on its row nor lets a write land after a clear. `SplitGateCycles` checks the wait-for graph across two leaves, the root's link gate and the parents, with every turn that holds or waits on a split gate, and that every link still lands. `DivisionReads`
+checks that a read beside a division never loses an acknowledged key or returns an
+older version, and that a conditional write is decided by the leaf that commits it,
+with a crash of the donor at any point; the defect it reproduces (#6951) was found by
+measurement, not by the model. The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`
 models cover range ownership through adaptive shard split, online reshard and
 resize. See the refinement notes for bounded claims and abstraction gaps.

@@ -1,0 +1,12 @@
+# Pairs with SiblingNeverReadBeforeBirth. The sibling's row may not exist yet, and its activation would be refused or adopt an empty leaf (#4654, #4775). A key never written shows it.
+MODULE: ForwardBeforeBirth
+TARGET: SiblingNeverReadBeforeBirth
+CLASS: Invariant
+SUMMARY: a miss is forwarded as soon as the intent names the sibling
+
+--- FIND
+MovedAway == phase = "narrowed" \/ (phase = "intent" /\ chained)
+--- REPLACE
+\* MUTATION: the intent is enough
+MovedAway == phase \in {"narrowed", "intent"}
+--- END

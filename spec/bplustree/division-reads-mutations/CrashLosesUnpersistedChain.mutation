@@ -1,0 +1,15 @@
+# Pairs with SiblingNeverReadBeforeBirth. Only a persisted pointer proves the birth.
+MODULE: CrashLosesUnpersistedChain
+TARGET: SiblingNeverReadBeforeBirth
+CLASS: Invariant
+SUMMARY: a donor comes back with a chain pointer it had not persisted for a sibling that was never born
+PERTURBS: Crash
+
+--- FIND
+    /\ chained' = chainDur
+
+--- REPLACE
+    \* MUTATION: the intent is taken for the pointer
+    /\ chained' = (durable # "idle")
+
+--- END

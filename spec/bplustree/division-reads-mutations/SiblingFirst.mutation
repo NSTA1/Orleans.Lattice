@@ -1,0 +1,15 @@
+# Pairs with AcknowledgedKeyNeverAbsent. Until the transfer has copied a row, only the donor holds it.
+MODULE: SiblingFirst
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the sibling is asked before the donor looks at its own rows
+PERTURBS: ReadAtDonor
+
+--- FIND
+       ELSE IF rkey = "moved" /\ drow = 0 /\ MovedAway
+
+--- REPLACE
+       \* MUTATION: the donor's own row is not looked at first
+       ELSE IF rkey = "moved" /\ MovedAway
+
+--- END

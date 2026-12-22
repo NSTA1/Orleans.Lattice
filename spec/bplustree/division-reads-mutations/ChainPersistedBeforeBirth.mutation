@@ -1,0 +1,19 @@
+# Pairs with SiblingNeverReadBeforeBirth. A donor that crashed would come back sending reads to a sibling that does not exist.
+MODULE: ChainPersistedBeforeBirth
+TARGET: SiblingNeverReadBeforeBirth
+CLASS: Invariant
+SUMMARY: the chain pointer is persisted before the sibling is born
+PERTURBS: ChainPersisted
+
+--- FIND
+    /\ run
+    /\ chained
+    /\ ~chainDur
+
+--- REPLACE
+    /\ run
+    \* MUTATION: the pointer in memory is not awaited
+    /\ phase = "intent"
+    /\ ~chainDur
+
+--- END

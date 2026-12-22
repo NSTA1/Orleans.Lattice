@@ -1,0 +1,15 @@
+# Pairs with AcknowledgedKeyNeverAbsent. The forward would be worth nothing.
+MODULE: SiblingAnswersAbsent
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the sibling refuses a forwarded read because no parent routes to it yet
+PERTURBS: ReadAtSibling
+
+--- FIND
+       ELSE Answer(IF rkey = "moved" THEN srow ELSE 0)
+
+--- REPLACE
+       \* MUTATION: an unlinked sibling answers nothing
+       ELSE Answer(IF rkey = "moved" /\ linked THEN srow ELSE 0)
+
+--- END

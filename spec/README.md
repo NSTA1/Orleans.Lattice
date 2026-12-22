@@ -74,6 +74,7 @@ be quiet about one.
 | [`bplustree/`](bplustree/README.md) | `BPlusReclaimRecovery` | Durable leaf retirement, unlink, route removal, successor back-link repair, clear and crash recovery. |
 | [`bplustree/`](bplustree/README.md) | `SplitLinkTurns` | The wait-for graph of a split linked from inside the donor's capture turn, the seeding callbacks a parent overflow sends back to it, and the leaf's persist-write gate. |
 | [`bplustree/`](bplustree/README.md) | `SplitGateCycles` | The cross-grain wait-for graph of two adjacent leaves' split gates, the shard root's link gate and the parents, with every turn that holds or waits on a split gate. |
+| [`bplustree/`](bplustree/README.md) | `DivisionReads` | What reads, writes and conditional writes see while a leaf division moves their key: the donor's own rows first, a miss passed to the sibling once the chain names it, the leaf cache in front of the donor, and a donor lost before its narrowed range is persisted. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantFootprint` | Sampled local and converged quota admission, delayed usage publication and receiver-side accounting without a hard global reservation. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantTreeCount` | Concurrent authoritative tree-count checks and registrations, including the intentional in-flight overshoot window. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantQuotaEvaluation` | Footprint dimension evaluation and burst ceilings over bounded usage and quota configurations. |

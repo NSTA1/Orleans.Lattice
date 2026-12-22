@@ -1,0 +1,15 @@
+# Pairs with SiblingNeverReadBeforeBirth. A write admitted during the division waits for the narrow, which comes after the birth.
+MODULE: WriteForwardedDuringDivision
+TARGET: SiblingNeverReadBeforeBirth
+CLASS: Invariant
+SUMMARY: a write is forwarded as soon as the intent names the sibling
+PERTURBS: WriteArrives
+
+--- FIND
+       \/ ~linked /\ phase = "narrowed" /\ wst' = "forward"
+
+--- REPLACE
+       \* MUTATION: the write does not wait for the division
+       \/ ~linked /\ phase # "idle" /\ wst' = "forward"
+
+--- END
