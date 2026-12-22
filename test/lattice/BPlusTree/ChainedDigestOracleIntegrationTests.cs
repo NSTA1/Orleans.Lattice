@@ -160,6 +160,49 @@ public class ChainedDigestOracleIntegrationTests
     }
 
     [Test]
+    public async Task ChainedDigest_matches_fresh_leaf_walk_after_a_random_mix_of_splits_and_writes()
+    {
+        // #6944: a link persists a digest it pulled before the write, so a write that
+        // reaches the new sibling around the link must still end up in the aggregate.
+        var tree = await NewTreeAsync("oracle-mix");
+        var random = new Random(6944);
+        for (var round = 0; round < 12; round++)
+        {
+            var writes = new List<Task>();
+            for (var w = 0; w < 6; w++)
+            {
+                if (random.Next(4) == 0)
+                {
+                    writes.Add(tree.DeleteAsync($"key-{random.Next(200):D4}"));
+                    continue;
+                }
+
+                var start = random.Next(180);
+                writes.Add(tree.SetManyAsync(Enumerable.Range(start, 1 + random.Next(20))
+                    .Select(i => KeyValuePair.Create($"key-{i:D4}", Encoding.UTF8.GetBytes($"val-{round}-{w}-{i}")))
+                    .ToList()));
+            }
+
+            await Task.WhenAll(writes);
+        }
+
+        for (var shardIndex = 0; shardIndex < FourShardClusterFixture.TestShardCount; shardIndex++)
+        {
+            byte[] chained = [], oracle = [];
+            var deadline = Environment.TickCount64 + 20_000;
+            do
+            {
+                await Task.Delay(20);
+                var (walkHash, walkEntries, walkOffset) = await WalkLeafChainAsync(tree, shardIndex);
+                oracle = ComputeOuterDigest(walkHash, walkEntries, walkOffset);
+                chained = (await tree.GetLeafProjectionDigestAsync(shardIndex)).Hash;
+            }
+            while (!chained.AsSpan().SequenceEqual(oracle) && Environment.TickCount64 < deadline);
+
+            Assert.That(chained, Is.EqualTo(oracle), $"shard {shardIndex} chained digest must converge on a full recompute");
+        }
+    }
+    [Test]
     public async Task ChainedDigest_repeated_polls_remain_stable()
     {
         var tree = await NewTreeAsync("oracle-stable");

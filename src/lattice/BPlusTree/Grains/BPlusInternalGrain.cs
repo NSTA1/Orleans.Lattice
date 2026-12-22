@@ -514,9 +514,19 @@ internal sealed partial class BPlusInternalGrain(
             if (state.State.Children[i].SeparatorKey == promotedKey &&
                 state.State.Children[i].ChildId == newChild)
             {
+                await ReseedRedeliveredChildAsync(newChild);
                 return pendingRecovery;
             }
         }
+
+        // #6944: an insert that does not divide this node folds the new child's digest
+        // into the same write as the link. A division keeps today's order: it decides
+        // which node owns the new child. The gate is held, so the count cannot change
+        // between this decision and the insert.
+        var overflows = state.State.Children.Count + 1 > (await GetOptionsAsync()).MaxInternalChildren;
+        var pulled = overflows
+            ? null
+            : await TryPullNewChildDigestAsync(newChild, state.State.ChildrenAreLeaves);
 
         // Snapshot mutated fields BEFORE any in-memory change so that a
         // failing WriteStateAsync below can revert the activation to the
@@ -542,7 +552,16 @@ internal sealed partial class BPlusInternalGrain(
 
         SplitResult? splitResult = null;
         var splitRan = false;
-        if (state.State.Children.Count > (await GetOptionsAsync()).MaxInternalChildren)
+        ChildDigestSnapshot? displacedDigest = state.State.ChildDigests.TryGetValue(newChild, out var displaced)
+            ? displaced
+            : null;
+        if (pulled is { } snapshot)
+        {
+            state.State.ChildDigests[newChild] = snapshot;
+            RecomputeSubtreeAggregatesFromChildDigests();
+        }
+
+        if (overflows)
         {
             // Persisted with the division's intent, so a redelivery of this promotion can
             // be handed the division back (#6166).
@@ -574,8 +593,17 @@ internal sealed partial class BPlusInternalGrain(
             {
                 state.State.Clock = clockSnapshot;
                 state.State.Children = childrenSnapshot;
+                if (pulled is not null)
+                {
+                    RestoreChildDigest(newChild, displacedDigest);
+                }
             }
             throw;
+        }
+
+        if (pulled is not null)
+        {
+            MarkUpwardPublishPending();
         }
 
         // The new child has just been grafted under this node, so its
@@ -592,9 +620,15 @@ internal sealed partial class BPlusInternalGrain(
         // the owner. Idempotent - if the child was already pointing here
         // (e.g. crash recovery), this is a no-op aside from a refresher
         // publish.
+        //
+        // This is what makes the digest fresh, whether or not the pull above ran
+        // (#6944): a write the child took after that pull was published to a node that
+        // did not own it yet, so it was dropped, and only this read sees it. A digest
+        // the pull already stored costs no second write.
         if (OwnsChild(newChild))
         {
             await SeedChildParentAsync(newChild, state.State.ChildrenAreLeaves);
+            _lastSeededLink = newChild;
         }
 
         // Both divisions are owed to the parent when a recovery completed an
@@ -602,6 +636,87 @@ internal sealed partial class BPlusInternalGrain(
         // `pendingRecovery ?? splitResult` kept the first and silently dropped
         // the second (issue #3523).
         return SplitResult.Combine(pendingRecovery, splitResult);
+    }
+
+    /// <summary>
+    /// How long a link waits for the new child's digest before it goes on without it
+    /// (#6944). The gate is held meanwhile, so this stays far below
+    /// <see cref="LatticeOptions.DigestPublishTimeout"/>, which also bounds it.
+    /// </summary>
+    internal static readonly TimeSpan NewChildDigestPullTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// The child this activation last linked and seeded. A redelivery of the same link
+    /// owes it nothing; one this activation did not seed may follow a crash between the
+    /// link's write and its seed.
+    /// </summary>
+    private GrainId? _lastSeededLink;
+
+    private async ValueTask<TimeSpan> NewChildDigestPullBoundAsync()
+    {
+        var publishTimeout = (await GetOptionsAsync()).DigestPublishTimeout;
+        return publishTimeout > TimeSpan.Zero && publishTimeout < NewChildDigestPullTimeout
+            ? publishTimeout
+            : NewChildDigestPullTimeout;
+    }
+
+    /// <summary>
+    /// Reads the digest of a child about to be linked, so the link and the digest can be
+    /// persisted together (#6944). Best effort: a child that faults or does not answer in
+    /// time yields <see langword="null"/>, and the link goes on without it. The call goes
+    /// downward, interleaves with any turn on the child and takes no gate there, so it
+    /// cannot close a cycle with one (#3523).
+    /// </summary>
+    private async Task<ChildDigestSnapshot?> TryPullNewChildDigestAsync(GrainId childId, bool childIsLeaf)
+    {
+        var bound = await NewChildDigestPullBoundAsync();
+        try
+        {
+            var pull = childIsLeaf
+                ? grainFactory.GetGrain<IBPlusLeafGrain>(childId).GetChildDigestSnapshotAsync()
+                : grainFactory.GetGrain<IBPlusInternalGrain>(childId).GetChildDigestSnapshotAsync();
+            pull.Ignore();
+            return await pull.WaitAsync(bound);
+        }
+        catch (Exception ex)
+        {
+            ResolveLogger()?.LogDebug(
+                ex,
+                "Internal node {GrainId} of tree {TreeId}: could not read the digest of new child {ChildId} before linking it; the link goes on and its seed reads it.",
+                context.GrainId, state.State.TreeId ?? "<unknown>", childId);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Seeds a child whose link is already durable, for a redelivered link this
+    /// activation never seeded (#6944): an activation lost between the link's write and
+    /// its seed would otherwise leave the child's parent slot unset, or its digest stale
+    /// until its next write. Contained and bounded, because the link itself is complete
+    /// and must not be made to wait on the child (#4775).
+    /// </summary>
+    private async Task ReseedRedeliveredChildAsync(GrainId childId)
+    {
+        if (_lastSeededLink == childId)
+        {
+            return;
+        }
+
+        var bound = await NewChildDigestPullBoundAsync();
+        try
+        {
+            var seed = SeedChildParentReadAsync(childId, state.State.ChildrenAreLeaves);
+            seed.Ignore();
+            await ApplyChildSnapshotAsync(childId, await seed.WaitAsync(bound));
+            _lastSeededLink = childId;
+        }
+        catch (Exception ex)
+        {
+            ResolveLogger()?.LogDebug(
+                ex,
+                "Internal node {GrainId} of tree {TreeId}: could not seed redelivered child {ChildId}; its next digest publish converges it.",
+                context.GrainId, state.State.TreeId ?? "<unknown>", childId);
+        }
     }
 
     public async Task SetTreeIdAsync(string treeId)

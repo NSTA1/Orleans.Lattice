@@ -70,6 +70,19 @@ internal sealed partial class BPlusLeafGrain
     private bool _latchAttempted;
 
     /// <summary>
+    /// Whether this activation was born with its donor's parent (#6944) and that parent
+    /// has not yet linked it. The parent does not own the leaf until then and drops its
+    /// publishes, so none is sent, exactly as for a leaf with no parent; the link's
+    /// <see cref="SetParentAsync"/> ends it. In memory only: a reactivated leaf
+    /// publishes, and a publish that still precedes the link is dropped and then
+    /// covered by the link's own digest pull.
+    /// </summary>
+    private bool _birthParentAwaitsLink;
+
+    /// <summary>The parent this leaf publishes its digest to, or <see langword="null"/> for none.</summary>
+    private GrainId? DigestPublishParent => _birthParentAwaitsLink ? null : state.State.ParentId;
+
+    /// <summary>
     /// Marks the running projection hash as dirty. Called from the
     /// digest funnels (<c>StoreEntry</c>, <c>RemoveEntry</c>) so the
     /// per-mutation publication path can elide no-op publishes.
@@ -154,6 +167,14 @@ internal sealed partial class BPlusLeafGrain
                 // that may still be inside its own AcceptSplitAsync /
                 // InitializeAsync mutation frame (which would deadlock the
                 // non-reentrant internal grain).
+                if (_birthParentAwaitsLink)
+                {
+                    // Born under this parent and linked by it now (#6944): from here the
+                    // leaf publishes, starting as a re-parent does.
+                    _birthParentAwaitsLink = false;
+                    MarkDigestDirty();
+                }
+
                 return;
             }
 
@@ -175,6 +196,7 @@ internal sealed partial class BPlusLeafGrain
             // immediately after this call (driven by the internal-grain
             // seeding path), which keeps the parent's ChildDigests table
             // consistent without a reentrant callback.
+            _birthParentAwaitsLink = false;
             if (parentId is not null) MarkDigestDirty();
         }
         finally
@@ -354,7 +376,7 @@ internal sealed partial class BPlusLeafGrain
             // footprint anyway; the helper coalesces no-op publishes.
             return TryPublishByteFootprintAsync();
         }
-        if (state.State.ParentId is not { } parentId)
+        if (DigestPublishParent is not { } parentId)
         {
             // Clear the dirty flag even without a parent so we do not
             // accumulate dirt across mutations on a flat-tree leaf. A
@@ -451,7 +473,7 @@ internal sealed partial class BPlusLeafGrain
             return Task.CompletedTask;
         }
         if (!_digestDirty) return Task.CompletedTask;
-        if (state.State.ParentId is not { } parentId)
+        if (DigestPublishParent is not { } parentId)
         {
             _digestDirty = false;
             return Task.CompletedTask;
@@ -500,7 +522,7 @@ internal sealed partial class BPlusLeafGrain
 
         if (!_maintainProjectionDigest) return;
         if (!_digestDirty) return;
-        if (state.State.ParentId is not { } parentId) return;
+        if (DigestPublishParent is not { } parentId) return;
 
         try
         {
@@ -577,7 +599,7 @@ internal sealed partial class BPlusLeafGrain
         parentId = default;
         if (!_maintainProjectionDigest) return false;
         if (!_digestDirty) return false;
-        if (state.State.ParentId is not { } parent) return false;
+        if (DigestPublishParent is not { } parent) return false;
         if (cancellationToken.IsCancellationRequested) return false;
 
         parentId = parent;

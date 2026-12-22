@@ -441,7 +441,7 @@ internal sealed partial class BPlusLeafGrain
             && _maintainProjectionDigest
             && _digestCoalescingWindowMs > 0
             && _digestPublishTimer is null
-            && state.State.ParentId is not null)
+            && DigestPublishParent is not null)
         {
             _ = PublishDigestUpwardAsync();
         }
