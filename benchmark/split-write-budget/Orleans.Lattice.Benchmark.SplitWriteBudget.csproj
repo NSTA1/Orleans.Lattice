@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Orleans.Lattice.Benchmark.SplitWriteBudget</RootNamespace>
+    <AssemblyName>Orleans.Lattice.Benchmark.SplitWriteBudget</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      The core library grants this assembly InternalsVisibleTo for one reason: the
+      trace mode sets AwaitDiagnostics.RegionObserver, the bench-only hook that lets
+      it interleave grain-state writes with the leaf's timed regions.
+    -->
+    <ProjectReference Include="..\..\src\lattice\Orleans.Lattice.csproj" />
+    <ProjectReference Include="..\..\src\lattice.storage.file\Orleans.Lattice.Storage.File.csproj" />
+    <ProjectReference Include="..\..\src\lattice.schema\Orleans.Lattice.Schema.csproj" />
+    <ProjectReference Include="..\..\src\lattice.api.schema\Orleans.Lattice.Api.Schema.csproj" />
+    <ProjectReference Include="..\..\src\lattice.api.treeadmin\Orleans.Lattice.Api.TreeAdmin.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Orleans.Server" Version="10.4.2" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+  </ItemGroup>
+
+</Project>

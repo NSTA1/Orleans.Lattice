@@ -59,6 +59,15 @@ internal static class AwaitDiagnostics
     /// <summary>Whether the diagnostic is enabled for this process.</summary>
     internal static bool Enabled => ThresholdMs > 0;
 
+    /// <summary>
+    /// Bench-only observer of every timed region's begin (<see langword="true"/>) and end
+    /// (<see langword="false"/>), called with the region and the grain on the caller's thread.
+    /// It lets a harness interleave its own events, such as grain-state writes, with the
+    /// regions they belong to (<c>benchmark/split-write-budget</c>). Read only once the
+    /// diagnostic is enabled, so a disabled process never touches it.
+    /// </summary>
+    internal static Action<string, string, bool>? RegionObserver;
+
     /// <summary>Parses a threshold value; anything but a positive integer disables the diagnostic.</summary>
     internal static long ParseThresholdMs(string? value) =>
         long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var ms) && ms > 0 ? ms : 0;
@@ -73,7 +82,9 @@ internal static class AwaitDiagnostics
 
         EnsureWatchdog();
         var id = Interlocked.Increment(ref _nextId);
-        InFlight[id] = new Pending(region, grain.ToString(), detail, Stopwatch.GetTimestamp());
+        var pending = new Pending(region, grain.ToString(), detail, Stopwatch.GetTimestamp());
+        InFlight[id] = pending;
+        RegionObserver?.Invoke(region, pending.Grain, true);
         return new Scope(id);
     }
 
@@ -221,6 +232,7 @@ internal static class AwaitDiagnostics
         if (!InFlight.TryRemove(id, out var pending))
             return;
 
+        RegionObserver?.Invoke(pending.Region, pending.Grain, false);
         var ms = Stopwatch.GetElapsedTime(pending.Started).TotalMilliseconds;
         if (ms < ThresholdMs)
             return;
