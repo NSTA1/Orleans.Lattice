@@ -1260,10 +1260,12 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether this activation's WAL replay has latched: completed, retired, or
-    /// never required. Until then the cache does not show every row the leaf owns.
+    /// never required. Until then the cache does not show every row the leaf owns,
+    /// and after a projection rebuild has emptied it, it never does again
+    /// (issue #6961).
     /// </summary>
     private bool IsReplayLatched
-        => _replayBarrierSatisfied || _replayBarrierRetired || !_replayBarrierArmed;
+        => (_replayBarrierSatisfied || _replayBarrierRetired || !_replayBarrierArmed) && !_projectionDiscarded;
 
     /// <summary>
     /// Treats every partition as holding live rows until this activation's replay
@@ -1274,7 +1276,11 @@ internal sealed partial class BPlusLeafGrain
     /// real frontier with no offset, which licenses the WAL GC to trim writes the
     /// leaf owns and has not replayed. Treated as live, the partition keeps its
     /// block pin unless its WAL is proven empty, and is released by the first
-    /// publish after the replay latches.
+    /// publish after the replay latches. The same holds for the activation a
+    /// projection rebuild has emptied (issue #6961): the pin store keeps the
+    /// maximum, so an empty release published on its way out would lift the block
+    /// of a leaf whose rows only the log holds, before the next activation has
+    /// replayed them.
     /// </summary>
     private bool[] WithUnreplayedPartitionsLive(bool[] partitionsWithLiveData)
     {
