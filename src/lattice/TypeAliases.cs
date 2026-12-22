@@ -821,6 +821,12 @@ internal static class TypeAliases
     internal const string UnresolvedReplayWorkEntry = "ol.urw";
 
     /// <summary>
+    /// Alias for the position a leaf snapshot names when its coverage passes a
+    /// recorded entry whose effect its rows do not hold. See issue #6964.
+    /// </summary>
+    internal const string UnappliedReplayRecord = "ol.urr";
+
+    /// <summary>
     /// Alias for one leaf's durable record of the keys a saga's terminal settled
     /// on it (issue #4545).
     /// </summary>

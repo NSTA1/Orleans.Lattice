@@ -5985,7 +5985,7 @@ internal sealed partial class BPlusLeafGrain
         // root's per-chunk catch-up of its rightmost leaf did on every chunk. Durable saga
         // work keys its restore on the persisted position, so its presence keeps that start.
         var resumeFromCurrent = checkpointOverride is null
-            && state.State.UnresolvedReplayWork is not { Count: > 0 };
+            && !HasUnappliedReplayWork;
 
         // Issue #2165. Reconstruct the deferred work a previous activation
         // recorded durably, BEFORE pass 1 reads anything. This is what makes

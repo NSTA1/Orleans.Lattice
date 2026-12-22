@@ -340,6 +340,29 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(9)] public LeafSnapshotSegmentRange[]? PendingSegmentRetirements { get; set; }
 
     /// <summary>
+    /// The WAL records this snapshot claims past in
+    /// <see cref="SnapshotOffsetsByPartition"/> although <see cref="Rows"/> do not
+    /// hold their effect: the unapplied entries of the leaf's
+    /// <see cref="LeafNodeState.UnresolvedReplayWork"/> when the rows were copied
+    /// (issue #6964). Their payloads stay in the leaf's row, so an entry of that
+    /// list at or below the coverage is still owed exactly when it is named here.
+    /// <para>
+    /// Empty when the rows hold everything the coverage claims.
+    /// <see langword="null"/> when the snapshot was written or stored by a silo
+    /// that predates the member, which reads as "not known": every recorded entry
+    /// is then applied again, as before the member existed.
+    /// </para>
+    /// </summary>
+    [Id(10)] public UnappliedReplayRecord[]? UnappliedReplayRecords { get; set; }
+
+    /// <summary>
+    /// Set by the snapshot store on every blob it returns, to tell the leaf that the
+    /// silo hosting the store keeps <see cref="UnappliedReplayRecords"/> (issue
+    /// #6964). A store on an older silo drops the member and cannot set this.
+    /// </summary>
+    [Id(11)] public bool StoreKeepsUnappliedReplayRecords { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

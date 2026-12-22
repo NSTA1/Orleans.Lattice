@@ -1828,7 +1828,9 @@ public class LatticeOptions
     /// single pass-1 drain slot bank forward progress instead of replaying the
     /// identical range on every activation. The records are struck off as the
     /// work resolves, so in the steady state the list is empty and this bound
-    /// is never approached.
+    /// is never approached. A record a stored snapshot already claims past stays
+    /// until a snapshot holds its effect (issue #6964); it takes no slot of this
+    /// bound, and the list as a whole stops accepting deferred terminals at twice it.
     /// </para>
     /// <para>
     /// The bound exists for the pathological case only: a stream of sagas

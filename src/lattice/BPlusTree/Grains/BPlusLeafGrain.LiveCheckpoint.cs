@@ -239,7 +239,7 @@ internal sealed partial class BPlusLeafGrain
     /// </param>
     private bool IsCutAdvanceQuiescent(bool inActivationReplay = false) =>
         DrainRefusedUnallocatedAppends()
-        && (!inActivationReplay || state.State.UnresolvedReplayWork is not { Count: > 0 })
+        && (!inActivationReplay || !HasUnappliedReplayWork)
         && IsAdvanceQuiescentCore(withinDrive: false, inActivationReplay);
 
     /// <summary>The quiescence both advances share: <see cref="LeafLiveAdvanceCore.IsQuiescent"/> over this activation.</summary>
