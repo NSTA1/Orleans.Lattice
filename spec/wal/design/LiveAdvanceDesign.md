@@ -678,9 +678,9 @@ are valid for every shard's marker. No two-phase close is needed.
    fence grain re-claims the tree's range-delete generation at every partition (the
    re-claim returns allocator heads), records the heads in every shard's marker, closes
    the markers, and deletes the intent.
-5. **Re-drive.** The fence grain owns one reminder per tree, registered while any
-   intent is open and unregistered when none is. Each tick closes every intent whose
-   deadline has passed. `LatticeGrain` is a stateless worker, so if it dies mid-fan-out
+5. **Re-drive.** The fence grain owns one reminder per tree, registered by the first
+   open and unregistered by a tick that finds no intent, never per delete (#6940). Each
+   tick closes every intent whose deadline has passed or whose close did not finish. `LatticeGrain` is a stateless worker, so if it dies mid-fan-out
    nothing marks the fan-out ended; the recorded deadline is what lets the reminder
    tell "ended" from "still running".
 
@@ -690,6 +690,32 @@ closed, the walk goes on unstamped and reported. The cost is that a range delete
 outlasting one response timeout, such as a paged drain
 (`LatticeGrain.DrainShardRangeDeleteAsync`), runs its later pages unstamped, which
 disarms the partitions they reach until their leaves replay past them.
+
+**So does the close's timing: it is deferred and coalesced (#6940).** The close only
+re-arms leaves, so the delete does not wait for it:
+- **The report.** When every walk has returned, `LatticeGrain` calls
+  `ITreeRangeDeleteFenceGrain.EndWalksAsync` in the background and returns. The call
+  interleaves and only records the intent in memory; queued behind a running close it
+  would be the wait it removes. It is not one-way: a fence on an older build answers with
+  the definite "method unknown" failure, and the background continuation then calls
+  `CloseIntentAsync`, whose contract is unchanged for older callers.
+- **The close.** The fence closes every ended intent together: once it has been quiet for
+  250 ms and no other intent is still walking, or 2 s after the oldest report, or as soon
+  as 16 have ended (half of `MaxRetainedCloses`; more closes with fresh heads in one step
+  would evict each other into the marker's un-ranged compacted heads). It makes one write
+  that marks them all closing and raises the generation once (rule 1), one claim per
+  partition, their marker closes, and one write that records the claim and removes them.
+  One re-claim fences every walk stamped with the old generation, so its heads are valid
+  for every intent it closes. An intent that ends meanwhile belongs to the next close.
+- **A lost report.** If the activation dies between the report and the close, the reminder
+  closes the intent at its deadline. A purge drops the pending close with the intents.
+- **Limits.** An open that arrives while a close runs still waits for it, because the open
+  check must not interleave with one; that is at most what every delete paid before. In an
+  unbroken stream of deletes over one range some marker is always open, so the leaves in
+  that range advance by replay until the stream pauses, as with back-to-back deletes
+  before.
+
+No model action changes: `Close` is enabled whenever the marker is open.
 
 **A walk with no open intent is appended unstamped (B2).** A shard root stamps a
 range-delete walk only when the call comes through the stamped method with an intent's
@@ -774,8 +800,10 @@ uses (`IsDisjointRangeDelete`).
 
 **Cost per range delete call (S4):** one fence-grain call to open and one intent write;
 one marker write per shard to open and one to close; one generation re-claim per WAL
-partition, once, not once per shard; and the reminder only while an intent is open.
-**Every overlapping leaf of the tree is disarmed for the call's duration**, advancing by
+partition, once, not once per shard; and the reminder. The delete waits for the open
+only: the close runs behind it, and its fence writes and re-claims are shared by every
+delete it closes (#6940).
+**Every overlapping leaf of the tree is disarmed until the close**, advancing by
 replay. Stepped range deletes pay that cost **per step**, because each step is its own
 `DeleteRangeAsync` call with its own intent:
 - cursor deletes (`LatticeCursorGrain.cs:569`, `:582`);
@@ -783,8 +811,10 @@ replay. Stepped range deletes pay that cost **per step**, because each step is i
 - the vector index (`LatticeVectorIndexStore.cs:291`);
 - view maintenance (`ViewMaintainerGrain.cs:1587`).
 
-Between steps the markers are closed, so overlapping leaves re-arm after a replay to
-the step's close heads. They are not held across the whole stepped operation. A caller
+Steps that follow each other closely share a close, so overlapping leaves re-arm after a
+replay to its heads once the steps pause, or within about 2 s of a step's end where the
+next step's range does not reach them. They are not held across the whole stepped
+operation by one fence. A caller
 that wants one fence for a whole stepped operation is a later optimisation, not part of
 this design.
 
@@ -1424,7 +1454,7 @@ production).
 | 3 | *Withdrawn.* Revision 2 surfaced an exhausted retry as `LatticeWalQuiescingException` with a new `Reason`. The seam retry runs to the operation's existing deadline instead, so there is no exhaustion to surface, no new exception cause, and no change to `LatticeWalQuiescingException`. | - |
 | 4 | **Bulk append over existing rows (#5610, #5614).** The graft relocates the rows the bulk range already holds into the new bulk leaf, instead of stranding them. No new exception: a chunk that succeeds today still succeeds. A key both the bulk chunk and another write hold resolves last-writer-wins by HLC stamp, the later-stamped write winning, as 10.2.0 already resolves it on every replica and view, for every free-space key, and on the origin after a replay. Only the origin's pre-replay reads change: keys only the pre-existing rows hold become readable, a later-stamped stranded write is no longer hidden, and counts and scans become exact (#5614). A run below the right edge is skipped as a re-delivery only when every key it carries there is already held with an identical value and metadata; any other run is relocated and merged last-writer-wins, so a refresh's later-stamped values reach every reader as in 10.2.0. The graft narrows and links the old leaf in one persist (#5654). | Compatible bug fix (fixes an origin-versus-replica divergence) |
 | 5 | **The live advance itself (#5572).** A leaf's checkpoint advances without a replay from -1. The WAL GC trims sooner, replay demand falls, and #5570's "carries no usable offset" warnings stop for live leaves. Existing metrics report different values; none changes name, unit or tags. | Compatible bug fix |
-| 6 | **Range deletes cost more.** Each `DeleteRangeAsync` call opens an intent at the tree's fence grain, opens and closes a range-scoped marker on every shard of the tree, re-claims the tree's range-delete generation once per WAL partition, and disarms every overlapping leaf of the tree for the call's duration. The shard root adds no per-page call: it trusts the generation it is given and asks the fence grain only after a rejection. Stepped range deletes pay this per step (section 2). A range-delete walk that stays unstamped (replication apply, a shadow forward, a gate-spanning fan-out, a 10.2.0 caller, or a page after the intent's deadline) costs every armed leaf on the partitions it reaches a tail replay past it. The record, its result and its feed and history output are unchanged. | Compatible (cost only) |
+| 6 | **Range deletes cost more.** Each `DeleteRangeAsync` call opens an intent at the tree's fence grain, opens and closes a range-scoped marker on every shard of the tree, re-claims the tree's range-delete generation once per WAL partition, and disarms every overlapping leaf of the tree until the close; the close runs behind the call and may serve several (#6940). The shard root adds no per-page call: it trusts the generation it is given and asks the fence grain only after a rejection. Stepped range deletes pay this per step (section 2). A range-delete walk that stays unstamped (replication apply, a shadow forward, a gate-spanning fan-out, a 10.2.0 caller, or a page after the intent's deadline) costs every armed leaf on the partitions it reaches a tail replay past it. The record, its result and its feed and history output are unchanged. | Compatible (cost only) |
 | 7 | **New metrics.** New instruments only, on the existing meter: claims, refusals and rejections by reason, seam retries by caller class, self-fences (`orleans.lattice.wal.append_fence.self_fenced`), live advances by arming outcome, open markers, and unstamped reports by source (replication apply, shadow forward, gate-spanning fan-out, 10.2.0 caller, census-unstamped, and a range-delete page past its intent's deadline). No existing instrument gains a tag, a tag value, or a new unit. | Compatible (additive) |
 | 8 | **New log lines.** A deactivation warning for a stale activation, and a debug line when a partition disarms on an unstamped report. #5571's blocked-pin warning keeps its categories. | Compatible (additive) |
 | 9 | **New storage rows** under the reserved grain types listed above, and the `TreeRangeDeleteFenceGrain` state, appear in the host's grain storage, and a sweep removes orphaned ones. The fence grain's reminder adds one reminder-table row per tree while it has an open intent. They are documented in the tree's storage notes. | Compatible (additive) |

@@ -1,5 +1,8 @@
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
+using Orleans.Storage;
+using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -23,6 +26,7 @@ public sealed class WriteBudgetTests
     private const string LeafBirthRecord = "leafrowrecord";
     private const string PinSlot = "walmaterialiserpin";
     private const string ShardRoot = "shardroot";
+    private const string RangeDeleteFence = "treerangedeletefence";
 
     private readonly WriteBudgetClusterFixture _fixture = new();
     private readonly List<Split> _splits = [];
@@ -82,6 +86,15 @@ public sealed class WriteBudgetTests
             _rangeDeletes[shardCount].Select(static d => d.All.Count(static w => w.RowType == HandOffMarkerRows.ShardGrainType)),
             WriteBudgets.MarkerWritesPerRangeDeletePerShard * shardCount,
             $"shard marker writes per range delete over {shardCount} shards");
+
+    [TestCase(2)]
+    [TestCase(16)]
+    public void A_range_delete_writes_its_fence_within_budget_its_deferred_close_included(int shardCount) =>
+        AssertBudget(
+            _rangeDeletes[shardCount].Select(static d => d.All.Count(static w =>
+                w.RowType is RangeDeleteFence or WalAppendFenceRows.GenerationGrainType)),
+            WriteBudgets.FenceWritesPerRangeDelete,
+            $"fence and generation-claim writes per range delete over {shardCount} shards");
 
     [Test]
     public async Task A_burst_of_deletes_writes_the_dirty_leaf_hint_within_budget()
@@ -147,23 +160,28 @@ public sealed class WriteBudgetTests
 
     private async Task MeasureRangeDeletesAsync(int shardCount)
     {
-        var tree = await _fixture.CreateTreeAsync($"write-budget-delete-{shardCount}", shardCount);
+        var treeId = $"write-budget-delete-{shardCount}";
+        var tree = await _fixture.CreateTreeAsync(treeId, shardCount);
         await tree.SetManyAsync(Keys(0, (Repetitions + 1) * KeysPerBatch * 4));
 
         // The first range delete of a tree also claims the fence's first generation.
         await tree.DeleteRangeAsync(Key(0), Key(KeysPerBatch));
-        await SettleAsync();
+        await SettleRangeDeletesAsync(treeId);
         var deletes = _rangeDeletes[shardCount] = [];
         for (var r = 1; r <= Repetitions; r++)
         {
             var start = r * KeysPerBatch;
-            var measured = await MeasureAsync(() => tree.DeleteRangeAsync(Key(start), Key(start + KeysPerBatch)));
+            var measured = await MeasureAsync(
+                () => tree.DeleteRangeAsync(Key(start), Key(start + KeysPerBatch)),
+                () => SettleRangeDeletesAsync(treeId));
             Assert.That(measured.Own, Is.Not.Empty, "vacuousness guard: the delete's own writes must be recognised");
+            Assert.That(measured.All.Count(static w => w.RowType == WalAppendFenceRows.GenerationGrainType), Is.GreaterThan(0),
+                "vacuousness guard: the delete's deferred close must land inside its measurement");
             deletes.Add(measured);
         }
     }
 
-    private async Task<Measured> MeasureAsync(Func<Task> operation)
+    private async Task<Measured> MeasureAsync(Func<Task> operation, Func<Task>? settle = null)
     {
         var name = Guid.NewGuid().ToString("N");
         var from = _fixture.Log.Landed.Count;
@@ -178,12 +196,24 @@ public sealed class WriteBudgetTests
         }
 
         var returned = _fixture.Log.Landed.Count;
-        await SettleAsync();
+        await (settle?.Invoke() ?? SettleAsync());
         var all = _fixture.Log.Landed.Skip(from).ToArray();
         return new Measured(
             [.. all.Take(returned - from).Where(w => w.Operation == name)],
             [.. all.Where(w => w.Operation == name)],
             all);
+    }
+
+    /// <summary>
+    /// Waits for the tree's range-delete fence to close every delete, then for quiet: the close
+    /// runs behind the call on a timer of its own (#6940), later than any quiet period here.
+    /// </summary>
+    private async Task SettleRangeDeletesAsync(string treeId)
+    {
+        var storage = ((InProcessSiloHandle)_fixture.Cluster.Primary!).SiloHost.Services
+            .GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
+        await _fixture.Cluster.WaitForRangeDeleteClosesAsync(storage, treeId);
+        await SettleAsync();
     }
 
     /// <summary>Waits until no write has landed for a while, so one operation's work never counts toward the next.</summary>

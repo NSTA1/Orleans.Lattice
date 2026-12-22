@@ -1,3 +1,5 @@
+using Orleans.Concurrency;
+
 namespace Orleans.Lattice.BPlusTree;
 
 /// <summary>
@@ -21,9 +23,16 @@ namespace Orleans.Lattice.BPlusTree;
 /// re-claim. No caller caches either answer.
 /// </para>
 /// <para>
-/// It owns one reminder per tree, registered while any intent is open, whose tick
-/// closes every intent past its deadline, so a fan-out whose stateless caller died
-/// is closed all the same. Called only while the caller's append-fence gate is open.
+/// It owns one reminder per tree, registered by the first open and unregistered by a
+/// tick that finds no intent, whose tick closes every intent past its deadline and every
+/// close left unfinished, so a fan-out whose stateless caller died is closed all the
+/// same. Called only while the caller's append-fence gate is open.
+/// </para>
+/// <para>
+/// <b>The close is not awaited by the delete (#6940).</b> A range delete reports the end
+/// of its walks with <see cref="EndWalksAsync"/> and the fence closes ended intents
+/// together, shortly after. An <see cref="OpenIntentAsync"/> that arrives while a close
+/// runs still waits for it, because the open check must not interleave with one.
 /// </para>
 /// </remarks>
 [Alias(TypeAliases.ITreeRangeDeleteFenceGrain)]
@@ -51,9 +60,35 @@ internal interface ITreeRangeDeleteFenceGrain : IGrainWithStringKey
     Task<long?> GetOpenIntentGenerationAsync(Guid intentId);
 
     /// <summary>
+    /// Reports that every walk of intent <paramref name="intentId"/> has ended, so the fence
+    /// may close it, and returns without closing it (#6940). The fence closes every ended
+    /// intent together once it has been quiet for a short time, or after a short bound. An
+    /// intent it does not hold yet is remembered: a caller whose open failed may report it
+    /// while that open is still queued.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="AlwaysInterleaveAttribute"/>: it only records the intent in memory, and
+    /// would otherwise queue behind a running close, which is the wait it removes. It is an
+    /// ordinary call rather than a one-way one, so a caller learns from the definite
+    /// "method unknown" failure that the fence runs an older build and calls
+    /// <see cref="CloseIntentAsync"/> instead.
+    /// </para>
+    /// <para>
+    /// A report lost with the activation costs latency only: the reminder closes the intent
+    /// at its deadline.
+    /// </para>
+    /// </remarks>
+    /// <param name="intentId">The range delete's operation id.</param>
+    [AlwaysInterleave]
+    Task EndWalksAsync(Guid intentId);
+
+    /// <summary>
     /// Closes intent <paramref name="intentId"/>: marks it closing, re-claims a higher
     /// generation at every WAL partition, records the heads in every marker it opened,
-    /// closes them, and forgets it. Idempotent; a no-op for an unknown intent.
+    /// closes them, and forgets it. Idempotent; a no-op for an unknown intent. Awaited by a
+    /// range delete running on an older build, and called by <see cref="EndWalksAsync"/>'s
+    /// caller when the fence itself runs one.
     /// </summary>
     Task CloseIntentAsync(Guid intentId);
 

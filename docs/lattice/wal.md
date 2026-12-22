@@ -1985,9 +1985,17 @@ appends, the range delete opens an **intent** at the tree's range-delete fence g
 which records the range and a deadline (the silo's response timeout less a margin),
 opens a range-scoped marker on every shard root, and hands out the tree's current
 range-delete generation. Every shard's walk is stamped with it, so the close's one
-re-claim per partition fences every walk at once. The intent closes when every walk
-has returned; a per-tree reminder closes one whose deadline passed, so a fan-out
-whose caller died is closed all the same. A walk rejected after a close re-stamps
+re-claim per partition fences every walk at once. The delete returns once every
+walk has, and reports that to the fence without waiting for the close, which only lets
+leaves re-arm. The fence closes the intents of deletes that have ended **together**,
+with one generation raise and one re-claim per partition: once no delete has ended for
+250 ms and none is still walking, or at most 2 s after the first of them ended (or as
+soon as 16 have). A per-tree reminder closes an intent whose deadline passed, so a
+fan-out whose caller died, or an intent whose fence was lost before it closed it, is
+closed all the same. Two limits follow. A range delete that starts while a close is
+running waits for that close. And in an unbroken stream of deletes over one range some
+marker is always open, so the leaves in that range keep advancing by replay until the
+stream pauses. A walk rejected after a close re-stamps
 only while its **own** intent is still open, and otherwise goes on unstamped. The
 intent is marked closing, durably, before the close's first re-claim, and the open
 check is answered by the same non-reentrant grain, so it can never hand out the
