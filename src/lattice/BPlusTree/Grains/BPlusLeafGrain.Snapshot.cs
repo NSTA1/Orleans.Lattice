@@ -1919,6 +1919,8 @@ internal sealed partial class BPlusLeafGrain
                 await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
             }
 
+            await StoreReplayWorkBeforeCaptureAsync();
+
             captureStartedAt = Stopwatch.GetTimestamp();
 
             // A projection rebuild or a clear discards this activation's rows, so what is
@@ -1960,6 +1962,7 @@ internal sealed partial class BPlusLeafGrain
                     : BuildCheckpointCoverage(partitionCount, checkpoint));
             // The recorded replay work these rows do and do not hold, read in this same
             // turn for the same reason (issue #6964).
+            HoldClaimBelowUnstoredReplayWork(perPartitionOffsets);
             var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
             var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);

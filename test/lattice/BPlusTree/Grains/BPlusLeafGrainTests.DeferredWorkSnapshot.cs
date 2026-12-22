@@ -8,6 +8,7 @@ using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.Serialization;
+using Orleans.Storage;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -40,12 +41,16 @@ public partial class BPlusLeafGrainTests
         internal LeafSnapshotBlob? Stored { get; set; }
         internal long MaxLeafBytes { get; init; }
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
+        internal TimeSpan PersistInterval { get; init; } = TimeSpan.Zero;
 
         /// <summary>The snapshot store runs on a silo that predates the snapshot's list of unapplied records.</summary>
         internal bool StoreIsOlder { get; set; }
 
         /// <summary>What the store does with the next saves; <see langword="null"/> keeps them.</summary>
         internal Func<LeafSnapshotBlob, LeafSnapshotSaveOutcome>? OnSave { get; set; }
+
+        /// <summary>Every row write faults while set.</summary>
+        internal bool FailRowWrites { get; set; }
 
         internal LeafNodeState Row => _row;
 
@@ -60,11 +65,13 @@ public partial class BPlusLeafGrainTests
 
         private static T Copy<T>(T value) => Serialization.GetRequiredService<DeepCopier<T>>().Copy(value)!;
 
+        private void WriteRow(LeafNodeState row) => _row = FailRowWrites ? throw new IOException("the row write failed") : Copy(row);
+
         internal void EditRow(Action<LeafNodeState> edit) => edit(_row);
 
         internal async Task ActivateAsync()
         {
-            State = new FakePersistentState<LeafNodeState> { State = Copy(_row), OnWriteState = row => _row = Copy(row) };
+            State = new FakePersistentState<LeafNodeState> { State = Copy(_row), OnWriteState = WriteRow };
 
             var store = Substitute.For<ILeafSnapshotStorageGrain>();
             store.LoadAsync(Arg.Any<CancellationToken>()).Returns(_ =>
@@ -100,7 +107,8 @@ public partial class BPlusLeafGrainTests
                 baseOptions: new LatticeOptions
                 {
                     WalPartitions = DeferredWorkPartitions,
-                    MaterialiserCheckpointInterval = TimeSpan.Zero,
+                    MaterialiserCheckpointInterval = PersistInterval,
+                    MaterialiserCheckpointEntries = 1_000_000,
                     LeafSnapshotReClassifyEveryNCheckpoints = 1,
                     MaxLeafBytes = MaxLeafBytes,
                     MaxDurableUnresolvedReplayWork = Cap,
@@ -280,6 +288,82 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    public enum RowWriteAtTheCapture { Lands, Fails, LosesItsEtag, IsInFlight }
+
+    /// <summary>
+    /// The checkpoint a snapshot claims can be ahead of the leaf's row, and so can the record that
+    /// let it advance. The silo then crashes: a snapshot that claims past a record nobody holds
+    /// loses the record's effect, whether or not it names the record.
+    /// </summary>
+    [Test]
+    public async Task Snapshot_does_not_claim_past_a_record_the_stored_row_does_not_hold(
+        [Values] RowWriteAtTheCapture rowWrite)
+    {
+        var (key, other) = (DeferredWorkKey(1), DeferredWorkKey(1, 1));
+        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromHours(1) };
+        leaf.Wal[0].GrowTo(1, _ => BuildDeleteRange(key, key + "\0", hlcPhysical: 300, treeId: MaterialiserTreeId));
+        leaf.Wal[1].GrowTo(3, o => BuildCommittedSet(o == 1 ? key : other, DeferredWorkValue("v"), hlcPhysical: 100));
+        var captured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        leaf.Wal[1].OnRead = async () =>
+        {
+            Assert.That(leaf.Row.UnresolvedReplayWork, Is.Null.Or.Empty, "precondition: only the activation holds the record");
+            leaf.State.ThrowOnWrite = rowWrite switch
+            {
+                RowWriteAtTheCapture.Fails => new IOException("the row write failed"),
+                RowWriteAtTheCapture.LosesItsEtag => new InconsistentStateException("another writer won", "1", "2"),
+                _ => null,
+            };
+            if (rowWrite == RowWriteAtTheCapture.IsInFlight)
+            {
+                leaf.State.BeforeWrite = () => Task.Delay(Timeout.Infinite);
+                _ = leaf.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+            }
+
+            await Task.WhenAny(leaf.Grain.CaptureSnapshotAsync(), Task.Delay(TimeSpan.FromSeconds(1)));
+            captured.TrySetResult();
+            await Task.Delay(Timeout.Infinite);
+        };
+
+        // The activation never returns from this read: its silo is gone.
+        _ = leaf.ActivateAsync();
+        await captured.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        if (rowWrite == RowWriteAtTheCapture.Lands)
+        {
+            // An idle leaf may never write its row again, so the capture itself must reach this far.
+            Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![0], Is.EqualTo(leaf.Wal[0].Head - 1));
+            Assert.That(leaf.Row.UnresolvedReplayWork, Has.Count.EqualTo(1));
+        }
+
+        leaf.Wal[1].OnRead = null;
+        await leaf.ActivateAsync();
+
+        Assert.That(await leaf.Grain.GetAsync(key), Is.Null, "an acknowledged range delete must not be undone");
+        Assert.That(await leaf.Grain.GetAsync(other), Is.EqualTo(DeferredWorkValue("v")));
+    }
+    /// <summary>
+    /// A prepare whose saga never ends stays recorded for good (issue #2183). It may hold a claim
+    /// back only while the row lacks it, and then no longer than the next timer tick of a leaf that
+    /// gets no traffic, or it would hold back the trimming of the log with it.
+    /// </summary>
+    [Test]
+    public async Task Orphaned_prepare_holds_an_idle_leafs_claim_back_only_until_its_row_is_written()
+    {
+        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromHours(1), FailRowWrites = true };
+        leaf.Wal[1].GrowTo(3, o => o == 1
+            ? BuildPreparedSet(Guid.NewGuid(), DeferredWorkKey(1), DeferredWorkValue("orphan"), hlcPhysical: 100)
+            : BuildCommittedSet(DeferredWorkKey(1, 1), DeferredWorkValue("other"), hlcPhysical: 110));
+        await leaf.ActivateAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(leaf.Row.UnresolvedReplayWork, Is.Null.Or.Empty, "precondition: no row write landed");
+        Assert.That(leaf.Stored?.SnapshotOffsetsByPartition![1] ?? -1, Is.LessThan(1), "nothing but this activation holds the prepare");
+
+        leaf.FailRowWrites = false;
+        await leaf.Grain.OnCoverageLagTimerTickAsync(CancellationToken.None);
+
+        Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![1], Is.EqualTo(leaf.Wal[1].Head - 1));
+        Assert.That(leaf.Stored.UnappliedReplayRecords, Has.Length.EqualTo(1), "the orphan is still undecided");
+        Assert.That(leaf.Row.UnresolvedReplayWork, Has.Count.EqualTo(1));
+    }
     [Test]
     public async Task Applied_records_that_wait_for_a_snapshot_take_no_ledger_slot()
     {

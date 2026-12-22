@@ -160,6 +160,7 @@ internal sealed partial class BPlusLeafGrain
 
         work.Add(new UnresolvedReplayWorkEntry(partition, offset, mutation));
         index.Add((partition, offset));
+        (_replayWorkNotInStoredRow ??= []).Add((partition, offset));
         return true;
     }
 
@@ -325,6 +326,7 @@ internal sealed partial class BPlusLeafGrain
 
         var work = state.State.UnresolvedReplayWork ??= [];
         work.Add(new UnresolvedReplayWorkEntry(partition, offset, mutation));
+        (_replayWorkNotInStoredRow ??= []).Add((partition, offset));
 
         if (thresholdCap > 0 && work.Count >= thresholdCap)
         {
@@ -545,6 +547,72 @@ internal sealed partial class BPlusLeafGrain
     /// as before. See <see cref="IsHarmlessToApplyAgain"/>.
     /// </summary>
     private bool? _storeKeepsUnappliedReplayRecords;
+
+    /// <summary>
+    /// Entries this activation added since its last confirmed row write. A crash loses them, so
+    /// no snapshot may claim past one of them, even one that names it as missing.
+    /// </summary>
+    private HashSet<(int Partition, long Offset)>? _replayWorkNotInStoredRow;
+
+    /// <summary>The same, for the entries a row write now in flight carries.</summary>
+    private HashSet<(int Partition, long Offset)>? _replayWorkInRowWrite;
+
+    private void BeginStoringReplayWork() =>
+        (_replayWorkInRowWrite, _replayWorkNotInStoredRow) = (_replayWorkNotInStoredRow, null);
+
+    /// <summary>Settles the row write in flight: only a confirmed write stores the entries it carried.</summary>
+    private void EndStoringReplayWork(bool stored)
+    {
+        if (!stored && _replayWorkInRowWrite is { } lost)
+        {
+            lost.UnionWith(_replayWorkNotInStoredRow ?? []);
+            _replayWorkNotInStoredRow = lost;
+        }
+
+        _replayWorkInRowWrite = null;
+    }
+
+    /// <summary>
+    /// Writes the row before a capture when this activation holds entries the stored row lacks,
+    /// so the claim need not wait for the next checkpoint write, which an idle leaf may never
+    /// make. When the write fails, <see cref="HoldClaimBelowUnstoredReplayWork"/> holds the
+    /// claim back instead.
+    /// </summary>
+    private async Task StoreReplayWorkBeforeCaptureAsync()
+    {
+        if (_replayWorkNotInStoredRow is null && _replayWorkInRowWrite is null)
+            return;
+
+        try
+        {
+            await PersistAsync();
+        }
+        catch (Exception ex) when (ex is not Orleans.Storage.InconsistentStateException)
+        {
+            ResolveLogger()?.LogWarning(ex,
+                "Leaf {GrainId}: could not store its deferred replay work before a snapshot; the snapshot claims less.",
+                context.GrainId);
+        }
+    }
+
+    /// <summary>
+    /// Lowers a snapshot's claim below every unapplied entry the stored row does not hold. The
+    /// snapshot would name such an entry as missing, but after a crash nothing could supply it.
+    /// </summary>
+    private void HoldClaimBelowUnstoredReplayWork(long[] coverage)
+    {
+        if (_replayWorkNotInStoredRow is null && _replayWorkInRowWrite is null)
+            return;
+
+        foreach (var entry in state.State.UnresolvedReplayWork ?? [])
+        {
+            var key = (entry.Partition, entry.Offset);
+            if (entry.Partition >= 0 && entry.Partition < coverage.Length
+                && (_replayWorkNotInStoredRow?.Contains(key) == true || _replayWorkInRowWrite?.Contains(key) == true)
+                && _replayWorkAwaitingSnapshot?.Contains(key) != true)
+                coverage[entry.Partition] = Math.Min(coverage[entry.Partition], entry.Offset - 1);
+        }
+    }
 
     /// <summary>Whether the ledger holds an entry this activation has not applied.</summary>
     private bool HasUnappliedReplayWork =>
