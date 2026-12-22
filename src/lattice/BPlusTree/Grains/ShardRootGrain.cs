@@ -3301,9 +3301,8 @@ internal sealed partial class ShardRootGrain(
     /// <summary>
     /// Resolves and caches this tree's options once the shard has a root.
     /// The synchronous readers of the cache - the leaf-retirement retry
-    /// deadline, the dirty-leaf flush interval, optimistic point reads - fall
-    /// back to defaults while it is empty, so a per-tree override would be
-    /// silently ignored. The seed above no longer resolves before it runs,
+    /// deadline, optimistic point reads - fall back to defaults while it is
+    /// empty, so a per-tree override would be silently ignored. The seed above no longer resolves before it runs,
     /// because a resolve of a purged id refuses (issue #4219); once the shard
     /// has a root the tree is registered, so the resolve here is safe.
     /// </summary>

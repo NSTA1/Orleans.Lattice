@@ -164,6 +164,7 @@ leave it off until every leaf has captured at least once, and only then roll bac
 | [`DigestCoalescingWindowMs`](#digestcoalescingwindowms) | `int` | 5 (measured sweet spot) | Yes (on each leaf's next activation) |
 | [`DigestPublishTimeout`](#digestpublishtimeout) | `TimeSpan` | 15 seconds | Yes (on each node's next activation) |
 | [`DirtyLeafFlushIntervalMs`](tombstone-compaction.md#dirtyleafflushintervalms) | `int` | 50 (ms) | Yes |
+| [`DirtyLeafStreamFlushIntervalMs`](tombstone-compaction.md#dirtyleafstreamflushintervalms) | `int` | 5000 (ms) | Yes |
 | [`EstateLoadSheddingEnabled`](#estateloadsheddingenabled) | `bool` | `true` | Yes (per silo; read from the default options at silo start) |
 | [`EstateLoadSheddingMaxDeferral`](#estateloadsheddingmaxdeferral) | `TimeSpan` | 15 minutes | Yes (per silo; read from the default options at silo start) |
 | [`EstateLoadSheddingRecoveryWindow`](#estateloadsheddingrecoverywindow) | `TimeSpan` | 30 seconds | Yes (per silo; read from the default options at silo start) |

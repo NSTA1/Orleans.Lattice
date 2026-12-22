@@ -57,12 +57,9 @@ internal static class WriteBudgets
     public const int MarkerWritesPerRangeDeletePerShard = 2;
 
     /// <summary>
-    /// Shard-root writes of the compaction dirty-leaf hint for a burst of
-    /// <see cref="DeletesPerBurst"/> deletes, each more than a flush interval after the last:
-    /// one per delete. M1 (#6945) bounds the rate.
+    /// Shard-root writes of the compaction dirty-leaf hint in each
+    /// <see cref="LatticeOptions.DirtyLeafStreamFlushIntervalMs"/> of a stream of deletes, after
+    /// the one that persists the stream's first delete.
     /// </summary>
-    public const int DirtyHintWritesPerBurst = DeletesPerBurst;
-
-    /// <summary>The deletes in the burst <see cref="DirtyHintWritesPerBurst"/> is set for.</summary>
-    public const int DeletesPerBurst = 4;
+    public const int DirtyHintWritesPerStreamInterval = 1;
 }

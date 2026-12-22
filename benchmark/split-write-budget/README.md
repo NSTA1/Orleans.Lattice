@@ -5,7 +5,8 @@ range deletes. It is the measurement base for epic #6938, which bounds those wri
 
 One silo runs with memory grain storage behind a counting decorator, and with the File WAL.
 One caller writes 16 rounds of 256 keys (8 batches of 32 values of 8 KiB), and range-deletes
-each round once the next is written. No Docker or cloud account is needed.
+each round once the next is written. It then deletes 2048 small keys one at a time from a
+second tree. No Docker or cloud account is needed.
 
 The test fixture `WriteBudgetTests` in `test/lattice` holds the same operations to fixed
 budgets. Use this harness to see what a change does to latency and throughput.
@@ -13,7 +14,7 @@ budgets. Use this harness to see what a change does to latency and throughput.
 ## Run it
 
 ```powershell
-dotnet run -c Release --project benchmark/split-write-budget -- <mode> [walPartitions] [pinShards] [shardCounts]
+dotnet run -c Release --project benchmark/split-write-budget -- <mode> [walPartitions] [pinShards] [shardCounts] [dirtyLeafStreamFlushMs]
 ```
 
 | Argument | Default | Meaning |
@@ -22,6 +23,7 @@ dotnet run -c Release --project benchmark/split-write-budget -- <mode> [walParti
 | `walPartitions` | `8` | `LatticeOptions.WalPartitions` |
 | `pinShards` | `8` | `LatticeOptions.WalMaterialiserPinShards` |
 | `shardCounts` | `2,64` | Shards of the measured tree; each value is a separate run on a fresh silo |
+| `dirtyLeafStreamFlushMs` | `5000` | `LatticeOptions.DirtyLeafStreamFlushIntervalMs`; `0` writes the dirty-leaf hint every 50 ms, as before #6945 |
 
 | Mode | Price of a write | What it shows |
 | --- | --- | --- |
@@ -49,6 +51,8 @@ Closed loop, one caller: 143 operations, 4096 keys written in ... ms (... keys/s
   operation counts deferred work too, so a change that only defers writes does not lower it.
   "Store quiet" is when the last write landed; at 2 shards most of that tail is leaf
   timers, which wait several seconds whatever the operations cost.
+- **Point-delete loop:** every write from its first delete until the store is quiet, reported apart from
+  the closed loop. Its `shardroot` writes are the dirty-leaf hint.
 - **Keys per shard:** a run writes 4096 keys, which is 2048 per shard at 2 shards and 64 at 64
   shards. At most 512 are live at once (256 and 8 per shard). At 64 shards that rarely fills a
   leaf, so no batch splits one and few shards gain an internal root. A seed large enough to
