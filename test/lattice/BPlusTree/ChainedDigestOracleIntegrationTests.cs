@@ -202,6 +202,7 @@ public class ChainedDigestOracleIntegrationTests
             Assert.That(chained, Is.EqualTo(oracle), $"shard {shardIndex} chained digest must converge on a full recompute");
         }
     }
+
     [Test]
     public async Task ChainedDigest_repeated_polls_remain_stable()
     {
