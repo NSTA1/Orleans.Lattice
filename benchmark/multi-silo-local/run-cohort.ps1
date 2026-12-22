@@ -318,7 +318,7 @@ try {
 			"BENCH_STRUCTURAL_ROUND_BATCHES=$StructuralRoundBatches",
 			"BENCH_STRUCTURAL_SETTLE_SEC=$StructuralSettleSec"
 		)
-		if ($StructuralNoBackground) { $prodEnv += 'READ', 'WRITE', 'SCAN', 'SAGA' | ForEach-Object { "BENCH_STRUCTURAL_${_}_RATE=0" } }
+		if ($StructuralNoBackground) { $prodEnv += 'READ', 'WRITE', 'SCAN', 'SAGA', 'READBACK' | ForEach-Object { "BENCH_STRUCTURAL_${_}_RATE=0" } }
 	}
 	foreach ($kv in $ExtraProducerEnv) {
 		if ($kv -notmatch '^[A-Z0-9_]+=') { throw "ExtraProducerEnv entry '$kv' is not NAME=value." }

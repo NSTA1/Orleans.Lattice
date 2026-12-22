@@ -31,6 +31,15 @@ internal enum BenchStructuralKind
 /// <param name="WriteRatePerSec">Background point writes per second (<c>BENCH_STRUCTURAL_WRITE_RATE</c>).</param>
 /// <param name="ScanRatePerSec">Background scans of a sixteenth of the background keys per second (<c>BENCH_STRUCTURAL_SCAN_RATE</c>).</param>
 /// <param name="SagaRatePerSec">Background four-key atomic batches per second (<c>BENCH_STRUCTURAL_SAGA_RATE</c>).</param>
+/// <param name="ReadBackRatePerSec">
+/// Reads per second of a key the writers have just had acknowledged
+/// (<c>BENCH_STRUCTURAL_READBACK_RATE</c>), <c>split-batch</c> only. One that comes back
+/// absent is counted: nothing deletes those keys, so it is a wrong answer.
+/// </param>
+/// <param name="GetOrSetRatePerSec">
+/// The same for a conditional write (<c>BENCH_STRUCTURAL_GETORSET_RATE</c>, off by default):
+/// one that writes has replaced an acknowledged value.
+/// </param>
 /// <param name="SettleSec">
 /// Seconds of quiet before the window opens and after the writers stop
 /// (<c>BENCH_STRUCTURAL_SETTLE_SEC</c>). The first keeps the seeding's writes out of the
@@ -47,6 +56,8 @@ internal sealed record BenchStructuralSettings(
     int WriteRatePerSec,
     int ScanRatePerSec,
     int SagaRatePerSec,
+    int ReadBackRatePerSec,
+    int GetOrSetRatePerSec,
     int SettleSec)
 {
     /// <summary>Whether the scenario replaces the cohort's normal workload.</summary>
@@ -76,12 +87,14 @@ internal sealed record BenchStructuralSettings(
             WriteRatePerSec: Read(env, "BENCH_STRUCTURAL_WRITE_RATE", 10, 0, 10_000),
             ScanRatePerSec: Read(env, "BENCH_STRUCTURAL_SCAN_RATE", 1, 0, 1_000),
             SagaRatePerSec: Read(env, "BENCH_STRUCTURAL_SAGA_RATE", 2, 0, 1_000),
+            ReadBackRatePerSec: Read(env, "BENCH_STRUCTURAL_READBACK_RATE", 20, 0, 10_000),
+            GetOrSetRatePerSec: Read(env, "BENCH_STRUCTURAL_GETORSET_RATE", 0, 0, 10_000),
             SettleSec: Read(env, "BENCH_STRUCTURAL_SETTLE_SEC", 20, 0, 3600));
     }
 
     /// <summary>The settings as <c>name=value</c> tokens for the producer's log.</summary>
     public string Describe() => string.Create(CultureInfo.InvariantCulture,
-        $"scenario={(Kind == BenchStructuralKind.SplitBatch ? "split-batch" : "range-delete")} writers={Writers} batchKeys={BatchKeys} valueBytes={ValueBytes} roundBatches={RoundBatches} backgroundKeys={BackgroundKeys} readRate={ReadRatePerSec} writeRate={WriteRatePerSec} scanRate={ScanRatePerSec} sagaRate={SagaRatePerSec} settleSec={SettleSec}");
+        $"scenario={(Kind == BenchStructuralKind.SplitBatch ? "split-batch" : "range-delete")} writers={Writers} batchKeys={BatchKeys} valueBytes={ValueBytes} roundBatches={RoundBatches} backgroundKeys={BackgroundKeys} readRate={ReadRatePerSec} writeRate={WriteRatePerSec} scanRate={ScanRatePerSec} sagaRate={SagaRatePerSec} readBackRate={ReadBackRatePerSec} getOrSetRate={GetOrSetRatePerSec} settleSec={SettleSec}");
 
     private static int Read(Func<string, string?> env, string name, int fallback, int min, int max) =>
         int.TryParse(env(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? Math.Clamp(value, min, max) : fallback;

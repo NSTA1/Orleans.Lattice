@@ -135,6 +135,13 @@ They are issued when due whatever the cluster is doing, so a stall shows in thei
 latency. `BENCH_STRUCTURAL_READ_RATE`, `_WRITE_RATE`, `_SCAN_RATE` and
 `_SAGA_RATE` (`-ExtraProducerEnv`) change the rates.
 
+`split-batch` also reads back keys of the writers' last 64 acknowledged batches
+(20/s, `BENCH_STRUCTURAL_READBACK_RATE`) and counts those that come back `absent`.
+Nothing deletes these keys, so every one is a wrong answer.
+`BENCH_STRUCTURAL_GETORSET_RATE` (default `0`) sends `GetOrSetAsync` to such keys
+in the same way: one counted `absent` has overwritten an acknowledged value. It
+adds writes to the leaves being measured, so give it a cohort of its own.
+
 ```powershell
 $split = @{ SiloCount = 2; StructuralScenario = 'split-batch'; DurationSec = 120; WalAccounts = 4 }
 ./run-cohort.ps1 @split -ImageTag cand -CohortTag lone
@@ -149,7 +156,8 @@ The summary's `structural` section holds:
 
 - `operations`: latency per operation from 10 s into the run (p50, p90, p99, max),
   completed and failed calls over the whole run, and background calls `shed`
-  because 64 of their kind were still in flight. `failures` breaks the failed
+  because 64 of their kind were still in flight, and calls that found an
+  acknowledged key `absent`. `failures` breaks the failed
   ones down; a saga that aborts counts as failed.
 - `summary`: the settings, and the writers' throughput.
 - `stateCalls`: grain-state storage calls inside the measured window by grain type

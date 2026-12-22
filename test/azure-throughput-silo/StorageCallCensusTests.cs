@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Azure.Core;
 
 namespace VehicleFleetSimulator.AzureThroughput.Silo.Tests;
 
@@ -21,6 +22,15 @@ public class StorageCallCensusTests
     public void SeriesKey_classifies_account_table_operation_and_source(string table, string method, string uri, string expected)
     {
         Assert.That(_census.SeriesKey(table, method, new Uri(uri)), Is.EqualTo(expected));
+    }
+
+    [TestCase("""{"PartitionKey":"azure-throughput_bplusleaf_d61bc20f","RowKey":"leaf","Data":"AA=="}""", "bplusleaf")]
+    [TestCase("""{"Data":"AA==","RowKey":"_lattice_leaf-handoff","PartitionKey":"azure-throughput__lattice_leaf-handoff_d61bc20f"}""", "_lattice_leaf-handoff")]
+    public void SeriesKey_classifies_an_insert_by_the_entity_in_its_body(string body, string source)
+    {
+        Assert.That(
+            _census.SeriesKey("state", "POST", new Uri("http://run-azurite-gs:10002/devstoreaccount1/OrleansLatticeGrainState"), RequestContent.Create(body)),
+            Is.EqualTo("acct=gs table=state op=insert src=" + source));
     }
 
     [Test]

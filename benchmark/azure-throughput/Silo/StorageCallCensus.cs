@@ -10,7 +10,8 @@
 //         reads 'gs'; a real account reads its account name
 //   table 'wal' or 'state' (the provider that built the client)
 //   op    point-get, query, insert, upsert, merge, delete or batch
-//   src   who the call is about, from the request URL: 'estate' when it names
+//   src   who the call is about, from the request URL (an insert of a grain-state
+//         row names its entity only in the body, so from there): 'estate' when it names
 //         an estate tree (#6917), 'fg' when it names the cohort's own tree,
 //         'sys' for a Lattice system tree; for a grain-state row, the grain
 //         type (with '.estate' appended when its key names an estate tree);
@@ -33,6 +34,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 using Azure.Core;
 using Azure.Core.Pipeline;
 using Azure.Data.Tables;
@@ -82,7 +84,7 @@ internal sealed class StorageCallCensus
     }
 
     /// <summary>The series key for one call. Exposed for tests.</summary>
-    internal string SeriesKey(string table, string method, Uri uri)
+    internal string SeriesKey(string table, string method, Uri uri, RequestContent? body = null)
     {
         var account = AccountOf(uri);
         var path = Uri.UnescapeDataString(uri.AbsolutePath);
@@ -106,7 +108,12 @@ internal sealed class StorageCallCensus
             };
         }
 
-        var source = op == "batch" ? "batch" : SourceOf(table, path + query);
+        var source = op switch
+        {
+            "batch" => "batch",
+            "insert" when table == "state" && body is not null => SourceOf(table, EntityKeyOf(body)),
+            _ => SourceOf(table, path + query),
+        };
         return string.Create(CultureInfo.InvariantCulture, $"acct={account} table={table} op={op} src={source}");
     }
 
@@ -154,6 +161,35 @@ internal sealed class StorageCallCensus
             write(string.Create(CultureInfo.InvariantCulture,
                 $"[silo:storage-final] {key} count={total.Count} err={Interlocked.Read(ref series.Errors)} slow={Interlocked.Read(ref series.Slow)} p50Ms={total.P50Ms:0.0} p99Ms={total.P99Ms:0.0} maxMs={total.MaxMs:0.0}"));
         }
+    }
+
+    /// <summary>The key of the entity in an insert's body, in the form the URL of any other call carries it.</summary>
+    private static string EntityKeyOf(RequestContent body)
+    {
+        using var buffer = new MemoryStream();
+        body.WriteTo(buffer, CancellationToken.None);
+        var reader = new Utf8JsonReader(buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
+        string partition = "", row = "";
+        while (reader.Read())
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1)
+            {
+                continue;
+            }
+
+            if (reader.ValueTextEquals("PartitionKey"u8))
+            {
+                reader.Read();
+                partition = reader.GetString() ?? "";
+            }
+            else if (reader.ValueTextEquals("RowKey"u8))
+            {
+                reader.Read();
+                row = reader.GetString() ?? "";
+            }
+        }
+
+        return $"(PartitionKey='{partition}',RowKey='{row}')";
     }
 
     private static string AccountOf(Uri uri)
@@ -224,6 +260,8 @@ internal sealed class StorageCallCensus
     {
         public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
         {
+            var uri = message.Request.Uri.ToUri();
+            var key = census.SeriesKey(table, message.Request.Method.Method, uri, message.Request.Content);
             var started = Stopwatch.GetTimestamp();
             var error = true;
             try
@@ -233,13 +271,14 @@ internal sealed class StorageCallCensus
             }
             finally
             {
-                var uri = message.Request.Uri.ToUri();
-                census.Record(census.SeriesKey(table, message.Request.Method.Method, uri), started, error, uri);
+                census.Record(key, started, error, uri);
             }
         }
 
         public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
         {
+            var uri = message.Request.Uri.ToUri();
+            var key = census.SeriesKey(table, message.Request.Method.Method, uri, message.Request.Content);
             var started = Stopwatch.GetTimestamp();
             var error = true;
             try
@@ -249,8 +288,7 @@ internal sealed class StorageCallCensus
             }
             finally
             {
-                var uri = message.Request.Uri.ToUri();
-                census.Record(census.SeriesKey(table, message.Request.Method.Method, uri), started, error, uri);
+                census.Record(key, started, error, uri);
             }
         }
 

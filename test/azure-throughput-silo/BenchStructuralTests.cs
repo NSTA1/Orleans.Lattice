@@ -78,6 +78,32 @@ public class BenchStructuralTests
     }
 
     [Test]
+    public async Task Acknowledged_keys_that_come_back_absent_are_counted()
+    {
+        var calls = new ConcurrentQueue<string>();
+        var asked = new ConcurrentQueue<string>();
+        var lattice = Lattice(calls);
+        lattice.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            asked.Enqueue(call.Arg<string>());
+            return Task.FromResult<byte[]?>(asked.Count % 2 == 0 ? null : [1]);
+        });
+        lattice.GetOrSetAsync(Arg.Any<string>(), Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns([1]);
+
+        var log = await RunAsync(
+            Settings([("BENCH_STRUCTURAL_SCENARIO", "split-batch"), ("BENCH_STRUCTURAL_READBACK_RATE", "50"), ("BENCH_STRUCTURAL_GETORSET_RATE", "50"), .. NoBackground]),
+            lattice);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(asked, Has.Count.GreaterThan(1));
+            Assert.That(asked, Has.All.StartsWith("s00/"));
+            Assert.That(log, Has.Some.Match(@"structural-final op=read-back .* failed=0 shed=0 absent=" + (asked.Count / 2) + "$"));
+            Assert.That(log, Has.Some.Match(@"structural-final op=get-or-set count=[1-9].* absent=0$"));
+        });
+    }
+
+    [Test]
     public async Task Range_deletes_remove_exactly_the_round_before()
     {
         var calls = new ConcurrentQueue<string>();

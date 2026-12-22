@@ -19,6 +19,9 @@ internal sealed class BenchStructuralScenario
     /// <summary>Background operations in flight at most, per kind; a due one beyond it is counted as shed.</summary>
     internal const int BackgroundConcurrency = 64;
 
+    /// <summary>The acknowledged batches the read-back picks from, newest last.</summary>
+    internal const int RecentBatches = 64;
+
     private const int SagaKeys = 4;
     private const int ScanSlices = 16;
     private const int SeedChunk = 256;
@@ -28,6 +31,8 @@ internal sealed class BenchStructuralScenario
     private readonly Action<string> _log;
     private readonly TimeSpan _steadyFrom;
     private readonly ConcurrentDictionary<string, OpStats> _ops = new(StringComparer.Ordinal);
+    private readonly (string Prefix, long FirstKey)[] _recent = new (string, long)[RecentBatches];
+    private long _acknowledged;
     private long _next;
     private long _keysWritten;
     private double _activeSec;
@@ -70,8 +75,11 @@ internal sealed class BenchStructuralScenario
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         stop.CancelAfter(duration);
         var steady = MarkSteadyAsync(stop.Token);
+        var isSplitBatch = _settings.Kind == BenchStructuralKind.SplitBatch;
         var background = new[]
         {
+            BackgroundAsync("read-back", isSplitBatch ? _settings.ReadBackRatePerSec : 0, ReadBackAsync, stop.Token, AnyAcknowledged),
+            BackgroundAsync("get-or-set", isSplitBatch ? _settings.GetOrSetRatePerSec : 0, GetOrSetAsync, stop.Token, AnyAcknowledged),
             BackgroundAsync("read", _settings.ReadRatePerSec, ReadAsync, stop.Token),
             BackgroundAsync("write", _settings.WriteRatePerSec, WriteAsync, stop.Token),
             BackgroundAsync("scan", _settings.ScanRatePerSec, ScanAsync, stop.Token),
@@ -80,7 +88,7 @@ internal sealed class BenchStructuralScenario
         var writers = new Task[_settings.Writers];
         for (var w = 0; w < writers.Length; w++)
         {
-            writers[w] = _settings.Kind == BenchStructuralKind.SplitBatch
+            writers[w] = isSplitBatch
                 ? SplitBatchesAsync(w, stop.Token)
                 : RangeDeletesAsync(w, stop.Token);
         }
@@ -98,7 +106,7 @@ internal sealed class BenchStructuralScenario
         {
             var summary = stats.Latency.Steady();
             _log(string.Create(CultureInfo.InvariantCulture,
-                $"[producer] structural-final op={name} count={summary.Count} p50Ms={summary.P50Ms:0.000} p90Ms={stats.Latency.SteadyQuantileMs(0.90):0.000} p99Ms={summary.P99Ms:0.000} maxMs={summary.MaxMs:0.000} total={stats.Completed} failed={stats.Failed} shed={stats.Shed}"));
+                $"[producer] structural-final op={name} count={summary.Count} p50Ms={summary.P50Ms:0.000} p90Ms={stats.Latency.SteadyQuantileMs(0.90):0.000} p99Ms={summary.P99Ms:0.000} maxMs={summary.MaxMs:0.000} total={stats.Completed} failed={stats.Failed} shed={stats.Shed} absent={stats.Absent}"));
             foreach (var (failure, count) in stats.Failures.OrderBy(static p => p.Key, StringComparer.Ordinal))
             {
                 _log(string.Create(CultureInfo.InvariantCulture, $"[producer] structural-failures op={name} class={failure} count={count}"));
@@ -180,14 +188,52 @@ internal sealed class BenchStructuralScenario
     private async Task WriteBatchAsync(string prefix, long batch)
     {
         var entries = new List<KeyValuePair<string, byte[]>>(_settings.BatchKeys);
+        var first = batch * _settings.BatchKeys;
         for (var i = 0; i < _settings.BatchKeys; i++)
         {
-            entries.Add(new(string.Create(CultureInfo.InvariantCulture, $"{prefix}{(batch * _settings.BatchKeys) + i:x16}"), Value(_settings.ValueBytes)));
+            entries.Add(new(BatchKey(prefix, first + i), Value(_settings.ValueBytes)));
         }
 
         if (await TimedAsync("batch", () => Lattice().SetManyAsync(entries)).ConfigureAwait(false))
         {
             Interlocked.Add(ref _keysWritten, entries.Count);
+            lock (_recent)
+            {
+                _recent[_acknowledged++ % RecentBatches] = (prefix, first);
+            }
+        }
+    }
+
+    private static string BatchKey(string prefix, long index) => string.Create(CultureInfo.InvariantCulture, $"{prefix}{index:x16}");
+
+    /// <summary>A key of a recently acknowledged batch; call only once there is one.</summary>
+    private string RecentKey()
+    {
+        lock (_recent)
+        {
+            var (prefix, first) = _recent[Random.Shared.NextInt64(Math.Min(_acknowledged, RecentBatches))];
+            return BatchKey(prefix, first + Random.Shared.Next(_settings.BatchKeys));
+        }
+    }
+
+    private bool AnyAcknowledged()
+    {
+        lock (_recent)
+        {
+            return _acknowledged > 0;
+        }
+    }
+
+    private Task ReadBackAsync() => CountAbsentAsync("read-back", Lattice().GetAsync(RecentKey()));
+
+    private Task GetOrSetAsync() => CountAbsentAsync("get-or-set", Lattice().GetOrSetAsync(RecentKey(), Value(64)));
+
+    /// <summary>Counts a call that found no value under a key that was acknowledged before the call began.</summary>
+    private async Task CountAbsentAsync(string op, Task<byte[]?> call)
+    {
+        if (await call.ConfigureAwait(false) is null)
+        {
+            Interlocked.Increment(ref Stats(op).Absent);
         }
     }
 
@@ -217,8 +263,11 @@ internal sealed class BenchStructuralScenario
 
     private string RandomBackgroundKey() => BackgroundKey(Random.Shared.Next(_settings.BackgroundKeys));
 
-    /// <summary>Issues <paramref name="operation"/> whenever it is due until <paramref name="stop"/>, then waits for those in flight.</summary>
-    private async Task BackgroundAsync(string op, int ratePerSec, Func<Task> operation, CancellationToken stop)
+    /// <summary>
+    /// Issues <paramref name="operation"/> whenever it is due until <paramref name="stop"/>, then
+    /// waits for those in flight. One due before <paramref name="ready"/> holds is skipped.
+    /// </summary>
+    private async Task BackgroundAsync(string op, int ratePerSec, Func<Task> operation, CancellationToken stop, Func<bool>? ready = null)
     {
         if (ratePerSec == 0)
         {
@@ -232,6 +281,11 @@ internal sealed class BenchStructuralScenario
         {
             while (await timer.WaitForNextTickAsync(stop).ConfigureAwait(false))
             {
+                if (ready is not null && !ready())
+                {
+                    continue;
+                }
+
                 inFlight.RemoveAll(static t => t.IsCompleted);
                 if (inFlight.Count >= BackgroundConcurrency)
                 {
@@ -276,5 +330,6 @@ internal sealed class BenchStructuralScenario
         public long Completed;
         public long Failed;
         public long Shed;
+        public long Absent;
     }
 }
