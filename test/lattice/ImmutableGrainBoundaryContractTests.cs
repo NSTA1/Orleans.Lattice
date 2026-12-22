@@ -146,6 +146,7 @@ public sealed class ImmutableGrainBoundaryContractTests : ImmutableGrainBoundary
             ["Orleans.Lattice.BPlusTree.PreparedDispatchReport"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.PreparedSetManyResult"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.RoutingTableSnapshot"] = ReadModel,
+            ["Orleans.Lattice.BPlusTree.SealedSlotDeletes"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardCountResult"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardCountWithMovedAwayPage"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardMaterialiserLagPage"] = ReadModel,
