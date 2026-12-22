@@ -1,0 +1,216 @@
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Runtime;
+
+namespace Orleans.Lattice.Tests.BPlusTree;
+
+/// <summary>
+/// Holds the durable writes of leaf splits and range deletes to <see cref="WriteBudgets"/> on a
+/// two-silo cluster (epic #6938). <c>benchmark/split-write-budget</c> measures the same
+/// operations under load.
+/// </summary>
+/// <remarks>
+/// Each operation is repeated, and its median is held to the budget: an occasional extra
+/// background publish does not fail the test, and a write added to every operation does.
+/// </remarks>
+[TestFixture]
+[Category("Integration")]
+public sealed class WriteBudgetTests
+{
+    private const int Repetitions = 7;
+    private const int KeysPerBatch = WriteBudgetClusterFixture.MaxLeafKeys / 2;
+    private const string InternalNode = "bplusinternal";
+    private const string LeafRow = "bplusleaf";
+    private const string LeafBirthRecord = "leafrowrecord";
+    private const string PinSlot = "walmaterialiserpin";
+    private const string ShardRoot = "shardroot";
+
+    private readonly WriteBudgetClusterFixture _fixture = new();
+    private readonly List<Split> _splits = [];
+    private readonly Dictionary<int, List<Measured>> _rangeDeletes = [];
+
+    [OneTimeSetUp]
+    public async Task SetUpAsync()
+    {
+        await _fixture.InitializeAsync();
+        await MeasureSplitsAsync();
+        await MeasureRangeDeletesAsync(shardCount: 2);
+        await MeasureRangeDeletesAsync(shardCount: 16);
+    }
+
+    [OneTimeTearDown]
+    public Task TearDownAsync() => _fixture.DisposeAsync();
+
+    // A leaf sends its own pin reports without waiting for them, so of the pin writes only the
+    // birth seed, which the split does wait for, is counted.
+    [Test]
+    public void A_split_bearing_batch_awaits_its_budget_of_writes() =>
+        AssertBudget(
+            _splits.Select(static s => s.Batch.Awaited.Count(w => w.RowType != PinSlot || SeedsPinsOf(s.Sibling, w))),
+            WriteBudgets.SplitBatchAwaited,
+            $"writes a split-bearing batch awaits ({ByRowType(_splits[^1].Batch.Awaited)}; landed after it returned: {_splits.Sum(static s => s.Batch.Own.Count - s.Batch.Awaited.Count)})",
+            mayBeZero: true);
+
+    [Test]
+    public void A_split_writes_its_parent_node_within_budget() =>
+        AssertBudget(_splits.Select(static s => s.Batch.Own.Count(static w => w.RowType == InternalNode)), WriteBudgets.ParentWritesPerSplit, "parent-node writes per split");
+
+    [Test]
+    public void A_split_writes_the_sibling_leaf_within_budget() =>
+        AssertBudget(_splits.Select(static s => s.Batch.Own.Count(w => w.RowType == LeafRow && w.Key == s.Sibling)), WriteBudgets.SiblingLeafWritesPerSplit, "sibling-leaf writes per split");
+
+    [Test]
+    public void A_newborn_leaf_seeds_its_pins_within_budget() =>
+        AssertBudget(
+            _splits.Select(static s => s.Batch.Own.Count(w => SeedsPinsOf(s.Sibling, w))),
+            WriteBudgets.PinSlotWritesPerBirthSeed,
+            "pin-slot writes per birth seed");
+
+    // A range delete creates no leaf, so every pin write it sets off is a report no caller waits for.
+    [TestCase(2)]
+    [TestCase(16)]
+    public void A_range_delete_awaits_its_budget_of_writes(int shardCount) =>
+        AssertBudget(
+            _rangeDeletes[shardCount].Select(static d => d.Awaited.Count(static w => w.RowType != PinSlot)),
+            WriteBudgets.RangeDeleteAwaitedFixed + (WriteBudgets.RangeDeleteAwaitedPerShard * shardCount),
+            $"writes a range delete over {shardCount} shards awaits ({ByRowType(_rangeDeletes[shardCount][^1].Awaited)})",
+            mayBeZero: true);
+
+    [TestCase(2)]
+    [TestCase(16)]
+    public void A_range_delete_writes_its_markers_within_budget(int shardCount) =>
+        AssertBudget(
+            _rangeDeletes[shardCount].Select(static d => d.All.Count(static w => w.RowType == HandOffMarkerRows.ShardGrainType)),
+            WriteBudgets.MarkerWritesPerRangeDeletePerShard * shardCount,
+            $"shard marker writes per range delete over {shardCount} shards");
+
+    [Test]
+    public async Task A_burst_of_deletes_writes_the_dirty_leaf_hint_within_budget()
+    {
+        const string TreeId = "write-budget-hint";
+        var betweenDeletes = TimeSpan.FromMilliseconds(LatticeOptions.DefaultDirtyLeafFlushIntervalMs * 6);
+        var tree = await _fixture.CreateTreeAsync(TreeId, shardCount: 1);
+        await tree.SetManyAsync(Keys(0, KeysPerBatch * 2));
+        await SettleAsync();
+
+        var from = _fixture.Log.Landed.Count;
+        for (var i = 0; i < WriteBudgets.DeletesPerBurst; i++)
+        {
+            await tree.DeleteAsync(Key(i));
+            await Task.Delay(betweenDeletes);
+        }
+
+        await SettleAsync();
+        var hints = _fixture.Log.Landed.Skip(from).Count(static w => w.RowType == ShardRoot && w.Key == TreeId + "/0");
+        AssertBudget([hints], WriteBudgets.DirtyHintWritesPerBurst, $"dirty-leaf hint writes for {WriteBudgets.DeletesPerBurst} deletes");
+    }
+
+    private static void AssertBudget(IEnumerable<int> measured, int budget, string what, bool mayBeZero = false)
+    {
+        var counts = measured.Order().ToArray();
+        var median = counts[counts.Length / 2];
+        TestContext.Out.WriteLine($"{what}: {median} against a budget of {budget} (all: {string.Join(", ", counts)})");
+        if (!mayBeZero)
+        {
+            Assert.That(counts[^1], Is.GreaterThan(0), $"vacuousness guard: {what} were never seen; has the row type changed?");
+        }
+
+        Assert.That(median, Is.LessThanOrEqualTo(budget), $"{what}, sorted over {counts.Length} repetitions: {string.Join(", ", counts)}");
+    }
+
+    private static bool SeedsPinsOf(string leaf, WriteRecordingGrainStorage.Entry write) =>
+        write.RowType == PinSlot && write.PinnedConsumers.Any(c => c.Contains(leaf, StringComparison.Ordinal));
+
+    /// <summary>What the writes were, so a failure names the row that gained one.</summary>
+    private static string ByRowType(IEnumerable<WriteRecordingGrainStorage.Entry> writes) =>
+        string.Join(", ", writes.GroupBy(static w => w.RowType).OrderBy(static g => g.Key, StringComparer.Ordinal).Select(static g => $"{g.Key} {g.Count()}"));
+
+    /// <summary>Appends batches to a one-shard tree; once it has an inner root, each splits its last leaf.</summary>
+    private async Task MeasureSplitsAsync()
+    {
+        var tree = await _fixture.CreateTreeAsync("write-budget-split", shardCount: 1);
+        const int WarmupBatches = 4;
+        for (var b = 0; b < WarmupBatches; b++)
+        {
+            await tree.SetManyAsync(Keys(b * KeysPerBatch, KeysPerBatch));
+        }
+
+        await SettleAsync();
+        for (var b = WarmupBatches; b < WarmupBatches + Repetitions; b++)
+        {
+            var batch = Keys(b * KeysPerBatch, KeysPerBatch);
+            var measured = await MeasureAsync(() => tree.SetManyAsync(batch));
+            var born = measured.Own.Where(static w => w.RowType == LeafBirthRecord).Select(static w => w.Key).Distinct().ToArray();
+            Assert.That(born, Has.Length.EqualTo(1), "each measured batch must split exactly one leaf");
+            _splits.Add(new Split(measured, born[0]));
+        }
+    }
+
+    private async Task MeasureRangeDeletesAsync(int shardCount)
+    {
+        var tree = await _fixture.CreateTreeAsync($"write-budget-delete-{shardCount}", shardCount);
+        await tree.SetManyAsync(Keys(0, (Repetitions + 1) * KeysPerBatch * 4));
+
+        // The first range delete of a tree also claims the fence's first generation.
+        await tree.DeleteRangeAsync(Key(0), Key(KeysPerBatch));
+        await SettleAsync();
+        var deletes = _rangeDeletes[shardCount] = [];
+        for (var r = 1; r <= Repetitions; r++)
+        {
+            var start = r * KeysPerBatch;
+            var measured = await MeasureAsync(() => tree.DeleteRangeAsync(Key(start), Key(start + KeysPerBatch)));
+            Assert.That(measured.Own, Is.Not.Empty, "vacuousness guard: the delete's own writes must be recognised");
+            deletes.Add(measured);
+        }
+    }
+
+    private async Task<Measured> MeasureAsync(Func<Task> operation)
+    {
+        var name = Guid.NewGuid().ToString("N");
+        var from = _fixture.Log.Landed.Count;
+        RequestContext.Set(WriteRecordingGrainStorage.OperationKey, name);
+        try
+        {
+            await operation();
+        }
+        finally
+        {
+            RequestContext.Remove(WriteRecordingGrainStorage.OperationKey);
+        }
+
+        var returned = _fixture.Log.Landed.Count;
+        await SettleAsync();
+        var all = _fixture.Log.Landed.Skip(from).ToArray();
+        return new Measured(
+            [.. all.Take(returned - from).Where(w => w.Operation == name)],
+            [.. all.Where(w => w.Operation == name)],
+            all);
+    }
+
+    /// <summary>Waits until no write has landed for a while, so one operation's work never counts toward the next.</summary>
+    private async Task SettleAsync()
+    {
+        var quiet = TimeSpan.FromMilliseconds(300);
+        for (var seen = -1; seen != _fixture.Log.Landed.Count;)
+        {
+            seen = _fixture.Log.Landed.Count;
+            await Task.Delay(quiet);
+        }
+    }
+
+    private static string Key(int index) => $"k{index:d6}";
+
+    private static List<KeyValuePair<string, byte[]>> Keys(int from, int count) =>
+        [.. Enumerable.Range(from, count).Select(static i => new KeyValuePair<string, byte[]>(Key(i), [1]))];
+
+    /// <summary>The writes around one operation.</summary>
+    /// <param name="Awaited">Its own writes that landed before the call returned.</param>
+    /// <param name="Own">Its own writes, those landing after the call returned included.</param>
+    /// <param name="All">Every write from its start until the cluster fell quiet.</param>
+    private sealed record Measured(
+        IReadOnlyList<WriteRecordingGrainStorage.Entry> Awaited,
+        IReadOnlyList<WriteRecordingGrainStorage.Entry> Own,
+        IReadOnlyList<WriteRecordingGrainStorage.Entry> All);
+
+    /// <summary>One batch that split a leaf, and the leaf it created.</summary>
+    private sealed record Split(Measured Batch, string Sibling);
+}

@@ -87,6 +87,8 @@ benchmark/
 |                                    # the same producer; for scaling A/Bs (own README).
 |-- registry-fanin/                  # Registry cold-start fan-in measurement rig (own
 |                                    # README).
+|-- split-write-budget/              # In-process harness for the grain-state writes behind
+|                                    # leaf splits and range deletes (own README).
 |-- diagnostic-reports/              # Dated diagnostic write-ups (retrospective).
 `-- .run/                            # Per-run output: <scenario>/<run_id>/results.json
                                      # plus comparison.{md,csv} when `-Compare` is used.
