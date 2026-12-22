@@ -94,6 +94,18 @@ param(
 	[int] $EstateProbeTimeoutSec = 30,
 	# Silo BENCH_GRAIN_COLLECTION_AGE_SEC; 0 keeps the Orleans default (15 min).
 	[int] $GrainCollectionAgeSec = 0,
+	# Structural scenario (#6947): closed-loop writers whose batches split leaves, or
+	# whose rounds are range-deleted, beside background reads, writes, scans and atomic
+	# batches. It replaces -WorkloadMode's workload and turns on the storage census, the
+	# metrics dump and the timed-region report on the silos.
+	[ValidateSet('off', 'split-batch', 'range-delete')] [string] $StructuralScenario = 'off',
+	[ValidateRange(1, 256)] [int] $StructuralWriters = 1,
+	[int] $StructuralBatchKeys = 32,
+	[int] $StructuralValueBytes = 8192,
+	[int] $StructuralRoundBatches = 8,
+	[ValidateRange(0, 3600)] [int] $StructuralSettleSec = 20,
+	# No background: the storage census then holds only the writers' own work.
+	[switch] $StructuralNoBackground,
 	# Extra NAME=value producer variables, as -ExtraSiloEnv is for the silos.
 	[string[]] $ExtraProducerEnv = @()
 )
@@ -153,6 +165,9 @@ $meta = [ordered]@{
 	estateTrees = $EstateTrees; estateKeysPerTree = $EstateKeysPerTree; estateRounds = $EstateRounds; estateBuildLatencyMs = $EstateBuildLatencyMs; estateShardCount = $EstateShardCount; estateWalAccounts = $EstateWalAccounts
 	estateIdleSec = $EstateIdleSec; estateProbeRate = $EstateProbeRate; estateProbeWritePercent = $EstateProbeWritePercent
 	grainCollectionAgeSec = $GrainCollectionAgeSec; extraProducerEnv = $ExtraProducerEnv
+	structuralScenario = $StructuralScenario; structuralWriters = $StructuralWriters; structuralBatchKeys = $StructuralBatchKeys
+	structuralValueBytes = $StructuralValueBytes; structuralRoundBatches = $StructuralRoundBatches
+	structuralSettleSec = $StructuralSettleSec; structuralNoBackground = [bool]$StructuralNoBackground
 }
 $meta | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json') -Encoding utf8
 Write-Host "[msl] run=$run n=$SiloCount tag=$ImageTag ($($meta.revision)) workload=$WorkloadMode offered=$($vehicleCount * $TickHz) keys/s walAccounts=$WalAccounts latency=${StorageLatencyMs}ms" -ForegroundColor Cyan
@@ -212,6 +227,7 @@ try {
 	$siloEnv += "BENCH_GRAIN_STATE_ACCOUNTS=$GrainStateAccounts"
 	for ($i = 1; $i -lt $GrainStateAccounts; $i++) { $siloEnv += "BENCH_GRAIN_STATE_CONN_$i=$(Get-AzuriteConn "$run-azurite-g$i")" }
 	if ($GrainCollectionAgeSec -gt 0) { $siloEnv += "BENCH_GRAIN_COLLECTION_AGE_SEC=$GrainCollectionAgeSec" }
+	if ($StructuralScenario -ne 'off') { $siloEnv += 'BENCH_STORAGE_CENSUS_SEC=5', 'BENCH_METRICS_DUMP_SEC=5', 'LATTICE_BENCH_AWAIT_DIAG_MS=5000', 'BENCH_REGION_LATENCY_SEC=5' }
 	foreach ($kv in $ExtraSiloEnv) {
 		if ($kv -notmatch '^[A-Z0-9_]+=') { throw "ExtraSiloEnv entry '$kv' is not NAME=value." }
 		$siloEnv += $kv
@@ -293,6 +309,17 @@ try {
 			"BENCH_ESTATE_PROBE_TIMEOUT_SEC=$EstateProbeTimeoutSec"
 		)
 	}
+	if ($StructuralScenario -ne 'off') {
+		$prodEnv += @(
+			"BENCH_STRUCTURAL_SCENARIO=$StructuralScenario",
+			"BENCH_STRUCTURAL_WRITERS=$StructuralWriters",
+			"BENCH_STRUCTURAL_BATCH_KEYS=$StructuralBatchKeys",
+			"BENCH_STRUCTURAL_VALUE_BYTES=$StructuralValueBytes",
+			"BENCH_STRUCTURAL_ROUND_BATCHES=$StructuralRoundBatches",
+			"BENCH_STRUCTURAL_SETTLE_SEC=$StructuralSettleSec"
+		)
+		if ($StructuralNoBackground) { $prodEnv += 'READ', 'WRITE', 'SCAN', 'SAGA' | ForEach-Object { "BENCH_STRUCTURAL_${_}_RATE=0" } }
+	}
 	foreach ($kv in $ExtraProducerEnv) {
 		if ($kv -notmatch '^[A-Z0-9_]+=') { throw "ExtraProducerEnv entry '$kv' is not NAME=value." }
 		$prodEnv += $kv
@@ -303,7 +330,7 @@ try {
 
 	# The estate build has no fixed duration: allow it an hour on top of its idle wait.
 	$estateAllowance = if ($EstateTrees -gt 0) { 3600 + $EstateIdleSec } else { 0 }
-	$ceiling = (Get-Date).AddSeconds($DurationSec + $WarmUpBudgetSec + $InFlightTailBudgetSec + 300 + $estateAllowance)
+	$ceiling = (Get-Date).AddSeconds($DurationSec + $WarmUpBudgetSec + $InFlightTailBudgetSec + 300 + $estateAllowance + (2 * $StructuralSettleSec))
 	while ((docker inspect -f '{{.State.Running}}' "$run-producer") -eq 'true') {
 		if ((Get-Date) -gt $ceiling) { Write-Warning '[msl] producer exceeded its ceiling; stopping it.'; docker stop "$run-producer" *> $null; break }
 		if ($latencySwitchPending -and ((docker logs --tail 200 "$run-producer" 2>&1) -match '\] estate-build trees=')) {

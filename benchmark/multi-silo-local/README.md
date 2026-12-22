@@ -74,6 +74,9 @@ daemon, so nothing here filters by name prefix or prunes.
 | `-EstateIdleSec` | `0` | Idle seconds between the build and the measured window, so estate grains deactivate. |
 | `-EstateProbeRate`, `-EstateProbeConcurrency`, `-EstateProbeWritePercent`, `-EstateProbeTimeoutSec` | `0` (off), `32`, `50`, `30` | Foreground point reads and writes per second against random estate trees during the measured window, with a client deadline per call. |
 | `-GrainCollectionAgeSec` | `0` (Orleans default, 15 min) | Silo `BENCH_GRAIN_COLLECTION_AGE_SEC`; a short age makes estate grains cold between probes. |
+| `-StructuralScenario`, `-StructuralWriters` | `off`, `1` | The structural scenario (below): `split-batch` or `range-delete`, and its closed-loop writers. |
+| `-StructuralBatchKeys`, `-StructuralValueBytes`, `-StructuralRoundBatches` | `32`, `8192`, `8` | Keys per batch, bytes per value, and batches per range-deleted round. |
+| `-StructuralSettleSec`, `-StructuralNoBackground` | `20`, off | Quiet seconds before the window opens and after the writers stop; and no background operations. |
 | `-ExtraProducerEnv` | none | Extra `NAME=value` producer variables. |
 | `-TraceSilo` | off | Writes an EventPipe CPU-sampling trace per silo, finalised at the graceful stop (`dotnet-trace report <file> topN`). |
 | `-KeepContainers` | off | Leave the containers running for inspection. |
@@ -116,6 +119,53 @@ accounts. To show one saturated account next to clean ones, keep
 `-EstateWalAccounts 1` with `-WalAccounts` above 1: the estate's WAL then lands on
 `w0` only, while the cohort's tree is spread over every account.
 
+## Structural scenario (#6947)
+
+Measures what leaf splits and range deletes cost, and what they do to other work
+on the same tree. It replaces the cohort's normal workload:
+
+- `split-batch`: each writer sends batches of new keys, one after another, so
+  leaves keep splitting.
+- `range-delete`: each writer writes a round of batches, then range-deletes the
+  round before.
+
+Beside the writers, background point reads (20/s), point writes (10/s), scans
+(1/s) and four-key atomic batches (2/s) run on their own keys of the same tree.
+They are issued when due whatever the cluster is doing, so a stall shows in their
+latency. `BENCH_STRUCTURAL_READ_RATE`, `_WRITE_RATE`, `_SCAN_RATE` and
+`_SAGA_RATE` (`-ExtraProducerEnv`) change the rates.
+
+```powershell
+$split = @{ SiloCount = 2; StructuralScenario = 'split-batch'; DurationSec = 120; WalAccounts = 4 }
+./run-cohort.ps1 @split -ImageTag cand -CohortTag lone
+./run-cohort.ps1 @split -ImageTag cand -CohortTag conc -StructuralWriters 8
+
+$delete = @{ SiloCount = 2; StructuralScenario = 'range-delete'; DurationSec = 120; WalAccounts = 4 }
+./run-cohort.ps1 @delete -ImageTag cand -CohortTag d64
+./run-cohort.ps1 @delete -ImageTag cand -CohortTag d2 -ShardCount 2
+```
+
+The summary's `structural` section holds:
+
+- `operations`: latency per operation from 10 s into the run (p50, p90, p99, max),
+  completed and failed calls over the whole run, and background calls `shed`
+  because 64 of their kind were still in flight. `failures` breaks the failed
+  ones down; a saga that aborts counts as failed.
+- `summary`: the settings, and the writers' throughput.
+- `stateCalls`: grain-state storage calls inside the measured window by grain type
+  and operation, divided by the batches and by the range deletes. The count
+  includes the background's calls, so take writes per operation from a run with
+  `-StructuralNoBackground`. In `range-delete` the batches' writes are in the
+  per-delete figure too.
+- `regions`: how long the shard root's serial turn ran (`shard.serial-turn`), how
+  long it waited for the turns before it (`shard.serial-drain-wait`), and how long
+  leaf splits took (`leaf.split`).
+- `leaves`: live keys and bytes per leaf at the end, from a walk of every shard's
+  leaf chain made after the window has closed.
+
+The window stays open for `-StructuralSettleSec` after the writers stop, so writes
+that an operation defers are counted. Keep it longer than any such delay.
+
 ## Outputs
 
 `benchmark/.run/msl/<run>/` (gitignored) holds `meta.json`, `producer.log`,
@@ -132,6 +182,7 @@ which `Get-CohortSummary.ps1` writes:
   limited by a silo's CPU quota or by an Azurite instance is visible as such.
 - `latency`: the producer's per-call `read-latency-final` / `write-latency-final`
   lines (read modes and `set-point`).
+- `structural`: the structural scenario's results (above).
 - `estate`, `storage`, `counters`, `census`, `siloFaults`: the estate scenario's
   build and probe results (quantiles per operation and outcome, failures by
   class), the storage-call census merged across silos, `[silo:metrics]` counters

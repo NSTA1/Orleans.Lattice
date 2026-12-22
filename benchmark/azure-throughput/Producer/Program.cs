@@ -534,6 +534,25 @@ static async Task RunOrleansClientProducerAsync(string[] args)
             }
         }
 
+        // Structural scenario (#6947): splitting batches or range deletes, with a background of
+        // reads, writes, scans and atomic batches, in place of the cohort's normal workload.
+        var structural = BenchStructuralSettings.FromEnvironment(Environment.GetEnvironmentVariable);
+        if (structural.Enabled)
+        {
+            var scenario = new BenchStructuralScenario(
+                structural, index => lattices[index % lattices.Length], Console.WriteLine, steadyFrom: TimeSpan.FromSeconds(10));
+            Console.WriteLine($"[producer] structural {structural.Describe()}");
+            await scenario.PrepareAsync(ct).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(structural.SettleSec), ct).ConfigureAwait(false);
+            Console.WriteLine($"[producer] measure-start utc={DateTime.UtcNow:O}");
+            await scenario.RunAsync(TimeSpan.FromSeconds(duration), ct).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(structural.SettleSec), ct).ConfigureAwait(false);
+            Console.WriteLine($"[producer] measure-end utc={DateTime.UtcNow:O}");
+            scenario.ReportFinal();
+            Console.WriteLine(BenchLeafWalk.Format(await BenchLeafWalk.WalkAsync(clusterClient, lattice, ct).ConfigureAwait(false)));
+            return;
+        }
+
         var generator = CreateChannelGenerator(vehicleCount, readKeySpace);
         var engine = new BenchIngestEngine(
             clusterClient,

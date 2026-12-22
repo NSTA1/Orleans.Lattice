@@ -29,6 +29,10 @@
 	  measured window ('measured'); a histogram (count) also carries the sum
 	  of its values inside the window ('measuredSum') and its run-wide 'max';
 	- census: the last [await-diag] census count per name, summed across silos;
+	- structural: the structural scenario's (#6947) latency per operation, failures by
+	  class, throughput and leaf sizes; the grain-state calls inside the window by grain
+	  type and operation, per batch and per range delete; and the [silo:region] windows
+	  merged across silos (count-weighted p50, worst window p99 and max);
 	- siloFaults: silo log lines naming an activation timeout, a WAL flush
 	  timeout or a saturation refusal, per kind.
 #>
@@ -180,6 +184,7 @@ if ($estateBuild) {
 }
 
 $storageRows = @{}
+$regionRows = @{}
 $counterTotals = @{}
 $gaugeRows = @{}
 $counterMeasured = @{}
@@ -221,6 +226,20 @@ foreach ($log in Get-ChildItem (Join-Path $RunDir 'silo-*.log')) {
 			$r.p50w += $c * [double]$m.Groups[6].Value
 			$r.p99Ms = [Math]::Max($r.p99Ms, [double]$m.Groups[7].Value)
 			$r.maxMs = [Math]::Max($r.maxMs, [double]$m.Groups[8].Value)
+			continue
+		}
+		if ($line.StartsWith('[silo:region] ')) {
+			$m = [regex]::Match($line, ' utc=(\S+) region=(\S+) count=(\d+) p50Ms=([\d.]+) p99Ms=([\d.]+) maxMs=([\d.]+)')
+			if (-not $m.Success) { continue }
+			$utc = ConvertFrom-Utc $m.Groups[1].Value
+			if (($measureStart -and $utc -le $measureStart) -or ($measureEnd -and $utc -gt $measureEnd)) { continue }
+			$key = $m.Groups[2].Value
+			if (-not $regionRows.ContainsKey($key)) { $regionRows[$key] = [pscustomobject]@{ region = $key; count = 0L; p50w = 0.0; p99Ms = 0.0; maxMs = 0.0 } }
+			$r = $regionRows[$key]
+			$r.count += [long]$m.Groups[3].Value
+			$r.p50w += [long]$m.Groups[3].Value * [double]$m.Groups[4].Value
+			$r.p99Ms = [Math]::Max($r.p99Ms, [double]$m.Groups[5].Value)
+			$r.maxMs = [Math]::Max($r.maxMs, [double]$m.Groups[6].Value)
 			continue
 		}
 		if ($line.StartsWith('[silo:metrics] ')) {
@@ -289,6 +308,39 @@ $storage = foreach ($r in ($storageRows.Values | Sort-Object series)) {
 		p99Ms = $r.p99Ms; maxMs = $r.maxMs
 	}
 }
+$structural = $null
+$structuralSummary = $producer | Where-Object { $_ -match '\] structural-summary ' } | Select-Object -Last 1
+if ($structuralSummary) {
+	# name=value tokens of a producer line, numbers as numbers.
+	function ConvertFrom-Tokens([string] $line) {
+		$row = [ordered]@{}
+		foreach ($t in [regex]::Matches($line, '(\w+)=(\S+)')) {
+			$number = 0.0
+			$row[$t.Groups[1].Value] = if ([double]::TryParse($t.Groups[2].Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { $number } else { $t.Groups[2].Value }
+		}
+		[pscustomobject]$row
+	}
+	$operations = @($producer | Where-Object { $_ -match '\] structural-final ' } | ForEach-Object { ConvertFrom-Tokens $_ })
+	$batches = ($operations | Where-Object op -eq 'batch' | Select-Object -First 1)
+	$deletes = ($operations | Where-Object op -eq 'range-delete' | Select-Object -First 1)
+	$stateCalls = foreach ($g in ($storage | Where-Object series -match ' table=state ' | Group-Object { $_.series -replace '^.* op=(\S+) src=(\S+)$', '$2 $1' })) {
+		$name, $op = $g.Name -split ' '
+		$calls = ($g.Group | Measure-Object count -Sum).Sum
+		[pscustomobject]@{
+			grainType = $name; op = $op; count = $calls
+			perBatch = if ($batches -and $batches.total) { [Math]::Round($calls / $batches.total, 3) } else { $null }
+			perRangeDelete = if ($deletes -and $deletes.total) { [Math]::Round($calls / $deletes.total, 3) } else { $null }
+		}
+	}
+	$structural = [pscustomobject]@{
+		summary = ConvertFrom-Tokens $structuralSummary
+		operations = $operations
+		failures = @($producer | Where-Object { $_ -match '\] structural-failures ' } | ForEach-Object { ConvertFrom-Tokens $_ })
+		leaves = $producer | Where-Object { $_ -match '\] structural-leaves ' } | Select-Object -Last 1 | ForEach-Object { ConvertFrom-Tokens $_ }
+		stateCalls = @($stateCalls)
+		regions = @($regionRows.Values | Sort-Object region | ForEach-Object { [pscustomobject]@{ region = $_.region; count = $_.count; p50Ms = [Math]::Round($_.p50w / $_.count, 3); p99Ms = $_.p99Ms; maxMs = $_.maxMs } })
+	}
+}
 $counters = foreach ($k in ($counterTotals.Keys | Sort-Object)) {
 	# A histogram also carries its measured-window sum and its run-wide maximum.
 	[pscustomobject]@{ key = $k; total = $counterTotals[$k]; measured = $counterMeasured[$k]; measuredSum = $histSum[$k]; max = $histMax[$k] }
@@ -312,6 +364,7 @@ $census = foreach ($k in ($censusTotals.Keys | Sort-Object)) { [pscustomobject]@
 	cpu = @($cpu)
 	latency = @($latency)
 	estate = $estate
+	structural = $structural
 	storage = @($storage)
 	counters = @($counters)
 	census = @($census)

@@ -660,6 +660,8 @@ builder.Services.AddHostedService<VehicleFleetSimulator.AzureThroughput.Silo.Pha
 builder.Services.AddHostedService<VehicleFleetSimulator.AzureThroughput.Silo.LatticeCounterDumpReporter>();
 // #6917: storage-call census reporter; a no-op unless BENCH_STORAGE_CENSUS_SEC is set.
 builder.Services.AddHostedService<StorageCallCensusReporter>();
+// #6947: timed-region latency reporter; a no-op unless BENCH_REGION_LATENCY_SEC is set.
+builder.Services.AddHostedService<RegionLatencyReporter>();
 // F-086: register the per-silo saturation-transition logger so each
 // transition lands a [silo:saturation] line on stdout. Pure
 // observability: the TCP-read loop in TcpIngestService consumes the

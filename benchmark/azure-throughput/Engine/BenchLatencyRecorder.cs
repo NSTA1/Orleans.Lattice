@@ -60,6 +60,14 @@ public sealed class BenchLatencyRecorder
     /// <summary>Summarises the samples recorded after <see cref="MarkSteady"/>.</summary>
     public LatencySummary Steady() => Summarise(Snapshot(steady));
 
+    /// <summary>The <paramref name="q"/> quantile, in milliseconds, of the samples recorded after <see cref="MarkSteady"/>; 0 when there are none.</summary>
+    public double SteadyQuantileMs(double q)
+    {
+        var copy = Snapshot(steady);
+        var count = copy.Sum();
+        return count == 0 ? 0 : Quantile(copy, count, q) / 1000.0;
+    }
+
     internal static int BucketFor(double micros)
     {
         if (!(micros > 0)) return 0;
