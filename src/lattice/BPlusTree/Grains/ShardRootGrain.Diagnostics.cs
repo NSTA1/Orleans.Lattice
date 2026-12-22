@@ -261,6 +261,17 @@ internal sealed partial class ShardRootGrain
                 resumeFromInclusive,
                 scan.Budget);
 
+            // Keys below this are counted. A dividing leaf counts for its new sibling too,
+            // which the walk visits next (#6966).
+            var countFrom = resumeFromInclusive;
+            var countedToTheEnd = false;
+            void NoteCounted(LeafChainLink counted)
+            {
+                countedToTheEnd |= counted.AnsweredToTheEnd;
+                if (counted.Dividing)
+                    countFrom = OrdinalStrings.MaxBound(countFrom, counted.KeyRange.HighKeyExclusive);
+            }
+
             while (walk.HasLeaf)
             {
                 StandDownIfCeilingFired(scan, walk.CurrentLeafId!.Value);
@@ -280,22 +291,33 @@ internal sealed partial class ShardRootGrain
                     if (!CountedByAnEarlierBatch(link.KeyRange, resumeFromInclusive))
                     {
                         tombstones += page.Stats.Tombstones;
-                        liveKeys += filterMoved
-                            ? CountOwnedKeys(await leaf.GetKeysAsync(resumeFromInclusive, null))
-                            : page.Stats.LiveKeys;
+                        if (!filterMoved)
+                        {
+                            liveKeys += page.Stats.LiveKeys;
+                        }
+                        else if (!countedToTheEnd)
+                        {
+                            var (owned, ownedLink) = await leaf.GetKeysAndNextSiblingAsync(countFrom, null);
+                            liveKeys += CountOwnedKeys(owned);
+                            NoteCounted(ownedLink);
+                        }
                     }
                 }
                 else if (filterMoved)
                 {
-                    var (keys, keysLink) = await leaf.GetKeysAndNextSiblingAsync(resumeFromInclusive, null);
-                    liveKeys += CountOwnedKeys(keys);
+                    var (keys, keysLink) = await leaf.GetKeysAndNextSiblingAsync(countFrom, null);
+                    if (!countedToTheEnd)
+                        liveKeys += CountOwnedKeys(keys);
                     link = keysLink;
+                    NoteCounted(link);
                 }
                 else
                 {
-                    var page = await leaf.CountAndNextSiblingAsync(resumeFromInclusive, null);
-                    liveKeys += page.Count;
+                    var page = await leaf.CountAndNextSiblingAsync(countFrom, null);
+                    if (!countedToTheEnd)
+                        liveKeys += page.Count;
                     link = page.Link;
+                    NoteCounted(link);
                 }
 
                 if (!await walk.MoveNextAsync(link)) break;

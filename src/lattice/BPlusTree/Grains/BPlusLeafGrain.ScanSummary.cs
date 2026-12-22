@@ -3,15 +3,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 internal sealed partial class BPlusLeafGrain
 {
     /// <inheritdoc />
-    public async Task<LeafCountPage> CountAndNextSiblingAsync(string? startInclusive, string? endExclusive)
-    {
-        var count = await CountAsync(startInclusive, endExclusive);
-        return new LeafCountPage
-        {
-            Count = count,
-            Link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling },
-        };
-    }
+    public Task<LeafCountPage> CountAndNextSiblingAsync(string? startInclusive, string? endExclusive) =>
+        CountWithLinkAsync(startInclusive, endExclusive);
 
     /// <inheritdoc />
     public async Task<(int LiveCount, string? HighestLiveKey)> GetAppendTailAsync()
