@@ -19,6 +19,12 @@ public sealed class ClusterFixture
     /// </summary>
     public bool EagerAppendFenceClaims { get; init; }
 
+    /// <summary>
+    /// Runs the cluster with <see cref="LatticeOptions.RangeDeleteWindowIdleTimeout"/> at zero
+    /// (#6941), so every range delete writes markers of its own on every shard, as v10.6.0 does.
+    /// </summary>
+    public bool NoRangeDeleteWindow { get; init; }
+
     public async Task InitializeAsync()
     {
         var builder = new TestClusterBuilder();
@@ -27,6 +33,11 @@ public sealed class ClusterFixture
         if (EagerAppendFenceClaims)
         {
             builder.AddSiloBuilderConfigurator<EagerAppendFenceSiloConfigurator>();
+        }
+
+        if (NoRangeDeleteWindow)
+        {
+            builder.AddSiloBuilderConfigurator<NoRangeDeleteWindowSiloConfigurator>();
         }
 
         builder.AddClientBuilderConfigurator<ClientConfigurator>();
@@ -66,6 +77,12 @@ public sealed class ClusterFixture
                 o.SystemResponseTimeout = ClusterResponseTimeout;
             });
         }
+    }
+
+    private sealed class NoRangeDeleteWindowSiloConfigurator : ISiloConfigurator
+    {
+        public void Configure(ISiloBuilder siloBuilder) =>
+            siloBuilder.ConfigureLattice(o => o.RangeDeleteWindowIdleTimeout = TimeSpan.Zero);
     }
 
     private sealed class ClientConfigurator : IClientBuilderConfigurator

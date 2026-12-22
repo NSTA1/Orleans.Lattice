@@ -61,7 +61,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain
     /// <summary>The one-shot timer that runs the coalesced close; registered once, re-armed per report.</summary>
     private IGrainTimer? _closeTimer;
 
-    /// <summary>Test seam for the clock the coalescing delays are measured on.</summary>
+    /// <summary>Test seam for the clock the coalescing delays and the window's idle timeout are measured on.</summary>
     internal TimeProvider Clock { get; set; } = TimeProvider.System;
 
     /// <inheritdoc />
@@ -113,7 +113,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain
     {
         var now = DateTime.UtcNow.Ticks;
         List<TreeRangeDeleteIntent>? due = null;
-        foreach (var intent in state.State.Intents.Values)
+        foreach (var intent in Deletes())
         {
             if (intent.Closing || intent.DeadlineUtcTicks <= now || _ended.Contains(intent.IntentId))
             {
@@ -124,7 +124,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain
         // A report whose intent the fence does not hold has nothing to close: the intent was
         // closed already, or its open never arrived. Reports made from here on, while this
         // close runs, are the next close's.
-        _ended.RemoveWhere(id => !state.State.Intents.ContainsKey(id));
+        _ended.RemoveWhere(id => FindDelete(id) is null);
         _oldestReport = Clock.GetTimestamp();
         if (due is null)
         {
@@ -155,18 +155,23 @@ internal sealed partial class TreeRangeDeleteFenceGrain
     /// Closes <paramref name="intents"/> by one fence: marks them closing, durably, in the
     /// write that raises the generation (rule 1), re-claims it once per WAL partition,
     /// closes every marker they opened with the claim heads, and forgets them in the write
-    /// that records the claim. An intent some shard root could not close stays closing, and
-    /// the failure is thrown once the others are recorded.
+    /// that records the claim. A delete under the window opened no marker: its close is
+    /// recorded in the window, over its own range, in that same write (#6941). An intent some
+    /// shard root could not close stays closing, and the failure is thrown once the others are
+    /// recorded.
     /// </summary>
     private async Task CloseCoreAsync(IReadOnlyList<TreeRangeDeleteIntent> intents)
     {
         await MarkClosingAsync(intents);
         var heads = await ClaimEverywhereAsync(persistClaim: false);
 
+        var window = state.State.Window;
+        var underWindow = new bool[intents.Count];
         var closes = new Task[intents.Count];
         for (var i = 0; i < closes.Length; i++)
         {
-            closes[i] = CloseMarkersAsync(intents[i], heads);
+            underWindow[i] = window?.Deletes.ContainsKey(intents[i].IntentId) is true;
+            closes[i] = underWindow[i] ? Task.CompletedTask : CloseMarkersAsync(intents[i], heads);
         }
 
         var allClosed = Task.WhenAll(closes);
@@ -175,26 +180,50 @@ internal sealed partial class TreeRangeDeleteFenceGrain
         var closed = 0;
         for (var i = 0; i < closes.Length; i++)
         {
-            if (closes[i].IsCompletedSuccessfully)
+            if (!closes[i].IsCompletedSuccessfully)
+            {
+                continue;
+            }
+
+            if (underWindow[i])
+            {
+                window!.Deletes.Remove(intents[i].IntentId);
+                window.LastUsedUtcTicks = Clock.GetUtcNow().UtcTicks;
+                HandOffMarkerCore.Close(window, MarkerToken(intents[i].IntentId), heads);
+            }
+            else
             {
                 state.State.Intents.Remove(intents[i].IntentId);
-                closed++;
             }
+
+            closed++;
         }
 
         if (closed > 0)
         {
             try
             {
-                await state.WriteStateAsync();
+                await WriteRowAsync();
             }
             catch
             {
                 // The row still holds them, closing: keep them here too, so the reminder is
                 // not unregistered over a row that names them.
-                foreach (var intent in intents)
+                for (var i = 0; i < closes.Length; i++)
                 {
-                    state.State.Intents[intent.IntentId] = intent;
+                    if (!closes[i].IsCompletedSuccessfully)
+                    {
+                        continue;
+                    }
+
+                    if (underWindow[i])
+                    {
+                        window!.Deletes[intents[i].IntentId] = intents[i];
+                    }
+                    else
+                    {
+                        state.State.Intents[intents[i].IntentId] = intents[i];
+                    }
                 }
 
                 throw;
@@ -233,7 +262,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain
             state.State.Generation = Math.Max(generation, state.State.ClaimedGeneration) + 1;
             try
             {
-                await state.WriteStateAsync();
+                await WriteRowAsync();
             }
             catch
             {
@@ -268,7 +297,7 @@ internal sealed partial class TreeRangeDeleteFenceGrain
 
     private bool AnyIntentWalking()
     {
-        foreach (var intent in state.State.Intents.Values)
+        foreach (var intent in Deletes())
         {
             if (!intent.Closing && !_ended.Contains(intent.IntentId))
             {

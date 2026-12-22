@@ -38,10 +38,10 @@ internal static class WriteBudgets
     public const int RangeDeleteAwaitedFixed = 1;
 
     /// <summary>
-    /// Writes a range delete awaits for each shard: its marker's open. R2 (#6941) removes it
-    /// once a burst's token is open.
+    /// Writes a range delete awaits for each shard while a range-delete window is open: none.
+    /// The burst's first delete opened the token every shard holds its leaves by (#6941).
     /// </summary>
-    public const int RangeDeleteAwaitedPerShard = 1;
+    public const int RangeDeleteAwaitedPerShard = 0;
 
     /// <summary>
     /// Fence-row and generation-claim writes per isolated range delete, on the call or behind
@@ -52,9 +52,16 @@ internal static class WriteBudgets
 
     /// <summary>
     /// <c>_lattice_shard-handoff</c> writes per range delete for each shard, on the call or
-    /// behind it. R2 (#6941) writes them once per burst.
+    /// behind it, while a range-delete window is open: none (#6941).
     /// </summary>
-    public const int MarkerWritesPerRangeDeletePerShard = 2;
+    public const int MarkerWritesPerRangeDeletePerShard = 0;
+
+    /// <summary>
+    /// <c>_lattice_shard-handoff</c> writes for each shard over a whole burst of range deletes,
+    /// from its first delete to the end of its window: the token's open, and the one write that
+    /// removes it and takes over the window's closes (#6941).
+    /// </summary>
+    public const int MarkerWritesPerRangeDeleteBurstPerShard = 2;
 
     /// <summary>
     /// Shard-root writes of the compaction dirty-leaf hint in each

@@ -76,6 +76,15 @@ public class LatticeOptionsValidatorHealingTests
     // --- ShardHealingCooldown: zero is legal and means "no stand-off" -----
 
     [Test]
+    public void RangeDeleteWindowIdleTimeout_accepts_zero_and_rejects_a_negative_value()
+        => Assert.Multiple(() =>
+        {
+            Assert.That(Validate(o => o.RangeDeleteWindowIdleTimeout = TimeSpan.Zero).Succeeded, Is.True, "zero opens no window");
+            Assert.That(Validate(o => o.RangeDeleteWindowIdleTimeout = TimeSpan.FromTicks(-1)).FailureMessage,
+                Does.Contain(nameof(LatticeOptions.RangeDeleteWindowIdleTimeout)));
+        });
+
+    [Test]
     public void ShardHealingCooldown_of_zero_is_accepted()
         => Assert.That(Validate(o => o.ShardHealingCooldown = TimeSpan.Zero).Succeeded, Is.True,
             "zero disables the post-split stand-off, leaving only the skew dead band; that is a "

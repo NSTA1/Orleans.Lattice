@@ -717,6 +717,43 @@ re-arms leaves, so the delete does not wait for it:
 
 No model action changes: `Close` is enabled whenever the marker is open.
 
+**One token per burst, refined by the fence's row: the window (#6941).** Steps 2 and 4
+wrote the same range and the same heads on every shard, two marker writes per shard per
+delete. With `LatticeOptions.RangeDeleteWindowIdleTimeout` above zero (5 minutes by
+default) a burst writes them once:
+- **Open.** The first delete of a burst opens one ordinary token over the **whole** key
+  range on every shard it fans out to. One write of the fence's row records the window, the
+  token's intent and the delete before any token opens. A further delete writes the row and
+  opens the token only on shards this fence activation has not itself seen it open on; only
+  then is it handed the generation. So coverage is always the delete's own shard list: a
+  shard that an adaptive split or a reshard adds is covered before the first walk that
+  reaches it. What an activation has confirmed is forgotten with the activation, on an ETag
+  conflict, and when a window ends.
+- **The view.** `GetLiveAdvanceViewAsync` reads the shard's row, then, when it holds such a
+  token, the fence's row, fresh, in a read that starts after the leaf asked. If that row
+  names the token, the token is replaced by the window's open deletes, their ranged closes
+  and its compacted heads. In every other case - no row, another token, a failed read - the
+  token stands and holds every leaf.
+- **Close.** The coalesced close records each delete's heads in the window over its own
+  range. No shard root is called.
+- **The window's end.** Once no delete has used it for the idle bound, a reminder tick marks
+  the window closing, durably, and hands its closes to each shard root in the one marker
+  write that removes the token and records it as closed. It claims nothing: each delete's
+  close already fenced that delete's walks. An interrupted end is finished before another
+  window opens, under a new token.
+
+Why an older build is safe with it: the token is an ordinary entry of the fence's
+`Intents`, naming every shard it is open on, with a deadline later than every delete's; the
+deletes themselves are only in the new nullable field. A v10.6.0 shard root sees an open
+token over every leaf and holds them all. A v10.6.0 fence that takes over does not know the
+deletes, so their open check answers "not open" and their walks go on unstamped, always
+admitted and reported; it closes the token at its deadline by a fresh claim. If it rewrites
+the row the field is dropped, and a token no row names holds until that close. No gate is
+needed. `WalRangeDeleteWindow.tla` checks the protocol, the two-row read and the take-over.
+
+The cost is one more storage read per checkpoint tick of a leaf while a window is open,
+shared by the leaves of a shard root that ask at once.
+
 **A walk with no open intent is appended unstamped (B2).** A shard root stamps a
 range-delete walk only when the call comes through the stamped method with an intent's
 generation (step 3). A
@@ -799,7 +836,8 @@ from an open range-delete marker ignores it, by the same overlap test the replay
 uses (`IsDisjointRangeDelete`).
 
 **Cost per range delete call (S4):** one fence-grain call to open and one intent write;
-one marker write per shard to open and one to close; one generation re-claim per WAL
+one marker write per shard to open and one to close, per burst rather than per delete under
+a window (#6941); one generation re-claim per WAL
 partition, once, not once per shard; and the reminder. The delete waits for the open
 only: the close runs behind it, and its fence writes and re-claims are shared by every
 delete it closes (#6940).

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
 using Orleans.Storage;
@@ -85,7 +86,35 @@ public sealed class WriteBudgetTests
         AssertBudget(
             _rangeDeletes[shardCount].Select(static d => d.All.Count(static w => w.RowType == HandOffMarkerRows.ShardGrainType)),
             WriteBudgets.MarkerWritesPerRangeDeletePerShard * shardCount,
-            $"shard marker writes per range delete over {shardCount} shards");
+            $"shard marker writes per range delete over {shardCount} shards, within a burst",
+            mayBeZero: true);
+
+    [Test]
+    public async Task A_burst_of_range_deletes_writes_each_shards_marker_within_budget_its_windows_end_included()
+    {
+        const int Shards = 16;
+        const int Deletes = 4;
+        var tree = await _fixture.CreateTreeAsync(WriteBudgetClusterFixture.BurstTreeId, Shards);
+        await tree.SetManyAsync(Keys(0, KeysPerBatch * Deletes));
+        await SettleAsync();
+
+        var from = _fixture.Log.Landed.Count;
+        for (var i = 0; i < Deletes; i++)
+        {
+            await tree.DeleteRangeAsync(Key(i * KeysPerBatch), Key((i + 1) * KeysPerBatch));
+        }
+
+        await SettleRangeDeletesAsync(WriteBudgetClusterFixture.BurstTreeId);
+        await _fixture.Cluster.Client.GetGrain<ITreeRangeDeleteFenceGrain>(WriteBudgetClusterFixture.BurstTreeId)
+            .AsReference<IRemindable>()
+            .ReceiveReminder(TreeRangeDeleteFenceGrain.ReminderName, default);
+        await SettleAsync();
+        var markers = _fixture.Log.Landed.Skip(from).Count(static w => w.RowType == HandOffMarkerRows.ShardGrainType);
+        var fence = await _fixture.Cluster.ReadRangeDeleteFenceAsync(Storage, WriteBudgetClusterFixture.BurstTreeId);
+
+        Assert.That(fence.Window, Is.Null, "vacuousness guard: the window's end must land inside the measurement");
+        AssertBudget([markers], WriteBudgets.MarkerWritesPerRangeDeleteBurstPerShard * Shards, $"shard marker writes for a burst of {Deletes} range deletes over {Shards} shards");
+    }
 
     [TestCase(2)]
     [TestCase(16)]
@@ -217,11 +246,12 @@ public sealed class WriteBudgetTests
     /// </summary>
     private async Task SettleRangeDeletesAsync(string treeId)
     {
-        var storage = ((InProcessSiloHandle)_fixture.Cluster.Primary!).SiloHost.Services
-            .GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
-        await _fixture.Cluster.WaitForRangeDeleteClosesAsync(storage, treeId);
+        await _fixture.Cluster.WaitForRangeDeleteClosesAsync(Storage, treeId);
         await SettleAsync();
     }
+
+    private IGrainStorage Storage => ((InProcessSiloHandle)_fixture.Cluster.Primary!).SiloHost.Services
+        .GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName);
 
     /// <summary>Waits until no write has landed for a while, so one operation's work never counts toward the next.</summary>
     private async Task SettleAsync()

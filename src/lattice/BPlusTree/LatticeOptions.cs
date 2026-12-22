@@ -318,6 +318,34 @@ public class LatticeOptions
     public const bool DefaultAsyncLeafSplitCompletion = true;
 
     /// <summary>
+    /// How long a tree's range-delete window outlives the last range delete that used it
+    /// (issue #6941). Set to <see cref="TimeSpan.Zero"/> to open no window. The value is
+    /// checked about once a minute.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Before a range delete appends anything, every shard of the tree must hold the leaves
+    /// it can reach on the replay-based checkpoint advance. Without a window, each delete
+    /// writes a marker on every shard and closes it again: two writes per shard per delete.
+    /// With one, the first delete of a burst writes one marker per shard over the whole key
+    /// range, and each delete then records its own range in the tree's range-delete fence
+    /// row only. A shard root reads that row for a leaf that asks to advance, and holds the
+    /// leaves an open delete overlaps, as before. When the window ends, each shard takes the
+    /// window's closes in one write.
+    /// </para>
+    /// <para>
+    /// A longer window spares more marker writes to deletes that are further apart. While
+    /// one is open, each checkpoint tick of an active leaf may cost its shard root one more
+    /// storage read, and a shard root on a build that predates the window holds every leaf
+    /// on the replay-based advance, which is slower and never unsafe.
+    /// </para>
+    /// </remarks>
+    public TimeSpan RangeDeleteWindowIdleTimeout { get; set; } = DefaultRangeDeleteWindowIdleTimeout;
+
+    /// <summary>Default value for <see cref="RangeDeleteWindowIdleTimeout"/> (5 minutes).</summary>
+    public static readonly TimeSpan DefaultRangeDeleteWindowIdleTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// Minimum interval between consecutive out-of-cycle compaction passes
     /// for the same <c>(treeId, shardIndex)</c> when triggered by
     /// <see cref="MinTombstoneRatioForCompaction"/> or

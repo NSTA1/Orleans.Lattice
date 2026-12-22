@@ -47,6 +47,7 @@ public sealed class WalAppendFenceWritePathPinIntegrationTests(bool eagerClaims)
         $"{nameof(IShardRootGrain)}.{nameof(IShardRootGrain.GetDescentVerdictAsync)}",
         $"{nameof(IShardRootGrain)}.{nameof(IShardRootGrain.OpenHandOffMarkerAsync)}",
         $"{nameof(IShardRootGrain)}.{nameof(IShardRootGrain.CloseHandOffMarkerAsync)}",
+        $"{nameof(IShardRootGrain)}.{nameof(IShardRootGrain.CloseRangeDeleteWindowAsync)}",
     ];
 
     private TestCluster _cluster = null!;

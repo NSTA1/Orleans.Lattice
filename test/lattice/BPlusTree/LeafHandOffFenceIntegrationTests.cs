@@ -273,9 +273,11 @@ public sealed class LeafHandOffFenceIntegrationTests(bool eagerClaims)
             after[p] = await _cluster.GrainFactory.GetGrain<IWalShardGrain>($"{physical}/{p}").GetNextSequenceAsync(CancellationToken.None);
         }
 
-        var shardMarker = (await HandOffMarkerRows.ReadShardAsync(Storage, physical, 0)).State ?? throw new InvalidOperationException("The row read returned no state.");
+        // The marker as the shard root projects it: a delete under a range-delete window (#6941)
+        // records its close in the fence's row.
+        var shardMarker = await _cluster.ReadRefinedShardMarkerAsync(Storage, physical, 0);
         var rdCloses = shardMarker.Closes.Where(c => c.Token.StartsWith("rd:", StringComparison.Ordinal)).ToList();
-        Assert.That(rdCloses, Has.Count.EqualTo(1), "the range delete's close is recorded on the shard marker");
+        Assert.That(rdCloses, Has.Count.EqualTo(1), "the range delete's close is recorded over the shard's leaves");
         var rdHeads = rdCloses[0].Heads;
 
         // The receivers: leaves the walk reached, each still holding its split close.

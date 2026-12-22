@@ -75,7 +75,7 @@ internal sealed partial class ShardRootGrain
     /// <inheritdoc />
     public async Task<LeafLiveAdvanceView> GetLiveAdvanceViewAsync(GrainId leafId, string? lowKeyInclusive, string? highKeyExclusive)
     {
-        var marker = await GetHandOffMarkerAsync();
+        var marker = await RefineByRangeDeleteWindowAsync(await GetHandOffMarkerAsync());
 
         // Read after the marker: a leaf that descent no longer reaches (absorbed by a
         // reclaim, or an orphan sharing a live leaf's bounds) is held either way.

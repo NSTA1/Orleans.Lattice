@@ -1995,7 +1995,21 @@ fan-out whose caller died, or an intent whose fence was lost before it closed it
 closed all the same. Two limits follow. A range delete that starts while a close is
 running waits for that close. And in an unbroken stream of deletes over one range some
 marker is always open, so the leaves in that range keep advancing by replay until the
-stream pauses. A walk rejected after a close re-stamps
+stream pauses.
+
+**A burst of range deletes writes each shard's marker once.** Rather than a marker per
+delete, the first delete of a burst opens one token over the whole key range on every
+shard, and each delete then records its own range, and later its close, in the fence's row
+only: a **range-delete window** ([`RangeDeleteWindowIdleTimeout`](configuration.md#rangedeletewindowidletimeout)).
+When a leaf asks to advance, its shard root reads its own marker and then the fence's row,
+and holds the leaf only if a delete still open overlaps it. If the row is missing, cannot be
+read or does not name the token, the token stands and every leaf holds, so a shard root or
+a fence on a build without the window is slower and never unsafe. A delete is handed the
+generation only once the token is open on every shard it fans out to, including one a split
+or a reshard added during the burst. When no delete has used the window for the idle
+timeout, each shard takes its closes, each over its own range, in one write.
+
+A walk rejected after a close re-stamps
 only while its **own** intent is still open, and otherwise goes on unstamped. The
 intent is marked closing, durably, before the close's first re-claim, and the open
 check is answered by the same non-reentrant grain, so it can never hand out the
