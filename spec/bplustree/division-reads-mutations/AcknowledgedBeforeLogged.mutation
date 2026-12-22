@@ -1,0 +1,21 @@
+# Pairs with ReadNotOlderThanAcknowledged. A crash would bring back the row it replaced.
+MODULE: AcknowledgedBeforeLogged
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: the donor acknowledges a write it has not logged
+PERTURBS: WriteLands
+
+--- FIND
+    /\ StoreAtDonor(del)
+    /\ wst' = "idle"
+
+--- REPLACE
+    \* MUTATION: the record is not in the log
+    /\ last' = last + 1
+    /\ acked' = last + 1
+    /\ tombs' = IF del THEN tombs \cup {last + 1} ELSE tombs
+    /\ drow' = last + 1
+    /\ UNCHANGED <<log, srow, copied>>
+    /\ wst' = "idle"
+
+--- END

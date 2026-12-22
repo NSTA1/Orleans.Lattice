@@ -1,0 +1,15 @@
+# Pairs with AcknowledgedKeyNeverAbsent. A donor that crashed would declare the key again, with nothing to say that a sibling holds it.
+MODULE: NarrowPersistedWithoutItsBound
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the persist clears the division's marker but not the range
+PERTURBS: NarrowPersisted
+
+--- FIND
+    /\ durable' = "narrowed"
+
+--- REPLACE
+    \* MUTATION: the old range is written with the marker cleared
+    /\ durable' = "idle"
+
+--- END

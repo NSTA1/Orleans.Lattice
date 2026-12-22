@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedKeyNeverAbsent. A key below the split key never moved.
+MODULE: StaysKeyRoutedToSibling
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: every read is sent to the sibling once it is linked
+PERTURBS: ReadStarts
+
+--- FIND
+IF k = "moved" /\ linked THEN
+--- REPLACE
+IF linked THEN
+--- END

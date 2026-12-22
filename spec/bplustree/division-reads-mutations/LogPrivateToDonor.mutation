@@ -1,0 +1,16 @@
+# Pairs with ReadNotOlderThanAcknowledged. The shared log is the only reason a write may be forwarded before the narrow is durable.
+MODULE: LogPrivateToDonor
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: a donor that comes back does not replay a write it had forwarded
+
+--- FIND
+    /\ srow' = last + 1
+    /\ log' = last + 1
+
+--- REPLACE
+    /\ srow' = last + 1
+    \* MUTATION: the donor never sees the sibling's record
+    /\ UNCHANGED log
+
+--- END

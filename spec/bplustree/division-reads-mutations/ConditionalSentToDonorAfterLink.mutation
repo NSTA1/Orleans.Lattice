@@ -1,0 +1,15 @@
+# Pairs with ConditionalDecidesOnCurrentRow. The donor has no row for the key, and does not forward one it no longer covers.
+MODULE: ConditionalSentToDonorAfterLink
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: a conditional write is routed to the donor after the link, and decides there
+PERTURBS: ConditionalStarts
+
+--- FIND
+    /\ cst' = IF linked THEN "sibling" ELSE "donor"
+
+--- REPLACE
+    \* MUTATION: the donor is asked to commit
+    /\ cst' = IF linked THEN "commit" ELSE "donor"
+
+--- END

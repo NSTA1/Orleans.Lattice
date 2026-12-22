@@ -1,0 +1,18 @@
+# Pairs with SiblingNeverReadBeforeBirth. The pointer is the only thing that tells a read the sibling exists (#4775).
+MODULE: ChainBeforeBirth
+TARGET: SiblingNeverReadBeforeBirth
+CLASS: Invariant
+SUMMARY: the chain pointer names the sibling before its birth
+PERTURBS: Chain
+
+--- FIND
+    /\ phase = "intent"
+    /\ born
+    /\ ~chained
+
+--- REPLACE
+    /\ phase = "intent"
+    \* MUTATION: the birth is not awaited
+    /\ ~chained
+
+--- END

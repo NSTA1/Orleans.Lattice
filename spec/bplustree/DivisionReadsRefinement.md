@@ -1,0 +1,179 @@
+# Refinement note: reads and conditional writes during a leaf division
+
+This note maps [`DivisionReads.tla`](DivisionReads.tla) - what a read, a write and a
+conditional write see while a leaf division moves their key - to the Orleans.Lattice
+code that plays each role. Like the other refinement notes it is a documented mapping,
+not a refinement proof; the gates check its names, detectors and coverage, and none
+checks its claims.
+
+The model exists because of issue #6951. A division moves the upper half of a leaf's
+rows to a new sibling, and until the parent is linked it still routes those keys to the
+donor. A division that a batch write carries does not hold the shard root's serial calls
+off, so reads and conditional writes reached a donor that no longer held the row. Reads
+reported acknowledged keys as absent, and `GetOrSet` and a create-only `SetIfVersion`
+overwrote them. The model specifies the rules that fix it:
+
+- A read looks at the leaf's own rows first, and a tombstone is an answer. A miss goes
+  to the leaf the key moved to, and only once the donor's chain pointer names that leaf.
+- The leaf that commits a conditional write is the leaf that decides it, so the whole
+  call is forwarded once the donor has narrowed.
+- The leaf cache passes on a miss for a key it dropped when the division started.
+
+Issue #6977 found the same gap one level up. While a division of an inner node waits for
+its link, a key of the node's upper half reaches the last leaf the node kept. That leaf
+may never have divided, so its cache took the miss as final. The third rule therefore
+also covers every key past the leaf's range.
+
+It also settles what happens when the donor is lost after it has narrowed in memory and
+forwarded a write, but before the narrowed range is persisted. The donor then declares
+the moved key again, and it still finds the forwarded write, because the write-ahead log
+is shared and replay looks at the key and never at who appended the record.
+
+## Variable mapping
+
+| Spec variable | Protocol role | Code counterpart |
+|---------------|---------------|------------------|
+| `phase` | The division as the donor's activation sees it: `"idle"`, `"intent"` or `"narrowed"` | `BPlusLeafGrain.HasInterruptedSplit`, over `LeafNodeState.SplitInFlight`, and the donor's `LeafNodeState.HighKeyExclusive`. |
+| `durable` | The division as persisted | The same fields in the donor's stored `LeafNodeState` row. |
+| `run` | A turn is running the division | The holder of `BPlusLeafGrain._splitGate` inside `BPlusLeafGrain.CompleteSplitAsync`. |
+| `born` | The sibling's birth row exists | The write `BPlusLeafGrain.InitializeSiblingAsync` makes on the sibling. |
+| `chained`, `chainDur` | The donor's chain pointer names the sibling, in memory and as persisted | `LeafNodeState.NextSibling`. |
+| `linked` | The parent routes the moved key to the sibling | The parent's child list, after `BPlusInternalGrain.AcceptSplitAsync`. |
+| `drow`, `srow` | The donor's and the sibling's row for the moved key | Each leaf's own rows. A version in `tombs` is a tombstone row. |
+| `log` | The newest record of the moved key in the shared log | The tree's write-ahead log, which every leaf of the shard appends to and replays. |
+| `copied` | What the transfer has copied and not yet removed | The batch between `MergeEntriesAsync` on the sibling and `BPlusLeafGrain.RemoveTransferredRows` on the donor. |
+| `last`, `acked`, `tombs` | The newest version written, the newest acknowledged, and which versions are deletes | The row's timestamp, the completed call, and the tombstone flag. |
+| `wst` | One writer | A set or delete between its admission and its reply. `"orphan"` is a forward whose donor was lost. |
+| `rst`, `rkey`, `rfloor` | One reader: where it reads next, its key, and what was acknowledged when it started | A `GetAsync`, `ExistsAsync`, `GetManyAsync` or `GetWithVersionAsync` call, or one of the raw reads. |
+| `cst`, `cseen`, `cfloor` | One conditional writer: its next step, the version it decided on, and what was acknowledged when it started | A `GetOrSet` call, or a create-only `SetIfVersion` call. |
+| `crashes` | Environment budget | A modelling device only. |
+| `absent`, `older`, `blind`, `unborn` | Ghosts that latch a violation | Modelling devices only. |
+
+## Action mapping
+
+| Spec action | Protocol step | Code counterpart | Detector |
+|-------------|---------------|------------------|----------|
+| `Begin` | The donor persists its intent, which names the sibling | `BPlusLeafGrain.SplitAsync` sets `LeafNodeState.SplitInFlight` and `LeafNodeState.SplitSiblingId` in one persist. | Yes: `BPlusLeafGrainTests.Recovery_reuses_persisted_sibling_id` and `BPlusLeafGrainBoundedSplitTransferTests.An_interruption_mid_transfer_leaves_the_donors_durable_state_whole`. |
+| `Resume` | A division a crash interrupted is taken up again from its durable intent, and moves the rows again | `BPlusLeafGrain.RecoverSplitForWriteAsync` and `BPlusLeafGrain.SplitAsync`, both reaching `BPlusLeafGrain.CompleteSplitAsync` for the recorded sibling. | Yes: `BPlusLeafGrainBoundedSplitTransferTests.A_resumed_division_after_an_interruption_loses_and_duplicates_nothing` and `LeafDivisionSiloLossIntegrationTests.A_silo_lost_while_its_shard_root_drives_a_division_loses_no_acknowledged_write`. |
+| `Birth` | The sibling's birth row is written, and a repeated birth keeps its rows | `BPlusLeafGrain.CompleteSplitAsync` calls `BPlusLeafGrain.InitializeSiblingAsync`. | Yes: `SplitLeafBirthPublicationIntegrationTests.Split_birth_failure_keeps_the_chain_readable_and_reactivation_resumes_the_intent` and `BPlusLeafGrainSiblingInitTests.InitializeSibling_is_idempotent_on_write_once_slots`. |
+| `Chain` | The chain pointer names the sibling, only after its birth | `BPlusLeafGrain.CompleteSplitAsync` sets `LeafNodeState.NextSibling` after the birth call returns. | Yes: `SplitLeafBirthPublicationIntegrationTests.Scan_during_split_before_sibling_birth_returns_all_donor_rows`. |
+| `ChainPersisted` | The chain pointer is persisted before any row leaves the donor | The persist in `BPlusLeafGrain.CompleteSplitAsync` that follows, which restores the old pointer if it fails. | Yes: `BPlusLeafGrainBoundedSplitTransferTests.An_interruption_mid_transfer_leaves_the_donors_durable_state_whole`. |
+| `Copy` | The transfer, or the sweep after it, copies the row to the sibling, which keeps the newer one | The batch loop and the sweep in `BPlusLeafGrain.CompleteSplitAsync`. | Yes: `BPlusLeafGrainBoundedSplitTransferTests.Every_row_at_or_above_the_pivot_is_transferred_exactly_once` and `BPlusLeafGrainTests.Recovery_preserves_tombstones_in_right_half`. |
+| `Remove` | The donor drops the row it copied, unless a newer one has landed | `BPlusLeafGrain.RemoveTransferredRows` compares timestamps. | Yes: `BPlusLeafGrainSplitTransferRaceTests.Split_carries_a_row_overwritten_during_its_transfer_to_the_sibling`. |
+| `Narrow` | The donor stops declaring the moved range once it holds no row of it | `BPlusLeafGrain.CompleteSplitAsync` finds the sweep empty and lowers `LeafNodeState.HighKeyExclusive` in one synchronous step. | Yes: `BPlusLeafGrainSplitTransferRaceTests.Split_carries_a_row_overwritten_during_its_transfer_to_the_sibling`. |
+| `NarrowPersisted` | The narrowed range is persisted with the marker cleared | The final persist of `BPlusLeafGrain.CompleteSplitAsync`. | Yes: `BPlusLeafGrainTests.Split_flushes_source_state_before_returning_SplitResult` and `BPlusLeafGrainTests.Donor_whose_narrow_is_durable_replays_no_row_of_the_moved_range`. |
+| `Link` | The parent routes the moved key to the sibling, only once the division is complete | `ShardRootGrain.LinkSplitLockedAsync`, given the result `BPlusLeafGrain.CompleteSplitAsync` returns last. | Yes: `BPlusLeafGrainBoundedSplitTransferTests.The_parent_is_not_told_the_sibling_exists_until_every_row_has_moved`. |
+| `WriteArrives` | The donor admits a write for a key it declares, waits for a division in flight, and forwards a write for a key it no longer declares | `BPlusLeafGrain.RecoverSplitForWriteAsync`, then `BPlusLeafGrain.TryResolveSpanForwardTarget`. | Yes: `BPlusLeafGrainTests.Recovery_forwards_write_to_sibling_when_key_at_or_above_split_key`. |
+| `WriteLands(del)` | An admitted write is logged, stored and acknowledged. A row the donor no longer declares by then goes to the sibling | The span check after the append, in `BPlusLeafGrain.StoreAdmittedEntry`. | Yes: `BPlusLeafGrainTests.SetAsync_relocates_value_when_span_narrows_during_wal_append`, `BPlusLeafGrainTests.DeleteTrackedAsync_relocates_tombstone_when_span_narrows_during_wal_append` and `BPlusLeafGrainTests.SetAsync_keeps_value_local_when_span_still_covers_key_after_wal_append`. |
+| `WriteForwarded(del)` | The sibling logs and stores a forwarded write, and the reply returns through the donor | `BPlusLeafGrain.ForwardedStampedOrPlainAsync`. | Yes: `BPlusLeafGrainTests.Recovery_forwards_write_to_sibling_when_key_at_or_above_split_key` and `LeafDivisionSiloLossIntegrationTests.A_write_forwarded_before_the_narrowed_range_is_persisted_survives_the_donors_loss`. |
+| `ReadStarts(k)` | The parent routes the read: to the sibling once linked, and until then to the donor or its cache | `ShardRootGrain.TraverseForReadAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.Point_reads_while_a_division_is_held_return_every_acknowledged_value`. |
+| `ReadAtCache` | The cache answers from the donor's rows, and passes on a miss for a key the division took or one past the donor's range | `LeafCacheGrain.MayBeOnAnotherLeaf`, over the limit each refresh carries. | Yes: `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`, `LeafCacheGrainTests.Cache_prunes_entries_above_split_key`, `LeafCacheGrainTests.A_miss_is_passed_on_only_past_a_limit_the_leaf_published` and `InternalNodeLinkReadWindowIntegrationTests.Reads_while_an_internal_division_is_being_linked_return_every_acknowledged_key`. |
+| `ReadAtDonor` | The donor answers from its own row, a tombstone included, and passes a miss to the sibling once the chain names it, and a key past its range to the leaf the chain names | `BPlusLeafGrain.TryResolveMovedReadTarget`. | Yes: `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`, `LeafSplitPointReadWindowIntegrationTests.A_key_deleted_on_a_dividing_leaf_reads_as_absent`, `BPlusLeafGrainTests.Raw_read_miss_while_dividing` and `BPlusLeafGrainTests.Raw_read_miss_before_the_chain_names_the_sibling_never_calls_it`. |
+| `ReadAtSibling` | The sibling answers, although no parent may route to it yet, and passes on a key past its range | The same read, on the sibling. | Yes: `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`. |
+| `ReadAtRight` | The leaf to the right answers for the key past the donor's range | The same read, on the leaf that holds the row. | Yes: `InternalNodeLinkReadWindowIntegrationTests.Reads_while_an_internal_division_is_being_linked_return_every_acknowledged_key`. |
+| `ConditionalStarts` | The parent routes the conditional write as it routes a read, with no cache in front | `ShardRootGrain.TraverseForGetOrSetAsync` and `ShardRootGrain.TraverseForSetIfVersionAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.Conditional_writes_while_a_division_is_held_decide_against_the_moved_value`. |
+| `ConditionalAtDonor` | The donor answers from a live row it still holds. Otherwise it waits for the division, then decides or forwards the whole call. `SetIfVersion` always waits first, which the model allows too | `BPlusLeafGrain.GetOrSetCoreAsync` and `BPlusLeafGrain.SetIfVersionCoreAsync`, through `BPlusLeafGrain.ResolveConditionalWriteLeafAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
+| `ConditionalCommits` | The donor stores the value it decided to write | `BPlusLeafGrain.GetOrSetWriteAsync` and `BPlusLeafGrain.SetIfVersionWriteAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
+| `ConditionalAtSibling` | The sibling decides a forwarded call on its own row, and commits it | The same methods on the sibling, called as conditional writes and never as a plain set. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
+| `Crash(replayed)` | The donor's activation is lost, and comes back with its persisted range, its persisted chain pointer and the newest logged row of every key it declares | Activation replay under `BPlusLeafGrain.ShouldApplyDuringReplay`, or a snapshot from `BPlusLeafGrain.CaptureSnapshotCoreAsync`. | Yes: `BPlusLeafGrainTests.Donor_that_lost_its_narrow_replays_the_write_it_forwarded_to_the_sibling`, `BPlusLeafGrainTests.Donor_that_lost_its_narrow_replays_the_delete_it_forwarded_to_the_sibling` and `BPlusLeafGrainTests.Capture_during_a_cold_rebuild_never_claims_coverage_its_rows_lack`. |
+| `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock | Not applicable: a modelling device with no production step. | Not applicable |
+
+## Property mapping
+
+| Spec property | Code-level property it abstracts | Detector |
+|---------------|----------------------------------|----------|
+| `AcknowledgedKeyNeverAbsent` | A read that starts after a write is acknowledged finds the key, unless a delete at least as new removed it. | Yes: `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`. |
+| `ReadNotOlderThanAcknowledged` | Such a read returns the acknowledged version or a newer one. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_key_deleted_on_a_dividing_leaf_reads_as_absent` and `LeafDivisionSiloLossIntegrationTests.A_write_forwarded_before_the_narrowed_range_is_persisted_survives_the_donors_loss`. |
+| `ConditionalDecidesOnCurrentRow` | `GetOrSet` and a create-only `SetIfVersion` never replace a value acknowledged before they started that the deciding leaf did not see. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
+| `SiblingNeverReadBeforeBirth` | No read or write reaches the sibling before its birth row exists. | Yes: `BPlusLeafGrainTests.Raw_read_miss_before_the_chain_names_the_sibling_never_calls_it` and `SplitLeafBirthPublicationIntegrationTests.Scan_during_split_before_sibling_birth_returns_all_donor_rows`. |
+| `ReadCompletes` | A read completes wherever it is sent, and waits for no division. | Yes: `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`. |
+
+## Excluded properties
+
+| Spec property | Reason |
+|---------------|--------|
+| `TypeOK` | Constrains the model's variables to their declared domains; there is no production counterpart or behavioural detector to map. |
+
+## Defect mutations whose fixes have landed
+
+| Mutation | Behaviour it reproduced | Issue | Detectors |
+|----------|-------------------------|-------|-----------|
+| `MissIsFinal` | The donor's miss is the answer, so a read beside a batch write's division finds acknowledged keys absent. | #6951 | `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`, red with the leaf's read forwarding switched off. |
+| `CacheMissIsFinal` | The leaf cache answers a key it dropped itself. | #6951 | `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`, red with the cache's delegation switched off. |
+| `CacheAnswersPastTheRange` | The leaf cache answers a key past its leaf's range, because the leaf itself never divided. | #6977 | `InternalNodeLinkReadWindowIntegrationTests.Reads_while_an_internal_division_is_being_linked_return_every_acknowledged_key`, red before the fix. |
+| `ConditionalForwardedAsSet` | The donor decides on its own rows during the division and then forwards an unconditional set, which replaces an acknowledged value. | #6951 | `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`, red with the whole-call forwarding switched off. |
+
+## Deliberate abstraction gaps
+
+- **Rightward forwarding only.** With one donor and one sibling the model cannot show two
+  neighbours that forward to each other and wait. A leaf's reads and conditional writes
+  do not interleave, so that would last until the call timeout. Production forwards a
+  read or a whole conditional write only to the right
+  (`BPlusLeafGrain.TryResolveMovedReadTarget`,
+  `BPlusLeafGrain.ResolveConditionalWriteLeafAsync`), which is enough because a division
+  moves keys only to the right. Pinned by `BPlusLeafGrainTests.Raw_read_miss_while_dividing`.
+  Production symbols: `BPlusLeafGrain.TryResolveMovedReadTarget`, `BPlusLeafGrain.ResolveConditionalWriteLeafAsync`.
+- **The shard root's read-back.** After a write the shard root reads the row back to
+  mirror it to a resize's destination or to forward it to an adaptive split's target
+  (`ShardRootGrain.AppliedRowsAsync`). The model has the leaf's answer and not what the
+  shard root does with it. The `ShardOwnership` module and the last gap of the
+  `SplitLink` note cover that.
+  Production symbols: `ShardRootGrain.AppliedRowsAsync`.
+- **What makes the shared log enough.** The model takes one log variable for four facts
+  about production. Replay filters by shard and declared range and never by author
+  (`BPlusLeafGrain.ShouldApplyDuringReplay`). The declared range and the replay
+  checkpoints are in one row (`LeafNodeState`). A snapshot takes its rows and the
+  coverage it claims in one turn (`BPlusLeafGrain.CaptureSnapshotCoreAsync`). A
+  forwarded append is attributed to the donor as well until the narrow is persisted
+  (`WalForwardChain`, `BPlusLeafGrain.NotePersistedNarrow`), so the donor's position in
+  the log never passes a forwarded record it might need.
+  Production symbols: `BPlusLeafGrain.ShouldApplyDuringReplay`, `LeafNodeState`, `BPlusLeafGrain.CaptureSnapshotCoreAsync`, `WalForwardChain`, `BPlusLeafGrain.NotePersistedNarrow`.
+- **A lost donor never acknowledges.** A forward in flight when the donor is lost may
+  still land, but the model never acknowledges it. The append epoch does not enforce
+  this, because the sibling appends the write under its own epoch. The model relies on
+  Orleans failing a call whose target activation is gone.
+  No production symbol: the property belongs to the Orleans runtime.
+- **How fresh the cache is.** The modelled cache always mirrors the donor and knows of
+  a division as soon as it starts. On the donor's silo the real one refreshes when the
+  donor's revision changes, and the donor changes it with every batch of rows it gives
+  up, before anything can be written to the sibling (`BPlusLeafGrain.BumpLocalRevision`,
+  `LeafCacheGrain`). Until then the donor still holds every row the cache answers with.
+  This needs the revision to move where a row is stored or removed
+  (`BPlusLeafGrain.BumpDeliverySequenceFor`). When it moved before the append, a cache
+  refreshed in between stayed older than the model allows (#6975, fixed).
+  On another silo a cache may answer from rows as old as the configured cache lifetime
+  (`LatticeOptions.CacheTtl`), with or without a division. Pinned by
+  `LeafCacheGrainTests.A_division_on_the_primary_forces_the_cache_to_refresh_even_under_a_long_CacheTtl`.
+  Production symbols: `BPlusLeafGrain.BumpLocalRevision`, `LeafCacheGrain`, `BPlusLeafGrain.BumpDeliverySequenceFor`, `LatticeOptions.CacheTtl`.
+- **The inner node's division itself.** The model lets a read of a key past the donor's
+  range arrive at any time, which is what the window before the inner node's link allows
+  (`BPlusInternalGrain.AcceptSplitAsync`). It has no inner node, no link, and no write or
+  conditional write on this route: those do not pass the cache, and the donor forwards
+  them by its range as it forwards a read. Only the leaf next to the right is reached; a
+  key further along takes more steps of the same kind.
+  Production symbols: `BPlusInternalGrain.AcceptSplitAsync`.
+- **A conditional write racing another write.** The property counts only values
+  acknowledged before the call started. Another write to the same key can land on one
+  leaf between a conditional write's decision and its commit, with or without a
+  division, and the model does not judge that. A `SetIfVersion` that expects an existing
+  version has no action of its own, because it takes the same path to the same leaf.
+  No production symbol: the gap bounds the property; it is not a production mechanism.
+- **Typed CRDT writes.** A CRDT write is decided by the leaf that commits it, as a
+  conditional write is, but it folds a delta into the row it finds rather than testing
+  it, and it asks again after its append whether the key has moved
+  (`BPlusLeafGrain.HasMovedRight`). `ShardOwnershipCrdt` models how copies of such a
+  row are joined.
+  Production symbols: `BPlusLeafGrain.HasMovedRight`.
+- **Reads of more than one key.** Scans, counts and reads under a predicate are not
+  modelled. They do not go through the by-key path. The gap on reads, scans and topology
+  operations in the `SplitLink` note says how they stay right beside a division.
+  No production symbol: the operations are out of the model's scope.
+- **Keys in an unfinished transaction.** A key with a pending, migrated or moved-away
+  marker keeps the checks it has outside a division, which run before the moved-row
+  rule. The `AtomicCommit` and `ShardOwnership` modules cover them.
+  No production symbol: the other modules' notes map these markers.
+- **One division, one sibling, one crash of the donor.** A crash of the sibling, a
+  further division of the sibling while the first is unlinked, and row expiry are not
+  modelled. The sibling recovers its rows from the same log.
+  No production symbol: the gap bounds the checked instance; it is not a production
+  mechanism.

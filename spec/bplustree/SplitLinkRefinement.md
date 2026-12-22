@@ -147,7 +147,8 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
   (`BPlusLeafGrain.HasMovedRight`).
   The leaf cache passes on a miss at or above the published split key, or the leaf's
   upper bound: while a parent node's own division is being linked, a key can be routed
-  to a leaf that ends below it (#6977). For a scan or
+  to a leaf that ends below it (#6977). [`DivisionReads.tla`](DivisionReads.tla) models
+  these reads and conditional writes. For a scan or
   a count, the donor answers for the whole range it still declares, its own rows first
   and then the sibling's (`BPlusLeafGrain.TryGetMovingHalf`), and a reverse scan checks
   a leaf it reached by a back pointer against the leaf to its left

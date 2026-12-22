@@ -1,0 +1,15 @@
+# Pairs with ReadNotOlderThanAcknowledged. A delete that landed on the donor during the transfer would be answered with the older row the sibling already holds.
+MODULE: TombstoneIsMiss
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: the donor takes its own tombstone for a miss
+PERTURBS: ReadAtDonor
+
+--- FIND
+       ELSE IF rkey = "moved" /\ drow = 0 /\ MovedAway
+
+--- REPLACE
+       \* MUTATION: a tombstone is not an answer
+       ELSE IF rkey = "moved" /\ ~Live(drow) /\ MovedAway
+
+--- END

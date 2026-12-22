@@ -68,7 +68,7 @@ once, either here or in the
 | Cross-cluster atomic visibility | 1 | 66 | 43 | 150 | [Verified Atomic-Commit: the replicated half](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | 5 | 100 | 82 | 218 | [Replication: formal verification](../lattice.replication/architecture.md#formal-verification) |
 | Backup and restore | 7 | 123 | 122 | 229 | [Verified backup and restore](../lattice.backup/verified-backup.md) |
-| B+ tree topology | 6 | 104 | 144 | 83 | [B+ tree topology](../../spec/bplustree/README.md) |
+| B+ tree topology | 7 | 136 | 172 | 109 | [B+ tree topology](../../spec/bplustree/README.md) |
 | Materialised-view tail and lifecycle | 1 | 22 | 27 | 30 | [Materialised views](../../spec/materialised-views/README.md) |
 | Tree lifecycle composition | 2 | 46 | 66 | 48 | [Resize, reshard and shadow cutover](../../spec/tree-lifecycle/README.md) |
 | Anti-entropy remediation | 1 | 32 | 39 | 60 | [Digest-driven repair](../../spec/anti-entropy/README.md) |
@@ -557,12 +557,15 @@ gaps, states its full scope.
     repair, clearing, and recovery for a reclaimed leaf; and the grain-turn
     wait-for graph of a split linked from inside the donor's capture turn,
     including a parent overflow whose seeding calls back into that donor, the
-    leaf's persist-write gate, and its clear latch. Range ownership during
+    leaf's persist-write gate, and its clear latch; and what by-key reads, writes
+    and conditional writes see while a leaf division moves their key, including
+    through the leaf cache and across a crash of the dividing leaf. Range ownership during
     adaptive shard split, online reshard and resize is already covered by the
     `ShardOwnership` models above.
   - **Does not cover:** an unbounded-height proof (the level-indexed model is
     checked only through six levels), simultaneous cascading split propagation,
-    the orphan audit/repair algorithm itself, or the full reshard/resize protocol
+    scans and counts beside a leaf division, the orphan audit/repair algorithm
+    itself, or the full reshard/resize protocol
     in this module. See the refinement notes.
 - **Cross-cluster atomic visibility** ([`spec/atomic-commit/`](../../spec/atomic-commit/README.md),
   module `AtomicCommitCrossCluster`).
