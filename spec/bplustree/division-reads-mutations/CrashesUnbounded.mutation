@@ -1,0 +1,15 @@
+# Pairs with TypeOK. Shows that the state space is bounded by the constants and by nothing else.
+MODULE: CrashesUnbounded
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the donor may crash more often than the bound allows
+PERTURBS: Crash
+
+--- FIND
+    /\ crashes < MaxCrashes
+
+--- REPLACE
+    \* MUTATION: the bound is dropped
+    /\ TRUE
+
+--- END

@@ -1,0 +1,15 @@
+# Pairs with AcknowledgedKeyNeverAbsent. This is #6951: a serial read beside an inline batch division finds acknowledged keys absent until the link.
+MODULE: MissIsFinal
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the donor's miss is the answer
+PERTURBS: ReadAtDonor
+
+--- FIND
+    /\ IF rkey = "moved" /\ drow = 0 /\ MovedAway
+
+--- REPLACE
+    \* MUTATION: the covering leaf is not asked
+    /\ IF FALSE
+
+--- END

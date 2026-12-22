@@ -1,0 +1,31 @@
+# Pairs with AcknowledgedKeyNeverAbsent. For a moment no leaf holds the row, so no order of asking can find it.
+MODULE: RemoveBeforeCopy
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the transfer removes a row from the donor before the sibling holds it
+PERTURBS: Copy, Remove
+
+--- FIND
+    /\ srow' = Max2(srow, drow)
+    /\ copied' = drow
+    /\ UNCHANGED <<drow, log>>
+
+--- REPLACE
+    \* MUTATION: the row is removed first
+    /\ drow' = 0
+    /\ copied' = drow
+    /\ UNCHANGED <<srow, log>>
+
+--- END
+
+--- FIND
+    /\ drow' = IF drow = copied THEN 0 ELSE drow
+    /\ copied' = 0
+    /\ UNCHANGED <<log, srow>>
+
+--- REPLACE
+    /\ srow' = Max2(srow, copied)
+    /\ copied' = 0
+    /\ UNCHANGED <<log, drow>>
+
+--- END
