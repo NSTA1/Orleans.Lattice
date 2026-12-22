@@ -1,0 +1,12 @@
+# Pairs with HandOffBound. A fence that predates the window has dropped the deletes the token still stands for.
+MODULE: RefineUnderUnnamedToken
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: the view refines a window's token although the fence's row does not name it
+BOUNDS: Grows = FALSE, MaxTakeovers = 1, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+    THEN IF t = win THEN \E d \in wdel : Rng(d) = r ELSE TRUE
+--- REPLACE
+    THEN \E d \in wdel : Rng(d) = r \* MUTATION: the name is not compared
+--- END

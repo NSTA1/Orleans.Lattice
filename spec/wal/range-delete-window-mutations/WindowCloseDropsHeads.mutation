@@ -1,0 +1,15 @@
+# Pairs with HandOffBound. The leaves would forget the heads they must replay to before they re-arm.
+MODULE: WindowCloseDropsHeads
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: the window closes on a shard without handing over its ranged closes
+PERTURBS: HandOver
+
+--- FIND
+    /\ shead' = [shead EXCEPT ![s] = [r \in Ranges |-> Max2(shead[s][r], whead[r])]]
+
+--- REPLACE
+    \* MUTATION: the window's heads are lost
+    /\ shead' = shead
+
+--- END

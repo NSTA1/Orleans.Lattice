@@ -1,0 +1,13 @@
+# Pairs with HandOffBound. This is how a fence that does not know the window closes its token, so the heads must reach every leaf.
+MODULE: PlainCloseWithoutHeads
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a plain intent's close on a shard records no heads
+PERTURBS: PlainCloseOn
+BOUNDS: Grows = FALSE, MaxTakeovers = 1, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+        [r \in Ranges |-> IF Covers(t, r) THEN Max2(shead[s][r], ihead[t]) ELSE shead[s][r]]]
+--- REPLACE
+        [r \in Ranges |-> shead[s][r]]] \* MUTATION: no head
+--- END
