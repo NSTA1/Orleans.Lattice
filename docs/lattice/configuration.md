@@ -1401,6 +1401,8 @@ Hard ceiling on how long a single upward digest publish may run before it is aba
 
 The publish is a cross-grain RPC that recurses up the internal-node chain toward the shard root. An internal node sends it only after releasing its non-reentrant split gate, and a parent whose gate is busy parks the incoming snapshot for the gate holder to fold rather than waiting for the gate, but an upward await can still be left neither completing nor faulting - a parent that is itself mid-mutation can hold it until the Orleans response timeout. With the ceiling the parked publish is abandoned and the turn faults with a `TimeoutException`. Abandoning a publish never drifts the digest count: the publish never partially applied at the parent, the digest is staleness-tolerant, and the next mutation's dirty-flag publish re-drives convergence. A non-zero `orleans.lattice.internal.digest_publish.timeouts` counter surfaces the condition for internal-node publishes.
 
+It also caps how long an internal node waits for a new child's digest before it links that child, which is one second at most. A child that does not answer in time is linked without its digest, and the call that follows the link reads it.
+
 Set to `InfiniteTimeSpan` to disable the ceiling and restore the historical unbounded-await behaviour; the options validator rejects any other non-positive value.
 
 This option can be changed freely at any time. Leaves and internal nodes resolve their tree's options once per activation, so a new value takes effect on each node's next activation.

@@ -170,4 +170,14 @@ internal readonly record struct SiblingInitialization
     /// it at once.
     /// </summary>
     [Id(14)] public bool AwaitsBirthHint { get; init; }
+
+    /// <summary>
+    /// The donor's parent internal node (#6944), or <see langword="null"/> when the donor
+    /// has none, for a leaf no split bears, and from a build that does not send it. The
+    /// sibling persists it with its birth, so the parent's link, which re-parents the
+    /// sibling to itself, finds nothing to write. When the donor was re-parented in
+    /// between, that call corrects the sibling as before. Until that call the sibling
+    /// publishes no digest: its parent does not own it yet and would drop the publish.
+    /// </summary>
+    [Id(15)] public GrainId? ParentId { get; init; }
 }

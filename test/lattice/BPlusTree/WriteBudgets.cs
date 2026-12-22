@@ -11,19 +11,19 @@ internal static class WriteBudgets
     /// Writes a batch that splits one leaf awaits. S1 (#6942) takes the split off the call,
     /// which leaves what a plain batch awaits.
     /// </summary>
-    public const int SplitBatchAwaited = 24;
+    public const int SplitBatchAwaited = 22;
 
     /// <summary>
-    /// Writes to the parent node per split: the donor's digest publish, the link, and the
-    /// sibling's digest seed. S3 (#6944) folds them into the link's one write.
+    /// Writes to the parent node per split: the donor's digest publish, and the link, which
+    /// carries the sibling's digest (S3, #6944).
     /// </summary>
-    public const int ParentWritesPerSplit = 3;
+    public const int ParentWritesPerSplit = 2;
 
     /// <summary>
-    /// Writes to the new sibling's leaf row per split: its birth, and the link's re-parenting.
-    /// S3 (#6944) removes the second by creating the sibling with its parent.
+    /// Writes to the new sibling's leaf row per split: its birth, which records its parent
+    /// (S3, #6944).
     /// </summary>
-    public const int SiblingLeafWritesPerSplit = 2;
+    public const int SiblingLeafWritesPerSplit = 1;
 
     /// <summary>
     /// WAL pin slots written to seed a newborn leaf's pins, one per WAL partition. S2 (#6943)

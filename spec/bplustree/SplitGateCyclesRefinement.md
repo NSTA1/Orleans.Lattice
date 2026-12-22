@@ -38,6 +38,18 @@ seed. A binding failure still prevents digest service and preserves retry
 semantics. Caller tests assert one combined dispatch per child; interleave,
 replay, persist-race, clear-row and deferred-fold tests guard the retained seams.
 
+## Digest pull before a link that does not divide the parent
+
+A link that leaves the parent within its fan-out first reads the new child's digest
+(`BPlusInternalGrain.TryPullNewChildDigestAsync`) and persists it with the link
+(#6944). The seeding call above still follows the write and is what makes the digest
+fresh. The pull adds no edge to the wait-for graph: it is a downward
+`[AlwaysInterleave]` call that takes no gate on the child, and it is bounded, so a
+child that faults or does not answer is linked without it. A link that divides the
+parent, which is the path this module models, does not pull and keeps its order. A
+sibling is born with its donor's parent (`SiblingInitialization.ParentId`), so its
+seeding call usually has nothing to write; it still takes the leaf's split gate.
+
 ## Variable mapping
 
 | Spec variable | Protocol role | Code counterpart |

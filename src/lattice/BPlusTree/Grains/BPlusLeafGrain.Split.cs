@@ -1494,6 +1494,9 @@ internal sealed partial class BPlusLeafGrain
             NextSibling = oldNextId,
             PrevSibling = context.GrainId,
 
+            // #6944: the parent that links the sibling is almost always this leaf's own.
+            ParentId = state.State.ParentId,
+
             // The moved-away seal rides the existing round-trip rather than a call
             // of its own, and it is armed here - before the transfer loop below
             // makes any migrated row visible on the sibling - for exactly the
