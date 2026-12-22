@@ -3747,32 +3747,123 @@ internal sealed partial class LatticeGrain(
             cancellationToken);
     }
 
+    /// <summary>
+    /// Deletes the range on every shard that owns part of it when the call returns. No shard
+    /// refuses a range delete routed by an outdated map, so once its walks have returned the
+    /// delete checks its routing against the registry and walks the owners of every slot that
+    /// moved, under the same stamp, until nothing has (#6962).
+    /// </summary>
     private async Task<int> DeleteRangeAsyncCore(string startInclusive, string endExclusive, LatticePredicateNode? predicate, CancellationToken cancellationToken)
     {
-        var (physicalTreeId, shardMap) = await GetRoutingAsync();
+        var routing = await GetRoutingAsync();
         cancellationToken.ThrowIfCancellationRequested();
-        var physicalShards = shardMap.GetPhysicalShardIndices();
 
-        // Epic #5605, member 2: fence the delete at the tree before any shard appends.
-        // Every shard's walk is stamped with the tree's range-delete generation the
-        // intent hands out; the close re-claims it once per WAL partition when every
-        // walk has returned. The close only re-arms leaves, so the delete reports the end
-        // of its walks and does not wait for it (#6940).
-        // With the gate closed, or if the intent cannot be opened,
-        // the walks go through the existing method and are appended unstamped, which
-        // is always safe.
-        var ticket = await OpenRangeDeleteIntentAsync(physicalTreeId, physicalShards, startInclusive, endExclusive);
-        try
+        // Generate a single producer-side issue HLC for the entire range
+        // delete and pin every per-leaf tombstone (across every shard in
+        // the fan-out) to that HLC via LatticeHlcOverrideContext. This
+        // preserves the cross-origin LWW invariant on the receiver side:
+        // a DeleteRange authored at frontier T must not overwrite a
+        // foreign-origin write whose HLC is strictly greater than T. The
+        // single-HLC stamping also makes the producer-side and
+        // receiver-side stamps bit-identical, so leaf-level LWW
+        // resolution at the receiver agrees with the producer for every
+        // key in the range.
+        //
+        // A locally authored delete's stamp is ticked past the highest clock
+        // of every leaf it covers, not just this silo's wall time (issue
+        // #4530): a leaf clock pushed ahead by a future-dated merged or
+        // replicated row, or by clock skew between silos, would otherwise
+        // out-rank it, and the acknowledged delete would sort below a row or a
+        // decided saga's prepare already on the leaf - invisible at once and
+        // lost to the saga's terminal. The same rule stamps a saga terminal
+        // (ComputeTerminalHlcAsync).
+        //
+        // Nested DeleteRange (a user-level DeleteRange invoked from
+        // inside a saga or split coordinator that already pinned an
+        // override) keeps the outer override - the producer's authoring
+        // frontier dominates and the inner walk inherits it. So does a
+        // replicated or idempotency-keyed delete, whose stamp is the
+        // source's or the caller's contract.
+        var pinned = LatticeHlcOverrideContext.Current;
+        HybridLogicalClock stamp;
+        if (pinned is { } given)
         {
-            return await DeleteRangeFencedCoreAsync(
-                physicalTreeId, physicalShards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
+            stamp = given;
         }
-        finally
+        else
         {
-            if (ticket is { } opened)
+            (routing, stamp) = await IssueRangeDeleteStampAsync(routing, startInclusive, endExclusive, cancellationToken);
+        }
+
+        var shards = routing.Map.GetPhysicalShardIndices();
+        var total = 0;
+        var reissues = 0;
+        long? firstWalksEnded = null;
+        while (true)
+        {
+            // Epic #5605, member 2: fence each pass at the tree before any shard appends.
+            // Every shard's walk is stamped with the tree's range-delete generation the
+            // intent hands out; the close re-claims it once per WAL partition when every
+            // walk has returned. The close only re-arms leaves, so the delete reports the end
+            // of its walks and does not wait for it (#6940). A later pass opens an intent of
+            // its own, because the first one's markers do not cover the shards it adds.
+            // With the gate closed, or if the intent cannot be opened,
+            // the walks go through the existing method and are appended unstamped, which
+            // is always safe.
+            var ticket = await OpenRangeDeleteIntentAsync(routing.PhysicalTreeId, shards, startInclusive, endExclusive);
+            try
             {
-                _ = ReportRangeDeleteWalksEndedAsync(physicalTreeId, opened.IntentId);
+                while (true)
+                {
+                    int deleted;
+                    WalStampBelowFloorException? refusal;
+                    using (LatticeHlcOverrideContext.With(stamp))
+                    using (pinned is null ? LatticeFreshStampContext.Begin() : NoOpDisposable.Instance)
+                    {
+                        (deleted, refusal) = await DeleteRangeFanOutAsync(
+                            routing.PhysicalTreeId, shards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
+                    }
+
+                    total += deleted;
+                    if (refusal is null)
+                    {
+                        break;
+                    }
+
+                    // A replicated tree's WAL partition refuses a fresh stamp below its
+                    // clock floor (issue #4586). A long fan-out can outlive the floor lag,
+                    // so a refusal re-issues a fresh dominating stamp for the remainder: the
+                    // keys already tombstoned keep theirs, and the walk re-runs under the new
+                    // stamp, which skips them. The delete then lands as one stamp per
+                    // uninterrupted run. A pinned stamp is its owner's contract, so a refusal
+                    // propagates to that owner.
+                    if (pinned is not null || reissues++ >= MaxRangeDeleteReissues)
+                    {
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(refusal);
+                    }
+
+                    var clock = await ProbeRangeClockAsync(routing.PhysicalTreeId, shards, startInclusive, endExclusive, cancellationToken);
+                    stamp = HybridLogicalClock.Tick(clock > stamp ? clock : stamp);
+                }
             }
+            finally
+            {
+                if (ticket is { } opened)
+                {
+                    _ = ReportRangeDeleteWalksEndedAsync(routing.PhysicalTreeId, opened.IntentId);
+                }
+            }
+
+            firstWalksEnded ??= System.Diagnostics.Stopwatch.GetTimestamp();
+            var current = await ConfirmRoutingAsync(routing, cancellationToken);
+            shards = ChangedSlotOwners(routing, current);
+            if (shards.Count == 0)
+            {
+                return total;
+            }
+
+            ThrowIfRangeDeleteCannotSettle(firstWalksEnded.Value);
+            routing = current;
         }
     }
 
@@ -3855,85 +3946,6 @@ internal sealed partial class LatticeGrain(
                 "Tree {TreeId}: could not report the end of range-delete intent {IntentId}; the fence's reminder closes it at its deadline (epic #5605).",
                 physicalTreeId,
                 intentId);
-        }
-    }
-
-    private async Task<int> DeleteRangeFencedCoreAsync(
-        string physicalTreeId,
-        IReadOnlyList<int> physicalShards,
-        string startInclusive,
-        string endExclusive,
-        LatticePredicateNode? predicate,
-        RangeDeleteFenceTicket? ticket,
-        CancellationToken cancellationToken)
-    {
-
-        // Generate a single producer-side issue HLC for the entire range
-        // delete and pin every per-leaf tombstone (across every shard in
-        // the fan-out) to that HLC via LatticeHlcOverrideContext. This
-        // preserves the cross-origin LWW invariant on the receiver side:
-        // a DeleteRange authored at frontier T must not overwrite a
-        // foreign-origin write whose HLC is strictly greater than T. The
-        // single-HLC stamping also makes the producer-side and
-        // receiver-side stamps bit-identical, so leaf-level LWW
-        // resolution at the receiver agrees with the producer for every
-        // key in the range.
-        //
-        // A locally authored delete's stamp is ticked past the highest clock
-        // of every leaf it covers, not just this silo's wall time (issue
-        // #4530): a leaf clock pushed ahead by a future-dated merged or
-        // replicated row, or by clock skew between silos, would otherwise
-        // out-rank it, and the acknowledged delete would sort below a row or a
-        // decided saga's prepare already on the leaf - invisible at once and
-        // lost to the saga's terminal. The same rule stamps a saga terminal
-        // (ComputeTerminalHlcAsync).
-        //
-        // Nested DeleteRange (a user-level DeleteRange invoked from
-        // inside a saga or split coordinator that already pinned an
-        // override) keeps the outer override - the producer's authoring
-        // frontier dominates and the inner walk inherits it. So does a
-        // replicated or idempotency-keyed delete, whose stamp is the
-        // source's or the caller's contract.
-        //
-        // A replicated tree's WAL partition refuses a fresh stamp below its
-        // clock floor (issue #4586). A long fan-out can outlive the floor lag,
-        // so a refusal re-issues a fresh dominating stamp for the remainder: the
-        // keys already tombstoned keep theirs, and the walk re-runs under the new
-        // stamp, which skips them. The delete then lands as one stamp per
-        // uninterrupted run. A nested delete keeps the outer stamp, which is its
-        // owner's contract, so a refusal propagates to that owner.
-        var existingOverride = LatticeHlcOverrideContext.Current;
-        if (existingOverride is { } outer)
-        {
-            using var outerScope = LatticeHlcOverrideContext.With(outer);
-            var (nestedDeleted, nestedRefusal) = await DeleteRangeFanOutAsync(
-                physicalTreeId, physicalShards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
-            if (nestedRefusal is not null)
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(nestedRefusal);
-            }
-
-            return nestedDeleted;
-        }
-
-        var total = 0;
-        for (var attempt = 0; ; attempt++)
-        {
-            var issueHlc = await IssueDominatingRangeDeleteHlcAsync(physicalTreeId, physicalShards, startInclusive, endExclusive, cancellationToken);
-            using var hlcScope = LatticeHlcOverrideContext.With(issueHlc);
-            using var freshScope = LatticeFreshStampContext.Begin();
-            var (deleted, refusal) = await DeleteRangeFanOutAsync(
-                physicalTreeId, physicalShards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
-            total += deleted;
-            if (refusal is null)
-            {
-                return total;
-            }
-
-            if (attempt >= MaxRangeDeleteReissues)
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(refusal);
-            }
         }
     }
 
@@ -4091,16 +4103,16 @@ internal sealed partial class LatticeGrain(
     }
 
     /// <summary>
-    /// Issues a locally authored range delete's stamp: a tick past the highest
-    /// clock of every leaf the delete covers on every shard the map routes to,
-    /// probed in parallel (issue #4530). A leaf's clock has merged the stamp of
+    /// The highest clock of every leaf a range delete covers on
+    /// <paramref name="physicalShards"/>, probed in parallel; the delete's stamp is a tick
+    /// past it (issue #4530). A leaf's clock has merged the stamp of
     /// every row and prepared bucket it holds, so the delete sorts above
     /// everything already written in its range - including a decided saga's
     /// prepares - wherever the leaf's clock stands against this silo's wall time.
     /// A write that lands on a covered leaf after its probe is concurrent with
     /// the delete, so either order is a valid linearisation.
     /// </summary>
-    private async Task<HybridLogicalClock> IssueDominatingRangeDeleteHlcAsync(
+    private async Task<HybridLogicalClock> ProbeRangeClockAsync(
         string physicalTreeId,
         IReadOnlyList<int> physicalShards,
         string startInclusive,
@@ -4123,7 +4135,7 @@ internal sealed partial class LatticeGrain(
             if (probes[i].Result > max) max = probes[i].Result;
         }
 
-        return HybridLogicalClock.Tick(max);
+        return max;
     }
 
     private static async Task<HybridLogicalClock> DrainShardRangeClockAsync(

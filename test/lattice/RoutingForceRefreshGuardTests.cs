@@ -31,6 +31,10 @@ public sealed class RoutingForceRefreshGuardTests
         "routed fan-out whose retry loop compares the map version with the registry's after the pass "
         + "and re-resolves on a change, so a stale map costs a retry, never a wrong answer";
 
+    private const string RangeDeletePasses =
+        "range delete: no shard refuses its walk, so nothing heals a stale map for it; it compares its routing "
+        + "with the registry's after the walks and walks the owners of every slot that moved (#6962)";
+
     private const string CopyReceiveFenceCheck =
         "restored-copy receive-fence admission check (#4593): it routes nothing itself, and the route the "
         + "apply then uses is checked again on every resolution, where a stale route to a replaced copy hits that "
@@ -63,13 +67,15 @@ public sealed class RoutingForceRefreshGuardTests
         ["src/lattice/BPlusTree/Grains/LatticeGrain.cs::ApplyCrdtDeltaManyAsyncCore"] = (1, RoutedDataPath),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.cs::SetManyAsyncCore"] = (1, RoutedDataPath),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.cs::SetManyWhereAsyncCore"] = (1, RoutedDataPath),
-        ["src/lattice/BPlusTree/Grains/LatticeGrain.cs::DeleteRangeAsyncCore"] = (1, RoutedDataPath),
+        ["src/lattice/BPlusTree/Grains/LatticeGrain.cs::DeleteRangeAsyncCore"] = (1, RangeDeletePasses),
+        ["src/lattice/BPlusTree/Grains/LatticeGrain.RangeDeletePasses.cs::ConfirmRoutingAsync"] =
+            (2, "the check itself: one call reads a bootstrap copy's row afresh, the other follows an invalidation"),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.cs::RangedCountAsyncCore"] = (2, VersionCheckedFanOut),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.cs::CountPerShardAsyncCore"] = (2, VersionCheckedFanOut),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.Entries.cs::EntriesAsyncCore"] = (2, ReconciledScan),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.Keys.cs::KeysAsyncCore"] = (2, ReconciledScan),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.ReplicationApply.cs::ApplyMergeOneAsync"] = (1, RoutedDataPath),
-        ["src/lattice/BPlusTree/Grains/LatticeGrain.ReplicationApply.cs::ApplyDeleteRangeCoreAsync"] = (1, RoutedDataPath),
+        ["src/lattice/BPlusTree/Grains/LatticeGrain.ReplicationApply.cs::ApplyDeleteRangeCoreAsync"] = (1, RangeDeletePasses),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.ReplicationApply.cs::ApplyMergeManyCoreAsync"] = (1, RoutedDataPath),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.ReplicationApply.cs::ApplyTerminalPostGateAsync"] = (1, RoutedDataPath),
         ["src/lattice/BPlusTree/Grains/LatticeGrain.ReplicationApply.cs::ApplyTerminalToShardAsync"] = (1, RoutedDataPath),
