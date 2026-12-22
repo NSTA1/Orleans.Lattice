@@ -207,6 +207,8 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var startTicks = Stopwatch.GetTimestamp();
+        var stored = false;
+        BeginStoringReplayWork();
         try
         {
             // #1557 / #1566: converge a benign cold-start first-create write
@@ -216,6 +218,7 @@ internal sealed partial class BPlusLeafGrain
             // race; a stale-state conflict on an existing row still surfaces,
             // preserving the #1560 fail-loud contract.
             await TopologySeedPersist.WriteAdoptingBenignFirstCreateRaceAsync(state, ResolveLogger(), context);
+            stored = true;
         }
         catch (Orleans.Storage.InconsistentStateException)
         {
@@ -225,6 +228,7 @@ internal sealed partial class BPlusLeafGrain
         }
         finally
         {
+            EndStoringReplayWork(stored);
             _persistWriteGate.Release();
             var elapsedMs = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
             LatticeMetrics.LeafWriteDuration.Record(elapsedMs,
