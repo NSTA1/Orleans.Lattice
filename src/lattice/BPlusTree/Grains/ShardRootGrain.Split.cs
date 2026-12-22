@@ -643,7 +643,10 @@ internal sealed partial class ShardRootGrain
             : await TraverseToLeafAsync(key);
         var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
         var raw = await leaf.GetRawEntryAsync(key);
-        if (raw is null || raw.Value.IsTombstone) return; // deleted/missing - handled by cleanup phase.
+        // Deleted or missing: the split's final drain, which runs once the source refuses
+        // the slot, carries what this forward did not. Unlike a resize mirror, it is not
+        // the only carrier, so a missing row does not fail the write.
+        if (raw is null || raw.Value.IsTombstone) return;
 
         await ForwardWithDeadlineAsync(() =>
             target.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>>(1) { [key] = raw.Value.ToLwwValue() }, isCrossShardMigration: true));
