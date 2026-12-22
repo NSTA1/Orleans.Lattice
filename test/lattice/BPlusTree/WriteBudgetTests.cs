@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
 
@@ -84,11 +83,11 @@ public sealed class WriteBudgetTests
             WriteBudgets.MarkerWritesPerRangeDeletePerShard * shardCount,
             $"shard marker writes per range delete over {shardCount} shards");
 
-    // The hint is written from a grain timer, which carries no operation's name, so it is
-    // counted by row, and for a full stream interval after the last delete.
     [Test]
     public async Task A_stream_of_deletes_writes_the_dirty_leaf_hint_within_budget()
     {
+        // The hint is written from a grain timer, which carries no operation's name, so it is
+        // counted by row, and for a full stream interval after the last delete.
         const string TreeId = "write-budget-hint";
         const int Deletes = 6;
         var streamInterval = TimeSpan.FromMilliseconds(LatticeOptions.DefaultDirtyLeafStreamFlushIntervalMs);
@@ -98,14 +97,14 @@ public sealed class WriteBudgetTests
         await SettleAsync();
 
         var from = _fixture.Log.Landed.Count;
-        var started = Stopwatch.GetTimestamp();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         for (var i = 0; i < Deletes; i++)
         {
             await tree.DeleteAsync(Key(i));
             await Task.Delay(betweenDeletes);
         }
 
-        var intervals = (int)Math.Ceiling(Stopwatch.GetElapsedTime(started) / streamInterval);
+        var intervals = (int)Math.Ceiling(System.Diagnostics.Stopwatch.GetElapsedTime(started) / streamInterval);
         await Task.Delay(streamInterval);
         await SettleAsync();
         var hints = _fixture.Log.Landed.Skip(from).Count(static w => w.RowType == ShardRoot && w.Key == TreeId + "/0");
