@@ -40,6 +40,23 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// tick's own bank step, the deactivation checkpoint persist, coverage capture, pin
 /// publish and activation replays do not.
 /// </para>
+/// <para>
+/// <b>Residency.</b> A deferred drive is owed only in this activation's memory, so a leaf
+/// that idled out while its drive was deferred left the debt to the read that next
+/// activated it, on the foreground path: deferral did not save the work, it moved it there
+/// and let it grow. A leaf whose drive of any arm the gate defers is therefore held
+/// resident while the deferral stands, as an owed catch-up already is (#6166): from the
+/// first deferral, renewed on each coverage-lag tick, and released once the stamp is
+/// cleared - the drive ran, or is no longer owed. The two holds share the activation's
+/// one keep-alive through <see cref="RequestResidency"/>, so ending either keeps the other.
+/// The hold is bounded by construction: it renews only until it has stood for
+/// <see cref="LatticeOptions.EstateLoadSheddingMaxDeferral"/>, so it lapses at most
+/// <see cref="OwedCatchUpResidencyHold"/> later even when the stamp outlives the maximum
+/// deferral - an overdue drive waiting its turn for a trickle token, or refused by the
+/// replay gate. Memory stays bounded as before: the resident working set and the runtime's
+/// memory-pressure collection deactivate a leaf explicitly, which no keep-alive delays.
+/// With shedding disabled or no gate registered nothing is deferred, so nothing is held.
+/// </para>
 /// </summary>
 internal sealed partial class BPlusLeafGrain
 {
@@ -73,6 +90,23 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>Test seam: the deferral stamp the next coverage-lag drive presents to the gate.</summary>
     internal DateTimeOffset? CoverageLagDriveDeferredSinceForTest => _coverageLagDriveDeferredSince;
+
+    /// <summary>
+    /// When this activation's shed-drive residency hold began, a
+    /// <see cref="System.Diagnostics.Stopwatch"/> timestamp; 0 when it holds none. Set at
+    /// the deferral that stamps <see cref="_coverageLagDriveDeferredSince"/> and cleared
+    /// with that stamp, so it never stands without one.
+    /// </summary>
+    private long _shedDriveResidencySince;
+
+    /// <summary>Whether the current shed-drive hold has stood its bound and stopped renewing; counted once.</summary>
+    private bool _shedDriveResidencyLapsed;
+
+    /// <summary>Test seam: overrides the shed-drive hold's bound, <see cref="LatticeOptions.EstateLoadSheddingMaxDeferral"/>.</summary>
+    internal TimeSpan? MaxShedDriveResidencyForTest { get; set; }
+
+    /// <summary>Whether a shed coverage-lag drive's hold is keeping this activation resident: held and not lapsed.</summary>
+    private bool IsHoldingResidentForShedDrive => _shedDriveResidencySince != 0 && !_shedDriveResidencyLapsed;
 
     /// <summary>
     /// Test seam: the estate load gate and storage target resolver the coverage-lag drives
@@ -146,12 +180,15 @@ internal sealed partial class BPlusLeafGrain
     /// Leaves a drive the estate load gate deferred owed, exactly as a drive yielded to
     /// queued replays is (#5851, BH3): the owed catch-up's residency hold renews, the stall
     /// evidence is not spent, and a stall arm's count is left one short, so the next stall
-    /// check offers the drive again. The caller's <c>finally</c> re-arms the catch-up (N1).
+    /// check offers the drive again. The leaf is held resident while the deferral stands
+    /// (<see cref="HoldResidentWhileDriveShed"/>). The caller's <c>finally</c> re-arms the
+    /// catch-up (N1).
     /// </summary>
     /// <param name="arm">The arm that requested the drive.</param>
     private void YieldCoverageLagDriveToShedding(string arm)
     {
         NoteOwedCatchUpDriveDenied();
+        HoldResidentWhileDriveShed();
         _fastStallEvidenceSpent = false;
         if (string.Equals(arm, StalledDriveArm, StringComparison.Ordinal))
         {
@@ -179,8 +216,80 @@ internal sealed partial class BPlusLeafGrain
     {
         if (_coverageLagDriveDeferredSince is not null && !IsOwingReportedBoundCatchUp())
         {
-            _coverageLagDriveDeferredSince = null;
+            EndCoverageLagDriveDeferral();
         }
+    }
+
+    /// <summary>
+    /// Ends the coverage-lag drive's deferral, if it has one: clears the stamp, and with it
+    /// the residency hold the deferral took (#6913). Called when a drive ran, and when the
+    /// stall check finds the drive no longer owed. The only place the stamp is cleared, so
+    /// the hold never outlives it.
+    /// </summary>
+    private void EndCoverageLagDriveDeferral()
+    {
+        _coverageLagDriveDeferredSince = null;
+        if (_shedDriveResidencySince == 0)
+        {
+            return;
+        }
+
+        _shedDriveResidencySince = 0;
+        _shedDriveResidencyLapsed = false;
+        RequestResidency(renew: false);
+        if (AwaitDiagnostics.Enabled)
+            AwaitDiagnostics.Count("leaf.drive.shed.residency.released");
+    }
+
+    /// <summary>
+    /// Holds this leaf resident while its coverage-lag drive is deferred by the estate load
+    /// gate (#6913). Starts the hold at the deferral that stamped the drive, and is a no-op
+    /// while it stands, lapsed or not: only clearing the stamp ends it, so a deferral that
+    /// outlives the bound is never held again. Allocates nothing.
+    /// </summary>
+    private void HoldResidentWhileDriveShed()
+    {
+        if (_shedDriveResidencySince != 0)
+        {
+            return;
+        }
+
+        _shedDriveResidencySince = System.Diagnostics.Stopwatch.GetTimestamp();
+        _shedDriveResidencyLapsed = false;
+        RequestResidency(renew: true);
+        if (AwaitDiagnostics.Enabled)
+            AwaitDiagnostics.Count("leaf.drive.shed.residency.held");
+    }
+
+    /// <summary>
+    /// Renews, on a coverage-lag tick, the residency a shed coverage-lag drive holds
+    /// (#6913), until the hold has stood for
+    /// <see cref="LatticeOptions.EstateLoadSheddingMaxDeferral"/>; from then it lapses, and
+    /// the leaf is collectable once the last renewal's
+    /// <see cref="OwedCatchUpResidencyHold"/> has passed. By then the gate answers the
+    /// drive <see cref="EstateAdmissionDecision.Overdue"/>, so a drive still deferred is
+    /// waiting its turn for a trickle token or was refused by the replay gate, and holding
+    /// the leaf longer would make its residency as unbounded as that wait. Allocates nothing.
+    /// </summary>
+    internal void RenewShedDriveResidency()
+    {
+        if (!IsHoldingResidentForShedDrive)
+        {
+            return;
+        }
+
+        var bound = MaxShedDriveResidencyForTest
+            ?? optionsResolver.GetConfiguredOptions(Microsoft.Extensions.Options.Options.DefaultName).EstateLoadSheddingMaxDeferral;
+        if (System.Diagnostics.Stopwatch.GetElapsedTime(_shedDriveResidencySince) >= bound)
+        {
+            _shedDriveResidencyLapsed = true;
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.drive.shed.residency.expired");
+
+            return;
+        }
+
+        RequestResidency(renew: true);
     }
 
     /// <summary>

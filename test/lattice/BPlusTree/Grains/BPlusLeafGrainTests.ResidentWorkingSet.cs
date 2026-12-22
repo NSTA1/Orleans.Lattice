@@ -267,6 +267,37 @@ public class BPlusLeafGrainResidentWorkingSetTests
     }
 
     [Test]
+    public async Task A_leaf_held_resident_by_a_shed_coverage_lag_drive_is_still_shed_by_the_working_set()
+    {
+        // #6913: a leaf whose coverage-lag drive the estate load gate defers delays its idle
+        // collection, but the working set bounds memory by an explicit deactivation, which no
+        // keep-alive delays and the hold must never exempt a leaf from.
+        var workingSet = new LeafResidentWorkingSet(1L);
+        var tree = UniqueResidencyTree();
+
+        var (first, firstContext, _) = CreateLeaf(
+            workingSet, tree, NewBlob(offset: 50L), persistedCheckpoint: 10L, walHead: 50L);
+        await LeafActivationHarness.ActivateAsync(first, CancellationToken.None);
+        var holds = new List<TimeSpan>();
+        first.DelayDeactivationForTest = holds.Add;
+        var gate = new ScriptedEstateLoadGate { ShedEverything = true };
+        first.UseEstateLoadSheddingForTest(gate, gate.Targets);
+        await first.DispatchTimerDriveAsync(1, BPlusLeafGrain.StalledDriveArm);
+
+        Assert.That(holds, Is.EqualTo(new[] { BPlusLeafGrain.OwedCatchUpResidencyHold }),
+            "precondition: the shed drive holds the leaf resident");
+        firstContext.DidNotReceive().Deactivate(Arg.Any<DeactivationReason>(), Arg.Any<CancellationToken>());
+
+        var (second, _, _) = CreateLeaf(
+            workingSet, tree, NewBlob(offset: 50L), persistedCheckpoint: 10L, walHead: 50L);
+        await LeafActivationHarness.ActivateAsync(second, CancellationToken.None);
+
+        firstContext.Received(1).Deactivate(
+            Arg.Is<DeactivationReason>(r => r.ReasonCode == DeactivationReasonCode.ApplicationRequested),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public async Task A_leaf_with_no_tree_id_is_not_accounted()
     {
         var workingSet = new LeafResidentWorkingSet(64L * 1024 * 1024);

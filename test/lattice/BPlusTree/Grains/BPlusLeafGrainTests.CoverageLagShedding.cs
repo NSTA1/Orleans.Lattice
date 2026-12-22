@@ -65,8 +65,11 @@ public partial class BPlusLeafGrainTests
                 Assert.That(state.WriteCount, Is.EqualTo(writes), "a deferred drive wrote grain state");
                 Assert.That(grain.GetCurrentCheckpointForPartition(0), Is.EqualTo(checkpoint), "a deferred drive moved the checkpoint");
                 Assert.That(grain.TakeReportedBoundCatchUp(), Is.True, "N1: a catch-up whose drive was deferred was not re-armed");
-                Assert.That(afterDeferral, Is.EqualTo(2), "the residency hold lapsed across a drive the gate deferred");
-                Assert.That(holds, Has.Count.EqualTo(2), "a tick with no denied drive and no progress still lapses the hold");
+
+                // The catch-up's hold, the deferral's own hold (#6913), then the catch-up's
+                // renewal across the drive the gate deferred.
+                Assert.That(afterDeferral, Is.EqualTo(3), "the residency hold lapsed across a drive the gate deferred");
+                Assert.That(holds, Has.Count.EqualTo(3), "a tick with no denied drive and no progress still lapses the catch-up's hold");
             });
         }
         finally
@@ -551,7 +554,7 @@ public partial class BPlusLeafGrainTests
         /// <summary>Every ticket returned through <see cref="ReleaseTrickleTokens"/>, in order.</summary>
         public List<long> Released { get; } = [];
 
-        public bool IsEnabled => true;
+        public bool IsEnabled { get; set; } = true;
 
         public bool IsAnyTargetShedding => Decision != EstateAdmissionDecision.Admit;
 

@@ -3312,6 +3312,9 @@ internal sealed partial class BPlusLeafGrain
         // #6166: renew, or release, the residency an owed catch-up holds.
         HoldResidentWhileOwingCatchUp();
 
+        // #6913: renew the residency a shed coverage-lag drive holds, until its bound.
+        RenewShedDriveResidency();
+
         // Issue #5572. A leaf's own live writes advance its checkpoint here,
         // without a replay, whenever that is safe (BPlusLeafGrain.LiveCheckpoint.cs).
         // Running first is what keeps a live-written leaf off the starved arm

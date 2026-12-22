@@ -1812,7 +1812,7 @@ claimless view, and the leaf advances there by replay instead.
   past it. A leaf owing such a read stays resident until it has read past the bound,
   released once it has read nothing further for 30 minutes of drives the replay gate let in (a refused, deferred or yielded drive does not count), because the debt is held only in memory and the drive yields
   while the replay gate is contended; a leaf that idled out owing it left the read that
-  next activated it to pay it ([#6166](https://github.com/NSTA1/Orleans.Lattice/issues/6166)).
+  next activated it to pay it ([#6166](https://github.com/NSTA1/Orleans.Lattice/issues/6166)). A leaf whose coverage-lag drive of any arm estate load shedding defers is held the same way, until the drive runs or is no longer owed and for at most [`EstateLoadSheddingMaxDeferral`](configuration.md#estateloadsheddingmaxdeferral) plus ten minutes; the two holds share the activation's keep-alive, so ending one never ends the other ([#6913](https://github.com/NSTA1/Orleans.Lattice/issues/6913)).
   A hold by concrete close heads is caught up the same way
   ([#5851](https://github.com/NSTA1/Orleans.Lattice/issues/5851)): the claimless
   advance reads to the close head minus one once its reported bound is passed, and
