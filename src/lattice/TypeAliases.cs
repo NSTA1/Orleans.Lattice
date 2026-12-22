@@ -1052,6 +1052,9 @@ internal static class TypeAliases
     /// <summary>Alias for a tree's range-delete fence state.</summary>
     internal const string TreeRangeDeleteFenceState = "ol.xhd";
 
+    /// <summary>Alias for <c>SealedSlotDeletes</c>.</summary>
+    internal const string SealedSlotDeletes = "ol.xhm";
+
     /// <summary>Alias for <c>TreeRangeDeleteWindow</c>.</summary>
     internal const string TreeRangeDeleteWindow = "ol.xhv";
 

@@ -292,6 +292,13 @@ public static class LatticeEventConstants
     internal const string ForwardedPrepareRequestContextKey = "ol.prep.fwd";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key marking the calls of a split's or fold's finalise
+    /// drain (#6963). Internal - set through <see cref="LatticeFinaliseDrainContext"/>, and
+    /// stripped from external clients.
+    /// </summary>
+    internal const string FinaliseDrainRequestContextKey = "ol.mig.fin";
+
+    /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key carrying a create intent
     /// for one leaf: the string form of the leaf's grain id. A leaf whose state row
     /// is missing writes a first row only under an intent naming it, so a leaf whose

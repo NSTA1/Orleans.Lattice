@@ -395,16 +395,33 @@ internal sealed partial class LatticeGrain
         while (true)
         {
             StampReplicationObserverIdentity(routing.PhysicalTreeId);
-            var tasks = new Task<int>[shards.Count];
+            var tasks = new Task<ShardRangeDeleteWalk>[shards.Count];
             for (var i = 0; i < shards.Count; i++)
             {
                 var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shards[i]}");
-                tasks[i] = shard.DeleteRangeAsync(startInclusive, endExclusive);
+                tasks[i] = DrainShardRangeDeleteAsync(
+                    shard, startInclusive, endExclusive, predicate: null, ticket: null, CancellationToken.None);
             }
 
-            await Task.WhenAll(tasks);
+            try
+            {
+                await Task.WhenAll(tasks);
+            }
+            catch (RangeDeleteRefusedException refused)
+            {
+                // The refusal is the caller's to see, as the shard raised it.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(refused.Refusal);
+            }
+
+            List<FrozenSlotReport>? frozen = null;
+            for (var i = 0; i < tasks.Length; i++)
+            {
+                AddFrozen(shards[i], (await tasks[i]).Frozen, ref frozen);
+            }
+
             firstWalksEnded ??= System.Diagnostics.Stopwatch.GetTimestamp();
             var current = await ConfirmRoutingAsync(routing, CancellationToken.None);
+            current = await AwaitFrozenSlotsMovedAsync(routing, current, frozen, firstWalksEnded.Value, CancellationToken.None);
             shards = ChangedSlotOwners(routing, current);
             if (shards.Count == 0)
             {

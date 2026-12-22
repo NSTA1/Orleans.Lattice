@@ -1056,7 +1056,12 @@ internal sealed class TreeShardConsolidationGrain(
 
         state.State.DrainCursorKey = null;
         state.State.DrainSweepComplete = false;
-        await DrainToEndAtomicallyAsync("ConsolidationFinaliseFinalDrain");
+
+        // The survivor passes tombstones on for slots it has itself handed on by now (#6963).
+        using (LatticeFinaliseDrainContext.BeginScope())
+        {
+            await DrainToEndAtomicallyAsync("ConsolidationFinaliseFinalDrain");
+        }
 
         var donor = await GetDonorAsync();
         await donor.CompleteSplitAsync();

@@ -859,7 +859,12 @@ internal sealed class TreeShardSplitGrain(
     internal async Task FinaliseAsync()
     {
         // Final drain captures any deletes that occurred between drain and reject.
-        await ForwardMovedSlotEntriesAtomicallyAsync("SplitFinaliseFinalDrain");
+        // Among them a range delete, which the frozen source still takes, so the target passes
+        // its tombstones on for slots it has itself handed on by now (#6963).
+        using (LatticeFinaliseDrainContext.BeginScope())
+        {
+            await ForwardMovedSlotEntriesAtomicallyAsync("SplitFinaliseFinalDrain");
+        }
 
         var physicalTreeId = await GetPhysicalTreeIdAsync();
         var source = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{state.State.SourceShardIndex}");
