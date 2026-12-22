@@ -310,6 +310,54 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
+    /// Passes on the tombstones another shard's finalise drain brought for slots this shard has
+    /// itself given away since, or is giving away (#6963). That drain can carry a range delete
+    /// the source took after its last drain before the flip, and nothing else would take it
+    /// further. Awaited, so the drain is not finished before the slot's owner has it.
+    /// </summary>
+    /// <remarks>
+    /// <b>Tombstones only.</b> The drain sends every live row again too, and by then the slot's
+    /// owner may have deleted and compacted it, so a live row passed on could come back; a
+    /// tombstone cannot bring anything back. A live row needs no forwarding: it reached this
+    /// shard before the flip, so this shard's own migration took it along.
+    /// <para>
+    /// <b>Only for a finalise drain, so it cannot loop or deadlock.</b> The source's migration
+    /// record names this shard until the drain ends, and no fold starts on a shard so named.
+    /// The slots this shard gives away therefore go to shards that have not given them back.
+    /// An import of a fold's earlier drains, which may come from the very shard the slot was
+    /// given to, never gets here: a fold's survivor reclaims the slots before it finalises.
+    /// </para>
+    /// </remarks>
+    private async Task ForwardLateTombstonesAsync(Dictionary<string, LwwValue<byte[]>> entries)
+    {
+        if (state.State.SplitInProgress is null && state.State.MovedAwaySlots.Count == 0)
+            return;
+
+        Dictionary<IShardRootGrain, Dictionary<string, LwwValue<byte[]>>>? byOwner = null;
+        foreach (var (key, row) in entries)
+        {
+            if (row.IsTombstone && TryResolveSplitShadowTarget(key) is { } owner)
+            {
+                byOwner ??= [];
+                if (!byOwner.TryGetValue(owner, out var batch))
+                {
+                    byOwner[owner] = batch = [];
+                }
+
+                batch[key] = row;
+            }
+        }
+
+        if (byOwner is null)
+            return;
+
+        foreach (var (owner, batch) in byOwner)
+        {
+            await ForwardWithDeadlineAsync(() => owner.MergeManyAsync(batch, isCrossShardMigration: true));
+        }
+    }
+
+    /// <summary>
     /// Forwards the rows a merge just stored for keys in a split's moved
     /// slots to the split destination, at their own stamps, as the write paths
     /// do (<see cref="ForwardLocalWriteToShadowIfNeededAsync"/>). Awaited

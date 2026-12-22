@@ -3798,9 +3798,13 @@ internal sealed partial class LatticeGrain(
         var shards = routing.Map.GetPhysicalShardIndices();
         var total = 0;
         var reissues = 0;
+        var carried = 0;
         long? firstWalksEnded = null;
         while (true)
         {
+            var passDeleted = 0;
+            List<FrozenSlotReport>? frozen = null;
+
             // Epic #5605, member 2: fence each pass at the tree before any shard appends.
             // Every shard's walk is stamped with the tree's range-delete generation the
             // intent hands out; the close re-claims it once per WAL partition when every
@@ -3815,16 +3819,21 @@ internal sealed partial class LatticeGrain(
             {
                 while (true)
                 {
-                    int deleted;
+                    RangeDeleteWalks walks;
                     WalStampBelowFloorException? refusal;
                     using (LatticeHlcOverrideContext.With(stamp))
                     using (pinned is null ? LatticeFreshStampContext.Begin() : NoOpDisposable.Instance)
                     {
-                        (deleted, refusal) = await DeleteRangeFanOutAsync(
+                        (walks, refusal) = await DeleteRangeFanOutAsync(
                             routing.PhysicalTreeId, shards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
                     }
 
-                    total += deleted;
+                    passDeleted += walks.Deleted;
+                    if (walks.Frozen is not null)
+                    {
+                        (frozen ??= []).AddRange(walks.Frozen);
+                    }
+
                     if (refusal is null)
                     {
                         break;
@@ -3854,8 +3863,13 @@ internal sealed partial class LatticeGrain(
                 }
             }
 
+            // A frozen slot's keys were reported apart by its old owner. Whichever of the two
+            // shards still finds them live, they are the same keys: count them once (#6963).
+            total += Math.Max(passDeleted, carried);
+            carried = FrozenDeletes(routing, frozen);
             firstWalksEnded ??= System.Diagnostics.Stopwatch.GetTimestamp();
             var current = await ConfirmRoutingAsync(routing, cancellationToken);
+            current = await AwaitFrozenSlotsMovedAsync(routing, current, frozen, firstWalksEnded.Value, cancellationToken);
             shards = ChangedSlotOwners(routing, current);
             if (shards.Count == 0)
             {
@@ -3980,7 +3994,7 @@ internal sealed partial class LatticeGrain(
     /// deleted, so the caller can re-issue for the remainder. Any other failure
     /// is thrown.
     /// </summary>
-    private async Task<(int Deleted, WalStampBelowFloorException? Refusal)> DeleteRangeFanOutAsync(
+    private async Task<(RangeDeleteWalks Walks, WalStampBelowFloorException? Refusal)> DeleteRangeFanOutAsync(
         string physicalTreeId,
         IReadOnlyList<int> physicalShards,
         string startInclusive,
@@ -4000,7 +4014,7 @@ internal sealed partial class LatticeGrain(
         // shard to completion, preserving the end-state guarantee that every
         // key in the range is tombstoned. The enclosing hlcScope stays in force
         // across every batch, so all tombstones keep the single issue HLC.
-        var tasks = new Task<int>[physicalShards.Count];
+        var tasks = new Task<ShardRangeDeleteWalk>[physicalShards.Count];
         for (int i = 0; i < physicalShards.Count; i++)
         {
             var shard = GetShardGrainByIndex(physicalTreeId, physicalShards[i]);
@@ -4019,13 +4033,15 @@ internal sealed partial class LatticeGrain(
         cancellationToken.ThrowIfCancellationRequested();
 
         var total = 0;
+        List<FrozenSlotReport>? frozen = null;
         WalStampBelowFloorException? refusal = null;
         for (int i = 0; i < tasks.Length; i++)
         {
             var task = tasks[i];
             if (task.IsCompletedSuccessfully)
             {
-                total += task.Result;
+                total += task.Result.Deleted;
+                AddFrozen(physicalShards[i], task.Result.Frozen, ref frozen);
                 continue;
             }
 
@@ -4040,7 +4056,7 @@ internal sealed partial class LatticeGrain(
             await task;
         }
 
-        return (total, refusal);
+        return (new RangeDeleteWalks(total, frozen), refusal);
     }
 
     /// <summary>
@@ -4049,7 +4065,7 @@ internal sealed partial class LatticeGrain(
     /// of the range left. Resumption is by key rather than leaf grain id, so a
     /// leaf reclaimed between two batches cannot silently truncate the walk.
     /// </summary>
-    private static async Task<int> DrainShardRangeDeleteAsync(
+    private static async Task<ShardRangeDeleteWalk> DrainShardRangeDeleteAsync(
         IShardRootGrain shard,
         string startInclusive,
         string endExclusive,
@@ -4058,6 +4074,7 @@ internal sealed partial class LatticeGrain(
         CancellationToken cancellationToken)
     {
         var total = 0;
+        List<SealedSlotDeletes>? frozen = null;
         var from = startInclusive;
         while (true)
         {
@@ -4088,15 +4105,19 @@ internal sealed partial class LatticeGrain(
             }
 
             total += page.Deleted;
+            if (page.FrozenSlots is { } met)
+            {
+                (frozen ??= []).Add(met);
+            }
 
             if (page.ResumeFromInclusive is not { } next)
-                return total;
+                return new ShardRangeDeleteWalk(total, frozen);
 
             // The shard guarantees a strictly advancing resume key, but assert
             // it here too: a non-advancing cursor would spin this loop forever
             // against a shard from a build with a different notion of progress.
             if (string.CompareOrdinal(next, from) <= 0)
-                return total;
+                return new ShardRangeDeleteWalk(total, frozen);
 
             from = next;
         }

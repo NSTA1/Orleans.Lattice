@@ -2402,6 +2402,8 @@ internal sealed partial class ShardRootGrain(
         // exact tombstone closure - replication apply then reproduces it
         // without re-evaluating the predicate.
         var totalDeleted = 0;
+        var totalWritten = 0;
+        SortedDictionary<int, int>? frozenSlots = null;
         List<string>? matchedKeys = predicate is null ? null : [];
         // Work bound (issue 1956). Releasing this non-reentrant shard between
         // batches does NOT weaken any documented guarantee: LatticeGrain
@@ -2438,7 +2440,7 @@ internal sealed partial class ShardRootGrain(
                         ? await leafGrain.DeleteRangeAndNextSiblingStampedAsync(
                             startInclusive, endExclusive, predicate, WalRoutingStamp.ForTreeRangeDelete(fenced.Generation))
                         : await leafGrain.DeleteRangeAndNextSiblingAsync(startInclusive, endExclusive, predicate);
-                    if (ticket is null && page.Result.Deleted > 0)
+                    if (ticket is null && (page.Result.Deleted > 0 || page.Result.SealedSlots is { TotalDeleted: > 0 }))
                     {
                         RecordUnfencedRangeDeleteAppend(fencedWalk
                             ? LatticeMetrics.UnstampedSourceRangeDeletePastIntent
@@ -2480,8 +2482,11 @@ internal sealed partial class ShardRootGrain(
 
             var result = page.Result;
             totalDeleted += result.Deleted;
+            var written = result.Deleted + (result.SealedSlots?.TotalDeleted ?? 0);
+            totalWritten += written;
+            AddFrozenSlots(result.SealedSlots, ref frozenSlots);
             scan.Budget.RecordLeafVisited();
-            if (result.Deleted > 0)
+            if (written > 0)
                 await MarkLeafDirtyAsync(leafId);
             if (matchedKeys is not null && result.MatchedKeys is { Count: > 0 })
                 matchedKeys.AddRange(result.MatchedKeys);
@@ -2539,8 +2544,38 @@ internal sealed partial class ShardRootGrain(
         // tombstone being idempotent. A cheaper walk is not worth trading a
         // loud retry for a silent divergence.
         await PublishDeleteRangeAsync(startInclusive, endExclusive, matchedKeys);
-        RecordRecordsWritten(totalDeleted);
-        return new ShardRangeDeletePage { Deleted = totalDeleted, ResumeFromInclusive = resumeFrom };
+        RecordRecordsWritten(totalWritten);
+        return new ShardRangeDeletePage
+        {
+            Deleted = totalDeleted,
+            ResumeFromInclusive = resumeFrom,
+            FrozenSlots = SealedSlotDeletes.From(state.State.SplitInProgress?.VirtualShardCount ?? 0, frozenSlots),
+        };
+    }
+
+    /// <summary>
+    /// Adds the slots of <paramref name="reported"/> that the migration in progress has frozen
+    /// on this shard (#6963). A slot of an earlier migration is not one: the shard map changed
+    /// before that migration completed, so a caller that checks the map sees it moved.
+    /// </summary>
+    private void AddFrozenSlots(SealedSlotDeletes? reported, ref SortedDictionary<int, int>? frozenSlots)
+    {
+        if (reported is null
+            || state.State.SplitInProgress is not { Phase: ShardSplitPhase.Reject } migration
+            || migration.VirtualShardCount != reported.VirtualShardCount)
+        {
+            return;
+        }
+
+        for (var i = 0; i < reported.Slots.Length; i++)
+        {
+            var slot = reported.Slots[i];
+            if (migration.IsMovedSlot(slot))
+            {
+                frozenSlots ??= [];
+                frozenSlots[slot] = frozenSlots.GetValueOrDefault(slot) + reported.Deleted[i];
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -3852,6 +3887,8 @@ internal sealed partial class ShardRootGrain(
 
         if (!isCrossShardMigration)
             await ForwardMergedRowsToSplitShadowIfNeededAsync(entries.Keys);
+        else if (LatticeFinaliseDrainContext.IsActive)
+            await ForwardLateTombstonesAsync(entries);
 
         // Await forwardTask at the end - surfaces any forward failure to the
         // caller. Without this await, the forward would only be observed

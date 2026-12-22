@@ -2601,8 +2601,22 @@ internal sealed partial class BPlusLeafGrain(
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         List<string>? keysToDelete = null;
         var pastRange = Cache.HasKeyAtOrAboveWithoutHydrating(endExclusive);
+
+        // #6963: rows of slots a split or fold moved away are tombstoned like any other - the
+        // migration's last drain may still carry them across - but their owner counts them, so
+        // here they are reported apart. A row newer than a pinned stamp outlives this delete.
+        var sealedCount = state.State.MovedAwaySlots is { Length: > 0 } ? state.State.MovedAwayVirtualShardCount ?? 0 : 0;
+        SortedDictionary<int, int>? sealedSlots = null;
+        var pinnedStamp = LatticeHlcOverrideContext.Current;
+        var uncounted = 0;
         foreach (var (key, lww) in Cache.EnumerateRange(startInclusive, endExclusive))
         {
+            var isSealed = sealedCount > 0 && IsKeyMovedAway(key);
+            if (isSealed && lww.IsTombstone)
+            {
+                (sealedSlots ??= []).TryAdd(ShardMap.GetVirtualSlot(key, sealedCount), 0);
+            }
+
             if (!lww.IsTombstone && !lww.IsExpired(nowTicks))
             {
                 // Predicate-filtered delete evaluates the predicate once,
@@ -2613,6 +2627,18 @@ internal sealed partial class BPlusLeafGrain(
                 if (predicate is { } pred && !LatticePredicateEvaluator.Matches(lww.Value, pred, predicateFastPath))
                     continue;
                 (keysToDelete ??= []).Add(key);
+                var outlives = pinnedStamp is { } pinned && lww.Timestamp > pinned;
+                if (isSealed)
+                {
+                    var slot = ShardMap.GetVirtualSlot(key, sealedCount);
+                    sealedSlots ??= [];
+                    sealedSlots[slot] = sealedSlots.GetValueOrDefault(slot) + (outlives ? 0 : 1);
+                }
+
+                if (isSealed || outlives)
+                {
+                    uncounted++;
+                }
             }
         }
 
@@ -2623,7 +2649,7 @@ internal sealed partial class BPlusLeafGrain(
             // helper still emits a per-shard DeleteRange mutation with
             // HybridLogicalClock.Zero so replication consumers propagate
             // the range unconditionally.
-            return new RangeDeleteResult { Deleted = 0, PastRange = pastRange };
+            return new RangeDeleteResult { Deleted = 0, PastRange = pastRange, SealedSlots = SealedSlotDeletes.From(sealedCount, sealedSlots) };
         }
 
         // step 0 (build) - HLC tick (or override), build tombstone, build
@@ -2727,7 +2753,8 @@ internal sealed partial class BPlusLeafGrain(
 
         return new RangeDeleteResult
         {
-            Deleted = keysToDelete.Count,
+            Deleted = keysToDelete.Count - uncounted,
+            SealedSlots = SealedSlotDeletes.From(sealedCount, sealedSlots),
             PastRange = pastRange,
             MatchedKeys = predicate is null ? null : keysToDelete,
             Split = relocatedSplit,

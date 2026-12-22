@@ -32,6 +32,9 @@ public partial class LatticeGrainTests
         public List<HybridLogicalClock> Stamps { get; } = [];
 
         public Dictionary<int, HybridLogicalClock> Clocks { get; } = [];
+
+        /// <summary>The page a shard answers a walk with; one deleted key when it is absent.</summary>
+        public Dictionary<int, ShardRangeDeletePage> Pages { get; } = [];
     }
 
     private static PassRig CreatePassRig(Func<int, int[]> owners)
@@ -68,7 +71,7 @@ public partial class LatticeGrainTests
             {
                 rig.Steps.Add("walk " + index);
                 rig.Stamps.Add(LatticeHlcOverrideContext.Current!.Value);
-                return new ShardRangeDeletePage { Deleted = 1 };
+                return rig.Pages.TryGetValue(index, out var page) ? page : new ShardRangeDeletePage { Deleted = 1 };
             });
             factory.GetGrain<IShardRootGrain>($"{PassTree}/{index}", Arg.Any<string>()).Returns(shard);
         }
@@ -169,5 +172,50 @@ public partial class LatticeGrainTests
         Assert.That(LatticeGrain.ChangedSlotOwners(used, new RoutingInfo("b", new ShardMap { Slots = [0, 1] })), Is.EquivalentTo(new[] { 0, 1 }));
         Assert.That(LatticeGrain.ChangedSlotOwners(used, new RoutingInfo("a", new ShardMap { Slots = [0, 1, 0, 1] })), Is.EquivalentTo(new[] { 0, 1 }));
         Assert.That(LatticeGrain.ChangedSlotOwners(used, new RoutingInfo("a", new ShardMap { Slots = [0, 1], Version = 9 })), Is.Empty);
+    }
+
+    private static ShardRangeDeletePage FrozenPage(int slot, int deleted) => new()
+    {
+        FrozenSlots = new SealedSlotDeletes { VirtualShardCount = 2, Slots = [slot], Deleted = [deleted] },
+    };
+
+    [Test]
+    public async Task DeleteRangeAsync_waits_for_a_frozen_slot_to_move_and_then_walks_its_new_owner()
+    {
+        // Slot 1 is frozen on shard 0; the map gives it to shard 1 only some reads later.
+        var rig = CreatePassRig(static _ => [0, 0]);
+        await WarmAsync(rig);
+        rig.Owners = static read => read < 4 ? [0, 0] : [0, 1];
+        rig.Pages[0] = FrozenPage(slot: 1, deleted: 3);
+        rig.Pages[1] = new ShardRangeDeletePage { Deleted = 2 };
+
+        var deleted = await rig.Grain.DeleteRangeAsync("b", "d");
+
+        Assert.That(rig.Steps, Is.EqualTo(new[] { "open 0", "walk 0", "open 1", "walk 1" }));
+        Assert.That(rig.RegistryReads, Is.GreaterThan(4));
+        Assert.That(deleted, Is.EqualTo(3), "one of the three had its tombstone carried across before the second walk");
+    }
+
+    [Test]
+    public void DeleteRangeAsync_fails_when_a_frozen_slot_never_moves()
+    {
+        var rig = CreatePassRig(static _ => [0, 0]);
+        rig.Grain.RangeDeleteSettleBudget = TimeSpan.FromMilliseconds(50);
+        rig.Pages[0] = FrozenPage(slot: 1, deleted: 1);
+
+        Assert.ThrowsAsync<TimeoutException>(() => rig.Grain.DeleteRangeAsync("b", "d").WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+
+    [Test]
+    public async Task DeleteRangeAsync_does_not_wait_for_a_slot_its_map_already_gives_to_another_shard()
+    {
+        var rig = CreatePassRig(static _ => [0, 1]);
+        await WarmAsync(rig);
+        rig.Pages[0] = FrozenPage(slot: 1, deleted: 5);
+
+        var deleted = await rig.Grain.DeleteRangeAsync("b", "d");
+
+        Assert.That(rig.Steps, Is.EqualTo(new[] { "open 0,1", "walk 0", "walk 1" }));
+        Assert.That(deleted, Is.EqualTo(1), "shard 1 counted its own keys");
     }
 }

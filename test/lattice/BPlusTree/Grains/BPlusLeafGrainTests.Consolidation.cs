@@ -311,4 +311,42 @@ public partial class BPlusLeafGrainTests
         Assert.That(state.State.MovedAwaySlots, Is.EqualTo(new[] { 3 }).AsCollection);
         Assert.That(state.State.MovedAwayVirtualShardCount, Is.EqualTo(ConsolidationVirtualShardCount));
     }
+
+    [Test]
+    public async Task A_range_delete_tombstones_rows_of_a_moved_slot_and_reports_them_apart()
+    {
+        var grain = CreateGrain();
+        await grain.SetAsync("moved", "v"u8.ToArray());
+        var slot = ShardMap.GetVirtualSlot("moved", ConsolidationVirtualShardCount);
+        var kept = Enumerable.Range(0, 100).Select(i => $"kept-{i}")
+            .First(key => ShardMap.GetVirtualSlot(key, ConsolidationVirtualShardCount) != slot);
+        await grain.SetAsync(kept, "v"u8.ToArray());
+        await grain.MarkSlotsMovedAwayAsync([slot], ConsolidationVirtualShardCount);
+
+        var first = await grain.DeleteRangeAsync("a", "z");
+        var again = await grain.DeleteRangeAsync("a", "z");
+
+        Assert.That(first.Deleted, Is.EqualTo(1));
+        Assert.That(first.SealedSlots!.Slots, Is.EqualTo(new[] { slot }));
+        Assert.That(first.SealedSlots.Deleted, Is.EqualTo(new[] { 1 }));
+        Assert.That(again.Deleted, Is.Zero);
+        Assert.That(again.SealedSlots!.Slots, Is.EqualTo(new[] { slot }), "its owner may lack the earlier delete's tombstone too");
+        Assert.That(again.SealedSlots.TotalDeleted, Is.Zero);
+    }
+
+    [Test]
+    public async Task A_range_delete_does_not_count_a_row_newer_than_its_pinned_stamp()
+    {
+        var grain = CreateGrain();
+        await grain.SetAsync("k", "v"u8.ToArray());
+
+        RangeDeleteResult result;
+        using (LatticeHlcOverrideContext.With(new HybridLogicalClock { WallClockTicks = 1 }))
+        {
+            result = await grain.DeleteRangeAsync("a", "z");
+        }
+
+        Assert.That(result.Deleted, Is.Zero);
+        Assert.That(await grain.GetAsync("k"), Is.Not.Null);
+    }
 }
