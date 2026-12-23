@@ -1,0 +1,20 @@
+{
+  "mutations": "deferred-replay-mutations",
+  "refinement": "DeferredReplayWorkRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 6,
+    "properties": 1,
+    "actions": 14,
+    "mutations": 17,
+    "behaviourRows": 19,
+    "distinctStates": 159447
+  },
+  "variants": {
+    "OlderStore": {
+      "distinctStates": 247829
+    }
+  }
+}

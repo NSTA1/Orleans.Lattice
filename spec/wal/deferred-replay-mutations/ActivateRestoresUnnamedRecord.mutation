@@ -1,0 +1,20 @@
+# Pairs with NoRecordAppliedTwice. The crash came after the snapshot that holds the effect and
+# before the row write that drops the record. The rows may by then be newer than the record.
+MODULE: ActivateRestoresUnnamedRecord
+TARGET: NoRecordAppliedTwice
+CLASS: Invariant
+SUMMARY: an activation applies a recorded item the snapshot already holds
+PERTURBS: Activate
+
+--- FIND
+    /\ ledger' = {r \in row.ledger : Owed(r)}
+--- REPLACE
+    \* MUTATION: the snapshot's names are not consulted.
+    /\ ledger' = {r \in row.ledger : Off(r) <= snap.cov[Part(r)]}
+--- END
+
+--- FIND
+    /\ repeated' = (repeated \/ {r \in row.ledger : Owed(r)} \cap snap.rows # {})
+--- REPLACE
+    /\ repeated' = (repeated \/ {r \in row.ledger : Off(r) <= snap.cov[Part(r)]} \cap snap.rows # {})
+--- END

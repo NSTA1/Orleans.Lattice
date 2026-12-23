@@ -206,6 +206,10 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   discard and re-creation under the same grain id, and against a completed purge's
   tree-level tail re-driven onto a reused tree id or racing a write to the purged
   shard;
+- `DeferredReplayWork.tla`, the commits and range deletes a replay cannot apply until it
+  has read every log partition: how long the leaf's row must hold each one while a
+  snapshot claims past it, across failed writes, lost replies, crashes and a projection
+  rebuild (#6964);
 - `WalAppendEpoch.tla`, the append-epoch fence of the fenced live checkpoint
   advance (epic #5605): one leaf's activations claiming an epoch at a WAL partition
   in three steps, the bump on a refusal, and the WAL shard refusing a superseded or

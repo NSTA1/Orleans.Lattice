@@ -1,0 +1,16 @@
+# Pairs with AcknowledgedWorkRecoverable. The snapshot was stored and claims past the record, which
+# the leaf then strikes as soon as it is applied.
+MODULE: LostReplyClaimForgotten
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a capture reported as failed is taken for one that stored nothing
+PERTURBS: CaptureReplyLost
+
+--- FIND
+    /\ claimed' = [q \in Parts |-> Max(claimed[q], Claim[q])]
+    /\ faults' = faults + 1
+--- REPLACE
+    \* MUTATION: the offered coverage is not remembered.
+    /\ claimed' = claimed
+    /\ faults' = faults + 1
+--- END

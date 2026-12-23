@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedWorkRecoverable. The rebuild reset the checkpoint, so the drive takes the
+# log to serve every record again. The stored snapshot is loaded all the same, and claims past them.
+MODULE: RebuildDropsClaimedRecord
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a drive that overlaps a rebuild drops every recorded item
+PERTURBS: RebuildOverlapped
+
+--- FIND
+ledger |-> {r \in ledger : KeptByDrive(r)}]
+--- REPLACE
+ledger |-> {}] \* MUTATION: the snapshot's claim is not consulted
+--- END

@@ -1,0 +1,16 @@
+# Pairs with AcknowledgedWorkRecoverable. This is #6964 before its fix: a stored snapshot claims
+# past the record without its effect, and the next row write drops the only other copy.
+MODULE: DrainStrikesClaimedRecord
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a record leaves the ledger as soon as its effect lands in memory
+PERTURBS: Drain
+
+--- FIND
+    /\ Land(IF r = "commit" THEN {"commit", "prepare"} ELSE {r})
+--- REPLACE
+    \* MUTATION: a claimed record does not wait for a snapshot.
+    /\ rows' = rows \cup (IF r = "commit" THEN {"commit", "prepare"} ELSE {r})
+    /\ ledger' = ledger \ (IF r = "commit" THEN {"commit", "prepare"} ELSE {r})
+    /\ waiting' = waiting
+--- END

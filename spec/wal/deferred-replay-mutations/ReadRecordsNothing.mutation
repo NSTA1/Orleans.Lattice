@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedWorkRecoverable. The snapshot then claims past the record and cannot even
+# name it.
+MODULE: ReadRecordsNothing
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: the replay passes a deferred record without recording it
+PERTURBS: Read
+
+--- FIND
+THEN ledger ELSE ledger \cup {r}
+--- REPLACE
+THEN ledger ELSE ledger \* MUTATION: nothing is recorded
+--- END
