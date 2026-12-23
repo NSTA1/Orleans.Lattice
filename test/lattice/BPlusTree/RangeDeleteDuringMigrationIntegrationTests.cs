@@ -305,6 +305,53 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// A resize that starts between a fold's flip and its last drain leaves the fold unable to
+    /// finish: the tree it drains into redirects every call to the resized copy.
+    /// </summary>
+    [Test]
+    public async Task A_resize_waits_for_a_fold_whose_donor_has_left_the_map()
+    {
+        // A donor that a split allocated: the tree's pinned shard count does not cover it.
+        var (tree, id, keys) = await CreateAsync();
+        await SplitAsync(id, 0);
+        var map = await MapAsync(id);
+        var victims = keys.Where(key => map.Resolve(key) == 1).ToArray();
+        var resize = _cluster.Client.GetGrain<ITreeResizeGrain>(id);
+        var refused = false;
+        MigrationFlipHook.Arm(
+            id,
+            beforeFlip: static () => Task.CompletedTask,
+            afterFlip: async () =>
+            {
+                foreach (var key in victims)
+                {
+                    await tree.DeleteAsync(key);
+                }
+
+                try
+                {
+                    await resize.ResizeAsync(64, 64);
+                    for (var wait = 0; wait < 200 && !await resize.IsIdleAsync(); wait++)
+                    {
+                        await Task.Delay(50);
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    refused = true;
+                }
+            });
+
+        await FoldAsync(id, 1, 0);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await AliveAsync(tree, victims), Is.Empty);
+            Assert.That(refused, Is.True, "the fold still owed its last drain");
+        });
+    }
+
     private IShardRootGrain Shard(string id, int shard) => _cluster.Client.GetGrain<IShardRootGrain>($"{id}/{shard}");
 
     private async Task<ShardMap> MapAsync(string id) =>
