@@ -174,15 +174,16 @@ public partial class BPlusLeafGrainTests
     /// how far the attempt before had come. A snapshot taken before it has come that far again
     /// claims to there, so it must name what the attempt before held back and this one has not
     /// read yet (issue #7019). The first attempt itself stores nothing: its fault is not one that
-    /// saves progress, or the store declines what it saves.
+    /// saves progress, or the store declines what it saves. A store of an older build drops the
+    /// names; the leaf's row still holds the records then.
     /// </summary>
     [Test]
     public async Task Held_back_record_survives_a_snapshot_taken_before_a_cold_opening_has_read_it_again(
-        [Values] DeferredRecord deferred, [Values] bool progressIsDeclined)
+        [Values] DeferredRecord deferred, [Values] bool progressIsDeclined, [Values] bool storeIsOlder)
     {
         var key = DeferredWorkKey(1);
         var saga = Guid.NewGuid();
-        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromHours(1) };
+        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromHours(1), StoreIsOlder = storeIsOlder };
         leaf.Wal[1].GrowTo(2, o => o == 1
             ? BuildCommittedSet(key, DeferredWorkValue("old"), hlcPhysical: 100)
             : deferred == DeferredRecord.Commit
