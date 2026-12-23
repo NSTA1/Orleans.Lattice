@@ -107,6 +107,7 @@ $shared = @("UPGRADE_CLUSTER_ID=$run", "UPGRADE_STATE_CONN=$(Get-AzuriteConn "$r
 $silos = @{}
 $storageRoles = @('state', 'wal') + @(if ($WalAccounts -gt 1) { 1..($WalAccounts - 1) | ForEach-Object { "wal$_" } })
 $generation = 0
+$followers = @()
 
 function Start-Silo([int] $slot, [string] $tag) {
 	$script:generation++
@@ -115,7 +116,7 @@ function Start-Silo([int] $slot, [string] $tag) {
 	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$run-azurite-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$name" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-$name" --network $network --label $label --cpus $SiloCpus --memory $SiloMemory @envArgs "lattice-upgrade-silo:$tag" | Out-Null
 	# Followed from the start: Docker rotates a busy silo's log away within minutes.
-	Start-Process docker -ArgumentList 'logs', '-f', '-t', "$run-$name" -WindowStyle Hidden `
+	$script:followers += Start-Process docker -ArgumentList 'logs', '-f', '-t', "$run-$name" -WindowStyle Hidden -PassThru `
 		-RedirectStandardOutput (Join-Path $logDir "$name.log") -RedirectStandardError (Join-Path $logDir "$name.err.log")
 	$script:silos[$slot] = [pscustomobject]@{ Tag = $tag; Name = $name; Container = "$run-$name" }
 	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
@@ -287,6 +288,8 @@ finally {
 		& (Join-Path $PSScriptRoot 'verify-upgrade-copy.ps1') @copyArgs -Copy crash
 		if ($LASTEXITCODE -ne 0) { $exit = 1 }
 	}
+	# With -KeepContainers the silos go on, and a reader left behind would hold the caller's console open.
+	$followers | Where-Object { -not $_.HasExited } | ForEach-Object { Stop-Process -Id $_.Id -ErrorAction SilentlyContinue }
 	if (-not $KeepContainers) {
 		$ids = @(docker ps -aq --filter "label=$label")
 		if ($ids.Count -gt 0) { docker rm -f -v @ids *> $null }
