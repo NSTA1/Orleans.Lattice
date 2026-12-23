@@ -1,0 +1,16 @@
+# Pairs with AcknowledgedWorkRecoverable. The next activation starts at the snapshot's coverage and
+# finds the records above it gone.
+MODULE: TrimIgnoresSnapshot
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: the log is trimmed to the stored checkpoint alone
+PERTURBS: Trim
+
+--- FIND
+    /\ Min(row.cp[q], snap.cov[q]) + 1 > tail[q]
+    /\ tail' = [tail EXCEPT ![q] = Min(row.cp[q], snap.cov[q]) + 1]
+--- REPLACE
+    \* MUTATION: the snapshot's coverage does not hold the trim back.
+    /\ row.cp[q] + 1 > tail[q]
+    /\ tail' = [tail EXCEPT ![q] = row.cp[q] + 1]
+--- END

@@ -1,0 +1,14 @@
+# Pairs with AcknowledgedWorkRecoverable. The two must land in one write.
+MODULE: CheckpointStoredWithoutLedger
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: the checkpoint is stored and the ledger it depends on is not
+PERTURBS: PersistRow
+
+--- FIND
+    /\ row' = [cp |-> rp, ledger |-> ledger]
+    /\ held' = ledger
+--- REPLACE
+    /\ row' = [cp |-> rp, ledger |-> row.ledger] \* MUTATION: the write is torn
+    /\ held' = ledger
+--- END

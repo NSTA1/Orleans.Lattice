@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedWorkRecoverable. The next snapshot claims past a record that no stored row
+# holds.
+MODULE: FailedWriteCountsAsStored
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a row write that failed is taken for one that stored the ledger
+PERTURBS: RowWriteFails
+
+--- FIND
+    /\ held' = held
+--- REPLACE
+    /\ held' = ledger \* MUTATION: the failure is not noticed
+--- END

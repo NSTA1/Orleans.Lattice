@@ -1,0 +1,16 @@
+# Pairs with TypeOK. It shows that the bound on faults is checked.
+MODULE: CrashOverspendsFaults
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a crash spends more faults than the environment has
+PERTURBS: Crash
+
+--- FIND
+    /\ claimed' = [q \in Parts |-> -1]
+    /\ faults' = faults + 1
+    /\ UNCHANGED <<row, snap,
+--- REPLACE
+    /\ claimed' = [q \in Parts |-> -1]
+    /\ faults' = MaxFaults + 1 \* MUTATION: past the budget
+    /\ UNCHANGED <<row, snap,
+--- END

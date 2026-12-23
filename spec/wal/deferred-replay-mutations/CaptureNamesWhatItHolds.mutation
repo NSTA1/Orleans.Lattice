@@ -1,0 +1,15 @@
+# Pairs with SnapshotNamesWhatItLacks. An activation would apply again what the rows already hold.
+MODULE: CaptureNamesWhatItHolds
+TARGET: SnapshotNamesWhatItLacks
+CLASS: Invariant
+SUMMARY: a snapshot names every record its coverage passes, held or not
+PERTURBS: Capture
+
+--- FIND
+waiting # {}
+    /\ snap' = Offer
+--- REPLACE
+waiting # {}
+    \* MUTATION: the names are not limited to what the rows lack.
+    /\ snap' = [Offer EXCEPT !.names = {r \in Records : Off(r) <= Claim[Part(r)]}]
+--- END

@@ -1,0 +1,14 @@
+# Pairs with LedgerEventuallyDrains. A leaf that takes no more writes keeps the record in its row
+# for ever.
+MODULE: AppliedRecordAsksForNoCapture
+TARGET: LedgerEventuallyDrains
+CLASS: Temporal
+SUMMARY: a record that waits for a snapshot does not ask for one
+PERTURBS: Capture
+
+--- FIND
+    /\ Claim # snap.cov \/ waiting # {}
+--- REPLACE
+    \* MUTATION: only new coverage is worth a capture.
+    /\ Claim # snap.cov
+--- END

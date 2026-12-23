@@ -1,0 +1,13 @@
+# Pairs with ReplayedWorkHeld. The activation serves without the effect, although the log still has it.
+MODULE: DrainStrikesWithoutApplying
+TARGET: ReplayedWorkHeld
+CLASS: Invariant
+SUMMARY: the second pass strikes a record it did not apply
+PERTURBS: Drain
+
+--- FIND
+    /\ Land(IF r = "commit" THEN {"commit", "prepare"} ELSE {r})
+--- REPLACE
+    /\ ledger' = ledger \ {r} \* MUTATION: the effect does not land
+    /\ UNCHANGED <<rows, waiting>>
+--- END
