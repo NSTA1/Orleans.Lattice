@@ -1,0 +1,13 @@
+# Pairs with NoOldValue. The donor's delete was compacted between a fold that was given up and the
+# next one, so no copy supersedes the survivor's old row.
+MODULE: ReapedRowComesBack
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: the survivor serves a sealed row whose key the donor no longer has
+PERTURBS: Reclaim
+
+--- FIND
+IF veil /\ row[2].live /\ row[1].at = 0
+--- REPLACE
+IF FALSE
+--- END

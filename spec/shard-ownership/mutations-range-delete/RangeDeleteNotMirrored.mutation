@@ -1,0 +1,13 @@
+# Pairs with DeletedKeyGone. The delete walks the survivor before a drain copies the key there,
+# and the donor after it. It is acknowledged, and a scan shows the key until the last copy.
+MODULE: RangeDeleteNotMirrored
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: a fold's donor does not send the tombstones of a range delete to the survivor
+PERTURBS: Walk
+
+--- FIND
+[] x = 2 /\ mirrors /\ sent -> Import(2, mine)
+--- REPLACE
+[] x = 2 /\ FALSE -> Import(2, mine)
+--- END

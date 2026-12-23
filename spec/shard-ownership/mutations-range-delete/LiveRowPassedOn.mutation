@@ -1,0 +1,14 @@
+# Pairs with NoOldValue. The shard after it may have deleted and compacted the key by then.
+MODULE: LiveRowPassedOn
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: the receiver passes a live row on as well as a tombstone
+PERTURBS: Finish
+
+--- FIND
+row[1].at # 0 /\ ~row[1].live
+
+--- REPLACE
+row[1].at # 0
+
+--- END

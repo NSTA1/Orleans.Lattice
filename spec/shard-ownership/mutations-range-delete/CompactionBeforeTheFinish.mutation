@@ -1,0 +1,16 @@
+# Pairs with NoOldValue. This is #6974: the finish sends the source's old row again, and nothing
+# is left to refuse it.
+MODULE: CompactionBeforeTheFinish
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: the new owner compacts a tombstone before the source has finished
+PERTURBS: Compact
+
+--- FIND
+    /\ ~Receiving(owner)
+
+--- REPLACE
+\* MUTATION: nothing holds compaction off.
+    /\ TRUE
+
+--- END

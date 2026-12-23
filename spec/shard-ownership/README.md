@@ -11,7 +11,7 @@ and the transaction registry retires what it knows. It is the deliverable of
 It is one area indexed in [`spec/README.md`](../README.md), which describes the
 layout every module follows, how to run TLC and why TLC runs in CI. This README
 covers only what is particular to shard ownership. The area is specified by
-six modules. Its core is **two modules**, and the seam between them is part of
+seven modules. Its core is **two modules**, and the seam between them is part of
 what this README documents. A third, `ShardOwnershipCrdt`, checks the same
 ownership moves for a CRDT-mode key, whose copies must be joined rather than
 overwritten (see
@@ -24,7 +24,10 @@ from, and that the fold of an aliased tree commits onto the logical tree's row
 (see [`RefinementFold.md`](RefinementFold.md)). A sixth, `ShardOwnershipReuse`,
 checks the reuse of a purged tree's id against routers that still hold the
 purged tree's map, or the default map they resolved while the id had no row
-(see [`RefinementReuse.md`](RefinementReuse.md)).
+(see [`RefinementReuse.md`](RefinementReuse.md)). A seventh,
+`ShardOwnershipRangeDelete`, checks a range delete, which no shard ever refuses,
+and what clients write after it while the slot moves twice
+(see [`RefinementRangeDelete.md`](RefinementRangeDelete.md)).
 
 ## Files
 
@@ -60,6 +63,11 @@ purged tree's map, or the default map they resolved while the id had no row
 | [`ShardOwnershipReuse.manifest.json`](ShardOwnershipReuse.manifest.json) | Its manifest. |
 | [`mutations-reuse/`](mutations-reuse/) | Its mutation catalogue. |
 | [`RefinementReuse.md`](RefinementReuse.md) | Its refinement note. |
+| [`ShardOwnershipRangeDelete.tla`](ShardOwnershipRangeDelete.tla) | Range delete: one key whose slot a split or a fold moves and a split then moves on, with one range delete, client writes and deletes, compaction, a restart of the fold's survivor, and a fold that is given up. |
+| [`ShardOwnershipRangeDelete.cfg`](ShardOwnershipRangeDelete.cfg) | Its TLC model. |
+| [`ShardOwnershipRangeDelete.manifest.json`](ShardOwnershipRangeDelete.manifest.json) | Its manifest. |
+| [`mutations-range-delete/`](mutations-range-delete/) | Its mutation catalogue. |
+| [`RefinementRangeDelete.md`](RefinementRangeDelete.md) | Its refinement note. |
 | `README.md` | This file. |
 
 ## Two modules and the seam between them
@@ -303,6 +311,12 @@ them with their issues.
 | `SagaSettles` | liveness | cutover | A saga settles however a restore and its revert interleave with it. |
 | `MigrationCompletes` | liveness | fold | A split or a fold that opened its window finishes. |
 | `SeededInMap` | invariant | reuse | No shard outside the registration's map holds a root: a routed call a re-created tree's shard refuses seeds nothing (#6903). |
+| `NoOldValue` | invariant | range delete | What the owner shows is the newest client write, never an older value. |
+| `ScanShowsNoOldValue` | invariant | range delete | A scan never shows an older value of a key, nor a deleted key. |
+| `WriteKept` | invariant | range delete | An acknowledged write is there, unless the range delete may have come after it. |
+| `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan. |
+| `CountedOnce` | invariant | range delete | A key nobody else touched is counted once, if no migration but an unfinished split touches its slot meanwhile (#6984). |
+| `DeleteSettles` | liveness | range delete | The range delete ends, however the slot moves. |
 
 Every liveness property can fail on a protocol defect under the fairness the
 spec asserts, shown by a mutation that leaves that fairness intact. Many of
@@ -345,7 +359,9 @@ tombstone compaction; `UniqueOwner`, `NoKeyLost`, `NoResurrection`,
 checked there across the round trip. The reuse module fixes one tree id, the
 same two shards and keys, every routing map over them, and three registrations
 or lineage moves: enough for a purge and a re-creation followed by a second one
-or a lineage move.
+or a lineage move. The range-delete module fixes one key, three shards, two
+migrations, one range delete and four client writes or deletes, the first of
+which made the key.
 
 ## Defects this area found
 
@@ -375,6 +391,11 @@ standing mutation. The refinement notes record which are fixed.
 | #6083 | Automatic healing keyed its folds by the physical copy an aliased tree resolves to, so each fold committed onto the copy's own registry row and the logical map kept routing the folded slots to the retired donor (found in a deployment after a shadow-cutover restore, outside this area, which did not then model which row a fold commits onto; fixed) | `UniqueOwnerFoldKeyedByAliasTarget` |
 | #6089 | The #6083 fix committed every fold onto the logical row only, so a router addressed by the alias target's own id - a view maintainer bound to the physical copy - kept routing the folded slots to the retired donor (found in the same deployment; fixed) | `RoutingConvergesFoldSkipsCopyMirror` |
 | #6903 | A router still holding a purged tree's map, or the default map it resolved while the id had no row, had writes acknowledged on shards the re-created tree's map never reads, because reusing the id lifts the purged shards' tombstones (found by an intermittent integration test, outside this area, which did not then model the reuse of a purged id; fixed) | `UniqueOwnerReuseNoIncarnationCheck`, `NoKeyLostReuseShardAdmitsStaleRouter` |
+| #6974 | The new owner compacted a tombstone before the source's finish sent its old row again, and the deleted key came back (found while designing the range-delete module; fixed) | `CompactionBeforeTheFinish` |
+| #6976 | In a fold, a range delete's tombstone on the survivor refused every later import, so a key written again was lost (found while designing the range-delete module; fixed) | `SurvivorKeepsItsTombstone` |
+| #6978 | A fold's survivor that restarted before the map moved dropped the rows it had been given (found while designing the range-delete module; fixed) | `RestartDropsTheCopies` |
+| #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
+| #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
 
 #4445 (a late forwarded orphan read past the terminal) was fixed elsewhere
 (#4461); its mutation is `NoResurrectionLatePrepareActivationMemory`, and the
@@ -392,6 +413,7 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCrdt.c
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipCutover.cfg ShardOwnershipCutover.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipFold.cfg ShardOwnershipFold.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipReuse.cfg ShardOwnershipReuse.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.cfg ShardOwnershipRangeDelete.tla
 ```
 
 `-lncheck final` defers the liveness check to the end of the search, which is
@@ -433,3 +455,4 @@ TLC's own state counts.
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 6 | 3 | 16 | 20 | 23 | 4,128 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
+| `ShardOwnershipRangeDelete` | 6 | 1 | 17 | 24 | 22 | 438,629 |

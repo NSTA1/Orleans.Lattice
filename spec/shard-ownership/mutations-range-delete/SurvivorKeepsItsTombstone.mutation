@@ -1,0 +1,13 @@
+# Pairs with WriteKept. This is #6976: the tombstone is not a copy, so every later import is
+# refused, and the acknowledged rewrite is gone once the map moves.
+MODULE: SurvivorKeepsItsTombstone
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: the survivor keeps the range delete's tombstone over a newer row
+PERTURBS: Repair
+
+--- FIND
+THEN [row EXCEPT ![2] = [row[1] EXCEPT !.copy = TRUE]]
+--- REPLACE
+THEN row
+--- END

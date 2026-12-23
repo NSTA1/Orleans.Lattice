@@ -1,0 +1,12 @@
+# Pairs with WriteKept.
+MODULE: MapMovesBeforeTheCopy
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: the map moves as soon as the source is frozen
+PERTURBS: Move
+
+--- FIND
+Step(m, IF m = 1 /\ fold THEN "repaired" ELSE "copied", "moved")
+--- REPLACE
+Step(m, "frozen", "moved")
+--- END

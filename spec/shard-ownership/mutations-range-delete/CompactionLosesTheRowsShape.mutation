@@ -1,0 +1,12 @@
+# Pairs with TypeOK. It shows that the rows are checked against their domain.
+MODULE: CompactionLosesTheRowsShape
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: compaction leaves a row with a stamp that no write can have
+PERTURBS: Compact
+
+--- FIND
+    /\ row' = [row EXCEPT ![owner] = None]
+--- REPLACE
+    /\ row' = [row EXCEPT ![owner] = [None EXCEPT !.at = MaxStamp + 1]]
+--- END
