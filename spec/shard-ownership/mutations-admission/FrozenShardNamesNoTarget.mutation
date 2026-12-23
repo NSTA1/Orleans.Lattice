@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedKept. The value arrives after the last copy, and the batch is acknowledged
+# while the new owner does not have it.
+MODULE: FrozenShardNamesNoTarget
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: a frozen shard stores the value and does not name its target
+
+--- FIND
+Names(s) == IF Frozen(s) THEN dst ELSE sealed[s]
+--- REPLACE
+\* MUTATION: a frozen shard says nothing of its target.
+Names(s) == IF Frozen(s) THEN 0 ELSE sealed[s]
+--- END

@@ -1,0 +1,12 @@
+# Pairs with AdmissionEnds.
+MODULE: GiveUpLeavesTheAdmission
+TARGET: AdmissionEnds
+CLASS: Invariant
+SUMMARY: a fold that is given up leaves its admission
+PERTURBS: ClearAdmission
+
+--- FIND
+    /\ adm' = IF older THEN adm ELSE [adm EXCEPT ![dst] = 0]
+--- REPLACE
+    /\ adm' = adm
+--- END

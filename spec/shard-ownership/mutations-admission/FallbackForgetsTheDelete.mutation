@@ -1,0 +1,18 @@
+# Pairs with AcknowledgedKept. This is #6990 before the fix. Admitted folds would open a second way
+# to it: a survivor leaf that restarts before the last copy loses the prepare it accepted.
+MODULE: FallbackForgetsTheDelete
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: a shard without the prepare stores a deleted key as an empty live row
+PERTURBS: Terminal
+
+--- FIND
+              THEN [row EXCEPT ![s] = Newer(@, Batch)]
+              ELSE row
+    /\ pend'
+--- REPLACE
+              \* MUTATION: the fallback says nothing of a delete.
+              THEN [row EXCEPT ![s] = Newer(@, IF pend[s] /\ ~term[s] THEN Batch ELSE [Batch EXCEPT !.live = TRUE])]
+              ELSE row
+    /\ pend'
+--- END

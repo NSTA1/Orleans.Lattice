@@ -1,0 +1,15 @@
+# Pairs with CommittedBatchSeen.
+MODULE: RefusedForwardCountsAsDone
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: a refused forward is acknowledged
+PERTURBS: MeetGate
+
+--- FIND
+ELSE NoMsg
+    /\ UNCHANGED <<place, fold, move, data, sg, bdel, bare, prepped, lost,
+--- REPLACE
+ELSE NoMsg
+    /\ prepped' = (prepped \/ ~Gate(msg.to, msg.op))
+    /\ UNCHANGED <<place, fold, move, data, sg, bdel, bare, lost,
+--- END

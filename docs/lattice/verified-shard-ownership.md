@@ -76,6 +76,13 @@ reader is most likely to over-read are these.
   what clients write after it and with tombstone compaction (#6962, #6963, #6974,
   #6976, #6978, #6981, all fixed). It assumes that clocks agree; [consistency](consistency.md)
   names the one case where that matters.
+- **An atomic batch beside a fold onto a sealed slot has a module of its own.**
+  A survivor that gave a slot away refuses it until the fold ends, and used to refuse the
+  batches on its keys too (#6987, fixed). `ShardOwnershipAdmission` checks that it can take
+  the prepares of the fold it has admitted, and no others, and that a commit delivers its
+  values to the shard their slot has moved to (#6991, fixed). Four rare cases stay open and are
+  assumed away in the model: [#6996](https://github.com/NSTA1/Orleans.Lattice/issues/6996) and
+  the three of [#7001](https://github.com/NSTA1/Orleans.Lattice/issues/7001).
 - **Cross-cluster replication is not modelled.** Unlike the
   [atomic-commit protocol](verified-atomic-commit.md#the-replicated-half), whose
   replicated half has its own module, shard ownership's has no formal artefact.
@@ -108,6 +115,9 @@ reader is most likely to over-read are these.
 | `DeletedKeyGone`, `NoOldValue`, `ScanShowsNoOldValue` | A key a range delete removed stays gone, and no older value comes back, by key or in a scan, however its slot moves. | `ShardOwnershipRangeDelete`; `ShardOwnershipFold` checks the scan beside atomic batches |
 | `WriteKept` | A write made after a range delete took effect is kept. | `ShardOwnershipRangeDelete` |
 | `DeleteSettles`, `CountedOnce` | A range delete ends, and counts a key once. The count can be wrong for a key whose slot moves meanwhile. | `ShardOwnershipRangeDelete` |
+| `RunningFoldAccepts`, `AdmissionEnds` | A fold does not refuse the atomic writes on the keys it moves, and the permission for that ends with the fold. | `ShardOwnershipAdmission` |
+| `CommittedBatchSeen`, `AcknowledgedKept`, `NothingLeftInView` | A committed batch is seen whole and is kept, and no other shard shows the key, whatever moves its slot meanwhile. | `ShardOwnershipAdmission` |
+| `MoveEnds`, `BatchEnds` | A split or a fold ends, and so does an atomic write on a key it moves. | `ShardOwnershipAdmission` |
 
 Every property has a mutation that breaks it: the full-bound clean control
 holds and the targeted mutant fails. If the mutant cfg differs, the clean source
@@ -116,7 +126,7 @@ TypeOK plus the named target; separate base/variant runs check their full cfgs.
 A declared deadlock override adds a deadlock-on mutant control. See the
 [controlled-experiment format](../../spec/atomic-commit/mutations/README.md#each-mutation-is-a-controlled-experiment-not-a-red-run).
 Every action in
-each module is perturbed by at least one mutation. All seven run in CI through
+each module is perturbed by at least one mutation. All eight run in CI through
 `TlcModelCheckTests`.
 
 ## Defects the coverage found

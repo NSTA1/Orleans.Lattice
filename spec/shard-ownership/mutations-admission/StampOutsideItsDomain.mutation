@@ -1,0 +1,12 @@
+# Pairs with TypeOK. It shows that stamps are checked against their domain.
+MODULE: StampOutsideItsDomain
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a later write gets a stamp outside its domain
+PERTURBS: Later
+
+--- FIND
+LET v == [at |-> 6, live
+--- REPLACE
+LET v == [at |-> 8, live
+--- END

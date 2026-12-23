@@ -1,0 +1,13 @@
+# Pairs with RunningFoldAccepts. The number it then sends is not the one the survivor has stored.
+MODULE: NumberComesBackWrong
+TARGET: RunningFoldAccepts
+CLASS: Invariant
+SUMMARY: a donor that comes back from an older build counts a new fold
+PERTURBS: DonorBuildChanges
+
+--- FIND
+    /\ UNCHANGED <<place, fold, phase, kind, src, dst, moves,
+--- REPLACE
+    /\ moves' = IF moves < MaxMoves THEN moves + 1 ELSE moves
+    /\ UNCHANGED <<place, fold, phase, kind, src, dst,
+--- END

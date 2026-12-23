@@ -1,0 +1,14 @@
+# Pairs with CommittedBatchSeen. Only the donor forwards, so the donor never sees this prepare.
+MODULE: StaleRouterPassesTheGate
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: a shard takes a prepare that a stale router sends into an admitted slot
+PERTURBS: Prepare
+
+--- FIND
+    /\ Gate(s, 0)
+    /\ pend'
+--- REPLACE
+    /\ Gate(s, adm[s])
+    /\ pend'
+--- END

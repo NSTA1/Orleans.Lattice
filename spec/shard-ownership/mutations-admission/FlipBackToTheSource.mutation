@@ -1,0 +1,12 @@
+# Pairs with MoveEnds.
+MODULE: FlipBackToTheSource
+TARGET: MoveEnds
+CLASS: Temporal
+SUMMARY: the map change does not end the phase
+PERTURBS: Flip
+
+--- FIND
+    /\ phase' = "flipped"
+--- REPLACE
+    /\ phase' = "reclaimed"
+--- END

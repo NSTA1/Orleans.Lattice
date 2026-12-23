@@ -1,0 +1,20 @@
+# Pairs with CommittedBatchSeen. No admission is asked for, neither before the prepare is stored nor
+# after. One that arrives when the slot has moved on to a third shard stays behind.
+# Without the check before it is stored, the check after it still keeps the batch whole.
+MODULE: SealedShardTakesAnyForward
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: a shard takes every forwarded prepare into a sealed slot, and keeps it
+
+--- FIND
+Gate(s, op) == ~Frozen(s) /\ (sealed[s] = 0 \/ (op # 0 /\ adm[s] = op /\ Stamped))
+--- REPLACE
+\* MUTATION: no admission is asked for.
+Gate(s, op) == ~Frozen(s) /\ (sealed[s] = 0 \/ (op # 0 /\ Stamped))
+--- END
+
+--- FIND
+           on == IF msg.op # 0 /\ adm[s] = msg.op /\ Stamped THEN 0 ELSE Given(s)
+--- REPLACE
+           on == IF msg.op # 0 /\ Stamped THEN 0 ELSE Given(s)
+--- END
