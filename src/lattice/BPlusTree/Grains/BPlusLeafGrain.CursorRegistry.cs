@@ -1280,12 +1280,18 @@ internal sealed partial class BPlusLeafGrain
     /// projection rebuild has emptied (issue #6961): the pin store keeps the
     /// maximum, so an empty release published on its way out would lift the block
     /// of a leaf whose rows only the log holds, before the next activation has
-    /// replayed them.
+    /// replayed them. A partition this leaf still owes a read above an open append
+    /// (<see cref="OwesReadAboveGap(int)"/>, issue #6979) is treated the same way.
     /// </summary>
     private bool[] WithUnreplayedPartitionsLive(bool[] partitionsWithLiveData)
     {
         if (IsReplayLatched)
         {
+            for (var p = 0; p < partitionsWithLiveData.Length; p++)
+            {
+                partitionsWithLiveData[p] |= OwesReadAboveGap(p);
+            }
+
             return partitionsWithLiveData;
         }
 
@@ -1346,8 +1352,9 @@ internal sealed partial class BPlusLeafGrain
     private bool[]? _partitionWalKnownNonEmpty;
 
     /// <summary>
-    /// Resolves which WAL partitions are <b>empty</b> (head offset <c>0</c>,
-    /// i.e. no entry was ever appended) among those that would otherwise
+    /// Resolves which WAL partitions are <b>empty</b> (next offset <c>0</c>,
+    /// i.e. no entry was ever appended; a readable head of <c>0</c> alone may hide
+    /// records stored behind a first append that is still open, issue #6979) among those that would otherwise
     /// publish a permanent block pin, or <c>null</c> when no partition is in
     /// that state and the probe can be skipped entirely.
     /// <para>
@@ -1399,6 +1406,13 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             heads = await CaptureWalHeadsByPartitionAsync(treeId);
+            for (var p = 0; p < heads.Length; p++)
+            {
+                if (heads[p] == 0)
+                {
+                    heads[p] = await grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{p}").GetNextSequenceAsync(CancellationToken.None);
+                }
+            }
         }
         catch (Exception)
         {

@@ -54,6 +54,7 @@ public partial class BPlusLeafGrainTests
         internal FakePersistentState<LeafNodeState> State { get; private set; } = null!;
         internal BPlusLeafGrain Grain { get; private set; } = null!;
         internal IBPlusLeafGrain Sibling { get; } = CreateSibling();
+        internal ILeafCursorReporter Reporter { get; } = Substitute.For<ILeafCursorReporter>();
         internal LeafSnapshotBlob? Stored { get; set; }
         internal long MaxLeafBytes { get; init; }
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
@@ -141,11 +142,15 @@ public partial class BPlusLeafGrainTests
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(Sibling);
             Cuts?.Configure(factory);
             for (var p = 0; p < Wal.Length; p++)
+            {
                 factory.GetGrain<ILeafReplayCoordinatorGrain>($"{MaterialiserTreeId}/{p}").Returns(Wal[p].Coordinator);
+                if (Wal[p].ServesCut)
+                    factory.GetGrain<IWalShardGrain>($"{MaterialiserTreeId}/{p}").Returns(Wal[p].Shard);
+            }
 
             var services = new ServiceCollection();
             services.AddSingleton(Substitute.For<ICommitLogReader>());
-            services.AddSingleton(Substitute.For<ILeafCursorReporter>());
+            services.AddSingleton(Reporter);
             Cuts?.Register(services);
             if (WritesLog)
                 services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets));

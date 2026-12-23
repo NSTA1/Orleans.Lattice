@@ -13,10 +13,17 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// of every donor close the reader carried, never below the unattributed floor.
 /// </param>
 /// <param name="UnstampedWatermark">The unstamped high for the reader's key range: the floor, and every tabled unstamped record it owns (#5851, K1-K6).</param>
+/// <param name="HighestStored">
+/// The highest offset stored and acknowledged, -1 for none (issue #6979). It passes
+/// <paramref name="Head"/> while an earlier append is still open: an opening leaf reads the
+/// records between the two, and its read position stays below the head.
+/// <see langword="null"/> from a silo running an earlier build.
+/// </param>
 [GenerateSerializer]
 [Immutable]
 [Alias(TypeAliases.WalSplitCut)]
 internal readonly record struct WalSplitCut(
     [property: Id(0)] long Head,
     [property: Id(1)] long ForeignHigh,
-    [property: Id(2)] long UnstampedWatermark);
+    [property: Id(2)] long UnstampedWatermark,
+    [property: Id(3)] long? HighestStored = null);

@@ -5957,7 +5957,7 @@ internal sealed partial class BPlusLeafGrain
         // partitions still cannot drain in pass 1. Removing it needs a durable
         // record of unresolved deferred work so a resumed replay need not
         // re-read it; see issue #2089.
-        List<(int Partition, long? ProbedHead)> sweep;
+        List<(int Partition, long? ProbedHead, WalSplitCut Cut)> sweep;
         if (prepared is { } preparedPass)
         {
             // #6166: taken before the permit queue; see PrepareWarmActivationReplayAsync.
@@ -5968,7 +5968,7 @@ internal sealed partial class BPlusLeafGrain
         else
         {
             sweep = await BuildPassOneSweepOrderAsync(
-                treeId, partitionCount, checkpointOverride, readCap, cancellationToken);
+                treeId, partitionCount, checkpointOverride, readCap, activationCut != ActivationCut.None, cancellationToken);
             census?.Lap(ActivationReplayCensus.Phase.Sweep);
 
             // Issue #6166. A warm activation first passes, by the consistent cut, the span
@@ -6015,7 +6015,7 @@ internal sealed partial class BPlusLeafGrain
         RestoreUnresolvedReplayWork(
             projection, partitionCount, checkpointOverride, deferredTerminals);
 
-        foreach (var (partition, probedHead) in sweep)
+        foreach (var (partition, probedHead, sweptCut) in sweep)
         {
             // Per-partition checkpoint: a leaf whose persisted state
             // pre-dates the per-partition slot falls back to the
@@ -6280,6 +6280,18 @@ internal sealed partial class BPlusLeafGrain
                 census?.Lap(ActivationReplayCensus.Phase.ShardMap);
             }
 
+            // Issue #6979: a single-partition tree's sweep probes no head, and a faulted probe
+            // leaves none, so an opening leaf takes its cut here, where ReplayPartitionAsync
+            // would have probed the head.
+            var replayCut = sweptCut;
+            if (partitionHead is null && !isDrive)
+            {
+                ThrowIfReplayCoordinatorWithdrawn();
+                replayCut = await ReplaySliceReader.AwaitProviderReadAsync(
+                    ProbeReplayHeadAsync(treeId, partition, atActivation: true, cancellationToken), cancellationToken);
+                partitionHead = replayCut.Head;
+            }
+
             var partitionCallStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
             var (advanced, maxScanned) = await ReplayPartitionAsync(treeId, partition, checkpoint, projection, deferredTerminals, deferredOffsets, partitionsAbsorbed == partitionCount - 1, replayOwnership ?? default, resolvedOptions.WalReplayMaxRecordsPerTurn,             resolvedOptions.MaxDurableUnresolvedReplayWork, partitionHead, resolvedOptions.MaxLeafReplayEntries, readCap, cancellationToken);
             census?.AddStep(ActivationReplayCensus.Step.PartitionCall, partitionCallStarted);
@@ -6289,6 +6301,20 @@ internal sealed partial class BPlusLeafGrain
             if (maxScanned > perPartitionMaxScanned[partition])
                 perPartitionMaxScanned[partition] = maxScanned;
             census?.AddRead(maxScanned - checkpoint);
+
+            // Issue #6979. Inside the sweep, so that the partition absorbed last still finds
+            // every other partition's prepares and range-delete targets when it drains in
+            // place. A capped pass is followed by one to the head, which does this instead.
+            if (!isDrive && !readCap.IsSet)
+            {
+                NoteReadOwedAboveGap(partition, partitionCount, replayCut);
+                if (replayCut.HighestStored > perPartitionMaxScanned[partition])
+                {
+                    replayOwnership ??= LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
+                    await ReplaySettledAboveGapAsync(
+                        treeId, partition, perPartitionMaxScanned[partition] + 1, replayCut, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken);
+                }
+            }
 
             // The warm-cache proof needs this partition's window read whole, and
             // a filtered replay (issue #3565) cannot show that by density: its
@@ -8445,11 +8471,11 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>The sweep's head probes, issued together; per activation, reused, cleared after each sweep (#6166), and held by one sweep at a time (#6872).</summary>
-    private Task<long>[]? _sweepHeadProbes;
+    private Task<WalSplitCut>[]? _sweepHeadProbes;
 
     /// <summary>Test hook: runs <see cref="BuildPassOneSweepOrderAsync"/> directly.</summary>
-    internal Task<List<(int Partition, long? ProbedHead)>> BuildPassOneSweepOrderForTestAsync(string treeId, int partitionCount) =>
-        BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, default, CancellationToken.None);
+    internal Task<List<(int Partition, long? ProbedHead, WalSplitCut Cut)>> BuildPassOneSweepOrderForTestAsync(string treeId, int partitionCount) =>
+        BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, default, atActivation: false, CancellationToken.None);
 
     /// <summary>
     /// Builds the order in which pass 1 absorbs the WAL partitions, together
@@ -8480,24 +8506,25 @@ internal sealed partial class BPlusLeafGrain
     /// comparable backlog. See the comment on the sentinel test below.
     /// </para>
     /// </summary>
-    private async Task<List<(int Partition, long? ProbedHead)>> BuildPassOneSweepOrderAsync(
+    private async Task<List<(int Partition, long? ProbedHead, WalSplitCut Cut)>> BuildPassOneSweepOrderAsync(
         string treeId,
         int partitionCount,
         long? checkpointOverride,
         ReplayReadCap readCap,
+        bool atActivation,
         CancellationToken cancellationToken)
     {
-        var order = new List<(int Partition, long? ProbedHead)>(partitionCount);
+        var order = new List<(int Partition, long? ProbedHead, WalSplitCut Cut)>(partitionCount);
 
         // A single-partition tree is drain-eligible throughout; there is
         // nothing to order and no reason to spend a probe.
         if (partitionCount <= 1)
         {
-            order.Add((0, null));
+            order.Add((0, null, default));
             return order;
         }
 
-        var heads = new long[partitionCount];
+        var cuts = new WalSplitCut[partitionCount];
         var probed = new bool[partitionCount];
         List<int>? unprobed = null;
         Exception? firstProbeFault = null;
@@ -8512,7 +8539,7 @@ internal sealed partial class BPlusLeafGrain
         var probes = _sweepHeadProbes;
         _sweepHeadProbes = null;
         if (probes is null || probes.Length != partitionCount)
-            probes = new Task<long>[partitionCount];
+            probes = new Task<WalSplitCut>[partitionCount];
 
         var awaited = 0;
         try
@@ -8529,12 +8556,11 @@ internal sealed partial class BPlusLeafGrain
 
                 try
                 {
-                    probes[p] = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{p}")
-                        .GetHeadOffsetAsync(cancellationToken);
+                    probes[p] = ProbeReplayHeadAsync(treeId, p, atActivation, cancellationToken);
                 }
                 catch (Exception ex)
                 {
-                    probes[p] = Task.FromException<long>(ex);
+                    probes[p] = Task.FromException<WalSplitCut>(ex);
                 }
             }
 
@@ -8546,7 +8572,7 @@ internal sealed partial class BPlusLeafGrain
 
                 try
                 {
-                    heads[p] = await ReplaySliceReader.AwaitProviderReadAsync(probes[p], cancellationToken);
+                    cuts[p] = await ReplaySliceReader.AwaitProviderReadAsync(probes[p], cancellationToken);
                     probed[p] = true;
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -8591,7 +8617,7 @@ internal sealed partial class BPlusLeafGrain
                     context.GrainId);
         }
 
-        OrderPassOneSweep(order, heads, probed, checkpointOverride);
+        OrderPassOneSweep(order, cuts, probed, checkpointOverride);
         return order;
     }
 
@@ -8599,25 +8625,20 @@ internal sealed partial class BPlusLeafGrain
     /// The pass-one sweep order from heads already read - a warm activation's consistent cut
     /// reads every partition's readable head, so its sweep needs no probes of its own (#6166).
     /// </summary>
-    private List<(int Partition, long? ProbedHead)> PassOneSweepFromCut(WalSplitCut[] cut)
+    private List<(int Partition, long? ProbedHead, WalSplitCut Cut)> PassOneSweepFromCut(WalSplitCut[] cut)
     {
-        var heads = new long[cut.Length];
         var probed = new bool[cut.Length];
-        for (var p = 0; p < cut.Length; p++)
-        {
-            heads[p] = cut[p].Head;
-            probed[p] = true;
-        }
+        Array.Fill(probed, true);
 
-        var order = new List<(int Partition, long? ProbedHead)>(cut.Length);
-        OrderPassOneSweep(order, heads, probed, checkpointOverride: null);
+        var order = new List<(int Partition, long? ProbedHead, WalSplitCut Cut)>(cut.Length);
+        OrderPassOneSweep(order, cut, probed, checkpointOverride: null);
         return order;
     }
 
     /// <summary>Appends every partition to <paramref name="order"/>, ranked as <see cref="BuildPassOneSweepOrderAsync"/> ranks them.</summary>
-    private void OrderPassOneSweep(List<(int Partition, long? ProbedHead)> order, long[] heads, bool[] probed, long? checkpointOverride)
+    private void OrderPassOneSweep(List<(int Partition, long? ProbedHead, WalSplitCut Cut)> order, WalSplitCut[] cuts, bool[] probed, long? checkpointOverride)
     {
-        var partitionCount = heads.Length;
+        var partitionCount = cuts.Length;
         var backlogs = new long[partitionCount];
         var comparable = new bool[partitionCount];
         for (var p = 0; p < partitionCount; p++)
@@ -8644,7 +8665,7 @@ internal sealed partial class BPlusLeafGrain
             // This is about COMPARABILITY, not about the sentinel being
             // unrankable in itself - see the all-sentinel case below.
             comparable[p] = checkpoint >= 0;
-            backlogs[p] = comparable[p] && heads[p] > checkpoint ? heads[p] - checkpoint : 0L;
+            backlogs[p] = comparable[p] && cuts[p].Head > checkpoint ? cuts[p].Head - checkpoint : 0L;
         }
 
         // ALL-SENTINEL CASE. When no partition holds a real checkpoint, every
@@ -8672,7 +8693,7 @@ internal sealed partial class BPlusLeafGrain
                 if (!probed[p])
                     continue;
                 comparable[p] = true;
-                backlogs[p] = heads[p];
+                backlogs[p] = cuts[p].Head;
             }
         }
 
@@ -8697,7 +8718,7 @@ internal sealed partial class BPlusLeafGrain
         });
 
         foreach (var p in indices)
-            order.Add((p, probed[p] ? heads[p] : null));
+            order.Add((p, probed[p] ? cuts[p].Head : null, cuts[p]));
     }
 
     /// <summary>
@@ -9200,10 +9221,7 @@ internal sealed partial class BPlusLeafGrain
                 // broaden admission to the live span alone: filtered-out records
                 // may carry routing metadata only. No await separates this check
                 // from the key-scoped projection apply below.
-                if (replayOwnership.ShouldApply(entry.Mutation)
-                    && (entry.Mutation.Kind is not (MutationKind.Set or MutationKind.Delete or MutationKind.Tombstone)
-                        || DeclaresKey(entry.Mutation.Key))
-                    && !replayOwnership.IsDisjointRangeDelete(entry.Mutation))
+                if (OwnsReplayedRecord(replayOwnership, entry.Mutation))
                 {
                     // This entry is this leaf's own work: it either goes
                     // through ILeafProjection.Apply now, or is deferred to

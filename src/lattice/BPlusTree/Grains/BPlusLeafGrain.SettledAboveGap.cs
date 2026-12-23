@@ -1,0 +1,246 @@
+using Microsoft.Extensions.Logging;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// What an opening leaf reads above an append that is still open (issue #6979).
+/// <para>
+/// The log acknowledges each append on its own, but shows a reader only the offsets below
+/// the oldest append still open or given up on. Replaying to that readable head alone, a
+/// leaf that restarts behind a slow append opens without its own acknowledged writes above
+/// it: it serves them as absent, lets a conditional write overwrite them, and brings
+/// acknowledged deletes back. So the leaf also applies the settled records above the head.
+/// </para>
+/// <para>
+/// <b>It reads past the gap and never moves past it.</b> No checkpoint, pin or division
+/// position covers what is read here, because the open append can still land below it; the
+/// next replay reads the same records again, as one reads a leaf's own live writes again.
+/// The leaf waits for nothing, so an append whose outcome is never known cannot keep it shut.
+/// </para>
+/// </summary>
+internal sealed partial class BPlusLeafGrain
+{
+    /// <summary>
+    /// Per partition, the highest offset that may still hold a record of this leaf and lay at
+    /// or above the readable head when it opened, or -1. The append at it may be stored, and
+    /// acknowledged to a caller of the previous activation, after this one has opened.
+    /// </summary>
+    private long[]? _readOwedAboveGap;
+
+    /// <summary>Whether <paramref name="partition"/>'s checkpoint is still below a record the leaf may own above the head it opened at.</summary>
+    private bool OwesReadAboveGap(int partition) =>
+        _readOwedAboveGap is { } owed
+        && partition < owed.Length
+        && owed[partition] > GetCurrentCheckpointForPartition(partition);
+
+    private bool OwesReadAboveGap()
+    {
+        for (var p = 0; p < (_readOwedAboveGap?.Length ?? 0); p++)
+        {
+            if (OwesReadAboveGap(p))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void NoteReadOwedAboveGap(int partition, int partitionCount, in WalSplitCut cut)
+    {
+        var high = Math.Max(cut.ForeignHigh, cut.UnstampedWatermark);
+        var owed = cut.HighestStored is not null && high >= cut.Head ? high : -1;
+        if (owed < 0 && _readOwedAboveGap is null)
+        {
+            return;
+        }
+
+        if (_readOwedAboveGap is not { } all || all.Length != partitionCount)
+        {
+            _readOwedAboveGap = all = new long[partitionCount];
+            Array.Fill(all, -1);
+        }
+
+        all[partition] = owed;
+    }
+
+    /// <summary>
+    /// The head of <paramref name="partition"/>, with its cut when an opening leaf asks: one
+    /// call either way. Where the cut is not available, only the head is set.
+    /// </summary>
+    private async Task<WalSplitCut> ProbeReplayHeadAsync(string treeId, int partition, bool atActivation, CancellationToken cancellationToken)
+    {
+        var coordinator = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{partition}");
+        if (atActivation && context.GrainId.TryGetGuidKey(out var leafId, out _))
+        {
+            var reader = _appendFence is { } fence && fence.TryGetCutReader(out var stamped)
+                ? stamped with { Activation = Guid.Empty }
+                : WalAppendStamp.ForLeaf(leafId, 0);
+            try
+            {
+                var cut = await coordinator.GetReplayCutAsync(
+                    reader, state.State.LowKeyInclusive, state.State.HighKeyExclusive, cancellationToken);
+                if (cut != default)
+                {
+                    return cut;
+                }
+            }
+            catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+            {
+                // The coordinator runs on a silo of an earlier build.
+            }
+        }
+
+        return new WalSplitCut(await coordinator.GetHeadOffsetAsync(cancellationToken), -1, -1);
+    }
+
+    /// <summary>
+    /// Whether a replay under <paramref name="ownership"/> applies <paramref name="mutation"/>:
+    /// the captured ownership, narrowed to the span the leaf declares now.
+    /// </summary>
+    private bool OwnsReplayedRecord(in LeafReplayOwnership ownership, in LatticeMutation mutation) =>
+        ownership.ShouldApply(mutation)
+        && (mutation.Kind is not (MutationKind.Set or MutationKind.Delete or MutationKind.Tombstone)
+            || DeclaresKey(mutation.Key))
+        && !ownership.IsDisjointRangeDelete(mutation);
+
+    /// <summary>
+    /// Applies the settled records this leaf owns from <paramref name="fromInclusive"/> to the
+    /// cut's highest stored offset. Commits, aborts and range deletes join pass 2, as the
+    /// replay's own do. Read page by page at the replay's width, under its memory pressure
+    /// narrowing, read deadline and turn budget.
+    /// </summary>
+    private async Task ReplaySettledAboveGapAsync(
+        string treeId,
+        int partition,
+        long fromInclusive,
+        WalSplitCut cut,
+        LeafReplayOwnership ownership,
+        List<DeferredTerminal> deferredTerminals,
+        ResolvedLatticeOptions options,
+        CancellationToken cancellationToken)
+    {
+        var through = cut.HighestStored.GetValueOrDefault(-1);
+        var shard = grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{partition}");
+        var reader = new ReplaySliceReader(
+            grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{partition}"),
+            MetricTreeId,
+            partition,
+            options.WalReplaySliceBudget,
+            ownership.Filter,
+            ReplayReaderId,
+            ResolveDriveSliceReadDeadline(),
+            ownership.StampedShard,
+            StoragePressureRecorder.ForObservedWalPartition(context.ActivationServices, treeId, partition));
+        var applied = 0;
+        var sinceYield = 0;
+        for (var next = fromInclusive; next <= through;)
+        {
+            var page = await reader.ReadSettledPageAsync(shard, next, through, onNarrowed: null, cancellationToken);
+            NoteReplayHolderProgress();
+            foreach (var entry in page.Entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var mutation = WalRecordConverter.FromWalRecord(entry.Entry);
+                if (OwnsReplayedRecord(ownership, mutation))
+                {
+                    applied++;
+                    _replayEntriesAppliedThisActivation++;
+                    if (mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort or MutationKind.DeleteRange)
+                    {
+                        deferredTerminals.Add(new DeferredTerminal(partition, entry.Sequence, mutation));
+                    }
+                    else
+                    {
+                        using (LatticeApplyOffsetContext.BeginScope(partition, entry.Sequence))
+                        {
+                            await ApplyReplayMutationAsync(mutation);
+                        }
+
+                        // Not the row's ledger, which would let the checkpoint pass it.
+                        if (mutation.IsPrepared && _pendingTx?.ContainsKey(mutation.TransactionId) == true)
+                        {
+                            NotePrepareRecord(partition, entry.Sequence, mutation);
+                        }
+                    }
+                }
+
+                if (options.WalReplayMaxRecordsPerTurn > 0 && ++sinceYield >= options.WalReplayMaxRecordsPerTurn)
+                {
+                    sinceYield = 0;
+                    await Task.Yield();
+                }
+            }
+
+            if (page.NextSequence <= next)
+            {
+                throw new InvalidOperationException(
+                    $"WAL partition {partition} of tree '{treeId}' returned a page that does not pass offset {next}.");
+            }
+
+            next = page.NextSequence;
+        }
+
+        if (applied > 0)
+        {
+            ResolveLogger()?.LogInformation(
+                "Leaf {LeafId} of tree {TreeId} opened behind an append still open on WAL partition {Partition}: it applied {Applied} of its records stored between the readable head {Head} and offset {Stored}, and its checkpoint stays below the head (issue #6979).",
+                context.GrainId,
+                MetricTreeId,
+                partition,
+                applied,
+                cut.Head,
+                through);
+        }
+    }
+
+    /// <summary>
+    /// Drives a partition the leaf owes a read above the head it opened at, once that head has
+    /// moved (issue #6979). The stall check skips a partition with no row and no checkpoint,
+    /// which is what a leaf holds when the late record is the first it owns there, and its fast
+    /// tick makes no call; so while a read is owed, every tick probes that head.
+    /// </summary>
+    /// <returns>Whether a drive was dispatched.</returns>
+    private async Task<bool> TryDriveReadOwedAboveGapAsync(CancellationToken cancellationToken)
+    {
+        if (state.State.TreeId is not { Length: > 0 } treeId
+            || (await GetOptionsAsync()) is not { LeafSnapshotMaxCoverageLagSeconds: > 0 } options
+            || QueuedReplayPermitWaiters > 0)
+        {
+            return false;
+        }
+
+        for (var p = 0; p < _readOwedAboveGap?.Length; p++)
+        {
+            if (!OwesReadAboveGap(p))
+            {
+                continue;
+            }
+
+            if (IsReplayCoordinatorWithdrawn())
+            {
+                return false;
+            }
+
+            long head;
+            try
+            {
+                head = await grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{p}").GetHeadOffsetAsync(cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                ObserveReplayCoordinatorFault(ex);
+                throw;
+            }
+
+            if (head - 1 > GetCurrentCheckpointForPartition(p))
+            {
+                ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckCheckpointStalled);
+                await DispatchTimerDriveAsync(Math.Max(1, options.WalPartitions), StalledDriveArm, cutFirst: true);
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

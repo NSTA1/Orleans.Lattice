@@ -520,7 +520,7 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="census">The activation's census scratch; <see langword="null"/> unless the diagnostic is enabled.</param>
     /// <returns>Whether the cut stamped any partition, and the cap the replay reads under.</returns>
     private async Task<(bool Advanced, ReplayReadCap ReadCap)> TryAdvanceActivationFromCutAsync(
-        List<(int Partition, long? ProbedHead)> sweep,
+        List<(int Partition, long? ProbedHead, WalSplitCut Cut)> sweep,
         int partitions,
         int sliceBudget,
         bool allowCatchUp,
@@ -533,7 +533,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         long backlog = 0;
-        foreach (var (partition, probedHead) in sweep)
+        foreach (var (partition, probedHead, _) in sweep)
         {
             var checkpoint = GetCurrentCheckpointForPartition(partition);
             if (probedHead is { } head && checkpoint >= 0 && head - 1 > checkpoint)
@@ -570,7 +570,7 @@ internal sealed partial class BPlusLeafGrain
     private bool _cutHeadsRead;
 
     /// <summary>Test seam: <see cref="TryTakeActivationCutFirstAsync"/> with no census.</summary>
-    internal async Task<(List<(int Partition, long? ProbedHead)> Sweep, bool Advanced)?> TryTakeActivationCutFirstForTestAsync(int partitions, int sliceBudget) =>
+    internal async Task<(List<(int Partition, long? ProbedHead, WalSplitCut Cut)> Sweep, bool Advanced)?> TryTakeActivationCutFirstForTestAsync(int partitions, int sliceBudget) =>
         await TryTakeActivationCutFirstAsync(partitions, sliceBudget, census: null) is { } taken ? (taken.Sweep, taken.Advanced) : null;
 
     /// <summary>
@@ -584,7 +584,7 @@ internal sealed partial class BPlusLeafGrain
     /// The sweep, whether the cut stamped any partition and the cap the replay reads under, or
     /// <see langword="null"/> when no cut was read, in which case the caller probes as before.
     /// </returns>
-    private async Task<(List<(int Partition, long? ProbedHead)> Sweep, bool Advanced, ReplayReadCap ReadCap)?> TryTakeActivationCutFirstAsync(
+    private async Task<(List<(int Partition, long? ProbedHead, WalSplitCut Cut)> Sweep, bool Advanced, ReplayReadCap ReadCap)?> TryTakeActivationCutFirstAsync(
         int partitions, int sliceBudget, ActivationReplayCensus? census)
     {
         ResolveCommitLogWriter();

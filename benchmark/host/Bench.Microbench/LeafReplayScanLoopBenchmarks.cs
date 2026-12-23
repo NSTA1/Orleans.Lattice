@@ -147,6 +147,13 @@ public class LeafReplayScanLoopBenchmarks
         public Task<long> GetHeadOffsetAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult((long)_entryCount);
 
+        public Task<WalSplitCut> GetReplayCutAsync(
+            WalAppendStamp reader,
+            string? lowInclusive,
+            string? highExclusive,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new WalSplitCut(_entryCount, -1, -1, _entryCount - 1));
+
         public Task<long> GetTailOffsetAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(0L);
         public Task DeclareReplayDemandAsync(string reader, long nextExclusive) => Task.CompletedTask;

@@ -11,7 +11,7 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="ReadCap">The cap the first pass reads under.</param>
     /// <param name="Census">The activation's census scratch; <see langword="null"/> unless the diagnostic is enabled.</param>
     private readonly record struct PreparedActivationReplay(
-        List<(int Partition, long? ProbedHead)> Sweep,
+        List<(int Partition, long? ProbedHead, WalSplitCut Cut)> Sweep,
         bool Advanced,
         ReplayReadCap ReadCap,
         ActivationReplayCensus? Census);
@@ -56,7 +56,7 @@ internal sealed partial class BPlusLeafGrain
             census?.Lap(ActivationReplayCensus.Phase.Sweep);
             if (partitionCount > 1)
             {
-                (List<(int Partition, long? ProbedHead)> Sweep, bool Advanced, ReplayReadCap ReadCap)? cutFirst;
+                (List<(int Partition, long? ProbedHead, WalSplitCut Cut)> Sweep, bool Advanced, ReplayReadCap ReadCap)? cutFirst;
                 using (AwaitDiagnostics.Begin("leaf.replay.prepare.cut", context.GrainId))
                 {
                     cutFirst = await TryTakeActivationCutFirstAsync(partitionCount, options.WalReplaySliceBudget, census);
@@ -67,12 +67,12 @@ internal sealed partial class BPlusLeafGrain
                     return new PreparedActivationReplay(taken.Sweep, taken.Advanced, taken.ReadCap, census);
 
                 // No cut was read, so nothing was stamped: probe the heads as before.
-                var probedSweep = await BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, default, cancellationToken);
+                var probedSweep = await BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, default, atActivation: true, cancellationToken);
                 census?.Lap(ActivationReplayCensus.Phase.Sweep);
                 return new PreparedActivationReplay(probedSweep, false, default, census);
             }
 
-            var sweep = await BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, default, cancellationToken);
+            var sweep = await BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, default, atActivation: true, cancellationToken);
             census?.Lap(ActivationReplayCensus.Phase.Sweep);
 
             bool advanced;

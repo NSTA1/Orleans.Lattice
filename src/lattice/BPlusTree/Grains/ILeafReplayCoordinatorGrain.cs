@@ -81,6 +81,20 @@ internal interface ILeafReplayCoordinatorGrain : IGrainWithStringKey
     Task<long> GetHeadOffsetAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// <see cref="GetHeadOffsetAsync"/> for an opening leaf: the partition's cut for
+    /// <paramref name="reader"/> (<see cref="IWalShardGrain.GetSplitCutAsync"/>), whose head is
+    /// the same head, read in one turn of the log shard with the highest stored offset (issue
+    /// #6979). Where the log has no such cut, only the head is set. A silo running an earlier
+    /// build does not have it; the leaf then reads the head alone, as before.
+    /// </summary>
+    [AlwaysInterleave]
+    Task<WalSplitCut> GetReplayCutAsync(
+        WalAppendStamp reader,
+        string? lowInclusive,
+        string? highExclusive,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Returns the current tail offset of the per-shard write-ahead log -
     /// i.e. the offset of the oldest entry still readable. Equals the head
     /// when the log is empty or has never been trimmed.
