@@ -77,9 +77,13 @@ internal sealed class LeafCacheGrain(
     ///   <item><b>Split prune</b>: removes the keys at or above the leaf's
     ///   published split key, which the division hands to the new sibling. The
     ///   key is published when the division starts and reads are routed here
-    ///   until it is linked, so a miss at or above <see cref="_splitKey"/> is
-    ///   delegated to the leaf, which knows where the row is (issue
-    ///   #6951).</item>
+    ///   until it is linked, so a miss at or above it is delegated to the leaf,
+    ///   which knows where the row is (issue #6951).</item>
+    ///   <item><b>Keys past the leaf's range</b>: while an internal node's division
+    ///   is being linked, a key of its new half is routed to the last leaf the node
+    ///   kept, so a miss at or above the leaf's upper bound is delegated too
+    ///   (issue #6977). Both limits are held as
+    ///   <see cref="_missIsFinalBelow"/>.</item>
     ///   <item><b>Moved-away prune</b>: removes only keys in a sealed slot, which
     ///   the read paths reject with <see cref="StaleShardRoutingException"/>
     ///   before ever reaching the miss.</item>
@@ -97,15 +101,18 @@ internal sealed class LeafCacheGrain(
     /// </summary>
     private readonly LeafPayloadCache _cache = new();
 
-    /// <summary>The primary leaf's published split key as of the last refresh.</summary>
-    private string? _splitKey;
+    /// <summary>
+    /// The lower of the primary leaf's published split key and its upper bound, as of the
+    /// last refresh; <see langword="null"/> when it had neither.
+    /// </summary>
+    private string? _missIsFinalBelow;
 
     /// <summary>
-    /// Whether a key with no row here may have been handed to the leaf's new sibling, so
-    /// that only the leaf can say whether it exists.
+    /// Whether a key with no row here may be on another leaf, so that only the primary leaf
+    /// can say whether it exists.
     /// </summary>
-    private bool MayHaveBeenSplitOff(string key) =>
-        _splitKey is { } splitKey && string.CompareOrdinal(key, splitKey) >= 0;
+    private bool MayBeOnAnotherLeaf(string key) =>
+        _missIsFinalBelow is { } bound && string.CompareOrdinal(key, bound) >= 0;
 
 #if LATTICE_DIAG
     /// <summary>
@@ -308,8 +315,8 @@ internal sealed class LeafCacheGrain(
         // keys. Without this branch the read below would return the null
         // payload as a false miss.
         var payloadEvicted = live && cached.Value is null;
-        var splitOff = !found && MayHaveBeenSplitOff(key);
-        if (_pendingKeys.Contains(key) || (live && cached.IsMigrated) || payloadEvicted || splitOff)
+        var elsewhere = !found && MayBeOnAnotherLeaf(key);
+        if (_pendingKeys.Contains(key) || (live && cached.IsMigrated) || payloadEvicted || elsewhere)
         {
 #if LATTICE_DIAG
             DiagSink.Write($"[DIAG cache-delegate-get] silo={DiagSiloTag} cache-gid={context.GrainId} primary={PrimaryLeafId} key={key} reason={(_pendingKeys.Contains(key) ? "pending" : cached.IsMigrated ? "migrated" : "evicted")}");
@@ -317,7 +324,7 @@ internal sealed class LeafCacheGrain(
             // A pure payload-eviction miss (not pending, not migrated) is a
             // capacity-driven miss - record it so the eviction budget's cost
             // is visible on the existing cache-miss instrument.
-            if ((payloadEvicted && !_pendingKeys.Contains(key) && !cached.IsMigrated) || splitOff)
+            if ((payloadEvicted && !_pendingKeys.Contains(key) && !cached.IsMigrated) || elsewhere)
                 LatticeMetrics.CacheMisses.Add(1, CacheTreeTag(), CacheTenantTag());
             var leaf = PrimaryLeaf;
             return await leaf.GetAsync(key);
@@ -349,7 +356,7 @@ internal sealed class LeafCacheGrain(
         var hasCached = found
             && !cached.IsTombstone
             && !cached.IsExpired(nowTicks);
-        if (_pendingKeys.Contains(key) || (hasCached && cached.IsMigrated) || (!found && MayHaveBeenSplitOff(key)))
+        if (_pendingKeys.Contains(key) || (hasCached && cached.IsMigrated) || (!found && MayBeOnAnotherLeaf(key)))
         {
             var leaf = PrimaryLeaf;
             return await leaf.ExistsAsync(key);
@@ -429,7 +436,7 @@ internal sealed class LeafCacheGrain(
             }
             else if (!_cache.TryPeek(key, out probe))
             {
-                mustDelegate = MayHaveBeenSplitOff(key);
+                mustDelegate = MayBeOnAnotherLeaf(key);
             }
             else if (!probe.IsTombstone
                 && !probe.IsExpired(nowTicks))
@@ -727,7 +734,10 @@ internal sealed class LeafCacheGrain(
         // now belong to the new sibling (keys >= SplitKey). This is idempotent
         // and safe to apply on every refresh - pruning a key that doesn't
         // exist is a no-operation.
-        _splitKey = delta.SplitKey;
+        _missIsFinalBelow = delta.SplitKey is null
+            || (delta.HighKeyExclusive is not null && string.CompareOrdinal(delta.HighKeyExclusive, delta.SplitKey) < 0)
+                ? delta.HighKeyExclusive
+                : delta.SplitKey;
         if (delta.SplitKey is not null)
         {
             var splitKey = delta.SplitKey;

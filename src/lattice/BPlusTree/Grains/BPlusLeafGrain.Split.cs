@@ -1772,7 +1772,7 @@ internal sealed partial class BPlusLeafGrain
             BumpLocalRevision();
         }
 
-        state.State.HighKeyExclusive = splitKey;
+        SetHighKeyExclusive(splitKey);
         _lastDivided = Stopwatch.GetTimestamp();
         state.State.OldNextSibling = null;
         state.State.SplitInFlight = false;

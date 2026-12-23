@@ -3183,7 +3183,7 @@ internal sealed partial class BPlusLeafGrain(
             var prevLowKey = state.State.LowKeyInclusive;
             var prevHighKey = state.State.HighKeyExclusive;
             state.State.LowKeyInclusive = lowKeyInclusive;
-            state.State.HighKeyExclusive = highKeyExclusive;
+            SetHighKeyExclusive(highKeyExclusive);
             try
             {
                 await PersistAsync();
@@ -3196,7 +3196,7 @@ internal sealed partial class BPlusLeafGrain(
                 // even partially seeded would re-route range scans against
                 // a topology storage never accepted.
                 state.State.LowKeyInclusive = prevLowKey;
-                state.State.HighKeyExclusive = prevHighKey;
+                SetHighKeyExclusive(prevHighKey);
                 throw;
             }
         }
@@ -3382,7 +3382,7 @@ internal sealed partial class BPlusLeafGrain(
             if (narrow || link)
             {
                 if (narrow)
-                    state.State.HighKeyExclusive = highKeyExclusive;
+                    SetHighKeyExclusive(highKeyExclusive);
                 if (link)
                     state.State.NextSibling = nextSibling;
                 try
@@ -3392,7 +3392,7 @@ internal sealed partial class BPlusLeafGrain(
                 catch
                 {
                     // Class B revert, as SetKeyRangeAsync reverts.
-                    state.State.HighKeyExclusive = prevHighKey;
+                    SetHighKeyExclusive(prevHighKey);
                     state.State.NextSibling = prevNext;
                     throw;
                 }
@@ -3632,7 +3632,7 @@ internal sealed partial class BPlusLeafGrain(
             if (state.State.LowKeyInclusive is null)
             {
                 state.State.LowKeyInclusive = init.LowKeyInclusive;
-                state.State.HighKeyExclusive = init.HighKeyExclusive;
+                SetHighKeyExclusive(init.HighKeyExclusive);
                 changed = true;
             }
 
@@ -3732,7 +3732,7 @@ internal sealed partial class BPlusLeafGrain(
                     state.State.TreeId = prevTreeId;
                     state.State.ShardIndex = prevShardIndex;
                     state.State.LowKeyInclusive = prevLowKey;
-                    state.State.HighKeyExclusive = prevHighKey;
+                    SetHighKeyExclusive(prevHighKey);
                     state.State.NextSibling = prevNext;
                     state.State.PrevSibling = prevPrev;
                     state.State.MovedAwaySlots = prevMovedSlots;
