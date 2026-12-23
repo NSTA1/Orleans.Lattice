@@ -290,11 +290,13 @@ public class LatticeOptions
     /// root, which takes a batch write's always and a point write's only while it
     /// has another write in flight. The write is acknowledged at once; the shard
     /// root then has the leaf divide and links the new sibling, exactly as it links
-    /// a division a write returns. Every serial operation on that shard root -
-    /// reads, scans, counts, statistics and every topology change - waits for a
-    /// division the shard root is running, as it waited for a point write that
-    /// divided inline, so no such operation sees that division half-done. It does
-    /// not wait for a batch write that divides inline (#6951). That wait is bounded
+    /// a division a write returns. Every serial operation on that shard root except
+    /// a by-key read - scans, counts, statistics, conditional writes and every
+    /// topology change - waits for a division the shard root is running, as it
+    /// waited for a point write that divided inline, so no such operation sees that
+    /// division half-done. By-key reads run beside it, and the leaf answers them
+    /// correctly (#6958). No operation waits for a batch write that divides inline
+    /// (#6951). The wait is bounded
     /// (issue #6942): the shard root lets a waiting serial operation run between
     /// divisions, and holds only a few divisions at a time.
     /// </para>

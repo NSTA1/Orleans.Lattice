@@ -51,19 +51,21 @@ public sealed class InternalNodeLinkReadWindowIntegrationTests
 
     private static byte[] Value(int i) => Encoding.UTF8.GetBytes($"v{i}");
 
-    private static string TreeName(int attempt) => $"internal-link-{attempt}";
+    private static string TreeName(bool rootDriven, int attempt) => $"internal-link-{(rootDriven ? "root" : "inline")}-{attempt}";
 
     /// <summary>
-    /// The division stays on the batch write that made it, so serial reads run beside its
-    /// link. They still wait when a leaf's own capture has recorded the same link for later,
-    /// which its timing decides, so an attempt in which one waited is repeated on a new tree.
+    /// Serial reads run beside the link when the division stays on the batch write that made
+    /// it, and by-key reads also when the shard root runs it (issue #6958). They still wait
+    /// when a leaf's own capture has recorded the same link for later, which its timing
+    /// decides, so an attempt in which one waited is repeated on a new tree.
     /// </summary>
-    [Test]
-    public async Task Reads_while_an_internal_division_is_being_linked_return_every_acknowledged_key()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Reads_while_an_internal_division_is_being_linked_return_every_acknowledged_key(bool rootDriven)
     {
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
-            if (await EveryReadIsServedAndRightAsync(TreeName(attempt)))
+            if (await EveryReadIsServedAndRightAsync(TreeName(rootDriven, attempt), rootDriven))
             {
                 return;
             }
@@ -72,7 +74,7 @@ public sealed class InternalNodeLinkReadWindowIntegrationTests
         Assert.Fail($"precondition: a read waited for the link in each of {MaxAttempts} attempts, so none was tested beside it");
     }
 
-    private async Task<bool> EveryReadIsServedAndRightAsync(string name)
+    private async Task<bool> EveryReadIsServedAndRightAsync(string name, bool rootDriven)
     {
         var registry = _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
         await registry.RegisterAsync(name, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4, MaxInternalChildren = 4 });
@@ -143,7 +145,11 @@ public sealed class InternalNodeLinkReadWindowIntegrationTests
             await MissingAsync("serial GetAsync", () => OneByOneAsync(async k => await shard.GetAsync(k) is not null)),
             await MissingAsync("GetWithVersionAsync", () => OneByOneAsync(async k => (await shard.GetWithVersionAsync(k)).Value is not null)),
             await MissingAsync("GetRawEntriesAsync", async () => (await shard.GetRawEntriesAsync(keys)).Where(r => r is not null).Select(r => r!.Value.Key)),
-            await MissingAsync("scan", async () =>
+        };
+        if (!rootDriven)
+        {
+            // Beside a division the shard root runs, these wait for it.
+            report.Add(await MissingAsync("scan", async () =>
             {
                 var scanned = new List<string>();
                 await foreach (var key in tree.ScanKeysAsync())
@@ -152,12 +158,12 @@ public sealed class InternalNodeLinkReadWindowIntegrationTests
                 }
 
                 return scanned;
-            }),
-        };
-        report.Add(await MissingAsync("GetOrSetAsync", () => OneByOneAsync(
-            async k => Encoding.UTF8.GetString((await tree.GetOrSetAsync(k, Encoding.UTF8.GetBytes("overwritten")))!) != "overwritten", IsInNewHalf)));
-        report.Add(await MissingAsync("create-only SetIfVersionAsync", () => OneByOneAsync(
-            async k => !await tree.SetIfVersionAsync(k, Encoding.UTF8.GetBytes("overwritten"), HybridLogicalClock.Zero), IsInNewHalf)));
+            }));
+            report.Add(await MissingAsync("GetOrSetAsync", () => OneByOneAsync(
+                async k => await tree.GetOrSetAsync(k, Encoding.UTF8.GetBytes("overwritten")) is not null, IsInNewHalf)));
+            report.Add(await MissingAsync("create-only SetIfVersionAsync", () => OneByOneAsync(
+                async k => !await tree.SetIfVersionAsync(k, Encoding.UTF8.GetBytes("overwritten"), HybridLogicalClock.Zero), IsInNewHalf)));
+        }
 
         var stillHeld = !LinkHold.Released;
         LinkHold.Release();
@@ -192,7 +198,7 @@ public sealed class InternalNodeLinkReadWindowIntegrationTests
             siloBuilder.UseInMemoryReminderService();
             for (var attempt = 0; attempt < MaxAttempts; attempt++)
             {
-                siloBuilder.ConfigureLattice(TreeName(attempt), o => o.AsyncLeafSplitCompletion = false);
+                siloBuilder.ConfigureLattice(TreeName(rootDriven: false, attempt), o => o.AsyncLeafSplitCompletion = false);
             }
 
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, LinkHoldFilter>();
