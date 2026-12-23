@@ -369,6 +369,36 @@ public sealed class LatticeWalGcBlockingConsumerIdentityTests
         });
     }
 
+    /// <summary>
+    /// Issue #6971: a leaf has one pin per partition, so on an 8-partition tree the first
+    /// blocked leaf used to fill the whole set and hide every other one.
+    /// </summary>
+    [TestCase(20, 8, 8)]
+    [TestCase(3, 3, 8)]
+    [TestCase(1, 1, 8)]
+    public async Task RunOnceAsync_names_each_blocking_leaf_once_before_it_names_one_again(
+        int blockedLeaves, int expectedLeaves, int expectedIds)
+    {
+        const int Partitions = 8;
+        var provider = await SeededProviderAsync();
+        var registry = new InMemoryWalCursorRegistry();
+        await registry.ReportCursorAsync(Tree, "shipper", Hlc(30));
+        var pins = Enumerable.Range(0, blockedLeaves)
+            .SelectMany(leaf => Enumerable.Range(0, Partitions)
+                .Select(partition => $"{ILeafCursorReporter.MaterialiserConsumerIdPrefix}{Tree}_bplusleaf/{leaf:x32}_{partition}"))
+            .ToDictionary(consumer => consumer, _ => HybridLogicalClock.Zero, StringComparer.Ordinal);
+
+        var report = await Gc(provider, registry, pins, Partitions).RunOnceAsync(Tree);
+
+        var named = report.BlockingConsumerIds!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(named, Has.Count.EqualTo(expectedIds).And.Unique);
+            Assert.That(named[0], Is.EqualTo(report.BlockingConsumerId));
+            Assert.That(named.Select(consumer => consumer[..consumer.LastIndexOf('_')]).Distinct().Count(), Is.EqualTo(expectedLeaves));
+        });
+    }
+
     [Test]
     public async Task RunOnceAsync_never_names_a_usable_pin_in_the_blocking_set()
     {

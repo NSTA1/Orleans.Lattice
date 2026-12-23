@@ -95,7 +95,9 @@ public sealed class LatticeWalGc(
     /// bounded number of blockers per pass regardless. It is deliberately no
     /// smaller than the scheduler's per-pass touch budget, so the bound that
     /// decides how much healing a pass can do is the scheduler's and not an
-    /// accident of how many ids the GC happened to carry.
+    /// accident of how many ids the GC happened to carry. A leaf has one pin per
+    /// WAL partition and one drive repairs them all, so each blocking leaf is
+    /// named once before any is named twice (issue #6971).
     /// </remarks>
     internal const int MaxReportedBlockingConsumers = 8;
 
@@ -1439,6 +1441,9 @@ public sealed class LatticeWalGc(
         var blockedCount = 0;
         string? blockingConsumerId = null;
         List<string>? blockingConsumerIds = null;
+        List<string>? furtherPinsOfNamedLeaves = null;
+        HashSet<GrainId>? namedLeaves = null;
+        var reportablePins = 0;
         sbyte[]? walEmptyByPartition = walEmptySeed is { } seed && seed.Length == Math.Max(1, partitions) ? seed : null;
 
         foreach (var (consumerId, storedPin) in pins)
@@ -1643,9 +1648,22 @@ public sealed class LatticeWalGc(
                     }
                     blockingConsumerId ??= consumerId;
                     blockingConsumerIds ??= new List<string>(MaxReportedBlockingConsumers);
+                    reportablePins++;
                     if (blockingConsumerIds.Count < MaxReportedBlockingConsumers)
                     {
-                        blockingConsumerIds.Add(consumerId);
+                        // Naming all eight pins of one leaf on an 8-partition tree
+                        // would hide every other blocked leaf until it is repaired,
+                        // and each leaf must have been named for a minimum age
+                        // before it is driven (issue #6971).
+                        if (WalFloorHolderReader.TryParseConsumerId(treeName, consumerId, partitions, out var leafId, out _)
+                            && !(namedLeaves ??= []).Add(leafId))
+                        {
+                            (furtherPinsOfNamedLeaves ??= []).Add(consumerId);
+                        }
+                        else
+                        {
+                            blockingConsumerIds.Add(consumerId);
+                        }
                     }
                 }
 
@@ -1697,13 +1715,19 @@ public sealed class LatticeWalGc(
             }
         }
 
+        if (furtherPinsOfNamedLeaves is not null)
+        {
+            blockingConsumerIds!.AddRange(
+                furtherPinsOfNamedLeaves.Take(MaxReportedBlockingConsumers - blockingConsumerIds.Count));
+        }
+
         WalGcBlockedConsumerCensus.Record(treeName, blockingPopulation);
         if (populationGap is { } gap)
         {
             return gap with { ZeroPinPartitions = zeroPinPartitions, UncoveredPinFloors = uncoveredPinFloors };
         }
         if (blockedCount >= partitions
-            && blockingConsumerIds is { Count: >= MaxReportedBlockingConsumers })
+            && reportablePins >= MaxReportedBlockingConsumers)
         {
             // Preserve the former short-circuit's trim/report shape exactly.
             return new DurableMaterialiserFloor(
