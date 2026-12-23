@@ -18,6 +18,7 @@ public sealed partial class ShardRootGrainOptimisticReadTests
     private static readonly string[] TransactionResolutionMethods =
     [
         nameof(IShardRootGrain.GetSplitForwardTargetsAsync),
+        nameof(IShardRootGrain.GetSplitForwardSlotsAsync),
         nameof(IShardRootGrain.GetOriginalPrepareStampsAsync),
         nameof(IShardRootGrain.AppendTxTerminalAsync),
     ];

@@ -2166,6 +2166,22 @@ internal interface IShardRootGrain : IGrainWithStringKey
     [AlwaysInterleave]
     Task<List<int>> GetSplitForwardTargetsAsync();
 
+    /// <summary>
+    /// As <see cref="GetSplitForwardTargetsAsync"/>, and also names the shard that receives each of
+    /// <paramref name="slots"/> this shard is moving or has moved. A saga uses it to send a shard
+    /// that owns none of its keys only the values of the keys that shard is about to own
+    /// (issue #6991). Returns <see langword="null"/> when this shard's records count slots
+    /// differently from <paramref name="virtualShardCount"/>.
+    /// </summary>
+    /// <param name="slots">The virtual slots of the saga's keys.</param>
+    /// <param name="virtualShardCount">The virtual shard count <paramref name="slots"/> were computed under.</param>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>, and atomic against the shard root's
+    /// serial turns, as <see cref="AppendTxTerminalAsync"/>.
+    /// </remarks>
+    [AlwaysInterleave]
+    Task<SplitForwardReport?> GetSplitForwardSlotsAsync(int[] slots, int virtualShardCount);
+
     // ==========================================================================
     //  Compaction dirty-leaf fast-path primitive
     // ==========================================================================

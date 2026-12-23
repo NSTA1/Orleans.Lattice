@@ -43,7 +43,7 @@ internal sealed partial class AtomicWriteGrain
             return null;
         }
 
-        return PrefetchedClosure.Start(this, physicalTreeId, [.. state.State.TouchedShards]);
+        return PrefetchedClosure.Start(this, physicalTreeId, [.. state.State.TouchedShards], map: null);
     }
 
     /// <summary>
@@ -71,7 +71,75 @@ internal sealed partial class AtomicWriteGrain
         foreach (var entry in state.State.Entries)
             seed.Add(routing.Map.Resolve(entry.Key));
 
-        return PrefetchedClosure.Start(this, routing.PhysicalTreeId, [.. seed]);
+        return PrefetchedClosure.Start(this, routing.PhysicalTreeId, [.. seed], routing.Map);
+    }
+
+    /// <summary>
+    /// Resolves the closure of <paramref name="seed"/> on <paramref name="physicalTreeId"/>, through
+    /// the saga's own shard references. With a <paramref name="map"/>, each shard also says where it
+    /// passes the slots of the saga's keys, so the broadcast knows which values a shard that owns
+    /// none of them needs (issue #6991).
+    /// </summary>
+    private async Task<SplitForwardClosure> ResolveClosureAsync(string physicalTreeId, IEnumerable<int> seed, ShardMap? map)
+    {
+        IShardRootGrain ShardFor(int shardIndex) => ShardRoot(physicalTreeId, shardIndex);
+        if (map is null)
+        {
+            var shards = await TerminalFanOutResolver.ResolveTransitiveAsync(ShardFor, seed, CancellationToken.None).ConfigureAwait(true);
+            return new SplitForwardClosure(shards, SlotTargets: null);
+        }
+
+        var slots = new HashSet<int>();
+        foreach (var entry in state.State.Entries)
+            slots.Add(ShardMap.GetVirtualSlot(entry.Key, map.VirtualShardCount));
+        return await TerminalFanOutResolver.ResolveTransitiveWithSlotsAsync(
+            ShardFor, seed, [.. slots], map.VirtualShardCount, CancellationToken.None).ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// Completes the committed values each shard of <paramref name="closure"/> is sent.
+    /// <paramref name="perShard"/> holds, for each owner by <paramref name="map"/>, its own keys. A
+    /// shard that is about to own a key gets that key too, in case it lost the prepare it was
+    /// given. A shard that neither owns a key nor is about to gets no value for it: it would
+    /// store a row that nothing removes and a scan returns (issue #6991).
+    /// </summary>
+    private void AddReceivedBackstops(
+        Dictionary<int, Dictionary<string, byte[]>> perShard, ShardMap map, SplitForwardClosure closure)
+    {
+        if (closure.SlotTargets is null)
+        {
+            // Some shard did not say what it passes on, so every shard without keys of its own
+            // gets the whole batch, as before.
+            Dictionary<string, byte[]>? whole = null;
+            foreach (var shardIndex in closure.Shards)
+            {
+                if (perShard.ContainsKey(shardIndex)) continue;
+                if (whole is null)
+                {
+                    whole = new Dictionary<string, byte[]>(state.State.Entries.Count, StringComparer.Ordinal);
+                    foreach (var entry in state.State.Entries)
+                        whole[entry.Key] = entry.Value;
+                }
+
+                perShard[shardIndex] = whole;
+            }
+
+            return;
+        }
+
+        if (closure.SlotTargets.Count == 0)
+            return;
+
+        foreach (var entry in state.State.Entries)
+        {
+            var slot = ShardMap.GetVirtualSlot(entry.Key, map.VirtualShardCount);
+            foreach (var receiver in closure.ReceiversOf(map.Resolve(entry.Key), slot))
+            {
+                if (!perShard.TryGetValue(receiver, out var values))
+                    perShard[receiver] = values = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                values[entry.Key] = entry.Value;
+            }
+        }
     }
 
     /// <summary>
@@ -82,9 +150,9 @@ internal sealed partial class AtomicWriteGrain
     private sealed class PrefetchedClosure
     {
         private readonly List<int> _seed;
-        private readonly Task<List<int>?> _closure;
+        private readonly Task<SplitForwardClosure?> _closure;
 
-        private PrefetchedClosure(string physicalTreeId, List<int> seed, Task<List<int>?> closure)
+        private PrefetchedClosure(string physicalTreeId, List<int> seed, Task<SplitForwardClosure?> closure)
         {
             PhysicalTreeId = physicalTreeId;
             _seed = seed;
@@ -96,20 +164,17 @@ internal sealed partial class AtomicWriteGrain
 
         /// <summary>
         /// Starts resolving the closure of <paramref name="sortedSeed"/> on
-        /// <paramref name="physicalTreeId"/>, through the saga's own shard
-        /// references.
+        /// <paramref name="physicalTreeId"/>, as <see cref="ResolveClosureAsync"/>.
         /// </summary>
-        public static PrefetchedClosure Start(AtomicWriteGrain saga, string physicalTreeId, List<int> sortedSeed)
-            => new(physicalTreeId, sortedSeed, ResolveAsync(saga, physicalTreeId, sortedSeed));
+        public static PrefetchedClosure Start(AtomicWriteGrain saga, string physicalTreeId, List<int> sortedSeed, ShardMap? map)
+            => new(physicalTreeId, sortedSeed, ResolveAsync(saga, physicalTreeId, sortedSeed, map));
 
-        private static async Task<List<int>?> ResolveAsync(AtomicWriteGrain saga, string physicalTreeId, List<int> seed)
+        private static async Task<SplitForwardClosure?> ResolveAsync(
+            AtomicWriteGrain saga, string physicalTreeId, List<int> seed, ShardMap? map)
         {
             try
             {
-                return await TerminalFanOutResolver.ResolveTransitiveAsync(
-                    shardIndex => saga.ShardRoot(physicalTreeId, shardIndex),
-                    seed,
-                    CancellationToken.None).ConfigureAwait(true);
+                return await saga.ResolveClosureAsync(physicalTreeId, seed, map).ConfigureAwait(true);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -122,12 +187,12 @@ internal sealed partial class AtomicWriteGrain
         /// from exactly <paramref name="seed"/> and did not fault; otherwise
         /// <see langword="null"/>, and the caller resolves it itself.
         /// </summary>
-        public Task<List<int>?> TakeIfResolvedForAsync(string physicalTreeId, IReadOnlyCollection<int> seed)
+        public Task<SplitForwardClosure?> TakeIfResolvedForAsync(string physicalTreeId, IReadOnlyCollection<int> seed)
         {
             if (!string.Equals(PhysicalTreeId, physicalTreeId, StringComparison.Ordinal)
                 || !SeedMatches(seed))
             {
-                return Task.FromResult<List<int>?>(null);
+                return Task.FromResult<SplitForwardClosure?>(null);
             }
 
             return _closure;

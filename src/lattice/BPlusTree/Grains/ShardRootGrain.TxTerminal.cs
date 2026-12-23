@@ -853,7 +853,40 @@ internal sealed partial class ShardRootGrain
     /// their per-leaf <c>_recentlyTerminal</c> dedup.
     /// </para>
     /// </remarks>
-    public Task<List<int>> GetSplitForwardTargetsAsync()
+    public Task<List<int>> GetSplitForwardTargetsAsync() => Task.FromResult(SplitForwardTargets());
+
+    /// <inheritdoc />
+    public Task<SplitForwardReport?> GetSplitForwardSlotsAsync(int[] slots, int virtualShardCount)
+    {
+        ArgumentNullException.ThrowIfNull(slots);
+
+        var sip = state.State.SplitInProgress;
+        var moved = state.State.MovedAwaySlots;
+        if ((sip is not null && sip.VirtualShardCount != virtualShardCount)
+            || (moved.Count > 0 && state.State.MovedAwayVirtualShardCount != virtualShardCount))
+        {
+            return Task.FromResult<SplitForwardReport?>(null);
+        }
+
+        // The precedence of TryResolveSplitShadowTarget: the running migration first.
+        Dictionary<int, int>? slotTargets = null;
+        foreach (var slot in slots)
+        {
+            var target = sip is not null && sip.IsMovedSlot(slot)
+                ? sip.ShadowTargetShardIndex
+                : moved.TryGetValue(slot, out var newOwner) ? newOwner : MyShardIndex;
+            if (target != MyShardIndex)
+                (slotTargets ??= [])[slot] = target;
+        }
+
+        return Task.FromResult<SplitForwardReport?>(new SplitForwardReport
+        {
+            Targets = SplitForwardTargets(),
+            SlotTargets = slotTargets,
+        });
+    }
+
+    private List<int> SplitForwardTargets()
     {
         HashSet<int>? targets = null;
 
@@ -875,10 +908,10 @@ internal sealed partial class ShardRootGrain
         }
 
         if (targets is null || targets.Count == 0)
-            return Task.FromResult(new List<int>());
+            return [];
 
         var list = new List<int>(targets);
         list.Sort();
-        return Task.FromResult(list);
+        return list;
     }
 }

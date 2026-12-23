@@ -1084,4 +1084,7 @@ internal static class TypeAliases
 
     /// <summary>Alias for a shard root's three-valued answer to whether descent reaches a leaf (#5876).</summary>
     internal const string DescentVerdict = "ol.xdv";
+
+    /// <summary>Alias for a shard root's answer to where it passes a batch's slots (#6991).</summary>
+    internal const string SplitForwardReport = "ol.xsf";
 }

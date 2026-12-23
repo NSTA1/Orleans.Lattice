@@ -229,7 +229,7 @@ internal sealed partial class AtomicWriteGrain
         if (!withCurrentOwners && prefetched is not null
             && await prefetched.TakeIfResolvedForAsync(physicalTreeId, seed).ConfigureAwait(true) is { } early)
         {
-            return early;
+            return early.Shards;
         }
 
         if (withCurrentOwners)

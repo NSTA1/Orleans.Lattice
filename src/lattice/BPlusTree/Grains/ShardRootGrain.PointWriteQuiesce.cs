@@ -343,6 +343,7 @@ internal sealed partial class ShardRootGrain
     internal static bool IsTransactionResolutionMethod(string? methodName) => methodName switch
     {
         nameof(IShardRootGrain.GetSplitForwardTargetsAsync) => true,
+        nameof(IShardRootGrain.GetSplitForwardSlotsAsync) => true,
         nameof(IShardRootGrain.GetOriginalPrepareStampsAsync) => true,
         nameof(IShardRootGrain.AppendTxTerminalAsync) => true,
         _ => false,
