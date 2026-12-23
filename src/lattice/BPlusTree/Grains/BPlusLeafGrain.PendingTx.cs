@@ -1545,6 +1545,7 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             }
 
+            NoteReplayBarrierProgress();
             switch (decision)
             {
                 case TxStatus.Committed:

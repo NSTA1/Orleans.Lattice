@@ -138,6 +138,7 @@ internal sealed partial class BPlusLeafGrain
         {
             var page = await reader.ReadSettledPageAsync(shard, next, through, onNarrowed: null, cancellationToken);
             NoteReplayHolderProgress();
+            NoteReplayBarrierProgress();
             foreach (var entry in page.Entries)
             {
                 cancellationToken.ThrowIfCancellationRequested();

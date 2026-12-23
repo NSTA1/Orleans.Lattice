@@ -4205,7 +4205,7 @@ public class LatticeOptions
     /// interleave, so a replay parked indefinitely - for example waiting for a
     /// per-silo replay permit - used to park the request waiting on it and every
     /// request queued behind it for the life of the activation (issue #6447). The
-    /// budget bounds each wait. A replay still pending after
+    /// budget bounds each wait. A replay that has read and applied nothing for
     /// <c>4</c> budgets is treated as parked: the request whose budget fires
     /// cancels it, and the next request arms a fresh one, which starts once the
     /// cancelled one has ended. If that takes <c>4</c> more budgets, the leaf ends

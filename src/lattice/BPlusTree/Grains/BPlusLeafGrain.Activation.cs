@@ -2359,6 +2359,7 @@ internal sealed partial class BPlusLeafGrain
                 NoteReplayPermitDeparture();
         }
 
+        NoteReplayBarrierProgress();
         _replayAdmissionPhase = ReplayAdmissionPhase.HoldsPermit;
         return gate;
     }
@@ -9203,6 +9204,7 @@ internal sealed partial class BPlusLeafGrain
             // hold a replay permit, so this is what lets admission tell slow
             // holders from stalled ones.
             NoteReplayHolderProgress();
+            NoteReplayBarrierProgress();
 
             foreach (var entry in slice)
             {

@@ -83,9 +83,24 @@ internal sealed partial class BPlusLeafGrain
     private long _replayBarrierArmedAt;
 
     /// <summary>
+    /// <see cref="Stopwatch.GetTimestamp"/> when the replay last moved on, or was armed
+    /// (issue #7011). A replay is given up for the time it has stood still, never for its
+    /// age: while the leaf's list of deferred records is full a replay that is cut keeps
+    /// next to nothing, so one that needs longer than the age allowed never opened the leaf.
+    /// It ends, because the log it reads ends at the heads it took when it started.
+    /// </summary>
+    private long _replayBarrierProgressAt;
+
+    /// <summary>
+    /// Notes that the replay moved on: it was given its permit, read a slice, came to the next
+    /// record to apply, or heard from the registry how a batch stands.
+    /// </summary>
+    private void NoteReplayBarrierProgress() => _replayBarrierProgressAt = Stopwatch.GetTimestamp();
+
+    /// <summary>
     /// How many <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> periods a
-    /// replay may stay pending before a request whose budget fires abandons it and
-    /// lets the next request re-arm it (issue #6447).
+    /// replay may stand still before a request whose budget fires abandons it and
+    /// lets the next request re-arm it (issues #6447, #7011).
     /// </summary>
     internal const int ReplayBarrierAbandonMultiple = 4;
 
@@ -307,6 +322,7 @@ internal sealed partial class BPlusLeafGrain
         _replayBarrierCts = cts;
         _replayRetainedSignal = null;
         _replayBarrierArmedAt = Stopwatch.GetTimestamp();
+        NoteReplayBarrierProgress();
 
         // Until this replay's start decision anchors the cache - a snapshot
         // rehydrate, a pre-populated cache, or a converged cold rebuild - the
@@ -421,9 +437,11 @@ internal sealed partial class BPlusLeafGrain
             // routed to a silo that died, and range reads - every authorized
             // request's membership walk among them - must not be refused for
             // several budgets while it waits that out. Only admitted replays
-            // reach here, so a replay queued for a permit keeps its position.
-            var abandonStalled = stalledFor >= budget * ReplayBarrierAbandonMultiple
-                || ReferenceEquals(_replayStallRefusedBarrier, barrier);
+            // reach here, so a replay queued for a permit keeps its position. One
+            // that still moves is slow rather than lost, and is kept (issue #7011).
+            var stillFor = Stopwatch.GetElapsedTime(_replayBarrierProgressAt);
+            var abandonStalled = stillFor >= budget * ReplayBarrierAbandonMultiple
+                || (stillFor >= budget && ReferenceEquals(_replayStallRefusedBarrier, barrier));
             if (abandonStalled)
             {
                 _replayStallRefusedBarrier = null;
@@ -505,13 +523,13 @@ internal sealed partial class BPlusLeafGrain
             // fails; the replay keeps running and keeps its gate position, because
             // cancelling a replay that is merely queued behind a busy gate would
             // send it to the back of the queue on every expiry and could starve it
-            // for ever. Only a replay pending for longer than
+            // for ever. Only a replay that has stood still for longer than
             // ReplayBarrierAbandonMultiple budgets is treated as parked: it is
             // cancelled and disarmed so the next request arms a fresh one. Replay
             // application is idempotent, so the abandoned attempt costs only work.
             var pending = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
             var abandoned = ReferenceEquals(_replayBarrier, barrier)
-                && pending >= budget * ReplayBarrierAbandonMultiple;
+                && Stopwatch.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
             if (abandoned)
             {
                 _replayBarrier = null;
