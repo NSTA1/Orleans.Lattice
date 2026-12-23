@@ -1,0 +1,12 @@
+# Pairs with NoRowLost.
+MODULE: NarrowedBeforeTheRowsMove
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: the leaf is narrowed as soon as the sibling exists
+PERTURBS: SetUpSibling
+
+--- FIND
+    /\ step' = "moving"
+--- REPLACE
+    /\ step' = "handed"
+--- END

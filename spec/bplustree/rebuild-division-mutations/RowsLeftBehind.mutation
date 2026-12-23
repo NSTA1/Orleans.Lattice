@@ -1,0 +1,12 @@
+# Pairs with NoRowLost.
+MODULE: RowsLeftBehind
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: the rows of a key count as moved and are not stored at the sibling
+PERTURBS: MoveRows
+
+--- FIND
+    /\ sib' = [sib EXCEPT !.rows = @ \cup OfKeys(cache, {k})]
+--- REPLACE
+    /\ sib' = sib
+--- END

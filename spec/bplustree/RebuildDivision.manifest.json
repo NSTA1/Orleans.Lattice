@@ -1,0 +1,15 @@
+{
+  "mutations": "rebuild-division-mutations",
+  "refinement": "RebuildDivisionRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 3,
+    "properties": 2,
+    "actions": 15,
+    "mutations": 15,
+    "behaviourRows": 18,
+    "distinctStates": 58369
+  }
+}

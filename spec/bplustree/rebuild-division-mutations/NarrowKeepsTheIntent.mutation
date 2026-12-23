@@ -1,0 +1,15 @@
+# Pairs with DivisionEnds.
+MODULE: NarrowKeepsTheIntent
+TARGET: DivisionEnds
+CLASS: Temporal
+SUMMARY: the leaf is narrowed only in memory
+PERTURBS: Narrow
+
+--- FIND
+    /\ narrowed' = TRUE
+    /\ intent' = FALSE
+    /\ cache' = OfKeys(cache, Stays)
+--- REPLACE
+    /\ UNCHANGED row
+    /\ cache' = cache
+--- END

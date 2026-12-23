@@ -18,6 +18,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`SplitGateCycles.tla`](SplitGateCycles.tla) | The cross-grain wait-for graph of two adjacent leaves' split gates: foreground, capture and nested-capture splits, the sibling setter, consolidation, the root's link gate with its defer-and-drain path, a parent overflow and cascade, and deactivation. |
 | [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, and a crash of the donor. |
 | [`DivisionTurns.tla`](DivisionTurns.tla) | Leaf divisions the shard root drives, against its serial turns: offers and their cap, runs that yield, park and resume, the leaf's watchdog, and the batch-write drain of a topology turn. |
+| [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
 
 ## Counts
 
@@ -31,6 +32,7 @@ refinement note mapping each construct to production and to detector tests.
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
 | `DivisionReads` | 5 | 1 | 24 | 32 | 28 | 101547 |
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
+| `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -66,6 +68,9 @@ for the module's cfg.
 | [`DivisionTurns.TwoLeaves.cfg`](DivisionTurns.TwoLeaves.cfg) / [`DivisionTurns.TwoRuns.cfg`](DivisionTurns.TwoRuns.cfg) | Two leaves competing for one run, and two runs at once. Safety only. |
 | [`division-turns-mutations/`](division-turns-mutations/) | Controlled defects for every behavior in `DivisionTurns`. |
 | [`DivisionTurnsRefinement.md`](DivisionTurnsRefinement.md) | The root-driven division model mapped to production and detector tests. |
+| [`RebuildDivision.cfg`](RebuildDivision.cfg) / [`RebuildDivision.manifest.json`](RebuildDivision.manifest.json) | The instance with one leaf, one division and one rebuild, and its verified gate counts. |
+| [`rebuild-division-mutations/`](rebuild-division-mutations/) | Controlled defects for every behavior in `RebuildDivision`. |
+| [`RebuildDivisionRefinement.md`](RebuildDivisionRefinement.md) | The rebuild and division model mapped to production and detector tests. |
 
 ## Properties checked
 
@@ -129,6 +134,10 @@ for the module's cfg.
 | `RunsCapped` | Invariant | The shard root holds a bounded number of runs. |
 | `SerialTurnEventuallyRuns` | Liveness | Divisions never starve a serial turn. |
 | `DivisionEventuallyCompletes` | Liveness | A division taken off a write is completed and linked with no further write. |
+| `NoRowLost` | Invariant | A restart can read the newest acknowledged row of every key again, whatever a rebuild and a division of its leaf do. |
+| `OpenLeafHoldsItsRows` | Invariant | A leaf that no rebuild has emptied holds the newest row of every key it declares. |
+| `DivisionEnds` | Liveness | A division that has begun is finished. |
+| `LeafReturns` | Liveness | A leaf that a rebuild has emptied comes back. |
 | `QuietLeafComesBackUnder` | Liveness | Once writes stop, a leaf with a request outstanding comes back within its capacity. |
 
 ## Defects this specification found
@@ -141,6 +150,7 @@ for the module's cfg.
 | #4914 | A leaf linking its split from inside its capture turn could make the parent overflow, and the new internal sibling's `SetParentAsync` and `GetChildDigestSnapshotAsync` callbacks then queued behind that same turn. Only the call timeout broke the cycle, failing an acknowledged write. Fixed: both callbacks are `[AlwaysInterleave]`, and the leaf serialises its storage writes and clear behind a persist-write gate. | `SetParentQueuedBehindCapture` |
 | #4918 | A capture nested inside a foreground split's checkpoint-hint loop linked its pending split by calling the shard root while the leaf's split gate was held; a parent overflow's `SetParentAsync` into that leaf then waited on the gate, and the root waited on the callback. Fixed: the nested capture defers the link while the gate is held, leaving the durable marker for the next capture. | `NestedCaptureLinksUnderGate` |
 | #4919 | A leaf split holding its split gate called a neighbour's `SetNextSiblingAsync` / `SetPrevSiblingAsync` while that neighbour was running a non-interleaving capture turn that was itself waiting, through the shard root, on the first leaf's gate; the setters queued behind the turn and the cycle never broke. Fixed: both setters are `[AlwaysInterleave]`, so they wait only on the neighbour's gate holder. | `SiblingSetterQueuedBehindCapture` |
+| #6994 | A projection rebuild emptied a leaf in the middle of its division. The division found no rows to move and narrowed the leaf, and they were in neither leaf (found by reading; the model came with the fix). Fixed: the rebuild waits for the division, and an emptied leaf does not divide. | `RebuildDoesNotWait`, `EmptiedLeafStartsDivision`, `EmptiedLeafResumesDivision` |
 
 ## What the assurance covers, and what it does not
 
@@ -161,7 +171,8 @@ older version, and that a conditional write is decided by the leaf that commits 
 with a crash of the donor at any point; the defect it reproduces (#6951) was found by
 measurement, not by the model. `DivisionTurns`
 checks how long serial turns wait for the divisions the shard root drives, and that
-every division taken off a write completes. The models do not
+every division taken off a write completes. `RebuildDivision` checks that a projection
+rebuild beside a division loses no row. The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`
 models cover range ownership through adaptive shard split, online reshard and
 resize. See the refinement notes for bounded claims and abstraction gaps.

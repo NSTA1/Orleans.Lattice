@@ -1,0 +1,12 @@
+# Pairs with OpenLeafHoldsItsRows.
+MODULE: ActivationSkipsTheSnapshot
+TARGET: OpenLeafHoldsItsRows
+CLASS: Invariant
+SUMMARY: an activation starts from the log alone
+PERTURBS: Activate
+
+--- FIND
+OfKeys(snap, Declared) \cup Logged(Declared, tail)
+--- REPLACE
+Logged(Declared, tail)
+--- END
