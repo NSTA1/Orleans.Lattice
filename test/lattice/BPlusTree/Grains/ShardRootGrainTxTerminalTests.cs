@@ -714,4 +714,27 @@ public partial class ShardRootGrainTxTerminalTests
         await h.Leaves[0].Received(1).ApplyTxTerminalAsync(txid, true);
         await h.Leaves[1].DidNotReceive().ApplyTxTerminalAsync(Arg.Any<Guid>(), Arg.Any<bool>());
     }
+
+    /// <summary>
+    /// Issue #6990: a delete without a placeholder is routed to its leaf like a value, and a
+    /// placeholder that the values do not hold is not passed on.
+    /// </summary>
+    [Test]
+    public async Task AppendTxTerminalAsync_tells_a_leaf_which_of_its_keys_are_deletes()
+    {
+        var h = CreateHarness([new HybridLogicalClock { WallClockTicks = 50, Counter = 0 }]);
+        Dictionary<string, bool>? told = null;
+        h.Leaves[0].ApplyTxTerminalAsync(Arg.Any<Guid>(), true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>()).Returns(_ =>
+        {
+            told = LatticeTerminalDeleteContext.Current;
+            return Task.CompletedTask;
+        });
+
+        using (LatticeTerminalDeleteContext.With(new() { ["named"] = true, ["unnamed"] = false, ["elsewhere"] = true }))
+        {
+            await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), committed: true, new Dictionary<string, byte[]> { ["named"] = [], ["set"] = [1] });
+        }
+
+        Assert.That(told, Is.EqualTo(new Dictionary<string, bool> { ["named"] = true, ["unnamed"] = false }));
+    }
 }

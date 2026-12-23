@@ -326,6 +326,26 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
 
     internal LoopbackTransportRegistry InnerRegistry => _registry;
 
+    /// <summary>
+    /// Runs before each grain call that leaves a grain, with the cluster id of its site. Lets a
+    /// test hold one step on one site.
+    /// </summary>
+    internal Func<string, IOutgoingGrainCallContext, Task>? BeforeOutgoingCall { get; set; }
+
+    private sealed class OutgoingCallHook(IOptions<ClusterOptions> cluster) : IOutgoingGrainCallFilter
+    {
+        public async Task Invoke(IOutgoingGrainCallContext context)
+        {
+            var site = cluster.Value.ClusterId;
+            if (FixtureRegistry.GetByCluster(site)?.BeforeOutgoingCall is { } hook)
+            {
+                await hook(site, context);
+            }
+
+            await context.Invoke();
+        }
+    }
+
     private sealed class SiloConfigurator : ISiloConfigurator
     {
         public void Configure(ISiloBuilder siloBuilder)
@@ -348,6 +368,7 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
             siloBuilder.ConfigureServices(services =>
             {
                 services.AddSingleton<IPostConfigureOptions<LatticeReplicationOptions>, FixtureLatticeReplicationOptionsPostConfigure>();
+                services.AddSingleton<IOutgoingGrainCallFilter, OutgoingCallHook>();
                 services.AddSingleton<IReplicationTransport>(sp =>
                 {
                     var clusterOpts = sp.GetRequiredService<IOptions<ClusterOptions>>();

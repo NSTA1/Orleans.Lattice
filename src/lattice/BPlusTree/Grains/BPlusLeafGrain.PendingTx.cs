@@ -33,6 +33,10 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private static readonly Dictionary<Guid, TxStatus> EmptyOutcomes = new();
 
+    private static readonly Dictionary<string, byte[]> EmptyCommittedValues = [];
+
+    private static readonly Dictionary<string, bool> EmptyCarriedDeletes = [];
+
     /// <summary>
     /// Cached empty pending-key map returned by
     /// <see cref="SnapshotPendingForReadAsync"/> on the steady-state
@@ -2355,17 +2359,33 @@ internal sealed partial class BPlusLeafGrain
 
 
     /// <summary>
+    /// Whether a terminal need not bring <paramref name="key"/>'s outcome to this leaf: its own
+    /// prepare does, an earlier delivery did, or the row was written after the terminal landed.
+    /// </summary>
+    private bool IsSettledHere(
+        Guid transactionId,
+        string key,
+        Dictionary<string, LwwValue<byte[]>>? bucket,
+        HashSet<string>? strandedPrepared,
+        HashSet<string>? alreadyBackstoppedKeys,
+        bool alreadyFlipped) =>
+        (bucket is not null && bucket.ContainsKey(key) && (strandedPrepared is null || !strandedPrepared.Contains(key)))
+        || (alreadyBackstoppedKeys is not null && alreadyBackstoppedKeys.Contains(key))
+        || (alreadyFlipped && IsRowNewerThanTerminalLanding(transactionId, key));
+
+    /// <summary>
     /// Whether a stranded prepared value with no committed-values payload can
     /// be re-delivered to the leaf that declares its key through the
-    /// cross-migration backstop. A tombstone or an expiring value cannot be
-    /// expressed that way, so such a key keeps the pre-#4335 local drain. A
+    /// cross-migration backstop. An expiring value cannot be expressed that
+    /// way, so such a key keeps the pre-#4335 local drain. A tombstone goes
+    /// through <see cref="LatticeTerminalDeleteContext"/> (issue #6990). A
     /// CRDT-delta prepare can: its bucketed value is the staged full state, and
     /// the declaring leaf, which inherits this leaf's tree binding and so resolves
     /// the same merge mode, joins it into its row (issue #4611). A delta is
     /// recorded only when that mode resolves to a CRDT.
     /// </summary>
     private static bool IsForwardablePreparedValue(in LwwValue<byte[]> prepared) =>
-        prepared.Value is not null && !prepared.IsTombstone && prepared.ExpiresAtTicks == 0;
+        prepared.IsTombstone || (prepared.Value is not null && prepared.ExpiresAtTicks == 0);
 
     /// <inheritdoc />
     public async Task ApplyTxTerminalAsync(
@@ -2423,7 +2443,10 @@ internal sealed partial class BPlusLeafGrain
         // because their backstop arrived after another shard's subset
         // already poisoned the txid's dedup marker.
         List<KeyValuePair<string, byte[]>>? missingKeys = null;
-        var hasBackstopPayload = committed && committedValues is { Count: > 0 };
+        // The missing keys that are deletes; their values are placeholders (issue #6990).
+        HashSet<string>? missingDeletes = null;
+        var carriedDeletes = committed ? LatticeTerminalDeleteContext.Current : null;
+        var hasBackstopPayload = committed && (committedValues is { Count: > 0 } || carriedDeletes is not null);
         HashSet<string>? alreadyBackstoppedKeys = null;
         if (_backstoppedTerminals is not null && (hasBackstopPayload || hadPending))
             _backstoppedTerminals.TryGetValue(transactionId, out alreadyBackstoppedKeys);
@@ -2454,16 +2477,26 @@ internal sealed partial class BPlusLeafGrain
 
         if (hasBackstopPayload)
         {
-            foreach (var kvp in committedValues!)
+            foreach (var kvp in committedValues ?? EmptyCommittedValues)
             {
-                if (bucket is not null && bucket.ContainsKey(kvp.Key)
-                    && (strandedPrepared is null || !strandedPrepared.Contains(kvp.Key)))
-                    continue;
-                if (alreadyBackstoppedKeys is not null && alreadyBackstoppedKeys.Contains(kvp.Key))
-                    continue;
-                if (alreadyFlipped && IsRowNewerThanTerminalLanding(transactionId, kvp.Key))
+                if (IsSettledHere(transactionId, kvp.Key, bucket, strandedPrepared, alreadyBackstoppedKeys, alreadyFlipped))
                     continue;
                 (missingKeys ??= []).Add(kvp);
+                // A saga of an older build does not say that it deletes the key; the prepare does.
+                if (carriedDeletes?.ContainsKey(kvp.Key) == true
+                    || (bucket is not null && bucket.TryGetValue(kvp.Key, out var own) && own.IsTombstone))
+                {
+                    (missingDeletes ??= new HashSet<string>(StringComparer.Ordinal)).Add(kvp.Key);
+                }
+            }
+
+            foreach (var (key, hasPlaceholder) in carriedDeletes ?? EmptyCarriedDeletes)
+            {
+                if (hasPlaceholder || committedValues?.ContainsKey(key) == true
+                    || IsSettledHere(transactionId, key, bucket, strandedPrepared, alreadyBackstoppedKeys, alreadyFlipped))
+                    continue;
+                (missingKeys ??= []).Add(new KeyValuePair<string, byte[]>(key, []));
+                (missingDeletes ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
             }
         }
 
@@ -2475,7 +2508,12 @@ internal sealed partial class BPlusLeafGrain
                     continue;
                 if (alreadyBackstoppedKeys is not null && alreadyBackstoppedKeys.Contains(key))
                     continue;
-                (missingKeys ??= []).Add(new KeyValuePair<string, byte[]>(key, bucket![key].Value!));
+                if (missingDeletes?.Contains(key) == true)
+                    continue;
+                var prepared = bucket![key];
+                (missingKeys ??= []).Add(new KeyValuePair<string, byte[]>(key, prepared.IsTombstone ? [] : prepared.Value!));
+                if (prepared.IsTombstone)
+                    (missingDeletes ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
             }
         }
 
@@ -2501,6 +2539,7 @@ internal sealed partial class BPlusLeafGrain
         // backstop to the leaf that declares it rather than stored here,
         // where it would duplicate that leaf's row in the shard's chain.
         Dictionary<GrainId, Dictionary<string, byte[]>>? forwarded = null;
+        Dictionary<GrainId, Dictionary<string, bool>>? forwardedDeletes = null;
 
         // #5664 (a): admitted against this activation's hand-off closes before the span
         // check below. The forwards are awaited before the local backstop appends, so a
@@ -2520,6 +2559,16 @@ internal sealed partial class BPlusLeafGrain
                         subset = new Dictionary<string, byte[]>(StringComparer.Ordinal);
                         forwarded[target] = subset;
                     }
+                    if (missingDeletes?.Contains(kvp.Key) == true)
+                    {
+                        // Without a placeholder, which a leaf of an older build would store.
+                        forwardedDeletes ??= [];
+                        if (!forwardedDeletes.TryGetValue(target, out var targetDeletes))
+                            forwardedDeletes[target] = targetDeletes = new Dictionary<string, bool>(StringComparer.Ordinal);
+                        targetDeletes[kvp.Key] = false;
+                        continue;
+                    }
+
                     subset[kvp.Key] = kvp.Value;
                     continue;
                 }
@@ -2546,7 +2595,10 @@ internal sealed partial class BPlusLeafGrain
             {
                 // Carry each forwarded key's original stamp (and only those),
                 // so the declaring leaf applies it at that stamp too.
-                using (LatticeOriginalPrepareStampContext.With(SelectStamps(missingStamps, subset.Keys)))
+                var targetDeletes = forwardedDeletes?.GetValueOrDefault(target);
+                using (LatticeOriginalPrepareStampContext.With(SelectStamps(
+                    missingStamps, targetDeletes is null ? subset.Keys : subset.Keys.Concat(targetDeletes.Keys))))
+                using (LatticeTerminalDeleteContext.With(targetDeletes))
                 {
                     var terminalTarget = grainFactory.GetGrain<IBPlusLeafGrain>(target);
                     forwards[f++] = WalFenceSeamRetry.RunAsync(
@@ -2728,7 +2780,8 @@ internal sealed partial class BPlusLeafGrain
             var baseClock = state.State.Clock;
             foreach (var kvp in missingKeys)
             {
-                if (!joinCrdtState && missingStamps is not null && missingStamps.ContainsKey(kvp.Key))
+                if ((!joinCrdtState || missingDeletes?.Contains(kvp.Key) == true)
+                    && missingStamps is not null && missingStamps.ContainsKey(kvp.Key))
                     continue;
                 if (Cache.TryGetRow(kvp.Key, out var preExisting)
                     && preExisting.Timestamp.CompareTo(baseClock) > 0)
@@ -2753,8 +2806,10 @@ internal sealed partial class BPlusLeafGrain
                 // and stands; the key is still recorded as backstopped below.
                 var keyStamp = stamp;
                 var migrated = false;
-                var installed = kvp.Value;
-                if (joinCrdtState)
+                var isDelete = missingDeletes?.Contains(kvp.Key) == true;
+                var joins = joinCrdtState && !isDelete;
+                var installed = isDelete ? null : kvp.Value;
+                if (joins)
                 {
                     // A join cannot overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
@@ -2764,7 +2819,10 @@ internal sealed partial class BPlusLeafGrain
                 }
                 else if (missingStamps is not null && missingStamps.TryGetValue(kvp.Key, out var originalStamp))
                 {
-                    if (IsRowAtOrAboveOriginalStamp(kvp.Key, originalStamp))
+                    // A live row AT the stamp of a delete is the placeholder that an older build
+                    // stored, and the tombstone wins the tie.
+                    if (IsRowAtOrAboveOriginalStamp(kvp.Key, originalStamp)
+                        && !(isDelete && Cache.TryGetRow(kvp.Key, out var tied) && !tied.IsTombstone && tied.Timestamp == originalStamp))
                         continue;
                     keyStamp = originalStamp;
                     migrated = missingMigrated is not null && missingMigrated.Contains(kvp.Key);
@@ -2782,11 +2840,11 @@ internal sealed partial class BPlusLeafGrain
                     var entry = new WalRecord
                     {
                         TreeId = treeId,
-                        Op = MutationKind.Set,
+                        Op = isDelete ? MutationKind.Delete : MutationKind.Set,
                         Key = kvp.Key,
                         Value = installed,
                         Timestamp = keyStamp,
-                        IsTombstone = false,
+                        IsTombstone = isDelete,
                         ExpiresAtTicks = 0,
                         OriginClusterId = origin,
                         VectorClock = vc,
@@ -2798,7 +2856,7 @@ internal sealed partial class BPlusLeafGrain
                         IsMigrated = migrated,
                         // A joined state carries no delta, so the encoder keeps its
                         // Value and replay installs the joined state at this stamp.
-                        Mode = joinCrdtState ? backstopMode : LatticeMergeMode.LwwRegister,
+                        Mode = joins ? backstopMode : LatticeMergeMode.LwwRegister,
                     };
 
                     // Emit the WAL append on the LeafWriteDuration
@@ -2831,12 +2889,13 @@ internal sealed partial class BPlusLeafGrain
                 {
                     Value = installed,
                     Timestamp = keyStamp,
+                    IsTombstone = isDelete,
                     OriginClusterId = origin,
                     VectorClock = vc,
                     IsMigrated = migrated,
                 };
                 StoreEntry(kvp.Key, value);
-                if (joinCrdtState)
+                if (joins)
                     Cache.SetMergeMode(kvp.Key, backstopMode);
                 // The backstop's append is applied (issue #5572).
                 if (backstopEntry is { } appliedBackstop)

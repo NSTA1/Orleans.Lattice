@@ -337,4 +337,27 @@ public partial class AtomicWriteGrainTests
         Assert.That(redelivered, Is.Not.Empty, "PRECONDITION: the terminal was redelivered to the resized copy");
         Assert.That(redelivered, Has.All.Null, "P was minted on the purged copy and orders nothing on the resized one");
     }
+
+    /// <summary>Issue #6990: the values alone cannot say that a key is deleted.</summary>
+    [Test]
+    public async Task A_commit_marks_exactly_its_deletes_and_a_batch_without_deletes_sends_no_mark([Values] bool withDelete)
+    {
+        var (grain, _, _, _, shard) = CreateGrain();
+        StubReadBack(shard, new() { ["a"] = StampP, ["b"] = StampP });
+        var marks = new List<(string[] Values, Dictionary<string, bool>? Deletes)>();
+        shard.AppendTxTerminalAsync(Arg.Any<Guid>(), true, Arg.Is<IReadOnlyDictionary<string, byte[]>?>(v => v != null), Arg.Any<CancellationToken>(), Arg.Any<bool>())
+            .Returns(ci =>
+            {
+                lock (marks) marks.Add(([.. ((IReadOnlyDictionary<string, byte[]>)ci[2]).Keys], LatticeTerminalDeleteContext.Current));
+                return Task.FromResult<WalRecord?>(null);
+            });
+
+        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1]), ("b", [])), withDelete ? [false, true] : null);
+
+        Assert.That(marks, Is.Not.Empty);
+        foreach (var (values, deletes) in marks)
+        {
+            Assert.That(deletes, withDelete && values.Contains("b") ? Is.EqualTo(new Dictionary<string, bool> { ["b"] = true }) : Is.Null);
+        }
+    }
 }

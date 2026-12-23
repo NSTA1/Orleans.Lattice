@@ -1581,6 +1581,9 @@ internal sealed partial class BPlusLeafGrain
         };
         MergeIntoProjection(mutation.Key, tombstone);
         AdvanceProjectionClock(mutation.Timestamp);
+        // As for a replayed set: the terminal settled this key here (issue #6990).
+        if (mutation.IsBackstop)
+            RecordTerminalWitness(mutation.TransactionId, mutation.Key);
     }
 
     /// <summary>

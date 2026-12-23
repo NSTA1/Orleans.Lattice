@@ -343,6 +343,13 @@ public static class LatticeEventConstants
     internal const string OriginalPrepareStampsRequestContextKey = "ol.prep.stamp";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key naming the keys of a committed saga that are deletes,
+    /// beside the terminal's committed values (issue #6990). Internal - set through
+    /// <see cref="LatticeTerminalDeleteContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string TerminalDeletesRequestContextKey = "ol.term.del";
+
+    /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key that marks a whole-row
     /// merge whose CRDT rows the destination leaf joins into its own rather than
     /// resolving last-writer-wins: the online-resize and online-snapshot mirror

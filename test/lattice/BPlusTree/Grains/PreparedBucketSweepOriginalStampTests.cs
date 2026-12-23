@@ -20,9 +20,9 @@ public sealed class PreparedBucketSweepOriginalStampTests
 {
     private static readonly HybridLogicalClock P = new() { WallClockTicks = 638_000_000_000_000_000, Counter = 2 };
 
-    private sealed record Run(bool Called, bool CarriedStamp, HybridLogicalClock Stamp);
+    private sealed record Run(bool Called, bool CarriedStamp, HybridLogicalClock Stamp, Dictionary<string, bool>? Deletes);
 
-    private static async Task<Run> SweepCommittedSnapshotAsync(bool carryOriginalStamps, bool stampIsOriginal)
+    private static async Task<Run> SweepCommittedSnapshotAsync(bool carryOriginalStamps, bool stampIsOriginal, bool isDelete = false)
     {
         var tx = Guid.NewGuid();
         var leafId = GrainId.Create("leaf", "sweep-source");
@@ -35,7 +35,8 @@ public sealed class PreparedBucketSweepOriginalStampTests
             {
                 TransactionId = tx,
                 Key = "k",
-                Value = [7],
+                Value = isDelete ? null : [7],
+                IsTombstone = isDelete,
                 Timestamp = P,
                 StampIsOriginal = stampIsOriginal,
             },
@@ -52,12 +53,14 @@ public sealed class PreparedBucketSweepOriginalStampTests
         var called = false;
         var carried = false;
         HybridLogicalClock stamp = default;
+        Dictionary<string, bool>? deletes = null;
         var target = Substitute.For<IShardRootGrain>();
         target.AppendTxTerminalAsync(tx, true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(_ =>
             {
                 called = true;
                 carried = LatticeOriginalPrepareStampContext.TryGetStamp("k", out stamp);
+                deletes = LatticeTerminalDeleteContext.Current;
                 return Task.FromResult<WalRecord?>(null);
             });
 
@@ -65,7 +68,7 @@ public sealed class PreparedBucketSweepOriginalStampTests
             factory, "tree", leafId, target, [0], 1, new PreparedBucketSweepProgress(), carryOriginalStamps);
 
         Assert.That(LatticeOriginalPrepareStampContext.HasStamps, Is.False, "the carrier must not leak past the call");
-        return new Run(called, carried, stamp);
+        return new Run(called, carried, stamp, deletes);
     }
 
     [Test]
@@ -94,5 +97,15 @@ public sealed class PreparedBucketSweepOriginalStampTests
 
         Assert.That(run.Called, Is.True);
         Assert.That(run.CarriedStamp, Is.False);
+    }
+
+    /// <summary>Issue #6990: the terminal's values cannot carry a delete.</summary>
+    [Test]
+    public async Task A_committed_delete_is_named_at_its_stamp_and_a_committed_value_is_not([Values] bool isDelete)
+    {
+        var run = await SweepCommittedSnapshotAsync(carryOriginalStamps: true, stampIsOriginal: true, isDelete);
+
+        Assert.That(run.Stamp, Is.EqualTo(P));
+        Assert.That(run.Deletes, isDelete ? Is.EqualTo(new Dictionary<string, bool> { ["k"] = false }) : Is.Null);
     }
 }
