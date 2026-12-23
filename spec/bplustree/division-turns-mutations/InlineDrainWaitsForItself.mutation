@@ -1,0 +1,12 @@
+# Pairs with DivisionEventuallyCompletes. The write must discount its own mutation scope (#5706), or it holds the gate for ever.
+MODULE: InlineDrainWaitsForItself
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a write's inline division drains the write that is running it
+PERTURBS: DivideInline
+
+--- FIND
+ELSE Admitted(l) \ {w}]
+--- REPLACE
+ELSE Admitted(l)] \* MUTATION: its own scope is not discounted
+--- END

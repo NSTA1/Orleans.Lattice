@@ -1,0 +1,12 @@
+# Pairs with RunYieldsToEveryTurn. A read waits for nothing, but the run must still look for turns after every division (#6958).
+MODULE: RunDoesNotYieldToReads
+TARGET: RunYieldsToEveryTurn
+CLASS: Action
+SUMMARY: a run that has divided goes on dividing beside a read
+
+--- FIND
+    \/ run[l] = "between" /\ ~TurnActive
+--- REPLACE
+    \* MUTATION: a read is not a turn to yield to
+    \/ run[l] = "between" /\ (~TurnActive \/ kind = "read")
+--- END

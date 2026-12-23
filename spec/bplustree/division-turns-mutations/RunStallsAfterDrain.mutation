@@ -1,0 +1,15 @@
+# Pairs with SerialTurnEventuallyRuns. A counted run that stops moving holds every later serial turn off.
+MODULE: RunStallsAfterDrain
+TARGET: SerialTurnEventuallyRuns
+CLASS: Temporal
+SUMMARY: a run whose drain has finished never records its intent
+PERTURBS: RunIntent
+
+--- FIND
+    /\ run' = [run EXCEPT ![l] = "moving"]
+
+--- REPLACE
+    \* MUTATION: the division does not go on
+    /\ run' = run
+
+--- END

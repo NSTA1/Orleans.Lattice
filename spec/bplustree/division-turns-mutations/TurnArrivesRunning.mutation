@@ -1,0 +1,15 @@
+# Pairs with OnlyReadsRunBesideRootDivision. The drain is what separates a turn from a division already in flight when it arrives.
+MODULE: TurnArrivesRunning
+TARGET: OnlyReadsRunBesideRootDivision
+CLASS: Invariant
+SUMMARY: a serial turn that finds a run counted starts at once
+PERTURBS: TurnArrives
+
+--- FIND
+    /\ turn = "none"
+    /\ turn' = "waiting"
+--- REPLACE
+    /\ turn = "none"
+    \* MUTATION: the turn does not wait
+    /\ turn' = "running"
+--- END

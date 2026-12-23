@@ -1,0 +1,19 @@
+# Pairs with OnlyReadsRunBesideRootDivision. A write inside or beside a serial turn must be declined, so that it divides inline.
+MODULE: OfferTakenDuringTurn
+TARGET: OnlyReadsRunBesideRootDivision
+CLASS: Invariant
+SUMMARY: the shard root takes and counts an offer made while a serial turn is active
+PERTURBS: Offer
+
+--- FIND
+    /\ size[l] > Cap
+    /\ ~MustTry(l)
+    /\ ~req[l]
+    /\ req' =
+--- REPLACE
+    /\ size[l] > Cap
+    \* MUTATION: an active turn or a full root does not decline the offer
+    /\ size[l] < High
+    /\ ~req[l]
+    /\ req' =
+--- END

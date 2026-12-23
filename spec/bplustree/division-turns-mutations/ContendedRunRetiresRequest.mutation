@@ -1,0 +1,18 @@
+# Pairs with QuietLeafComesBackUnder. The write holding the gate halves the leaf once, which may leave it over capacity, or gives up on its drain.
+MODULE: ContendedRunRetiresRequest
+TARGET: QuietLeafComesBackUnder
+CLASS: Temporal
+SUMMARY: a run that finds the split gate held retires the request
+PERTURBS: RunContended
+
+--- FIND
+    /\ GateHeld(l)
+    /\ run' = [run EXCEPT ![l] = "none"]
+    /\ UNCHANGED <<size, req, refused, mark,
+--- REPLACE
+    /\ GateHeld(l)
+    /\ run' = [run EXCEPT ![l] = "none"]
+    \* MUTATION: the request is dropped with the run
+    /\ req' = [req EXCEPT ![l] = FALSE]
+    /\ UNCHANGED <<size, refused, mark,
+--- END

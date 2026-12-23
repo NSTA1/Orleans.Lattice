@@ -1,0 +1,15 @@
+# Pairs with DivisionEventuallyCompletes. The cap is safe only because every run ends.
+MODULE: RootStaysFull
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: other leaves' runs never leave a slot
+PERTURBS: RootOccupancyChanges
+
+--- FIND
+    /\ full' = ~full
+
+--- REPLACE
+    \* MUTATION: a full root stays full
+    /\ full' = TRUE
+
+--- END

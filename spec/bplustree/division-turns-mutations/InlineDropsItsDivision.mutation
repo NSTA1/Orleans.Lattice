@@ -1,0 +1,15 @@
+# Pairs with DivisionEventuallyCompletes. Nothing then links the sibling until a later write re-surfaces it.
+MODULE: InlineDropsItsDivision
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a write returns without handing its division to the shard root
+PERTURBS: WriteDivides
+
+--- FIND
+    /\ wst[w] = "moving"
+    /\ wst' = [wst EXCEPT ![w] = "linking"]
+--- REPLACE
+    /\ wst[w] = "moving"
+    \* MUTATION: the result is dropped
+    /\ wst' = [wst EXCEPT ![w] = "idle"]
+--- END

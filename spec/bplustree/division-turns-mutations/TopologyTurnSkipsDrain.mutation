@@ -1,0 +1,16 @@
+# Pairs with TopologyTurnSeesNoOldRouteDivision. A division on the old routing could then still be in flight after the switch.
+MODULE: TopologyTurnSkipsDrain
+TARGET: TopologyTurnSeesNoOldRouteDivision
+CLASS: Invariant
+SUMMARY: a topology turn goes on without waiting for the earlier batch writes
+PERTURBS: TurnDrained
+
+--- FIND
+    /\ turn = "draining"
+    /\ oldW = {}
+
+--- REPLACE
+    /\ turn = "draining"
+    \* MUTATION: earlier batch writes are not awaited
+
+--- END

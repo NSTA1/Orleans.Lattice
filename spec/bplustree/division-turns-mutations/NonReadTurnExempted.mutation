@@ -1,0 +1,16 @@
+# Pairs with OnlyReadsRunBesideRootDivision. A scan or a topology change would then see a leaf whose moved keys no parent routes to yet.
+MODULE: NonReadTurnExempted
+TARGET: OnlyReadsRunBesideRootDivision
+CLASS: Invariant
+SUMMARY: a serial turn that is not a read runs beside a counted run
+PERTURBS: TurnRuns
+
+--- FIND
+    /\ turn = "waiting"
+    /\ kind = "read" \/ Counted = {}
+
+--- REPLACE
+    /\ turn = "waiting"
+    \* MUTATION: counted runs are not drained
+
+--- END
