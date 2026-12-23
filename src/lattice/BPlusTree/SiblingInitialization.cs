@@ -180,4 +180,12 @@ internal readonly record struct SiblingInitialization
     /// publishes no digest: its parent does not own it yet and would drop the publish.
     /// </summary>
     [Id(15)] public GrainId? ParentId { get; init; }
+
+    /// <summary>
+    /// Where the sibling may start to read each WAL partition while nothing it stores says more
+    /// (#7003): see <see cref="State.LeafNodeState.BirthReadPositions"/>, which it becomes.
+    /// <see langword="null"/> when the donor cannot show it, from a resumed division, a bulk
+    /// load, and a build that does not send it.
+    /// </summary>
+    [Id(16)] public long[]? ReadPositionsAtBirth { get; init; }
 }

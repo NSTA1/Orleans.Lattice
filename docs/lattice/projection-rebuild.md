@@ -477,6 +477,13 @@ the first is fatal:
    blinds this trigger; that path is guarded separately against the
    leaf's durable checkpoint with the same boundary, and a trim past it
    surfaces `LeafProjectionStaleException` without consulting the policy.
+   A leaf born by a division does not replay the whole window: it stores
+   the log position it was born at, and starts there until a checkpoint or
+   snapshot says more. Its rows are appended again above that position, so
+   the log may be trimmed up to it. After a projection rebuild that finds
+   no usable snapshot, such a leaf also refuses to open if the log is
+   trimmed past the point the rebuild could still read, before the leaf has
+   stored a new checkpoint. Rebuild it again to accept what is gone.
 2. **Replay budget.** The gap `walHead[p] - checkpoint[p]`
    exceeds `LatticeOptions.MaxLeafReplayEntries` (default `10 000`).
    This is a **cost** signal, not a loss signal, and the gap is not the

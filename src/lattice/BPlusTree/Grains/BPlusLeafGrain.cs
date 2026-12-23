@@ -3608,6 +3608,7 @@ internal sealed partial class BPlusLeafGrain(
             var prevMovedVsc = state.State.MovedAwayVirtualShardCount;
             var prevParent = state.State.ParentId;
             var prevParentAwaitsLink = _birthParentAwaitsLink;
+            var prevReadPositions = state.State.BirthReadPositions;
 
             // #5837, P1: this call performs the birth only if it seeds the unseeded range.
             bornHere = state.State.LowKeyInclusive is null && init.LowKeyInclusive is not null;
@@ -3636,6 +3637,13 @@ internal sealed partial class BPlusLeafGrain(
             {
                 state.State.LowKeyInclusive = init.LowKeyInclusive;
                 SetHighKeyExclusive(init.HighKeyExclusive);
+                changed = true;
+            }
+
+            // #7003: with the range, so that it is stored before the first moved row is appended.
+            if (bornHere && init is { SplitBirth: true, ReadPositionsAtBirth: { } readFrom })
+            {
+                state.State.BirthReadPositions = [.. readFrom];
                 changed = true;
             }
 
@@ -3742,6 +3750,7 @@ internal sealed partial class BPlusLeafGrain(
                     state.State.MovedAwayVirtualShardCount = prevMovedVsc;
                     state.State.ParentId = prevParent;
                     _birthParentAwaitsLink = prevParentAwaitsLink;
+                    state.State.BirthReadPositions = prevReadPositions;
                     throw;
                 }
                 finally

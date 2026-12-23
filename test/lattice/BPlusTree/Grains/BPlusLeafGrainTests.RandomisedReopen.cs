@@ -36,7 +36,12 @@ public partial class BPlusLeafGrainTests
         private int _faultAfter = -1;
         private string? _fault;
 
-        internal RandomisedReopen(int seed)
+        private readonly DividingPair? _pair;
+        private readonly char _prefix;
+
+        /// <param name="seed">The run.</param>
+        /// <param name="born">A division bears the leaf, and most of its snapshots are refused: its log is trimmed to its birth pins (#7003).</param>
+        internal RandomisedReopen(int seed, bool born = false)
         {
             _random = new Random(seed);
             _story.AppendLine($"seed {seed}");
@@ -45,7 +50,11 @@ public partial class BPlusLeafGrainTests
                 WritesLog = true,
                 Cap = _random.Next(1, 5),
                 PersistInterval = _random.Next(2) == 0 ? TimeSpan.Zero : TimeSpan.FromHours(1),
+                Unborn = born,
+                DetectsTrim = born,
             };
+            _prefix = born ? 'n' : 'k';
+            _pair = born ? new DividingPair(_leaf) : null;
             foreach (var wal in _leaf.Wal)
             {
                 wal.MaxRecordsPerSlice = _random.Next(1, 6);
@@ -67,6 +76,8 @@ public partial class BPlusLeafGrainTests
                 });
             _leaf.OnSave = blob =>
             {
+                if (_pair is not null && _random.Next(3) != 0)
+                    return LeafSnapshotSaveOutcome.Declined;
                 if (!Fails("save"))
                     return LeafSnapshotSaveOutcome.Kept;
                 switch (_random.Next(3))
@@ -84,7 +95,10 @@ public partial class BPlusLeafGrainTests
 
         internal async Task RunAsync(int steps)
         {
-            await _leaf.ActivateAsync();
+            if (_pair is null)
+                await _leaf.ActivateAsync();
+            else
+                await BearAsync(_pair);
             for (var step = 0; step < steps; step++)
             {
                 try
@@ -109,6 +123,16 @@ public partial class BPlusLeafGrainTests
                 await _leaf.ActivateAsync();
                 await CheckAsync();
             }
+        }
+
+        private async Task BearAsync(DividingPair pair)
+        {
+            await pair.WriteAsync();
+            await pair.DivideAsync();
+            pair.BirthPins.CopyTo(_pins, 0);
+            foreach (var (key, value) in pair.MovedRows())
+                _allowed[key] = [value];
+            _story.AppendLine($"born with {string.Join(',', _allowed.Keys)}, pins {string.Join(',', _pins)}");
         }
 
         private async Task StepAsync()
@@ -145,7 +169,7 @@ public partial class BPlusLeafGrainTests
         }
 
         private string[] FreeKeys() =>
-            [.. Enumerable.Range(0, 8).Select(i => $"k{i}").Where(key => !_open.Values.Any(b => b.Keys.Contains(key)) && !_undelivered.Values.Any(b => b.Keys.Contains(key)))];
+            [.. Enumerable.Range(0, 8).Select(i => $"{_prefix}{i}").Where(key => !_open.Values.Any(b => b.Keys.Contains(key)) && !_undelivered.Values.Any(b => b.Keys.Contains(key)))];
 
         private HashSet<string?> Allowed(string key) => _allowed.TryGetValue(key, out var values) ? values : _allowed[key] = [null];
 
@@ -171,10 +195,10 @@ public partial class BPlusLeafGrainTests
         {
             var from = _random.Next(FirstRangeDeletedKey, 8);
             var to = _random.Next(from, 8);
-            string[] keys = [.. Enumerable.Range(from, to - from + 1).Select(i => $"k{i}")];
+            string[] keys = [.. Enumerable.Range(from, to - from + 1).Select(i => $"{_prefix}{i}")];
             if (keys.Except(FreeKeys()).Any())
                 return;
-            await ChangeAsync($"delete k{from}..k{to}", keys, null, () => _leaf.Grain.DeleteRangeAsync($"k{from}", $"k{to}\0"));
+            await ChangeAsync($"delete {keys[0]}..{keys[^1]}", keys, null, () => _leaf.Grain.DeleteRangeAsync(keys[0], keys[^1] + "\0"));
         }
 
         private async Task PrepareBatchAsync()
@@ -313,7 +337,7 @@ public partial class BPlusLeafGrainTests
 
         private async Task CheckAsync()
         {
-            foreach (var key in Enumerable.Range(0, 8).Select(i => $"k{i}"))
+            foreach (var key in Enumerable.Range(0, 8).Select(i => $"{_prefix}{i}").Union(_allowed.Keys).ToArray())
             {
                 var found = await ReadAsync(key);
                 if (!Allowed(key).Contains(found))
@@ -360,7 +384,13 @@ public partial class BPlusLeafGrainTests
     [TestCase(1, 0)]
     [TestCase(2, 0)]
     [TestCase(3, 0)]
-    public async Task Leaf_serves_every_acknowledged_change_whatever_cuts_its_openings_short(int first, int runs)
+    public Task Leaf_serves_every_acknowledged_change_whatever_cuts_its_openings_short(int first, int runs) => RunRandomisedAsync(first, runs, born: false);
+
+    [TestCase(0, 0)]
+    [TestCase(1, 0)]
+    public Task Leaf_born_by_a_division_serves_every_acknowledged_change_whatever_cuts_its_openings_short(int first, int runs) => RunRandomisedAsync(first, runs, born: true);
+
+    private static async Task RunRandomisedAsync(int first, int runs, bool born)
     {
         if (runs == 0)
         {
@@ -373,7 +403,7 @@ public partial class BPlusLeafGrainTests
         {
             try
             {
-                await new RandomisedReopen(seed).RunAsync(steps: 40);
+                await new RandomisedReopen(seed, born).RunAsync(steps: 40);
             }
             catch (Exception ex)
             {

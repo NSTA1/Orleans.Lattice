@@ -295,6 +295,7 @@ internal sealed partial class BPlusLeafGrain
                 // the rebuilt leaf would fail every cold start closed. Step 2's
                 // persist makes it durable.
                 ForgetKeptSnapshotCoverage();
+                await RaiseBirthReadPositionsToTailAsync(treeId);
                 return;
             }
 
@@ -326,6 +327,7 @@ internal sealed partial class BPlusLeafGrain
         // The loss is accepted, so the record of the discarded snapshot goes with
         // it (issue #4634); step 2's persist makes that durable.
         ForgetKeptSnapshotCoverage();
+        await RaiseBirthReadPositionsToTailAsync(treeId);
     }
 
     /// <summary>

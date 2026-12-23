@@ -488,7 +488,9 @@ internal sealed partial class BPlusLeafGrain
             // The pending checkpoint, not the persisted one: a drive need not read every
             // partition again, and may fail, so an entry the checkpoint has passed is kept
             // (issue #6972). Dropping it saved that checkpoint without it.
-            var checkpoint = checkpointOverride ?? GetCurrentCheckpointForPartition(entry.Partition);
+            var checkpoint = Math.Max(
+                checkpointOverride ?? GetCurrentCheckpointForPartition(entry.Partition),
+                BirthReadPosition(entry.Partition, partitionCount) ?? -1);
             // A cold rebuild re-reads the WAL, but its narrowed live span
             // excludes prepares retained by a donor before its split. Keep
             // those payloads until their terminal reaches the new owner,
