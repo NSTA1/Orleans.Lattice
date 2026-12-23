@@ -5,6 +5,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.BPlusTree.PublicApiContract;
 using Orleans.Lattice.Tests.Fakes;
@@ -89,6 +90,37 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
             Assert.That(keys.Select(key => WriteLog.Count(id, key, "v2")), Is.All.EqualTo(1), "observers see the client's write only");
         }
 
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>
+    /// A write that is only allowed while the key is absent must not replace the acknowledged
+    /// value once the fold is over, or that value is lost for good (issue #7007).
+    /// </summary>
+    [Test]
+    public async Task A_write_for_absent_keys_only_does_not_replace_a_key_that_was_rewritten_inside_the_fold()
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, id, keys) = await CreateAsync(cluster);
+        var ran = false;
+        FoldHold.Arm(HeldAt.Freeze, async () =>
+        {
+            await DeleteCopiedRowsAsync(cluster, tree, id, keys);
+            await WriteAsync(tree, keys, atomic: false);
+            ran = true;
+        });
+        await FoldAsync(cluster, id);
+        Assert.That(ran, Is.True, "precondition: the delete and the rewrite ran inside the fold");
+
+        var held = await tree.GetOrSetAsync(keys[0], "v3"u8.ToArray());
+        var created = await tree.SetIfVersionAsync(keys[1], "v3"u8.ToArray(), HybridLogicalClock.Zero);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(held is null ? "absent" : Encoding.UTF8.GetString(held), Is.EqualTo("v2"), "GetOrSetAsync");
+            Assert.That(created, Is.False, "SetIfVersionAsync for an absent key");
+            Assert.That(await ReadAsync(tree, keys), Is.All.EqualTo("v2"), "neither may have written");
+        });
         await cluster.StopAllSilosAsync();
     }
 
