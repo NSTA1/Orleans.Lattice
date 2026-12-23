@@ -9,7 +9,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 internal sealed partial class TreeShardConsolidationGrain
 {
     /// <summary>
-    /// A live row of the survivor whose key was not seen on the donor.
+    /// A live row of the survivor whose key was not seen on the donor, or only as a tombstone that
+    /// the drain cannot make win.
     /// </summary>
     /// <param name="Key">The key.</param>
     /// <param name="Timestamp">The row's stamp.</param>
@@ -168,7 +169,12 @@ internal sealed partial class TreeShardConsolidationGrain
                     || row.Timestamp.WallClockTicks <= (isSealed ? _sealedRowCutoffTicks : _strayRowCutoffTicks));
             foreach (var page in _copied)
             {
-                if (page.Delta.Entries.TryGetValue(key, out var held) && !IsRefusedDelete(candidate, held)) return;
+                if (page.Delta.Entries.TryGetValue(key, out var held)
+                    && !IsRefusedDelete(candidate, held)
+                    && !IsOutrankedDelete(candidate, held))
+                {
+                    return;
+                }
             }
 
             _candidates.Add(candidate);
@@ -253,11 +259,21 @@ internal sealed partial class TreeShardConsolidationGrain
         row.RefusesImports && held.IsTombstone && held.Timestamp > row.Timestamp;
 
     /// <summary>
+    /// Whether <paramref name="held"/> is a tombstone no newer than <paramref name="row"/>, although
+    /// the donor owns the key. An earlier merge left it just above an old copy, after the real
+    /// delete had been reaped; the survivor may hold a copy that is newer than that one and older
+    /// than the delete.
+    /// </summary>
+    private static bool IsOutrankedDelete(SurvivorRow row, in LwwValue<byte[]> held) =>
+        held.IsTombstone && held.Timestamp <= row.Timestamp;
+
+    /// <summary>
     /// Tombstones each row of <paramref name="candidates"/> whose key the frozen donor holds
-    /// neither as a row nor as a prepared bucket, and returns the number of donor leaves read.
+    /// neither as a live row nor as a prepared bucket, and returns the number of donor leaves read.
     /// <para>
     /// The donor owns the folding slots and can no longer change, so holding nothing means the key
-    /// was deleted or expired there and then reaped. A row too young for that is left alone. The
+    /// was deleted or expired there and then reaped. So does a tombstone older than the row: see
+    /// <see cref="IsOutrankedDelete"/>. A row too young for that is left alone. The
     /// donor is asked by descent, one leaf at a time. The leaf's prepares are read before its
     /// rows, so a commit that lands in between is seen in one of the two.
     /// </para>
@@ -301,7 +317,9 @@ internal sealed partial class TreeShardConsolidationGrain
             }
 
             if (prepared.Contains(candidate.Key)) continue;
-            if (!donorHasLeaves || !held.Delta.Entries.TryGetValue(candidate.Key, out var row))
+            if (!donorHasLeaves
+                || !held.Delta.Entries.TryGetValue(candidate.Key, out var row)
+                || IsOutrankedDelete(candidate, row))
             {
                 if (!candidate.MayBeReaped) continue;
                 var tombstone = LwwValue<byte[]>.Tombstone(JustAbove(candidate.Timestamp));

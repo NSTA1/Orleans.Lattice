@@ -59,4 +59,44 @@ public partial class ShardConsolidationIntegrationTests
         Assert.That(await tree.GetAsync(onNewShard), Is.EqualTo(writtenBefore));
         Assert.That(await tree.CountAsync(), Is.EqualTo(count - 1));
     }
+
+    /// <summary>
+    /// Two merges in a row. The first puts a tombstone just above an old copy of the deleted key.
+    /// The second merges that shard into the one that keeps a newer copy from before a split.
+    /// </summary>
+    [Test]
+    public async Task A_deleted_key_stays_deleted_when_the_second_of_two_merges_meets_a_newer_old_copy()
+    {
+        const int Source = 2, Middle = 3;
+        var treeId = $"cons-twice-{Guid.NewGuid():N}";
+        var tree = await _fixture.CreateTreeAsync(treeId);
+        await PopulateAsync(tree, "orphan", 250);
+        var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{treeId}/{Source}");
+        await split.SplitAsync(sourceShardIndex: Source);
+        await split.RunSplitPassAsync();
+        var before = await GetMapAsync(treeId);
+        var newShard = before.GetPhysicalShardIndices().Max();
+        var victim = Enumerable.Range(0, 250).Select(i => $"orphan-{i:D5}").First(k => before.Resolve(k) == newShard);
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{Middle}").MergeManyAsync(
+                new() { [victim] = LwwValue<byte[]>.Create([1], new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.AddDays(-2).Ticks }) },
+                isCrossShardMigration: false);
+        }
+
+        Assert.That(await tree.DeleteAsync(victim), Is.True);
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            var leaf = await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{newShard}").GetLeafIdForKeyAsync(victim);
+            var result = await _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(leaf!.Value).CompactTombstonesAsync(TimeSpan.Zero);
+            Assert.That(result.EntriesRemoved, Is.GreaterThanOrEqualTo(1), "precondition: compaction removed the delete");
+        }
+
+        await RunFoldAsync(treeId, newShard, Middle);
+        Assert.That(await tree.GetAsync(victim), Is.Null, "after the first merge");
+        await RunFoldAsync(treeId, Middle, Source);
+
+        Assert.That((await GetMapAsync(treeId)).Resolve(victim), Is.EqualTo(Source), "precondition: the second merge finished");
+        Assert.That(await tree.GetAsync(victim), Is.Null, "after the second merge");
+    }
 }

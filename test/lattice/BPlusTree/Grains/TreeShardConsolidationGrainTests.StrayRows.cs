@@ -99,19 +99,63 @@ public partial class TreeShardConsolidationGrainTests
         return merged.Any(m => m.Key == key && m.Row.IsTombstone);
     }
 
-    [TestCase(2_000, true)]
-    [TestCase(500, false)]
-    public async Task Swap_brings_over_a_delete_that_the_survivors_own_row_refused(long deletedAt, bool isBroughtOver)
+    [Test]
+    public async Task Swap_brings_over_a_delete_that_the_survivors_own_row_refused()
     {
         var key = KeyInDonorSlot(0);
-        var h = CreateGrain(existingState: SwapStateComparingAllRows(), leafEntries: [new() { [key] = Tombstone(deletedAt) }]);
+        var h = CreateGrain(existingState: SwapStateComparingAllRows(), leafEntries: [new() { [key] = Tombstone(2_000) }]);
         WireSurvivorRows(h, new() { [key] = LwwValue<byte[]>.Create([7], OrphanStamp) });
         var merged = CaptureMerges(h);
 
         await h.Grain.SwapAsync();
 
         Assert.That(merged.Where(m => !m.AsImport).Select(m => (m.Key, m.Row.Timestamp)),
-            Is.EqualTo(isBroughtOver ? new[] { (key, Tombstone(deletedAt).Timestamp) } : []));
+            Is.EqualTo(new[] { (key, Tombstone(2_000).Timestamp) }));
+    }
+
+    /// <summary>
+    /// The donor's tombstone comes from an earlier merge, which put it just above an older copy
+    /// after the real delete had been reaped. The donor owns the key, so it is deleted, and the
+    /// survivor's newer copy must not win. A row young enough to be a value that a batch has just
+    /// committed stays.
+    /// </summary>
+    [TestCase(true, false, 0, true)]
+    [TestCase(true, true, 24 * 60 + 1, true)]
+    [TestCase(false, true, 24 * 60 + 1, true)]
+    [TestCase(true, true, 24 * 60 - 1, false)]
+    [TestCase(false, true, 24 * 60 - 1, false)]
+    public async Task Swap_tombstones_a_row_newer_than_the_donors_tombstone_unless_it_may_be_a_fresh_commit(
+        bool isSealed, bool isImport, int rowAgeMinutes, bool isTombstoned)
+    {
+        var key = KeyInDonorSlot(0);
+        var h = CreateGrain(existingState: SwapStateComparingAllRows(), leafEntries: [new() { [key] = Tombstone(500) }]);
+        var stamp = new HybridLogicalClock { WallClockTicks = h.Clock.GetUtcNow().UtcTicks - TimeSpan.FromMinutes(rowAgeMinutes).Ticks };
+        WireSurvivorRows(
+            h, new() { [key] = LwwValue<byte[]>.Create([7], stamp) with { IsMigrated = isImport } }, sealedSlots: isSealed ? DonorSlotsSorted : null);
+        var merged = CaptureMerges(h);
+
+        await h.Grain.SwapAsync();
+
+        Assert.That(merged.Any(m => m.Key == key && m.Row.IsTombstone && m.Row.Timestamp > stamp), Is.EqualTo(isTombstoned));
+    }
+
+    /// <summary>A leaf's rows that still wait for a full batch are copied before they are compared.</summary>
+    [Test]
+    public async Task Swap_copies_a_range_before_it_reads_the_survivors_rows_for_it()
+    {
+        string[] keys = [KeyInDonorLeaf(0, 0), KeyInDonorLeaf(0, 1), KeyInDonorLeaf(0, 2)];
+        var h = CreateGrain(
+            existingState: SwapStateComparingAllRows(),
+            leafEntries: [Entries(keys), Entries(KeyInDonorLeaf(1, 0))],
+            options: new LatticeOptions { ConsolidationDrainBatchSize = 2 });
+        StubDescentToDonorLeaves(h, 2);
+        var merged = CaptureMerges(h);
+        string[]? copiedAtFirstRead = null;
+        WireSurvivorRows(h, new(), onRead: _ => copiedAtFirstRead ??= [.. merged.Select(m => m.Key)]);
+
+        await h.Grain.SwapAsync();
+
+        Assert.That(copiedAtFirstRead, Is.EquivalentTo(keys));
     }
 
     /// <summary>One batch per donor leaf, so the comparison stops inside the survivor's leaves.</summary>
