@@ -199,6 +199,7 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
         private static TaskCompletionSource _releaseRead = New();
         private static bool _holdReadOfDonor;
         private static bool _olderLeaves;
+        private static bool _olderShardRoots;
 
         public static List<string> MovedKeys { get; } = [];
 
@@ -232,6 +233,12 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
         /// </summary>
         public static void AnswerAsOlderLeaves() => _olderLeaves = true;
 
+        /// <summary>
+        /// Makes every shard root read leaves as v10.6.0's does: it does not say that it
+        /// understands a dividing leaf's answer, and it sees nothing new in a leaf's link.
+        /// </summary>
+        public static void CallAsOlderShardRoots() => _olderShardRoots = true;
+
         public static void ReleaseWalk() => _releaseWalk.TrySetResult();
 
         public static void Disarm()
@@ -247,6 +254,7 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
             _donor = default;
             _holdReadOfDonor = false;
             _olderLeaves = false;
+            _olderShardRoots = false;
             _releaseRead.TrySetResult();
             _readHeld = New();
             _releaseRead = New();
@@ -310,8 +318,13 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
                 }
             }
 
+            if (_olderShardRoots && caller is ShardRootGrain)
+            {
+                RequestContext.Remove(LatticeEventConstants.DividingReadRequestContextKey);
+            }
+
             await context.Invoke();
-            if (_olderLeaves)
+            if (_olderLeaves || _olderShardRoots)
             {
                 context.Result = context.Result switch
                 {

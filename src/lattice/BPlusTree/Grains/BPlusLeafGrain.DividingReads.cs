@@ -13,6 +13,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// bound, or treats the sibling as a leaf that has no place in the chain. So it does answer
 /// for all of it: its own rows, and the sibling's for the half that is moving.
 /// <para>
+/// Only for a shard root that says it understands such an answer
+/// (<see cref="LatticeDividingReadContext"/>). Any other caller gets this leaf's own rows.
+/// </para>
+/// <para>
 /// Its own rows are read first. A row is on the sibling before it leaves this leaf, so none
 /// falls between the two reads, and a row this leaf still holds, a tombstone included, is at
 /// least as new as the sibling's copy and decides the key.
@@ -38,7 +42,8 @@ internal sealed partial class BPlusLeafGrain
             || state.State.SplitSiblingId is not { } movingTo
             || state.State.NextSibling != movingTo
             || state.State.SplitKey is not { } splitKey
-            || (endExclusive is not null && string.CompareOrdinal(splitKey, endExclusive) >= 0))
+            || (endExclusive is not null && string.CompareOrdinal(splitKey, endExclusive) >= 0)
+            || !LatticeDividingReadContext.IsActive)
         {
             return false;
         }

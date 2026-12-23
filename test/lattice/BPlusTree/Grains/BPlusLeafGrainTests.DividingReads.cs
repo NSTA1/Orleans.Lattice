@@ -56,6 +56,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_dividing_leaf_answers_for_the_moving_half_and_its_own_rows_decide()
     {
+        using var understood = LatticeDividingReadContext.BeginScope();
         var (leaf, _) = DividingLeaf();
 
         var entries = await leaf.GetEntriesAsync();
@@ -75,8 +76,30 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
+    public async Task A_dividing_leaf_gives_a_caller_that_does_not_say_it_understands_its_own_rows_only()
+    {
+        // As v10.6.0 answers, whose shard root would misread anything more.
+        var (leaf, sibling) = DividingLeaf();
+
+        var entries = await leaf.GetEntriesAsync();
+        var (keys, link) = await leaf.GetKeysAndNextSiblingAsync(null, null);
+        var count = await leaf.CountAndNextSiblingAsync(null, null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(entries.Select(entry => entry.Key), Is.EqualTo(new[] { "b", "p" }));
+            Assert.That(keys, Is.EqualTo(new[] { "b", "p" }));
+            Assert.That(count.Count, Is.EqualTo(2));
+            Assert.That(link.Dividing, Is.False);
+            Assert.That(count.Link.Dividing, Is.False);
+            Assert.That(sibling.ReceivedCalls(), Is.Empty);
+        });
+    }
+
+    [Test]
     public async Task A_dividing_leaf_passes_the_bounds_and_the_predicate_on_and_asks_nothing_below_the_moving_half()
     {
+        using var understood = LatticeDividingReadContext.BeginScope();
         var (leaf, sibling) = DividingLeaf();
         LatticePredicateNode predicate = default;
 
@@ -91,6 +114,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_dividing_leaf_does_not_call_a_sibling_the_chain_does_not_name_yet()
     {
+        using var understood = LatticeDividingReadContext.BeginScope();
         var (leaf, sibling) = DividingLeaf(next: GrainId.Create("leaf", "old-successor"));
 
         Assert.That(await leaf.GetKeysAsync(), Is.EqualTo(new[] { "b", "p" }));
@@ -100,6 +124,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_dividing_leaf_whose_sibling_has_divided_in_turn_asks_the_next_one_too()
     {
+        using var understood = LatticeDividingReadContext.BeginScope();
         var beyond = Substitute.For<IBPlusLeafGrain>();
         beyond.GetKeysAsync(Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<LatticePredicateNode?>())
             .Returns(_ => ["s"]);
