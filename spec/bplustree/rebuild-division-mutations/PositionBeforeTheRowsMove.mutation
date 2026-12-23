@@ -1,0 +1,13 @@
+# Pairs with NoRowLost.
+MODULE: PositionBeforeTheRowsMove
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: the sibling gets its position before every row is there
+PERTURBS: GivePosition
+
+--- FIND
+    /\ sent = Moves
+
+--- REPLACE
+
+--- END

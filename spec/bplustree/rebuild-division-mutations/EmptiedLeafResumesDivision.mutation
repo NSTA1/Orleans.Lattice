@@ -1,0 +1,16 @@
+# Pairs with NoRowLost.
+MODULE: EmptiedLeafResumesDivision
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: an emptied leaf resumes a division that broke off
+PERTURBS: ResumeDivision
+
+--- FIND
+ResumeDivision ==
+    /\ act = "up"
+
+--- REPLACE
+ResumeDivision ==
+    /\ Running \* MUTATION: an emptied leaf resumes too
+
+--- END

@@ -80,6 +80,7 @@ be quiet about one.
 | [`bplustree/`](bplustree/README.md) | `SplitGateCycles` | The cross-grain wait-for graph of two adjacent leaves' split gates, the shard root's link gate and the parents, with every turn that holds or waits on a split gate. |
 | [`bplustree/`](bplustree/README.md) | `DivisionReads` | What reads, writes and conditional writes see while a leaf division moves their key: the donor's own rows first, a miss passed to the sibling once the chain names it, the leaf cache in front of the donor, and a donor lost before its narrowed range is persisted. |
 | [`bplustree/`](bplustree/README.md) | `DivisionTurns` | Leaf divisions the shard root drives against its serial turns: offers, capped runs that yield and park, the leaf's watchdog, and a topology turn's batch-write drain. |
+| [`bplustree/`](bplustree/README.md) | `RebuildDivision` | A projection rebuild beside a division of the same leaf: the lock both take, the emptied activation, a drive that puts rows back, and lost silos. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantFootprint` | Sampled local and converged quota admission, delayed usage publication and receiver-side accounting without a hard global reservation. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantTreeCount` | Concurrent authoritative tree-count checks and registrations, including the intentional in-flight overshoot window. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantQuotaEvaluation` | Footprint dimension evaluation and burst ceilings over bounded usage and quota configurations. |

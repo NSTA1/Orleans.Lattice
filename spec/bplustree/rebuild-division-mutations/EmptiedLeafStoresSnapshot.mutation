@@ -1,0 +1,16 @@
+# Pairs with NoRowLost. This is #6961; the leaf declines it since.
+MODULE: EmptiedLeafStoresSnapshot
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: an emptied leaf stores a snapshot
+PERTURBS: Capture
+
+--- FIND
+Capture ==
+    /\ act = "up"
+
+--- REPLACE
+Capture ==
+    /\ Running
+
+--- END

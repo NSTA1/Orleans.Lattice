@@ -1,0 +1,13 @@
+# Pairs with NoRowLost. The sibling starts to read after it.
+MODULE: WriteBesideTheLog
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: a write to a key that moves goes on while its rows are moved
+PERTURBS: Write
+
+--- FIND
+    /\ k \in Moves => step \in {"none", "begun"}
+
+--- REPLACE
+
+--- END
