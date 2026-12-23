@@ -1,0 +1,13 @@
+# Pairs with OnlySettledServed.
+MODULE: AppendAcknowledgedAtOnce
+TARGET: OnlySettledServed
+CLASS: Invariant
+SUMMARY: the leaf applies its append before it is durable
+PERTURBS: Append
+
+--- FIND
+    /\ UNCHANGED <<high, tail, promised, memory, stored, sib, faults>>
+--- REPLACE
+    /\ cache' = IF mine THEN cache \cup {next} ELSE cache \* MUTATION
+    /\ UNCHANGED <<high, tail, promised, phase, rp, cutEnd, cutHigh, stored, sib, faults>>
+--- END

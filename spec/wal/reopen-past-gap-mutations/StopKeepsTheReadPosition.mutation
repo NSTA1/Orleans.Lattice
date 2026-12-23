@@ -1,0 +1,16 @@
+# Pairs with NothingSkipped. The next activation must start again from its snapshot.
+MODULE: StopKeepsTheReadPosition
+TARGET: NothingSkipped
+CLASS: Invariant
+SUMMARY: a leaf goes on at its old read position after it has lost its rows
+PERTURBS: Stop
+
+--- FIND
+    /\ phase' = "down"
+    /\ cache' = {}
+    /\ rp' = -1
+--- REPLACE
+    /\ phase' = "cut" \* MUTATION: the leaf goes on at its old position, without its rows
+    /\ cache' = {}
+    /\ rp' = rp
+--- END

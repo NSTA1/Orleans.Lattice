@@ -1,0 +1,13 @@
+# Pairs with OnlySettledServed. The provider may undo a row whose append has not settled, and the
+# leaf has then served a write that never happened.
+MODULE: UnsettledRowsApplied
+TARGET: OnlySettledServed
+CLASS: Invariant
+SUMMARY: the leaf applies every row it finds beyond the gap
+PERTURBS: ReadPastGap
+
+--- FIND
+cache' = cache \cup Mine(cutEnd..cutHigh)
+--- REPLACE
+cache' = cache \cup {o \in (cutEnd..cutHigh) \cap own : st[o] \in Landed \cup {"shown", "givenShown"}}
+--- END

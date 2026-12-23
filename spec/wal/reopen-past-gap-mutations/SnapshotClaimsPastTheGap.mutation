@@ -1,0 +1,13 @@
+# Pairs with PromisedRecoverable. An own write still in flight is acknowledged below the claim, and
+# a restart does not read it.
+MODULE: SnapshotClaimsPastTheGap
+TARGET: PromisedRecoverable
+CLASS: Invariant
+SUMMARY: a snapshot claims the highest stored offset
+PERTURBS: Capture
+
+--- FIND
+snap' = [cov |-> rp, rows |-> cache]
+--- REPLACE
+snap' = [cov |-> high, rows |-> cache]
+--- END

@@ -1,0 +1,12 @@
+# Pairs with NothingSkipped.
+MODULE: DriveMovesWithoutApplying
+TARGET: NothingSkipped
+CLASS: Invariant
+SUMMARY: a drive moves the read position and applies nothing
+PERTURBS: Drive
+
+--- FIND
+    /\ cache' = cache \cup Mine((rp + 1)..(ReadableEnd - 1))
+--- REPLACE
+    /\ cache' = cache
+--- END

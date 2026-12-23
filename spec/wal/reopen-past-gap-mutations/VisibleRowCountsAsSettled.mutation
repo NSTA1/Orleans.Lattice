@@ -1,0 +1,15 @@
+# Pairs with OnlySettledServed. The provider may still undo it.
+MODULE: VisibleRowCountsAsSettled
+TARGET: OnlySettledServed
+CLASS: Invariant
+SUMMARY: the leaf applies a row as soon as it can be read
+PERTURBS: RowShows
+
+--- FIND
+ELSE "givenShown"]
+    /\ UNCHANGED <<next, own, high, tail, clients, memory, stored, sib, faults>>
+--- REPLACE
+ELSE "givenShown"]
+    /\ cache' = IF phase = "open" THEN cache \cup ({o} \cap own) ELSE cache \* MUTATION
+    /\ UNCHANGED <<next, own, high, tail, clients, phase, rp, cutEnd, cutHigh, stored, sib, faults>>
+--- END

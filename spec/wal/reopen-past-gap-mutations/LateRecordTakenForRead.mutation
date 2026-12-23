@@ -1,0 +1,13 @@
+# Pairs with NothingSkipped. The leaf has not applied it, and never reads it again.
+MODULE: LateRecordTakenForRead
+TARGET: NothingSkipped
+CLASS: Invariant
+SUMMARY: a late record moves the read position past itself
+PERTURBS: LateLand
+
+--- FIND
+    /\ UNCHANGED <<next, own, tail, clients, memory, stored, sib, faults>>
+--- REPLACE
+    /\ rp' = IF phase = "open" THEN Max({rp, o}) ELSE rp \* MUTATION
+    /\ UNCHANGED <<next, own, tail, clients, phase, cache, cutEnd, cutHigh, stored, sib, faults>>
+--- END

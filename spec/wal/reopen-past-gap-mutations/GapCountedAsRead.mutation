@@ -1,0 +1,16 @@
+# Pairs with NothingSkipped. A given-up append that lands in the gap afterwards is then never read.
+MODULE: GapCountedAsRead
+TARGET: NothingSkipped
+CLASS: Invariant
+SUMMARY: the read position moves to the highest stored offset
+PERTURBS: ReadPastGap
+
+--- FIND
+    /\ phase' = "open"
+    /\ UNCHANGED <<log, clients, rp, cutEnd, cutHigh,
+--- REPLACE
+    /\ phase' = "open"
+    \* MUTATION: the stretch beyond the gap counts as read.
+    /\ rp' = cutHigh
+    /\ UNCHANGED <<log, clients, cutEnd, cutHigh,
+--- END

@@ -18,6 +18,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalAppendEpoch.tla`](WalAppendEpoch.tla) | The append-epoch fence of the fenced live checkpoint advance (epic #5605): one leaf's activations claiming an epoch at a WAL partition in three steps - the epoch row's conditional write, the durable entry's max-merge and the in-memory raise that returns the claim head - the bump on a refusal, and the shard refusing a superseded or retired activation's append, against a WAL shard restart, another leaf's retirement and the leaf's three-step clear. The first module promoted from the design draft below. See [below](#walappendepoch). |
 | [`WalHandOffFence.tla`](WalHandOffFence.tla) | The hand-off fence of the fenced live checkpoint advance (epic #5605): a foreign author's writes to a range the owner leaf owns - opened under the owner's durable marker, stamped at admission, and closed by a fence that re-claims the initiator's generation and records the allocator head - with point and batch writes, another shard's range-delete walk and rule 3's re-stamp, a WAL shard restart, and a hand-off in flight across the fence gate's opening. The second module promoted from the design draft. See [below](#walhandofffence). |
 | [`WalRangeDeleteWindow.tla`](WalRangeDeleteWindow.tla) | One range-delete token for a burst of deletes (#6941): the shard's marker and the fence's own row read together, a shard that joins while the window is open, coalesced closes, a take-over of the fence by an older build that does not know the window, and `WalHandOffFence`'s bound over the view of both rows. See [below](#walrangedeletewindow). |
+| [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, and the checkpoint, the snapshot and a division that all stay below the gap. See [below](#walreopenpastgap). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
 | [`WalLiveAdvanceCore.tla`](WalLiveAdvanceCore.tla) | The core of the same live advance: when a leaf's activation is armed to advance its read position over its own applied appends without reading the WAL - its raised claim, its replay to the claim head and to the last close's heads, no open or uninitialised marker, every reported unstamped append read, every own append applied - and the shared snapshot and GC trim that follow, with the other promoted modules' guarantees as environment constraints. The sink of their assume-guarantee graph. See [below](#walliveadvancecore). |
@@ -60,6 +61,7 @@ and its mutations as the record each module took its own from.
 | `WalAppendEpoch` | 5 | 0 | 17 | 23 | 20 | 150,706 |
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
 | `WalRangeDeleteWindow` | 5 | 0 | 24 | 26 | 27 | 53,317 |
+| `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
@@ -179,6 +181,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalRangeDeleteWindow.OldFence.cfg`, `.OldFenceAndBack.cfg` | The window module with one take-over of the fence by either build, and with two, checked against every invariant. |
 | [`range-delete-window-mutations/`](range-delete-window-mutations/) | One or more deliberate defects per property and per action of `WalRangeDeleteWindow`. |
 | [`RangeDeleteWindowRefinement.md`](RangeDeleteWindowRefinement.md) | `WalRangeDeleteWindow` mapped to production. |
+| `WalReopenPastGap.tla` / `.cfg` / `.manifest.json` | The reopening module, its TLC model and its manifest. |
+| [`reopen-past-gap-mutations/`](reopen-past-gap-mutations/) | One or more deliberate defects per property and per action of `WalReopenPastGap`. |
+| [`ReopenPastGapRefinement.md`](ReopenPastGapRefinement.md) | `WalReopenPastGap` mapped to production. |
 | `WalRoutingFloor.tla` / `.cfg` / `.manifest.json` | The routing-floor module, its TLC model and its manifest. |
 | `WalRoutingFloor.WideGenerations.cfg` | The routing-floor module with the purged incarnation's generations up to 3, checked against every invariant and the action property. |
 | [`routing-floor-mutations/`](routing-floor-mutations/) | One or more deliberate defects per property and per action of `WalRoutingFloor`. |
@@ -659,6 +664,41 @@ purges, or a shard's row restored from an older copy; the refinement note lists 
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalRangeDeleteWindow.cfg WalRangeDeleteWindow.tla
+```
+
+## WalReopenPastGap
+
+A log partition shows a reader only the offsets below its first unsettled append. A leaf
+that restarted behind one opened without its own acknowledged writes above it. Now it
+reads past the gap, without the appends that are unsettled at that moment, and counts
+nothing there as read. `WalReopenPastGap` checks that this loses nothing and never waits.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `OpenLeafServesPromised` | Invariant | An open leaf serves every write that a client was told is durable. |
+| `PromisedRecoverable` | Invariant | Such a write is always in the stored snapshot, or in the log above what the snapshot claims. |
+| `NothingSkipped` | Invariant | A leaf holds every record of its own at or below its read position, one that landed late included. |
+| `OnlySettledServed` | Invariant | A leaf neither serves nor stores a record whose append has not settled. |
+| `SiblingMissesNothing` | Invariant | A sibling holds what landed below the position it starts to read at. |
+| `LeafOpens` | Liveness | A leaf opens even if an append below its records never settles. |
+| `LandedRecordServed` | Liveness | A record that landed is served once nothing below it is open. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #6979 | A leaf that restarted behind an open append served its own acknowledged writes as absent. **Fixed**: it reads past the gap before it opens. | `OpensAtTheReadableEnd`, `HighestStoredNotAsked` |
+
+### What it covers, and what it does not
+
+It covers one leaf, one partition of three offsets that other writers share, and two
+faults among stops of the leaf and appends that are given up. It does NOT cover the order
+in which a leaf reads several partitions, commits and range deletes beyond the gap, a log
+shard that restarts, or an older silo; the refinement note lists the tests that do.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalReopenPastGap.cfg WalReopenPastGap.tla
 ```
 
 ## WalRoutingFloor
