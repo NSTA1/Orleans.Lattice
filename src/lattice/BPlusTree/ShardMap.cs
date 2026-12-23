@@ -2,6 +2,8 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO.Hashing;
 using System.Text;
+using System.Text.Json.Serialization;
+using Orleans.Lattice.BPlusTree;
 
 namespace Orleans.Lattice;
 
@@ -44,6 +46,17 @@ public sealed class ShardMap
     /// </summary>
     [Id(1)]
     public long Version { get; set; }
+
+    /// <summary>
+    /// The shard folds that have started their last copy and have not changed this map yet
+    /// (issue #6978), or <see langword="null"/> when there is none. Routing does not read it, so
+    /// <see cref="Version"/> does not move with it. A build that does not know the member drops
+    /// it, and its leaves then replay as they did before.
+    /// </summary>
+    [Id(2)]
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal ShardFoldNote[]? FoldNotes { get; set; }
 
     /// <summary>
     /// Lazily-computed cache of the sorted, distinct physical shard indices
@@ -96,6 +109,33 @@ public sealed class ShardMap
 
         var slot = GetVirtualSlot(key, Slots.Length);
         return Slots[slot];
+    }
+
+    /// <summary>
+    /// Whether a fold in its last copy is moving <paramref name="virtualSlot"/>, which this map
+    /// still routes to the fold's donor, to <paramref name="shardIndex"/> (issue #6978).
+    /// </summary>
+    internal bool IsFoldingInto(int virtualSlot, int shardIndex)
+    {
+        if (FoldNotes is not { } notes) return false;
+        foreach (var note in notes)
+        {
+            if (note.SurvivorShardIndex == shardIndex && note.DonorShardIndex == Slots[virtualSlot]) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// <see cref="FoldNotes"/> once <paramref name="slots"/> have been taken from the shards this
+    /// map routes them to: a note goes with the first slot taken from its donor, because that is
+    /// the fold's own change of map, or a sign that the fold is over.
+    /// </summary>
+    internal ShardFoldNote[]? FoldNotesAfterReassigning(int[] slots)
+    {
+        if (FoldNotes is not { } notes) return null;
+        var kept = Array.FindAll(notes, note => !Array.Exists(slots, slot => Slots[slot] == note.DonorShardIndex));
+        return kept.Length == 0 ? null : kept;
     }
 
     /// <summary>

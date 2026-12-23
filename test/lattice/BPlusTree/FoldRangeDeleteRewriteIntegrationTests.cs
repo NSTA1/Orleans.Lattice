@@ -93,6 +93,43 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
     }
 
     /// <summary>
+    /// The survivor's leaves reactivate after the fold has given the later write back to them,
+    /// and replay that before the map names their shard (issue #6978).
+    /// </summary>
+    [Test]
+    public async Task A_key_written_again_after_a_range_delete_survives_a_reactivation_of_the_survivor_before_the_flip()
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, id, keys) = await CreateAsync(cluster);
+        string[] served = [];
+        FoldHold.Arm(HeldAt.Freeze, async () =>
+        {
+            await DeleteCopiedRowsAsync(cluster, tree, id, keys);
+            await WriteAsync(tree, keys, atomic: false);
+            FoldHold.Arm(HeldAt.Flip, async () =>
+            {
+                var leafId = await cluster.Client.GetGrain<IShardRootGrain>($"{id}/{Survivor}").GetLeftmostLeafIdAsync();
+                var leaf = cluster.Client.GetGrain<IBPlusLeafGrain>(leafId!.Value);
+                await leaf.ForceDeactivateAsync();
+                await Task.Delay(500);
+                await leaf.GetRawEntryAsync(keys[0]);
+                FoldHold.Arm(HeldAt.Flipped, async () =>
+                {
+                    await tree.GetRoutingAsync(forceRefresh: true);
+                    served = await ReadAsync(tree, keys);
+                });
+            });
+        });
+
+        await FoldAsync(cluster, id);
+
+        Assert.That(served, Has.Length.EqualTo(keys.Length), "precondition: the keys were read before the finalise drain");
+        Assert.That(served, Is.All.EqualTo("v2"), "served by the survivor, before the finalise drain");
+        Assert.That(await ReadAsync(tree, keys), Is.All.EqualTo("v2"), "once the fold has finished");
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>
     /// A delete issued after the rewrite wins, whether it walks the survivor before the fold
     /// gives the row back or after that. The donor's walk is held until the map has flipped, so
     /// only the survivor has seen the delete by then.
