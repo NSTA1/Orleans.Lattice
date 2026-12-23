@@ -37,13 +37,13 @@ public partial class ShardRootGrainConsistentScanTests
         Assert.That(new[] { first, fenced, reclaimed }, Is.Unique.And.None.Null);
     }
 
-    [TestCase(ShardSplitPhase.BeginShadowWrite, true)]
-    [TestCase(ShardSplitPhase.Drain, true)]
-    [TestCase(ShardSplitPhase.Swap, false)]
-    [TestCase(ShardSplitPhase.Reject, false)]
-    public async Task A_shard_that_may_lose_its_slots_at_any_moment_gives_no_version(ShardSplitPhase phase, bool hasVersion)
+    [TestCase(nameof(ShardSplitPhase.BeginShadowWrite), true)]
+    [TestCase(nameof(ShardSplitPhase.Drain), true)]
+    [TestCase(nameof(ShardSplitPhase.Swap), false)]
+    [TestCase(nameof(ShardSplitPhase.Reject), false)]
+    public async Task A_shard_that_may_lose_its_slots_at_any_moment_gives_no_version(string phase, bool hasVersion)
     {
-        var h = CreateHarness(leafKeys: KeysWithSlots(3), splitInProgress: Migration(phase));
+        var h = CreateHarness(leafKeys: KeysWithSlots(3), splitInProgress: Migration(Enum.Parse<ShardSplitPhase>(phase)));
 
         Assert.That(await PageVersionsAsync(h), hasVersion ? Is.All.Not.Null : Is.All.Null);
     }
