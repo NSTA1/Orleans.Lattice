@@ -97,12 +97,19 @@ internal sealed partial class BPlusLeafGrain
     /// and <see cref="RemoveEntry(string)"/> after the projection
     /// mutation completes so the cursor stays in lock-step with
     /// <c>Entries</c>.
+    /// <para>
+    /// The same-silo revision moves here too, after the row and in the same turn
+    /// (issue #6975). It must never move ahead of a row: a cache that refreshed in
+    /// between would record the new revision without the row, and go on answering from
+    /// its old copy after the write was acknowledged.
+    /// </para>
     /// </summary>
     private void BumpDeliverySequenceFor(string key)
     {
         EnsureDeliveryEpochInitialized();
         _deliverySequence++;
         (_keyDeliverySequences ??= new Dictionary<string, long>(StringComparer.Ordinal))[key] = _deliverySequence;
+        BumpLocalRevision();
     }
 
     /// <summary>

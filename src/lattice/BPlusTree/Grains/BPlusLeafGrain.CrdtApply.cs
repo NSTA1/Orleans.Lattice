@@ -392,7 +392,6 @@ internal sealed partial class BPlusLeafGrain
         // as CommitSetAsync.
         var stamp = AdvanceClockOrOverride();
         PublishVersionAdvance(stamp);
-        BumpLocalRevision();
 
         // step 3 (path select) - the post-merge full-state re-serialisation is
         // only load-bearing for code that consumes the canonical byte[] row:

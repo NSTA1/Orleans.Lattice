@@ -1422,7 +1422,6 @@ internal sealed partial class BPlusLeafGrain(
             stamp = AdvanceClockOrOverride();
         if (!isPrepared)
             PublishVersionAdvance(stamp);
-        BumpLocalRevision();
 
         // Post-merge observer (LWW). A fresh foreground Set wins the row-level
         // LWW by strict HLC-tick monotonicity, so `value` is the canonical
@@ -1909,11 +1908,6 @@ internal sealed partial class BPlusLeafGrain(
         // vector tracks the highest local clock, so a single publish of
         // the last-assigned stamp at the end of the batch dominates
         // every individual entry's stamp by monotonic-tick construction.
-        // BumpLocalRevision is also folded to a single call at the end
-        // - the registry observes one revision bump per batched commit,
-        // which is the correct shape for the LeafCacheGrain refresh
-        // protocol (every refresh sees the whole batch as one logical
-        // delta).
         var origin = LatticeOriginContext.Current;
         var vectorClock = LatticeVectorClockContext.Current;
         var delta = LatticeDeltaContext.Current;
@@ -2054,18 +2048,13 @@ internal sealed partial class BPlusLeafGrain(
         // skipping the version-advance publish for prepared writes
         // matches the per-key CommitSetAsync prepared branch and
         // avoids advertising not-yet-visible writes to readers. The
-        // local-revision bump still fires for prepared writes to
-        // match CommitSetAsync (the registry's per-leaf revision
-        // counter advances on every committed leaf RPC regardless of
-        // visibility, so the LeafCacheGrain refresh protocol sees
-        // every prepare-phase RPC as a single logical delta even
-        // though the entries are invisible until the terminal flips).
+        // local revision does not move here: it moves with each row,
+        // or prepared bucket, once the append has landed (issue #6975).
         var highStamp = stamps[count - 1];
         if (!isPrepared)
         {
             PublishVersionAdvance(highStamp);
         }
-        BumpLocalRevision();
 
         var options = await GetOptionsAsync();
 
@@ -2418,7 +2407,6 @@ internal sealed partial class BPlusLeafGrain(
         // the build-step comment there for the cache-callerClock argument).
         if (!isPrepared)
             PublishVersionAdvance(stamp);
-        BumpLocalRevision();
         var tombstone = LwwValue<byte[]>.Tombstone(stamp)
             with
             {
@@ -2651,7 +2639,6 @@ internal sealed partial class BPlusLeafGrain(
         // full invariant).
         var stamp = AdvanceClockOrOverride();
         PublishVersionAdvance(stamp);
-        BumpLocalRevision();
         var tombstone = LwwValue<byte[]>.Tombstone(stamp)
             with
             {
