@@ -994,6 +994,13 @@ deferred entry until the second pass applies it. An unresolved prepare
 is always recorded (issue #2183), because nothing drains a prepare whose
 saga never terminates.
 
+A prepare the leaf appended itself is in the WAL but not yet in the
+ledger, so the checkpoint stops below its record until the saga ends or a
+replay records it. A leaf that stops declaring the key, because it
+divides, records the prepare in the write that narrows it: a replay skips
+a key the leaf does not declare, and the leaf that now declares it never
+held the prepare (issue #6972).
+
 A snapshot captured while such a record is unapplied claims the
 checkpoint without holding the record's effect, so it names the record.
 The leaf keeps the record until a later snapshot holds the effect, and an

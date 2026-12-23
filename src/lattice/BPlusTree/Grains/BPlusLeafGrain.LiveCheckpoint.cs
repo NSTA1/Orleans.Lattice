@@ -96,6 +96,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void MarkLiveAppendApplied(WalRecord entry, long offset)
     {
+        NotePrepareRecord(entry, offset);
         if (TryReleaseLiveAppend())
         {
             RecordLiveAppendOffset(entry, offset);
@@ -122,6 +123,11 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void NoteLiveAppendOffsets(WalRecord[] entries, int count, IReadOnlyList<long>? offsets)
     {
+        for (var i = 0; i < count; i++)
+        {
+            NotePrepareRecord(in entries[i], offsets?.Count == count ? offsets[i] : -1);
+        }
+
         if (_liveAdvancePoisoned)
         {
             return;
@@ -151,6 +157,11 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void MarkLiveAppendApplied(IReadOnlyList<WalRecord> entries, IReadOnlyList<long>? offsets)
     {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            NotePrepareRecord(entries[i], offsets?.Count == entries.Count ? offsets[i] : -1);
+        }
+
         if (!TryReleaseLiveAppend())
         {
             return;

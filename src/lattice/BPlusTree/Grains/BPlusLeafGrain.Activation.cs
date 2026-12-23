@@ -9554,13 +9554,17 @@ internal sealed partial class BPlusLeafGrain
                                 // would stop differing in the fix. The operands
                                 // below make RefusalWouldFreezePartition false
                                 // by construction.
-                                TryRecordUnresolvedReplayWork(
-                                    partition,
-                                    entry.Offset,
-                                    entry.Mutation,
-                                    maxDurableUnresolvedWork,
-                                    consumedBelowOffset: long.MaxValue,
-                                    windowStartCheckpoint: long.MinValue);
+                                if (!TryRecordUnresolvedReplayWork(
+                                        partition,
+                                        entry.Offset,
+                                        entry.Mutation,
+                                        maxDurableUnresolvedWork,
+                                        consumedBelowOffset: long.MaxValue,
+                                        windowStartCheckpoint: long.MinValue)
+                                    && _pendingTx?.ContainsKey(entry.Mutation.TransactionId) == true)
+                                {
+                                    NotePrepareRecord(partition, entry.Offset, entry.Mutation);
+                                }
                             }
                         }
                     }

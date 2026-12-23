@@ -1993,11 +1993,12 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     internal long? MinUnresolvedPrepareOffsetForPartition(int partition)
     {
+        var live = MinPrepareRecordOffset(partition);
         if (_pendingTxOffsets is null || _pendingTxOffsets.Count == 0)
-            return null;
+            return live;
 
-        long min = long.MaxValue;
-        var seen = false;
+        var min = live ?? long.MaxValue;
+        var seen = live is not null;
         foreach (var ((_, p), offset) in _pendingTxOffsets)
         {
             if (p != partition)
@@ -2038,6 +2039,7 @@ internal sealed partial class BPlusLeafGrain
         // still clear the ledger. Returning early on an empty offset map would
         // strand the record forever and leak the leaf's state row.
         ResolveUnresolvedReplayWorkForTransaction(transactionId, committed);
+        _prepareRecords?.Remove(transactionId);
 
         if (_pendingTxOffsets is null || _pendingTxOffsets.Count == 0)
             return;

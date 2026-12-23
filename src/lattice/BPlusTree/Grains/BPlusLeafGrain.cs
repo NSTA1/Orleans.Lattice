@@ -3382,7 +3382,10 @@ internal sealed partial class BPlusLeafGrain(
             if (narrow || link)
             {
                 if (narrow)
+                {
                     SetHighKeyExclusive(highKeyExclusive);
+                    RecordPreparesOutsideSpan();
+                }
                 if (link)
                     state.State.NextSibling = nextSibling;
                 try
