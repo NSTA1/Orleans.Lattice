@@ -36,7 +36,8 @@ foreach (var category in List("UPGRADE_LOG_INFORMATION"))
     builder.Logging.AddFilter(category, LogLevel.Information);
 }
 
-using var counters = new CounterLog(List("UPGRADE_LOG_COUNTERS").ToHashSet(StringComparer.Ordinal));
+var counterInterval = int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_LOG_COUNTERS_SEC"), out var every) ? every : 60;
+using var counters = new CounterLog(List("UPGRADE_LOG_COUNTERS").ToHashSet(StringComparer.Ordinal), TimeSpan.FromSeconds(counterInterval));
 builder.UseOrleans(silo =>
 {
     silo.Configure<ClusterOptions>(static o => { o.ClusterId = Require("UPGRADE_CLUSTER_ID"); o.ServiceId = "upgrade"; });

@@ -228,7 +228,8 @@ snapshot too large for one table row is stored in several (#6999).
 
 The silos log warnings and errors. Two more variables, each a comma-separated list, add to
 that: `UPGRADE_LOG_INFORMATION` names log categories to keep at Information, and
-`UPGRADE_LOG_COUNTERS` names counters whose totals by tag are printed every minute. For the
+`UPGRADE_LOG_COUNTERS` names instruments whose values by tag are printed every
+`UPGRADE_LOG_COUNTERS_SEC` seconds (60). For the
 WAL collector's drives they are `Orleans.Lattice.LatticeWalGcScheduler` and
 `orleans.lattice.wal.gc.blocked_leaf_reactivations`.
 

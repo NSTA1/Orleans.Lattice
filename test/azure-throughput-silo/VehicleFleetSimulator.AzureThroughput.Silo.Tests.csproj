@@ -25,6 +25,7 @@
 
   <ItemGroup>
 	<!-- Not referenced: that host builds against the library of -LatticeRoot. -->
+	<Compile Include="..\..\benchmark\multi-silo-local\upgrade\Silo\CounterLog.cs" Link="Upgrade\CounterLog.cs" />
 	<Compile Include="..\..\benchmark\multi-silo-local\upgrade\Silo\WalAccounts.cs" Link="Upgrade\WalAccounts.cs" />
   </ItemGroup>
 
