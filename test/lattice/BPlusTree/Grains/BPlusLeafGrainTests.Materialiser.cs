@@ -46,7 +46,7 @@ public partial class BPlusLeafGrainTests
         Action<IGrainFactory>? configureGrainFactory = null,
         LeafNodeState? recoveredState = null)
     {
-        reporter ??= Substitute.For<ILeafCursorReporter>();
+        reporter ??= TestLeafCursorReporter.Create();
 
         var sc = new ServiceCollection();
         sc.AddSingleton(Substitute.For<ICommitLogReader>());

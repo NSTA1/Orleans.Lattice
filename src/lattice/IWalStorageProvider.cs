@@ -154,6 +154,21 @@ public interface IWalStorageProvider
     int MaxAppendBatchEntries => int.MaxValue;
 
     /// <summary>
+    /// The most entries one <see cref="TrimAsync"/> call of the WAL garbage collector
+    /// should cover. A pass that has more to trim calls <see cref="TrimAsync"/> several
+    /// times with rising offsets and, before each call, asks again which leaves still
+    /// need the log, because a leaf can be created while the pass runs (issue #7008).
+    /// <para>
+    /// Return a bound when the time a trim takes grows with the entries it deletes, so
+    /// that one call stays short. Below the bound the collector picks the size itself: it
+    /// starts with 100 entries and aims at calls of about a second. The default is <see cref="int.MaxValue"/>: the whole
+    /// trim is one call, which suits a store that trims by writing one mark. The Azure
+    /// Table provider returns <c>1000</c>. A value below <c>1</c> is read as <c>1</c>.
+    /// </para>
+    /// </summary>
+    int TrimStepEntries => int.MaxValue;
+
+    /// <summary>
     /// Whether this provider's store is remote: a read waits on network round
     /// trips rather than local CPU or disk. The default is
     /// <see langword="false"/> (in-memory and file stores). Only sizing reads

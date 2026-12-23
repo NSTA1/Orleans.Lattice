@@ -96,7 +96,7 @@ public partial class BPlusLeafGrainTests
             grain!.GetCurrentCheckpointForPartition(0),
             grain.DurableSnapshotCoverageForPartition(0)));
 
-        var reporter = Substitute.For<ILeafCursorReporter>();
+        var reporter = TestLeafCursorReporter.Create();
         reporter.FlushDurableMaterialiserFrontierAsync(
                 Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<MaterialiserPinReport>>(),

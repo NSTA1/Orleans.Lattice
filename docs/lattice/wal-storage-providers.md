@@ -31,6 +31,7 @@ The contract:
 Task AppendBatchAsync(string treeId, int shardIndex, IReadOnlyList<WalEntry> entries, CancellationToken cancellationToken);
 Task AppendEncodedBatchAsync(string treeId, int shardIndex, ReadOnlyMemory<ArraySegment<byte>> encodedEntries, ReadOnlyMemory<long> offsets, IWalRecordEncoder encoder, CancellationToken cancellationToken);
 int MaxAppendBatchEntries { get; } // optional, default int.MaxValue (no per-call cap)
+int TrimStepEntries { get; } // optional, default int.MaxValue (one TrimAsync call per pass); see Trimming in steps below
 bool IsRemote { get; } // optional, default false; sizes the auto WAL replay ceiling (32 when true)
 bool IsTransientAppendFault(Exception fault); // optional, default false; see Transient append faults below
 Task WaitForAppendVisibilityAsync(string treeId, int shardIndex, CancellationToken cancellationToken); // optional, default completes at once
@@ -59,6 +60,14 @@ The call carries no watermark and must not move one. It is not a trim, it grants
 The default interface implementation is a no-op. That is correct rather than an omission for a backend whose trim deletes its storage outright: deletion *is* reclamation for the in-memory and Azure Table providers, so no dead bytes exist and there is nothing to evaluate. Only a backend that reclaims by rewriting - the file provider - overrides it.
 
 Because the evaluation is threshold-gated it is self-limiting, and so needs no frequency bound of its own: a compaction zeroes the partition's dead bytes, after which every further evaluation returns at the minimum-dead floor until new trims accumulate, and an evaluation that declines rewrites nothing.
+
+### Trimming in steps (`TrimStepEntries`)
+
+A garbage-collection pass reads how far every leaf has applied the log once, at its start, and over a backlog it can run for minutes. A leaf created meanwhile, for example when a shard splits, is not in what it read. Before each `TrimAsync` call the pass therefore asks again for the leaves that are new, and trims no further than they allow. A new leaf without a position yet keeps its partition for this pass; the next pass starts with that partition.
+
+`TrimStepEntries` is the most entries one `TrimAsync` call should cover, so that the question is asked often enough. Return a bound when a trim takes longer the more entries it deletes: the Azure Table provider returns `1000`. Below the bound the pass picks the size itself: it starts with 100 entries and aims at calls of about a second. The default, `int.MaxValue`, makes the whole trim one call. It suits a store that trims by writing one mark, such as the in-memory and file providers, and a provider that does not implement the member is trimmed as before.
+
+**What remains.** A leaf that is created, reads the log and stores a position, all while one call runs, can still be passed. Measured against a local Azurite on a busy machine, one call took 0.2 to 0.7 seconds at the median and 2 seconds at most, for appends of 1, 10 and 100 entries; real Azure Table Storage has not been measured. Before issue [#7008](https://github.com/NSTA1/Orleans.Lattice/issues/7008) was fixed the same window was the whole pass. No row of such a leaf is lost, because its rows are appended after its creation, but its checkpoint cannot advance and it can refuse to open again with `LeafProjectionStaleException` until an operator rebuilds it. During a rolling upgrade the passes of a silo on an older release still run without asking.
 
 ### Activation-time recovery (`ReconcileAsync`)
 

@@ -3062,25 +3062,35 @@ internal sealed partial class BPlusLeafGrain(
         await _splitGate.WaitAsync().ConfigureAwait(true);
         try
         {
-            if (state.State.TreeId is not null) return;
-            _metricTreeId = await optionsResolver.ResolveMetricTreeIdAsync(treeId);
-            var prevTreeId = state.State.TreeId;
-            state.State.TreeId = treeId;
-            try
+            if (state.State.TreeId is not null)
             {
-                await PersistAsync();
+                // A birth that is repeated: an earlier one may have stopped between the
+                // tree id and the pins (issue #7008). Storing them again is a no-op once
+                // they are there.
+                if (!_birthPinOwed && !LatticeNewLeafIntentContext.IsFor(context.GrainId)) return;
                 treeIdJustSet = true;
             }
-            catch
+            else
             {
-                // Class B revert: a thrown WriteStateAsync leaves the
-                // in-memory TreeId set while storage stays null. The
-                // idempotency guard above would then short-circuit every
-                // retry from this activation, permanently divorcing the
-                // leaf's in-memory tree id from storage. Roll back the
-                // in-memory assignment so the next call retries the persist.
-                state.State.TreeId = prevTreeId;
-                throw;
+                _metricTreeId = await optionsResolver.ResolveMetricTreeIdAsync(treeId);
+                var prevTreeId = state.State.TreeId;
+                state.State.TreeId = treeId;
+                try
+                {
+                    await PersistAsync();
+                    treeIdJustSet = true;
+                }
+                catch
+                {
+                    // Class B revert: a thrown WriteStateAsync leaves the
+                    // in-memory TreeId set while storage stays null. The
+                    // idempotency guard above would then short-circuit every
+                    // retry from this activation, permanently divorcing the
+                    // leaf's in-memory tree id from storage. Roll back the
+                    // in-memory assignment so the next call retries the persist.
+                    state.State.TreeId = prevTreeId;
+                    throw;
+                }
             }
         }
         finally
@@ -3092,8 +3102,8 @@ internal sealed partial class BPlusLeafGrain(
         // BEFORE the shard-root's follow-up MergeEntriesAsync makes this leaf's
         // data reachable in the WAL, so a forward trim driver cannot trim past
         // the leaf's un-materialised frontier in the pre-first-checkpoint
-        // window. Idempotent and non-throwing; runs outside the split gate so
-        // the durable pin RPC does not extend the gate hold.
+        // window. Idempotent; throws when the pin cannot be stored. Runs outside
+        // the split gate so the durable pin RPC does not extend the gate hold.
         if (treeIdJustSet)
         {
             await SeedDurableMaterialiserBlockPinAsync();
@@ -3801,7 +3811,8 @@ internal sealed partial class BPlusLeafGrain(
         // ceiling) cannot trim past the sibling's un-materialised frontier in
         // the window before its first checkpoint. Idempotent (the pin store's
         // monotonic-max merge coalesces a Zero re-seed once a real frontier has
-        // landed) and non-throwing, so a recovery-path re-call is safe. Runs
+        // landed), so a recovery-path re-call is safe, and a pin that cannot be
+        // stored fails this call and leaves the division open (issue #7008). Runs
         // outside the split gate so the durable pin RPC does not extend the gate
         // hold. Guarded on a set tree id so a malformed init (no tree id) is a
         // no-op rather than seeding against an empty consumer id.

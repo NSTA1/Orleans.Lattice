@@ -292,6 +292,33 @@ public sealed class LeafCursorReporterDurableSeedTests
     }
 
     [Test]
+    public async Task Seed_many_writes_a_failed_pin_again_at_once()
+    {
+        var failures = 2;
+        var grain = new RecordingPinGrain { BeforeWrite = () => { if (failures-- > 0) { throw new TimeoutException("the other copy of this grain wrote first"); } } };
+
+        var stored = await Create(grain).SeedDurableMaterialiserBlockManyAsync(
+            Tree, Reports((Consumer, HybridLogicalClock.Zero)), CancellationToken.None);
+
+        Assert.That(stored, Is.True);
+        Assert.That(grain.Reports.Select(r => r.ConsumerId), Is.EqualTo(new[] { Consumer }));
+    }
+
+    [Test]
+    public async Task Seed_many_says_so_when_the_pin_stays_unwritten_and_names_the_leaf()
+    {
+        var logger = new CapturingLogger();
+        var grain = new ThrowingPinGrain(() => new TimeoutException("shard write failed"));
+
+        var stored = await Create(grain, logger).SeedDurableMaterialiserBlockManyAsync(
+            Tree, Reports((Consumer, HybridLogicalClock.Zero)), CancellationToken.None);
+
+        Assert.That(stored, Is.False);
+        Assert.That(grain.Attempts, Is.EqualTo(LeafCursorReporter.BirthPinAttempts));
+        Assert.That(logger.Messages, Has.Some.Contains(Consumer));
+    }
+
+    [Test]
     public async Task Flush_fault_logs_the_flush_wording()
     {
         var logger = new CapturingLogger();
@@ -490,8 +517,11 @@ public sealed class LeafCursorReporterDurableSeedTests
             get { lock (_reports) { return _reports.ToArray(); } }
         }
 
+        public Action? BeforeWrite { get; init; }
+
         private Task Record(IReadOnlyList<MaterialiserPinReport> reports)
         {
+            BeforeWrite?.Invoke();
             lock (_reports) { _reports.AddRange(reports); }
             return Task.CompletedTask;
         }
@@ -506,6 +536,9 @@ public sealed class LeafCursorReporterDurableSeedTests
         public Task RaiseOverrideHoldsAsync(IReadOnlyList<string> consumerIds) => Task.CompletedTask;
         public Task<IReadOnlyCollection<string>> GetOverrideHoldsAsync() =>
             Task.FromResult<IReadOnlyCollection<string>>(Array.Empty<string>());
+        public Task<IReadOnlyList<MaterialiserPinReport>> GetPinsBelowAsync(int partition, long offset) =>
+            Task.FromResult<IReadOnlyList<MaterialiserPinReport>>([]);
+
         public Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync() =>
             Task.FromResult<IReadOnlyDictionary<string, long>>(
                 new Dictionary<string, long>(StringComparer.Ordinal));
@@ -539,6 +572,9 @@ public sealed class LeafCursorReporterDurableSeedTests
         public Task RaiseOverrideHoldsAsync(IReadOnlyList<string> consumerIds) => Task.CompletedTask;
         public Task<IReadOnlyCollection<string>> GetOverrideHoldsAsync() =>
             Task.FromResult<IReadOnlyCollection<string>>(Array.Empty<string>());
+        public Task<IReadOnlyList<MaterialiserPinReport>> GetPinsBelowAsync(int partition, long offset) =>
+            Task.FromResult<IReadOnlyList<MaterialiserPinReport>>([]);
+
         public Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync() => throw fault();
         public Task RemoveAsync(string consumerId) => Fail();
         public Task<WalMaterialiserPinToken> GetRetirementTokenAsync() => throw new NotSupportedException();

@@ -130,6 +130,9 @@ public partial class BPlusLeafGrainTests
         public Task RaiseOverrideHoldsAsync(IReadOnlyList<string> consumerIds) => Task.CompletedTask;
         public Task<IReadOnlyCollection<string>> GetOverrideHoldsAsync() =>
             Task.FromResult<IReadOnlyCollection<string>>(Array.Empty<string>());
+        public Task<IReadOnlyList<MaterialiserPinReport>> GetPinsBelowAsync(int partition, long offset) =>
+            Task.FromResult<IReadOnlyList<MaterialiserPinReport>>([]);
+
         public Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync() => Reject()
             .ContinueWith<IReadOnlyDictionary<string, long>>(_ => null!);
         public Task RemoveAsync(string consumerId) => Reject();

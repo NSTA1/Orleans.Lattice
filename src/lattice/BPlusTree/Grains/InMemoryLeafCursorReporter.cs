@@ -98,11 +98,11 @@ internal sealed class InMemoryLeafCursorReporter(IWalCursorRegistry registry) : 
         => Task.CompletedTask;
 
     /// <inheritdoc />
-    public Task SeedDurableMaterialiserBlockManyAsync(
+    public Task<bool> SeedDurableMaterialiserBlockManyAsync(
         string treeName,
         IReadOnlyList<MaterialiserPinReport> reports,
         CancellationToken cancellationToken)
-        => Task.CompletedTask;
+        => Task.FromResult(true);
 
     /// <inheritdoc />
     public Task<bool> FlushDurableMaterialiserFrontierAsync(

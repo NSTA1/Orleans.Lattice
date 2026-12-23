@@ -157,6 +157,20 @@ internal interface IWalMaterialiserPinGrain : IGrainWithStringKey
     Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync();
 
     /// <summary>
+    /// Returns the pins of WAL partition <paramref name="partition"/> that a trim
+    /// through <paramref name="offset"/> would pass: those with a lower offset,
+    /// including <c>-1</c>. A pin whose consumer id names no partition belongs to every
+    /// one. The WAL GC asks before each delete, for pins stored since the pass read
+    /// them all (issue #7008), so the answer is nearly always empty. A silo built
+    /// before this method fails the call, and the GC then reads that grain's pins and
+    /// offsets in full.
+    /// </summary>
+    /// <param name="partition">The WAL partition, or <c>-1</c> for the pins of every partition.</param>
+    /// <param name="offset">The offset the trim would go through.</param>
+    [AlwaysInterleave]
+    Task<IReadOnlyList<MaterialiserPinReport>> GetPinsBelowAsync(int partition, long offset);
+
+    /// <summary>
     /// Raises an <b>override hold</b> for every consumer in
     /// <paramref name="consumerIds"/> and <b>awaits</b> its durable write
     /// (issue #4641). A leaf calls this before it appends a write stamped below

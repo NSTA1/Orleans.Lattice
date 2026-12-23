@@ -4020,6 +4020,8 @@ capabilities:
         source: "docs/lattice/wal-storage-providers.md"
       - statement: "A provider advertises its per-call append cap through MaxAppendBatchEntries, and a WAL move copy chunks each page to it."
         source: "src/lattice/IWalStorageProvider.cs#IWalStorageProvider.MaxAppendBatchEntries"
+      - statement: "A WAL garbage-collection pass asks before each TrimAsync call for leaves created since it began and trims no further than their positions; TrimStepEntries bounds how many entries one call covers."
+        source: "src/lattice/IWalStorageProvider.cs#IWalStorageProvider.TrimStepEntries"
       - statement: "WaitForAppendVisibilityAsync makes a partition's returned appends readable; a WAL move calls it before reporting the source tail and before verifying the target."
         source: "src/lattice/IWalStorageProvider.cs#IWalStorageProvider.WaitForAppendVisibilityAsync"
       - statement: "GetTrimWatermarkAsync reports the highest offset any trim has trimmed through, so a reader tells a hole above the trim point from the trim; a watermark is only ever inferred from committed state, and RefreshTrimWatermarkAsync re-derives it from storage alone, replacing any value a provider cached to clamp its reads (default: delegates to GetTrimWatermarkAsync)."

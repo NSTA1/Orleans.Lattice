@@ -102,6 +102,9 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// </summary>
     public int MaxAppendBatchEntries => MaxEntriesPerBatch;
 
+    /// <inheritdoc />
+    public int TrimStepEntries => 1000;
+
     /// <summary>
     /// Azure Table Storage is remote: a replay waits on table round trips, so
     /// an auto-sized replay gate admits the remote ceiling (issue #5957). This

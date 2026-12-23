@@ -178,18 +178,18 @@ internal interface ILeafCursorReporter
     /// routed durable-pin shard and issues a single batched durable write per
     /// distinct shard concurrently, collapsing what was
     /// <c>O(partitions)</c> serialized round-trips through one hot grain into
-    /// at most <c>O(shards)</c> concurrent batched writes. Same idempotency,
-    /// crash-safety, and failure-swallowing contract as the single-pin seed:
+    /// at most <c>O(shards)</c> concurrent batched writes. Same idempotency and
+    /// crash-safety contract as the single-pin seed:
     /// the block pins must be durable before the caller lets the new leaf's data
     /// become reachable in the WAL, a Zero seed is a no-op once a real frontier
-    /// has landed, and transient durable-write failures are swallowed so the
-    /// foreground birth path is never blocked. A no-op when the host has no
-    /// durable backing.
+    /// has landed. A failed write is repeated at once (issue #7008). A no-op when
+    /// the host has no durable backing.
     /// </summary>
     /// <param name="treeName">Logical tree id whose leaf is being seeded.</param>
     /// <param name="reports">One block pin per WAL partition; each report's consumer id must not be <see langword="null"/> or whitespace.</param>
     /// <param name="cancellationToken">Cancellation token observed before the durable writes.</param>
-    Task SeedDurableMaterialiserBlockManyAsync(
+    /// <returns><see langword="true"/> when every pin is durable, or the host has no durable backing; <see langword="false"/> when a write failed on every try, so the log may be trimmed past the leaf.</returns>
+    Task<bool> SeedDurableMaterialiserBlockManyAsync(
         string treeName,
         IReadOnlyList<MaterialiserPinReport> reports,
         CancellationToken cancellationToken);

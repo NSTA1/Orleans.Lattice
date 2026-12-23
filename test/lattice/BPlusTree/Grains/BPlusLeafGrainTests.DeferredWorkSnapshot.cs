@@ -65,7 +65,7 @@ public partial class BPlusLeafGrainTests
         internal BPlusLeafGrain Grain { get; private set; } = null!;
         internal IGrainFactory Factory { get; private set; } = null!;
         internal IBPlusLeafGrain Sibling { get; } = CreateSibling();
-        internal ILeafCursorReporter Reporter { get; } = Substitute.For<ILeafCursorReporter>();
+        internal ILeafCursorReporter Reporter { get; } = TestLeafCursorReporter.Create();
         internal LeafSnapshotBlob? Stored { get; set; }
         internal long MaxLeafBytes { get; init; }
         internal int MaxLeafKeys { get; init; } = 128;

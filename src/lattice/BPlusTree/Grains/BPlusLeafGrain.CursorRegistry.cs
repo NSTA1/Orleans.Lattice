@@ -1046,6 +1046,11 @@ internal sealed partial class BPlusLeafGrain
     /// branch tree-wide to be safe.
     /// </para>
     /// <para>
+    /// <b>A pin that cannot be stored fails the birth (issue #7008).</b> Repeating
+    /// the birth writes it again. A division then stays open and is resumed, and the
+    /// donor keeps its rows until it is.
+    /// </para>
+    /// <para>
     /// A head of <c>0</c> or less is not a usable checkpoint offset and falls
     /// back to the sentinel, mirroring the <c>donorHead &gt; 0</c> guard
     /// <c>CompleteSplitAsync</c> applies to the same array. The root/bulk-load
@@ -1090,9 +1095,19 @@ internal sealed partial class BPlusLeafGrain
             reports[partition] = new MaterialiserPinReport(consumerId, HybridLogicalClock.Zero, offset);
         }
 
-        await reporter.SeedDurableMaterialiserBlockManyAsync(
-            treeId, reports, CancellationToken.None);
+        _birthPinOwed = true;
+        if (!await reporter.SeedDurableMaterialiserBlockManyAsync(treeId, reports, CancellationToken.None))
+        {
+            throw new TimeoutException(
+                $"Leaf {context.GrainId} of tree '{treeId}' could not store its birth pins, so the WAL could be trimmed past it. "
+                + "The leaf is not put into use; the write that created it may be retried (issue #7008).");
+        }
+
+        _birthPinOwed = false;
     }
+
+    /// <summary>Whether this activation bound the leaf but has not stored its birth pins (issue #7008).</summary>
+    private bool _birthPinOwed;
 
     /// <summary>
     /// Deregisters every one of this leaf's materialiser cursors - the death
