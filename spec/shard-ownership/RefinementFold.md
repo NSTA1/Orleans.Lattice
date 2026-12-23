@@ -185,6 +185,16 @@ under-approximations are stated so that they are not mistaken for coverage:
   refresh through the copy, and is checked by
   `ShardHealingAliasedTreeIntegrationTests.A_copy_routing_map_a_fold_left_behind_is_repaired_by_a_forced_refresh_through_the_copy`.
   Production symbols: `AliasFoldRoutingRepair.RepairAsync`, `LatticeGrain.GetRoutingAsync`.
+- **An alias set and removed while a fold copies.** A fold notes itself on the shard map
+  before its last copy (`LatticeRegistryGrain.NoteFoldAsync`, #6978), so that a survivor's
+  leaf which restarts keeps the rows it was given. `LatticeRegistryGrain.SetAliasAsync` and
+  `LatticeRegistryGrain.RemoveAliasAsync` build the map they publish from its slots and
+  version, without the note. If an operator sets an alias on the tree and removes it again
+  while one of its folds is in that copy, and a leaf of the survivor restarts before the
+  fold changes the map, that leaf drops the copied rows. The module has no leaf restarts and
+  no aliases. By reading, not reproduced.
+  Production symbols: `LatticeRegistryGrain.NoteFoldAsync`,
+  `LatticeRegistryGrain.SetAliasAsync`, `LatticeRegistryGrain.RemoveAliasAsync`.
 - **A bare alias records no owner.** The refusal recognises an alias target by
   the `TreeRegistryEntry.DerivedFrom` owner that resize, shadow-cutover restore
   and schema remediation stamp. A bare `ILatticeRegistry.SetAliasAsync` onto an
