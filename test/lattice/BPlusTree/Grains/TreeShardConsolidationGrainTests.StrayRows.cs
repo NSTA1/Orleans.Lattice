@@ -75,6 +75,37 @@ public partial class TreeShardConsolidationGrainTests
         Assert.That(
             await TombstonesAsync(graceMinutes: 1, rowAgeMinutes: 0, isSealed: true, isImport: false, mode), Is.EqualTo(isTombstoned));
 
+    /// <summary>
+    /// Issues #6996 and #7001. The donor's prepare does not carry its original stamp. The batch's
+    /// value on the survivor is then at most as much older than the prepare as a batch stays open.
+    /// An older row is no value of that batch, whether it is undecided, aborted or long forgotten.
+    /// </summary>
+    [TestCase(61, true)]
+    [TestCase(59, false)]
+    [TestCase(0, false, Description = "the batch's value, and its commit has not reached the owner")]
+    [TestCase(-5, false, Description = "the same, at a newer stamp of the survivor's own")]
+    public async Task Swap_tombstones_a_row_much_older_than_a_prepare_without_its_original_stamp(int minutesBeforePrepare, bool isTombstoned)
+    {
+        var key = KeyInDonorSlot(1);
+        var h = CreateGrain(existingState: SwapStateComparingAllRows(), leafEntries: [Entries(KeyInDonorSlot(0))]);
+        var stamp = new HybridLogicalClock { WallClockTicks = h.Clock.GetUtcNow().UtcTicks - TimeSpan.FromDays(3).Ticks };
+        WireSurvivorRows(h, new() { [key] = LwwValue<byte[]>.Create([7], stamp) }, sealedSlots: DonorSlotsSorted);
+        h.Factory.GetGrain<IBPlusLeafGrain>(GrainId.Create("leaf", "donor-leaf-0")).GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns(_ => Task.FromResult(new List<PendingMutationSnapshot>
+            {
+                new()
+                {
+                    TransactionId = Guid.NewGuid(), Key = key, Value = [1],
+                    Timestamp = new() { WallClockTicks = stamp.WallClockTicks + TimeSpan.FromMinutes(minutesBeforePrepare).Ticks },
+                },
+            }));
+        var merged = CaptureMerges(h);
+
+        await h.Grain.SwapAsync();
+
+        Assert.That(merged.Any(m => m.Key == key && m.Row.IsTombstone), Is.EqualTo(isTombstoned));
+    }
+
     /// <summary>Whether the swap tombstones the survivor's only row, whose key the donor does not hold.</summary>
     private static async Task<bool> TombstonesAsync(int graceMinutes, int rowAgeMinutes, bool isSealed, bool isImport, LatticeMergeMode mode)
     {

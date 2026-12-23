@@ -94,7 +94,7 @@ internal sealed class FakeCommitLogWriter : ICommitLogWriter
     public int AppendManyCallCount { get; private set; }
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<long>> AppendManyAsync(IReadOnlyList<WalRecord> entries, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<long>> AppendManyAsync(IReadOnlyList<WalRecord> entries, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entries);
         AppendManyCallCount++;
@@ -103,12 +103,18 @@ internal sealed class FakeCommitLogWriter : ICommitLogWriter
             ThrowOnAppend = null;
             throw ex;
         }
+        if (HoldNextAppend is { } hold)
+        {
+            HoldNextAppend = null;
+            AppendHeld.TrySetResult();
+            await hold.Task;
+        }
         var offsets = new long[entries.Count];
         for (var i = 0; i < entries.Count; i++)
         {
             Appended.Add(entries[i]);
             offsets[i] = Appended.Count - 1;
         }
-        return Task.FromResult<IReadOnlyList<long>>(offsets);
+        return offsets;
     }
 }

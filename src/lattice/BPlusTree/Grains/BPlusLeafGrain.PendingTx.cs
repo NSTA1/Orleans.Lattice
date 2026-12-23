@@ -269,6 +269,15 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Whether this leaf has applied the terminal of <paramref name="txid"/> while it logged a
+    /// prepare of it (issue #6996). <see cref="IsLatePrepareForTerminalTransactionAsync"/> asks
+    /// before the append, and a terminal interleaves with it. The prepare is then refused as it
+    /// would have been before: no second terminal follows, so nothing would drain it. Its log
+    /// record stays, and a replay that meets it settles it as any other late prepare.
+    /// </summary>
+    private bool HasEndedWhileItsPrepareWasLogged(Guid txid) => IsRecentlyTerminal(txid);
+
+    /// <summary>
     /// Asks the registry whether <paramref name="txid"/>'s saga has a terminal
     /// decision, for a forwarded prepare this activation has no memory of (see
     /// <see cref="IsLatePrepareForTerminalTransactionAsync"/>). The registry is

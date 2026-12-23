@@ -1493,14 +1493,17 @@ internal sealed partial class BPlusLeafGrain(
             var preparedMode = preparedDelta is null
                 ? LatticeMergeMode.LwwRegister
                 : ResolveMergeMode();
-            AddPreparedMutation(
-                LatticeTransactionContext.Current,
-                key,
-                newEntry,
-                delta: preparedDelta,
-                mode: preparedMode,
-                batch: LatticeAtomicBatchContext.Current ?? default,
-                stampOriginal: stampOriginal);
+            if (!HasEndedWhileItsPrepareWasLogged(LatticeTransactionContext.Current))
+            {
+                AddPreparedMutation(
+                    LatticeTransactionContext.Current,
+                    key,
+                    newEntry,
+                    delta: preparedDelta,
+                    mode: preparedMode,
+                    batch: LatticeAtomicBatchContext.Current ?? default,
+                    stampOriginal: stampOriginal);
+            }
         }
         else
         {
@@ -2113,7 +2116,8 @@ internal sealed partial class BPlusLeafGrain(
             var preparedMode = atomicBatchDeltaMap is not null
                 ? ResolveMergeMode()
                 : LatticeMergeMode.LwwRegister;
-            for (var i = 0; i < count; i++)
+            var kept = HasEndedWhileItsPrepareWasLogged(transactionId) ? 0 : count;
+            for (var i = 0; i < kept; i++)
             {
                 var key = entries[i].Key;
                 var perEntryDelta = atomicBatchDeltaMap is not null
@@ -2457,7 +2461,10 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? relocatedSplit = null;
         if (isPrepared)
         {
-            AddPreparedMutation(transactionId, key, tombstone, batch: batch ?? default, stampOriginal: stampOriginal);
+            if (!HasEndedWhileItsPrepareWasLogged(transactionId))
+            {
+                AddPreparedMutation(transactionId, key, tombstone, batch: batch ?? default, stampOriginal: stampOriginal);
+            }
         }
         else
         {

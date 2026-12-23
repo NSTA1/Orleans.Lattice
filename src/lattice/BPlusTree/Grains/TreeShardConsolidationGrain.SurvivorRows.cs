@@ -9,6 +9,14 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 internal sealed partial class TreeShardConsolidationGrain
 {
     /// <summary>
+    /// The longest an atomic batch is taken to stay open, from its first prepare until every shard
+    /// has its outcome. A cross-tree batch decides within
+    /// <see cref="LatticeCrossTreeTxGrain.PrepareDecideByDeadline"/>. A batch in one tree has no
+    /// deadline, and ends within seconds unless a silo fails.
+    /// </summary>
+    internal static readonly TimeSpan LongestOpenBatch = TimeSpan.FromHours(1);
+
+    /// <summary>
     /// A live row of the survivor whose key was not seen on the donor, or only as a tombstone that
     /// the drain cannot make win.
     /// </summary>
@@ -277,6 +285,17 @@ internal sealed partial class TreeShardConsolidationGrain
         JustAbove(row.Timestamp) >= prepare;
 
     /// <summary>
+    /// The oldest stamp that the value of <paramref name="prepare"/>'s batch can have on the
+    /// survivor. A prepare with its original stamp gives it exactly. Any other was stamped when it
+    /// reached the donor, which can be later than the prepare the survivor took, but not by more
+    /// than the batch was open (issues #6996 and #7001).
+    /// </summary>
+    private static HybridLogicalClock OldestValueOf(in PendingMutationSnapshot prepare) =>
+        prepare.StampIsOriginal
+            ? prepare.Timestamp
+            : new() { WallClockTicks = Math.Max(0, prepare.Timestamp.WallClockTicks - LongestOpenBatch.Ticks) };
+
+    /// <summary>
     /// Tombstones each row of <paramref name="candidates"/> whose key the frozen donor does not
     /// hold as a live row, and returns the number of donor leaves read. All rules are in one table
     /// in <c>spec/shard-ownership/RefinementFold.md</c>, "When the clean-up removes a row".
@@ -307,7 +326,7 @@ internal sealed partial class TreeShardConsolidationGrain
         var leavesRead = 0;
         GrainId? readLeaf = null;
         LeafDeltaPage held = default;
-        // The oldest prepare of each key; the least stamp of all for one whose own is not known.
+        // Per key, the oldest stamp that the value of a batch with a prepare for it can have.
         var prepared = new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
         foreach (var candidate in candidates)
         {
@@ -323,7 +342,7 @@ internal sealed partial class TreeShardConsolidationGrain
                     prepared.Clear();
                     foreach (var prepare in await leaf.GetPendingMutationsForSlotsAsync(slots, vsc))
                     {
-                        var stamp = prepare.StampIsOriginal ? prepare.Timestamp : HybridLogicalClock.Zero;
+                        var stamp = OldestValueOf(prepare);
                         if (!prepared.TryGetValue(prepare.Key, out var oldest) || stamp < oldest) prepared[prepare.Key] = stamp;
                     }
                     held = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, vsc);
