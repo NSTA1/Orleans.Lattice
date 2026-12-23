@@ -524,6 +524,8 @@ public partial class WalShardGrainTests
         /// <summary>The provider this one decorates, so two gates can be chained.</summary>
         internal IWalStorageProvider Inner => inner;
 
+        internal bool AnswersOnAnotherThread { get; init; }
+
         private readonly TaskCompletionSource<bool> _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private int _gatedOnce;
@@ -564,6 +566,10 @@ public partial class WalShardGrainTests
             }
 
             await inner.AppendBatchAsync(treeId, shardIndex, entries, cancellationToken).ConfigureAwait(false);
+            if (AnswersOnAnotherThread)
+            {
+                await Task.Yield();
+            }
         }
 
         public IAsyncEnumerable<WalEntry> ReadAsync(string treeId, int shardIndex, long fromOffsetExclusive, int maxEntries, CancellationToken cancellationToken)

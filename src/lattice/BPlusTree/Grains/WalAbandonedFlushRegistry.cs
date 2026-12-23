@@ -97,6 +97,28 @@ internal static class WalAbandonedFlushRegistry
         }
 
         /// <summary>
+        /// Adds the windows whose call has not yet settled to <paramref name="into"/> (issue
+        /// #6979). Prunes settled windows.
+        /// </summary>
+        internal void CopyUnsettledTo(List<(long Start, long EndExclusive)> into)
+        {
+            if (Volatile.Read(ref _count) == 0)
+            {
+                return;
+            }
+
+            lock (_windows)
+            {
+                _windows.RemoveAll(static w => w.Work.IsCompleted);
+                Volatile.Write(ref _count, _windows.Count);
+                foreach (var (start, end, _) in _windows)
+                {
+                    into.Add((start, end));
+                }
+            }
+        }
+
+        /// <summary>
         /// One past the highest offset of a window whose call has not yet settled,
         /// or <see langword="null"/> when none is outstanding. Prunes settled windows.
         /// An allocator re-seeded from the provider's tail starts no lower than this

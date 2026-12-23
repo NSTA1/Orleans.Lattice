@@ -81,22 +81,10 @@ public partial class WalShardGrainTests
     /// Reads from <paramref name="fromSequence"/> until the page surfaces at
     /// least <paramref name="minEntries"/> entries, then returns it.
     /// <see cref="WalShardGrain.ReadAsync"/> bounds every page at the
-    /// durable-contiguous tail (<c>DurableContiguousTailOffset</c>), which
-    /// advances a beat after each append's durability ack returns: the
-    /// in-flight flush window is removed from the tail computation in the
-    /// flush completion's terminal step, just after the caller's ack is set,
-    /// not before it. A read issued the instant the last append returns can
-    /// therefore momentarily observe the previous offset as the tail and come
-    /// back one entry short. That one-poll-tick deferral is by design - it
-    /// stops a cursor-advancing reader stranding a still-in-flight lower
-    /// offset behind a transient prefix hole - and real shipper and
-    /// materialiser consumers poll and catch up at-least-once rather than
-    /// reading exactly once. Polling here makes the assertion deterministic
-    /// instead of racing the watermark (see issue #1559). The appended
-    /// entries are already durable (every append was awaited to its ack), so
-    /// the watermark is guaranteed to catch up once the flush completion's
-    /// finally runs; the attempt bound only guards against a pathological
-    /// hang.
+    /// durable-contiguous tail (<c>DurableContiguousTailOffset</c>), so a read
+    /// comes back short while a lower append is still in flight (issue #1559).
+    /// An append's own record is readable from the moment it is acknowledged
+    /// (issue #6979). The attempt bound only guards against a pathological hang.
     /// </summary>
     private static async Task<WalShardPage> ReadUntilAtLeastAsync(
         WalShardGrain grain,

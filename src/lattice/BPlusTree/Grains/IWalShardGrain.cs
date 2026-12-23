@@ -319,6 +319,33 @@ internal interface IWalShardGrain : IGrainWithStringKey
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// Reads the settled records at or above <paramref name="fromSequence"/>, past the
+    /// readable head when an earlier append is still open (issue #6979). A record of an
+    /// append that is open, or was given up on and may still land, is left out. The page is
+    /// filtered as <see cref="ReadFilteredAsync"/>'s; its
+    /// <see cref="WalShardPage.NextSequence"/> is where the next page starts, past the
+    /// bound once nothing is left.
+    /// <para>
+    /// For an opening leaf only, which must hold every acknowledged record it owns before it
+    /// answers. <b>What it returns never moves a read position</b>: an append left out can
+    /// still land below it. A silo running an earlier build does not have it; its cut
+    /// reports no highest stored offset, so no leaf asks for it.
+    /// </para>
+    /// </summary>
+    /// <param name="fromSequence">Inclusive starting sequence number.</param>
+    /// <param name="toSequenceInclusive">Inclusive upper bound, the cut's highest stored offset.</param>
+    /// <param name="maxEntries">Maximum number of entries to examine; must be at least 1.</param>
+    /// <param name="filter">The reader's ownership. An unbounded filter excludes nothing.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    [AlwaysInterleave]
+    ValueTask<WalShardPage> ReadSettledAsync(
+        long fromSequence,
+        long toSequenceInclusive,
+        int maxEntries,
+        WalKeyFilter filter,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// A skip plan for <c>[<paramref name="fromSequence"/>, <paramref name="toSequenceInclusive"/>]</c>,
     /// clamped to the durable gap-free prefix (issue #6166), answered from this activation's
     /// append summaries without a storage read: up to <paramref name="maxSteps"/> contiguous

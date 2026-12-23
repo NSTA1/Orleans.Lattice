@@ -3145,16 +3145,22 @@ internal sealed partial class BPlusLeafGrain
     /// <see cref="OnCheckpointStallFastTickAsync"/> (issue #6145).
     /// </summary>
     /// <param name="cancellationToken">Cancelled on deactivation.</param>
-    internal Task OnCoverageLagTimerFireAsync(CancellationToken cancellationToken)
+    internal async Task OnCoverageLagTimerFireAsync(CancellationToken cancellationToken)
     {
+        if (OwesReadAboveGap() && await TryDriveReadOwedAboveGapAsync(cancellationToken))
+        {
+            return;
+        }
+
         if (_coverageLagFiresSinceFullPass == 0 || _coverageLagFiresSinceFullPass >= _coverageLagFullPassEvery)
         {
             _coverageLagFiresSinceFullPass = 1;
-            return OnCoverageLagTimerTickAsync(cancellationToken);
+            await OnCoverageLagTimerTickAsync(cancellationToken);
+            return;
         }
 
         _coverageLagFiresSinceFullPass++;
-        return OnCheckpointStallFastTickAsync(cancellationToken).AsTask();
+        await OnCheckpointStallFastTickAsync(cancellationToken);
     }
 
     /// <summary>

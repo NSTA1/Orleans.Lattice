@@ -96,6 +96,26 @@ internal interface ICommitLogReader
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The partition's cut for an opening leaf
+    /// (<see cref="ILeafReplayCoordinatorGrain.GetReplayCutAsync"/>, issue #6979). The default
+    /// reports the head alone, for a reader with no WAL grain behind it.
+    /// </summary>
+    /// <param name="treeId">The physical tree id the WAL is written under.</param>
+    /// <param name="shardIndex">The WAL partition index.</param>
+    /// <param name="reader">The leaf the cut is for.</param>
+    /// <param name="lowInclusive">The leaf's inclusive low key.</param>
+    /// <param name="highExclusive">The leaf's exclusive high key.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    async Task<WalSplitCut> GetReplayCutAsync(
+        string treeId,
+        int shardIndex,
+        WalAppendStamp reader,
+        string? lowInclusive,
+        string? highExclusive,
+        CancellationToken cancellationToken = default) =>
+        new(await GetHeadOffsetAsync(treeId, shardIndex, cancellationToken), -1, -1);
+
+    /// <summary>
     /// Returns the offset of the oldest still-readable entry on the
     /// per-shard WAL - the entry with the smallest offset that
     /// <see cref="ReadAsync"/> would yield if invoked with

@@ -1016,6 +1016,18 @@ internal sealed class LeafReplayCoordinatorGrain(
         return await _reader!.GetHeadOffsetAsync(_treeId!, _shardIndex, cancellationToken);
     }
 
+    /// <inheritdoc />
+    public Task<WalSplitCut> GetReplayCutAsync(
+        WalAppendStamp reader,
+        string? lowInclusive,
+        string? highExclusive,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureBindingsParsed();
+        return _reader!.GetReplayCutAsync(_treeId!, _shardIndex, reader, lowInclusive, highExclusive, cancellationToken);
+    }
+
     public async Task<long> GetTailOffsetAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

@@ -49,7 +49,7 @@ public partial class BPlusLeafGrainTests
     private static (BPlusLeafGrain Grain, ILeafCursorReporter Reporter, FakePersistentState<LeafNodeState> State)
         CreateGrainWithReporterForPartitions(
             int walPartitions, ILeafCursorReporter reporter, long walHead = 64L,
-            bool headReadThrows = false)
+            bool headReadThrows = false, long nextOffset = 0L)
     {
         var sc = new ServiceCollection();
         sc.AddSingleton(reporter);
@@ -77,6 +77,9 @@ public partial class BPlusLeafGrainTests
                 : Task.FromResult(walHead));
         grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(Arg.Any<string>())
             .Returns(coordinator);
+        var shard = Substitute.For<IWalShardGrain>();
+        shard.GetNextSequenceAsync(Arg.Any<CancellationToken>()).Returns(ValueTask.FromResult(nextOffset));
+        grainFactory.GetGrain<IWalShardGrain>(Arg.Any<string>()).Returns(shard);
 
         var optionsResolver = TestOptionsResolver.Create(
             baseOptions: new LatticeOptions
@@ -283,6 +286,31 @@ public partial class BPlusLeafGrainTests
     /// while releasing it on an unknown head could authorise trimming a live
     /// prefix.
     /// </summary>
+    /// <summary>
+    /// Issue #6979: a readable head of 0 does not prove that nothing was appended. While the
+    /// partition's first append is still open, the leaf's own acknowledged writes lie behind it.
+    /// </summary>
+    [Test]
+    public async Task FlushDurableFrontier_retains_block_pin_when_the_first_append_is_still_open()
+    {
+        const int partitions = 4;
+        IReadOnlyList<MaterialiserPinReport>? captured = null;
+        var reporter = Substitute.For<ILeafCursorReporter>();
+        reporter.FlushDurableMaterialiserFrontierAsync(
+                Arg.Any<string>(),
+                Arg.Do<IReadOnlyList<MaterialiserPinReport>>(r => captured = r),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(true));
+        var (grain, _, _) = CreateGrainWithReporterForPartitions(partitions, reporter, walHead: 0L, nextOffset: 2L);
+        var projection = AsProjection(grain);
+        var dataKey = Enumerable.Range(0, 4096).Select(i => $"k{i}").First(k => WalPartitionHash.Compute(k, partitions) != 0);
+
+        projection.Apply(BuildSet(dataKey, Encoding.UTF8.GetBytes("v"), hlcPhysical: 500, treeId: UncheckpointedTreeId));
+        await projection.SetCheckpointOffsetAsync(1, default);
+
+        Assert.That(captured![WalPartitionHash.Compute(dataKey, partitions)].Frontier, Is.EqualTo(HybridLogicalClock.Zero));
+    }
+
     [Test]
     public async Task FlushDurableFrontier_retains_block_pin_when_wal_head_read_fails()
     {

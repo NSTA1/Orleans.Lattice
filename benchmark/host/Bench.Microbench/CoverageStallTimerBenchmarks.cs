@@ -54,6 +54,9 @@ public class CoverageStallTimerBenchmarks
     {
         private readonly Task<long> _head = Task.FromResult(head);
         public Task<long> GetHeadOffsetAsync(CancellationToken cancellationToken = default) => _head;
+        public Task<WalSplitCut> GetReplayCutAsync(
+            WalAppendStamp reader, string? lowInclusive, string? highExclusive,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<long> GetTailOffsetAsync(CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public Task DeclareReplayDemandAsync(string reader, long nextExclusive) => Task.CompletedTask;
