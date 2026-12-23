@@ -188,6 +188,7 @@ internal sealed partial class LatticeGrain
         var movedReported = isSystemTree ? null : new HashSet<int>();
         List<IKeyCursor> cursors;
         var scanInitDeadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
+        var refused = new RefusedCallRetry();
         while (true)
         {
             cursors = new List<IKeyCursor>(physicalShards.Count);
@@ -210,6 +211,7 @@ internal sealed partial class LatticeGrain
             {
                 if (DateTime.UtcNow >= scanInitDeadline) throw;
                 if (!TryInvalidateStaleAlias()) throw;
+                await Task.Delay(refused.NextPause(physicalTreeId, scanInitDeadline - DateTime.UtcNow), cancellationToken);
                 movedReported?.Clear();
                 (physicalTreeId, shardMap0) = await GetRoutingAsync();
                 physicalShards = shardMap0.GetPhysicalShardIndices();

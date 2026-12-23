@@ -14,11 +14,11 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// A resize closes the shards of the old copy one by one and only then lets the alias name the new
 /// copy. If it stops in between, some shards refuse every write and the others still take them, so a
 /// batch that is retried logs its other keys again each time. The attempts must be few however long
-/// that takes, and the batch must succeed once the resize goes on (issue #7018).
+/// that takes, and the call must succeed once the resize goes on (issue #7018).
 /// </summary>
 [TestFixture]
 [Category("Integration")]
-public sealed class ResizeFenceRefusedWriteIntegrationTests
+public sealed class ResizeFenceRefusedCallIntegrationTests
 {
     private const int Shards = 4;
     private TestCluster _cluster = null!;
@@ -49,11 +49,7 @@ public sealed class ResizeFenceRefusedWriteIntegrationTests
     [Test]
     public async Task A_batch_that_meets_a_half_closed_copy_does_not_flood_the_log([Values] bool atomic)
     {
-        var treeId = $"resize-fence-{Guid.NewGuid():N}";
-        var registry = _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
-        await registry.RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = Shards });
-        var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
-        await tree.SetManyAsync([.. Enumerable.Range(0, 40).Select(i => KeyValuePair.Create($"filler-{i:D3}", Bytes("old")))]);
+        var (tree, treeId, registry) = await CreateAsync();
         var map = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
         var batch = Enumerable.Range(0, Shards)
             .Select(s => Enumerable.Range(0, 1000).Select(i => $"tx-{i:D4}").First(k => map.Resolve(k) == s))
@@ -68,11 +64,7 @@ public sealed class ResizeFenceRefusedWriteIntegrationTests
             return sum;
         }
 
-        FenceHold.Arm($"{treeId}/0");
-        await tree.ResizeAsync(64, 64);
-        await FenceHold.Reached.WaitAsync(TimeSpan.FromSeconds(60));
-        await TestPoll.UntilAsync(async () => await RefusesAsync(treeId, 1) && await RefusesAsync(treeId, 2) && await RefusesAsync(treeId, 3),
-            "the other shards to be closed", timeout: TimeSpan.FromSeconds(30));
+        await CloseAllButOneShardAsync(tree, treeId);
 
         var before = await RecordsAsync();
         var clock = Stopwatch.StartNew();
@@ -94,6 +86,52 @@ public sealed class ResizeFenceRefusedWriteIntegrationTests
         Assert.That(await registry.ResolveAsync(treeId), Is.Not.EqualTo(treeId), "precondition: the tree resolves to its new copy");
         foreach (var (key, _) in batch)
             Assert.That(await tree.GetAsync(key), Is.EqualTo(Bytes("new")), key);
+    }
+
+    /// <summary>A scan logs nothing, but it must not keep the shards busy that the resize has yet to close.</summary>
+    [Test]
+    public async Task A_scan_that_starts_on_a_half_closed_copy_asks_a_bounded_number_of_times([Values] bool entries)
+    {
+        var (tree, treeId, _) = await CreateAsync();
+        await CloseAllButOneShardAsync(tree, treeId);
+        FenceHold.CountScans(treeId);
+
+        var scan = Task.Run(async () =>
+        {
+            var seen = 0;
+            if (entries) await foreach (var _ in tree.ScanEntriesAsync()) seen++;
+            else await foreach (var _ in tree.ScanKeysAsync()) seen++;
+            return seen;
+        });
+        var clock = Stopwatch.StartNew();
+        await Task.WhenAny(scan, Task.Delay(TimeSpan.FromSeconds(3)));
+        Assert.That(scan.IsCompleted, Is.False, "the closed shards have to hold the scan");
+        var calls = FenceHold.Scans;
+
+        TestContext.Out.WriteLine($"{calls} calls in {clock.Elapsed.TotalSeconds:F1} s");
+        Assert.That(calls, Is.LessThanOrEqualTo((9 + (int)Math.Ceiling(clock.Elapsed.TotalSeconds)) * Shards));
+
+        FenceHold.Release();
+        Assert.That(await scan.WaitAsync(TimeSpan.FromSeconds(60)), Is.EqualTo(40));
+    }
+
+    private async Task<(ILattice Tree, string TreeId, ILatticeRegistry Registry)> CreateAsync()
+    {
+        var treeId = $"resize-fence-{Guid.NewGuid():N}";
+        var registry = _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        await registry.RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = Shards });
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
+        await tree.SetManyAsync([.. Enumerable.Range(0, 40).Select(i => KeyValuePair.Create($"filler-{i:D3}", Bytes("old")))]);
+        return (tree, treeId, registry);
+    }
+
+    private async Task CloseAllButOneShardAsync(ILattice tree, string treeId)
+    {
+        FenceHold.Arm($"{treeId}/0");
+        await tree.ResizeAsync(64, 64);
+        await FenceHold.Reached.WaitAsync(TimeSpan.FromSeconds(60));
+        await TestPoll.UntilAsync(async () => await RefusesAsync(treeId, 1) && await RefusesAsync(treeId, 2) && await RefusesAsync(treeId, 3),
+            "the other shards to be closed", timeout: TimeSpan.FromSeconds(30));
     }
 
     private async Task<bool> RefusesAsync(string treeId, int shard)
@@ -129,6 +167,8 @@ public sealed class ResizeFenceRefusedWriteIntegrationTests
         private static TaskCompletionSource _reached = NewSource();
         private static TaskCompletionSource _released = NewSource();
         private static string? _shard;
+        private static string? _counted;
+        private static int _scans;
 
         private static TaskCompletionSource NewSource() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -139,6 +179,21 @@ public sealed class ResizeFenceRefusedWriteIntegrationTests
             _reached = NewSource();
             _released = NewSource();
             Volatile.Write(ref _shard, shard);
+        }
+
+        internal static int Scans => Volatile.Read(ref _scans);
+
+        internal static void CountScans(string treeId)
+        {
+            Volatile.Write(ref _scans, 0);
+            Volatile.Write(ref _counted, treeId);
+        }
+
+        internal static void OnCall(string? method, string? shard)
+        {
+            if (Volatile.Read(ref _counted) is { } treeId && method?.StartsWith("GetSorted", StringComparison.Ordinal) == true
+                && shard?.StartsWith($"{treeId}/", StringComparison.Ordinal) == true)
+                Interlocked.Increment(ref _scans);
         }
 
         internal static void Release()
@@ -160,6 +215,7 @@ public sealed class ResizeFenceRefusedWriteIntegrationTests
     {
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
+            FenceHold.OnCall(context.InterfaceMethod?.Name, context.TargetId.Key.ToString());
             if (context.InterfaceMethod?.Name == nameof(IShardRootGrain.EnterRejectingAsync))
                 await FenceHold.WaitAsync(context.TargetId.Key.ToString());
             await context.Invoke();

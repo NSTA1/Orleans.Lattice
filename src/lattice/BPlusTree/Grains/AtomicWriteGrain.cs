@@ -1373,6 +1373,7 @@ internal sealed partial class AtomicWriteGrain(
         // budget elapses; a when-filter on the catch could race against
         // the loop condition and exit silently.
         var deadline = DateTime.UtcNow + StaleRoutingRetryBudget;
+        var refused = new RefusedCallRetry();
         var routing = initialRouting;
 #if LATTICE_DIAG
         var swCapShard = System.Diagnostics.Stopwatch.StartNew();
@@ -1398,7 +1399,7 @@ internal sealed partial class AtomicWriteGrain(
                 DiagSink.Write($"[DIAG capture-shard-call-exit] op={OperationKey} shard={shardIndex} physTree={routing.PhysicalTreeId} attempt={capAttempts} elapsedMs={swCall.Elapsed.TotalMilliseconds:F0}");
 #endif
             }
-            catch (StaleShardRoutingException)
+            catch (StaleShardRoutingException stale)
             {
                 // Adaptive shard split / reshard remapped at least one
                 // slot in this bucket. Refresh routing and re-bucket
@@ -1417,6 +1418,7 @@ internal sealed partial class AtomicWriteGrain(
                 DiagSink.Write($"[DIAG capture-shard-stale-shard] op={OperationKey} shard={shardIndex} physTree={routing.PhysicalTreeId} attempt={capAttempts} elapsedMs={swCapShard.Elapsed.TotalMilliseconds:F0} deadlineRemainMs={(deadline - DateTime.UtcNow).TotalMilliseconds:F0}");
 #endif
                 if (DateTime.UtcNow >= deadline) throw;
+                await Task.Delay(refused.NextPause(routing.PhysicalTreeId, routing.Map.Version, stale.IsForwardRefusal, deadline - DateTime.UtcNow));
                 routing = await lattice.GetRoutingAsync(forceRefresh: true);
                 var rebucketed = new Dictionary<int, List<int>>();
                 foreach (var index in bucket)
@@ -1455,6 +1457,7 @@ internal sealed partial class AtomicWriteGrain(
                 DiagSink.Write($"[DIAG capture-shard-stale-tree] op={OperationKey} shard={shardIndex} physTree={routing.PhysicalTreeId} attempt={capAttempts} elapsedMs={swCapShard.Elapsed.TotalMilliseconds:F0} deadlineRemainMs={(deadline - DateTime.UtcNow).TotalMilliseconds:F0}");
 #endif
                 if (DateTime.UtcNow >= deadline) throw;
+                await Task.Delay(refused.NextPause(routing.PhysicalTreeId, deadline - DateTime.UtcNow));
                 routing = await lattice.GetRoutingAsync(forceRefresh: true);
                 continue;
             }

@@ -2128,7 +2128,7 @@ internal sealed partial class LatticeGrain(
             // pre-existing single-retry shape for that catch so a deleted
             // tree surfaces on the second throw, not after 60 seconds.
             var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
-            var refused = new RefusedWriteRetry();
+            var refused = new RefusedCallRetry();
             var invalidOpRetried = false;
 #if LATTICE_DIAG
             var swSetCore = System.Diagnostics.Stopwatch.StartNew();
@@ -5863,7 +5863,7 @@ internal sealed partial class LatticeGrain(
     /// throw if the topology never quiesces. A write refused again on a map, or by
     /// a copy of the tree, that has not changed since waits before it is retried
     /// (issue #7018); see
-    /// <see cref="RefusedWriteRetry"/>.
+    /// <see cref="RefusedCallRetry"/>.
     /// <para>
     /// The <see cref="InvalidOperationException"/> catch keeps the
     /// pre-existing single-retry semantics from <c>SetAsyncCore</c>: it is
@@ -5898,7 +5898,7 @@ internal sealed partial class LatticeGrain(
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
-        var refused = new RefusedWriteRetry();
+        var refused = new RefusedCallRetry();
         var invalidOpRetried = false;
         while (true)
         {
@@ -5966,7 +5966,7 @@ internal sealed partial class LatticeGrain(
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
-        var refused = new RefusedWriteRetry();
+        var refused = new RefusedCallRetry();
         var invalidOpRetried = false;
         while (true)
         {

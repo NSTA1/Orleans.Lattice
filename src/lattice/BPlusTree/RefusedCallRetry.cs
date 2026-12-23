@@ -1,7 +1,7 @@
 namespace Orleans.Lattice.BPlusTree;
 
 /// <summary>
-/// The pauses of one write that shards keep refusing with <see cref="StaleShardRoutingException"/>
+/// The pauses of one call that shards keep refusing with <see cref="StaleShardRoutingException"/>
 /// or <see cref="StaleTreeRoutingException"/>.
 /// <para>
 /// A shard near the end of a merge or a split refuses the slots it gives away before the shard map
@@ -18,8 +18,13 @@ namespace Orleans.Lattice.BPlusTree;
 /// resumed. A write refused again by the copy it was refused by before therefore waits as well. Both
 /// refusals share one count, so a write that meets one after the other goes on with the longer pause.
 /// </para>
+/// <para>
+/// The start of a scan and the reading of the old values for an atomic batch use it too. They log
+/// nothing, but thousands of calls a second keep a shard busy that the migration has yet to close.
+/// Point reads have shorter pauses of their own (<see cref="StaleRoutingReadRetry"/>).
+/// </para>
 /// </summary>
-internal struct RefusedWriteRetry
+internal struct RefusedCallRetry
 {
     /// <summary>The first pause.</summary>
     internal static readonly TimeSpan InitialPause = TimeSpan.FromMilliseconds(10);
