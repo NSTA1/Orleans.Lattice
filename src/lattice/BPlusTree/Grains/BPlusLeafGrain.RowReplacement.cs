@@ -122,6 +122,11 @@ internal sealed partial class BPlusLeafGrain
             throw new OperationCanceledException("An earlier attempt to open the leaf does not end; the activation ends.");
         }
 
+        ResolveLogger()?.LogInformation(
+            "Leaf {LeafId} of tree {TreeId} waited {WaitedMs} ms for an earlier attempt to open it to end, and opens it again (issue #7004).",
+            context.GrainId,
+            MetricTreeId,
+            (long)Stopwatch.GetElapsedTime(_openingAttemptStuckSince).TotalMilliseconds);
         _openingAttemptStuckSince = 0;
         cancellationToken.ThrowIfCancellationRequested();
     }

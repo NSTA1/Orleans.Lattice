@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -58,6 +59,7 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>While set, a save waits for it before anything is stored.</summary>
         internal Func<Task>? HoldSave { get; set; }
+        internal ColdReplayLoopCapturingLoggerFactory Logs { get; } = new();
         internal GrowingWal[] Wal { get; } = [new(), new()];
         internal FakePersistentState<LeafNodeState> State { get; private set; } = null!;
         internal BPlusLeafGrain Grain { get; private set; } = null!;
@@ -189,6 +191,7 @@ public partial class BPlusLeafGrainTests
                 services.AddSingleton<ILatticeFallOffLogDetector, LatticeFallOffLogDetector>();
             }
             services.AddSingleton(Reporter);
+            services.AddSingleton<ILoggerFactory>(Logs);
             Cuts?.Register(services);
             if (WritesLog)
                 services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets));

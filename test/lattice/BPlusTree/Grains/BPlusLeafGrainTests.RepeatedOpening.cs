@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using NSubstitute.Extensions;
@@ -373,6 +374,44 @@ public partial class BPlusLeafGrainTests
 
         await leaf.ActivateAsync();
         Assert.That(await LostBatchesAsync(leaf), Is.Empty, "the next activation");
+    });
+
+    [Test]
+    [NonParallelizable]
+    public Task Wait_for_an_opening_a_caller_gave_up_on_is_logged_with_its_length() => OneTurnAtATimeAsync(async () =>
+    {
+        var leaf = await StopWithBatchesInTheLogAsync(persistInterval: TimeSpan.FromMilliseconds(20), waitBudget: GiveUpBudget);
+        leaf.Wal[1].GrowTo(2 + RepeatedOpeningBatches, _ => BuildPreparedSet(
+            Guid.NewGuid(), DeferredWorkKey(1, 9), DeferredWorkValue("undecided"), hlcPhysical: 400));
+        var slow = new HeldRead();
+        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(async _ =>
+        {
+            // A read ends when it is cancelled; a write that has begun does not.
+            await Task.Delay(TimeSpan.FromMilliseconds(40));
+            leaf.State.BeforeWrite = () =>
+            {
+                leaf.State.BeforeWrite = null;
+                return slow.HoldAsync();
+            };
+            return TxStatus.InFlight;
+        });
+        var opening = leaf.ActivateAsync();
+        await slow.Entered;
+        var (next, caller) = await GiveUpAndCallAgainAsync(leaf);
+        Assert.That(Waits(), Is.Empty, "the wait has not ended");
+
+        await Task.Delay(TimeSpan.FromMilliseconds(30));
+        slow.Release();
+        next.Release();
+        await opening.ContinueWith(_ => { }, TaskScheduler.Current);
+        await caller;
+        for (var calls = 0; calls < 50 && !leaf.Grain.ReplayBarrierSatisfiedForTest; calls++)
+            await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
+
+        Assert.That(Waits(), Has.Length.EqualTo(1));
+        Assert.That(int.Parse(Waits()[0].Split(" waited ")[1].Split(' ')[0]), Is.InRange(25, 60_000));
+
+        string[] Waits() => [.. leaf.Logs.At(LogLevel.Information).Where(line => line.Contains(" waited ", StringComparison.Ordinal))];
     });
 
     /// <summary>
