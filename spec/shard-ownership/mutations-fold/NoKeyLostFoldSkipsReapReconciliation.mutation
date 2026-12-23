@@ -9,8 +9,8 @@ SUMMARY: reproduces production before #5130 was fixed: a key the donor reaped co
 PERTURBS: MigCommit
 
 --- FIND
-    /\ row' = [row EXCEPT ![dst][k2] = Drained]
+    /\ row' = [row EXCEPT ![dst] = [k \in Keys |-> IF k \in mv THEN Drained(k) ELSE row[dst][k]]]
 --- REPLACE
 \* MUTATION: the drain alone, with no reconciliation.
-    /\ row' = [row EXCEPT ![dst][k2] = LWW(@, row[src][k2])]
+    /\ row' = [row EXCEPT ![dst] = [k \in Keys |-> IF k \in mv THEN LWW(row[dst][k], row[src][k]) ELSE row[dst][k]]]
 --- END

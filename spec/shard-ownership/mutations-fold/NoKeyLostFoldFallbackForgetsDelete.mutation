@@ -1,0 +1,15 @@
+# Regression check for #6990. AtomicWriteGrain built the fallback values from
+# every entry of the batch and ignored which of them are deletes. The owner's
+# leaf divides between the prepare and the commit, holds no bucket for the key,
+# and stores the fallback: a live row with no content.
+MODULE: NoKeyLostFoldFallbackForgetsDelete
+TARGET: NoKeyLost
+CLASS: Invariant
+SUMMARY: reproduces production before #6990 was fixed: a key the batch deletes comes back as an empty live row when its leaf has lost the prepare
+
+--- FIND
+Fallback(k) == SagaOf(k)
+--- REPLACE
+\* MUTATION: the fallback values say nothing of deletes.
+Fallback(k) == IF k \in dels THEN EmptyV ELSE SagaV
+--- END

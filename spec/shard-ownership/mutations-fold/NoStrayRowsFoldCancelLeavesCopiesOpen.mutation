@@ -1,0 +1,15 @@
+# Pairs with NoStrayRows. Reproduces production before #6981 was fixed: a fold
+# that is given up does not seal the slots on the survivor, so what was mirrored
+# there stays in view.
+MODULE: NoStrayRowsFoldCancelLeavesCopiesOpen
+TARGET: NoStrayRows
+CLASS: Invariant
+SUMMARY: a fold that is given up leaves its copies on the survivor outside a seal
+PERTURBS: FoldCancel
+
+--- FIND
+    /\ sealed' = [sealed EXCEPT ![dst] = @ \cup mv]
+--- REPLACE
+\* MUTATION: the survivor does not seal what it was given.
+    /\ sealed' = sealed
+--- END

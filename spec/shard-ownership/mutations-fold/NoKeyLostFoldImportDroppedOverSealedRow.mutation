@@ -9,8 +9,9 @@ SUMMARY: reproduces production before #5130 was fixed: the fold's drain is dropp
 PERTURBS: MigCommit
 
 --- FIND
-    /\ row' = [row EXCEPT ![dst][k2] = Drained]
+    /\ row' = [row EXCEPT ![dst] = [k \in Keys |-> IF k \in mv THEN Drained(k) ELSE row[dst][k]]]
 --- REPLACE
 \* MUTATION: the import is dropped over the survivor's sealed row.
-    /\ row' = IF sealed[dst] /\ row[dst][k2] # Absent THEN row ELSE [row EXCEPT ![dst][k2] = Drained]
+    /\ row' = [row EXCEPT ![dst] = [k \in Keys |->
+                  IF k \in mv /\ ~(k \in sealed[dst] /\ row[dst][k] # Absent) THEN Drained(k) ELSE row[dst][k]]]
 --- END
