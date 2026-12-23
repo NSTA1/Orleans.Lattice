@@ -1,0 +1,15 @@
+# Regression check for #6991. The first form of its fix left a row of the survivor alone
+# whenever the donor held the key, a tombstone included. A fold had put that tombstone
+# over an older left-over row, so it was older than the row the survivor still had behind
+# its seal. The second of two folds in a row then brought the deleted key back.
+MODULE: NoKeyLostFoldSecondMergeKeepsNewerRow
+TARGET: NoKeyLost
+CLASS: Invariant
+SUMMARY: a tombstone on the donor that is older than the survivor's row does not count as a delete, and the deleted key is back
+
+--- FIND
+       \/ row[src][k] \in Tombs /\ Stamp(row[src][k]) <= Stamp(row[dst][k])
+--- REPLACE
+\* MUTATION: the donor holds the key, if only as a tombstone.
+       \/ FALSE
+--- END

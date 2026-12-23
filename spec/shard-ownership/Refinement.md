@@ -260,6 +260,11 @@ for the publish gate's call site, and the tests named in the `SagaPrepare`,
 What the module does **not** cover, stated so that coverage of one part is
 not read as coverage of another:
 
+- **When a commit's shards are chosen.** The module works out again at every step which
+  shards the terminal still has to reach. Production does it once, before it sends, so a
+  value can arrive at a shard whose slot has moved on since. `ShardOwnershipFold` and
+  `ShardOwnershipAdmission` choose the shards once, and pass the value on.
+  Production symbols: `AtomicWriteGrain.BroadcastTerminalsAsync`.
 - **Fallback values at a shard that does not own the key.** The module gives a
   terminal's fallback values only to a shard that owns the key, and its batches
   only set keys. Before #6990 and #6991 were fixed, production sent the whole batch

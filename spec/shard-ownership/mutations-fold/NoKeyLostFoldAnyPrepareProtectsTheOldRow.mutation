@@ -1,0 +1,13 @@
+# Regression check for #6991. A prepare on the donor protected an old row of the survivor,
+# whatever the prepare writes. A deleted key came back if that batch then aborted.
+MODULE: NoKeyLostFoldAnyPrepareProtectsTheOldRow
+TARGET: NoKeyLost
+CLASS: Invariant
+SUMMARY: reproduces production before #6991 was fixed: a prepare on the donor protects an old row of the survivor, and a deleted key is back once the batch aborts
+
+--- FIND
+    /\ pend[src][k] # "none" => Stamp(row[dst][k]) + 1 < Stamp(SagaOf(k))
+--- REPLACE
+\* MUTATION: a prepare protects any row.
+    /\ pend[src][k] = "none"
+--- END
