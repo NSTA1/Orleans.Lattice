@@ -229,6 +229,9 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
 - `WalReopenPastGap.tla`, a leaf that opens while an earlier append of its log partition is
   still open (#6979): it serves every acknowledged write above that append without waiting
   for it, and counts none of what it read there as read;
+- `WalSnapshotStore.tla`, in [`spec/snapshot-store/`](../../spec/snapshot-store/README.md), the grain that
+  stores a leaf's snapshot (#6999, #7000): a write that fails, a store that is replaced in the
+  middle of a save, and the pin that relies on what is stored;
 - `WalRoutingFloor.tla`, the routing floor of the same advance: a tree's purge
   raising every shard root's routing floor before it retires their rows, the floor
   checked where a generation is claimed, a straddling write's seam retry that never

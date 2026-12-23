@@ -1,0 +1,24 @@
+# Pairs with SendingEnds.
+MODULE: GivenUpSaveGoesOn
+TARGET: SendingEnds
+CLASS: Temporal
+SUMMARY: a save whose call failed starts over without an end
+PERTURBS: SendingFails
+
+--- FIND
+SendingFails ==
+    /\ phase = "sending"
+    /\ phase' = "idle"
+    /\ want' = 0
+    /\ cut' = 0
+    /\ next' = 0
+    /\ UNCHANGED <<log, stored, store,
+--- REPLACE
+SendingFails ==
+    /\ phase = "sending"
+    /\ next' = 0
+    /\ run' = 0
+    /\ count' = 0
+    /\ UNCHANGED <<phase, want, cut, up, known, man, unsure>>
+    /\ UNCHANGED <<log, stored,
+--- END

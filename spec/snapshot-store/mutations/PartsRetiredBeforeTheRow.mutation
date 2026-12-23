@@ -1,0 +1,19 @@
+# Pairs with SnapshotIsWhole. The write fails, and the stored snapshot has lost its parts.
+MODULE: PartsRetiredBeforeTheRow
+TARGET: SnapshotIsWhole
+CLASS: Invariant
+SUMMARY: the parts of the previous snapshot are deleted before the new one is stored
+PERTURBS: Commit
+
+--- FIND
+          \/ run # 0 /\ WriteFails(m) /\ cov' = cov
+--- REPLACE
+          \/ /\ run # 0
+             /\ row' = row
+             /\ late' = late
+             /\ man' = man
+             /\ known' = FALSE
+             /\ unsure' = unsure
+             /\ parts' = [r \in Runs |-> IF r \in Retired(m) THEN NoParts ELSE parts[r]]
+             /\ cov' = cov
+--- END

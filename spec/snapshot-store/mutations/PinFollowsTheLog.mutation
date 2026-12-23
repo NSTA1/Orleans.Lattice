@@ -1,0 +1,12 @@
+# Pairs with PinIsCovered.
+MODULE: PinFollowsTheLog
+TARGET: PinIsCovered
+CLASS: Invariant
+SUMMARY: the pin follows the log and not the snapshot
+PERTURBS: PublishPin
+
+--- FIND
+    /\ pin' = cov
+--- REPLACE
+    /\ pin' = head
+--- END

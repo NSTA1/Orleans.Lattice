@@ -1,0 +1,12 @@
+# Pairs with PinIsCovered.
+MODULE: OpenedLeafCountsTheLogAsStored
+TARGET: PinIsCovered
+CLASS: Invariant
+SUMMARY: a leaf that opens takes what it reads from the log for stored
+PERTURBS: LeafOpens
+
+--- FIND
+    /\ cov' = man.cov
+--- REPLACE
+    /\ cov' = head
+--- END
