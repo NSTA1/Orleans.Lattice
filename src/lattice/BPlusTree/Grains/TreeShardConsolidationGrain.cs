@@ -82,7 +82,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// Key format: <c>{treeId}/{donorShardIndex}</c>.
 /// </para>
 /// </summary>
-internal sealed class TreeShardConsolidationGrain(
+internal sealed partial class TreeShardConsolidationGrain(
     IGrainContext context,
     IGrainFactory grainFactory,
     IReminderRegistry reminderRegistry,
@@ -869,11 +869,12 @@ internal sealed class TreeShardConsolidationGrain(
     /// key permanently unreachable: the survivor is usually the shard the
     /// donor was split out of, so until it reclaims, it refuses the very slots
     /// the map is about to send it.</description></item>
-    /// <item><description>Tombstoning, between the final drain and the
-    /// reclaim, every row the survivor kept sealed since that split for a key
-    /// the donor has since deleted and reaped: the reclaim would otherwise
-    /// serve it again (issue #5130). See
-    /// <see cref="TombstoneRowsTheDonorReapedAsync"/>.</description></item>
+    /// <item><description>Tombstoning, with the final drain and before the
+    /// reclaim, every row the survivor holds for a key the donor does not: one
+    /// it kept sealed since that split, whose key the donor has since deleted
+    /// and reaped (issue #5130), or one that a batch of an older build left on
+    /// it (issue #6991). The survivor would otherwise serve it. See
+    /// <see cref="SurvivorComparison"/>.</description></item>
     /// </list>
     /// <para>
     /// Every action is idempotent, so a crash anywhere inside this step is
@@ -916,18 +917,19 @@ internal sealed class TreeShardConsolidationGrain(
         // DrainToEndAtomicallyAsync.
         state.State.DrainCursorKey = null;
         state.State.DrainSweepComplete = false;
-        await DrainToEndAtomicallyAsync("ConsolidationSwapFinalDrain");
 
         // The survivor's own rows for these slots, kept sealed since a split
-        // took them away, come back into view when it reclaims them. The drain
-        // superseded every one the donor still holds; one the donor reaped would
-        // otherwise be resurrected (issue #5130).
-        var rangeDeleted = await TombstoneRowsTheDonorReapedAsync();
+        // took them away or stored there by a batch of an older build, come into
+        // view when it owns them. The drain supersedes every one the donor still
+        // holds; any other would be resurrected (issues #5130, #6991), so the
+        // drain compares the two shards as it goes.
+        var comparison = new SurvivorComparison(this, includeUnsealed: state.State.CompareUnsealedRows);
+        await DrainToEndAtomicallyAsync("ConsolidationSwapFinalDrain", comparison);
 
         // Lift the survivor's seal only now that its copy is authoritative.
         var survivor = await GetSurvivorAsync();
         await survivor.ReclaimSlotsAsync(slots, vsc);
-        await RestoreRowsWrittenAfterARangeDeleteAsync(rangeDeleted);
+        await RestoreRowsWrittenAfterARangeDeleteAsync(comparison.OwnTombstones);
 
         // Apply this fold's slot diff inside a single registry call so
         // concurrent topology changes compose: ReassignSlotsAsync re-reads the
@@ -958,104 +960,6 @@ internal sealed class TreeShardConsolidationGrain(
         }
 
         await AdvancePhaseAsync(ShardConsolidationPhase.Reject);
-    }
-
-    /// <summary>
-    /// Tombstones every live row the survivor still holds, sealed, for the
-    /// folding slots whose key the frozen donor holds neither a row nor a
-    /// prepared bucket for (issue #5130).
-    /// <para>
-    /// A split leaves its source's rows for the moved slots in place, behind
-    /// the moved-away seal, so a fold back onto that source reclaims slots it
-    /// still holds rows for, written before the split. The final drain
-    /// supersedes each one whose key the donor still holds, live or as a
-    /// tombstone, by last-writer-wins. A key the donor deleted, or that
-    /// expired there, and that tombstone compaction then reaped has nothing
-    /// left to drain, so the survivor's pre-split row would come back as its
-    /// value when the seal lifts. The donor held every such key once (the
-    /// split drained it there), so holding nothing now means it was deleted or
-    /// expired.
-    /// </para>
-    /// <para>
-    /// Only rows on survivor leaves that carry the seal for a folding slot are
-    /// candidates: a fold onto a shard that never gave these slots away has
-    /// none, and ends after one walk. Each tombstone is stamped just above the
-    /// row it supersedes, so it covers that row and nothing written since. It
-    /// lands through the drain's own migration import, which the survivor's
-    /// seal admits. Runs inside the freeze, over a donor that can no longer
-    /// change, and is idempotent: a re-run finds the tombstones and skips them.
-    /// </para>
-    /// Returns, from the same walk, the stamp of every other tombstone the survivor holds for
-    /// a folding slot that no import brought: see
-    /// <see cref="RestoreRowsWrittenAfterARangeDeleteAsync"/>.
-    /// </summary>
-    private async Task<Dictionary<string, HybridLogicalClock>> TombstoneRowsTheDonorReapedAsync()
-    {
-        var slots = DonorSlots;
-        var vsc = VirtualShardCount;
-        var atomicWalk = new AtomicLeafWalk(nameof(TombstoneRowsTheDonorReapedAsync));
-        var leavesVisited = 0;
-        var ownTombstones = new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
-        try
-        {
-            var survivor = await GetSurvivorAsync();
-            var candidates = new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
-            leavesVisited += await WalkSlotRowsAsync(survivor, slots, vsc, page =>
-            {
-                foreach (var (key, row) in page.Delta.Entries)
-                {
-                    if (!row.IsTombstone && IsSealed(page.Delta, key, vsc))
-                        candidates[key] = row.Timestamp;
-                    else if (IsOwnTombstone(page.Delta, key, row, vsc))
-                        ownTombstones[key] = row.Timestamp;
-                }
-
-                return Task.CompletedTask;
-            });
-            if (candidates.Count == 0) return ownTombstones;
-
-            var donor = await GetDonorAsync();
-            var held = new HashSet<string>(StringComparer.Ordinal);
-            leavesVisited += await WalkSlotRowsAsync(donor, slots, vsc, page =>
-            {
-                foreach (var key in page.Delta.Entries.Keys) held.Add(key);
-                return Task.CompletedTask;
-            });
-            leavesVisited += await WalkPreparesAsync(donor, slots, vsc, prepare => held.Add(prepare.Key));
-
-            var batchSize = Options.ConsolidationDrainBatchSize;
-            if (batchSize <= 0) batchSize = LatticeOptions.DefaultConsolidationDrainBatchSize;
-            var batch = new Dictionary<string, LwwValue<byte[]>>(Math.Min(batchSize, candidates.Count), StringComparer.Ordinal);
-            var tombstoned = 0;
-            foreach (var (key, stamp) in candidates)
-            {
-                if (held.Contains(key)) continue;
-                batch[key] = LwwValue<byte[]>.Tombstone(JustAbove(stamp));
-                tombstoned++;
-                if (batch.Count >= batchSize)
-                {
-                    await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
-                    batch.Clear();
-                }
-            }
-
-            if (batch.Count > 0)
-                await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
-
-            if (tombstoned > 0)
-            {
-                Logger.LogInformation(
-                    "Consolidation {OperationId} on tree {TreeId} tombstoned {Count} key(s) shard {Survivor} still held from before a split but shard {Donor} had deleted and reaped.",
-                    state.State.OperationId, TreeId, tombstoned, state.State.SurvivorShardIndex, state.State.DonorShardIndex);
-            }
-
-            return ownTombstones;
-        }
-        finally
-        {
-            atomicWalk.RecordLeavesVisited(leavesVisited);
-            atomicWalk.ReportIfSlow(Logger, Context.GrainId);
-        }
     }
 
     private static bool IsSealed(StateDelta leaf, string key, int vsc) =>
@@ -1567,7 +1471,11 @@ internal sealed class TreeShardConsolidationGrain(
     /// reader can see (issue 1973).
     /// </para>
     /// </summary>
-    private async Task<bool> DrainPassAsync(LeafWalkBudget budget)
+    /// <param name="budget">What one call may walk.</param>
+    /// <param name="comparison">
+    /// For the swap's final drain, compares the survivor's rows with each page once it is copied.
+    /// </param>
+    private async Task<bool> DrainPassAsync(LeafWalkBudget budget, SurvivorComparison? comparison = null)
     {
         if (state.State.DrainSweepComplete) return true;
 
@@ -1613,12 +1521,16 @@ internal sealed class TreeShardConsolidationGrain(
         {
             walk = await BoundedLeafWalk.StartAsync(
                 grainFactory, donor, state.State.DrainCursorKey, budget);
+            comparison?.Restart();
             if (!walk.HasLeaf)
             {
+                if (comparison is not null) await comparison.CompleteAsync();
+                var prevCompareOnEmpty = state.State.CompareUnsealedRows;
                 var prevCursorOnEmpty = state.State.DrainCursorKey;
                 var prevSweepOnEmpty = state.State.DrainSweepComplete;
                 state.State.DrainCursorKey = null;
                 state.State.DrainSweepComplete = true;
+                if (comparison is not null) state.State.CompareUnsealedRows = false;
                 try
                 {
                     await PersistDrainProgressAsync();
@@ -1627,6 +1539,7 @@ internal sealed class TreeShardConsolidationGrain(
                 {
                     state.State.DrainCursorKey = prevCursorOnEmpty;
                     state.State.DrainSweepComplete = prevSweepOnEmpty;
+                    state.State.CompareUnsealedRows = prevCompareOnEmpty;
                     state.State.DrainCursorLeafId = prevLegacyCursor;
                     throw;
                 }
@@ -1659,6 +1572,19 @@ internal sealed class TreeShardConsolidationGrain(
                         }
                     }
 
+                    if (comparison is not null && comparison.Add(page, batchSize))
+                    {
+                        // Only rows the survivor has been given can be compared.
+                        if (batch.Count > 0)
+                        {
+                            entriesForwarded += batch.Count;
+                            await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
+                            batch.Clear();
+                        }
+
+                        await comparison.CompareAsync();
+                    }
+
                     if (!await walk.MoveNextAsync(page.Link)) break;
                 }
 
@@ -1673,6 +1599,7 @@ internal sealed class TreeShardConsolidationGrain(
                     await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
                 }
 
+                if (comparison is not null) await comparison.CompleteAsync();
                 break;
             }
             catch (LeafStateRowLostException) when (attempt < maxAttempts)
@@ -1689,11 +1616,15 @@ internal sealed class TreeShardConsolidationGrain(
         var prevSweepComplete = state.State.DrainSweepComplete;
         var prevEntriesDrained = state.State.EntriesDrained;
         var prevLeavesScanned = state.State.LeavesScanned;
+        var prevCompareUnsealed = state.State.CompareUnsealedRows;
 
         state.State.DrainCursorKey = walk.ResumeFromInclusive;
         state.State.DrainSweepComplete = walk.Completed;
         state.State.EntriesDrained += entriesForwarded;
         state.State.LeavesScanned += walk.LeavesVisited;
+        // In the same write as the end of the sweep, so before the reclaim and the map change:
+        // from then on clients write rows to the survivor that the donor never held.
+        if (comparison is not null) state.State.CompareUnsealedRows = false;
         try
         {
             await PersistDrainProgressAsync();
@@ -1704,6 +1635,7 @@ internal sealed class TreeShardConsolidationGrain(
             state.State.DrainSweepComplete = prevSweepComplete;
             state.State.EntriesDrained = prevEntriesDrained;
             state.State.LeavesScanned = prevLeavesScanned;
+            state.State.CompareUnsealedRows = prevCompareUnsealed;
             state.State.DrainCursorLeafId = prevLegacyCursor;
             throw;
         }
@@ -1725,12 +1657,13 @@ internal sealed class TreeShardConsolidationGrain(
     /// Made attributable through <see cref="AtomicLeafWalk"/> instead.
     /// </para>
     /// </summary>
-    private async Task DrainToEndAtomicallyAsync(string operation)
+    private async Task DrainToEndAtomicallyAsync(string operation, SurvivorComparison? comparison = null)
     {
         var atomicWalk = new AtomicLeafWalk(operation);
         var leavesBefore = state.State.LeavesScanned;
-        await DrainPassAsync(LeafWalkBudget.Unbounded());
+        await DrainPassAsync(LeafWalkBudget.Unbounded(), comparison);
         atomicWalk.RecordLeavesVisited((int)Math.Min(int.MaxValue, state.State.LeavesScanned - leavesBefore));
+        atomicWalk.RecordLeavesVisited(comparison?.LeavesVisited ?? 0);
         atomicWalk.ReportIfSlow(Logger, Context.GrainId);
     }
 
@@ -1766,8 +1699,10 @@ internal sealed class TreeShardConsolidationGrain(
         var previousUpdatedAt = state.State.UpdatedAtTicks;
         var previousCursor = state.State.DrainCursorKey;
         var previousSweep = state.State.DrainSweepComplete;
+        var previousCompareUnsealed = state.State.CompareUnsealedRows;
 
         state.State.Phase = next;
+        state.State.CompareUnsealedRows = next == ShardConsolidationPhase.Swap;
         state.State.UpdatedAtTicks = Clock.GetUtcNow().UtcTicks;
 
         // Each phase gets a fresh sweep: the drain's completion flag is scoped
@@ -1786,6 +1721,7 @@ internal sealed class TreeShardConsolidationGrain(
             state.State.UpdatedAtTicks = previousUpdatedAt;
             state.State.DrainCursorKey = previousCursor;
             state.State.DrainSweepComplete = previousSweep;
+            state.State.CompareUnsealedRows = previousCompareUnsealed;
             throw;
         }
     }
