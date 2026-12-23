@@ -211,16 +211,7 @@ internal sealed partial class BPlusLeafGrain
     private long[]? _cutCatchUpBounds;
 
     /// <summary>
-    /// Inclusive per-partition caps a drive's replay reads no further than (#6166), set for
-    /// the duration of one capped catch-up; <see langword="null"/> otherwise. A cap only
-    /// shortens the read, and the checkpoint moves only to what it read, so it never passes
-    /// a record it did not read. A partition capped at <see cref="ReplayOutOfScope"/> is no
-    /// part of the drive (#5941): it is neither probed, classified nor read.
-    /// </summary>
-    private long[]? _replayReadCap;
-
-    /// <summary>
-    /// The <see cref="_replayReadCap"/> value of a partition a capped catch-up owes nothing
+    /// The <see cref="ReplayReadCap"/> bound of a partition a capped catch-up owes nothing
     /// (#5941): the drive leaves it to the stall drive, and reads, probes and classifies
     /// nothing there.
     /// </summary>
@@ -230,24 +221,44 @@ internal sealed partial class BPlusLeafGrain
     internal long[]? CutCatchUpBoundsForReplay => _cutCatchUpBounds;
 
     /// <summary>
-    /// The exclusive head a replay of <paramref name="partition"/> reads to: <paramref name="head"/>,
-    /// or one past the capped catch-up target while <see cref="_replayReadCap"/> is set, or
-    /// zero - nothing to read - where the partition is out of the drive's scope.
+    /// Inclusive per-partition bounds one replay reads no further than (#6166); unset, it reads
+    /// to the head. A cap only shortens the read, and the checkpoint moves only to what it
+    /// read, so it never passes a record it did not read. A partition capped at
+    /// <see cref="ReplayOutOfScope"/> is no part of the replay (#5941): it is neither probed,
+    /// classified nor read.
+    /// <para>
+    /// The replay that computed it carries it as an argument, with its own copy of the bounds.
+    /// Kept on the activation, it was read by whichever replay ran: an activation's replay
+    /// skipped every partition an interleaved catch-up drive did not owe, then served reads
+    /// without their records (issue #6982).
+    /// </para>
     /// </summary>
-    private long CapReplayHead(int partition, long head)
+    private readonly struct ReplayReadCap(long[]? bounds)
     {
-        if (_replayReadCap is not { } cap || partition >= cap.Length)
-            return head;
+        private readonly long[]? _bounds = (long[]?)bounds?.Clone();
 
-        var bound = cap[partition];
-        return bound == ReplayOutOfScope ? 0L
-            : bound >= 0 && bound + 1 < head ? bound + 1
-            : head;
+        /// <summary>Whether the replay is capped at all.</summary>
+        internal bool IsSet => _bounds is not null;
+
+        /// <summary>
+        /// The exclusive head the replay reads <paramref name="partition"/> to: <paramref name="head"/>,
+        /// or one past the partition's bound, or zero - nothing to read - where it is out of scope.
+        /// </summary>
+        internal long HeadFor(int partition, long head)
+        {
+            if (_bounds is not { } bounds || partition >= bounds.Length)
+                return head;
+
+            var bound = bounds[partition];
+            return bound == ReplayOutOfScope ? 0L
+                : bound >= 0 && bound + 1 < head ? bound + 1
+                : head;
+        }
+
+        /// <summary>Whether the capped catch-up leaves <paramref name="partition"/> out (#5941).</summary>
+        internal bool IsOutOfScope(int partition) =>
+            _bounds is { } bounds && partition < bounds.Length && bounds[partition] == ReplayOutOfScope;
     }
-
-    /// <summary>Whether a capped catch-up leaves <paramref name="partition"/> out of its drive (#5941).</summary>
-    private bool IsReplayPartitionOutOfScope(int partition) =>
-        _replayReadCap is { } cap && partition < cap.Length && cap[partition] == ReplayOutOfScope;
 
     /// <summary>
     /// Advances each partition to its consistent cut's head where the cut and a view read
@@ -503,12 +514,12 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="sliceBudget">The replay's slice width.</param>
     /// <param name="allowCatchUp">
     /// Whether a catch-up the cut owes may cap this replay at its targets
-    /// (<see cref="_replayReadCap"/>), as a stall drive's does; the caller then takes the cut
+    /// (<see cref="ReplayReadCap"/>), as a stall drive's does; the caller then takes the cut
     /// again once the capped read is done.
     /// </param>
     /// <param name="census">The activation's census scratch; <see langword="null"/> unless the diagnostic is enabled.</param>
-    /// <returns>Whether the cut stamped any partition.</returns>
-    private async Task<bool> TryAdvanceActivationFromCutAsync(
+    /// <returns>Whether the cut stamped any partition, and the cap the replay reads under.</returns>
+    private async Task<(bool Advanced, ReplayReadCap ReadCap)> TryAdvanceActivationFromCutAsync(
         List<(int Partition, long? ProbedHead)> sweep,
         int partitions,
         int sliceBudget,
@@ -518,7 +529,7 @@ internal sealed partial class BPlusLeafGrain
         if (partitions <= 1)
         {
             CountCut(allowCatchUp, "single-partition", census);
-            return false;
+            return default;
         }
 
         long backlog = 0;
@@ -534,32 +545,33 @@ internal sealed partial class BPlusLeafGrain
         if (backlog <= (long)Math.Max(1, sliceBudget) * (partitions + 2))
         {
             CountCut(allowCatchUp, "backlog-under-gate", census);
-            return false;
+            return default;
         }
 
         // The fence exists once the writer is resolved; the cut is read for its closes.
         ResolveCommitLogWriter();
         var before = SumCurrentCheckpoints(partitions);
+        ReplayReadCap readCap = default;
         using (AwaitDiagnostics.Begin("leaf.replay.cut", context.GrainId))
         {
             var outcome = await TryAdvanceCheckpointFromCutAsync(partitions, atActivation: true);
             CountCut(allowCatchUp, outcome, _cutDecline, census);
             if (outcome == CutAdvanceOutcome.CatchUp && allowCatchUp)
             {
-                _replayReadCap = _cutCatchUpBounds;
+                readCap = new ReplayReadCap(_cutCatchUpBounds);
             }
         }
 
         // A checkpoint only moves forward, so the sum rises exactly where one was stamped.
-        return SumCurrentCheckpoints(partitions) > before;
+        return (SumCurrentCheckpoints(partitions) > before, readCap);
     }
 
     /// <summary>Whether the latest <see cref="TryAdvanceCheckpointFromCutAsync"/> read every partition's cut.</summary>
     private bool _cutHeadsRead;
 
     /// <summary>Test seam: <see cref="TryTakeActivationCutFirstAsync"/> with no census.</summary>
-    internal Task<(List<(int Partition, long? ProbedHead)> Sweep, bool Advanced)?> TryTakeActivationCutFirstForTestAsync(int partitions, int sliceBudget) =>
-        TryTakeActivationCutFirstAsync(partitions, sliceBudget, census: null);
+    internal async Task<(List<(int Partition, long? ProbedHead)> Sweep, bool Advanced)?> TryTakeActivationCutFirstForTestAsync(int partitions, int sliceBudget) =>
+        await TryTakeActivationCutFirstAsync(partitions, sliceBudget, census: null) is { } taken ? (taken.Sweep, taken.Advanced) : null;
 
     /// <summary>
     /// A warm activation's first cut, taken before any head probe (#6166): the cut reads every
@@ -569,10 +581,10 @@ internal sealed partial class BPlusLeafGrain
     /// probes were about a third of each first-touch activation after the seed.
     /// </summary>
     /// <returns>
-    /// The sweep and whether the cut stamped any partition, or <see langword="null"/> when no
-    /// cut was read, in which case the caller probes as before.
+    /// The sweep, whether the cut stamped any partition and the cap the replay reads under, or
+    /// <see langword="null"/> when no cut was read, in which case the caller probes as before.
     /// </returns>
-    private async Task<(List<(int Partition, long? ProbedHead)> Sweep, bool Advanced)?> TryTakeActivationCutFirstAsync(
+    private async Task<(List<(int Partition, long? ProbedHead)> Sweep, bool Advanced, ReplayReadCap ReadCap)?> TryTakeActivationCutFirstAsync(
         int partitions, int sliceBudget, ActivationReplayCensus? census)
     {
         ResolveCommitLogWriter();
@@ -592,10 +604,10 @@ internal sealed partial class BPlusLeafGrain
         if (!_cutHeadsRead)
             return null;
 
-        if (outcome == CutAdvanceOutcome.CatchUp)
-            _replayReadCap = _cutCatchUpBounds;
-
-        return (PassOneSweepFromCut(_cutAdvanceScratch!), SumCurrentCheckpoints(partitions) > before);
+        return (
+            PassOneSweepFromCut(_cutAdvanceScratch!),
+            SumCurrentCheckpoints(partitions) > before,
+            outcome == CutAdvanceOutcome.CatchUp ? new ReplayReadCap(_cutCatchUpBounds) : default);
     }
 
     /// <summary>The sum of every partition's current checkpoint.</summary>
