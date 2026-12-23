@@ -607,7 +607,12 @@ holds the advance on every partition while any prepare is pending; and
 `_recentlyTerminal`, which makes a terminal applied after its prepare resolved
 idempotent. A terminal only ever resolves a prepare the leaf itself recorded, so the
 advance never passes a terminal whose prepare is still pending, and passing one whose
-prepare has resolved changes nothing. Without the class, every saga would raise its
+prepare has resolved changes nothing. An **opening** leaf is the exception (#7005): it
+takes its consistent cut before it has read its prepares, so the clamp has nothing to
+hold. It therefore passes the partition of its own shard's terminals only where it passes
+every other partition too, which proves that no prepare of its own is unread; a prepare
+its row still holds refuses the whole cut. Otherwise it reads the held partitions first
+and asks again. Without the class, every saga would raise its
 partitions' watermark and send every leaf writing them back to replay, the demand
 #5569 and #5570 are about. The exclusion is sound because a `TxCommit` or `TxAbort`
 record carries only its `TransactionId` and no row data (`WalRecord.cs`): replaying one

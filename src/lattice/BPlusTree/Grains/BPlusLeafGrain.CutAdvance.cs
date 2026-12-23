@@ -261,11 +261,24 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The one partition that holds the commit and abort records of this leaf's batches: a
+    /// shard's terminals are routed by its index, and a leaf keeps its shard for life. Called
+    /// only where <see cref="IsLiveAdvanceOverlapExcluded"/> found the index set.
+    /// </summary>
+    private int CommitPartition(int partitions) => state.State.ShardIndex.GetValueOrDefault() % partitions;
+
+    /// <summary>
     /// Advances each partition to its consistent cut's head where the cut and a view read
     /// after it prove the leaf has read every record below the head it could own (issue
     /// #6166); the guard is the split's (<see cref="CutAdvanceTarget"/>). Never on a write. A
     /// never-checkpointed partition reads from -1 and is judged by the same guard; a
     /// stale-latched one is left to the starvation drive.
+    /// <para>
+    /// The cut's bounds leave out commits and aborts, which is safe while no prepare is
+    /// pending. An opening leaf cannot tell before it has read its prepares, so it passes its
+    /// <see cref="CommitPartition"/> only where it passes every other partition too, and so
+    /// has no unread prepare (#7005). Prepares its row still holds refuse the whole cut.
+    /// </para>
     /// </summary>
     /// <param name="partitions">The tree's WAL partition count.</param>
     /// <param name="atActivation">
@@ -413,10 +426,13 @@ internal sealed partial class BPlusLeafGrain
             // gap persisted the leaf, published its digest and reported its cursors once per
             // partition: P storage writes per activation and per stall drive.
             _deferringCutStampPersists = true;
+            var commitPartition = CommitPartition(partitions);
             try
             {
-                for (var p = 0; p < partitions; p++)
+                for (var i = 0; i < partitions; i++)
                 {
+                    // The commit partition comes last, once it is known whether another is held.
+                    var p = i == partitions - 1 ? commitPartition : i < commitPartition ? i : i + 1;
                     bounds[p] = -1;
 
                     // Re-checked per partition: a stamp may await a persist, and a write or a
@@ -456,6 +472,15 @@ internal sealed partial class BPlusLeafGrain
                                 + (current < closeHead - 1 ? "close" + CloseHoldSource(handOff, low, high, p) : current < cut[p].ForeignHigh ? "foreign" : "watermark");
                         }
 
+                        continue;
+                    }
+
+                    if (atActivation && p == commitPartition && !reached && target > current)
+                    {
+                        // A held partition may hold a prepare this opening has not read, and no
+                        // bound names its commit (#7005). The bounded read leaves this partition
+                        // alone; the cut after it finds the prepare pending, or passes both.
+                        bounds[p] = ReplayOutOfScope;
                         continue;
                     }
 
