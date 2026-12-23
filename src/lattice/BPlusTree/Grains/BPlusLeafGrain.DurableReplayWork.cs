@@ -496,11 +496,13 @@ internal sealed partial class BPlusLeafGrain
             // read cannot reconstruct them.
             var retainedMovedPrepare = entry.Mutation.IsPrepared
                 && !DeclaresKey(entry.Mutation.Key);
-            // An entry below the stored snapshot's coverage is kept whatever the
+            // An entry a stored snapshot may claim past is kept whatever the
             // checkpoint says (issue #6964): a projection rebuild resets the
             // checkpoint, but the log may already be trimmed behind that snapshot.
+            // One only offered counts too (issue #7004), since its save may still
+            // land; the entry is then read again as well, which changes nothing.
             if (entry.Offset > checkpoint && !retainedMovedPrepare
-                && entry.Offset > DurableSnapshotCoverageForPartition(entry.Partition))
+                && !MayBeClaimedBySnapshot(entry.Partition, entry.Offset))
                 continue; // Replay re-reads it; the WAL stays the single source.
 
             (kept ??= []).Add(entry);

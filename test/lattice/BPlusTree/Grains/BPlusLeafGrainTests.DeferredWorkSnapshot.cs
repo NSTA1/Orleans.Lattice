@@ -52,6 +52,12 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>While set, a load of the snapshot waits for it, and fails if it does.</summary>
         internal TaskCompletionSource? HoldLoad { get; set; }
+
+        /// <summary>While set, a load has read the stored snapshot and waits for this to answer.</summary>
+        internal TaskCompletionSource? HoldLoadedSnapshot { get; set; }
+
+        /// <summary>While set, a save waits for it before anything is stored.</summary>
+        internal Func<Task>? HoldSave { get; set; }
         internal GrowingWal[] Wal { get; } = [new(), new()];
         internal FakePersistentState<LeafNodeState> State { get; private set; } = null!;
         internal BPlusLeafGrain Grain { get; private set; } = null!;
@@ -73,6 +79,7 @@ public partial class BPlusLeafGrainTests
         /// <summary>When set, takes every timer the leaf arms; without it the leaf cannot arm any.</summary>
         internal ConcurrentBag<SplitCompletionTimer>? Timers { get; init; }
         internal IShardRootGrain ShardRoot { get; } = Substitute.For<IShardRootGrain>();
+        internal ITxRegistryGrain Registry { get; } = Substitute.For<ITxRegistryGrain>();
 
         /// <summary>The snapshot store runs on a silo that predates the snapshot's list of unapplied records.</summary>
         internal bool StoreIsOlder { get; set; }
@@ -82,6 +89,9 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>Every row write faults while set.</summary>
         internal bool FailRowWrites { get; set; }
+
+        /// <summary>Whether the current activation asked to end.</summary>
+        internal bool Deactivated { get; private set; }
 
         internal LeafNodeState Row => _row;
 
@@ -131,23 +141,28 @@ public partial class BPlusLeafGrainTests
                 if (HoldLoad is { } hold)
                     await hold.Task;
                 var blob = Stored is null ? null : Copy(Stored);
+                if (HoldLoadedSnapshot is { } answer)
+                    await answer.Task;
                 if (blob is not null) blob.StoreKeepsUnappliedReplayRecords = !StoreIsOlder;
                 return blob;
             });
-            store.SaveAsync(Arg.Any<LeafSnapshotBlob>(), Arg.Any<CancellationToken>()).Returns(call =>
+            store.SaveAsync(Arg.Any<LeafSnapshotBlob>(), Arg.Any<CancellationToken>()).Returns(async call =>
             {
                 ThrowIfGone(activation);
                 var blob = Copy(call.ArgAt<LeafSnapshotBlob>(0));
+                if (HoldSave is { } held)
+                    await held();
                 if (StoreIsOlder) blob.UnappliedReplayRecords = null;
                 var outcome = OnSave?.Invoke(blob) ?? LeafSnapshotSaveOutcome.Kept;
                 if (outcome == LeafSnapshotSaveOutcome.Kept) Stored = blob;
-                return Task.FromResult(outcome);
+                return outcome;
             });
 
             var factory = Substitute.For<IGrainFactory>();
             factory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(store);
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(Sibling);
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(Sibling);
+            factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(Registry);
             Cuts?.Configure(factory);
             for (var p = 0; p < Wal.Length; p++)
             {
@@ -186,6 +201,8 @@ public partial class BPlusLeafGrainTests
             var context = Substitute.For<IGrainContext>();
             context.GrainId.Returns(GrainId.Create("leaf", _key.ToString("N")));
             context.ActivationServices.Returns(services.BuildServiceProvider());
+            Deactivated = false;
+            context.When(c => c.Deactivate(Arg.Any<DeactivationReason>(), Arg.Any<CancellationToken>())).Do(_ => Deactivated = true);
 
             var options = TestOptionsResolver.Create(
                 baseOptions: new LatticeOptions

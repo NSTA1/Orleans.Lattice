@@ -300,7 +300,7 @@ internal sealed partial class BPlusLeafGrain
     {
         _replayBarrierArmed = true;
 
-        if (_replayBarrierSatisfied || _replayBarrierRetired || _replayBarrier is not null)
+        if (_replayBarrierSatisfied || _replayBarrierRetired || _openingGivenUp || _replayBarrier is not null)
             return;
 
         var cts = new CancellationTokenSource();
@@ -321,14 +321,24 @@ internal sealed partial class BPlusLeafGrain
         // change. The fault is observed twice over - by whoever awaits the barrier,
         // and by the continuation below - so a replay nobody is waiting on cannot
         // become an unobserved task exception.
-        var barrier = RunReplayBarrierAsync(cts.Token);
+        var earlier = _openingAttempts is { IsCompleted: false } running ? running : null;
+        var barrier = RunReplayBarrierAsync(earlier, cts.Token);
         _replayBarrier = barrier;
+        _openingAttempts = earlier is null ? barrier : Task.WhenAll(earlier, barrier);
 
         _ = barrier.ContinueWith(
             static t => _ = t.Exception,
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+        if (earlier is not null)
+        {
+            _ = _openingAttempts.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 
     /// <summary>
@@ -372,6 +382,9 @@ internal sealed partial class BPlusLeafGrain
         // Read before the barrier is captured, so no await separates the
         // capture from the wait (issue #6447).
         var budget = (await GetOptionsAsync()).LeafReplayBarrierWaitBudget;
+
+        if (_openingGivenUp)
+            throw CreateOpeningGivenUpRefusal();
 
         EnsureReplayStarted();
 
@@ -705,7 +718,9 @@ internal sealed partial class BPlusLeafGrain
     /// Runs the replay and records its terminal state on
     /// <see cref="LatticeMetrics.LeafReplayBarrierOutcomes"/>.
     /// </summary>
-    private async Task RunReplayBarrierAsync(CancellationToken cancellationToken)
+    /// <param name="earlier">The attempts that have not ended yet, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the replay.</param>
+    private async Task RunReplayBarrierAsync(Task? earlier, CancellationToken cancellationToken)
     {
         // Review S2 of #5830: a replay re-armed by a bulk seed's barrier wait is detached
         // work, and its replayed terminals append; it must not append as the seed.
@@ -739,10 +754,23 @@ internal sealed partial class BPlusLeafGrain
             // cancellation already fails it.
             ThrowIfReplayCoordinatorWithdrawn();
 
-            using (AwaitDiagnostics.Begin("leaf.replay", context.GrainId, "tree=" + treeId))
+            if (earlier is not null)
             {
-                await ExecuteActivationReplayAsync(cancellationToken);
+                await AwaitEarlierOpeningAttemptsAsync(earlier, cancellationToken);
             }
+
+            // An earlier attempt may have read everything after all: a cancellation that comes
+            // after its last check does not stop it.
+            if (!_replayBarrierSatisfied)
+            {
+                using (AwaitDiagnostics.Begin("leaf.replay", context.GrainId, "tree=" + treeId))
+                {
+                    await ExecuteActivationReplayAsync(cancellationToken);
+                }
+            }
+
+            if (_openingGivenUp)
+                throw new OperationCanceledException("The activation was given up while this attempt ran.");
 
             _replayBarrierSatisfied = true;
             _replayRangeWaitSpent = false;

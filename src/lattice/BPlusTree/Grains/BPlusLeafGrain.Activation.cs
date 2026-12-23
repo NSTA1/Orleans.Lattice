@@ -4595,7 +4595,11 @@ internal sealed partial class BPlusLeafGrain
             _replayAdmissionPhase = ReplayAdmissionPhase.RehydratingSnapshot;
             using (AwaitDiagnostics.Begin("leaf.replay.rehydrate", context.GrainId))
             {
-                rehydratedFromSnapshot = await TryRehydrateFromSnapshotAsync(cancellationToken);
+                do
+                {
+                    rehydratedFromSnapshot = await TryRehydrateFromSnapshotAsync(cancellationToken);
+                }
+                while (_loadedSnapshotOvertaken);
             }
 
             // Step 0.5 (see above). A snapshot that failed to load is not the

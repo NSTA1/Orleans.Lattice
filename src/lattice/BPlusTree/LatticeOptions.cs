@@ -4207,8 +4207,9 @@ public class LatticeOptions
     /// request queued behind it for the life of the activation (issue #6447). The
     /// budget bounds each wait. A replay still pending after
     /// <c>4</c> budgets is treated as parked: the request whose budget fires
-    /// cancels it, and the next request arms a fresh one. Replay application is
-    /// idempotent, so an abandoned attempt costs only repeated work.
+    /// cancels it, and the next request arms a fresh one, which starts once the
+    /// cancelled one has ended. If that takes <c>4</c> more budgets, the leaf ends
+    /// its activation and opens in a new one (issue #7004).
     /// </para>
     /// <para>
     /// Must be positive. There is no supported way to switch the bound off,

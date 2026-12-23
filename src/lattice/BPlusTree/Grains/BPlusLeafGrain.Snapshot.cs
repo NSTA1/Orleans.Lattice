@@ -1929,7 +1929,7 @@ internal sealed partial class BPlusLeafGrain
             // serves and reaches its head, so a capture here would claim full coverage and
             // replace the stored snapshot that held the rest. Tested after the last await
             // before the rows are copied; the next activation captures as usual.
-            if (_replayBarrierRetired)
+            if (_replayBarrierRetired || _openingGivenUp)
             {
                 ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
                 return;
@@ -4163,6 +4163,7 @@ internal sealed partial class BPlusLeafGrain
             throw new InvalidOperationException("Cannot replace a leaf cache while its warm stale-cache rescue is persisting.");
         _snapshotLoadFailedThisAttempt = false;
         _snapshotLoadFaultThisAttempt = null;
+        _loadedSnapshotOvertaken = false;
         _warmCacheHydrations++;
         if (state.State.TreeId is null)
         {
@@ -4212,6 +4213,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         LeafSnapshotBlob? blob;
+        var keptWhenRead = _snapshotKeptRevision;
         try
         {
             var snapshotGrain = grainFactory.GetGrain<ILeafSnapshotStorageGrain>(leafKey);
@@ -4499,6 +4501,16 @@ internal sealed partial class BPlusLeafGrain
         // every row before it writes, so a partially hydrated leaf can never
         // stamp coverage for rows it does not hold.
         var hydrationOptions = await GetOptionsAsync();
+        if (_snapshotKeptRevision != keptWhenRead)
+        {
+            _loadedSnapshotOvertaken = true;
+            return false;
+        }
+
+        // From here the rows go. No caller can store a snapshot while they are being replaced:
+        // without the advances forgotten here its claim falls below what is stored. One already
+        // on its way may still be kept, but it strikes only records noted as applied, and none is.
+        ForgetWhatTheRowsHeld();
         var attached = false;
         if (hydrationOptions.LeafPartialHydrationEnabled
             && blob.HasBinaryRowPayload()
@@ -4700,10 +4712,6 @@ internal sealed partial class BPlusLeafGrain
                 _snapshotCoverageDeficitAtActivation = true;
             }
             SetPersistedCheckpointForPartition(p, covered);
-
-            // An advance not yet persisted describes the cache just replaced, and the replay
-            // would resume above it (issue #6985).
-            _pendingCheckpointOffsetsByPartition?.Remove(p);
         }
 
         // Invalidate the digest so EnsureProjectionHashInitialized's
