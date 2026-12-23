@@ -19,7 +19,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </para>
 /// Key format: <c>{targetTreeId}</c>.
 /// </summary>
-internal sealed class TreeMergeGrain(
+internal sealed partial class TreeMergeGrain(
     IGrainContext context,
     IGrainFactory grainFactory,
     IReminderRegistry reminderRegistry,
@@ -153,6 +153,7 @@ internal sealed class TreeMergeGrain(
         var prevComplete = state.State.Complete;
         var prevDrainCursor = state.State.DrainCursorKey;
         var prevGenerationStart = state.State.SourceGenerationStart;
+        var prevSourceShardMap = state.State.SourceShardMap;
 
         state.State.InProgress = true;
         state.State.NextShardIndex = 0;
@@ -164,6 +165,7 @@ internal sealed class TreeMergeGrain(
         state.State.TargetPhysicalTreeId = targetPhysicalTreeId;
         state.State.SourcePhysicalShards = [.. sourcePhysicalShards];
         state.State.SourceGenerationStart = 0;
+        state.State.SourceShardMap = sourceMap;
         state.State.Complete = false;
         try
         {
@@ -182,6 +184,7 @@ internal sealed class TreeMergeGrain(
             state.State.Complete = prevComplete;
             state.State.DrainCursorKey = prevDrainCursor;
             state.State.SourceGenerationStart = prevGenerationStart;
+            state.State.SourceShardMap = prevSourceShardMap;
             throw;
         }
     }
@@ -215,8 +218,9 @@ internal sealed class TreeMergeGrain(
     /// a survivor drained before it absorbed the donor lacks the donor's keys.
     /// Re-draining every current shard covers both: each entry carries its
     /// original HLC, so re-merging what was already merged is a fixed point.
-    /// A split never removes a shard, and its source keeps the moved entries
-    /// until a later fold retires it, so only a removed shard forces a pass.
+    /// A shard whose slots had moved by the end of its own sweep has already been
+    /// dealt with (<see cref="ReadMovedSourceRoutingAsync"/>), so this only finds
+    /// shards folded away afterwards, and those of a merge an older build ran.
     /// Terminates because each appended generation answers a shard that left
     /// the map, and a tree only has finitely many to lose.
     /// </para>
@@ -225,38 +229,15 @@ internal sealed class TreeMergeGrain(
     {
         var sourceTreeId = state.State.SourceTreeId!;
         var registry = grainFactory.GetLatticeRegistry();
-        var sourceMap = await RegistryEntryShardMap.ResolveAsync(
-            registry, optionsResolver, sourceTreeId, await registry.GetEntryAsync(sourceTreeId));
+        var entry = await registry.GetEntryAsync(sourceTreeId);
+        var sourceMap = await RegistryEntryShardMap.ResolveAsync(registry, optionsResolver, sourceTreeId, entry);
         var current = sourceMap.GetPhysicalShardIndices();
 
         var recorded = state.State.SourcePhysicalShards;
         var generationStart = Math.Clamp(state.State.SourceGenerationStart, 0, recorded.Length);
         if (!HasRetiredSourceShard(recorded, generationStart, current)) return false;
 
-        var prevShards = state.State.SourcePhysicalShards;
-        var prevGenerationStart = state.State.SourceGenerationStart;
-        var prevRetries = state.State.ShardRetries;
-        var prevCursor = state.State.DrainCursorKey;
-        state.State.SourceGenerationStart = recorded.Length;
-        state.State.SourcePhysicalShards = [.. recorded, .. current];
-        state.State.ShardRetries = 0;
-        state.State.DrainCursorKey = null;
-        try
-        {
-            await state.WriteStateAsync();
-        }
-        catch
-        {
-            state.State.SourcePhysicalShards = prevShards;
-            state.State.SourceGenerationStart = prevGenerationStart;
-            state.State.ShardRetries = prevRetries;
-            state.State.DrainCursorKey = prevCursor;
-            throw;
-        }
-
-        logger.LogInformation(
-            "Merge of tree {SourceTreeId} into {TargetTreeId} re-drains {ShardCount} source shard(s): a shard it recorded was retired by a shard consolidation while it ran.",
-            sourceTreeId, TargetTreeId, current.Count);
+        await StartSourceGenerationAsync(current, new SourceRouting(PhysicalSourceTreeId(entry), sourceMap));
         return true;
     }
 
@@ -393,6 +374,13 @@ internal sealed class TreeMergeGrain(
 
         if (state.State.ShardRetries >= MaxRetriesPerShard)
         {
+            // Its slots may have moved, and then their new owners can be read.
+            if (await ReadMovedSourceRoutingAsync(shardIndex) is { } movedTo)
+            {
+                await FollowSourceRoutingAsync(movedTo);
+                return;
+            }
+
             logger.LogWarning(
                 "Poisoning source shard {ShardIndex} of tree {SourceTreeId} into {TargetTreeId} after {Retries} attempts; skipping.",
                 shardIndex, state.State.SourceTreeId, TargetTreeId, state.State.ShardRetries);
@@ -448,7 +436,12 @@ internal sealed class TreeMergeGrain(
         try
         {
             var cursorBefore = state.State.DrainCursorKey;
-            var (sweepComplete, resumeFrom) = await MergeShardAsync(shardIndex);
+            var (sweepComplete, resumeFrom, changed) = await MergeShardAsync(shardIndex);
+            if (changed is { } routing)
+            {
+                await FollowSourceRoutingAsync(routing);
+                return;
+            }
 
             if (!sweepComplete)
             {
@@ -584,11 +577,13 @@ internal sealed class TreeMergeGrain(
     /// </para>
     /// </summary>
     /// <returns>
-    /// Whether the source shard's whole leaf chain has been swept, and the key
-    /// the next pass resumes from when it has not.
+    /// Whether the source shard's whole leaf chain has been swept, the key
+    /// the next pass resumes from when it has not, and the source's current routing
+    /// when slots this shard was to be read for have moved.
     /// </returns>
-    private async Task<(bool SweepComplete, string? ResumeFromInclusive)> MergeShardAsync(int sourceShardIndex)
+    private async Task<(bool SweepComplete, string? ResumeFromInclusive, SourceRouting? Changed)> MergeShardAsync(int sourceShardIndex)
     {
+        var sourceMap = state.State.SourceShardMap;
         var sourceTreeId = state.State.SourceTreeId!;
         var sourcePhysicalTreeId = state.State.SourcePhysicalTreeId ?? sourceTreeId;
         var targetPhysicalTreeId = state.State.TargetPhysicalTreeId ?? TargetTreeId;
@@ -622,6 +617,14 @@ internal sealed class TreeMergeGrain(
             var page = await walk.CurrentLeaf.GetDeltaSinceAndNextSiblingAsync(emptyVector);
             var delta = page.Delta;
 
+            // Asked after the leaf has answered, so an unchanged map vouches for its rows.
+            if (sourceMap is not null
+                && HasGivenUpSlots(delta, sourceMap, sourceShardIndex)
+                && await ReadChangedSourceRoutingAsync() is { } changed)
+            {
+                return (false, null, changed);
+            }
+
             if (delta.Entries.Count > 0)
             {
                 // Group this leaf's entries by target physical shard. The
@@ -636,6 +639,10 @@ internal sealed class TreeMergeGrain(
                 var targetBuckets = new ShardSlots<Dictionary<string, LwwValue<byte[]>>>(targetPhysicalShards);
                 foreach (var (key, lww) in delta.Entries)
                 {
+                    // A split leaves the rows it moved on the shard that gave them up, and
+                    // a key deleted since may have no other row left to outrank them.
+                    if (sourceMap is not null && sourceMap.Resolve(key) != sourceShardIndex) continue;
+
                     var targetIdx = targetShardMap.Resolve(key);
                     var bucket = targetBuckets.Get(targetIdx);
                     if (bucket is null)
@@ -660,7 +667,8 @@ internal sealed class TreeMergeGrain(
             if (!await walk.MoveNextAsync(page.Link)) break;
         }
 
-        return (walk.Completed, walk.ResumeFromInclusive);
+        var moved = walk.Completed ? await ReadMovedSourceRoutingAsync(sourceShardIndex) : null;
+        return (walk.Completed, walk.ResumeFromInclusive, moved);
     }
 
     internal async Task CompleteMergeAsync()
@@ -681,12 +689,14 @@ internal sealed class TreeMergeGrain(
         var prevNextShardIndex = state.State.NextShardIndex;
         var prevShardRetries = state.State.ShardRetries;
         var prevDrainCursorComplete = state.State.DrainCursorKey;
+        var prevSourceShardMap = state.State.SourceShardMap;
 
         state.State.InProgress = false;
         state.State.Complete = true;
         state.State.NextShardIndex = 0;
         state.State.ShardRetries = 0;
         state.State.DrainCursorKey = null;
+        state.State.SourceShardMap = null;
         try
         {
             await state.WriteStateAsync();
@@ -698,6 +708,7 @@ internal sealed class TreeMergeGrain(
             state.State.NextShardIndex = prevNextShardIndex;
             state.State.ShardRetries = prevShardRetries;
             state.State.DrainCursorKey = prevDrainCursorComplete;
+            state.State.SourceShardMap = prevSourceShardMap;
             throw;
         }
 

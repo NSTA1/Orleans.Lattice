@@ -85,4 +85,13 @@ internal sealed class TreeMergeState
     /// checks the whole list - the correct reading of a single generation.
     /// </summary>
     [Id(10)] public int SourceGenerationStart { get; set; }
+
+    /// <summary>
+    /// The source's routing map that the shards from <see cref="SourceGenerationStart"/> on were
+    /// taken from. The merge copies a row only if this map gives its key to the shard it was read
+    /// from, and compares it with the current map to see which slots have moved since (#6993).
+    /// <see langword="null"/> in a merge that an older build started or has saved since; that
+    /// merge copies every row, as the older build does.
+    /// </summary>
+    [Id(11)] public ShardMap? SourceShardMap { get; set; }
 }
