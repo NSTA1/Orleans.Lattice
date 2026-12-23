@@ -445,6 +445,27 @@ public class RegistryFanInGateTests
     /// aliasing state that used to be private to each caller - a correctness
     /// regression introduced in the name of a performance bound.
     /// </summary>
+    /// <summary>A read that began earlier can return a map from before the caller asked (#6991).</summary>
+    [Test]
+    public async Task A_map_read_from_now_does_not_join_a_read_that_has_begun()
+    {
+        var registry = Substitute.For<ILatticeRegistry>();
+        var first = new TaskCompletionSource<TreeRegistryEntry?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        registry.GetEntryAsync("t").Returns(first.Task, Task.FromResult<TreeRegistryEntry?>(PinnedEntry(slots: [1])));
+        var factory = Substitute.For<IGrainFactory>();
+        factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).Returns(registry);
+        var gate = new RegistryFanInGate(factory);
+
+        var begun = gate.GetShardMapAsync("t");
+        var fromNow = gate.GetShardMapReadFromNowAsync("t");
+        first.SetResult(PinnedEntry(slots: [0]));
+
+        Assert.That((await begun)!.Slots, Is.EqualTo(new[] { 0 }));
+        Assert.That((await fromNow.WaitAsync(TimeSpan.FromSeconds(10)))!.Slots, Is.EqualTo(new[] { 1 }));
+        await gate.GetShardMapReadFromNowAsync("t");
+        await registry.Received(3).GetEntryAsync("t");
+    }
+
     [Test]
     public async Task Joined_shard_map_readers_do_not_alias_one_instance()
     {

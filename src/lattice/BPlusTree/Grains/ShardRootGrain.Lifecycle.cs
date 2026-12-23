@@ -363,6 +363,7 @@ internal sealed partial class ShardRootGrain
             kept.Clear();
         }
 
+        NoteKeptSlotsChanged();
         state.State.IsRetired = false;
         state.State.MovedAwaySlots = kept;
         state.State.MovedAwayVirtualShardCount = kept.Count == 0 ? null : previousVsc;
@@ -433,6 +434,7 @@ internal sealed partial class ShardRootGrain
 
         if (changed)
         {
+            NoteKeptSlotsChanged();
             state.State.MovedAwaySlots = next;
             state.State.MovedAwayVirtualShardCount = virtualShardCount;
             try
