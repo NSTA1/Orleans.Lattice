@@ -40,10 +40,17 @@ public partial class ShardRootGrainConsolidationTests
     private static Harness CreateHarness(
         int shardIndex = SurvivorShardIndex,
         int leafChainLength = 1,
-        FakePersistentState<ShardRootState>? persistentState = null)
+        FakePersistentState<ShardRootState>? persistentState = null,
+        IWalAppendFenceGate? fenceGate = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("shard", $"{TreeId}/{shardIndex}"));
+        if (fenceGate is not null)
+        {
+            var services = Substitute.For<IServiceProvider>();
+            services.GetService(typeof(IWalAppendFenceGate)).Returns(fenceGate);
+            context.ActivationServices.Returns(services);
+        }
 
         var state = persistentState ?? new FakePersistentState<ShardRootState>();
         state.State.RootNodeId = GrainId.Create("leaf", "leaf-0");

@@ -158,6 +158,7 @@ internal static class TypeAliases
     // Adaptive shard splitting
     internal const string TreeShardSplitState = "ol.sss";
     internal const string ShardSplitInProgress = "ol.sip";
+    internal const string FoldAdmission = "ol.fad";
     internal const string ShardSplitPhase = "ol.sph";
     internal const string StaleShardRouting = "ol.ssr";
     internal const string ShardActivationTimeout = "ol.sat";

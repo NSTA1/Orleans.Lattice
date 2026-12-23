@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
@@ -66,7 +67,11 @@ public partial class BPlusLeafGrainTests
         /// </summary>
         public bool TakesWatchdogRequests { get; set; } = true;
 
-        public List<SplitCompletionTimer> Timers { get; } = [];
+        /// <summary>
+        /// Every timer the leaf has registered. A replay may leave the test's thread, as it never
+        /// leaves the activation's in a silo, so two can be registered at once.
+        /// </summary>
+        public required ConcurrentBag<SplitCompletionTimer> Timers { get; init; }
 
         /// <summary>A fault for the next <c>RequestLeafDivisionAsync</c> call, if any.</summary>
         public Exception? RequestFault { get; set; }
@@ -109,7 +114,7 @@ public partial class BPlusLeafGrainTests
         grainFactory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(sibling);
         grainFactory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(sibling);
 
-        var timers = new List<SplitCompletionTimer>();
+        var timers = new ConcurrentBag<SplitCompletionTimer>();
         var registry = Substitute.For<ITimerRegistry>();
         registry.RegisterGrainTimer(
                 Arg.Any<IGrainContext>(),
@@ -168,22 +173,7 @@ public partial class BPlusLeafGrainTests
             TestMutationObservers.NoObservers(),
             TestOriginClusterIdResolver.Default());
 
-        var rig = new SplitCompletionRig { Grain = grain, State = state, ShardRoot = shardRoot };
-        rig.Timers.AddRange(timers);
-        registry.RegisterGrainTimer(
-                Arg.Any<IGrainContext>(),
-                Arg.Any<Func<Func<CancellationToken, Task>, CancellationToken, Task>>(),
-                Arg.Any<Func<CancellationToken, Task>>(),
-                Arg.Any<GrainTimerCreationOptions>())
-            .Returns(ci =>
-            {
-                var timer = Substitute.For<IGrainTimer>();
-                rig.Timers.Add(new SplitCompletionTimer(
-                    ci.ArgAt<Func<CancellationToken, Task>>(2),
-                    ci.ArgAt<GrainTimerCreationOptions>(3),
-                    timer));
-                return timer;
-            });
+        var rig = new SplitCompletionRig { Grain = grain, State = state, ShardRoot = shardRoot, Timers = timers };
 
         shardRoot.RequestLeafDivisionAsync(Arg.Any<GrainId>(), Arg.Any<bool>())
             .Returns(ci =>

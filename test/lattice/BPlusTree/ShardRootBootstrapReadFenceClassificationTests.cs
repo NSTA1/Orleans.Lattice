@@ -55,6 +55,7 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
     private static readonly string[] Admitted =
     [
         nameof(IShardRootGrain.AbortSplitAsync),
+        nameof(IShardRootGrain.AdmitFoldAsync),
         nameof(IShardRootGrain.AppendTxTerminalAsync),
         nameof(IShardRootGrain.ArmReplicationFloorEpochAsync),
         nameof(IShardRootGrain.ApplyCrdtDeltaAsync),
@@ -78,6 +79,7 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.DeleteRangeBoundedAsync),
         nameof(IShardRootGrain.DeleteRangeBoundedStampedAsync),
         nameof(IShardRootGrain.DiscardUnroutedDirtyLeafAsync),
+        nameof(IShardRootGrain.EndFoldAdmissionAsync),
         nameof(IShardRootGrain.EngageWriteFenceAsync),
         nameof(IShardRootGrain.EnterRejectingAsync),
         nameof(IShardRootGrain.EnterRejectPhaseAsync),

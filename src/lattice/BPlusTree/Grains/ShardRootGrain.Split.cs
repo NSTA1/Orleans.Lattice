@@ -86,6 +86,10 @@ internal sealed partial class ShardRootGrain
             throw new InvalidOperationException(
                 $"Shard {MyShardIndex} cannot be a migration source while a snapshot bootstrap is draining into the tree.");
 
+        // The name is for this shard's record, not for the calls it makes below.
+        var foldOperationId = LatticeFoldOperationContext.Current;
+        using var unnamed = LatticeFoldOperationContext.With(null);
+
         await PrepareForOperationAsync();
 
         var existing = state.State.SplitInProgress;
@@ -96,6 +100,26 @@ internal sealed partial class ShardRootGrain
             // reaching this shard.
             if (existing.Phase == ShardSplitPhase.BeginShadowWrite || existing.Phase == ShardSplitPhase.Drain)
             {
+                // The record may have lost the fold's name on an earlier version (issue #6987).
+                if (foldOperationId is not null && existing.OperationId != foldOperationId)
+                {
+                    var renamed = existing with { OperationId = foldOperationId };
+                    NoteStructuralRoutingChange(); // #5876
+                    state.State.SplitInProgress = renamed;
+                    try
+                    {
+                        await WriteShardStateAsync();
+                    }
+                    catch
+                    {
+                        NoteStructuralRoutingChange(); // #5876
+                        state.State.SplitInProgress = existing;
+                        throw;
+                    }
+
+                    existing = renamed;
+                }
+
                 // Epic #5605, member 2: a re-asserted window re-opens its marker,
                 // which also opens one a migration begun with the gate closed lacks.
                 await OpenMigrationHandOffAsync(existing);
@@ -142,6 +166,7 @@ internal sealed partial class ShardRootGrain
             ShadowTargetShardIndex = targetShardIndex,
             MovedSlots = sorted,
             VirtualShardCount = virtualShardCount,
+            OperationId = foldOperationId,
         };
         await WriteShardStateAsync();
 
@@ -230,6 +255,9 @@ internal sealed partial class ShardRootGrain
     /// on moved slots (because at that point the source has stopped
     /// accepting new mirrored work).
     /// </para>
+    /// <para>
+    /// (b) lets the prepares of an admitted shard fold through (issue #6987).
+    /// </para>
     /// </summary>
     private void ThrowIfRejectedForKey(string key)
     {
@@ -247,7 +275,7 @@ internal sealed partial class ShardRootGrain
         if (moved.Count > 0 && state.State.MovedAwayVirtualShardCount is { } vsc)
         {
             var slot = ShardMap.GetVirtualSlot(key, vsc);
-            if (moved.TryGetValue(slot, out var target))
+            if (moved.TryGetValue(slot, out var target) && !IsAdmittedFoldPrepare(key, slot, vsc))
                 throw new StaleShardRoutingException(MyShardIndex, target, slot);
         }
     }
@@ -462,7 +490,8 @@ internal sealed partial class ShardRootGrain
     /// is null but <c>MovedAwaySlots</c> records the slot's post-split owner
     /// (closes the Reject -> Complete race where the split state is cleared
     /// and <c>MovedAwaySlots</c> populated between the local mutation and
-    /// this helper).</description></item>
+    /// this helper). A prepare of a shard fold this shard has admitted stays
+    /// here instead: the owner is the donor that sent it (issue #6987).</description></item>
     /// </list>
     /// </summary>
     private IShardRootGrain? TryResolveSplitShadowTarget(string key)
@@ -488,7 +517,8 @@ internal sealed partial class ShardRootGrain
         {
             var movedSlot = ShardMap.GetVirtualSlot(key, movedVsc);
             if (state.State.MovedAwaySlots.TryGetValue(movedSlot, out var newOwner)
-                && newOwner != MyShardIndex)
+                && newOwner != MyShardIndex
+                && !IsAdmittedFoldPrepare(key, movedSlot, movedVsc))
             {
                 targetShardIndex = newOwner;
             }
@@ -789,9 +819,16 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private async Task ForwardPrepareAsync(Func<Task> forward)
     {
+        // The survivor of a fold takes the prepare into a sealed slot only for the fold it
+        // names (issue #6987).
+        var foldOperationId = state.State.SplitInProgress?.OperationId;
         try
         {
-            await ForwardWithDeadlineAsync(forward);
+            await ForwardWithDeadlineAsync(async () =>
+            {
+                using var fold = LatticeFoldOperationContext.With(foldOperationId);
+                await forward();
+            });
         }
         catch (StaleShardRoutingException refusal)
         {

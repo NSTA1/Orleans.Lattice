@@ -292,6 +292,13 @@ public static class LatticeEventConstants
     internal const string ForwardedPrepareRequestContextKey = "ol.prep.fwd";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key that names the shard fold a call belongs to, by its
+    /// operation id (issue #6987). Internal - set through <see cref="LatticeFoldOperationContext"/>,
+    /// and stripped from external clients.
+    /// </summary>
+    internal const string FoldOperationRequestContextKey = "ol.prep.fold";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key marking the calls of a split's or fold's finalise
     /// drain (#6963). Internal - set through <see cref="LatticeFinaliseDrainContext"/>, and
     /// stripped from external clients.

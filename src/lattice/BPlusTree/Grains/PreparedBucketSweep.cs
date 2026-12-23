@@ -61,6 +61,7 @@ internal static class PreparedBucketSweep
     /// <param name="sortedSlots">The sorted virtual slots included in the sweep.</param>
     /// <param name="target">The destination shard receiving prepared buckets and decided backstops.</param>
     /// <param name="virtualShardCount">The number of virtual slots in the routing map.</param>
+    /// <param name="foldOperationId">The shard fold the replayed prepares name (issue #6987), if any.</param>
     internal static async Task RunAsync(
         IGrainFactory grainFactory,
         string decisionTreeId,
@@ -69,7 +70,8 @@ internal static class PreparedBucketSweep
         int[] sortedSlots,
         int virtualShardCount,
         PreparedBucketSweepProgress progress,
-        bool carryOriginalStamps = false)
+        bool carryOriginalStamps = false,
+        string? foldOperationId = null)
     {
         ArgumentNullException.ThrowIfNull(grainFactory);
         ArgumentNullException.ThrowIfNull(decisionTreeId);
@@ -164,7 +166,10 @@ internal static class PreparedBucketSweep
                 // as a participant via RecordAffectedLeafIfPreparedAsync,
                 // so any saga broadcast that runs AFTER this point
                 // will reach destination.
-                await ReplayPreparedSnapshotAsync(target, snapshot, decisionTreeId, carryOriginalStamps);
+                using (LatticeFoldOperationContext.With(foldOperationId))
+                {
+                    await ReplayPreparedSnapshotAsync(target, snapshot, decisionTreeId, carryOriginalStamps);
+                }
                 progress.Replayed++;
 
                 // Install the destination-side shadow marker for

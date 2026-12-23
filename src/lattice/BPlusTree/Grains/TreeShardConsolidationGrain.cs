@@ -413,7 +413,8 @@ internal sealed partial class TreeShardConsolidationGrain(
         // rather than a parallel implementation.
         try
         {
-            await donor.BeginSplitAsync(survivorShardIndex, plan.DonorSlots, plan.VirtualShardCount);
+            await AdmitOnSurvivorAsync();
+            await OpenDonorWindowAsync(donor);
         }
         catch (InvalidOperationException ex) when (ex is not LatticeSaturatedException)
         {
@@ -423,6 +424,7 @@ internal sealed partial class TreeShardConsolidationGrain(
             // since invalidated. A saturated donor is not a refusal - it may have
             // opened its record before it faulted - so it is left to the
             // coordinator, which re-asserts the record.
+            await EndSurvivorAdmissionAsync();
             await UndoStartAsync();
             throw;
         }
@@ -434,6 +436,7 @@ internal sealed partial class TreeShardConsolidationGrain(
         {
             await SealLeftoversOnSurvivorAsync();
             await donor.AbortSplitAsync();
+            await EndSurvivorAdmissionAsync();
             await UndoStartAsync();
             throw new InvalidOperationException(
                 $"Shard {donorShardIndex} of tree '{TreeId}' cannot be consolidated while a resize of the tree is in progress or can still be undone.");
@@ -491,6 +494,58 @@ internal sealed partial class TreeShardConsolidationGrain(
         foreach (var slot in DonorSlots)
             if (slot >= map.Slots.Length || map.Slots[slot] != state.State.DonorShardIndex) return false;
         return ShardConsolidationPlanner.CountOwnedSlots(map, state.State.SurvivorShardIndex) > 0;
+    }
+
+    /// <summary>The fold this activation has learned that the survivor has no sealed slot for.</summary>
+    private string? _foldNeedingNoAdmission;
+
+    /// <summary>
+    /// Has the survivor take this fold's saga prepares into slots it still has sealed from an
+    /// earlier split or a given-up fold, where it would refuse them (issue #6987). Returns whether
+    /// it has any. If not, it is not asked again: only the end of this fold can seal them.
+    /// A survivor on an earlier version does not know the call and refuses the prepares.
+    /// </summary>
+    private async Task<bool> AdmitOnSurvivorAsync()
+    {
+        if (_foldNeedingNoAdmission == state.State.OperationId) return false;
+        try
+        {
+            var survivor = await GetSurvivorAsync();
+            if (await survivor.AdmitFoldAsync(state.State.OperationId!, DonorSlots, VirtualShardCount)) return true;
+            _foldNeedingNoAdmission = state.State.OperationId;
+        }
+        catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+        {
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Ends that admission for a fold that is given up. Called after the donor's record is cleared,
+    /// so that the donor forwards nothing more, and before the give-up is saved, so that a failure
+    /// here repeats it.
+    /// </summary>
+    private async Task EndSurvivorAdmissionAsync()
+    {
+        try
+        {
+            var survivor = await GetSurvivorAsync();
+            await survivor.EndFoldAdmissionAsync(state.State.OperationId!);
+        }
+        catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+        {
+        }
+    }
+
+    /// <summary>
+    /// Opens the donor's shadow-write window, or asserts it again, and gives the donor the name of
+    /// this fold for the prepares it forwards.
+    /// </summary>
+    private async Task OpenDonorWindowAsync(IShardRootGrain donor)
+    {
+        using var fold = LatticeFoldOperationContext.With(state.State.OperationId);
+        await donor.BeginSplitAsync(state.State.SurvivorShardIndex, DonorSlots, VirtualShardCount);
     }
 
     private async Task<ShardMap> ReadRoutingMapAsync()
@@ -726,7 +781,8 @@ internal sealed partial class TreeShardConsolidationGrain(
         var donor = await GetDonorAsync();
         try
         {
-            await donor.BeginSplitAsync(state.State.SurvivorShardIndex, DonorSlots, VirtualShardCount);
+            await AdmitOnSurvivorAsync();
+            await OpenDonorWindowAsync(donor);
         }
         catch (InvalidOperationException ex) when (ex is not LatticeSaturatedException)
         {
@@ -814,7 +870,7 @@ internal sealed partial class TreeShardConsolidationGrain(
                 {
                     await PreparedBucketSweep.RunAsync(
                         grainFactory, TreeId, firstLeafId.Value, survivor, slots, vsc,
-                        progress, carryOriginalStamps: true);
+                        progress, carryOriginalStamps: true, foldOperationId: state.State.OperationId);
                     return;
                 }
                 catch (LeafStateRowLostException) when (attempt < maxAttempts)
@@ -837,6 +893,10 @@ internal sealed partial class TreeShardConsolidationGrain(
     /// </summary>
     internal async Task<bool> DrainAsync()
     {
+        // Repeated, because a shard that was on an earlier version meanwhile has lost it.
+        if (await AdmitOnSurvivorAsync())
+            await OpenDonorWindowAsync(await GetDonorAsync());
+
         var sweepComplete = await DrainPassAsync(
             LeafWalkBudget.ForBackgroundDrain(Options.ConsolidationDrainLeavesPerPass, Options));
         if (!sweepComplete) return false;
@@ -1326,6 +1386,7 @@ internal sealed partial class TreeShardConsolidationGrain(
         await SealLeftoversOnSurvivorAsync();
         var donor = await GetDonorAsync();
         await donor.AbortSplitAsync();
+        await EndSurvivorAdmissionAsync();
 
         var previous = Snapshot();
         state.State.InProgress = false;
@@ -1419,6 +1480,7 @@ internal sealed partial class TreeShardConsolidationGrain(
             }
         }
 
+        await EndSurvivorAdmissionAsync();
         var previous = Snapshot();
         state.State.InProgress = false;
         state.State.Complete = false;

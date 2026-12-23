@@ -1669,6 +1669,26 @@ internal interface IShardRootGrain : IGrainWithStringKey
     Task<int> ReclaimSlotsAsync(int[] sortedSlots, int virtualShardCount);
 
     /// <summary>
+    /// Has this shard, the survivor of shard fold <paramref name="operationId"/>, take the fold's
+    /// saga prepares into those of <paramref name="sortedSlots"/> it has sealed (issue #6987).
+    /// Without it an atomic write to a folding key is refused until the fold ends. Called before
+    /// the donor starts to forward, and again before each copy pass; a repeat writes nothing.
+    /// Replaces the admission of any other fold. <see cref="ReclaimSlotsAsync"/> ends it.
+    /// </summary>
+    /// <param name="operationId">The fold's operation id, which each of its prepares names.</param>
+    /// <param name="sortedSlots">The sorted, distinct virtual slots the fold brings.</param>
+    /// <param name="virtualShardCount">Virtual shard count the slots are expressed in.</param>
+    /// <returns><see langword="false"/> when none of the slots is sealed here, so nothing needs admitting.</returns>
+    Task<bool> AdmitFoldAsync(string operationId, int[] sortedSlots, int virtualShardCount);
+
+    /// <summary>
+    /// Ends the admission of fold <paramref name="operationId"/>, which was given up. Complete only
+    /// once it is cleared in storage; idempotent, and a no-op for any other fold's admission.
+    /// </summary>
+    /// <param name="operationId">The fold's operation id.</param>
+    Task EndFoldAdmissionAsync(string operationId);
+
+    /// <summary>
     /// Clears an in-flight slot-migration record on this shard without
     /// promoting its slots into the permanent moved-away map, restoring the
     /// shard to the state it had before the migration began.

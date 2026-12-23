@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -70,7 +71,7 @@ public partial class BPlusLeafGrainTests
         internal LatticeMergeMode? MergeMode { get; init; }
 
         /// <summary>When set, takes every timer the leaf arms; without it the leaf cannot arm any.</summary>
-        internal List<SplitCompletionTimer>? Timers { get; init; }
+        internal ConcurrentBag<SplitCompletionTimer>? Timers { get; init; }
         internal IShardRootGrain ShardRoot { get; } = Substitute.For<IShardRootGrain>();
 
         /// <summary>The snapshot store runs on a silo that predates the snapshot's list of unapplied records.</summary>
