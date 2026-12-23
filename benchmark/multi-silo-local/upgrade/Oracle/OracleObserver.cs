@@ -80,6 +80,12 @@ internal sealed class OracleObserver(IGrainFactory grains, OracleTrees trees, st
             if (_floors.TryGetValue(key, out var last) && floor > last)
             {
                 _period.FloorMoves++;
+                if (_period.IsMixed && _period.FloorMoves == 1)
+                {
+                    // The runner waits for this line.
+                    Console.WriteLine($"[oracle] trimmed while mixed: {key} from {last} to {floor}");
+                }
+
                 _period.PartitionsMoved.Add(key);
             }
 

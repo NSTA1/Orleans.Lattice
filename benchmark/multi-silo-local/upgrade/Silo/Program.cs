@@ -50,6 +50,7 @@ builder.UseOrleans(silo =>
     silo.AddAzureTableWalStorage(o => o.ConnectionString = walConnection);
 
     // The only options that differ from their defaults; the README gives the reason for each.
+    var segmentBytes = long.TryParse(Environment.GetEnvironmentVariable("UPGRADE_SNAPSHOT_SEGMENT_BYTES"), out var bytes) ? bytes : 0;
     var tombstoneGraceSec = int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_TOMBSTONE_GRACE_SEC"), out var sec) ? sec : 0;
     silo.ConfigureLattice(o =>
     {
@@ -61,6 +62,11 @@ builder.UseOrleans(silo =>
         if (extraWalConnections.Length > 0)
         {
             o.WalStorageProvider = _ => walAccounts ?? throw new InvalidOperationException("The silo has not been built.");
+        }
+
+        if (segmentBytes > 0)
+        {
+            o.LeafSnapshotSegmentBytes = segmentBytes;
         }
 
         o.WalGcInterval = TimeSpan.FromSeconds(20);

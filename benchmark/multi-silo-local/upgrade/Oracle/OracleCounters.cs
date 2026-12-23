@@ -13,6 +13,9 @@ internal sealed class OracleCounters
     /// <summary>The count of <paramref name="name"/>.</summary>
     public long this[string name] => _counts.GetValueOrDefault(name);
 
+    /// <summary>The sum of these counts.</summary>
+    public long Sum(IEnumerable<string> names) => names.Sum(name => this[name]);
+
     /// <summary>Every count under <paramref name="prefix"/>, as <c>name=value</c> tokens.</summary>
     public string Format(string prefix) =>
         string.Join(' ', _counts.Where(p => p.Key.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(static p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key[prefix.Length..]}={p.Value}"));

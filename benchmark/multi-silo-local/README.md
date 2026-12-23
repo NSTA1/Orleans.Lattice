@@ -223,6 +223,9 @@ tested version has. Its settings are the defaults, except:
 Only then are tombstones compacted while a shard split or merge is still finishing, which
 is what #6974 needs. Keep it to a run of its own.
 
+`-ExtraSiloEnv UPGRADE_SNAPSHOT_SEGMENT_BYTES=<n>` sets `LeafSnapshotSegmentBytes`, so that a leaf
+snapshot too large for one table row is stored in several (#6999).
+
 The silos log warnings and errors. Two more variables, each a comma-separated list, add to
 that: `UPGRADE_LOG_INFORMATION` names log categories to keep at Information, and
 `UPGRADE_LOG_COUNTERS` names counters whose totals by tag are printed every minute. For the
@@ -242,7 +245,7 @@ disjoint and overlapping range deletes, stepped cursor deletes, reads, `GetOrSet
 counts, scans, and atomic batches on one and two trees, some of which must abort. An
 adaptive split is requested just before the second silo is stopped, so that it is under way
 meanwhile, and an online resize follows it. Before that, two versions serve the original tree for
-`-StructuralDelaySec` (90) and one soak. A small tree of its own, `upgrade-divide`, has its leaves
+`-StructuralDelaySec` (90), then until a WAL was trimmed or `-TrimWaitSec` (600) is over, and one soak. A small tree of its own, `upgrade-divide`, has its leaves
 divided for as long as two versions are up. `-BatchWriters` (2) writers send nothing but batches of new keys, so
 that leaves go on dividing while the others wait for leaves on the silo just replaced.
 From the same moment the second tree is resharded to 2 shards and back to 4, over and over,
@@ -289,6 +292,10 @@ A wrong answer also prints evidence at once, because it may be gone a second lat
   holds, and prints what the WAL has for the key. It asks again every 30 s for up to 12
   minutes. `contents-settled` then lists the keys that are still wrong, so a key that is
   lost is told apart from one that was only answered wrongly for a while. Both are faults.
+- `writes` says, for each silo stopped, how many write operations per second were acknowledged in
+  the minute before, after how many seconds half of that was reached again, and how long the rate
+  was below half until the next stop. `writes.tsv` has the count for every second. Compare only
+  the replacements of one run: other work on the host moves these figures.
 - `wal.tsv` has the header of every WAL record of the first tree, and of the copy a
   resize fills, because the WAL itself is trimmed within a minute. The oracle prints
   `recorder missed` for any it was too late to read.

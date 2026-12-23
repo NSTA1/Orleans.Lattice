@@ -83,6 +83,8 @@ var observing = observer.RunAsync(stop.Token);
 var overlap = new OracleOverlap();
 var divisions = new OracleDivisionProbe(grains, "upgrade-divide", Require("UPGRADE_OLDEST_TAG"));
 var dividing = divisions.RunAsync(stop.Token);
+var writes = new OracleWriteRate();
+var measuring = MeasureWritesAsync(stop.Token);
 using var stopRecording = new CancellationTokenSource();
 var recording = new OracleLogRecorder(grains, trees.First, "/tmp/wal.tsv").RunAsync(stopRecording.Token);
 var recordingLeaves = new OracleLeafRecorder(grains, "/tmp/leaves.tsv").RunAsync(stopRecording.Token);
@@ -113,7 +115,7 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
 }
 
 stop.Cancel();
-await Task.WhenAll(running, observing, dividing, structural, resharding, watching);
+await Task.WhenAll(running, observing, dividing, measuring, structural, resharding, watching);
 Console.WriteLine($"[oracle] stopped ok: {counters.Format("ok:")}");
 Console.WriteLine($"[oracle] stopped failed: {counters.Format("failed:")}");
 Console.WriteLine($"[oracle] stopped classes: {counters.Format("class:")}");
@@ -122,6 +124,11 @@ Console.WriteLine($"[oracle] stopped swept: {counters["swept"]} answers");
 foreach (var period in observer.Periods)
 {
     Console.WriteLine($"[oracle] period versions={period.Versions} started={period.Started:O} floorMoves={period.FloorMoves} partitionsMoved={period.PartitionsMoved.Count}");
+}
+
+foreach (var slow in writes.Slowdowns())
+{
+    Console.WriteLine($"[oracle] writes stop={slow.Name} beforePerSec={slow.Before:0.0} halfAgainAfterSec={(slow.HalfAgainAfter is { } after ? $"{after:0}" : "never")} belowHalfSec={slow.BelowHalf:0}");
 }
 
 Console.WriteLine($"[oracle] placement fenceTakeoversByOldest={observer.FenceTakeoversByOldest} splitsAcrossVersions={observer.SplitsAcrossVersions}");
@@ -183,6 +190,8 @@ async Task StructuralAsync()
 {
     ITreeShardSplitGrain? split = null;
     var splitStartFailed = false;
+    using var splitEnded = new CancellationTokenSource();
+    var polling = Task.CompletedTask;
     await UntilAcceptedAsync("adaptive-split", async () =>
     {
         var routing = await first.GetRoutingAsync(forceRefresh: true);
@@ -197,9 +206,15 @@ async Task StructuralAsync()
             splitStartFailed = true;
             throw;
         }
+        finally
+        {
+            // Also after a start that timed out: it may have begun the split all the same.
+            if (polling.IsCompleted)
+            {
+                polling = PollSplitAsync(split, splitEnded.Token);
+            }
+        }
     });
-    using var splitEnded = new CancellationTokenSource();
-    var polling = PollSplitAsync(split!, splitEnded.Token);
 
     // A split whose start fails after it saved its intent has no timer and no reminder, and a retry
     // is accepted without starting them. The resize would then be refused for the whole run.
@@ -228,6 +243,18 @@ async Task StructuralAsync()
     });
     splitEnded.Cancel();
     await polling;
+}
+
+async Task MeasureWritesAsync(CancellationToken ended)
+{
+    await using var file = new StreamWriter("/tmp/writes.tsv") { AutoFlush = true };
+    while (!ended.IsCancellationRequested)
+    {
+        var (at, total) = (DateTime.UtcNow, counters.Sum(OracleWriteRate.Counted));
+        writes.Sample(at, total);
+        await file.WriteLineAsync($"{at:HH:mm:ss.fff}\t{total}");
+        await Task.Delay(1000);
+    }
 }
 
 async Task PollSplitAsync(ITreeShardSplitGrain split, CancellationToken ended)
@@ -262,6 +289,7 @@ async Task WatchStopsAsync()
         {
             var stopTook = TimeSpan.FromSeconds(int.Parse(File.ReadAllText(file)));
             File.Delete(file);
+            writes.Stopped(Path.GetFileName(file)["silo-stopped-".Length..], DateTime.UtcNow - stopTook);
             overlap.Stopped(Path.GetFileName(file)["silo-stopped-".Length..], DateTime.UtcNow - stopTook + TimeSpan.FromSeconds(1), DateTime.UtcNow);
             watches.Add(watch.WatchAsync(
                 Path.GetFileName(file),

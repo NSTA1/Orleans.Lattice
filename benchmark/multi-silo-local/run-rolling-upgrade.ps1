@@ -42,6 +42,8 @@ param(
 	# original tree while two versions serve it. The adaptive split and the resize are requested
 	# after them, just before the next silo is stopped.
 	[int] $StructuralDelaySec = 90,
+	# Seconds to wait after them until the oracle has seen a WAL trimmed while two versions are up.
+	[int] $TrimWaitSec = 600,
 	[int] $Writers = 4,
 	# Writers that send batches of new keys and nothing else.
 	[int] $BatchWriters = 2,
@@ -176,7 +178,7 @@ $rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Co
 
 [ordered]@{
 	run = $run; sequence = $Sequence; siloCount = $SiloCount; kill = [bool]$Kill; strictReads = [bool]$StrictReads
-	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
+	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
 	revisions = [ordered]@{ oracle = (docker image inspect lattice-upgrade-oracle:local --format '{{ index .Config.Labels "lattice.msl.revision" }}') }
 	silos = @($steps.Tag | Select-Object -Unique | ForEach-Object { "$_=$(docker image inspect "lattice-upgrade-silo:$_" --format '{{ index .Config.Labels "lattice.msl.revision" }}')" })
 } | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json')
@@ -230,6 +232,13 @@ try {
 			Invoke-Docker exec "$run-oracle" touch "/tmp/silo-started-$($silos[$slot].Name)" | Out-Null
 			if ($structural -eq 'waiting') {
 				Start-Sleep -Seconds $StructuralDelaySec
+				$waitUntil = (Get-Date).AddSeconds($TrimWaitSec)
+				do {
+					Assert-OracleRunning
+					$trimmed = @(docker logs "$run-oracle" 2>&1) -match '^\[oracle\] trimmed while mixed'
+					if (-not $trimmed) { Start-Sleep -Seconds 5 }
+				} while (-not $trimmed -and (Get-Date) -lt $waitUntil)
+				Write-Step $(if ($trimmed) { 'a WAL was trimmed while two versions were up' } else { "no WAL was trimmed within ${TrimWaitSec}s while two versions were up" })
 				$structural = 'due'
 			}
 			Start-Sleep -Seconds $SoakSec
@@ -272,7 +281,7 @@ finally {
 	foreach ($name in @(docker ps -a --filter "label=$label" --format '{{.Names}}' | Where-Object { $_ -notmatch '-(azurite|crash|stopped)-|-s\d+-g\d+$' })) {
 		docker logs $name *> (Join-Path $outDir "$($name.Substring($run.Length + 1)).log")
 	}
-	foreach ($file in 'wal.tsv', 'leaves.tsv') { docker cp "$run-oracle`:/tmp/$file" (Join-Path $outDir $file) *> $null }
+	foreach ($file in 'wal.tsv', 'leaves.tsv', 'writes.tsv') { docker cp "$run-oracle`:/tmp/$file" (Join-Path $outDir $file) *> $null }
 	if ($Restarts -gt 0 -and $null -ne $exit) {
 		$copyArgs = @{ Run = $run; ImageTag = $steps[-1].Tag; SiloCount = $SiloCount; OutRoot = $OutRoot }
 		& (Join-Path $PSScriptRoot 'verify-upgrade-copy.ps1') @copyArgs -Copy crash
