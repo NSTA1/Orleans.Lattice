@@ -48,7 +48,7 @@ public partial class TreeShardConsolidationGrainTests
 
         Assert.ThrowsAsync<InvalidOperationException>(() => h.Grain.InitiateConsolidationStateAsync(1, 0));
 
-        Assert.That(h.Log.Entries, Is.EqualTo(new[] { "donor.BeginSplit", "donor.AbortSplit" }));
+        Assert.That(h.Log.Entries, Is.EqualTo(new[] { "donor.BeginSplit", "survivor.Seal", "donor.AbortSplit" }));
         Assert.That(h.State.State.InProgress, Is.False);
     }
 
@@ -60,7 +60,7 @@ public partial class TreeShardConsolidationGrainTests
 
         await h.Grain.ReopenShadowWriteAsync();
 
-        Assert.That(h.Log.Entries, Is.EqualTo(new[] { "donor.BeginSplit", "donor.AbortSplit" }));
+        Assert.That(h.Log.Entries, Is.EqualTo(new[] { "donor.BeginSplit", "survivor.Seal", "donor.AbortSplit" }));
         Assert.Multiple(() =>
         {
             Assert.That(h.State.State.InProgress, Is.False);

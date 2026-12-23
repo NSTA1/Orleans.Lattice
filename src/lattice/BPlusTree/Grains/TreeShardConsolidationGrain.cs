@@ -432,6 +432,7 @@ internal sealed class TreeShardConsolidationGrain(
         // the record is still reversible.
         if (await ShardMigrationResizeInterlock.ResizeHoldsShardMigrationsAsync(grainFactory, TreeId))
         {
+            await SealLeftoversOnSurvivorAsync();
             await donor.AbortSplitAsync();
             await UndoStartAsync();
             throw new InvalidOperationException(
@@ -486,18 +487,49 @@ internal sealed class TreeShardConsolidationGrain(
     /// </summary>
     private async Task<bool> PlanStillHoldsAsync()
     {
-        var registry = grainFactory.GetLatticeRegistry();
-        var entry = await registry.GetEntryAsync(TreeId);
-        var map = await RegistryEntryShardMap.ResolveAsync(registry, optionsResolver, TreeId, entry);
+        var map = await ReadRoutingMapAsync();
         foreach (var slot in DonorSlots)
             if (slot >= map.Slots.Length || map.Slots[slot] != state.State.DonorShardIndex) return false;
         return ShardConsolidationPlanner.CountOwnedSlots(map, state.State.SurvivorShardIndex) > 0;
     }
 
+    private async Task<ShardMap> ReadRoutingMapAsync()
+    {
+        var registry = grainFactory.GetLatticeRegistry();
+        var entry = await registry.GetEntryAsync(TreeId);
+        return await RegistryEntryShardMap.ResolveAsync(registry, optionsResolver, TreeId, entry);
+    }
+
+    /// <summary>
+    /// Seals the folding slots on the survivor of a fold that is given up before the flip
+    /// (#6981), as a split seals the slots it gave away on its source. The rows the fold has
+    /// copied stay there. The map keeps reads by key off them, but a scan merges the rows of
+    /// every shard by stamp, so without the seal it would show such a key again once it is
+    /// deleted on the donor, which alone hears of the delete.
+    /// <para>
+    /// Called before the donor's migration record is cleared: the give-up is not finished
+    /// before the seal is durable, and a mirrored write still on its way then lands on a sealed
+    /// slot. A slot the map gives to the survivor is left alone, because its keys would become
+    /// unreadable. A later fold of the pair imports into sealed slots by stamp and lifts the
+    /// seal just before its flip (#5130).
+    /// </para>
+    /// </summary>
+    private async Task SealLeftoversOnSurvivorAsync()
+    {
+        var map = await ReadRoutingMapAsync();
+        if (map.Slots.Length != VirtualShardCount) return;
+
+        var slots = Array.FindAll(DonorSlots, slot => map.Slots[slot] != state.State.SurvivorShardIndex);
+        if (slots.Length == 0) return;
+
+        var survivor = await GetSurvivorAsync();
+        await survivor.FenceMovedSlotsAsync(slots, Array.ConvertAll(slots, slot => map.Slots[slot]), VirtualShardCount);
+    }
+
     /// <summary>
     /// Abandons a fold resumed before its drain whose plan was overtaken: it
     /// stopped before its donor opened a record for it, and since then the donor
-    /// has refused it or the routing map has changed (issue #6969). Nothing has
+    /// has refused it or the routing map has changed (issue #6969). No slot has
     /// moved, so a later fold can be proposed afresh.
     /// </summary>
     private async Task AbandonOvertakenAsync(bool ownsDonorRecord)
@@ -505,6 +537,7 @@ internal sealed class TreeShardConsolidationGrain(
         Logger.LogWarning(
             "Consolidation {OperationId} of shard {Donor} into shard {Survivor} on tree {TreeId} abandoned before its drain: the pair was no longer available to it when it resumed.",
             state.State.OperationId, state.State.DonorShardIndex, state.State.SurvivorShardIndex, TreeId);
+        await SealLeftoversOnSurvivorAsync();
         await AbandonUnreportedAsync(donorFrozen: !ownsDonorRecord);
     }
 
@@ -712,6 +745,7 @@ internal sealed class TreeShardConsolidationGrain(
             Logger.LogWarning(
                 "Consolidation {OperationId} of shard {Donor} into shard {Survivor} on tree {TreeId} abandoned before its drain: a resize of the tree holds shard migrations.",
                 state.State.OperationId, state.State.DonorShardIndex, state.State.SurvivorShardIndex, TreeId);
+            await SealLeftoversOnSurvivorAsync();
             await AbandonUnreportedAsync(donorFrozen: false);
             return;
         }
@@ -1378,15 +1412,14 @@ internal sealed class TreeShardConsolidationGrain(
 
     /// <summary>
     /// Honours a cancel at a pre-swap boundary: clears the donor's migration
-    /// record so the tree is exactly as it was, and retires the coordinator.
-    /// The survivor keeps whatever entries the drain already copied, which is
-    /// harmless - every one carries its original HLC, so the survivor's copy
-    /// is LWW-equal to the donor's and is invisible to readers, whose routing
-    /// map still points the slots at the donor. Exposed as <c>internal</c> for
-    /// unit testing.
+    /// record so the tree reads exactly as it did, and retires the coordinator.
+    /// The survivor keeps whatever entries were already copied, sealed: see
+    /// <see cref="SealLeftoversOnSurvivorAsync"/>. Exposed as <c>internal</c>
+    /// for unit testing.
     /// </summary>
     internal async Task AbandonAsync()
     {
+        await SealLeftoversOnSurvivorAsync();
         var donor = await GetDonorAsync();
         await donor.AbortSplitAsync();
 

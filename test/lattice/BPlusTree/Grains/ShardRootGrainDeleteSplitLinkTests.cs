@@ -4,6 +4,7 @@ using NSubstitute.ExceptionExtensions;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Serialization;
 
@@ -377,6 +378,8 @@ public sealed class ShardRootGrainDeleteSplitLinkTests
         // Slot 5 left with an earlier migration.
         h.Left.DeleteRangeAsync("a", "c", Arg.Any<LatticePredicateNode?>())
             .Returns(Task.FromResult(new RangeDeleteResult { Deleted = 4, PastRange = true, SealedSlots = Sealed([1, 5], [2, 7]) }));
+        h.Left.GetDeltaSinceForSlotsAndNextSiblingAsync(Arg.Any<VersionVector>(), Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns(new LeafDeltaPage { Delta = new StateDelta { Entries = [], Version = new VersionVector() } });
 
         var page = await h.Grain.DeleteRangeBoundedAsync("a", "c");
 

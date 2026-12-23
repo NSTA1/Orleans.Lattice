@@ -392,6 +392,11 @@ shard when the range delete walks it, and the silo that takes the later write ha
 a clock behind the one that stamped the range delete. The later write can then
 sort below the range delete, and the key stays deleted.
 
+While a shard split or merge is moving keys, the **number a range delete
+returns** can be wrong for the keys it moves: some may be counted twice or not at
+all. The keys are deleted correctly
+([#6984](https://github.com/NSTA1/Orleans.Lattice/issues/6984)).
+
 For a range delete that must be **resumable or crash-safe across a process
 restart**, use `OpenDeleteRangeCursorAsync`; see
 [Durable Cursors](durable-cursors.md).

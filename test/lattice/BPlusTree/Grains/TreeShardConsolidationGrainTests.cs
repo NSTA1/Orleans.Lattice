@@ -166,6 +166,8 @@ public partial class TreeShardConsolidationGrainTests
             .Returns(_ => { log.Record("donor.Retire"); return Task.CompletedTask; });
         donor.AbortSplitAsync()
             .Returns(_ => { log.Record("donor.AbortSplit"); return Task.CompletedTask; });
+        survivor.FenceMovedSlotsAsync(Arg.Any<int[]>(), Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns(_ => { log.Record("survivor.Seal"); return Task.CompletedTask; });
         survivor.ReclaimSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>())
             .Returns(ci => { log.Record("survivor.ReclaimSlots"); return Task.FromResult(((int[])ci[0]).Length); });
         survivor.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())

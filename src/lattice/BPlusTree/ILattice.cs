@@ -502,6 +502,8 @@ public interface ILattice : IGrainWithStringKey
     /// Deletes all keys within the lexicographic range [<paramref name="startInclusive"/>, <paramref name="endExclusive"/>)
     /// by walking the leaf chain and tombstoning matching entries in bulk.
     /// Returns the total number of keys that were tombstoned across all shards.
+    /// While a shard split or merge is moving keys, the number can be wrong for the keys it moves:
+    /// some may be counted twice or not at all.
     /// </summary>
     /// <exception cref="TimeoutException">
     /// The tree's shards were still being split or merged after the delete's budget for that

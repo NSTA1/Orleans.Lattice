@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -2203,9 +2204,7 @@ internal sealed partial class ShardRootGrain(
                 // Shadow-forward the prepared tombstone to the split
                 // destination and install the destination-side shadow marker
                 // (issue 1117 - the delete flavour of the PR 1115 write fix).
-                // Non-prepared deletes remain deferred to the split
-                // coordinator's cleanup phase; only a saga prepare needs the
-                // marker to close the mid-saga atomic-visibility torn read.
+                // A plain delete forwards its tombstone, without a marker (#6981).
                 await ForwardLocalDeleteToShadowIfNeededAsync(key);
                 // For online resize, tombstones MUST be forwarded - the
                 // destination tree becomes authoritative at swap, so a tombstone
@@ -2358,10 +2357,9 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
         ThrowIfShuttingDown();
         if (!await PrepareForReadAsync()) return new ShardRangeDeletePage();
-        // range deletes do not currently shadow-forward tombstones - see
-        // ForwardLocalWriteToShadowIfNeededAsync XML doc. The cleanup phase of
-        // the split coordinator restores convergence by re-tombstoning moved-slot entries on T after the swap. No explicit reject check is performed
-        // here because the LatticeGrain has already routed the range delete
+        // The tombstones are mirrored to a fold's survivor leaf by leaf below; a split's
+        // target gets them from the coordinator's drains. No explicit reject check is
+        // performed here because the LatticeGrain has already routed the range delete
         // to the correct shard via the current ShardMap.
         // The affected-record count is the number of entries actually tombstoned,
         // known only once the leaf-chain walk completes, so the operation is
@@ -2414,6 +2412,7 @@ internal sealed partial class ShardRootGrain(
         // walk was an implementation artifact, not a contract.
         scan.Phase = ScanPagePhase.LeafWalk;
         string? resumeFrom = null;
+        ExceptionDispatchInfo? mirrorFault = null;
         // The lowest key the walk has not yet covered: where a re-route off a
         // reclaim-retired leaf descends again (issue #5182).
         var seekKey = startInclusive;
@@ -2497,6 +2496,20 @@ internal sealed partial class ShardRootGrain(
             if (result.Split is { } rangeSplit)
                 await LinkSplitAsync(rangeSplit);
 
+            if (mirrorFault is null && state.State.SplitInProgress is not null)
+            {
+                try
+                {
+                    await MirrorRangeDeleteToFoldSurvivorAsync(leafGrain, startInclusive, endExclusive, result.SealedSlots);
+                }
+                catch (Exception ex)
+                {
+                    // Raised once the notification below is out: a repeated predicate delete
+                    // no longer matches these keys, so it would never publish them.
+                    mirrorFault = ExceptionDispatchInfo.Capture(ex);
+                }
+            }
+
             if (result.PastRange)
                 break;
 
@@ -2545,6 +2558,7 @@ internal sealed partial class ShardRootGrain(
         // loud retry for a silent divergence.
         await PublishDeleteRangeAsync(startInclusive, endExclusive, matchedKeys);
         RecordRecordsWritten(totalWritten);
+        mirrorFault?.Throw();
         return new ShardRangeDeletePage
         {
             Deleted = totalDeleted,

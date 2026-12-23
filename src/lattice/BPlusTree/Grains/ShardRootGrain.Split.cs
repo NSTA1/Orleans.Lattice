@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
@@ -515,13 +516,12 @@ internal sealed partial class ShardRootGrain
     /// shard-map swap surfacing the pre-saga value indefinitely (a saga
     /// atomic-visibility violation across the migrating slot).
     /// <para>
-    /// <b>Coverage</b>: this helper handles live values only. Tombstone
-    /// forwarding for <c>DeleteAsync</c>/<c>DeleteRangeAsync</c> is performed
-    /// by the comprehensive cleanup phase of the split coordinator after the
-    /// shard map swap; until cleanup completes, deleted-during-shadow keys
-    /// may transiently appear live on the target shard. The split's
-    /// <c>IsCompleteAsync</c> contract returns <c>true</c> only after cleanup
-    /// has run, so callers waiting on completion always see a consistent state.
+    /// <b>Coverage</b>: <c>DeleteAsync</c> mirrors its tombstone through
+    /// <see cref="ForwardLocalDeleteToShadowIfNeededAsync"/> and
+    /// <c>DeleteRangeAsync</c> mirrors its own through
+    /// <see cref="MirrorRangeDeleteToFoldSurvivorAsync"/>, both only in a fold.
+    /// A split's target is outside the shard map until the swap and gets the
+    /// tombstones from the coordinator's drains.
     /// </para>
     /// <para>
     /// <b>Race</b>: a concurrent write between this read-back and the forward
@@ -682,7 +682,8 @@ internal sealed partial class ShardRootGrain
     /// shard with a non-expiring copy after the split commits. Decided by node
     /// TYPE so a corrupt RootIsLeaf flag over an internal root (issue 899)
     /// descends instead of blind-casting the internal root to IBPlusLeafGrain.
-    /// A deleted or missing key is left to the cleanup phase.
+    /// A deleted key's tombstone is forwarded like any row (#6981). A missing
+    /// key is left to the cleanup phase.
     /// </summary>
     private async Task ForwardCommittedEntryToSplitTargetAsync(IShardRootGrain target, string key)
     {
@@ -691,10 +692,10 @@ internal sealed partial class ShardRootGrain
             : await TraverseToLeafAsync(key);
         var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
         var raw = await leaf.GetRawEntryAsync(key);
-        // Deleted or missing: the split's final drain, which runs once the source refuses
-        // the slot, carries what this forward did not. Unlike a resize mirror, it is not
-        // the only carrier, so a missing row does not fail the write.
-        if (raw is null || raw.Value.IsTombstone) return;
+        // Missing: the split's final drain, which runs once the source refuses the slot,
+        // carries what this forward did not. Unlike a resize mirror, it is not the only
+        // carrier, so a missing row does not fail the write.
+        if (raw is null) return;
 
         await ForwardWithDeadlineAsync(() =>
             target.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>>(1) { [key] = raw.Value.ToLwwValue() }, isCrossShardMigration: true));
@@ -737,24 +738,26 @@ internal sealed partial class ShardRootGrain
     /// has been applied.
     /// </para>
     /// <para>
-    /// Non-prepared deletes are intentionally NOT forwarded here: tombstone
-    /// convergence for non-saga deletes is restored by the split
-    /// coordinator's comprehensive cleanup phase after the swap (see the
-    /// Coverage note on <see cref="ForwardLocalWriteToShadowIfNeededAsync"/>).
-    /// Only a saga prepare can produce the cross-key atomic-visibility
-    /// violation, so only the saga prepare path needs the marker.
+    /// A plain delete forwards the tombstone it left in a fold (#6981). A fold's survivor
+    /// is in the shard map while the fold runs, and a scan merges the rows of
+    /// every shard by stamp, so the copy the fold has already made there would
+    /// show the deleted key until the last drain. Forwarded also when the
+    /// delete found nothing: it may repeat one whose forward failed. Only a
+    /// saga prepare can produce the cross-key atomic-visibility violation, so
+    /// only the saga prepare path needs the marker.
     /// </para>
     /// </summary>
     private async Task ForwardLocalDeleteToShadowIfNeededAsync(string key)
     {
-        // Only a saga prepare-phase delete can tear a cross-key atomic
-        // batch; non-prepared deletes converge via the coordinator cleanup
-        // phase and must not be forwarded here.
-        if (!LatticePreparedContext.Current || LatticeTransactionContext.Current == Guid.Empty)
-            return;
-
         var target = TryResolveSplitShadowTarget(key);
         if (target is null) return;
+
+        if (!LatticePreparedContext.Current || LatticeTransactionContext.Current == Guid.Empty)
+        {
+            if (state.State.SplitInProgress is not { } migration || await IsFoldAsync(migration))
+                await ForwardCommittedEntryToSplitTargetAsync(target, key);
+            return;
+        }
 
         var shadowTxId = LatticeTransactionContext.Current;
         var (originalStamps, markerStamps) = await ResolveOriginalPrepareStampAsync(key, shadowTxId);
@@ -776,6 +779,88 @@ internal sealed partial class ShardRootGrain
         using (LatticeOriginalPrepareStampContext.With(markerStamps))
         {
             await ForwardWithDeadlineAsync(() => target.MarkSagaShadowAsync(shadowTxId, new[] { key }));
+        }
+    }
+
+    /// <summary>
+    /// The last migration <see cref="IsFoldAsync"/> resolved, known by its slot array, which
+    /// stays the same object while the migration changes phase.
+    /// </summary>
+    private (int[] MovedSlots, bool IsFold)? _resolvedMigrationKind;
+
+    /// <summary>
+    /// Whether <paramref name="migration"/> moves its slots to a shard that is in the shard map
+    /// already, so that scans read the copies it makes there. The record does not say, so the
+    /// map is read once per migration and activation. A map that cannot be read answers
+    /// <see langword="true"/>: a mirrored tombstone is never wrong, only unnecessary. So does a
+    /// system tree, whose own shards may be serving the map.
+    /// </summary>
+    private async ValueTask<bool> IsFoldAsync(ShardSplitInProgress migration)
+    {
+        if (_resolvedMigrationKind is { } resolved && ReferenceEquals(resolved.MovedSlots, migration.MovedSlots))
+            return resolved.IsFold;
+        if (TreeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
+            return true;
+
+        ShardMap? map;
+        try
+        {
+            map = await grainFactory.GetLatticeRegistry().GetShardMapAsync(TreeId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex,
+                "Shard {ShardIndex} of tree {TreeId} could not read the shard map; it mirrors its deletes to shard {Target}.",
+                MyShardIndex, TreeId, migration.ShadowTargetShardIndex);
+            return true;
+        }
+
+        if (map is null)
+            return true;
+
+        var isFold = ShardConsolidationPlanner.CountOwnedSlots(map, migration.ShadowTargetShardIndex) > 0;
+        _resolvedMigrationKind = (migration.MovedSlots, isFold);
+        return isFold;
+    }
+
+    /// <summary>
+    /// Mirrors the tombstones a range delete has left on <paramref name="leaf"/> to a fold's
+    /// survivor, in batches of <see cref="LatticeOptions.ConsolidationDrainBatchSize"/> (#6981). The delete walks the survivor itself, but the fold can
+    /// copy a live row there after that walk and before this shard's, and scans would show the
+    /// key until the last drain.
+    /// <para>
+    /// Sends every tombstone of the range in the folding slots, not only those of this call: a
+    /// retried page finds nothing left to delete on a leaf whose first mirror failed. Slots the
+    /// leaf reported as sealed are left out; the caller walks their new owner (#6963).
+    /// </para>
+    /// </summary>
+    private async Task MirrorRangeDeleteToFoldSurvivorAsync(
+        IBPlusLeafGrain leaf, string startInclusive, string endExclusive, SealedSlotDeletes? sealedSlots)
+    {
+        if (state.State.SplitInProgress is not { } migration
+            || migration.ShadowTargetShardIndex == MyShardIndex
+            || !await IsFoldAsync(migration))
+        {
+            return;
+        }
+
+        var slots = migration.MovedSlots;
+        if (sealedSlots is not null && sealedSlots.VirtualShardCount == migration.VirtualShardCount)
+        {
+            slots = [.. slots.Except(sealedSlots.Slots)];
+        }
+
+        var page = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, migration.VirtualShardCount);
+        var tombstones = page.Delta.Entries.Where(entry => entry.Value.IsTombstone
+            && string.CompareOrdinal(entry.Key, startInclusive) >= 0
+            && string.CompareOrdinal(entry.Key, endExclusive) < 0);
+        var survivor = grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/{migration.ShadowTargetShardIndex}");
+        var batchSize = (await GetOptionsAsync()).ConsolidationDrainBatchSize;
+        if (batchSize <= 0) batchSize = LatticeOptions.DefaultConsolidationDrainBatchSize;
+        foreach (var rows in tombstones.Chunk(batchSize))
+        {
+            var batch = rows.ToDictionary(StringComparer.Ordinal);
+            await ForwardWithDeadlineAsync(() => survivor.MergeManyAsync(batch, isCrossShardMigration: true));
         }
     }
 

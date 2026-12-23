@@ -58,7 +58,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
         public required IGrainFactory Factory { get; init; }
     }
 
-    private static Harness CreateHarness(ShardSplitInProgress? splitInProgress = null)
+    private static Harness CreateHarness(ShardSplitInProgress? splitInProgress = null, params IMutationObserver[] observers)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("shard", $"{TreeId}/{SourceShardIndex}"));
@@ -77,9 +77,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
         var leaf = LeafSubstituteCombinedCalls.CreateComposed();
         leaf.SetAsync(Arg.Any<string>(), Arg.Any<byte[]>()).Returns(Task.FromResult<SplitResult?>(null));
         leaf.GetNextSiblingAsync().Returns(Task.FromResult<GrainId?>(null));
-        // Leaf raw-entry stub - return a non-tombstone live value so
-        // ForwardLocalWriteToShadowIfNeededAsync proceeds past the
-        // tombstone short-circuit.
+        // The committed row a forward reads back.
         var hlc = new HybridLogicalClock { WallClockTicks = DateTimeOffset.UtcNow.UtcTicks, Counter = 0 };
         leaf.GetRawEntryAsync(Arg.Any<string>())
             .Returns(Task.FromResult<LwwEntry?>(new LwwEntry("k", LwwValue<byte[]>.Create([1, 2], hlc))));
@@ -104,7 +102,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
             factory,
             optionsResolver,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ShardRootGrain>.Instance,
-            TestMutationObservers.NoObservers());
+            TestMutationObservers.With(observers));
 
         return new Harness
         {
@@ -716,17 +714,161 @@ public partial class ShardRootGrainSplitShadowForwardTests
     [Test]
     public async Task DeleteAsync_outside_prepared_context_does_not_install_shadow_marker()
     {
-        // Non-saga deletes remain deferred to the split coordinator's
-        // comprehensive cleanup phase (see the Coverage note on
-        // ForwardLocalWriteToShadowIfNeededAsync). Only a saga prepare can
-        // tear a cross-key atomic batch, so only the prepared path forwards
-        // the tombstone / installs the marker - a plain delete during a split
-        // must not.
+        // Only a saga prepare can tear a cross-key atomic batch, so only the
+        // prepared path forwards the delete itself and installs the marker. A
+        // plain delete forwards the tombstone it left.
         var h = CreateHarness(NewSplit(ShardSplitPhase.Swap));
 
         await h.Grain.DeleteAsync("k");
 
         await h.ShadowTarget.DidNotReceive().MarkSagaShadowAsync(Arg.Any<Guid>(), Arg.Any<IReadOnlyList<string>>());
         await h.ShadowTarget.DidNotReceive().DeleteAsync(Arg.Any<string>());
+    }
+
+    /// <summary>
+    /// A fold's survivor is in the shard map, so scans would show its copy of the key until the
+    /// last drain (issue #6981). A delete that found nothing may repeat one whose forward failed.
+    /// </summary>
+    [Test]
+    public async Task DeleteAsync_outside_prepared_context_forwards_the_tombstone_with_its_own_stamp_and_origin([Values] bool found)
+    {
+        var h = CreateHarness(NewSplit(ShardSplitPhase.Drain));
+        var stamp = new HybridLogicalClock { WallClockTicks = 42, Counter = 7 };
+        h.Leaf.DeleteAsync("k").Returns(Task.FromResult(found));
+        h.Leaf.GetRawEntryAsync("k").Returns(Task.FromResult<LwwEntry?>(new LwwEntry("k", LwwValue<byte[]>.Tombstone(stamp) with { OriginClusterId = "site-x" })));
+
+        await h.Grain.DeleteAsync("k");
+
+        await h.ShadowTarget.Received(1).MergeManyAsync(
+            Arg.Is<Dictionary<string, LwwValue<byte[]>>>(rows => rows.Count == 1 && rows["k"].IsTombstone && rows["k"].Timestamp == stamp && rows["k"].OriginClusterId == "site-x"),
+            true);
+    }
+
+    /// <summary>
+    /// A split's target is outside the shard map until the swap, so no scan reads it early and
+    /// the coordinator's drains carry the tombstones. The map is read once per migration.
+    /// </summary>
+    [Test]
+    public async Task A_delete_during_a_split_is_not_mirrored_and_one_during_a_fold_is([Values] bool fold)
+    {
+        var h = CreateHarness(NewSplit(ShardSplitPhase.Drain));
+        var registry = StubMap(h, fold);
+        var stamp = new HybridLogicalClock { WallClockTicks = 42, Counter = 7 };
+        h.Leaf.DeleteAsync("k").Returns(Task.FromResult(true));
+        h.Leaf.GetRawEntryAsync("k").Returns(Task.FromResult<LwwEntry?>(new LwwEntry("k", LwwValue<byte[]>.Tombstone(stamp))));
+        StubRangeDelete(h, deleted: 1, stamp);
+
+        await h.Grain.DeleteAsync("k");
+        await h.Grain.DeleteRangeBoundedAsync("k", "l", null);
+
+        await h.ShadowTarget.Received(fold ? 2 : 0).MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>());
+        await registry.Received(1).GetShardMapAsync(TreeId);
+    }
+
+    /// <summary>
+    /// One batch per leaf, or as many as the drain would send, with the tombstones of the range at their own stamps: not a live row,
+    /// a key outside the range, or a slot the leaf reported as sealed (issue #6981).
+    /// </summary>
+    [Test]
+    public async Task DeleteRangeAsync_mirrors_a_leafs_tombstones_to_a_folds_survivor_in_batches([Values(40, 1500)] int keys)
+    {
+        var h = CreateHarness(NewSplit(ShardSplitPhase.Drain));
+        StubMap(h, fold: true);
+        var stamp = new HybridLogicalClock { WallClockTicks = 42, Counter = 7 };
+        const string sealedKey = "k3";
+        var sealedSlot = ShardMap.GetVirtualSlot(sealedKey, VirtualShardCount);
+        var tombstoned = Enumerable.Range(1000, keys).Select(i => $"k{i}").Where(key => ShardMap.GetVirtualSlot(key, VirtualShardCount) != sealedSlot).ToArray();
+        StubRangeDelete(h, tombstoned.Length, stamp, [.. tombstoned, sealedKey], new SealedSlotDeletes
+        {
+            VirtualShardCount = VirtualShardCount,
+            Slots = [sealedSlot],
+            Deleted = [1],
+        });
+        var sent = new List<Dictionary<string, LwwValue<byte[]>>>();
+        await h.ShadowTarget.MergeManyAsync(Arg.Do<Dictionary<string, LwwValue<byte[]>>>(sent.Add), true);
+
+        await h.Grain.DeleteRangeBoundedAsync("k", "l", null);
+
+        const int batch = LatticeOptions.DefaultConsolidationDrainBatchSize;
+        Assert.That(sent.Select(rows => rows.Count), Is.EqualTo(tombstoned.Chunk(batch).Select(chunk => chunk.Length)));
+        Assert.That(sent.SelectMany(rows => rows.Keys), Is.EquivalentTo(tombstoned));
+        Assert.That(sent.SelectMany(rows => rows.Values).All(row => row.IsTombstone && row.Timestamp == stamp), Is.True);
+    }
+
+    [Test]
+    public async Task A_range_delete_outside_a_migration_reads_no_leaf_a_second_time()
+    {
+        var h = CreateHarness();
+        StubRangeDelete(h, deleted: 1, HybridLogicalClock.Zero);
+
+        await h.Grain.DeleteRangeBoundedAsync("k", "l", null);
+
+        await h.Leaf.DidNotReceive().GetDeltaSinceForSlotsAndNextSiblingAsync(Arg.Any<VersionVector>(), Arg.Any<int[]>(), Arg.Any<int>());
+        await h.ShadowTarget.DidNotReceive().MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>());
+    }
+
+    /// <summary>
+    /// The keys are published although the mirror failed, because the repeated delete no longer
+    /// matches them. The repeat mirrors them although it deletes nothing.
+    /// </summary>
+    [Test]
+    public async Task A_predicate_delete_whose_mirror_fails_has_published_its_keys_and_mirrors_them_when_repeated()
+    {
+        var observer = new RecordingMutationObserver();
+        var h = CreateHarness(NewSplit(ShardSplitPhase.Drain), observer);
+        StubMap(h, fold: true);
+        var stamp = new HybridLogicalClock { WallClockTicks = 42, Counter = 7 };
+        var predicate = LatticePredicateTranslator.Translate<Row>(r => r.n == 1);
+        StubRangeDelete(h, deleted: 1, stamp);
+        h.ShadowTarget.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())
+            .Returns(Task.FromException(new TimeoutException("lost")), Task.CompletedTask);
+
+        Assert.ThrowsAsync<TimeoutException>(() => h.Grain.DeleteRangeBoundedAsync("k", "l", predicate));
+        Assert.That(observer.Mutations.Single().MatchedKeys, Is.EqualTo(new[] { "k" }));
+
+        StubRangeDelete(h, deleted: 0, stamp);
+        var repeated = await h.Grain.DeleteRangeBoundedAsync("k", "l", predicate);
+
+        Assert.That(repeated.Deleted, Is.Zero);
+        await h.ShadowTarget.Received(2).MergeManyAsync(Arg.Is<Dictionary<string, LwwValue<byte[]>>>(rows => rows.ContainsKey("k")), true);
+    }
+
+    private sealed record Row(int n);
+
+    private static ILatticeRegistry StubMap(Harness h, bool fold)
+    {
+        var registry = Substitute.For<ILatticeRegistry>();
+        registry.GetShardMapAsync(TreeId).Returns(ShardMap.CreateDefault(VirtualShardCount, fold ? 2 : 1));
+        h.Factory.GetGrain<ILatticeRegistry>(Arg.Any<string>()).Returns(registry);
+        return registry;
+    }
+
+    /// <summary>The leaf's answer to a range delete, and the rows it holds afterwards.</summary>
+    private static void StubRangeDelete(
+        Harness h, int deleted, HybridLogicalClock stamp, string[]? tombstones = null, SealedSlotDeletes? sealedSlots = null)
+    {
+        tombstones ??= ["k"];
+        h.Leaf.DeleteRangeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<LatticePredicateNode?>()).Returns(new RangeDeleteResult
+        {
+            Deleted = deleted,
+            PastRange = true,
+            MatchedKeys = deleted > 0 ? tombstones : null,
+            SealedSlots = sealedSlots,
+        });
+        h.Leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(Arg.Any<VersionVector>(), Arg.Any<int[]>(), Arg.Any<int>()).Returns(call =>
+        {
+            var rows = tombstones.ToDictionary(key => key, _ => LwwValue<byte[]>.Tombstone(stamp));
+            rows["k-live"] = LwwValue<byte[]>.Create([1], stamp);
+            rows["m"] = LwwValue<byte[]>.Tombstone(stamp);
+            var slots = call.ArgAt<int[]>(1);
+            return new LeafDeltaPage
+            {
+                Delta = new StateDelta
+                {
+                    Entries = rows.Where(row => slots.Contains(ShardMap.GetVirtualSlot(row.Key, call.ArgAt<int>(2)))).ToDictionary(),
+                    Version = new VersionVector(),
+                },
+            };
+        });
     }
 }
