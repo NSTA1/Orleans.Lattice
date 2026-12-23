@@ -14,6 +14,9 @@ internal sealed class OracleLogRecorder(IGrainFactory grains, string tree, strin
     private readonly Dictionary<string, long> _next = new(StringComparer.Ordinal);
     private readonly HashSet<string> _physicalTrees = new(StringComparer.Ordinal) { tree };
 
+    /// <summary>How many records each partition of the tree itself, not of a copy, has had on average.</summary>
+    public long PerPartition { get; private set; }
+
     /// <summary>Records until <paramref name="stop"/>. A partition that cannot be read is tried again on the next round.</summary>
     public async Task RunAsync(CancellationToken stop)
     {
@@ -41,6 +44,7 @@ internal sealed class OracleLogRecorder(IGrainFactory grains, string tree, strin
                 }
             }
 
+            PerPartition = Enumerable.Range(0, LatticeOptions.DefaultWalPartitions).Sum(p => _next.GetValueOrDefault($"{tree}/{p}")) / LatticeOptions.DefaultWalPartitions;
             await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             await Task.Delay(Every, CancellationToken.None).ConfigureAwait(false);
         }

@@ -176,4 +176,25 @@ public class UpgradeOracleRestartWatchTests
             Assert.That(_said.Single(), Does.StartWith("batches-before-stop s known=1 checked=1 wrong=0 "));
         });
     }
+
+    [Test]
+    public async Task Keys_that_are_never_answered_do_not_keep_the_others_unread()
+    {
+        for (var i = 0; i < 160; i++)
+        {
+            Write($"a{i:d3}", 1);
+        }
+
+        Write("b", 1);
+
+        await _watch.ReadAllAsync(
+            "s", patience: TimeSpan.FromMilliseconds(500), duration: TimeSpan.FromMilliseconds(50), interval: TimeSpan.FromMilliseconds(5),
+            (_, keys) => keys[0].StartsWith('a')
+                ? throw new TimeoutException()
+                : Task.FromResult<IReadOnlyDictionary<string, int>>(keys.ToDictionary(static key => key, static _ => 1)),
+            (_, _) => Task.FromResult(1),
+            (_, _) => Task.FromResult(""));
+
+        Assert.That(_said.Single(), Does.Contain("known=162 checked=2 wrong=0").And.Contain("unread=160 "));
+    }
 }

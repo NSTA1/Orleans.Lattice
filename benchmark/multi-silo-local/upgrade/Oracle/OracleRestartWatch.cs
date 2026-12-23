@@ -69,22 +69,11 @@ internal sealed class OracleRestartWatch(OracleCounters counters, Action<string>
         var groups = known.GroupBy(static p => p.Key.Tree, StringComparer.Ordinal).SelectMany(static g => g.OrderBy(static p => p.Key.Key, StringComparer.Ordinal).Chunk(16)).ToList();
         var (checkedKeys, unread, skipped) = (0, 0, 0);
         var wrong = new ConcurrentBag<(string Tree, string Key, int Version, DateTime At, DateTime Touch, (int Version, DateTime At) Found)>();
-        await Parallel.ForEachAsync(groups, new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (group, _) =>
-        {
-            IReadOnlyDictionary<string, int>? found = null;
-            while (found is null && DateTime.UtcNow - started < patience)
-            {
-                try
-                {
-                    found = await readMany(group[0].Key.Tree, [.. group.Select(static p => p.Key.Key)]).ConfigureAwait(false);
-                }
-                catch (Exception)
-                {
-                    await Task.Delay(interval, CancellationToken.None).ConfigureAwait(false);
-                }
-            }
+        var waiting = new ConcurrentQueue<int>(Enumerable.Range(0, groups.Count));
 
-            foreach (var entry in group)
+        void Judge(int index, IReadOnlyDictionary<string, int>? found)
+        {
+            foreach (var entry in groups[index])
             {
                 if (!IsUntouched(entry.Key, entry.Value.Touch))
                 {
@@ -104,7 +93,33 @@ internal sealed class OracleRestartWatch(OracleCounters counters, Action<string>
                     }
                 }
             }
-        }).ConfigureAwait(false);
+        }
+
+        // A group that is not answered goes to the end of the queue, so that one slow leaf does not keep the others unread.
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
+        {
+            while (DateTime.UtcNow - started < patience && waiting.TryDequeue(out var next))
+            {
+                IReadOnlyDictionary<string, int> found;
+                try
+                {
+                    found = await readMany(groups[next][0].Key.Tree, [.. groups[next].Select(static p => p.Key.Key)]).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    waiting.Enqueue(next);
+                    await Task.Delay(interval, CancellationToken.None).ConfigureAwait(false);
+                    continue;
+                }
+
+                Judge(next, found);
+            }
+        })).ConfigureAwait(false);
+
+        foreach (var index in waiting)
+        {
+            Judge(index, found: null);
+        }
 
         var followed = await Task.WhenAll(wrong.Take(Watched).Select(p =>
             FollowAsync(p.Tree, p.Key, p.Version, p.At, p.Touch, p.Found, DateTime.UtcNow, duration, interval, read, locate))).ConfigureAwait(false);

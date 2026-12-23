@@ -89,7 +89,9 @@ var dividing = divisions.RunAsync(stop.Token);
 var writes = new OracleWriteRate();
 var measuring = MeasureWritesAsync(stop.Token);
 using var stopRecording = new CancellationTokenSource();
-var recording = Task.WhenAll(new OracleLogRecorder(grains, trees.First, "/tmp/wal.tsv").RunAsync(stopRecording.Token), new OracleLogRecorder(grains, trees.Second, "/tmp/wal-second.tsv").RunAsync(stopRecording.Token));
+var firstLog = new OracleLogRecorder(grains, trees.First, "/tmp/wal.tsv");
+var secondLog = new OracleLogRecorder(grains, trees.Second, "/tmp/wal-second.tsv");
+var recording = Task.WhenAll(firstLog.RunAsync(stopRecording.Token), secondLog.RunAsync(stopRecording.Token));
 var recordingLeaves = new OracleLeafRecorder(grains, "/tmp/leaves.tsv").RunAsync(stopRecording.Token);
 var structural = Task.CompletedTask;
 var resharding = Task.CompletedTask;
@@ -116,6 +118,7 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
     {
         Console.WriteLine($"[oracle] t={tick}s ok: {counters.Format("ok:")}");
         Console.WriteLine($"[oracle] t={tick}s failed: {counters.Format("failed:")}");
+        Console.WriteLine($"[oracle] log records per partition first={firstLog.PerPartition} second={secondLog.PerPartition}");
     }
 
     if (running.IsFaulted)
@@ -125,7 +128,21 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
 }
 
 stop.Cancel();
-await Task.WhenAll(running, observing, dividing, measuring, structural, resharding, watching);
+await Task.WhenAll(running, observing, dividing, measuring, watching);
+OracleRecord.Save("/tmp/oracle-model.json", trees, workload.Groups);
+
+// A leaf that does not open holds up a reshard for good, and the checks are what shows it (#7011).
+var structuralWait = TimeSpan.FromSeconds(ReadInt("UPGRADE_STRUCTURAL_WAIT_SEC", 600));
+var settled = Task.WhenAll(structural, resharding);
+if (await Task.WhenAny(settled, Task.Delay(structuralWait)) == settled)
+{
+    await settled;
+}
+else
+{
+    Console.WriteLine($"[oracle] a split, resize or reshard is still going on after {structuralWait.TotalSeconds:0} s; checking all the same");
+}
+
 Console.WriteLine($"[oracle] stopped ok: {counters.Format("ok:")}");
 Console.WriteLine($"[oracle] stopped failed: {counters.Format("failed:")}");
 Console.WriteLine($"[oracle] stopped classes: {counters.Format("class:")}");
@@ -160,7 +177,6 @@ passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0)
 // (#6966), and what a leaf answers after its silo stopped (#6979) or while it opens (#6982). Those are counted, and a lost key still fails the contents check.
 string[] tolerated = ReadInt("UPGRADE_STRICT_READS", 0) == 1 ? [] : ["get-absent", "get-or-set-absent", "sweep-absent", "count-wrong", "scan-wrong", "scan-absent", "after-stop-wrong", "after-start-wrong", "batches-before-stop-wrong", "batches-after-stop-wrong"];
 passed &= OracleChecks.Report("wrong-answers", [.. counters.Format("live:").Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => !tolerated.Contains(t.Split('=')[0]))], $"tolerated={tolerated.Sum(t => counters["live:" + t])}");
-OracleRecord.Save("/tmp/oracle-model.json", trees, workload.Groups);
 passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).RunAsync(
     workload.Groups,
     TimeSpan.FromSeconds(ReadInt("UPGRADE_FLOOR_BUDGET_SEC", 600)),
@@ -320,7 +336,7 @@ async Task WatchStopsAsync()
         foreach (var file in Directory.GetFiles("/tmp", "silo-started-*"))
         {
             File.Delete(file);
-            watches.Add(ReadKnownAsync(Path.GetFileName(file), "after-start", TimeSpan.FromMinutes(4), only: null));
+            watches.Add(ReadKnownAsync(Path.GetFileName(file), "after-start", TimeSpan.FromSeconds(ReadInt("UPGRADE_READ_PATIENCE_SEC", 240)), only: null));
         }
 
         await Task.Delay(200);

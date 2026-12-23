@@ -213,6 +213,11 @@ log makes leaves replay for longer, and only then are replays cut off and starte
 Every key of an atomic batch is read right before each silo is stopped and again after it, so that a lost
 batch can be told from one that the stopped silo no longer served either.
 
+`-MinLog` waits for a log length of the first tree as well. A tag with a count, such as `cand:2`,
+replaces only so many silos. `-ReadPatienceSec` (240) is how long every key is read after a
+replacement; `tookSec` then says when all of them were answered. `-StructuralWaitSec` (600) ends
+the wait for a reshard that a leaf holds up, so that the checks run all the same.
+
 ### Both arms run one host
 
 [`upgrade/Silo`](upgrade/Silo/Program.cs) is the host of every silo.

@@ -46,6 +46,12 @@ param(
 	[int] $TrimWaitSec = 600,
 	# Refills of the second tree, whose log they make long, to wait for as well before the next silo is stopped.
 	[int] $MinRefills = 0,
+	# And records per log partition of the first tree.
+	[int] $MinLog = 0,
+	# Seconds in which every key is to be read after a replacement; the time it took is reported.
+	[ValidateRange(60, 3600)] [int] $ReadPatienceSec = 240,
+	# Seconds after the load to wait for a split, resize or reshard before the checks begin.
+	[ValidateRange(0, 3600)] [int] $StructuralWaitSec = 600,
 	# Writes per second until one soak after the first replacement, so that it can be compared with
 	# another run's; then the full load. 0 is the full load from the start.
 	[ValidateRange(0, 1000)] [int] $FirstPace = 0,
@@ -184,7 +190,7 @@ $rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Co
 
 [ordered]@{
 	run = $run; sequence = $Sequence; siloCount = $SiloCount; kill = [bool]$Kill; strictReads = [bool]$StrictReads
-	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; minRefills = $MinRefills; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
+	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
 	revisions = [ordered]@{ oracle = (docker image inspect lattice-upgrade-oracle:local --format '{{ index .Config.Labels "lattice.msl.revision" }}') }
 	silos = @($steps.Tag | Select-Object -Unique | ForEach-Object { "$_=$(docker image inspect "lattice-upgrade-silo:$_" --format '{{ index .Config.Labels "lattice.msl.revision" }}')" })
 } | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json')
@@ -203,7 +209,7 @@ try {
 	foreach ($role in $storageRoles) { Wait-Azurite "$run-azurite-$role" }
 	foreach ($slot in 1..$SiloCount) { Start-Silo $slot $oldest }
 
-	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-oracle" --network $network --label $label --cpus 2 @envArgs lattice-upgrade-oracle:local | Out-Null
 	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
 	while (-not ((docker logs "$run-oracle" 2>&1) -match '^\[oracle\] running')) {
@@ -256,10 +262,13 @@ try {
 				Write-Step $(if ($trimmed) { 'a WAL was trimmed while two versions were up' } else { "no WAL was trimmed within ${TrimWaitSec}s while two versions were up" })
 				do {
 					Assert-OracleRunning
-					$refills = [int]([regex]::Matches((@(docker logs --tail 40 "$run-oracle" 2>&1) -match ' ok: ' | Select-Object -Last 1), ' refill=(\d+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Last 1)
-					if ($refills -lt $MinRefills) { Start-Sleep -Seconds 5 }
-				} while ($refills -lt $MinRefills -and (Get-Date) -lt $waitUntil)
-				if ($MinRefills -gt 0) { Write-Step "the second tree was refilled $refills times" }
+					$said = @(docker logs --tail 60 "$run-oracle" 2>&1)
+					$refills = [int]([regex]::Matches(($said -match ' ok: ' | Select-Object -Last 1), ' refill=(\d+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Last 1)
+					$log = [int]([regex]::Matches(($said -match 'log records per partition' | Select-Object -Last 1), ' first=(\d+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Last 1)
+					$loaded = $refills -ge $MinRefills -and $log -ge $MinLog
+					if (-not $loaded) { Start-Sleep -Seconds 5 }
+				} while (-not $loaded -and (Get-Date) -lt $waitUntil)
+				if ($MinRefills -gt 0 -or $MinLog -gt 0) { Write-Step "the second tree was refilled $refills times, and the first has $log log records per partition" }
 				$structural = 'due'
 			}
 			Start-Sleep -Seconds $SoakSec
