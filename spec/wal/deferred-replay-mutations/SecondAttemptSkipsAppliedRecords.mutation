@@ -1,0 +1,18 @@
+# Pairs with AcknowledgedWorkRecoverable. The rows are the older snapshot's again. The activation
+# still believes that it has applied the record, so nobody applies it to them.
+MODULE: SecondAttemptSkipsAppliedRecords
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: reproduces production before C32 was fixed: a second replay attempt keeps the note of what the first one had applied, skips those records, and the next snapshot strikes them
+PERTURBS: AttemptAgain
+
+--- FIND
+    /\ ledger' = {r \in ledger : Owed(r) \/ OfferedPast(r)}
+    /\ waiting' = {}
+    /\ held' = ledger' \cap held
+--- REPLACE
+    \* MUTATION: the note outlives the rows it was about.
+    /\ ledger' = {r \in ledger : Owed(r) \/ OfferedPast(r) \/ r \in waiting}
+    /\ waiting' = waiting
+    /\ held' = ledger' \cap held
+--- END

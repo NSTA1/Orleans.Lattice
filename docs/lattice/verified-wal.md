@@ -208,8 +208,9 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   shard;
 - `DeferredReplayWork.tla`, the commits and range deletes a replay cannot apply until it
   has read every log partition: how long the leaf's row must hold each one while a
-  snapshot claims past it, across failed writes, lost replies, crashes and a projection
-  rebuild (#6964);
+  snapshot claims past it, across failed writes, lost replies, crashes, a projection
+  rebuild (#6964), a replay that runs again in the same activation (#7004) and an opening
+  that skips its shard's commits (#7005);
 - `WalAppendEpoch.tla`, the append-epoch fence of the fenced live checkpoint
   advance (epic #5605): one leaf's activations claiming an epoch at a WAL partition
   in three steps, the bump on a refusal, and the WAL shard refusing a superseded or

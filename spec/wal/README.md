@@ -22,7 +22,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
 | [`WalLiveAdvanceCore.tla`](WalLiveAdvanceCore.tla) | The core of the same live advance: when a leaf's activation is armed to advance its read position over its own applied appends without reading the WAL - its raised claim, its replay to the claim head and to the last close's heads, no open or uninitialised marker, every reported unstamped append read, every own append applied - and the shared snapshot and GC trim that follow, with the other promoted modules' guarantees as environment constraints. The sink of their assume-guarantee graph. See [below](#walliveadvancecore). |
-| [`DeferredReplayWork.tla`](DeferredReplayWork.tla) | What a leaf's replay may defer and who holds it until it is applied (#6964): two partitions, a commit and a range delete that wait until both are read, the leaf's row that records them, a snapshot that claims past them, failed row writes, lost replies, a crash at any step, and a projection rebuild beside a drive. See [below](#deferredreplaywork). |
+| [`DeferredReplayWork.tla`](DeferredReplayWork.tla) | What a leaf's replay may defer and who holds it until it is applied (#6964): two partitions, a commit and a range delete that wait until both are read, the leaf's row that records them, a snapshot that claims past them, failed row writes, lost replies, a crash at any step, a replay that is interrupted and runs again in the same activation, an opening that skips its shard's commits (#7005), and a projection rebuild beside a drive. See [below](#deferredreplaywork). |
 | [`WalLiveAdvanceComposite.tla`](WalLiveAdvanceComposite.tla) | The interface check of the five promoted modules: every producer guarantee, copied from its module, as a step constraint, and every assumption the hand-off, routing-floor and core modules make of it as an edge invariant, over the contract's vocabulary at minimal constants. A step the guarantees allow and an assumption forbids is an interface mismatch. See [below](#walliveadvancecomposite). |
 
 They are separate modules because a move touches none of the leaf state, pin
@@ -66,7 +66,7 @@ and its mutations as the record each module took its own from.
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
 | `WalLiveAdvanceComposite` | 16 | 0 | 19 | 36 | 18 | 402,394 |
-| `DeferredReplayWork` | 6 | 1 | 14 | 17 | 19 | 159,447 |
+| `DeferredReplayWork` | 6 | 1 | 21 | 31 | 26 | 4,136,230 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`
 of `WalMove`, `WalAppendEpoch`, `WalHandOffFence`, `WalRoutingFloor`, `WalBulkSwitch` and `WalLiveAdvanceCore`. `Behaviour rows` counts the action rows of the
@@ -512,7 +512,7 @@ long.
 | `SnapshotNamesWhatItLacks` | Invariant | A stored snapshot names exactly the records it claims past and does not hold. |
 | `NoRecordAppliedTwice` | Invariant | A record is never applied to rows that already hold its effect. |
 | `SiblingHonorsRangeDelete` | Invariant | A row a range delete covers is never live on a sibling that starts past the delete. |
-| `ReplayedWorkHeld` | Invariant | Once its replay is complete, a leaf serves every record it has read, or still owes it. |
+| `ReplayedWorkHeld` | Invariant | Once its replay is complete, a leaf serves every record it has read, or still has to apply it. |
 | `LedgerEventuallyDrains` | Liveness | Once its saga is decided, no record stays in the leaf's row for ever. |
 
 ### Defects on this path
@@ -521,13 +521,18 @@ long.
 |-------|--------|-----------|
 | #6964 | A record left the leaf's row as soon as its effect was in memory, although a stored snapshot claimed past it: an ordinary restart lost an acknowledged atomic write or undid an acknowledged range delete. **Fixed**: it stays until a snapshot holds the effect. | `DrainStrikesClaimedRecord` |
 | #6964 | Found by this module in the first repair, and in v10.6.0: a snapshot claimed past a record that only memory held, and a crash before the next row write lost it. **Fixed**: the row is written first, or the claim stops below the record. | `CaptureClaimsUnstoredWork`, `FailedWriteCountsAsStored` |
+| #7004 | A replay that was interrupted ran again in the same activation, over the rows of an older snapshot, and skipped the records the first attempt had applied. Acknowledged atomic writes were lost and range-deleted rows came back. **Fixed**: what a leaf notes about its rows goes with the rows. | `SecondAttemptSkipsAppliedRecords`, `SecondAttemptServesOldRows` |
+| #7004 | The second attempt could start while the first still ran, which then saved its own read position over the older rows. **Fixed**: it waits. | `SecondAttemptOverlapsOld` |
+| #7005 | A leaf that opened with a long backlog skipped the partition with its shard's commits before it had read its prepares. Once the registry had forgotten the saga, an acknowledged batch stayed invisible. **Fixed**: it skips that partition only when it has nothing left to read elsewhere and holds no open prepare. | `CommitSkippedBeforePrepareIsRead`, `CommitSkippedDespiteStoredPrepare`, `CommitSkippedOnTheFirstAnswer` |
 
 ### What it covers, and what it does not
 
 It covers one leaf, two partitions of two records each, and three environment faults
-among crashes, failed row writes, lost snapshot replies and overlapped rebuilds. It does
+among crashes, failed row writes, lost snapshots and replies, interrupted replays and
+overlapped rebuilds. It does
 NOT cover the bound on the number of records, prepares that a division moves, aborted
-sagas or a leaf that is still opening; the refinement note lists the tests that do.
+sagas or a drive that arrives while the snapshot loads; the refinement note lists the tests
+that do.
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config DeferredReplayWork.cfg DeferredReplayWork.tla

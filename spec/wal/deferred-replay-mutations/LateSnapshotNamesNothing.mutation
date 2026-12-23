@@ -1,0 +1,12 @@
+# Pairs with SnapshotNamesWhatItLacks. The next activation would take the records for applied.
+MODULE: LateSnapshotNamesNothing
+TARGET: SnapshotNamesWhatItLacks
+CLASS: Invariant
+SUMMARY: a snapshot that lands late has lost the names of the records it lacks
+PERTURBS: LateSnapshotLands
+
+--- FIND
+    /\ snap' = late
+--- REPLACE
+    /\ snap' = [late EXCEPT !.names = {}] \* MUTATION: the names are lost
+--- END

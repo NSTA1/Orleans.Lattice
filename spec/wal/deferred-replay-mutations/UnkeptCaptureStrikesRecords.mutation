@@ -1,0 +1,17 @@
+# Pairs with AcknowledgedWorkRecoverable. The record was the effect's only other copy.
+MODULE: UnkeptCaptureStrikesRecords
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a snapshot that the store did not keep strikes the records that waited for it
+PERTURBS: CaptureNotKept
+
+--- FIND
+    /\ faults' = faults + 1
+    /\ UNCHANGED <<up, rp, rows, ledger, waiting, held, row, snap, arrived, forgotten, old, tail, sib, repeated>>
+--- REPLACE
+    /\ faults' = faults + 1
+    \* MUTATION: as if it had been kept.
+    /\ ledger' = ledger \ waiting
+    /\ waiting' = {}
+    /\ UNCHANGED <<up, rp, rows, held, row, snap, arrived, forgotten, old, tail, sib, repeated>>
+--- END

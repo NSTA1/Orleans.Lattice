@@ -7,14 +7,14 @@
   "counts": {
     "invariants": 6,
     "properties": 1,
-    "actions": 14,
-    "mutations": 17,
-    "behaviourRows": 19,
-    "distinctStates": 159447
+    "actions": 21,
+    "mutations": 31,
+    "behaviourRows": 26,
+    "distinctStates": 4136230
   },
   "variants": {
     "OlderStore": {
-      "distinctStates": 247829
+      "distinctStates": 1163861
     }
   }
 }

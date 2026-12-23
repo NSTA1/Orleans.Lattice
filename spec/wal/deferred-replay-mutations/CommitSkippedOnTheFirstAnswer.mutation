@@ -1,0 +1,15 @@
+# Pairs with ReplayedWorkHeld. The leaf opens without the commit.
+MODULE: CommitSkippedOnTheFirstAnswer
+TARGET: ReplayedWorkHeld
+CLASS: Invariant
+SUMMARY: an opening leaf reads its other partition and then skips the commit without asking again, although it has just read a prepare
+PERTURBS: SkipCommit
+
+--- FIND
+    /\ NothingOwnedUnread("b")
+    /\ ~OpenPrepare
+--- REPLACE
+    /\ NothingOwnedUnread("b")
+    \* MUTATION: only prepares the row had stored count.
+    /\ OpenPrepare => "prepare" \notin held
+--- END

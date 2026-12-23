@@ -1,0 +1,12 @@
+# Pairs with ReplayedWorkHeld. The records it skipped are nowhere.
+MODULE: OldAttemptReadsNothingMore
+TARGET: ReplayedWorkHeld
+CLASS: Invariant
+SUMMARY: an attempt that its caller gave up on ends with a read position past what it has read
+PERTURBS: OldAttemptEnds
+
+--- FIND
+    /\ rp' = [q \in Parts |-> Max(rp[q], old.at[q])]
+--- REPLACE
+    /\ rp' = [q \in Parts |-> End(q)] \* MUTATION: as if it had read everything
+--- END

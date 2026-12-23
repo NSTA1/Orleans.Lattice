@@ -1,0 +1,15 @@
+# Pairs with AcknowledgedWorkRecoverable. The next snapshot claims past a commit nobody has read.
+MODULE: CommitSkippedDespiteStoredPrepare
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: an opening leaf skips the commit although its row had stored an open prepare
+PERTURBS: SkipCommit
+
+--- FIND
+    /\ NothingOwnedUnread("b")
+    /\ ~OpenPrepare
+--- REPLACE
+    /\ NothingOwnedUnread("b")
+    \* MUTATION: only prepares read by this opening count.
+    /\ OpenPrepare => "prepare" \in held
+--- END

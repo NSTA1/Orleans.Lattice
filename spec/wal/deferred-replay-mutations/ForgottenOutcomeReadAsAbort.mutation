@@ -1,0 +1,16 @@
+# Pairs with ReplayedWorkHeld. The saga has committed, and its caller has the answer.
+MODULE: ForgottenOutcomeReadAsAbort
+TARGET: ReplayedWorkHeld
+CLASS: Invariant
+SUMMARY: an outcome that the registry has forgotten is read as an abort, and the prepare is struck
+PERTURBS: RegistryForgets
+
+--- FIND
+    /\ forgotten' = TRUE
+    /\ UNCHANGED <<memVars, row,
+--- REPLACE
+    /\ forgotten' = TRUE
+    \* MUTATION: no answer counts as an abort.
+    /\ ledger' = ledger \ (Unapplied \cap {"prepare"})
+    /\ UNCHANGED <<up, rp, rows, waiting, held, claimed, row,
+--- END

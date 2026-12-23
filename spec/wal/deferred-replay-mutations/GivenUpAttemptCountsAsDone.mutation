@@ -1,0 +1,15 @@
+# Pairs with ReplayedWorkHeld. A reader finds rows without the records that are still to be read.
+MODULE: GivenUpAttemptCountsAsDone
+TARGET: ReplayedWorkHeld
+CLASS: Invariant
+SUMMARY: giving up on a slow replay opens the leaf as if the replay were complete
+PERTURBS: GiveUp
+
+--- FIND
+    /\ old' = [old EXCEPT !.runs = TRUE]
+    /\ UNCHANGED <<memVars, row,
+--- REPLACE
+    /\ old' = [old EXCEPT !.runs = TRUE]
+    /\ rp' = [q \in Parts |-> End(q)] \* MUTATION: the replay counts as complete
+    /\ UNCHANGED <<up, rows, ledger, waiting, held, claimed, row,
+--- END
