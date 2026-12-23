@@ -33,6 +33,7 @@ public partial class BPlusLeafGrainTests
 
         private readonly Guid _key = Guid.NewGuid();
         private LeafNodeState _row = new() { TreeId = MaterialiserTreeId };
+        private int _activation;
 
         internal GrowingWal[] Wal { get; } = [new(), new()];
         internal FakePersistentState<LeafNodeState> State { get; private set; } = null!;
@@ -65,13 +66,34 @@ public partial class BPlusLeafGrainTests
 
         private static T Copy<T>(T value) => Serialization.GetRequiredService<DeepCopier<T>>().Copy(value)!;
 
+        /// <summary>
+        /// The leaf's silo is gone: nothing its activation still does reaches the stores. The caller
+        /// lets the activation end, so that it returns what it holds of the process's shared gates.
+        /// </summary>
+        internal void Crash() => _activation++;
+
+        private void ThrowIfGone(int activation)
+        {
+            if (activation != _activation)
+                throw new IOException("the silo is gone");
+        }
+
         private void WriteRow(LeafNodeState row) => _row = FailRowWrites ? throw new IOException("the row write failed") : Copy(row);
 
         internal void EditRow(Action<LeafNodeState> edit) => edit(_row);
 
         internal async Task ActivateAsync()
         {
-            State = new FakePersistentState<LeafNodeState> { State = Copy(_row), OnWriteState = WriteRow };
+            var activation = ++_activation;
+            State = new FakePersistentState<LeafNodeState>
+            {
+                State = Copy(_row),
+                OnWriteState = row =>
+                {
+                    ThrowIfGone(activation);
+                    WriteRow(row);
+                },
+            };
 
             var store = Substitute.For<ILeafSnapshotStorageGrain>();
             store.LoadAsync(Arg.Any<CancellationToken>()).Returns(_ =>
@@ -82,6 +104,7 @@ public partial class BPlusLeafGrainTests
             });
             store.SaveAsync(Arg.Any<LeafSnapshotBlob>(), Arg.Any<CancellationToken>()).Returns(call =>
             {
+                ThrowIfGone(activation);
                 var blob = Copy(call.ArgAt<LeafSnapshotBlob>(0));
                 if (StoreIsOlder) blob.UnappliedReplayRecords = null;
                 var outcome = OnSave?.Invoke(blob) ?? LeafSnapshotSaveOutcome.Kept;
@@ -304,6 +327,8 @@ public partial class BPlusLeafGrainTests
         leaf.Wal[0].GrowTo(1, _ => BuildDeleteRange(key, key + "\0", hlcPhysical: 300, treeId: MaterialiserTreeId));
         leaf.Wal[1].GrowTo(3, o => BuildCommittedSet(o == 1 ? key : other, DeferredWorkValue("v"), hlcPhysical: 100));
         var captured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var siloIsGone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new List<Task>();
         leaf.Wal[1].OnRead = async () =>
         {
             Assert.That(leaf.Row.UnresolvedReplayWork, Is.Null.Or.Empty, "precondition: only the activation holds the record");
@@ -315,25 +340,35 @@ public partial class BPlusLeafGrainTests
             };
             if (rowWrite == RowWriteAtTheCapture.IsInFlight)
             {
-                leaf.State.BeforeWrite = () => Task.Delay(Timeout.Infinite);
-                _ = leaf.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+                leaf.State.BeforeWrite = () => siloIsGone.Task;
+                pending.Add(leaf.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N"))));
             }
 
-            await Task.WhenAny(leaf.Grain.CaptureSnapshotAsync(), Task.Delay(TimeSpan.FromSeconds(1)));
+            pending.Add(leaf.Grain.CaptureSnapshotAsync());
+            await Task.WhenAny(pending[^1], Task.Delay(TimeSpan.FromSeconds(1)));
             captured.TrySetResult();
-            await Task.Delay(Timeout.Infinite);
+            await siloIsGone.Task;
         };
 
-        // The activation never returns from this read: its silo is gone.
-        _ = leaf.ActivateAsync();
-        await captured.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        if (rowWrite == RowWriteAtTheCapture.Lands)
+        pending.Add(leaf.ActivateAsync());
+        try
         {
-            // An idle leaf may never write its row again, so the capture itself must reach this far.
-            Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![0], Is.EqualTo(leaf.Wal[0].Head - 1));
-            Assert.That(leaf.Row.UnresolvedReplayWork, Has.Count.EqualTo(1));
+            await captured.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            if (rowWrite == RowWriteAtTheCapture.Lands)
+            {
+                // An idle leaf may never write its row again, so the capture itself must reach this far.
+                Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![0], Is.EqualTo(leaf.Wal[0].Head - 1));
+                Assert.That(leaf.Row.UnresolvedReplayWork, Has.Count.EqualTo(1));
+            }
         }
-
+        finally
+        {
+            // The silo crashes. Its activation ends too, or it would keep a permit of the
+            // process's replay gate, and a few of these cases would use up every one.
+            leaf.Crash();
+            siloIsGone.SetException(new IOException("the silo is gone"));
+            await Task.WhenAll(pending.ToArray()).ContinueWith(_ => { }, TaskScheduler.Default).WaitAsync(TimeSpan.FromSeconds(30));
+        }
         leaf.Wal[1].OnRead = null;
         await leaf.ActivateAsync();
 
