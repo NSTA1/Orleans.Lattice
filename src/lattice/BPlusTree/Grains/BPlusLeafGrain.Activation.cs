@@ -6044,6 +6044,9 @@ internal sealed partial class BPlusLeafGrain
                 anyAdvanced |= checkpoint > persistedCheckpoint;
             }
 
+            if (BirthReadPosition(partition, partitionCount) is { } born && born > checkpoint && partition < 0 && !readCap.IsOutOfScope(partition))
+                checkpoint = await StartAtBirthPositionAsync(treeId, partition, born, checkpoint, cancellationToken);
+
             perPartitionMaxScanned[partition] = checkpoint;
             if (activationCut != ActivationCut.None && AwaitDiagnostics.Enabled)
             {
@@ -9015,6 +9018,7 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
+        var looksForTrim = LooksForTrimWhileReading(partition, checkpoint);
         var fromExclusive = checkpoint;
 
         // This is the highest offset scanned, not applied. It advances for
@@ -9188,6 +9192,9 @@ internal sealed partial class BPlusLeafGrain
                     maxScanned);
                 throw;
             }
+
+            if (looksForTrim)
+                await ThrowIfTrimmedPastAsync(treeId, partition, fromExclusive, cancellationToken);
 
             if (slice.Count == 0)
                 break;

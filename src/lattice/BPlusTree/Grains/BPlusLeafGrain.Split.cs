@@ -1179,11 +1179,14 @@ internal sealed partial class BPlusLeafGrain
             // checkpoint (issue #5756), which a record of the range it keeps would
             // otherwise be skipped by in the same way; where it has a frontier, that
             // advance is a no-op.
+            var readFrom = ProvenReadPositions(HeadsAsCheckpoints(walHeadsAtSplit));
             walHeadsAtSplit = CapAtOwnReadFrontier(HeadsAsCheckpoints(walHeadsAtSplit));
             if (cut is not null && cutView is not null)
             {
-                UpliftSplitHintsFromCut(walHeadsAtSplit, cut, cutReader, await cutView);
+                UpliftSplitHintsFromCut(walHeadsAtSplit, cut, cutReader, await cutView, readFrom);
             }
+
+            _splitReadPositions = readFrom;
         }
 
         var priorSplitState = state.State.SplitState;
@@ -1318,7 +1321,7 @@ internal sealed partial class BPlusLeafGrain
     /// raised while a hand-off is open on the leaf, or when the view shows a donor close
     /// the cut's reader did not carry.
     /// </summary>
-    private void UpliftSplitHintsFromCut(long[] hints, WalSplitCut[] cut, WalAppendStamp reader, LiveAdvanceHandOff? view)
+    private void UpliftSplitHintsFromCut(long[] hints, WalSplitCut[] cut, WalAppendStamp reader, LiveAdvanceHandOff? view, long[]? readFrom = null)
     {
         if (!IsCutUsable(view, in reader, out var handOff) || hints.Length != cut.Length)
         {
@@ -1335,6 +1338,8 @@ internal sealed partial class BPlusLeafGrain
             if (raised >= 0)
             {
                 hints[p] = Math.Max(hints[p], raised);
+                if (readFrom is not null)
+                    readFrom[p] = hints[p];
             }
         }
     }
@@ -1456,6 +1461,8 @@ internal sealed partial class BPlusLeafGrain
         // division has none, and its donor closes by rule R.
         var closeHeads = _splitCloseHeads;
         _splitCloseHeads = null;
+        var readFrom = _splitReadPositions;
+        _splitReadPositions = null;
         using var routingMutation = EnterLeafRoutingMutation();
         _warmCacheTopologyChanged = true;
         // Register this completion as in flight for as long as this call is
@@ -1546,6 +1553,7 @@ internal sealed partial class BPlusLeafGrain
             // sibling's projection checkpoint start life in agreement.
             WalHeadsAtBirth = resolvedHeads,
             AwaitsBirthHint = resolvedHeads is not null,
+            ReadPositionsAtBirth = HoldsUndecidedWorkFrom(splitKey) ? null : readFrom,
 
             // The donor's applied-terminal witnesses for the moved keys (issue
             // #4545), adopted before any migrated row or shadow marker reaches the

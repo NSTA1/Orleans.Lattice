@@ -81,6 +81,12 @@ public partial class BPlusLeafGrainTests
         internal IShardRootGrain ShardRoot { get; } = Substitute.For<IShardRootGrain>();
         internal ITxRegistryGrain Registry { get; } = Substitute.For<ITxRegistryGrain>();
 
+        /// <summary>The leaf has no row yet: a division bears it.</summary>
+        internal bool Unborn { init => _row = value ? new() : _row; }
+
+        /// <summary>An opening asks the real detector whether the log was trimmed past what it needs.</summary>
+        internal bool DetectsTrim { get; init; }
+
         /// <summary>The snapshot store runs on a silo that predates the snapshot's list of unapplied records.</summary>
         internal bool StoreIsOlder { get; set; }
 
@@ -172,7 +178,16 @@ public partial class BPlusLeafGrainTests
             }
 
             var services = new ServiceCollection();
-            services.AddSingleton(Substitute.For<ICommitLogReader>());
+            var reader = Substitute.For<ICommitLogReader>();
+            services.AddSingleton(reader);
+            if (DetectsTrim)
+            {
+                reader.GetHeadOffsetAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+                    .Returns(call => Wal[call.ArgAt<int>(1)].Coordinator.GetHeadOffsetAsync(CancellationToken.None));
+                reader.GetTailOffsetAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+                    .Returns(call => Wal[call.ArgAt<int>(1)].Coordinator.GetTailOffsetAsync(CancellationToken.None));
+                services.AddSingleton<ILatticeFallOffLogDetector, LatticeFallOffLogDetector>();
+            }
             services.AddSingleton(Reporter);
             Cuts?.Register(services);
             if (WritesLog)
