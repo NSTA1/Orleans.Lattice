@@ -78,6 +78,11 @@ guarantee supplied by fairness or by the release batch.
 
 ## Why 16 is the default
 
+The figures from here on were measured with `PipelinePhaseTwoCommits` on, the
+default up to 10.6.0, which [can lose acknowledged writes](../lattice.storage.azuretable/architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016).
+With the present default, off, a single append takes longer; with 16 appends
+under way no difference was measured, on a local emulator, not on Azure.
+
 The previous default of 8 was picked when the foreground commit path
 was bounded by per-batch latency rather than throughput. Re-measuring
 on Standard_D4as_v5 in the same region as the Tables account (the

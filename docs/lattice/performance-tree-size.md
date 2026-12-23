@@ -25,6 +25,13 @@ On four silos (4 vCPU / 8 GiB each) at 2,500 uniform point reads/s:
 
 ## Read latency by tree size
 
+The seed times and seed rates measured on 2026-12-02 ran with
+`PipelinePhaseTwoCommits` on, the default up to 10.6.0, which
+[can lose acknowledged writes](../lattice.storage.azuretable/architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016).
+With the present default, off, a single append to the log takes longer; with 16
+appends under way no difference was measured, on a local emulator, not on Azure.
+Reads append nothing to the log.
+
 <!-- perf-table:treesize:start
   schema=v1
   baseline=1m

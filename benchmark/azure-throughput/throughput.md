@@ -9,6 +9,12 @@
 > Phase 2 bound-by-bound wiring fix, Phase 3 at-saturation matrix) is
 > preserved below for context. The post-Phase-1 sections (24+) are the
 > live work.
+>
+> **Later note:** the figures here were measured with `PipelinePhaseTwoCommits`
+> on, the default up to 10.6.0, which [can lose acknowledged
+> writes](../../docs/lattice.storage.azuretable/architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016).
+> With the present default, off, a single append takes longer; with 16 appends
+> under way no difference was measured, on a local emulator, not on Azure.
 
 # wedge-plan2.md - reliability continuation: using the bounds to stop wedging at >=4k
 

@@ -104,6 +104,8 @@ Every row is mapped to its production seam and detector test in [WalGcStarvation
 
 Measured on the local two-silo rig ([#6917](https://github.com/NSTA1/Orleans.Lattice/issues/6917)): four WAL storage accounts and one grain-state account on Azurite, with 20 ms of injected network latency. The host was shared, so every comparison is between arms interleaved in one run - off, on, on, off - never across runs.
 
+These figures and those under [Motivation](#motivation) were measured with `PipelinePhaseTwoCommits` on in every arm. It was the default up to 10.6.0 and [can lose acknowledged writes](../lattice.storage.azuretable/architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016). With the present default, off, a single append to the log takes longer; with 16 appends under way no difference was measured on a local emulator.
+
 ### Saturated grain storage, default collection age
 
 The headline run used the final code at the default 15-minute grain collection age: a 100k-key tree read at 2 point reads/s, a 24-tree estate, a mixed probe of 5 calls/s across the estate trees, and 30 minutes measured per arm. Grain storage was saturated in every arm (35,000 to 50,000 calls of 10 s or more per arm); the WAL accounts never stalled.
