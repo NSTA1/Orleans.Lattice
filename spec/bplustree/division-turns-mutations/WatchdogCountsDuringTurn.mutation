@@ -1,0 +1,12 @@
+# Pairs with OnlyReadsRunBesideRootDivision. A watchdog fires at any time, so its run must be able to start parked.
+MODULE: WatchdogCountsDuringTurn
+TARGET: OnlyReadsRunBesideRootDivision
+CLASS: Invariant
+SUMMARY: a watchdog request made during a serial turn is counted instead of parked
+PERTURBS: WatchdogRequests
+
+--- FIND
+![l] = IF TurnActive THEN "parked" ELSE "fresh"]
+--- REPLACE
+![l] = "fresh"] \* MUTATION: never parked
+--- END

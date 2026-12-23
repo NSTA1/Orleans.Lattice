@@ -17,6 +17,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`SplitLinkTurns.tla`](SplitLinkTurns.tla) | The grain turns of a split linked from inside the donor's capture turn: the seeding callbacks a parent overflow sends back to the donor, the leaf's persist-write gate, and the clear latch. |
 | [`SplitGateCycles.tla`](SplitGateCycles.tla) | The cross-grain wait-for graph of two adjacent leaves' split gates: foreground, capture and nested-capture splits, the sibling setter, consolidation, the root's link gate with its defer-and-drain path, a parent overflow and cascade, and deactivation. |
 | [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, and a crash of the donor. |
+| [`DivisionTurns.tla`](DivisionTurns.tla) | Leaf divisions the shard root drives, against its serial turns: offers and their cap, runs that yield, park and resume, the leaf's watchdog, and the batch-write drain of a topology turn. |
 
 ## Counts
 
@@ -29,6 +30,7 @@ refinement note mapping each construct to production and to detector tests.
 | `SplitLinkTurns` | 7 | 1 | 14 | 15 | 21 | 33 |
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
 | `DivisionReads` | 5 | 1 | 24 | 32 | 28 | 101547 |
+| `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 76308 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -60,6 +62,10 @@ for the module's cfg.
 | [`DivisionReads.cfg`](DivisionReads.cfg) / [`DivisionReads.manifest.json`](DivisionReads.manifest.json) | The one-division instance, with three versions of the moved key and one donor crash, and its verified gate counts. |
 | [`division-reads-mutations/`](division-reads-mutations/) | Controlled defects for every behavior in `DivisionReads`. |
 | [`DivisionReadsRefinement.md`](DivisionReadsRefinement.md) | The division read and conditional-write model mapped to production and detector tests. |
+| [`DivisionTurns.cfg`](DivisionTurns.cfg) / [`DivisionTurns.manifest.json`](DivisionTurns.manifest.json) | The one-leaf instance, checked for safety and liveness, and the gate counts. |
+| [`DivisionTurns.TwoLeaves.cfg`](DivisionTurns.TwoLeaves.cfg) / [`DivisionTurns.TwoRuns.cfg`](DivisionTurns.TwoRuns.cfg) | Two leaves competing for one run, and two runs at once. Safety only. |
+| [`division-turns-mutations/`](division-turns-mutations/) | Controlled defects for every behavior in `DivisionTurns`. |
+| [`DivisionTurnsRefinement.md`](DivisionTurnsRefinement.md) | The root-driven division model mapped to production and detector tests. |
 
 ## Properties checked
 
@@ -114,6 +120,16 @@ for the module's cfg.
 | `ConditionalDecidesOnCurrentRow` | Invariant | `GetOrSet` and a create-only `SetIfVersion` never replace an acknowledged value the deciding leaf did not see. |
 | `SiblingNeverReadBeforeBirth` | Invariant | No read or write reaches the new sibling before its birth row exists. |
 | `ReadCompletes` | Liveness | A read completes wherever it is sent, and waits for no division. |
+| `OnlyReadsRunBesideRootDivision` | Invariant | No serial turn but a read runs beside a division the shard root drives. |
+| `RunYieldsToEveryTurn` | Action | A run that has divided looks for a serial turn before it divides again. |
+| `CompletedDivisionNeverParked` | Invariant | A run never parks between a division and its link. |
+| `OverTwiceMeansDividing` | Action | A write that leaves its leaf at twice its capacity tries to divide it, unless the split gate is held. |
+| `TopologyTurnSeesNoOldRouteDivision` | Invariant | A topology turn that has drained the earlier batch writes sees none of their divisions. |
+| `TurnWaitsForOneDivisionPerRun` | Invariant | A waiting turn that is not a read waits for at most one division of each run. |
+| `RunsCapped` | Invariant | The shard root holds a bounded number of runs. |
+| `SerialTurnEventuallyRuns` | Liveness | Divisions never starve a serial turn. |
+| `DivisionEventuallyCompletes` | Liveness | A division taken off a write is completed and linked with no further write. |
+| `QuietLeafComesBackUnder` | Liveness | Once writes stop, a leaf with a request outstanding comes back within its capacity. |
 
 ## Defects this specification found
 
@@ -143,7 +159,9 @@ two writes on its row nor lets a write land after a clear. `SplitGateCycles` che
 checks that a read beside a division never loses an acknowledged key or returns an
 older version, and that a conditional write is decided by the leaf that commits it,
 with a crash of the donor at any point; the defect it reproduces (#6951) was found by
-measurement, not by the model. The models do not
+measurement, not by the model. `DivisionTurns`
+checks how long serial turns wait for the divisions the shard root drives, and that
+every division taken off a write completes. The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`
 models cover range ownership through adaptive shard split, online reshard and
 resize. See the refinement notes for bounded claims and abstraction gaps.

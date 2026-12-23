@@ -1,0 +1,17 @@
+# Pairs with DivisionEventuallyCompletes. This is what counting refusals towards the watchdog's limit would do (rule 8 of the contract).
+MODULE: RefusalRetiresRequest
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: the leaf gives up its request when the shard root has no room
+PERTURBS: WatchdogRefused
+
+--- FIND
+    /\ refused' = [refused EXCEPT ![l] = TRUE]
+    /\ UNCHANGED <<size, req, run, mark, wVars, drain, turnVars, budget>>
+
+--- REPLACE
+    \* MUTATION: a full shard root is taken for a division that keeps failing
+    /\ req' = [req EXCEPT ![l] = FALSE]
+    /\ UNCHANGED <<size, refused, run, mark, wVars, drain, turnVars, budget>>
+
+--- END

@@ -1,0 +1,12 @@
+# Pairs with RunsCapped. The cap is what bounds how many divisions one serial turn can wait for.
+MODULE: CapIgnored
+TARGET: RunsCapped
+CLASS: Invariant
+SUMMARY: the shard root registers a run above its cap
+BOUNDS: LeafCount = 2, WriterCount = 1
+
+--- FIND
+(~TurnActive /\ Room)
+--- REPLACE
+(~TurnActive) \* MUTATION: no cap
+--- END

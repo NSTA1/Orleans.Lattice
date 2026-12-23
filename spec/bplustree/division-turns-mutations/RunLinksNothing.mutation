@@ -1,0 +1,15 @@
+# Pairs with CompletedDivisionNeverParked. The next yield then parks it with the division still unlinked.
+MODULE: RunLinksNothing
+TARGET: CompletedDivisionNeverParked
+CLASS: Invariant
+SUMMARY: a run goes on without its division having been linked
+PERTURBS: RunLinks
+
+--- FIND
+    /\ run' = [run EXCEPT ![l] = "between"]
+    /\ mark' = [mark EXCEPT ![l] = IF first THEN "none" ELSE @]
+--- REPLACE
+    /\ run' = [run EXCEPT ![l] = "between"]
+    \* MUTATION: the division stays unlinked
+    /\ mark' = mark
+--- END

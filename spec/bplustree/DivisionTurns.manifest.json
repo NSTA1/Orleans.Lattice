@@ -1,0 +1,21 @@
+{
+  "mutations": "division-turns-mutations",
+  "refinement": "DivisionTurnsRefinement.md",
+  "nonBehaviouralActions": ["Stutter"],
+  "counts": {
+    "invariants": 6,
+    "properties": 5,
+    "actions": 31,
+    "mutations": 37,
+    "behaviourRows": 41,
+    "distinctStates": 76308
+  },
+  "variants": {
+    "TwoLeaves": {
+      "distinctStates": 4673052
+    },
+    "TwoRuns": {
+      "distinctStates": 260544
+    }
+  }
+}

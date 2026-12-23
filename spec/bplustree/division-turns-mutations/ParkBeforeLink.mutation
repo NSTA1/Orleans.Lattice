@@ -1,0 +1,17 @@
+# Pairs with CompletedDivisionNeverParked. A serial turn would then start on a leaf whose sibling no parent routes to.
+MODULE: ParkBeforeLink
+TARGET: CompletedDivisionNeverParked
+CLASS: Invariant
+SUMMARY: a run parks between its division and the link
+PERTURBS: Park
+
+--- FIND
+    /\ run[l] = "between"
+    /\ TurnActive
+
+--- REPLACE
+    \* MUTATION: a run holding an unlinked division may park
+    /\ run[l] \in {"between", "linking"}
+    /\ TurnActive
+
+--- END
