@@ -168,7 +168,9 @@ internal sealed partial class BPlusLeafGrain
             // already split this leaf and removed our overflow's
             // entries to the sibling, leaving Cache.Count back under
             // the threshold; in that case we have nothing to do.
-            if (!IsLeafOverCapacity(maxLeafKeys, maxLeafBytes))
+            // An activation whose projection a rebuild has discarded holds at most what a
+            // drive put back, so it never divides (issue #6994); its successor does.
+            if (_projectionDiscarded || !IsLeafOverCapacity(maxLeafKeys, maxLeafBytes))
             {
                 RecordSplitAttempt(LatticeMetrics.LeafSplitAlreadyUnderCapacity);
                 return null;
@@ -564,6 +566,14 @@ internal sealed partial class BPlusLeafGrain
             if (!HasInterruptedSplit)
             {
                 return HasUnlinkedSplit ? UnlinkedSplitResult() : null;
+            }
+
+            // The rows to move are gone from this activation (issue #6994). The leaf still
+            // declares its whole range, so the caller's own write lands here and is replayed
+            // by the activation that resumes the division.
+            if (_projectionDiscarded)
+            {
+                return null;
             }
 
             var recovered = await CompleteSplitAsync();

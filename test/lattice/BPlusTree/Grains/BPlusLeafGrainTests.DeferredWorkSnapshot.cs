@@ -57,6 +57,7 @@ public partial class BPlusLeafGrainTests
         internal ILeafCursorReporter Reporter { get; } = Substitute.For<ILeafCursorReporter>();
         internal LeafSnapshotBlob? Stored { get; set; }
         internal long MaxLeafBytes { get; init; }
+        internal TimeSpan WaitBudget { get; init; } = LatticeOptions.DefaultLeafReplayBarrierWaitBudget;
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
         internal TimeSpan PersistInterval { get; init; } = TimeSpan.Zero;
 
@@ -170,6 +171,7 @@ public partial class BPlusLeafGrainTests
                     MaterialiserCheckpointEntries = 1_000_000,
                     LeafSnapshotReClassifyEveryNCheckpoints = 1,
                     MaxLeafBytes = MaxLeafBytes,
+                    LeafReplayBarrierWaitBudget = WaitBudget,
                     MaxDurableUnresolvedReplayWork = Cap,
                 },
                 maxLeafKeys: 128,

@@ -58,9 +58,19 @@ internal sealed partial class BPlusLeafGrain
     /// <inheritdoc />
     public async Task<LeafChainLink> RebuildProjectionAndNextSiblingAsync()
     {
-        var link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling };
-        await RebuildProjectionFromWalAsync();
-        return link;
+        await EnterRebuildAfterDivisionAsync();
+        try
+        {
+            // Read under the gate: a division that has just ended gave the leaf a new
+            // successor and a narrower range, and the shard's walk goes on from this link.
+            var link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling };
+            await ResetProjectionHoldingGateAsync();
+            return link;
+        }
+        finally
+        {
+            _splitGate.Release();
+        }
     }
 
     /// <summary>
@@ -69,6 +79,43 @@ internal sealed partial class BPlusLeafGrain
     /// contract. Not a grain call.
     /// </summary>
     internal async Task RebuildProjectionFromWalAsync()
+    {
+        await EnterRebuildAfterDivisionAsync();
+        try
+        {
+            await ResetProjectionHoldingGateAsync();
+        }
+        finally
+        {
+            _splitGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Takes the split gate for a rebuild (issue #6994). A division reads the rows it moves
+    /// from the cache only after several calls to other grains. A rebuild that emptied the
+    /// cache meanwhile left it none to move: it gave the sibling a read position above them
+    /// and narrowed this leaf, and the rows were in neither.
+    /// </summary>
+    /// <remarks>
+    /// The wait closes no circle. Under the gate a division calls only its sibling and the
+    /// leaves to the right, storage, and calls of the shard root that interleave with the
+    /// serial turn the shard's walk holds; a division the root drives is linked after the gate
+    /// is released, and none starts while that turn is active. It is bounded because reads of
+    /// the leaf queue behind this call, and a division stuck on storage may not end. The
+    /// refusal changes nothing, and the tree's own caller retries it.
+    /// </remarks>
+    private async Task EnterRebuildAfterDivisionAsync()
+    {
+        var budget = (await GetOptionsAsync()).LeafReplayBarrierWaitBudget;
+        if (!await _splitGate.WaitAsync(budget).ConfigureAwait(true))
+        {
+            throw CreatePointReplayTimeoutRefusal(new TimeoutException(
+                $"The projection rebuild of leaf '{context.GrainId}' of tree '{state.State.TreeId}' waited longer than {budget} (LeafReplayBarrierWaitBudget) for a division of the leaf to end."));
+        }
+    }
+
+    private async Task ResetProjectionHoldingGateAsync()
     {
         // Step 0 - an unreadable snapshot is discarded, accepting the loss
         // (issue #4450). Every activation fails its replay closed on a snapshot
