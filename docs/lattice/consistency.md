@@ -384,6 +384,14 @@ and may delete more of it later: what it had already logged is applied to the
 rest of the range when a leaf next recovers. Repeat the call to finish it. A
 write newer than the failed call is never removed.
 
+A key **written again after a range delete** keeps that write, also when a
+reshard to fewer shards is folding the key's shard into another one at the time
+([#6976](https://github.com/NSTA1/Orleans.Lattice/issues/6976)). One narrow case
+remains. During such a fold, a single-key delete is still on its way to the other
+shard when the range delete walks it, and the silo that takes the later write has
+a clock behind the one that stamped the range delete. The later write can then
+sort below the range delete, and the key stays deleted.
+
 For a range delete that must be **resumable or crash-safe across a process
 restart**, use `OpenDeleteRangeCursorAsync`; see
 [Durable Cursors](durable-cursors.md).

@@ -880,11 +880,12 @@ internal sealed class TreeShardConsolidationGrain(
         // took them away, come back into view when it reclaims them. The drain
         // superseded every one the donor still holds; one the donor reaped would
         // otherwise be resurrected (issue #5130).
-        await TombstoneRowsTheDonorReapedAsync();
+        var rangeDeleted = await TombstoneRowsTheDonorReapedAsync();
 
         // Lift the survivor's seal only now that its copy is authoritative.
         var survivor = await GetSurvivorAsync();
         await survivor.ReclaimSlotsAsync(slots, vsc);
+        await RestoreRowsWrittenAfterARangeDeleteAsync(rangeDeleted);
 
         // Apply this fold's slot diff inside a single registry call so
         // concurrent topology changes compose: ReassignSlotsAsync re-reads the
@@ -942,37 +943,43 @@ internal sealed class TreeShardConsolidationGrain(
     /// seal admits. Runs inside the freeze, over a donor that can no longer
     /// change, and is idempotent: a re-run finds the tombstones and skips them.
     /// </para>
+    /// Returns, from the same walk, the stamp of every other tombstone the survivor holds for
+    /// a folding slot that no import brought: see
+    /// <see cref="RestoreRowsWrittenAfterARangeDeleteAsync"/>.
     /// </summary>
-    private async Task TombstoneRowsTheDonorReapedAsync()
+    private async Task<Dictionary<string, HybridLogicalClock>> TombstoneRowsTheDonorReapedAsync()
     {
         var slots = DonorSlots;
         var vsc = VirtualShardCount;
         var atomicWalk = new AtomicLeafWalk(nameof(TombstoneRowsTheDonorReapedAsync));
         var leavesVisited = 0;
+        var ownTombstones = new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
         try
         {
             var survivor = await GetSurvivorAsync();
             var candidates = new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
             leavesVisited += await WalkSlotRowsAsync(survivor, slots, vsc, page =>
             {
-                if (page.Delta.MovedAwayVsc != vsc || page.Delta.MovedAwaySlots is not { Length: > 0 } sealedSlots)
-                    return;
                 foreach (var (key, row) in page.Delta.Entries)
                 {
-                    if (row.IsTombstone) continue;
-                    if (Array.BinarySearch(sealedSlots, ShardMap.GetVirtualSlot(key, vsc)) < 0) continue;
-                    candidates[key] = row.Timestamp;
+                    if (!row.IsTombstone && IsSealed(page.Delta, key, vsc))
+                        candidates[key] = row.Timestamp;
+                    else if (IsOwnTombstone(page.Delta, key, row, vsc))
+                        ownTombstones[key] = row.Timestamp;
                 }
+
+                return Task.CompletedTask;
             });
-            if (candidates.Count == 0) return;
+            if (candidates.Count == 0) return ownTombstones;
 
             var donor = await GetDonorAsync();
             var held = new HashSet<string>(StringComparer.Ordinal);
             leavesVisited += await WalkSlotRowsAsync(donor, slots, vsc, page =>
             {
                 foreach (var key in page.Delta.Entries.Keys) held.Add(key);
+                return Task.CompletedTask;
             });
-            leavesVisited += await WalkPreparedKeysAsync(donor, slots, vsc, held);
+            leavesVisited += await WalkPreparesAsync(donor, slots, vsc, prepare => held.Add(prepare.Key));
 
             var batchSize = Options.ConsolidationDrainBatchSize;
             if (batchSize <= 0) batchSize = LatticeOptions.DefaultConsolidationDrainBatchSize;
@@ -999,12 +1006,133 @@ internal sealed class TreeShardConsolidationGrain(
                     "Consolidation {OperationId} on tree {TreeId} tombstoned {Count} key(s) shard {Survivor} still held from before a split but shard {Donor} had deleted and reaped.",
                     state.State.OperationId, TreeId, tombstoned, state.State.SurvivorShardIndex, state.State.DonorShardIndex);
             }
+
+            return ownTombstones;
         }
         finally
         {
             atomicWalk.RecordLeavesVisited(leavesVisited);
             atomicWalk.ReportIfSlow(Logger, Context.GrainId);
         }
+    }
+
+    private static bool IsSealed(StateDelta leaf, string key, int vsc) =>
+        leaf.MovedAwayVsc == vsc
+        && leaf.MovedAwaySlots is { Length: > 0 } slots
+        && Array.BinarySearch(slots, ShardMap.GetVirtualSlot(key, vsc)) >= 0;
+
+    /// <summary>Whether the survivor refuses to replace <paramref name="row"/> by an import.</summary>
+    private static bool IsOwnTombstone(StateDelta leaf, string key, in LwwValue<byte[]> row, int vsc) =>
+        row.IsTombstone && !row.IsMigrated && !IsSealed(leaf, key, vsc);
+
+    /// <summary>
+    /// Gives the survivor back every row that a client wrote on the donor after a range delete
+    /// had tombstoned the survivor's copy of it.
+    /// <para>
+    /// Both shards of a fold are in the map, so a range delete walks both, and tombstones the
+    /// rows the drain has already copied to the survivor. Such a tombstone is not marked as an
+    /// import. The survivor takes it for a commit of the slot's new owner and refuses every
+    /// later import of the key whatever its stamp, so a key written again on the donor, and
+    /// acknowledged, would read as deleted once the map flips and be gone with the donor.
+    /// </para>
+    /// <para>
+    /// The frozen donor is the authority for the folding slots, so each of its live rows that is
+    /// newer than the survivor's tombstone is merged once more, by last-writer-wins and as
+    /// maintenance, because the write itself has been published. A range delete issued after
+    /// such a write is stamped above it, so its tombstone wins whether it arrives before this
+    /// merge or after it. The tombstones were read inside the freeze: one that arrives later
+    /// belongs to a delete no write on the donor can have followed. Idempotent.
+    /// </para>
+    /// </summary>
+    private async Task RestoreRowsWrittenAfterARangeDeleteAsync(Dictionary<string, HybridLogicalClock> tombstones)
+    {
+        if (tombstones.Count == 0) return;
+
+        var slots = DonorSlots;
+        var vsc = VirtualShardCount;
+        var atomicWalk = new AtomicLeafWalk(nameof(RestoreRowsWrittenAfterARangeDeleteAsync));
+        var leavesVisited = 0;
+        try
+        {
+            var donor = await GetDonorAsync();
+            var survivor = await GetSurvivorAsync();
+            leavesVisited += await ForgetTombstonesOfACommittedSagaAsync(donor, survivor, tombstones);
+
+            var batchSize = Options.ConsolidationDrainBatchSize;
+            if (batchSize <= 0) batchSize = LatticeOptions.DefaultConsolidationDrainBatchSize;
+            var batch = new Dictionary<string, LwwValue<byte[]>>(Math.Min(batchSize, tombstones.Count), StringComparer.Ordinal);
+            var restored = 0;
+            leavesVisited += await WalkSlotRowsAsync(donor, slots, vsc, async page =>
+            {
+                foreach (var (key, row) in page.Delta.Entries)
+                {
+                    if (row.IsTombstone || !tombstones.TryGetValue(key, out var deleted) || row.Timestamp <= deleted)
+                        continue;
+                    batch[key] = row with { IsMigrated = true };
+                    if (batch.Count >= batchSize) await FlushAsync();
+                }
+            });
+            await FlushAsync();
+
+            if (restored > 0)
+            {
+                Logger.LogInformation(
+                    "Consolidation {OperationId} on tree {TreeId} restored {Count} key(s) on shard {Survivor} that were written on shard {Donor} after a range delete.",
+                    state.State.OperationId, TreeId, restored, state.State.SurvivorShardIndex, state.State.DonorShardIndex);
+            }
+
+            async Task FlushAsync()
+            {
+                if (batch.Count == 0) return;
+                using (LatticeMaintenanceContext.BeginScope())
+                {
+                    await survivor.MergeManyAsync(batch, isCrossShardMigration: false);
+                }
+
+                restored += batch.Count;
+                batch.Clear();
+            }
+        }
+        finally
+        {
+            atomicWalk.RecordLeavesVisited(leavesVisited);
+            atomicWalk.ReportIfSlow(Logger, Context.GrainId);
+        }
+    }
+
+    /// <summary>
+    /// Takes out of <paramref name="tombstones"/> each key a committed saga deleted on the
+    /// survivor while its terminal has not reached the donor yet, and returns the number of
+    /// leaves visited. The donor's row for such a key is the value from before the saga, and its
+    /// stamp says nothing: the terminal was stamped by the survivor's clock. A prepare the
+    /// survivor still holds has had no terminal there, and one the donor's row supersedes no
+    /// longer decides the key.
+    /// </summary>
+    private async Task<int> ForgetTombstonesOfACommittedSagaAsync(
+        IShardRootGrain donor, IShardRootGrain survivor, Dictionary<string, HybridLogicalClock> tombstones)
+    {
+        var slots = DonorSlots;
+        var vsc = VirtualShardCount;
+        var undelivered = new HashSet<(string Key, Guid Saga)>();
+        var visited = await WalkPreparesAsync(donor, slots, vsc, prepare =>
+        {
+            if (!prepare.SupersededByRow && tombstones.ContainsKey(prepare.Key))
+                undelivered.Add((prepare.Key, prepare.TransactionId));
+        });
+        if (undelivered.Count == 0) return visited;
+
+        visited += await WalkPreparesAsync(
+            survivor, slots, vsc, prepare => undelivered.Remove((prepare.Key, prepare.TransactionId)));
+        if (undelivered.Count == 0) return visited;
+
+        var outcomes = await TxRegistryFanOut.GetStatusManyAsync(
+            grainFactory, await GetPhysicalTreeIdAsync(), [.. undelivered.Select(static entry => entry.Saga).Distinct()]);
+        foreach (var (key, saga) in undelivered)
+        {
+            if (outcomes.GetValueOrDefault(saga) == TxStatus.Committed) tombstones.Remove(key);
+        }
+
+        return visited;
     }
 
     /// <summary>
@@ -1024,7 +1152,7 @@ internal sealed class TreeShardConsolidationGrain(
     /// must therefore be idempotent.
     /// </summary>
     private async Task<int> WalkSlotRowsAsync(
-        IShardRootGrain shard, int[] slots, int vsc, Action<LeafDeltaPage> visit)
+        IShardRootGrain shard, int[] slots, int vsc, Func<LeafDeltaPage, Task> visit)
     {
         const int maxAttempts = 5;
         for (var attempt = 1; ; attempt++)
@@ -1035,7 +1163,7 @@ internal sealed class TreeShardConsolidationGrain(
                 while (walk.HasLeaf)
                 {
                     var page = await walk.CurrentLeaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, vsc);
-                    visit(page);
+                    await visit(page);
                     if (!await walk.MoveNextAsync(page.Link)) break;
                 }
 
@@ -1048,11 +1176,11 @@ internal sealed class TreeShardConsolidationGrain(
     }
 
     /// <summary>
-    /// Adds to <paramref name="keys"/> every key of <paramref name="slots"/>
-    /// that holds a prepared bucket on <paramref name="shard"/>, and returns the
-    /// number of leaves visited.
+    /// Visits every prepared mutation <paramref name="shard"/> holds for a key of
+    /// <paramref name="slots"/>, and returns the number of leaves visited. The
+    /// visitor must be idempotent, as for <see cref="WalkSlotRowsAsync"/>.
     /// </summary>
-    private async Task<int> WalkPreparedKeysAsync(IShardRootGrain shard, int[] slots, int vsc, HashSet<string> keys)
+    private async Task<int> WalkPreparesAsync(IShardRootGrain shard, int[] slots, int vsc, Action<PendingMutationSnapshot> visit)
     {
         const int maxAttempts = 5;
         for (var attempt = 1; ; attempt++)
@@ -1066,7 +1194,7 @@ internal sealed class TreeShardConsolidationGrain(
                     var page = await grainFactory.GetGrain<IBPlusLeafGrain>(leafId.Value)
                         .GetPendingMutationsForSlotsAndNextSiblingAsync(slots, vsc);
                     visited++;
-                    foreach (var mutation in page.Mutations) keys.Add(mutation.Key);
+                    foreach (var mutation in page.Mutations) visit(mutation);
                     leafId = page.NextSibling;
                 }
 
