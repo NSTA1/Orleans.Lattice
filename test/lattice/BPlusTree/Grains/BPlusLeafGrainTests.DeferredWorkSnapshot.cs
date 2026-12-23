@@ -31,9 +31,20 @@ public partial class BPlusLeafGrainTests
     {
         private static readonly ServiceProvider Serialization = new ServiceCollection().AddSerializer().BuildServiceProvider();
 
-        private readonly Guid _key = Guid.NewGuid();
+        private readonly Guid _key;
         private LeafNodeState _row = new() { TreeId = MaterialiserTreeId };
         private int _activation;
+
+        internal DeferredWorkLeaf(LiveAdvanceRig? cuts = null)
+        {
+            Cuts = cuts;
+            _key = cuts?.LeafId ?? Guid.NewGuid();
+            if (cuts is not null)
+                _row.ShardIndex = 0;
+        }
+
+        /// <summary>When set, an activation can take the log's consistent cut, and its replay reads a record at a time.</summary>
+        internal LiveAdvanceRig? Cuts { get; }
 
         internal int MaxConcurrentReplays { get; init; } = LatticeOptions.DefaultWalMaterialiserMaxConcurrentReplays;
 
@@ -128,12 +139,14 @@ public partial class BPlusLeafGrainTests
             factory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(store);
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(Sibling);
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(Sibling);
+            Cuts?.Configure(factory);
             for (var p = 0; p < Wal.Length; p++)
                 factory.GetGrain<ILeafReplayCoordinatorGrain>($"{MaterialiserTreeId}/{p}").Returns(Wal[p].Coordinator);
 
             var services = new ServiceCollection();
             services.AddSingleton(Substitute.For<ICommitLogReader>());
             services.AddSingleton(Substitute.For<ILeafCursorReporter>());
+            Cuts?.Register(services);
             if (WritesLog)
                 services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets));
             if (MergeMode is { } mode)
@@ -147,6 +160,7 @@ public partial class BPlusLeafGrainTests
                 {
                     WalPartitions = DeferredWorkPartitions,
                     WalMaterialiserMaxConcurrentReplays = MaxConcurrentReplays,
+                    WalReplaySliceBudget = Cuts is null ? LatticeOptions.DefaultWalReplaySliceBudget : 1,
                     MaterialiserCheckpointInterval = PersistInterval,
                     MaterialiserCheckpointEntries = 1_000_000,
                     LeafSnapshotReClassifyEveryNCheckpoints = 1,
