@@ -4440,7 +4440,12 @@ internal sealed partial class BPlusLeafGrain
             // INTO the tree being replayed - the call the #2082 note describes as
             // most likely to fault on exactly the saturated tree where declining
             // costs the most.
-            if (Cache.Count > 0 && !await AnyPartitionWalPrefixTrimmedAsync(cancellationToken))
+            //
+            // Nor is it a cache to preserve unless it was complete once, or is a cold rebuild's
+            // partial remains, which replay from the start again (issue #6985).
+            if (Cache.Count > 0
+                && (_cacheAnchored || _coldRebuildPending)
+                && !await AnyPartitionWalPrefixTrimmedAsync(cancellationToken))
             {
                 return false;
             }
@@ -4499,6 +4504,7 @@ internal sealed partial class BPlusLeafGrain
         // are segmented. An ordinary leaf's path is unchanged byte for byte.
         if (!attached && blob.IsSegmented())
         {
+            _cacheAnchored = false;
             Cache.Clear();
             var segmentGrain = grainFactory.GetGrain<ILeafSnapshotStorageGrain>(leafKey);
             long foldedRows = 0;
@@ -4670,6 +4676,10 @@ internal sealed partial class BPlusLeafGrain
                 _snapshotCoverageDeficitAtActivation = true;
             }
             SetPersistedCheckpointForPartition(p, covered);
+
+            // An advance not yet persisted describes the cache just replaced, and the replay
+            // would resume above it (issue #6985).
+            _pendingCheckpointOffsetsByPartition?.Remove(p);
         }
 
         // Invalidate the digest so EnsureProjectionHashInitialized's

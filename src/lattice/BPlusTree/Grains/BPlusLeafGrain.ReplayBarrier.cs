@@ -234,6 +234,14 @@ internal sealed partial class BPlusLeafGrain
     private bool _cacheUnanchored;
 
     /// <summary>
+    /// Whether this activation's cache has ever been complete: loaded from a snapshot, or
+    /// rebuilt in full. Unlike <see cref="_cacheUnanchored"/> it survives a re-armed replay.
+    /// Only a cache that was complete may be kept in place of a snapshot (issue #6985): rows
+    /// alone do not prove it, since a partial replay leaves some too.
+    /// </summary>
+    private bool _cacheAnchored;
+
+    /// <summary>
     /// <see langword="true"/> from the moment this activation's replay chooses a
     /// cold rebuild until that rebuild converges (issue #4467). A cold rebuild that
     /// faults part-way leaves a partial cache behind, and a non-empty cache would
@@ -844,6 +852,56 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Waits, for at most <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/>, until the
+    /// leaf has opened, so a starvation drive never replays beside the activation's own replay
+    /// (issue #6985). A drive that did filled the empty cache while the snapshot was loading;
+    /// the leaf then kept those rows in place of the snapshot and lost every row only the
+    /// snapshot held.
+    /// </summary>
+    /// <remarks>
+    /// Starts the replay again if it has failed, as a data operation does, so a leaf without
+    /// traffic is not left closed. A leaf that does not open is reported as refused admission,
+    /// which the WAL GC's sweep retries without charging the leaf; its pin still holds the log.
+    /// </remarks>
+    /// <returns>The verdict to return instead of driving, or <see langword="null"/> when the leaf is open.</returns>
+    private async Task<LeafStarvationDriveOutcome?> AwaitOpenBeforeDriveAsync(LatticeOptions options)
+    {
+        if (_replayBarrierRetired)
+            return LeafStarvationDriveOutcome.AdmissionRefused;
+
+        // Never armed: a directly constructed grain (see _replayBarrierArmed).
+        if (_replayBarrierSatisfied || !_replayBarrierArmed)
+            return null;
+
+        EnsureReplayStarted();
+        if (_replayBarrier is { } barrier)
+        {
+            try
+            {
+                await barrier.WaitAsync(options.LeafReplayBarrierWaitBudget);
+            }
+            catch (TimeoutException) when (!barrier.IsCompleted)
+            {
+                return LeafStarvationDriveOutcome.AdmissionRefused;
+            }
+            catch (Exception ex)
+            {
+                if (ReferenceEquals(_replayBarrier, barrier))
+                    _replayBarrier = null;
+
+                if (ex is LeafProjectionStaleException)
+                    throw;
+
+                return IsReadMemoryPressure(ex) ? LeafStarvationDriveOutcome.MemoryRefused
+                    : ex is ReplaySliceReadDeadlineExceededException ? LeafStarvationDriveOutcome.TimedOut
+                    : LeafStarvationDriveOutcome.AdmissionRefused;
+            }
+        }
+
+        return _replayBarrierSatisfied ? null : LeafStarvationDriveOutcome.AdmissionRefused;
+    }
+
+    /// <summary>
     /// Adds one to the replay-barrier outcome counter, never throwing: this runs on
     /// the terminal path of a background task, where an incidental failure in the
     /// observation would replace the fault the caller needs to see.
@@ -880,6 +938,7 @@ internal sealed partial class BPlusLeafGrain
 
         // The state any cold rebuild was re-reading has been discarded, so its
         // progress claims nothing about the cache any more (issue #4451).
+        _cacheAnchored = false;
         _coldRebuildPending = false;
         _coldRebuildEntryCheckpoints = null;
         _coldReplayFrontierByPartition = null;

@@ -3691,6 +3691,21 @@ internal sealed partial class BPlusLeafGrain
             throw new LeafProjectionStaleException(latch.Fault.Message, latch.Fault);
         }
 
+        // Issue #6985: only an open leaf is driven. Until the activation's replay has loaded
+        // the snapshot, a replay beside it would fill the cache the snapshot belongs in.
+        try
+        {
+            if (await AwaitOpenBeforeDriveAsync(options) is { } refused)
+            {
+                return refused;
+            }
+        }
+        catch (LeafProjectionStaleException ex)
+        {
+            await LatchProjectionStaleDriveAsync(partitionCount, ex);
+            throw;
+        }
+
         // The check-and-set is only safe because it is adjacent - see the
         // remarks on _starvationDriveInFlight. The resolve above introduced an
         // await into a method that previously had none before this point, so the
@@ -4397,6 +4412,9 @@ internal sealed partial class BPlusLeafGrain
         // published.
         BumpLocalRevision();
 
+        // Always empty in a silo; a directly constructed grain may have been filled already.
+        _cacheAnchored = Cache.Count > 0;
+
         // Deliberately NOT passing the activation's own cancellation token down.
         // Orleans may dispose that token once the activation completes - which is
         // after provenance setup - whereas replay outlives this call and is bounded
@@ -4591,7 +4609,7 @@ internal sealed partial class BPlusLeafGrain
             // cache holds what the rebuild had re-read, not every row through the
             // persisted checkpoint, so the retry must stay cold.
             var replayStart = LeafReplayStartPolicy.Decide(
-                rehydratedFromSnapshot, Cache.Count == 0 || _coldRebuildPending, _snapshotLoadFailedThisAttempt);
+                rehydratedFromSnapshot, Cache.Count == 0 || _coldRebuildPending || !_cacheAnchored, _snapshotLoadFailedThisAttempt);
             if (replayStart == LeafReplayStartPolicy.Start.FailClosed)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -4619,6 +4637,7 @@ internal sealed partial class BPlusLeafGrain
                 _coldRebuildEntryCheckpoints = SnapshotPersistedCheckpoints();
             _coldRebuildPending = replayStart == LeafReplayStartPolicy.Start.Cold;
             _cacheUnanchored = _coldRebuildPending;
+            _cacheAnchored = !_coldRebuildPending;
 
             // Issue #6166: a warm activation takes its sweep and first cut before it queues,
             // so its permit covers only reads. See PrepareWarmActivationReplayAsync.
@@ -4727,6 +4746,7 @@ internal sealed partial class BPlusLeafGrain
             _coldRebuildPending = false;
             _coldRebuildEntryCheckpoints = null;
             _cacheUnanchored = false;
+            _cacheAnchored = true;
 
             // The reset half of the cold-replay-loop streak (issue #2280). This
             // site is the exact complement of the catch below: the guarded

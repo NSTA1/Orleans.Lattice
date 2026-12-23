@@ -1492,6 +1492,8 @@ A caller-side timeout does not help and is not what this option is. The sweep's 
 
 This option can be changed freely at any time. A drive reads the budget from its leaf's resolved options, which a leaf resolves when it activates, so a new value reaches each leaf on its next activation.
 
+A drive first waits for the leaf to open, for at most [`LeafReplayBarrierWaitBudget`](#leafreplaybarrierwaitbudget), before it takes a permit. A leaf that has not opened by then is not driven: the sweep retries it later, and the leaf keeps holding the log ([#6985](https://github.com/NSTA1/Orleans.Lattice/issues/6985)).
+
 ### `LeafReplayBarrierWaitBudget`
 
 The longest one leaf data operation waits for its activation's WAL replay barrier before it fails (default: 15 seconds). A point read or write fails with a `TimeoutException`; a range read fails with a retryable `LatticeSaturatedException` (`LatticeSaturationSource.ReplayPermitAdmission`), often without waiting at all (see below).

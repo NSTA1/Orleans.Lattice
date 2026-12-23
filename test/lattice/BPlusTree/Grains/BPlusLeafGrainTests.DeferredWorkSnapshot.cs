@@ -35,6 +35,10 @@ public partial class BPlusLeafGrainTests
         private LeafNodeState _row = new() { TreeId = MaterialiserTreeId };
         private int _activation;
 
+        internal int MaxConcurrentReplays { get; init; } = LatticeOptions.DefaultWalMaterialiserMaxConcurrentReplays;
+
+        /// <summary>While set, a load of the snapshot waits for it, and fails if it does.</summary>
+        internal TaskCompletionSource? HoldLoad { get; set; }
         internal GrowingWal[] Wal { get; } = [new(), new()];
         internal FakePersistentState<LeafNodeState> State { get; private set; } = null!;
         internal BPlusLeafGrain Grain { get; private set; } = null!;
@@ -102,11 +106,13 @@ public partial class BPlusLeafGrainTests
             };
 
             var store = Substitute.For<ILeafSnapshotStorageGrain>();
-            store.LoadAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+            store.LoadAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
             {
+                if (HoldLoad is { } hold)
+                    await hold.Task;
                 var blob = Stored is null ? null : Copy(Stored);
                 if (blob is not null) blob.StoreKeepsUnappliedReplayRecords = !StoreIsOlder;
-                return Task.FromResult(blob);
+                return blob;
             });
             store.SaveAsync(Arg.Any<LeafSnapshotBlob>(), Arg.Any<CancellationToken>()).Returns(call =>
             {
@@ -140,6 +146,7 @@ public partial class BPlusLeafGrainTests
                 baseOptions: new LatticeOptions
                 {
                     WalPartitions = DeferredWorkPartitions,
+                    WalMaterialiserMaxConcurrentReplays = MaxConcurrentReplays,
                     MaterialiserCheckpointInterval = PersistInterval,
                     MaterialiserCheckpointEntries = 1_000_000,
                     LeafSnapshotReClassifyEveryNCheckpoints = 1,
