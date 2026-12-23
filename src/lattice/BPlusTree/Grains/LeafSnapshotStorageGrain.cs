@@ -79,6 +79,81 @@ internal sealed class LeafSnapshotStorageGrain(
     private long stagedFrameBytes;
 
     /// <summary>
+    /// Set by a write of the manifest row that failed: it may have landed all the same, so
+    /// memory no longer says what is stored. The next call reads the row again before it uses it.
+    /// </summary>
+    private bool storedRowUnknown;
+
+    /// <summary>
+    /// The segment runs of manifests whose write failed. Such a write may still land, so their
+    /// generations are never staged into again; the next manifest that is stored retires them.
+    /// </summary>
+    private LeafSnapshotSegmentRange[] unconfirmedRuns = [];
+
+    /// <summary>The highest generation a manifest has named, stored or not.</summary>
+    private int NewestGeneration
+    {
+        get
+        {
+            var newest = state.State.SegmentGeneration;
+            foreach (var run in unconfirmedRuns)
+            {
+                newest = Math.Max(newest, run.Generation);
+            }
+
+            return newest;
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="manifest"/> as the stored row (issue #6999). A failed write leaves the previous
+    /// value in memory. Were the new one left there, a leaf that opened again would take a
+    /// snapshot nobody stored for a durable one, and let the WAL GC trim the only copy of its rows.
+    /// </summary>
+    private async Task WriteManifestAsync(LeafSnapshotBlob manifest)
+    {
+        foreach (var run in unconfirmedRuns)
+        {
+            manifest.PendingSegmentRetirements = Owe(
+                manifest.PendingSegmentRetirements, run.Generation, run.Start, run.Count, manifest);
+        }
+
+        var previous = state.State;
+        state.State = manifest;
+        try
+        {
+            await state.WriteStateAsync().ConfigureAwait(true);
+        }
+        catch
+        {
+            state.State = previous;
+            storedRowUnknown = true;
+            if (manifest.SegmentCount > 0)
+            {
+                unconfirmedRuns = [.. unconfirmedRuns, new LeafSnapshotSegmentRange(manifest.SegmentGeneration, 0, manifest.SegmentCount)];
+            }
+
+            throw;
+        }
+
+        unconfirmedRuns = [];
+    }
+
+    /// <summary>
+    /// Reads the row again if a failed write has left it unknown, and otherwise costs nothing.
+    /// It also refreshes the ETag. While the read fails, so does every call: a leaf takes that
+    /// for a snapshot it could not load, not for one that does not exist.
+    /// </summary>
+    private Task EnsureStoredRowKnownAsync() => storedRowUnknown ? ReloadStoredRowAsync() : Task.CompletedTask;
+
+    private async Task ReloadStoredRowAsync()
+    {
+        await state.ReadStateAsync().ConfigureAwait(true);
+        unconfirmedRuns = [.. unconfirmedRuns.Where(run => run.Generation > state.State.SegmentGeneration)];
+        storedRowUnknown = false;
+    }
+
+    /// <summary>
     /// Segment window in bytes, clamped to
     /// <see cref="LatticeOptions.MinimumLeafSnapshotSegmentBytes"/>.
     /// <para>
@@ -218,6 +293,7 @@ internal sealed class LeafSnapshotStorageGrain(
             return LeafSnapshotSaveOutcome.Declined;
         }
 
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
         var previousSegmentCount = state.State.SegmentCount;
         var merged = MergeMonotone(state.State, blob);
 
@@ -271,14 +347,13 @@ internal sealed class LeafSnapshotStorageGrain(
         {
             merged.SegmentCount = 0;
             merged.SegmentFrameBytes = 0;
-            merged.SegmentGeneration = previousGeneration;
+            merged.SegmentGeneration = NewestGeneration;
 
             // The superseded segments are recorded as owed in the same write that
             // stops referencing them (issue #4383), so a retirement that fails or
             // never runs is finished later rather than stranded for good.
             merged.PendingSegmentRetirements = Owe(owed, previousGeneration, 0, previousSegmentCount, merged);
-            state.State = merged;
-            await state.WriteStateAsync().ConfigureAwait(true);
+            await WriteManifestAsync(merged).ConfigureAwait(true);
             await RetirePendingAsync(cancellationToken).ConfigureAwait(true);
             return;
         }
@@ -287,7 +362,7 @@ internal sealed class LeafSnapshotStorageGrain(
         // references is touched before the new manifest commits. Writing into
         // the live generation would leave a torn capture's manifest pointing at
         // a mixture of rewritten and untouched segments.
-        var generation = previousGeneration + 1;
+        var generation = NewestGeneration + 1;
         var runs = PlanSegments(merged, window);
         long totalFrameBytes = 0;
         for (var i = 0; i < runs.Count; i++)
@@ -306,8 +381,7 @@ internal sealed class LeafSnapshotStorageGrain(
         merged.SegmentFrameBytes = totalFrameBytes;
         merged.SegmentGeneration = generation;
         merged.PendingSegmentRetirements = Owe(owed, previousGeneration, 0, previousSegmentCount, merged);
-        state.State = merged;
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await WriteManifestAsync(merged).ConfigureAwait(true);
 
         // Retire the whole previous generation only now the new manifest has
         // committed: until this write landed, the old manifest was still the
@@ -520,6 +594,7 @@ internal sealed class LeafSnapshotStorageGrain(
     public async Task<byte[]?> LoadSegmentFrameAsync(int index, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
 
         if (!CanSegment || index < 0 || index >= state.State.SegmentCount)
         {
@@ -535,6 +610,7 @@ internal sealed class LeafSnapshotStorageGrain(
     public async Task BeginStagedSnapshotAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
 
         if (stagingGeneration < 0)
         {
@@ -579,6 +655,7 @@ internal sealed class LeafSnapshotStorageGrain(
             throw new ArgumentOutOfRangeException(nameof(rowCount), rowCount, "A staged segment frame must encode at least one row.");
         }
 
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
         if (!CanSegment)
         {
             throw new InvalidOperationException(
@@ -589,7 +666,7 @@ internal sealed class LeafSnapshotStorageGrain(
         {
             // One generation above the live manifest's, so every address this
             // capture writes is one the live manifest does not reference.
-            stagingGeneration = state.State.SegmentGeneration + 1;
+            stagingGeneration = NewestGeneration + 1;
             stagedSegmentCount = 0;
             stagedFrameBytes = 0;
         }
@@ -619,6 +696,7 @@ internal sealed class LeafSnapshotStorageGrain(
     {
         ArgumentNullException.ThrowIfNull(manifest);
         cancellationToken.ThrowIfCancellationRequested();
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
 
         if (stagingGeneration < 0 || stagedSegmentCount == 0)
         {
@@ -682,8 +760,7 @@ internal sealed class LeafSnapshotStorageGrain(
 
         // Manifest last: until this write lands the previous snapshot is still
         // the authoritative one, and the frames backing it are untouched.
-        state.State = manifest;
-        await state.WriteStateAsync().ConfigureAwait(true);
+        await WriteManifestAsync(manifest).ConfigureAwait(true);
 
         await RetirePendingAsync(cancellationToken).ConfigureAwait(true);
         return true;
@@ -926,9 +1003,10 @@ internal sealed class LeafSnapshotStorageGrain(
     }
 
     /// <inheritdoc />
-    public Task<LeafSnapshotBlob?> LoadAsync(CancellationToken cancellationToken)
+    public async Task<LeafSnapshotBlob?> LoadAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
 
         // A null (or legacy -1) SnapshotOffset is the "nothing captured" reading,
         // but the scalar only describes partition 0.
@@ -951,21 +1029,22 @@ internal sealed class LeafSnapshotStorageGrain(
         // GetSnapshotByteSizeAsync back-fills SnapshotBytes on it below.
         if (!HasUsableSnapshot(state.State))
         {
-            return Task.FromResult<LeafSnapshotBlob?>(null);
+            return null;
         }
 
         state.State.StoreKeepsUnappliedReplayRecords = true;
-        return Task.FromResult<LeafSnapshotBlob?>(state.State);
+        return state.State;
     }
 
     /// <inheritdoc />
-    public Task<long> GetSnapshotByteSizeAsync(CancellationToken cancellationToken)
+    public async Task<long> GetSnapshotByteSizeAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
 
         if (!HasUsableSnapshot(state.State))
         {
-            return Task.FromResult(0L);
+            return 0L;
         }
 
         // O(1) field read for blobs persisted with the precomputed byte
@@ -985,10 +1064,10 @@ internal sealed class LeafSnapshotStorageGrain(
             // call, not a correctness one.
             if (state.State.SnapshotBytes == 0 && state.State.IsSegmented())
             {
-                return Task.FromResult(state.State.SegmentFrameBytes);
+                return state.State.SegmentFrameBytes;
             }
 
-            return Task.FromResult(state.State.SnapshotBytes);
+            return state.State.SnapshotBytes;
         }
 
         // A binary frame carries every length it needs inline, so the total is
@@ -998,7 +1077,7 @@ internal sealed class LeafSnapshotStorageGrain(
             && LeafSnapshotCodec.TryComputeStateBytes(frame, out var framedBytes))
         {
             state.State.SnapshotBytes = framedBytes;
-            return Task.FromResult(framedBytes);
+            return framedBytes;
         }
 
         long bytes = 0;
@@ -1008,16 +1087,18 @@ internal sealed class LeafSnapshotStorageGrain(
                 + (row.Value.IsTombstone ? 0 : (row.Value.Value?.Length ?? 0));
         }
         state.State.SnapshotBytes = bytes;
-        return Task.FromResult(bytes);
+        return bytes;
     }
 
     /// <inheritdoc />
     public async Task ClearAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
 
         var manifest = state.State;
         var liveGeneration = manifest.SegmentGeneration;
+        var newestGeneration = NewestGeneration;
         var liveCount = manifest.SegmentCount;
         var owed = manifest.PendingSegmentRetirements;
 
@@ -1052,15 +1133,14 @@ internal sealed class LeafSnapshotStorageGrain(
             // snapshot reporting coverage it cannot reproduce. The tombstone
             // claims nothing, so a load reads it as absent, and it still names
             // every row a retry has to finish.
-            state.State = new LeafSnapshotBlob
+            await WriteManifestAsync(new LeafSnapshotBlob
             {
-                SegmentGeneration = liveGeneration,
+                SegmentGeneration = newestGeneration,
                 PendingSegmentRetirements = Owe(owed, liveGeneration, 0, liveCount, new LeafSnapshotBlob
                 {
-                    SegmentGeneration = liveGeneration,
+                    SegmentGeneration = newestGeneration,
                 }),
-            };
-            await state.WriteStateAsync().ConfigureAwait(true);
+            }).ConfigureAwait(true);
         }
 
         var cleared = await RetirePendingAsync(cancellationToken).ConfigureAwait(true);
@@ -1081,7 +1161,10 @@ internal sealed class LeafSnapshotStorageGrain(
                 cleared &= await ProbeAndClearAsync(liveGeneration, liveCount, cancellationToken).ConfigureAwait(true);
             }
 
-            cleared &= await ProbeAndClearAsync(liveGeneration + 1, 0, cancellationToken).ConfigureAwait(true);
+            for (var generation = liveGeneration + 1; generation <= newestGeneration + 1; generation++)
+            {
+                cleared &= await ProbeAndClearAsync(generation, 0, cancellationToken).ConfigureAwait(true);
+            }
         }
 
         if (!cleared)
@@ -1097,7 +1180,15 @@ internal sealed class LeafSnapshotStorageGrain(
         // record of what is left to delete.
         if (state.RecordExists || HasCapturedPrefix(state.State))
         {
-            await state.ClearStateAsync().ConfigureAwait(true);
+            try
+            {
+                await state.ClearStateAsync().ConfigureAwait(true);
+            }
+            catch
+            {
+                storedRowUnknown = true;
+                throw;
+            }
         }
 
         // After ClearStateAsync the in-memory state is reset by the
@@ -1105,6 +1196,7 @@ internal sealed class LeafSnapshotStorageGrain(
         // null contract holds without relying on the provider's
         // post-clear state shape.
         state.State = new LeafSnapshotBlob();
+        unconfirmedRuns = [];
     }
 
     /// <summary>
