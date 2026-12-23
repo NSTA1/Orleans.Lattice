@@ -113,6 +113,17 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Sets this leaf's upper bound and moves the same-silo revision (issue #6977). A
+    /// cache answers a miss below the bound it was last given, so it must ask again when
+    /// the bound changes, whether or not a row did.
+    /// </summary>
+    private void SetHighKeyExclusive(string? highKeyExclusive)
+    {
+        state.State.HighKeyExclusive = highKeyExclusive;
+        BumpLocalRevision();
+    }
+
+    /// <summary>
     /// Lazily assigns this activation's <see cref="_deliveryEpoch"/>.
     /// Done on first use rather than from a primary-constructor body
     /// because partial-class primary constructors cannot run extra
@@ -226,6 +237,7 @@ internal sealed partial class BPlusLeafGrain
                 Entries = snapshot,
                 Version = state.State.Version.Clone(),
                 SplitKey = state.State.SplitKey,
+                HighKeyExclusive = state.State.HighKeyExclusive,
                 MovedAwaySlots = state.State.MovedAwaySlots is { Length: > 0 } ms ? ms : null,
                 MovedAwayVsc = state.State.MovedAwayVirtualShardCount,
                 DeliveryCursor = current,
@@ -243,6 +255,7 @@ internal sealed partial class BPlusLeafGrain
                 Entries = EmptyEntries,
                 Version = state.State.Version.Clone(),
                 SplitKey = null,
+                HighKeyExclusive = state.State.HighKeyExclusive,
                 MovedAwaySlots = null,
                 MovedAwayVsc = null,
                 DeliveryCursor = current,
@@ -280,6 +293,7 @@ internal sealed partial class BPlusLeafGrain
             Entries = changed,
             Version = state.State.Version.Clone(),
             SplitKey = state.State.SplitKey,
+            HighKeyExclusive = state.State.HighKeyExclusive,
             MovedAwaySlots = state.State.MovedAwaySlots is { Length: > 0 } ms2 ? ms2 : null,
             MovedAwayVsc = state.State.MovedAwayVirtualShardCount,
             DeliveryCursor = current,

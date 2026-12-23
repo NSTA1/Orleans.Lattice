@@ -760,7 +760,7 @@ internal sealed partial class BPlusLeafGrain
             // rebuild. One write, no window.
             if (widens)
             {
-                state.State.HighKeyExclusive = absorbHighKeyExclusive;
+                SetHighKeyExclusive(absorbHighKeyExclusive);
 
                 // And drop a split boundary this widen has just absorbed, in
                 // that same write, for the same reason the widen is in it.
@@ -779,7 +779,7 @@ internal sealed partial class BPlusLeafGrain
                 // against a topology no peer shares. The absorbed split
                 // boundary is part of the same decision and reverts with it.
                 state.State.NextSibling = prevNext;
-                state.State.HighKeyExclusive = prevHigh;
+                SetHighKeyExclusive(prevHigh);
                 state.State.SplitKey = prevSplitKey;
                 state.State.SplitSiblingId = prevSplitSiblingId;
                 state.State.PendingReclaimSuccessorId = prevPendingSuccessorId;
@@ -830,7 +830,7 @@ internal sealed partial class BPlusLeafGrain
             var prevSplitKey = state.State.SplitKey;
             var prevSplitSiblingId = state.State.SplitSiblingId;
 
-            state.State.HighKeyExclusive = highKeyExclusive;
+            SetHighKeyExclusive(highKeyExclusive);
 
             // A widen can absorb a split boundary here too, on the resume
             // path, and it has to be cleared in the same persist for the same
@@ -850,7 +850,7 @@ internal sealed partial class BPlusLeafGrain
                 // absorbed split boundary is part of the same decision and
                 // reverts with it, so no observer can see one without the
                 // other.
-                state.State.HighKeyExclusive = prevHighKey;
+                SetHighKeyExclusive(prevHighKey);
                 state.State.SplitKey = prevSplitKey;
                 state.State.SplitSiblingId = prevSplitSiblingId;
                 throw;

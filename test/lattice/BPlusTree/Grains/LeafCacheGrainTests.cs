@@ -405,6 +405,38 @@ public partial class LeafCacheGrainTests
         Assert.That(await grain.GetAsync("z"), Is.Null);
     }
 
+    /// <summary>
+    /// A miss is final only below both limits the leaf published: its split key and its upper
+    /// bound (issue #6977). A leaf that publishes neither, as one from an older build does
+    /// until it divides, is answered for as before.
+    /// </summary>
+    [TestCase(null, "m", true)]
+    [TestCase("t", "m", true)]
+    [TestCase("m", "t", true)]
+    [TestCase(null, "t", false)]
+    [TestCase(null, null, false)]
+    public async Task A_miss_is_passed_on_only_past_a_limit_the_leaf_published(string? splitKey, string? highKey, bool passedOn)
+    {
+        var (grain, leaf) = CreateGrain();
+        leaf.Separate().GetDeltaSinceCursorAsync(Arg.Any<LeafDeliveryCursor>()).Returns(new StateDelta
+        {
+            Entries = [],
+            Version = new VersionVector(),
+            SplitKey = splitKey,
+            HighKeyExclusive = highKey,
+        });
+        leaf.GetAsync("p").Returns([1]);
+        leaf.ExistsAsync("p").Returns(true);
+        leaf.GetManyAsync(Arg.Any<List<string>>()).Returns(new Dictionary<string, byte[]> { ["p"] = [1] });
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await grain.GetAsync("p"), passedOn ? Is.EqualTo(new byte[] { 1 }) : Is.Null);
+            Assert.That(await grain.ExistsAsync("p"), Is.EqualTo(passedOn));
+            Assert.That(await grain.GetManyAsync(["p"]), Has.Count.EqualTo(passedOn ? 1 : 0));
+        });
+    }
+
     [Test]
     public async Task Cache_pruning_is_idempotent()
     {
