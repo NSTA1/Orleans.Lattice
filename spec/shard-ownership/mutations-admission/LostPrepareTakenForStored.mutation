@@ -1,0 +1,18 @@
+# Pairs with BatchEnds.
+MODULE: LostPrepareTakenForStored
+TARGET: BatchEnds
+CLASS: Temporal
+SUMMARY: a batch whose leaf loses a prepare never ends
+PERTURBS: LosePrepare
+
+--- FIND
+    /\ lost' = TRUE
+    /\ faults' = faults + 1
+    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, bare, prepped, msg,
+--- REPLACE
+    /\ lost' = TRUE
+    /\ faults' = faults + 1
+    /\ prepped' = FALSE
+    /\ msg' = [to |-> 0, op |-> 0, passed |-> FALSE, seen |-> {s}]
+    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, bare,
+--- END

@@ -1,0 +1,14 @@
+# Pairs with CommittedBatchSeen.
+MODULE: FreezeBeforeTheFirstCopy
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: the source is frozen before the first copy has run
+PERTURBS: Freeze
+
+--- FIND
+    /\ phase = "swept"
+    /\ phase' = "frozen"
+--- REPLACE
+    /\ phase \in {"open", "swept"}
+    /\ phase' = "frozen"
+--- END

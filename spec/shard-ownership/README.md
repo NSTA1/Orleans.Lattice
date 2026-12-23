@@ -11,7 +11,7 @@ and the transaction registry retires what it knows. It is the deliverable of
 It is one area indexed in [`spec/README.md`](../README.md), which describes the
 layout every module follows, how to run TLC and why TLC runs in CI. This README
 covers only what is particular to shard ownership. The area is specified by
-seven modules. Its core is **two modules**, and the seam between them is part of
+eight modules. Its core is **two modules**, and the seam between them is part of
 what this README documents. A third, `ShardOwnershipCrdt`, checks the same
 ownership moves for a CRDT-mode key, whose copies must be joined rather than
 overwritten (see
@@ -27,7 +27,10 @@ purged tree's map, or the default map they resolved while the id had no row
 (see [`RefinementReuse.md`](RefinementReuse.md)). A seventh,
 `ShardOwnershipRangeDelete`, checks a range delete, which no shard ever refuses,
 and what clients write after it while the slot moves twice
-(see [`RefinementRangeDelete.md`](RefinementRangeDelete.md)).
+(see [`RefinementRangeDelete.md`](RefinementRangeDelete.md)). An eighth,
+`ShardOwnershipAdmission`, checks an atomic batch whose key a fold moves back onto a
+shard that has the slot sealed, and that a commit still delivers its values when their
+slot has moved on (see [`RefinementAdmission.md`](RefinementAdmission.md)).
 
 ## Files
 
@@ -68,6 +71,13 @@ and what clients write after it while the slot moves twice
 | [`ShardOwnershipRangeDelete.manifest.json`](ShardOwnershipRangeDelete.manifest.json) | Its manifest. |
 | [`mutations-range-delete/`](mutations-range-delete/) | Its mutation catalogue. |
 | [`RefinementRangeDelete.md`](RefinementRangeDelete.md) | Its refinement note. |
+| [`ShardOwnershipAdmission.tla`](ShardOwnershipAdmission.tla) | Admission: one key and three shards. A fold's survivor has the key's slot sealed and takes the prepares that this fold's donor forwards by name, with late forwards, a fold that is given up, silos that go back to an older build, lost prepares, compaction, and a commit whose values follow their slot. |
+| [`ShardOwnershipAdmission.cfg`](ShardOwnershipAdmission.cfg) | Its TLC model. |
+| [`ShardOwnershipAdmission.ThreeMoves.cfg`](ShardOwnershipAdmission.ThreeMoves.cfg) | Three migrations, also starting with a key that was deleted long ago. Safety only. |
+| [`ShardOwnershipAdmission.WithoutStamps.cfg`](ShardOwnershipAdmission.WithoutStamps.cfg) | A batch whose prepares do not carry their original stamp. Safety only. |
+| [`ShardOwnershipAdmission.manifest.json`](ShardOwnershipAdmission.manifest.json) | Its manifest. |
+| [`mutations-admission/`](mutations-admission/) | Its mutation catalogue. |
+| [`RefinementAdmission.md`](RefinementAdmission.md) | Its refinement note. |
 | `README.md` | This file. |
 
 ## Two modules and the seam between them
@@ -319,6 +329,12 @@ them with their issues.
 | `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan. |
 | `CountedOnce` | invariant | range delete | A key nobody else touched is counted once, if no migration but an unfinished split touches its slot meanwhile (#6984). |
 | `DeleteSettles` | liveness | range delete | The range delete ends, however the slot moves. |
+| `RunningFoldAccepts` | invariant | admission | A running fold never refuses a prepare that its donor forwards by name, or that its first copy brings. |
+| `CommittedBatchSeen` | invariant | admission | From its decision on, a committed batch is seen on the key, unless a leaf has lost the prepare. |
+| `AcknowledgedKept` | invariant | admission | The newest acknowledged version is what the owner shows, for good. |
+| `NothingLeftInView` | invariant | admission | A shard that neither owns the slot nor is being given it shows nothing of the key. |
+| `AdmissionEnds` | invariant | admission | No admission outlives its fold, but for one that a coordinator of an older build left. |
+| `MoveEnds`, `BatchEnds` | liveness | admission | A split or a fold ends, and so does a batch, also while a fold moves its key. |
 
 Every liveness property can fail on a protocol defect under the fairness the
 spec asserts, shown by a mutation that leaves that fairness intact. Many of
@@ -400,6 +416,10 @@ standing mutation. The refinement notes record which are fixed.
 | #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
 | #6990 | A key that an atomic batch deleted came back as an empty row when its leaf had lost the prepare (found by reading, outside this area, whose batches then only set keys; fixed) | `NoKeyLostFoldFallbackForgetsDelete`, `AtomicOnOwnerFoldSweepForgetsDeletes` |
 | #6991 | An atomic batch left rows on a shard that owned none of its keys. Scans showed them, and a later fold onto that shard made them the keys' values (found by reading, outside this area, which then assumed that a shard stores only what it owns; fixed, but a scan can show a row an older build left until a fold removes it) | `NoStrayRowsFoldWholeBatchToNonOwner`, `ScanShowsNoOldValueFoldBatchLeavesStrays`, `NoKeyLostFoldCleansOnlySealedRows`, `NoKeyLostFoldSecondMergeKeepsNewerRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
+| #6987 | An atomic batch on a key failed for as long as a fold moved the key back onto a shard that has its slot sealed (found by the fold module; fixed) | `SealRefusesEveryPrepare` |
+| #6991 | A commit that reached a shard after its slot had moved on did not deliver its value to the new owner (found by the admission module; fixed) | `RetiredShardNamesNoTarget`, `FrozenShardNamesNoTarget` |
+| #6991 | A prepare on the donor protected an old row of the survivor, and a deleted key came back if the batch aborted (found by the fold module; fixed) | `AnyPrepareProtectsTheOldRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
+| #7001 | The clean-up of a fold judges a row by its age and mark, and errs for a batch's row in three rare cases (found while the admission module was written; open) | none: both modules assume the cases away and say so |
 
 #4445 (a late forwarded orphan read past the terminal) was fixed elsewhere
 (#4461); its mutation is `NoResurrectionLatePrepareActivationMemory`, and the
@@ -418,6 +438,9 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config Shard
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipFold.cfg ShardOwnershipFold.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipReuse.cfg ShardOwnershipReuse.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.cfg ShardOwnershipRangeDelete.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipAdmission.cfg ShardOwnershipAdmission.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.ThreeMoves.cfg ShardOwnershipAdmission.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.WithoutStamps.cfg ShardOwnershipAdmission.tla
 ```
 
 `-lncheck final` defers the liveness check to the end of the search, which is
@@ -439,6 +462,9 @@ ShardOwnershipCrdt:        1,573 distinct states, depth 11, clean, 2 s
 ShardOwnershipCutover:     2,088 distinct states, depth 15, clean, 1 s
 ShardOwnershipFold:      403,217 distinct states, clean, 131 s (in CI)
 ShardOwnershipReuse:         151 distinct states, depth 7, clean, 1 s
+ShardOwnershipAdmission: 2,000,815 distinct states, clean, 10 min 42 s (in CI)
+  ThreeMoves:         19,852,479 distinct states, clean, 9 min 19 s (in CI)
+  WithoutStamps:       1,695,267 distinct states, clean, 54 s (in CI)
 ```
 
 The current specifications are model-checked in CI by
@@ -460,3 +486,4 @@ TLC's own state counts.
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
 | `ShardOwnershipRangeDelete` | 6 | 1 | 17 | 24 | 22 | 438,629 |
+| `ShardOwnershipAdmission` | 6 | 2 | 26 | 37 | 32 | 2,000,815 |

@@ -1,0 +1,15 @@
+# Pairs with CommittedBatchSeen.
+MODULE: BatchStartCountsAsPrepared
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: the batch starts with the key counted as prepared
+PERTURBS: BatchStart
+
+--- FIND
+    /\ sg' = "exec"
+    /\ UNCHANGED <<place, fold, move, data, bdel, bare, prepped,
+--- REPLACE
+    /\ sg' = "exec"
+    /\ prepped' = TRUE
+    /\ UNCHANGED <<place, fold, move, data, bdel, bare,
+--- END

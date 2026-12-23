@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedKept. As CleanUpTakesAYoungRow, for a fold back onto the shard the slot
+# was split from. The value of the batch reaches that shard in the freeze, behind its seal.
+MODULE: CleanUpTakesAYoungSealedRow
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: the clean-up of a fold removes a live row in a sealed slot whatever its age
+
+--- FIND
+    IF kind = "fold" /\ DonorDeleted /\ row[dst].live /\ Old(row[dst])
+--- REPLACE
+    IF kind = "fold" /\ DonorDeleted /\ row[dst].live /\ (sealed[dst] # 0 \/ Old(row[dst]))
+--- END

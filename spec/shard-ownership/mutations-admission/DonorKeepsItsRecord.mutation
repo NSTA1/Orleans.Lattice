@@ -1,0 +1,12 @@
+# Pairs with MoveEnds.
+MODULE: DonorKeepsItsRecord
+TARGET: MoveEnds
+CLASS: Temporal
+SUMMARY: the give-up waits for ever for the donor
+PERTURBS: ClearDonor
+
+--- FIND
+    /\ phase' = "cleared"
+--- REPLACE
+    /\ phase' = "sealing"
+--- END

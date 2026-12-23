@@ -1,0 +1,12 @@
+# Pairs with NothingLeftInView.
+MODULE: FinishForgetsTheSeal
+TARGET: NothingLeftInView
+CLASS: Invariant
+SUMMARY: the source does not record what it gave away
+PERTURBS: Finish
+
+--- FIND
+    /\ sealed' = [sealed EXCEPT ![src] = dst]
+--- REPLACE
+    /\ sealed' = sealed
+--- END
