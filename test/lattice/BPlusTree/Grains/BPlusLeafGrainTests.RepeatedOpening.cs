@@ -212,6 +212,56 @@ public partial class BPlusLeafGrainTests
         Assert.That(await LostBatchesAsync(leaf), Is.Empty, "after a restart from what it stored");
     });
 
+    /// <summary>
+    /// What a v10.6.0 cluster lost in a rolling restart (issue #6985): a plain write above the
+    /// snapshot, right after a range delete of its key. The first attempt had read both when the
+    /// next one loaded the snapshot in place of its rows, and then saved its positions as read.
+    /// </summary>
+    [Test]
+    [NonParallelizable]
+    public Task Plain_write_that_an_opening_a_caller_gave_up_on_had_read_is_read_again_by_the_next() => OneTurnAtATimeAsync(async () =>
+    {
+        var key = DeferredWorkKey(1, 20);
+        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromMilliseconds(20), WaitBudget = GiveUpBudget };
+        await StoreFirstSnapshotAsync(leaf);
+        leaf.Wal[1].GrowTo(4, o => o switch
+        {
+            2 => BuildDeleteRange(key, key + "\0", hlcPhysical: 200, treeId: MaterialiserTreeId),
+            3 => BuildCommittedSet(key, DeferredWorkValue("acknowledged"), hlcPhysical: 201),
+            _ => BuildPreparedSet(Guid.NewGuid(), DeferredWorkKey(1, 21), DeferredWorkValue("undecided"), hlcPhysical: 400),
+        });
+        leaf.Wal[0].GrowTo(20, _ => Filler(0, 300));
+        foreach (var wal in leaf.Wal)
+            wal.TrimThrough(1);
+
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        var slow = new HeldRead();
+        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(async _ =>
+        {
+            // Everything is applied; what is left is the row write that ends the attempt.
+            await Task.Delay(TimeSpan.FromMilliseconds(40));
+            leaf.State.BeforeWrite = () =>
+            {
+                leaf.State.BeforeWrite = null;
+                return slow.HoldAsync();
+            };
+            return TxStatus.InFlight;
+        });
+        var opening = leaf.ActivateAsync();
+        await slow.Entered;
+
+        var (next, caller) = await GiveUpAndCallAgainAsync(leaf);
+        slow.Release();
+        await opening;
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("acknowledged")), "the first attempt has opened the leaf");
+
+        leaf.OnSave = null;
+        next.Release();
+        await caller;
+        await leaf.RestartAsync(cleanly: true);
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("acknowledged")), "after a restart from what it stored");
+    });
+
     [Test]
     [NonParallelizable]
     public Task Snapshot_of_an_opening_a_caller_gave_up_on_is_not_replaced_by_the_older_one_the_next_has_loaded() => OneTurnAtATimeAsync(async () =>
