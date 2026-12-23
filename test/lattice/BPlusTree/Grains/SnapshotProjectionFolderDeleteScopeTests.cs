@@ -1,0 +1,81 @@
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>A copy made from the log settles deletes and batches as the leaf did (#7006).</summary>
+[TestFixture]
+public sealed class SnapshotProjectionFolderDeleteScopeTests
+{
+    private const string TreeId = "t";
+
+    /// <summary>The copy reads the prepare, then the held-back records in this order.</summary>
+    [Test]
+    public void A_batch_settled_before_the_delete_stays_deleted_and_one_settled_after_it_stays(
+        [Values] bool counter, [Values] bool range, [Values] bool batchWasOpen, [Values] bool commitReadFirst)
+    {
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(TreeId, CrdtShape.ForGCounter());
+        var folder = new SnapshotProjectionFolder(TreeId, shapes);
+        var batch = Guid.NewGuid();
+        folder.Apply(new LatticeMutation
+        {
+            TreeId = TreeId,
+            Kind = MutationKind.Set,
+            Key = "k",
+            TransactionId = batch,
+            IsPrepared = true,
+            PrepareStampOriginal = true,
+            Value = counter ? null : [3],
+            Delta = counter ? Delta(3) : null,
+            Mode = counter ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister,
+            Timestamp = Hlc(10),
+        });
+        var delete = new LatticeMutation
+        {
+            TreeId = TreeId,
+            Kind = range ? MutationKind.DeleteRange : MutationKind.Delete,
+            Key = "k",
+            EndExclusiveKey = range ? "l" : null,
+            Timestamp = Hlc(20),
+            DeleteScope = !batchWasOpen ? DeleteScope.NoneOpen
+                : counter ? new() { OpenBatches = [batch] }
+                : new() { SparedKeys = ["k"] },
+        };
+        var commit = new LatticeMutation { TreeId = TreeId, Kind = MutationKind.TxCommit, TransactionId = batch, Timestamp = Hlc(15) };
+
+        // A single delete is not held back; it is applied as it is read.
+        List<LatticeMutation> held = commitReadFirst ? [commit, delete] : [delete, commit];
+        if (!range)
+        {
+            folder.Apply(delete);
+            held = [commit];
+        }
+
+        foreach (var mutation in SnapshotProjectionFolder.InApplyOrder(held))
+            folder.Apply(mutation);
+
+        var live = folder.Entries.TryGetValue("k", out var row) && !row.IsTombstone;
+        Assert.That(live, Is.EqualTo(batchWasOpen && (range || counter)));
+    }
+
+    [Test]
+    public void A_counter_change_of_a_batch_is_added_to_a_row_written_after_its_prepare()
+    {
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(TreeId, CrdtShape.ForGCounter());
+        var folder = new SnapshotProjectionFolder(TreeId, shapes);
+        var batch = Guid.NewGuid();
+        folder.SeedPending(batch, "k", new LwwValue<byte[]> { Timestamp = Hlc(10) }, Delta(3), LatticeMergeMode.GCounter);
+        folder.Apply(new LatticeMutation { TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Delta = Delta(5, "other"), Mode = LatticeMergeMode.GCounter, Timestamp = Hlc(12) });
+
+        folder.Apply(new LatticeMutation { TreeId = TreeId, Kind = MutationKind.TxCommit, TransactionId = batch, Timestamp = Hlc(15) });
+
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(8));
+    }
+
+    private static HybridLogicalClock Hlc(long ticks) => new() { WallClockTicks = ticks };
+
+    private static byte[] Delta(long amount, string replica = "r") =>
+        CrdtShape.ForGCounter().SerializeDelta!(new GCounterDelta { Increments = new Dictionary<string, long> { [replica] = amount } });
+}

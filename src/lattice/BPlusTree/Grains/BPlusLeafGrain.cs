@@ -1420,6 +1420,7 @@ internal sealed partial class BPlusLeafGrain(
             (stamp, stampOriginal, stampCarried) = MintPreparedStamp(key);
         else
             stamp = AdvanceClockOrOverride();
+        using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
         if (!isPrepared)
             PublishVersionAdvance(stamp);
 
@@ -1504,6 +1505,7 @@ internal sealed partial class BPlusLeafGrain(
                     batch: LatticeAtomicBatchContext.Current ?? default,
                     stampOriginal: stampOriginal);
             }
+            beingLogged!.Dispose();
         }
         else
         {
@@ -2054,6 +2056,7 @@ internal sealed partial class BPlusLeafGrain(
         // local revision does not move here: it moves with each row,
         // or prepared bucket, once the append has landed (issue #6975).
         var highStamp = stamps[count - 1];
+        using var beingLogged = isPrepared ? BeginLoggingPrepare(null, entries) : null;
         if (!isPrepared)
         {
             PublishVersionAdvance(highStamp);
@@ -2141,6 +2144,8 @@ internal sealed partial class BPlusLeafGrain(
                     batch: membership,
                     stampOriginal: walEntries[i].PrepareStampOriginal);
             }
+
+            beingLogged!.Dispose();
         }
         else
         {
@@ -2406,6 +2411,8 @@ internal sealed partial class BPlusLeafGrain(
             (stamp, stampOriginal, stampCarried) = MintPreparedStamp(key);
         else
             stamp = AdvanceClockOrOverride();
+        using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
+        var scope = isPrepared ? null : ScopeOfDelete(key);
         // Prepared deletes route to the pending-tx map and skip the
         // Version publication for the same reason as CommitSetAsync (see
         // the build-step comment there for the cache-callerClock argument).
@@ -2448,6 +2455,7 @@ internal sealed partial class BPlusLeafGrain(
                 IsMigrated = tombstone.IsMigrated,
                 ShardIndex = state.State.ShardIndex ?? 0,
                 Principal = LatticeAuthorContext.CurrentTrusted,
+                DeleteScope = scope,
             };
             deleteOffset = await AppendRoutedAsync(writer, entry, routing);
             deleteEntry = entry;
@@ -2465,6 +2473,7 @@ internal sealed partial class BPlusLeafGrain(
             {
                 AddPreparedMutation(transactionId, key, tombstone, batch: batch ?? default, stampOriginal: stampOriginal);
             }
+            beingLogged!.Dispose();
         }
         else
         {
@@ -2645,6 +2654,7 @@ internal sealed partial class BPlusLeafGrain(
         // delivers every fresh tombstone (see CommitSetAsync for the
         // full invariant).
         var stamp = AdvanceClockOrOverride();
+        var scope = ScopeOfRangeDelete(startInclusive, endExclusive, keysToDelete, predicate is not null, stamp);
         PublishVersionAdvance(stamp);
         var tombstone = LwwValue<byte[]>.Tombstone(stamp)
             with
@@ -2673,7 +2683,7 @@ internal sealed partial class BPlusLeafGrain(
                 startInclusive,
                 endExclusive,
                 tombstone,
-                predicate is null ? null : keysToDelete);
+                predicate is null ? null : keysToDelete) with { DeleteScope = scope };
             rangeOffset = await (writer is IRoutingStampedCommitLogWriter routed
                 ? routed.AppendAsync(entry, routing, CancellationToken.None)
                 : writer.AppendAsync(entry));

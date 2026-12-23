@@ -20,10 +20,10 @@ public partial class BPlusLeafGrainTests
         private const int Attempts = 12;
 
         /// <summary>
-        /// Keys from here on get range deletes and no batches: a replay may apply a range delete
-        /// before the commit of an older batch, whose value then comes back (#7006).
+        /// Range deletes reach the keys from here on, and unless this is 0 batches only those below:
+        /// the older seeds were found that way.
         /// </summary>
-        private const int FirstRangeDeletedKey = 4;
+        private readonly int _firstRangeDeletedKey;
         private readonly Random _random;
         private readonly DeferredWorkLeaf _leaf;
         private readonly Dictionary<string, HashSet<string?>> _allowed = [];
@@ -41,8 +41,10 @@ public partial class BPlusLeafGrainTests
 
         /// <param name="seed">The run.</param>
         /// <param name="born">A division bears the leaf, and most of its snapshots are refused: its log is trimmed to its birth pins (#7003).</param>
-        internal RandomisedReopen(int seed, bool born = false)
+        /// <param name="mixed">Batches and range deletes touch the same keys (#7006).</param>
+        internal RandomisedReopen(int seed, bool born = false, bool mixed = false)
         {
+            _firstRangeDeletedKey = mixed ? 0 : 4;
             _random = new Random(seed);
             _story.AppendLine($"seed {seed}");
             _leaf = new DeferredWorkLeaf
@@ -54,6 +56,8 @@ public partial class BPlusLeafGrainTests
                 DetectsTrim = born,
             };
             _prefix = born ? 'n' : 'k';
+            if (mixed)
+                _leaf.EditRow(row => row.ShardIndex = 0);
             _pair = born ? new DividingPair(_leaf) : null;
             foreach (var wal in _leaf.Wal)
             {
@@ -193,7 +197,7 @@ public partial class BPlusLeafGrainTests
 
         private async Task DeleteRangeAsync()
         {
-            var from = _random.Next(FirstRangeDeletedKey, 8);
+            var from = _random.Next(_firstRangeDeletedKey, 8);
             var to = _random.Next(from, 8);
             string[] keys = [.. Enumerable.Range(from, to - from + 1).Select(i => $"{_prefix}{i}")];
             if (keys.Except(FreeKeys()).Any())
@@ -203,7 +207,7 @@ public partial class BPlusLeafGrainTests
 
         private async Task PrepareBatchAsync()
         {
-            string[] keys = [.. FreeKeys().Where(key => key[1] - '0' < FirstRangeDeletedKey).OrderBy(_ => _random.Next()).Take(_random.Next(1, 4))];
+            string[] keys = [.. FreeKeys().Where(key => _firstRangeDeletedKey == 0 || key[1] - '0' < _firstRangeDeletedKey).OrderBy(_ => _random.Next()).Take(_random.Next(1, 4))];
             if (keys.Length == 0)
                 return;
             var (batch, value) = (Guid.NewGuid(), $"v{++_version}");
@@ -211,6 +215,10 @@ public partial class BPlusLeafGrainTests
             _story.AppendLine($"prepare {batch.ToString()[..4]} {string.Join(',', keys)}={value}");
             try
             {
+                // As the router does, so that the leaf knows the stamp for its own.
+                using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+                if (_firstRangeDeletedKey == 0)
+                    LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
                 await PrepareAsync(_leaf.Grain, batch, DeferredWorkValue(value), keys);
             }
             catch
@@ -390,7 +398,14 @@ public partial class BPlusLeafGrainTests
     [TestCase(1, 0)]
     public Task Leaf_born_by_a_division_serves_every_acknowledged_change_whatever_cuts_its_openings_short(int first, int runs) => RunRandomisedAsync(first, runs, born: true);
 
-    private static async Task RunRandomisedAsync(int first, int runs, bool born)
+    [TestCase(0, 0)]
+    [TestCase(1, 0)]
+    public Task Leaf_serves_every_acknowledged_change_when_range_deletes_reach_the_keys_of_batches(int first, int runs) => RunRandomisedAsync(first, runs, born: false, mixed: true);
+
+    [TestCase(0, 0)]
+    public Task Leaf_born_by_a_division_serves_every_acknowledged_change_when_range_deletes_reach_the_keys_of_batches(int first, int runs) => RunRandomisedAsync(first, runs, born: true, mixed: true);
+
+    private static async Task RunRandomisedAsync(int first, int runs, bool born, bool mixed = false)
     {
         if (runs == 0)
         {
@@ -403,7 +418,7 @@ public partial class BPlusLeafGrainTests
         {
             try
             {
-                await new RandomisedReopen(seed, born).RunAsync(steps: 40);
+                await new RandomisedReopen(seed, born, mixed).RunAsync(steps: 40);
             }
             catch (Exception ex)
             {

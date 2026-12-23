@@ -1,0 +1,479 @@
+using NSubstitute;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// Deletes and atomic batches over the same keys (#7006). A leaf that opens again holds exactly
+/// what it held before, whichever log partition it reads last.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    private sealed class DeletedBatchLeaf(LatticeMergeMode mode, bool range, int rangeIn, int readLast)
+    {
+        internal DeferredWorkLeaf Leaf { get; } = new() { WritesLog = true, MergeMode = mode };
+        private readonly HashSet<Guid> _committed = [];
+
+        /// <summary>The key both touch, in partition 1.</summary>
+        internal string Key { get; } = DeferredWorkKey(1, 20);
+
+        /// <summary>A key the range also covers, so the leaf always has something to delete.</summary>
+        internal string Neighbour { get; } = DeferredWorkKey(1, 21);
+
+        /// <summary>The range's record goes where its first key hashes to.</summary>
+        internal string RangeStart { get; } = DeferredWorkKey(rangeIn, 3);
+
+        internal async Task OpenAsync()
+        {
+            Leaf.Registry.GetStatusAsync(Arg.Any<Guid>()).Returns(c => Task.FromResult(_committed.Contains(c.ArgAt<Guid>(0)) ? TxStatus.Committed : TxStatus.InFlight));
+            Leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(c => Task.FromResult(_committed.Contains(c.ArgAt<Guid>(0)) ? TxStatus.Committed : TxStatus.InFlight));
+            Leaf.EditRow(row => row.ShardIndex = 0);
+            await Leaf.ActivateAsync();
+            await WriteAsync(Neighbour, 1);
+        }
+
+        private byte[] Change(int amount) =>
+            mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{amount}", amount) : SingleAddOrSetDelta($"{amount}");
+
+        internal Task WriteAsync(string key, int amount) => mode == LatticeMergeMode.LwwRegister
+            ? Leaf.Grain.SetAsync(key, [(byte)amount])
+            : Leaf.Grain.ApplyCrdtDeltaAsync(key, mode, Change(amount));
+
+        internal async Task PrepareAsync(Guid batch, int amount, string? key = null)
+        {
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            if (mode == LatticeMergeMode.LwwRegister)
+            {
+                await BPlusLeafGrainTests.PrepareAsync(Leaf.Grain, batch, [(byte)amount], key ?? Key);
+                return;
+            }
+
+            using var delta = LatticeDeltaContext.With(Change(amount));
+            await BPlusLeafGrainTests.PrepareAsync(Leaf.Grain, batch, "staged"u8.ToArray(), key ?? Key);
+        }
+
+        internal void LogCommit(Guid batch)
+        {
+            _committed.Add(batch);
+            Leaf.Wal[0].GrowTo(Math.Max(1, Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true));
+        }
+
+        internal async Task AbortAsync(Guid batch)
+        {
+            Leaf.Wal[0].GrowTo(Math.Max(1, Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: false));
+            await Leaf.Grain.ApplyTxTerminalAsync(batch, committed: false);
+        }
+
+        internal async Task CommitAsync(Guid batch)
+        {
+            LogCommit(batch);
+            await Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+
+        /// <summary>More batches on a third key, so that the story's own is no longer among the newest.</summary>
+        internal async Task GoOnAsync(int batches)
+        {
+            for (var i = 0; i < batches; i++)
+            {
+                var batch = Guid.NewGuid();
+                await PrepareAsync(batch, 1 + i, DeferredWorkKey(1, 40));
+                await CommitAsync(batch);
+            }
+        }
+
+        internal Task DeleteAsync() => range
+            ? Leaf.Grain.DeleteRangeAsync(RangeStart, Neighbour + "\0")
+            : Leaf.Grain.DeleteAsync(Key);
+
+        /// <summary>Makes one partition the longest, so that the opening reads it last.</summary>
+        internal async Task PadAsync()
+        {
+            for (var i = 0; i < 40; i++)
+                await WriteAsync(DeferredWorkKey(readLast, 60 + i), 1);
+        }
+
+        internal async Task<int?> ReadAsync(string key)
+        {
+            var value = await Leaf.Grain.GetAsync(key);
+            return value is null ? null : mode switch
+            {
+                LatticeMergeMode.LwwRegister => value[0],
+                LatticeMergeMode.GCounter => (int)((GCounter)CrdtShape.ForGCounter().DeserializeState(value)).Value,
+                _ => JsonLatticeSerializer<OrSet>.Default.Deserialize(value).Elements().Sum(e => int.Parse(System.Text.Encoding.UTF8.GetString(e))),
+            };
+        }
+    }
+
+    private static readonly string[] DeletedBatchStories =
+    [
+        "committed, deleted",
+        "committed, deleted, written",
+        "prepared, deleted, committed",
+        "written, prepared, deleted, committed",
+        "prepared, commit logged, deleted, commit applied",
+        "written, prepared, commit logged, deleted, commit applied",
+        "prepared, delete stamped, committed, deleted",
+        "written, prepared, delete stamped, committed, deleted",
+        "deleted, prepared, committed",
+        "written, deleted, prepared, committed",
+        "prepared, deleted while the prepare is being logged, committed",
+        "prepared, committed while the delete is being logged",
+        "prepared while the delete is being logged, committed",
+        "written, prepared while the delete is being logged, committed",
+        "prepared, deleted, aborted",
+        "written, prepared, deleted, aborted",
+    ];
+
+    [Test]
+    public async Task A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left(
+        [ValueSource(nameof(DeletedBatchStories))] string story,
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values("one key", "range logged in 0", "range logged in 1")] string delete,
+        [Values(0, 1)] int readLast)
+    {
+        var (range, rangeIn) = (delete != "one key", delete.EndsWith('0') ? 0 : 1);
+        var it = new DeletedBatchLeaf(mode, range, rangeIn, readLast);
+        await LiveAsync(it, story);
+        await it.PadAsync();
+        var held1 = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour));
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+        var opened = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour));
+        Assert.That(opened, Is.EqualTo(held1), "the leaf opens with what it held");
+    }
+
+    /// <summary>
+    /// The same with many batches after it: the opening then applies the story's commit before it
+    /// has read the log to its end, and still has to respect a range delete it has only set aside.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_opens_with_what_it_held_when_many_batches_came_after(
+        [ValueSource(nameof(DeletedBatchStories))] string story,
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode,
+        [Values(0, 1)] int rangeIn,
+        [Values(0, 1)] int readLast,
+        [Values] bool cutShort)
+    {
+        for (var cut = 1; ; cut += 3)
+        {
+            var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
+            await LiveAsync(it, story);
+            await it.GoOnAsync(70);
+            for (var i = 0; i < 3; i++)
+                await it.PadAsync();
+            var held = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour), await it.ReadAsync(DeferredWorkKey(1, 40)));
+            it.Leaf.Crash();
+            var reads = 0;
+            foreach (var wal in it.Leaf.Wal)
+            {
+                wal.MaxRecordsPerSlice = 10;
+                wal.OnRead = () => cutShort && ++reads == cut ? throw new OperationCanceledException("cut short") : Task.CompletedTask;
+            }
+
+            try
+            {
+                await it.Leaf.ActivateAsync();
+            }
+            catch (OperationCanceledException)
+            {
+                it.Leaf.Crash();
+                await it.Leaf.ActivateAsync();
+            }
+
+            var opened = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour), await it.ReadAsync(DeferredWorkKey(1, 40)));
+            Assert.That(opened, Is.EqualTo(held), $"cut at read {cut}");
+            if (reads < cut)
+                return;
+        }
+    }
+
+    /// <summary>A range delete passes over a row that has expired, and over what a batch had prepared for it.</summary>
+    [Test]
+    public async Task A_batch_on_an_expired_row_opens_as_the_range_delete_left_it(
+        [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast, [Values] bool committedFirst)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
+        await it.OpenAsync();
+        await it.Leaf.Grain.SetAsync(it.Key, [2], DateTimeOffset.UtcNow.AddMilliseconds(30).UtcTicks);
+        await Task.Delay(60);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "precondition: the row has expired");
+        var batch = Guid.NewGuid();
+        await it.PrepareAsync(batch, 3);
+        if (committedFirst)
+            await it.CommitAsync(batch);
+        await it.DeleteAsync();
+        if (!committedFirst)
+            await it.CommitAsync(batch);
+        await it.PadAsync();
+        var held = await it.ReadAsync(it.Key);
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(held));
+    }
+
+    /// <summary>
+    /// The first opening ends at its n-th read of the log, row write or stored snapshot, for every
+    /// n, and the silo is gone: the next one goes on from what was stored by then.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_opens_with_what_it_held_after_an_opening_that_was_cut_short(
+        [ValueSource(nameof(DeletedBatchStories))] string story,
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode,
+        [Values] bool range,
+        [Values(0, 1)] int readLast,
+        [Values("read", "row write", "snapshot")] string cutAt)
+    {
+        for (var cut = 1; ; cut++)
+        {
+            var it = new DeletedBatchLeaf(mode, range, 1 - readLast, readLast);
+            await LiveAsync(it, story);
+            await it.PadAsync();
+            var held = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour));
+            it.Leaf.Crash();
+
+            var steps = 0;
+            void Step(string kind)
+            {
+                if (kind == cutAt && ++steps == cut)
+                {
+                    it.Leaf.Crash();
+                    throw new IOException("the silo is gone");
+                }
+            }
+
+            foreach (var wal in it.Leaf.Wal)
+            {
+                wal.MaxRecordsPerSlice = 3;
+                wal.OnRead = () =>
+                {
+                    Step("read");
+                    return Task.CompletedTask;
+                };
+            }
+
+            it.Leaf.OnRowWrite = () => Step("row write");
+            it.Leaf.OnSave = blob =>
+            {
+                it.Leaf.Stored = blob;
+                Step("snapshot");
+                return LeafSnapshotSaveOutcome.Kept;
+            };
+            try
+            {
+                await it.Leaf.ActivateAsync();
+            }
+            catch (IOException)
+            {
+            }
+
+            var ended = steps < cut;
+            it.Leaf.Crash();
+            it.Leaf.OnRowWrite = null;
+            it.Leaf.OnSave = null;
+            foreach (var wal in it.Leaf.Wal)
+                wal.OnRead = null;
+            await it.Leaf.ActivateAsync();
+            var opened = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour));
+            Assert.That(opened, Is.EqualTo(held), $"cut at {cutAt} {cut}");
+            if (ended)
+                return;
+        }
+    }
+
+    /// <summary>
+    /// Every leaf of a shard reads a range delete's record, whichever of them wrote it. A leaf that
+    /// holds only a prepare in the range has nothing to delete and writes none, so another leaf's
+    /// record must not speak for it.
+    /// </summary>
+    [Test]
+    public async Task A_range_delete_another_leaf_logged_leaves_a_batch_committed_after_it_alone(
+        [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast, [Values] bool otherLeafIsAbove)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        await it.PrepareAsync(batch, 3);
+        var wal = it.Leaf.Wal[rangeIn];
+        wal.GrowTo(Math.Max(1, wal.NewestOffset + 1), _ => BuildDeleteRange(
+            it.RangeStart, "zz", DateTimeOffset.UtcNow.UtcTicks, treeId: MaterialiserTreeId) with
+        {
+            DeleteScope = otherLeafIsAbove ? new() { LowKeyInclusive = "m" } : new() { HighKeyExclusive = "b" },
+        });
+        await it.CommitAsync(batch);
+        await it.PadAsync();
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That((await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour)), Is.EqualTo(((int?)3, (int?)1)));
+    }
+
+    /// <summary>
+    /// A replicated prepare brings its stamp along and can arrive after a delete with a newer one.
+    /// The stamps then do not say that it was there when the delete came.
+    /// </summary>
+    [Test]
+    public async Task A_prepare_that_arrived_after_the_delete_with_an_older_stamp_is_kept([Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
+        await it.OpenAsync();
+        var older = await it.Leaf.Grain.GetClockAsync();
+        await it.WriteAsync(it.Neighbour, 2);
+        await it.DeleteAsync();
+        var batch = Guid.NewGuid();
+        using (LatticeHlcOverrideContext.With(older))
+            await it.PrepareAsync(batch, 3);
+        await it.CommitAsync(batch);
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3), "precondition: the leaf holds it");
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3));
+    }
+
+    /// <summary>
+    /// A record from an older silo does not say which came first, and is applied as it always was:
+    /// the longer log partition decides.
+    /// </summary>
+    [TestCase(1, 0, null)]
+    [TestCase(1, 1, 3)]
+    public async Task A_range_delete_from_an_older_silo_is_applied_as_before(int rangeIn, int readLast, int? expected)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
+        await it.OpenAsync();
+        it.Leaf.Writer!.DropsDeleteScope = true;
+        await LiveAsync(it, "committed, deleted", opened: true);
+        await it.PadAsync();
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected));
+    }
+
+    private static async Task LiveAsync(DeletedBatchLeaf it, string story, bool opened = false)
+    {
+        if (!opened)
+            await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        if (story.StartsWith("written"))
+            await it.WriteAsync(it.Key, 2);
+        TaskCompletionSource Hold() => it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+        async Task LandAsync(TaskCompletionSource held, Task append)
+        {
+            it.Leaf.Writer!.HoldReplies = null;
+            held.SetResult();
+            await append;
+        }
+
+        var middle = story.StartsWith("written, ") ? story["written, ".Length..] : story;
+        if (middle.EndsWith(", written"))
+            middle = middle[..^", written".Length];
+        switch (middle)
+        {
+            case "committed, deleted":
+                await it.PrepareAsync(batch, 3);
+                await it.CommitAsync(batch);
+                await it.DeleteAsync();
+                break;
+            case "deleted":
+                await it.DeleteAsync();
+                break;
+            case "written while the delete is being logged":
+            {
+                var held = Hold();
+                var delete = it.DeleteAsync();
+                it.Leaf.Writer!.HoldReplies = null;
+                await it.WriteAsync(it.Key, 7);
+                await LandAsync(held, delete);
+                break;
+            }
+            case "deleted while a write is being logged, the write is answered first":
+            case "deleted while a write is being logged, the delete is answered first":
+            {
+                var heldWrite = Hold();
+                var write = it.WriteAsync(it.Key, 7);
+                var heldDelete = Hold();
+                var delete = it.DeleteAsync();
+                it.Leaf.Writer!.HoldReplies = null;
+                (TaskCompletionSource, Task)[] answers = [(heldWrite, write), (heldDelete, delete)];
+                foreach (var (held, append) in story.EndsWith("the write is answered first") ? answers : answers.Reverse())
+                    await LandAsync(held, append);
+                break;
+            }
+            case "prepared, deleted, committed":
+                await it.PrepareAsync(batch, 3);
+                await it.DeleteAsync();
+                await it.CommitAsync(batch);
+                break;
+            case "prepared, deleted, aborted":
+                await it.PrepareAsync(batch, 3);
+                await it.DeleteAsync();
+                await it.AbortAsync(batch);
+                break;
+            case "prepared, commit logged, deleted, commit applied":
+                await it.PrepareAsync(batch, 3);
+                it.LogCommit(batch);
+                await it.DeleteAsync();
+                await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+                break;
+            case "prepared, delete stamped, committed, deleted":
+            {
+                await it.PrepareAsync(batch, 3);
+                var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+                await it.CommitAsync(batch);
+                using (LatticeHlcOverrideContext.With(stamp))
+                    await it.DeleteAsync();
+                break;
+            }
+            case "deleted, prepared, committed":
+                await it.DeleteAsync();
+                await it.PrepareAsync(batch, 3);
+                await it.CommitAsync(batch);
+                break;
+            case "prepared, deleted while the prepare is being logged, committed":
+            {
+                var held = Hold();
+                var prepare = it.PrepareAsync(batch, 3);
+                it.Leaf.Writer!.HoldReplies = null;
+                await it.DeleteAsync();
+                await LandAsync(held, prepare);
+                await it.CommitAsync(batch);
+                break;
+            }
+            case "prepared, committed while the delete is being logged":
+            {
+                await it.PrepareAsync(batch, 3);
+                var held = Hold();
+                var delete = it.DeleteAsync();
+                it.Leaf.Writer!.HoldReplies = null;
+                await it.CommitAsync(batch);
+                await LandAsync(held, delete);
+                break;
+            }
+            case "prepared while the delete is being logged, committed":
+            {
+                var held = Hold();
+                var delete = it.DeleteAsync();
+                it.Leaf.Writer!.HoldReplies = null;
+                await it.PrepareAsync(batch, 3);
+                await LandAsync(held, delete);
+                await it.CommitAsync(batch);
+                break;
+            }
+            default:
+                Assert.Fail(story);
+                break;
+        }
+
+        if (story.EndsWith(", written"))
+            await it.WriteAsync(it.Key, 5);
+    }
+}

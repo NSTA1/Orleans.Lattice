@@ -28,4 +28,11 @@ internal readonly record struct LeafBaselinePendingEntry(
     [property: Id(1)] string Key,
     [property: Id(2)] LwwValue<byte[]> Value,
     [property: Id(3)] byte[]? Delta,
-    [property: Id(4)] LatticeMergeMode Mode);
+    [property: Id(4)] LatticeMergeMode Mode)
+{
+    /// <summary>
+    /// Whether the frozen leaf gave the prepare its stamp itself, so that a delete's stamp can be
+    /// compared with it (issue #7006). <see langword="false"/> from a silo that predates the member.
+    /// </summary>
+    [Id(5)] public bool StampedHere { get; init; }
+}

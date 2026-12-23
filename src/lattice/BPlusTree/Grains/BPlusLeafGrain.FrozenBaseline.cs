@@ -167,7 +167,10 @@ internal sealed partial class BPlusLeafGrain
                     delta = dm.Delta;
                     mode = dm.Mode;
                 }
-                pending.Add(new LeafBaselinePendingEntry(txId, key, value, delta, mode));
+                pending.Add(new LeafBaselinePendingEntry(txId, key, value, delta, mode)
+                {
+                    StampedHere = IsPrepareStampOriginal(txId, key) && !value.IsMigrated,
+                });
             }
         }
         return pending;
@@ -219,7 +222,7 @@ internal sealed partial class BPlusLeafGrain
         }
         foreach (var p in freeze.Pending)
         {
-            folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode);
+            folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere);
         }
 
         var replayShardMap = await ResolveReplayShardMapAsync(treeId);
@@ -314,7 +317,7 @@ internal sealed partial class BPlusLeafGrain
         // Pass 2: drain every deferred saga terminal and range-delete tombstone
         // once every partition's per-key Set/Delete/prepare records have been
         // absorbed into the folder.
-        foreach (var mutation in deferred)
+        foreach (var mutation in SnapshotProjectionFolder.InApplyOrder(deferred))
         {
             cancellationToken.ThrowIfCancellationRequested();
             folder.Apply(mutation);

@@ -1580,6 +1580,7 @@ internal sealed partial class BPlusLeafGrain
             IsMigrated = mutation.IsMigrated,
         };
         MergeIntoProjection(mutation.Key, tombstone);
+        CancelPreparesSettledBefore(mutation, tombstone);
         AdvanceProjectionClock(mutation.Timestamp);
         // As for a replayed set: the terminal settled this key here (issue #6990).
         if (mutation.IsBackstop)
@@ -1678,12 +1679,13 @@ internal sealed partial class BPlusLeafGrain
 
                 foreach (var (key, _) in Cache.EnumerateRange(from, to))
                 {
-                    (toRewrite ??= []).Add(key);
+                    if (mutation.DeleteScope?.Covers(mutation, key) != false)
+                        (toRewrite ??= []).Add(key);
                 }
             }
         }
 
-        if (toRewrite is null)
+        if (toRewrite is null && mutation.DeleteScope is null)
             return;
 
         var tombstone = new LwwValue<byte[]>
@@ -1696,10 +1698,12 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
         };
 
-        foreach (var key in toRewrite)
+        foreach (var key in toRewrite ?? [])
         {
             MergeIntoProjection(key, tombstone);
         }
+
+        CancelPreparesSettledBefore(mutation, tombstone);
 
         AdvanceProjectionClock(mutation.Timestamp);
     }

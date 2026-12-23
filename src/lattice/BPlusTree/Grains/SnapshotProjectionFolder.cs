@@ -61,6 +61,10 @@ internal sealed class SnapshotProjectionFolder(
     private readonly Dictionary<Guid, Dictionary<string, LwwValue<byte[]>>> _pendingTx = new();
     private readonly Dictionary<Guid, Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>> _pendingTxDeltas = new();
 
+    // Prepares whose stamp the folded leaf gave out itself, the only ones a delete's stamp
+    // can be compared with (issue #7006).
+    private readonly HashSet<(Guid TxId, string Key)> _stampedHere = [];
+
     // Sagas whose terminal this fold applied (issue #4485): the orphan-guard
     // input when the still-pending buckets are resolved against a capture's
     // decision snapshot.
@@ -144,8 +148,8 @@ internal sealed class SnapshotProjectionFolder(
     /// Used to pre-load a leaf's frozen pending-tx state before the tail fold
     /// so a terminal in the tail resolves against the real prepared mutation.
     /// </summary>
-    public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode) =>
-        AddPreparedMutation(txId, key, value, delta, mode);
+    public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode, bool stampedHere = false) =>
+        AddPreparedMutation(txId, key, value, delta, mode, stampedHere);
 
     /// <summary>
     /// Folds one already-ownership-filtered WAL mutation into the projection.
@@ -159,7 +163,7 @@ internal sealed class SnapshotProjectionFolder(
         {
             case MutationKind.Set:
                 if (mutation.IsPrepared)
-                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode);
+                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode, mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if (mutation.Mode != LatticeMergeMode.LwwRegister && mutation.Delta is not null)
                 {
                     MergeIntoEntries(mutation.Key, BuildFoldedCrdtSet(mutation));
@@ -173,11 +177,12 @@ internal sealed class SnapshotProjectionFolder(
                 break;
             case MutationKind.Delete:
                 if (mutation.IsPrepared)
-                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true));
+                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true), stampedHere: mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else
                 {
                     MergeIntoEntries(mutation.Key, BuildLww(mutation, isTombstone: true));
                     _modes.Remove(mutation.Key);
+                    CancelPreparesSettledBefore(mutation);
                 }
                 break;
             case MutationKind.DeleteRange:
@@ -259,8 +264,10 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
-    private void AddPreparedMutation(Guid txId, string key, LwwValue<byte[]> incoming, byte[]? delta = null, LatticeMergeMode mode = LatticeMergeMode.LwwRegister)
+    private void AddPreparedMutation(Guid txId, string key, LwwValue<byte[]> incoming, byte[]? delta = null, LatticeMergeMode mode = LatticeMergeMode.LwwRegister, bool stampedHere = false)
     {
+        if (stampedHere)
+            _stampedHere.Add((txId, key));
         if (!_pendingTx.TryGetValue(txId, out var bucket))
         {
             bucket = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
@@ -309,10 +316,12 @@ internal sealed class SnapshotProjectionFolder(
                     continue;
                 if (string.CompareOrdinal(key, endExclusive) >= 0)
                     break;
-                (toRewrite ??= []).Add(key);
+                if (mutation.DeleteScope?.Covers(mutation, key) != false)
+                    (toRewrite ??= []).Add(key);
             }
         }
 
+        CancelPreparesSettledBefore(mutation);
         if (toRewrite is null)
             return;
 
@@ -333,6 +342,37 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
+    /// <summary>
+    /// Mirrors the live leaf (issue #7006, see <see cref="DeleteScope"/>): the delete also removes
+    /// what batches settled before it had prepared on its keys.
+    /// </summary>
+    private void CancelPreparesSettledBefore(in LatticeMutation delete)
+    {
+        if (delete.DeleteScope is not { } scope)
+            return;
+
+        foreach (var (txId, prepared) in _pendingTx)
+        {
+            var deltas = _pendingTxDeltas.GetValueOrDefault(txId);
+            foreach (var (key, value) in prepared)
+            {
+                if (value.Timestamp >= delete.Timestamp || !_stampedHere.Contains((txId, key)) || !scope.Covers(delete, key)
+                    || (deltas?.ContainsKey(key) == true && scope.OpenBatches?.AsSpan().Contains(txId) == true))
+                    continue;
+                deltas?.Remove(key);
+                MergeIntoEntries(key, BuildLww(delete, isTombstone: true));
+                _modes.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The order the deferred records are applied in: range deletes that say what they left alone
+    /// first, then the rest as read. See <see cref="DeleteScope"/>.
+    /// </summary>
+    public static List<LatticeMutation> InApplyOrder(List<LatticeMutation> deferred) =>
+        [.. deferred.Where(static m => m.DeleteScope is not null), .. deferred.Where(static m => m.DeleteScope is null)];
+
     private void ApplyTxCommit(Guid txId)
     {
         _terminalApplied.Add(txId);
@@ -343,8 +383,13 @@ internal sealed class SnapshotProjectionFolder(
         {
             if (deltaBucket is not null && deltaBucket.TryGetValue(key, out var dm))
             {
+                // The change is added to whatever the row holds now, so the sum has to win over it
+                // even where the row is newer than the prepare, as on the live leaf.
                 var folded = FoldPreparedCrdtDelta(key, dm.Delta, dm.Mode);
-                MergeIntoEntries(key, value with { Value = folded });
+                var stamp = _entries.TryGetValue(key, out var row) && row.Timestamp >= value.Timestamp
+                    ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
+                    : value.Timestamp;
+                MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp });
                 RecordMode(key, dm.Mode);
             }
             else

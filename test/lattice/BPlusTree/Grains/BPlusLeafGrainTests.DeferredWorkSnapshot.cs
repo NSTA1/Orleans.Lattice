@@ -60,7 +60,7 @@ public partial class BPlusLeafGrainTests
         /// <summary>While set, a save waits for it before anything is stored.</summary>
         internal Func<Task>? HoldSave { get; set; }
         internal ColdReplayLoopCapturingLoggerFactory Logs { get; } = new();
-        internal GrowingWal[] Wal { get; } = [new(), new()];
+        internal GrowingWal[] Wal { get; init; } = [new(), new()];
         internal FakePersistentState<LeafNodeState> State { get; private set; } = null!;
         internal BPlusLeafGrain Grain { get; private set; } = null!;
         internal IGrainFactory Factory { get; private set; } = null!;
@@ -95,6 +95,9 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>What the store does with the next saves; <see langword="null"/> keeps them.</summary>
         internal Func<LeafSnapshotBlob, LeafSnapshotSaveOutcome>? OnSave { get; set; }
+
+        /// <summary>Runs before each row write is stored; it is lost if this throws.</summary>
+        internal Action? OnRowWrite { get; set; }
 
         /// <summary>Every row write faults while set.</summary>
         internal bool FailRowWrites { get; set; }
@@ -140,6 +143,7 @@ public partial class BPlusLeafGrainTests
                 OnWriteState = row =>
                 {
                     ThrowIfGone(activation);
+                    OnRowWrite?.Invoke();
                     WriteRow(row);
                 },
             };
@@ -195,7 +199,7 @@ public partial class BPlusLeafGrainTests
             services.AddSingleton<ILoggerFactory>(Logs);
             Cuts?.Register(services);
             if (WritesLog)
-                services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets));
+                services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister));
             if (MergeMode is { } mode)
                 services.AddSingleton<ILatticeMergeModeResolver>(new FixedMergeModeResolver(mode));
             if (Timers is { } timers)
@@ -226,7 +230,7 @@ public partial class BPlusLeafGrainTests
             var options = TestOptionsResolver.Create(
                 baseOptions: new LatticeOptions
                 {
-                    WalPartitions = DeferredWorkPartitions,
+                    WalPartitions = Wal.Length,
                     WalMaterialiserMaxConcurrentReplays = MaxConcurrentReplays,
                     WalReplaySliceBudget = Cuts is null ? LatticeOptions.DefaultWalReplaySliceBudget : 1,
                     MaterialiserCheckpointInterval = PersistInterval,
@@ -275,8 +279,8 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    private static string DeferredWorkKey(int partition, int n = 0) => Enumerable.Range(0, 4096)
-        .Select(i => $"key{i:D4}").Where(k => WalPartitionHash.Compute(k, DeferredWorkPartitions) == partition).Skip(n).First();
+    private static string DeferredWorkKey(int partition, int n = 0, int partitions = DeferredWorkPartitions) => Enumerable.Range(0, 4096)
+        .Select(i => $"key{i:D4}").Where(k => WalPartitionHash.Compute(k, partitions) == partition).Skip(n).First();
 
     private static byte[] DeferredWorkValue(string value) => Encoding.UTF8.GetBytes(value);
 

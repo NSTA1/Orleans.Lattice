@@ -552,5 +552,14 @@ public readonly record struct WalRecord
     [Id(32)]
     [Newtonsoft.Json.JsonProperty]
     internal string? Principal { get; init; }
+
+    /// <summary>
+    /// What the leaf that wrote this delete knew of open batches (issue #7006). See
+    /// <see cref="DeleteScope"/>. <see langword="null"/> on every other record, and on a delete
+    /// an older build wrote. An older decoder skips it.
+    /// </summary>
+    [Id(33)]
+    [Newtonsoft.Json.JsonProperty]
+    internal DeleteScope? DeleteScope { get; init; }
 }
 

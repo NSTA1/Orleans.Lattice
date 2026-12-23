@@ -6359,10 +6359,11 @@ internal sealed partial class BPlusLeafGrain
         // terminal's ApplyTxCommit / ApplyTxAbort observes the
         // complete prepared-mutation set and each range-tombstone's
         // ApplyDeleteRange iterates the full pre-tombstone Cache.
-        // Ordering across partitions does not matter because each
-        // terminal's id keys directly into the pending-bucket map;
-        // within a single partition's deferred list the arrival order
-        // is preserved by the append order.
+        // Between a range delete and a batch's commit over the same keys
+        // neither the partitions nor the stamps say which the leaf applied
+        // first. A range delete that recorded it goes first and settles it
+        // (issue #7006, see InApplyOrder); one from an older build is applied
+        // as it is read.
         //
         // Each drained terminal is struck off the deferred ledger and its
         // partition's now-recovered ceiling is flushed immediately (issue
@@ -6372,7 +6373,7 @@ internal sealed partial class BPlusLeafGrain
         // discarding all of it. Both safety clamps still bound every flush:
         // the ceiling stays below the next unresolved deferred offset in that
         // partition and below any unresolved prepare in it.
-        foreach (var terminal in deferredTerminals)
+        foreach (var terminal in InApplyOrder(deferredTerminals))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -8782,6 +8783,8 @@ internal sealed partial class BPlusLeafGrain
         ReplayReadCap readCap,
         CancellationToken cancellationToken)
     {
+        // In a tree of CRDT values, the leaf's newest commits wait for a delete right behind them.
+        var recentCommits = drainDeferredInline && IsCrdtTree ? new List<DeferredTerminal>() : null;
         var coordinator = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(
             $"{treeId}/{partition}");
 
@@ -9433,11 +9436,20 @@ internal sealed partial class BPlusLeafGrain
                     // drainDeferredInline reports. Applying in place then costs
                     // nothing in safety and keeps the flush ceiling moving for
                     // the rest of the scan (issue #1831).
+                    var waitsForDeletes = recentCommits is not null
+                        && entry.Mutation.Kind == MutationKind.TxCommit
+                        && _pendingTx?.ContainsKey(entry.Mutation.TransactionId) == true;
+                    if (drainDeferredInline && !waitsForDeletes && entry.Mutation.Kind == MutationKind.TxCommit)
+                        SettleHeldRangeDeletesFor(entry.Mutation.TransactionId, deferredTerminals);
+
                     if (entry.Mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort
                         or MutationKind.DeleteRange
-                        && !drainDeferredInline)
+                        && (!drainDeferredInline || waitsForDeletes))
                     {
-                        deferredTerminals.Add(new DeferredTerminal(partition, entry.Offset, entry.Mutation));
+                        if (waitsForDeletes)
+                            HoldRecentCommit(recentCommits!, new DeferredTerminal(partition, entry.Offset, entry.Mutation), deferredTerminals);
+                        else
+                            deferredTerminals.Add(new DeferredTerminal(partition, entry.Offset, entry.Mutation));
 
                         // Issue #2165. Recording the deferred mutation durably
                         // is what lets the ceiling advance past it: a resumed
@@ -9482,6 +9494,9 @@ internal sealed partial class BPlusLeafGrain
                                 new KeyValuePair<string, object?>(LatticeMetrics.TagPartition, partition),
                                 LatticeTenantLabel.ForTree(treeId));
                         }
+
+                        while (recentCommits?.Count > RecentCommitsHeld)
+                            await ApplyOldestHeldCommitAsync(recentCommits, deferredTerminals, deferredOffsets);
                     }
                     else
                     {
@@ -9685,6 +9700,9 @@ internal sealed partial class BPlusLeafGrain
             if (flushStarted != 0)
                 _replayCeilingFlushTicks += System.Diagnostics.Stopwatch.GetTimestamp() - flushStarted;
         }
+
+        if (recentCommits is not null)
+            deferredTerminals.AddRange(recentCommits);
 
         // Issue #6877. A partition trimmed through before this leaf ever
         // checkpointed it has nothing left to read, so the scan above cannot

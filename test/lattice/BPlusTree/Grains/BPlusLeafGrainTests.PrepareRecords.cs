@@ -14,10 +14,13 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     /// <summary>Appends a leaf's own records to the partition logs its replays read.</summary>
-    private sealed class DeferredWorkWriter(GrowingWal[] wal, bool reportsOffsets) : ICommitLogWriter
+    private sealed class DeferredWorkWriter(GrowingWal[] wal, bool reportsOffsets, LatticeMergeMode mode = LatticeMergeMode.LwwRegister) : ICommitLogWriter
     {
         /// <summary>While set, an append lands and its reply waits.</summary>
         internal TaskCompletionSource? HoldReplies { get; set; }
+
+        /// <summary>The leaf runs on a silo that predates <see cref="DeleteScope"/>.</summary>
+        internal bool DropsDeleteScope { get; set; }
 
         public async Task<long> AppendAsync(WalRecord entry, CancellationToken cancellationToken = default) =>
             (await AppendManyAsync([entry], cancellationToken))[0];
@@ -25,7 +28,10 @@ public partial class BPlusLeafGrainTests
         private long Append(WalRecord entry)
         {
             var partition = wal[WalPartitionHash.Compute(entry.Key, wal.Length)];
-            partition.GrowTo(Math.Max(1, partition.NewestOffset + 1), _ => WalRecordConverter.FromWalRecord(entry));
+            partition.GrowTo(Math.Max(1, partition.NewestOffset + 1), _ => WalRecordConverter.FromWalRecord(entry) with {
+                Mode = entry.Mode != LatticeMergeMode.LwwRegister ? entry.Mode : mode,
+                DeleteScope = DropsDeleteScope ? null : entry.DeleteScope,
+            });
             return reportsOffsets ? partition.NewestOffset : -1L;
         }
 

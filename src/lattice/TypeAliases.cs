@@ -1091,4 +1091,7 @@ internal static class TypeAliases
 
     /// <summary>Alias for a shard root's answer to a commit that carries values (#6991).</summary>
     internal const string TxTerminalAnswer = "ol.xta";
+
+    /// <summary>Alias for what a leaf knew of open batches when it stamped a delete (#7006).</summary>
+    internal const string DeleteScope = "ol.xds";
 }
