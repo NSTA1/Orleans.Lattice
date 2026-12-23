@@ -8,7 +8,7 @@ namespace Orleans.Lattice.Benchmark.UpgradeOracle;
 /// The operations that run while the silos are replaced. Each writer owns its keys and makes one
 /// operation at a time on them, so <see cref="OracleModel"/> always knows what they must hold.
 /// </summary>
-internal sealed class OracleWorkload(IGrainFactory grains, OracleTrees trees, OracleCounters counters, OracleRestartWatch watch, int valueBytes, OraclePace? pace = null)
+internal sealed partial class OracleWorkload(IGrainFactory grains, OracleTrees trees, OracleCounters counters, OracleRestartWatch watch, int valueBytes, OraclePace? pace = null)
 {
     private const int BatchKeys = 32;
     private const int SagaKeys = 6;
@@ -26,11 +26,12 @@ internal sealed class OracleWorkload(IGrainFactory grains, OracleTrees trees, Or
     public static bool IsBatchKey(string key) => key.StartsWith('g');
 
     /// <summary>Runs until <paramref name="stop"/>, then waits for the calls in flight.</summary>
-    public Task RunAsync(int writers, int batchWriters, int refillWriters, int sagaWriters, CancellationToken stop) =>
+    public Task RunAsync(int writers, int batchWriters, int refillWriters, int sagaWriters, int racingWriters, Task racesMayStart, CancellationToken stop) =>
         Task.WhenAll(Enumerable.Range(0, writers).Select(w => new Writer(this, w, trees.First, trees.FirstModel).RunAsync(stop))
             .Concat(Enumerable.Range(FirstBatchWriter, batchWriters).Select(w => new Writer(this, w, trees.First, trees.FirstModel).RunBatchesAsync(stop)))
             .Concat(Enumerable.Range(FirstRefillWriter, refillWriters).Select(w => new Writer(this, w, trees.Second, trees.SecondModel).RunRefillsAsync(stop)))
-            .Concat(Enumerable.Range(0, sagaWriters).Select(w => SagasAsync(w, stop))));
+            .Concat(Enumerable.Range(0, sagaWriters).Select(w => SagasAsync(w, stop)))
+            .Concat(Enumerable.Range(0, racingWriters).Select(w => RaceAsync(w, racesMayStart, stop))));
 
     /// <summary>Makes one call, counts it, and says when it ran and whether it was acknowledged.</summary>
     private async Task<OracleCall> TryAsync(string operation, Func<Task> call)

@@ -61,6 +61,12 @@ param(
 	# Writers that range-delete and refill keys of the second tree, whose shards are merged and split meanwhile.
 	[int] $RefillWriters = 2,
 	[int] $SagaWriters = 2,
+	# Writers whose writes meet a range delete: counters, keys written during one, atomic batches around one.
+	# v10.6.0 has faults there that no build it is replaced with can undo (#7006, #7021, #7022).
+	[int] $RacingWriters = 1,
+	# Hold those writers back until the last silo runs the last build of the sequence. They then use
+	# keys that no earlier build ever wrote.
+	[switch] $RacesAfterUpgrade,
 	# A smaller value loads the single-threaded WAL Azurite less; leaves divide at the same key count.
 	[ValidateRange(64, 32768)] [int] $ValueBytes = 2048,
 	[ValidateRange(0, 200)] [int] $StorageLatencyMs = 2,
@@ -212,7 +218,7 @@ try {
 	foreach ($role in $storageRoles) { Wait-Azurite "$run-azurite-$role" }
 	foreach ($slot in 1..$SiloCount) { Start-Silo $slot $oldest }
 
-	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" + "UPGRADE_LOG_HEADS_ONLY=$([int][bool]$RecordWrites)" | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_RACING_WRITERS=$RacingWriters" + "UPGRADE_RACES_LATER=$([int][bool]$RacesAfterUpgrade)" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" + "UPGRADE_LOG_HEADS_ONLY=$([int][bool]$RecordWrites)" | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-oracle" --network $network --label $label --cpus 2 @envArgs lattice-upgrade-oracle:local | Out-Null
 	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
 	while (-not ((docker logs "$run-oracle" 2>&1) -match '^\[oracle\] running')) {
@@ -275,6 +281,10 @@ try {
 				$structural = 'due'
 			}
 			Start-Sleep -Seconds $SoakSec
+		}
+		if ($RacesAfterUpgrade -and @($silos.Values | Where-Object Tag -ne $steps[-1].Tag).Count -eq 0) {
+			Invoke-Docker exec "$run-oracle" touch /tmp/races | Out-Null
+			Write-Step 'races from here on'
 		}
 		if ($structural -eq 'due' -and $replacements -eq 1) {
 			Request-Structural

@@ -62,6 +62,60 @@ internal sealed class OracleModel
         cell.History.Add($"{Describe(version)} by {call}");
     }
 
+    /// <summary>
+    /// Records that <paramref name="write"/>, which leaves <paramref name="key"/> at <paramref name="version"/>,
+    /// and a delete of it ran at the same time. When both were acknowledged either may have come last, but
+    /// what the key holds is decided: the first read says which, and <see cref="Settle"/> takes its word.
+    /// </summary>
+    public void RecordOverlap(string key, int version, OracleCall write, OracleCall delete)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        ArgumentNullException.ThrowIfNull(delete);
+        var cell = _cells.GetOrAdd(key, static _ => new Cell([Absent]));
+        cell.Retired |= !write.IsAcknowledged || !delete.IsAcknowledged;
+        if (!cell.Retired)
+        {
+            cell.Allowed.Clear();
+        }
+
+        cell.Allowed.Add(Absent);
+        cell.Allowed.Add(version);
+        cell.History.Add($"at the same time {Describe(version)} by {write} and absent by {delete}");
+    }
+
+    /// <summary>
+    /// Takes <paramref name="version"/>, which was read after everything on <paramref name="key"/> had ended, as
+    /// what it holds from now on. Returns whether it is one the key may have.
+    /// </summary>
+    public bool Settle(string key, int version)
+    {
+        if (!_cells.TryGetValue(key, out var cell))
+        {
+            return version == Absent;
+        }
+
+        if (!cell.Allowed.Contains(version))
+        {
+            return false;
+        }
+
+        if (!cell.Retired && cell.Allowed.Count > 1)
+        {
+            cell.Allowed.Clear();
+            cell.Allowed.Add(version);
+            cell.History.Add($"then read as {Describe(version)}");
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether <paramref name="key"/> is a counter, whose version is its amount: one that is absent holds none.</summary>
+    public static bool IsCounter(string key)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        return key[0] == 'c';
+    }
+
     /// <summary>The value written for <paramref name="key"/> at <paramref name="version"/>, <paramref name="bytes"/> long.</summary>
     public static byte[] Value(string key, int version, int bytes)
     {
@@ -78,6 +132,18 @@ internal sealed class OracleModel
         if (value is null)
         {
             return Absent;
+        }
+
+        if (IsCounter(key))
+        {
+            try
+            {
+                return checked((int)JsonLatticeSerializer<GCounter>.Default.Deserialize(value).Value);
+            }
+            catch (Exception)
+            {
+                return -1;
+            }
         }
 
         var text = Encoding.UTF8.GetString(value);

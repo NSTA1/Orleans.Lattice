@@ -1,3 +1,4 @@
+using Orleans.Lattice;
 using Orleans.Lattice.Benchmark.UpgradeOracle;
 
 namespace VehicleFleetSimulator.AzureThroughput.Silo.Tests;
@@ -54,6 +55,46 @@ public class UpgradeOracleModelTests
 
         Assert.That(Violations(), Is.Empty);
         Assert.That(Violations(("k", 2)), Is.Empty, "the call of unknown outcome may still land after the delete");
+    }
+
+    [Test]
+    public void A_write_and_a_delete_at_the_same_time_allow_either_until_one_was_read()
+    {
+        _model.Record("k", 1, Call(null));
+        _model.RecordOverlap("k", 2, Call(null), Call(null));
+
+        Assert.That(Violations().Concat(Violations(("k", 2))), Is.Empty);
+        Assert.That(Violations(("k", 1)), Has.Count.EqualTo(1), "both came after version 1");
+
+        Assert.That(_model.Settle("k", 1), Is.False);
+        Assert.That(_model.Settle("k", 2), Is.True);
+        Assert.That(Violations(), Has.Count.EqualTo(1), "a value that was read may not go away again");
+    }
+
+    [Test]
+    public void An_overlap_of_unknown_outcome_is_never_settled()
+    {
+        _model.Record("k", 1, Call(null));
+        _model.RecordOverlap("k", 2, Call(null), Call("TimeoutException"));
+
+        Assert.That(_model.Settle("k", 2), Is.True);
+        Assert.That(_model.IsRetired("k"), Is.True);
+        Assert.That(Violations(), Is.Empty, "the delete may still land");
+    }
+
+    [Test]
+    public void A_counter_has_its_amount_as_version_and_an_unreadable_one_is_corrupt()
+    {
+        var counter = new GCounter();
+        counter.Increment("a", 2);
+        counter.Increment("b", 3);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(OracleModel.VersionOf("c00/1", JsonLatticeSerializer<GCounter>.Default.Serialize(counter)), Is.EqualTo(5));
+            Assert.That(OracleModel.VersionOf("c00/1", null), Is.EqualTo(OracleModel.Absent));
+            Assert.That(OracleModel.VersionOf("c00/1", [1, 2, 3]), Is.EqualTo(-1));
+        });
     }
 
     [Test]

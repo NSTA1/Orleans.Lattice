@@ -7,6 +7,7 @@
 //                    the keys written just before it began (#6979)
 //   /tmp/silo-started-<name>  its replacement is up: read every key whose contents are known (#6985)
 //   /tmp/full-load   end the write rate that UPGRADE_FIRST_PACE sets
+//   /tmp/races       start the writes that meet a range delete, where they were held back
 //   /tmp/stop        stop the workload and run the checks
 //   /tmp/continue-<n>  every silo has been restarted for the n-th time, of UPGRADE_RESTARTS
 // It saves what the trees must hold to /tmp/oracle-model.json. With UPGRADE_MODEL naming such a file
@@ -81,7 +82,7 @@ var pace = ReadInt("UPGRADE_FIRST_PACE", 0) is var perSecond and > 0 ? new Oracl
 var workload = new OracleWorkload(grains, trees, counters, watch, ReadInt("UPGRADE_VALUE_BYTES", 2048), pace);
 var observer = new OracleObserver(grains, trees, Require("UPGRADE_OLDEST_TAG"));
 using var stop = new CancellationTokenSource();
-var running = workload.RunAsync(ReadInt("UPGRADE_WRITERS", 4), ReadInt("UPGRADE_BATCH_WRITERS", 2), ReadInt("UPGRADE_REFILL_WRITERS", 2), ReadInt("UPGRADE_SAGA_WRITERS", 2), stop.Token);
+var running = workload.RunAsync(ReadInt("UPGRADE_WRITERS", 4), ReadInt("UPGRADE_BATCH_WRITERS", 2), ReadInt("UPGRADE_REFILL_WRITERS", 2), ReadInt("UPGRADE_SAGA_WRITERS", 2), ReadInt("UPGRADE_RACING_WRITERS", 1), ReadInt("UPGRADE_RACES_LATER", 0) == 1 ? RacesMayStartAsync() : Task.CompletedTask, stop.Token);
 var observing = observer.RunAsync(stop.Token);
 var overlap = new OracleOverlap();
 var divisions = new OracleDivisionProbe(grains, "upgrade-divide", Require("UPGRADE_OLDEST_TAG"));
@@ -175,8 +176,15 @@ passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0)
 
 // Everything the workload saw go wrong, except what v10.6.0 is known to answer wrongly for a while:
 // an acknowledged key that reads as absent (#6951, #6975), a count or scan beside a leaf division
-// (#6966), and what a leaf answers after its silo stopped (#6979) or while it opens (#6982). Those are counted, and a lost key still fails the contents check.
+// (#6966), what a leaf answers after its silo stopped (#6979) or while it opens (#6982), and what a
+// write that met a range delete left behind (#7006, #7021, #7022). Those are counted, and a lost key
+// still fails the contents check. Where no v10.6.0 silo was up any more for the last of these, none is excused.
 string[] tolerated = ReadInt("UPGRADE_STRICT_READS", 0) == 1 ? [] : ["get-absent", "get-or-set-absent", "sweep-absent", "count-wrong", "scan-wrong", "scan-absent", "after-stop-wrong", "after-start-wrong", "batches-before-stop-wrong", "batches-after-stop-wrong"];
+if (ReadInt("UPGRADE_STRICT_READS", 0) == 0 && ReadInt("UPGRADE_RACES_LATER", 0) == 0)
+{
+    tolerated = [.. tolerated, "count-absent", "count-wrong-value", "count-overlap-absent", "count-overlap-wrong-value", "race-absent", "race-wrong-value"];
+}
+
 passed &= OracleChecks.Report("wrong-answers", [.. counters.Format("live:").Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => !tolerated.Contains(t.Split('=')[0]))], $"tolerated={tolerated.Sum(t => counters["live:" + t])}");
 passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).RunAsync(
     workload.Groups,
@@ -198,6 +206,16 @@ static async Task RestartAsync(int number)
     {
         await Task.Delay(1000);
     }
+}
+
+async Task RacesMayStartAsync()
+{
+    while (!File.Exists("/tmp/races") && !stop.IsCancellationRequested)
+    {
+        await Task.Delay(500);
+    }
+
+    Console.WriteLine("[oracle] races from here on");
 }
 
 Task RegisterAsync(string tree, int shards) =>

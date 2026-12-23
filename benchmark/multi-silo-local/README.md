@@ -266,6 +266,23 @@ From the same moment the second tree is resharded to 2 shards and back to 4, ove
 while `-RefillWriters` (2) writers range-delete windows of its keys and write them again. A
 silo is then always replaced while keys are moving between shards.
 
+`-RacingWriters` (1) adds writes that meet a range delete, on both trees. One writer increases
+counters, range-deletes them and increases them again, some while the delete still runs. Another
+writes keys with a batch or an atomic batch, also one across both trees, while a range delete runs
+over them. Of a write and a delete at the same time either may win; the first read says which, and
+that must not change any more. v10.6.0 can go wrong there for good (#7006, #7021, #7022).
+
+They are few, so that the steady load stays comparable to that of runs without them: about 1 % of the
+keys written and 6 % of the write calls in a trial of four minutes.
+
+Which run has these writes:
+
+| Sequence | Setting | From when |
+| --- | --- | --- |
+| Every build has the fixes | the default | the start |
+| Starts with v10.6.0 | `-RacesAfterUpgrade` | when the last silo runs the last build. The keys are new, so no v10.6.0 silo ever wrote them, and every wrong answer counts |
+| Compared with a run from before these writes | `-RacingWriters 0` | never |
+
 After the last step the workload stops, and each of these prints
 `check=<name> result=pass|FAIL`:
 
@@ -276,7 +293,7 @@ After the last step the workload stops, and each of these prints
 | `split-during-replacement` | The adaptive split never answered that it was in progress while a silo was being stopped. |
 | `contents-divided` | An acknowledged key of `upgrade-divide` is missing, after everything below. |
 | `fence-takeover` | The sequence rolls back, and the oldest version never took over the range-delete fence from a newer silo that had a range open. |
-| `wrong-answers` | A call returned a wrong value, count or scan while the workload ran. v10.6.0 is known to answer some wrongly for a while: an acknowledged key as absent (#6951, #6975), a count or scan beside a leaf division (#6966), and a leaf's answers after its silo stopped (#6979). Those are counted beside it as `tolerated`, and fail it only with `-StrictReads`, which is for sequences whose every build has the fixes. |
+| `wrong-answers` | A call returned a wrong value, count or scan while the workload ran. v10.6.0 is known to answer some wrongly for a while: an acknowledged key as absent (#6951, #6975), a count or scan beside a leaf division (#6966), what a leaf answers after its silo stopped (#6979), and what a write that met a range delete left behind (not with `-RacesAfterUpgrade`). Those are counted beside it as `tolerated`, and fail it only with `-StrictReads`, which is for sequences whose every build has the fixes. |
 | `first-look` | A key read as soon as the workload stops has a wrong value. Keys that could not be read within four minutes are counted as `unread`, and do not fail it. A group of 16 keys that gets no answer is asked for again key by key, so `unread` keys are on a shard with a leaf that does not open. |
 | `first-look-atomic` | An atomic batch whose keys were all read by then shows more than one version. `readInFull` counts these batches. |
 | `contents-scan`, `contents-get` | A full scan, or a read of every key, differs from what the oracle expects in presence or in value. |
