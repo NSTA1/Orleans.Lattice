@@ -121,14 +121,17 @@ internal sealed partial class AtomicWriteGrain
         }
 
         /// <summary>
-        /// As the broadcast does when a shard cannot say what it passes on: every shard that was
-        /// sent no values gets the whole batch.
+        /// As the broadcast does when a shard cannot say what it passes on: every shard that owns
+        /// none of the batch's keys gets the whole batch. Ownership is by the map, so it holds in
+        /// each physical copy of the tree that the broadcast may have been led to.
         /// </summary>
         public void SendWholeBatchTo(string tree, IReadOnlyList<int> shards, IReadOnlyList<KeyValuePair<string, byte[]>> entries)
         {
+            var owners = new HashSet<int>();
+            foreach (var (key, _) in entries) owners.Add(map.Resolve(key));
             foreach (var shard in shards)
             {
-                if (_stored.Exists(s => s.Shard == shard)) continue;
+                if (owners.Contains(shard)) continue;
                 foreach (var (key, value) in entries) Add(tree, shard, key, value);
             }
         }

@@ -121,16 +121,19 @@ public partial class AtomicWriteGrainTests
 
     /// <summary>
     /// The owner answered the closure and went back to an older build before the commit reached it.
-    /// It is sent its values as that build expects, and the rest as when it could not say from the start.
+    /// It is sent its values as that build expects. The other shard, which owns none of the keys, is
+    /// sent all of them, as when the owner could not say from the start, but none of them twice.
     /// </summary>
-    [Test]
-    public async Task An_older_build_met_after_the_owners_were_resolved_is_sent_the_batch_as_before()
+    [TestCase(ForwardAnswer.OtherSlotsMoved, "", "a,b")]
+    [TestCase(ForwardAnswer.SlotOfAMoves, "a", "b")]
+    public async Task An_older_build_met_after_the_owners_were_resolved_is_sent_the_batch_as_before(
+        ForwardAnswer answer, string first, string then)
     {
         var other = CreateOtherShard(out var sentToOther);
         var sentToOwner = new List<string>();
         var (grain, state, _, _, shard) = CreateGrain(
             configureFactory: factory => factory.GetGrain<IShardRootGrain>($"{TreeId}/{OtherShard}").Returns(other));
-        StubForwards(shard, ForwardAnswer.OtherSlotsMoved);
+        StubForwards(shard, answer);
         CaptureSentKeys(shard, sentToOwner);
         shard.AppendTxTerminalAsync(Arg.Any<Guid>(), Arg.Any<IReadOnlyDictionary<string, byte[]>>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<TxTerminalAnswer>(ShardBulkLoadCompletionTests.MethodUnknown()));
@@ -140,7 +143,7 @@ public partial class AtomicWriteGrainTests
         Assert.Multiple(() =>
         {
             Assert.That(sentToOwner.SelectMany(s => s.Split(',')), Is.EquivalentTo(new[] { "a", "b" }));
-            Assert.That(sentToOther, Is.EqualTo(new[] { "", "a,b" }));
+            Assert.That(sentToOther, Is.EqualTo(new[] { first, then }));
             Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Completed));
         });
     }
