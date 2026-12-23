@@ -511,7 +511,7 @@ internal sealed partial class BPlusLeafGrain
             // the rebuild has read that far again (issue #7019).
             if (entry.Offset > checkpoint && !retainedMovedPrepare
                 && !MayBeClaimedBySnapshot(entry.Partition, entry.Offset)
-                && !(checkpointOverride == -1L && entry.Offset <= Math.Max(
+                && !(!W3Probe.No7019 && checkpointOverride == -1L && entry.Offset <= Math.Max(
                     UnanchoredCoverageFor(entry.Partition),
                     ColdReplayFrontierForPartition(entry.Partition))))
                 continue; // Replay re-reads it; the WAL stays the single source.

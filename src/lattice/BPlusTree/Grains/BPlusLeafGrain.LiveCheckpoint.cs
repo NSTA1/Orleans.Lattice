@@ -421,6 +421,7 @@ internal sealed partial class BPlusLeafGrain
                     continue;
                 }
 
+                W3Probe.Count("live advance");
                 LogCommitPartitionPassed(p, ownHigh.Length, GetCurrentCheckpointForPartition(p), target, live: true);
                 await StampAdvanceAsync(p, target, live: true);
                 advanced = true;

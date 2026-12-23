@@ -3789,7 +3789,7 @@ public sealed class LatticeWalGc(
             var trimCompleted = false;
             try
             {
-                await provider.TrimAsync(treeId, shardIndex, stepEnd, cancellationToken).ConfigureAwait(false);
+                await provider.TrimAsync(treeId, shardIndex, stepEnd, cancellationToken).ConfigureAwait(false); if (BPlusTree.Grains.W3Probe.TrimPauseMs > 0) await Task.Delay(BPlusTree.Grains.W3Probe.TrimPauseMs, cancellationToken).ConfigureAwait(false);
                 trimCompleted = true;
             }
             finally

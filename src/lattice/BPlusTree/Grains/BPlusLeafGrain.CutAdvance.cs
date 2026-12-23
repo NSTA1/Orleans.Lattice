@@ -475,7 +475,7 @@ internal sealed partial class BPlusLeafGrain
                         continue;
                     }
 
-                    if (atActivation && p == commitPartition && !reached && target > current)
+                    if (!W3Probe.NoC34 && atActivation && p == commitPartition && !reached && target > current)
                     {
                         // A held partition may hold a prepare this opening has not read, and no
                         // bound names its commit (#7005). The bounded read leaves this partition
@@ -488,6 +488,7 @@ internal sealed partial class BPlusLeafGrain
                     bounds[p] = target > current ? target : current;
                     if (target > current)
                     {
+                        W3Probe.Count(atActivation ? "cut advance while opening" : "cut advance while open");
                         if (atActivation)
                             _openingReport?.NoteCut(p, current, target);
                         else

@@ -38,7 +38,8 @@ internal sealed partial class BPlusLeafGrain
                 applied.Count);
         }
 
-        _replayWorkAwaitingSnapshot = null;
+        W3Probe.Count("rows replaced"); if (_replayWorkAwaitingSnapshot is { Count: > 0 }) W3Probe.Count("rows replaced with applied records noted");
+        if (!W3Probe.NoC32) _replayWorkAwaitingSnapshot = null;
 
         // An advance not yet persisted describes the old rows, and a replay or a capture
         // would go on from it (issue #6985).
