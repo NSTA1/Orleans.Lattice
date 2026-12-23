@@ -127,11 +127,13 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
   topology action. In production the parent still routes a moved key to the donor
   until the link, and the donor no longer holds it. A division a point write carries,
   or one the shard root drives, holds every serial operation off until it finishes,
-  so reads, scans, counts, statistics and every topology change wait for it. A run
+  so scans, counts, statistics, conditional writes and every topology change wait for
+  it. By-key reads wait for a point write's division and not for one the shard root
+  drives (#6958, `ShardRootGrain.RunsBesideLeafDivision`). A run
   of root-driven divisions yields to a waiting serial operation, but only once the
   division it completed is linked. A division a batch write carries itself, with
   `AsyncLeafSplitCompletion` off, holds none of them off, so they run beside it.
-  By-key calls are correct there because the leaf answers them (#6951). A read looks
+  By-key calls are correct beside either because the leaf answers them (#6951). A read looks
   at the donor's own rows first, a tombstone being an answer, and a miss goes to the
   leaf the key moved to, once the chain names it
   (`BPlusLeafGrain.TryResolveMovedReadTarget`). `GetOrSet` and `SetIfVersion` finish
@@ -141,12 +143,17 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
   and never into an empty row (#6965). It asks again after its append, because a
   division does not wait for a write admitted while it is waiting for earlier ones
   (`BPlusLeafGrain.HasMovedRight`).
-  The leaf cache passes on a miss at or above the published split key. For a scan or
+  The leaf cache passes on a miss at or above the published split key, or the leaf's
+  upper bound: while a parent node's own division is being linked, a key can be routed
+  to a leaf that ends below it (#6977). For a scan or
   a count, the donor answers for the whole range it still declares, its own rows first
   and then the sibling's (`BPlusLeafGrain.TryGetMovingHalf`), and a reverse scan checks
   a leaf it reached by a back pointer against the leaf to its left
   (`ShardRootGrain.ReviseReverseWalk`) (#6966). Pinned by
   `ShardRootGrainSplitLinkTests.A_run_yields_to_a_waiting_serial_turn_between_divisions_and_never_before_the_link`,
+  `ShardRootGrainSplitLinkTests.Only_by_key_reads_run_beside_a_root_driven_division`,
+  `ShardRootGrainSplitLinkTests.A_run_yields_to_a_read_running_beside_it_and_no_writes_division_is_taken_meanwhile`,
+  `LeafSplitPointReadWindowIntegrationTests.Serial_reads_run_beside_a_root_driven_division_and_a_count_waits`,
   `LeafSplitPointReadWindowIntegrationTests.Point_reads_while_a_division_is_held_return_every_acknowledged_value`,
   `LeafSplitPointReadWindowIntegrationTests.Conditional_writes_while_a_division_is_held_decide_against_the_moved_value`,
   `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`,
@@ -155,13 +162,14 @@ inside the triggering write, which `AsyncLeafSplitCompletion = false` keeps.
   `LeafSplitPointReadWindowIntegrationTests.A_CRDT_write_beside_a_held_division_keeps_the_moved_state`,
   `LeafSplitPointReadWindowIntegrationTests.A_CRDT_write_still_being_appended_when_its_key_moves_is_not_stranded`,
   `LeafSplitPointReadWindowIntegrationTests.A_forwarded_CRDT_write_whose_reply_is_lost_counts_once`,
+  `InternalNodeLinkReadWindowIntegrationTests.Reads_while_an_internal_division_is_being_linked_return_every_acknowledged_key`,
   `BoundedWalkDuringDivisionIntegrationTests.Counts_and_scans_beside_a_division_return_every_row_once`
   and
   `LeafDivisionSiloLossIntegrationTests.A_write_forwarded_before_the_narrowed_range_is_persisted_survives_the_donors_loss`.
-  Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`, `ShardRootGrain.RunLeafDivisionAsync`,
-  `BPlusLeafGrain.TryResolveMovedReadTarget`, `BPlusLeafGrain.ResolveConditionalWriteLeafAsync`,
-  `BPlusLeafGrain.HasMovedRight`, `BPlusLeafGrain.TryGetMovingHalf`,
-  `ShardRootGrain.ReviseReverseWalk`.
+  Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`, `ShardRootGrain.RunsBesideLeafDivision`,
+  `ShardRootGrain.RunLeafDivisionAsync`, `BPlusLeafGrain.TryResolveMovedReadTarget`,
+  `BPlusLeafGrain.ResolveConditionalWriteLeafAsync`, `BPlusLeafGrain.HasMovedRight`,
+  `BPlusLeafGrain.TryGetMovingHalf`, `ShardRootGrain.ReviseReverseWalk`.
 - **A write reads its own row back during a division.** The shard root reads back
   the rows it stored to mirror them to a resize's destination and to forward them to
   an adaptive split's target, and that read can reach the donor after the row has

@@ -31,6 +31,12 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// (issue #6951).
 /// </para>
 /// <para>
+/// <b>By-key reads do not wait</b> (issue #6958). The leaf answers them correctly while
+/// it divides, so <see cref="RunsBesideLeafDivision"/> lets them run beside a counted
+/// run. Such a read is still a serial turn to the run, which yields to it as to any
+/// other, and to a write, whose division is not taken while it runs.
+/// </para>
+/// <para>
 /// <b>What bounds the wait</b> (issue #6942). A batch write never held serial turns
 /// off, so taking its division must not make them wait long: unbounded, they waited
 /// 24 s at the median under an insert-heavy batch load. Three bounds together

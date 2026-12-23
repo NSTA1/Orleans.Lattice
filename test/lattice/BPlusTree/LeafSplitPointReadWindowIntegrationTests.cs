@@ -32,8 +32,9 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// division and its link held every serial operation off for that whole time.
 /// Asynchronous completion takes the division off the triggering write, so the
 /// shard root must hold serial operations off the pending division instead
-/// (<c>ShardRootGrain.LeafDivision.cs</c>), or an acknowledged key reads as absent
-/// in that window - these fixtures pin that it does.
+/// (<c>ShardRootGrain.LeafDivision.cs</c>), except the by-key reads, which the leaf
+/// answers correctly while it divides (issue #6958). Otherwise an acknowledged key
+/// reads as absent in that window - these fixtures pin that none does.
 /// </para>
 /// <para>
 /// <b>The windows.</b> Each case holds the division at one outgoing call:
