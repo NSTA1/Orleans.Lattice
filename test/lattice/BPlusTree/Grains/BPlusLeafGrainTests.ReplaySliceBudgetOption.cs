@@ -262,9 +262,10 @@ public partial class BPlusLeafGrainTests
                 {
                     "BPlusLeafGrain.Activation.cs",
                     "BPlusLeafGrain.FrozenBaseline.cs",
+                    "BPlusLeafGrain.SettledAboveGap.cs",
                     "SnapshotLeafGrain.cs",
                 }),
-                "These are the three replay sites. A file listed here that is not one of them is a "
+                "These are the four replay sites. A file listed here that is not one of them is a "
                 + "new replay whose width this gate has not been told about; a missing one has "
                 + "stopped replaying through the shared reader entirely.");
 
