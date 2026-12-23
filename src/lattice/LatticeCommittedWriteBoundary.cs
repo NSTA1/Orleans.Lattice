@@ -44,6 +44,7 @@ internal static class LatticeCommittedWriteBoundary
         LatticeEventConstants.ForwardedPrepareRequestContextKey,
         LatticeEventConstants.PreparedRouteRequestContextKey,
         LatticeEventConstants.OriginalPrepareStampsRequestContextKey,
+        LatticeEventConstants.TerminalDeletesRequestContextKey,
         LatticeEventConstants.AtomicBoundPhysicalTreeRequestContextKey,
         LatticeEventConstants.SagaDecisionDeadlineRequestContextKey,
         LatticeEventConstants.AtomicBatchRequestContextKey,

@@ -678,6 +678,10 @@ internal sealed partial class ShardRootGrain
         // pending-flip path).
         Dictionary<GrainId, Dictionary<string, byte[]>?>? leafTargets = null;
 
+        // Each leaf is told of its own deletes only (issue #6990).
+        var deletes = committed ? LatticeTerminalDeleteContext.Current : null;
+        Dictionary<GrainId, Dictionary<string, bool>>? leafDeletes = null;
+
         if (trackedAffected is { Count: > 0 })
         {
             leafTargets = new Dictionary<GrainId, Dictionary<string, byte[]>?>(trackedAffected.Count);
@@ -727,6 +731,20 @@ internal sealed partial class ShardRootGrain
                 }
 
                 bucket[kvp.Key] = kvp.Value;
+                if (deletes?.ContainsKey(kvp.Key) == true)
+                    AddLeafDelete(ref leafDeletes, leafId, kvp.Key, hasPlaceholder: true);
+            }
+        }
+
+        if (deletes is not null && state.State.RootNodeId is { } rootNodeId)
+        {
+            foreach (var (key, hasPlaceholder) in deletes)
+            {
+                if (hasPlaceholder || committedValues?.ContainsKey(key) == true)
+                    continue;
+                var leafId = RootIsLeafTyped ? rootNodeId : await TraverseToLeafAsync(key);
+                (leafTargets ??= []).TryAdd(leafId, null);
+                AddLeafDelete(ref leafDeletes, leafId, key, hasPlaceholder: false);
             }
         }
 
@@ -754,9 +772,21 @@ internal sealed partial class ShardRootGrain
         {
             var leaf = ResolveLeafGrain(kvp.Key);
             IReadOnlyDictionary<string, byte[]>? subset = kvp.Value;
+            using var deleteScope = deletes is null
+                ? null
+                : LatticeTerminalDeleteContext.With(leafDeletes?.GetValueOrDefault(kvp.Key));
             pending[idx++] = TimedApplyTxTerminalAsync(leaf, transactionId, committed, subset);
         }
         await Task.WhenAll(pending);
+    }
+
+    private static void AddLeafDelete(
+        ref Dictionary<GrainId, Dictionary<string, bool>>? leafDeletes, GrainId leafId, string key, bool hasPlaceholder)
+    {
+        leafDeletes ??= [];
+        if (!leafDeletes.TryGetValue(leafId, out var own))
+            leafDeletes[leafId] = own = new Dictionary<string, bool>(StringComparer.Ordinal);
+        own[key] = hasPlaceholder;
     }
 
     /// <summary>

@@ -145,6 +145,7 @@ internal static class PreparedBucketSweep
                         committedValues = new Dictionary<string, byte[]>(1) { [snapshot.Key] = snapshot.Value };
                     using (LatticeOriginalPrepareStampContext.With(
                         carryOriginalStamps ? OriginalStamps([snapshot]) : null))
+                    using (LatticeTerminalDeleteContext.With(Deletes([snapshot])))
                     {
                         await target.AppendTxTerminalAsync(snapshot.TransactionId, committed: true, committedValues);
                     }
@@ -266,6 +267,7 @@ internal static class PreparedBucketSweep
                 }
                 using (LatticeOriginalPrepareStampContext.With(
                     committed && carryOriginalStamps ? OriginalStamps(perTxSnapshots[txid]) : null))
+                using (LatticeTerminalDeleteContext.With(committed ? Deletes(perTxSnapshots[txid]) : null))
                 {
                     await target.AppendTxTerminalAsync(txid, committed, committedValues);
                 }
@@ -293,7 +295,23 @@ internal static class PreparedBucketSweep
             : null;
 
     /// <summary>
-    /// The original stamp of each marked, live-valued snapshot, keyed by key, or
+    /// The keys that <paramref name="snapshots"/> delete, for the terminal that settles them on the
+    /// target (issue #6990), or <see langword="null"/>.
+    /// </summary>
+    private static Dictionary<string, bool>? Deletes(IEnumerable<PendingMutationSnapshot> snapshots)
+    {
+        Dictionary<string, bool>? deletes = null;
+        foreach (var snapshot in snapshots)
+        {
+            if (snapshot.IsTombstone)
+                (deletes ??= new Dictionary<string, bool>(StringComparer.Ordinal))[snapshot.Key] = false;
+        }
+
+        return deletes;
+    }
+
+    /// <summary>
+    /// The original stamp of each marked snapshot of a value or a delete, keyed by key, or
     /// <see langword="null"/> when none is marked. An unmarked snapshot's stamp
     /// may be a forwarding destination's own clock rather than the prepare's,
     /// so it is never carried (issue #4522).
@@ -303,7 +321,7 @@ internal static class PreparedBucketSweep
         Dictionary<string, HybridLogicalClock>? stamps = null;
         foreach (var snapshot in snapshots)
         {
-            if (snapshot.StampIsOriginal && !snapshot.IsTombstone && snapshot.Value is not null)
+            if (snapshot.StampIsOriginal && (snapshot.IsTombstone || snapshot.Value is not null))
                 (stamps ??= new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal))[snapshot.Key] = snapshot.Timestamp;
         }
 

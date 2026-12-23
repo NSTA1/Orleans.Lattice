@@ -2588,6 +2588,26 @@ internal sealed partial class AtomicWriteGrain(
         return null;
     }
     /// <summary>
+    /// The keys of <paramref name="committedValues"/> that this saga deletes, which are in it as
+    /// empty placeholders (issue #6990), or <see langword="null"/> when there are none.
+    /// </summary>
+    private Dictionary<string, bool>? CarriedDeletes(bool committed, IReadOnlyDictionary<string, byte[]>? committedValues)
+    {
+        if (!committed || committedValues is null || state.State.EntryDeletes is not { } entryDeletes)
+            return null;
+
+        Dictionary<string, bool>? deletes = null;
+        var entries = state.State.Entries;
+        for (var i = 0; i < entries.Count && i < entryDeletes.Count; i++)
+        {
+            if (entryDeletes[i] && committedValues.ContainsKey(entries[i].Key))
+                (deletes ??= new Dictionary<string, bool>(StringComparer.Ordinal))[entries[i].Key] = true;
+        }
+
+        return deletes;
+    }
+
+    /// <summary>
     /// Marks one shard with retry. Encapsulates the stale-routing recovery so the
     /// <see cref="BroadcastTerminalsAsync(bool)"/> fan-out body stays
     /// linear. Catches both <see cref="StaleShardRoutingException"/>
@@ -2684,6 +2704,7 @@ internal sealed partial class AtomicWriteGrain(
                 // re-enters this method with that copy's id) carry none.
                 using var stampScope = LatticeOriginalPrepareStampContext.With(
                     CarriedOriginalStamps(physicalTreeId, committed, committedValues));
+                using var deleteScope = LatticeTerminalDeleteContext.With(CarriedDeletes(committed, committedValues));
                 return await shard.AppendTxTerminalAsync(
                     transactionId, committed, committedValues,
                     cancellationToken: CancellationToken.None,

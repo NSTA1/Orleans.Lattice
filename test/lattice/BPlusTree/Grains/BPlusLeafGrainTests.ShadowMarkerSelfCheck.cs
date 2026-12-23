@@ -345,7 +345,7 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public void A_replayed_terminal_backstop_is_witnessed_and_an_ordinary_write_is_not()
+    public void A_replayed_terminal_backstop_is_witnessed_and_an_ordinary_write_is_not([Values] bool isDelete)
     {
         var grain = CreateGrain(new FakePersistentState<LeafNodeState>());
         var txid = Guid.NewGuid();
@@ -353,11 +353,13 @@ public partial class BPlusLeafGrainTests
 
         ((ILeafProjection)grain).Apply(new LatticeMutation
         {
-            Kind = MutationKind.Set, Key = "z", Value = [1], Timestamp = stamp, TransactionId = txid, IsBackstop = true,
+            Kind = isDelete ? MutationKind.Delete : MutationKind.Set, Key = "z", Value = isDelete ? null : [1], IsTombstone = isDelete,
+            Timestamp = stamp, TransactionId = txid, IsBackstop = true,
         });
         ((ILeafProjection)grain).Apply(new LatticeMutation
         {
-            Kind = MutationKind.Set, Key = "y", Value = [2], Timestamp = stamp, TransactionId = txid,
+            Kind = isDelete ? MutationKind.Delete : MutationKind.Set, Key = "y", Value = isDelete ? null : [2], IsTombstone = isDelete,
+            Timestamp = stamp, TransactionId = txid,
         });
 
         Assert.Multiple(() =>

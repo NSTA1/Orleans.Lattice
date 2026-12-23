@@ -39,6 +39,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
 
     private const string InlineDivisionPrefix = "prepare-inline-division";
     private const string LedgerOffPrefix = "prepare-ledger-off";
+    private const string SlowFoldPrefix = "backstop-delete-fold";
 
     /// <summary>Sets one option on the trees whose names start with the prefix that stands for it.</summary>
     private sealed class PrefixedTreeOptions : IConfigureNamedOptions<LatticeOptions>
@@ -51,6 +52,8 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
                 options.AsyncLeafSplitCompletion = false;
             if (name?.StartsWith(LedgerOffPrefix, StringComparison.Ordinal) == true)
                 options.MaxDurableUnresolvedReplayWork = 0;
+            if (name?.StartsWith(SlowFoldPrefix, StringComparison.Ordinal) == true)
+                options.ConsolidationDrainLeavesPerPass = 1;
         }
     }
 
