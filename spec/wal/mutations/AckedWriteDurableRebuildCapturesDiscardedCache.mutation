@@ -1,0 +1,19 @@
+# Pairs with AckedWriteDurable, and reproduces the data loss of issue #6961. A
+# rebuild empties the projection and waits for its own write. A starvation drive
+# in that window reads what a trimmed log still holds and reaches its head, and
+# the capture that follows claims cover to there. The store keeps it, because it
+# does not regress coverage, and the rows older than the log are gone.
+MODULE: AckedWriteDurableRebuildCapturesDiscardedCache
+TARGET: AckedWriteDurable
+CLASS: Invariant
+SUMMARY: an activation a rebuild has emptied still captures a snapshot
+PERTURBS: Capture
+BOUNDS: MaxFaults = 0, WithRebuild = TRUE, WithActivationLoss = FALSE, WithAbandonedFlush = FALSE
+
+--- FIND
+    /\ ~RebuildOpen(l)
+    /\ Cur(l) >= 0
+--- REPLACE
+\* MUTATION: a discarded activation captures like any other.
+    /\ Cur(l) >= 0
+--- END

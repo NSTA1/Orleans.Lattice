@@ -1,0 +1,18 @@
+# Pairs with PersistedBeliefHonest. A leaf's writes to its row are serialised. Were
+# they not, the reset could land over a checkpoint that a drive persisted after it,
+# and the activation would believe an advance that storage no longer holds.
+MODULE: PersistedBeliefHonestRebuildPersistReordered
+TARGET: PersistedBeliefHonest
+CLASS: Invariant
+SUMMARY: the reset row lands after a checkpoint a drive has persisted
+PERTURBS: RebuildPersisted
+BOUNDS: MaxFaults = 0, WithRebuild = TRUE, WithActivationLoss = FALSE, WithAbandonedFlush = FALSE
+
+--- FIND
+    /\ RebuildOpen(l)
+    /\ stCp[l] = -1
+--- REPLACE
+    /\ RebuildOpen(l)
+\* MUTATION: the row's writes are not serialised.
+    /\ TRUE
+--- END

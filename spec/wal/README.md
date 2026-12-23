@@ -55,7 +55,7 @@ and its mutations as the record each module took its own from.
 
 | Module | Invariants | Properties | Actions | Mutations | Behaviour rows | Distinct states |
 |--------|------------|------------|---------|-----------|----------------|-----------------|
-| `WalDurability` | 15 | 6 | 30 | 53 | 48 | 420,733 |
+| `WalDurability` | 15 | 6 | 33 | 59 | 51 | 420,733 |
 | `WalMove` | 5 | 2 | 13 | 18 | 18 | 1,617 |
 | `WalPinRetirement` | 3 | 3 | 25 | 31 | 30 | 284,019 |
 | `WalAppendEpoch` | 5 | 0 | 17 | 23 | 20 | 150,706 |
@@ -125,6 +125,14 @@ provider instance, held off the successor's batches by the TAIL commit fence (is
 invariant and all four action properties, 1,954,533 distinct states to depth 35. The base keeps such moves off, because with them its liveness check would
 pass the TLC budget.
 
+Its `WalDurability.Rebuild.cfg` variant lets an operator rebuild a leaf's projection
+at any step (`Rebuild`, `RebuildPersisted`, `RebuildEnded`, issue #6961), without
+faults. Between emptying the projection and its end, the activation still takes
+writes, is driven over the log and publishes pins, and it must neither capture a
+snapshot nor release a pin. The variant turns abandoned flushes and activation loss
+off to stay within the TLC budget, and checks every invariant and all four action
+properties: 2,031,060 distinct states.
+
 The `WalDurability.WarmLeaf.cfg` variant checks every property without faults:
 17,041 distinct states to depth 28. Replay requires a scheduled request, consumed
 by each bounded read slice; foreground writes cannot arm it. Weak fairness belongs
@@ -150,6 +158,7 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalDurability.TwoFaults.cfg` | The same module checked against its safety properties at two faults. |
 | `WalDurability.SnapshotLoss.cfg` | Snapshot and state-row loss and an operator purge, at two faults, checked against the safety properties that still apply. |
 | `WalDurability.CrossSilo.cfg` | A lost WAL shard activation whose successor is on another silo, checked against every invariant and the action properties. |
+| `WalDurability.Rebuild.cfg` | An operator's projection rebuild at any step, checked against every invariant and the action properties. |
 | [`mutations/`](mutations/) | One or more deliberate defects per property and per action of `WalDurability`. |
 | [`Refinement.md`](Refinement.md) | `WalDurability` mapped to production: variables, actions, properties, detectors, classification and gaps. |
 | `WalMove.tla` / `.cfg` / `.manifest.json` | The move module, its TLC model and its manifest. |
