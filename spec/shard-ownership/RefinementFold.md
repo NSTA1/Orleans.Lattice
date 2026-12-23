@@ -37,6 +37,20 @@ It also models what an atomic batch leaves on a shard that owns none of its keys
 the fold may run either way, the batch sets or deletes each key, and a behaviour
 may start with a row that an earlier build left on the split's new shard.
 
+## The clean-up's rules
+
+What the reconciliation of a fold does with a live row of a moving slot on the
+survivor:
+
+| The owner holds | Kind of row on the survivor | Result |
+|---|---|---|
+| A live row | Any | Kept. The two are ordered by stamp. |
+| A tombstone newer than the row | Any | The owner's tombstone is stored, at any age of the row. |
+| A prepare, and the row can be its value | Any | Kept. The row can be that value unless a tombstone just above the row would still be older than the prepare's original stamp. |
+| Nothing, or a tombstone no newer than the row | In a sealed slot, marked as an import | Removed if older than the grace period. |
+| The same | In a sealed slot, without the mark | Removed at any age. On a CRDT tree, only if older than the grace period. |
+| The same | In no sealed slot | Removed if older than the grace period and than 30 minutes. |
+
 ## The base module models the fixed design
 
 Every defect this module covers was fixed before or with it, and its
@@ -214,18 +228,8 @@ under-approximations are stated so that they are not mistaken for coverage:
   as given: every row its clean-up meets is older than the delete it stands for.
   Production has to ask, because a young row can be a value that a batch has just
   committed on the survivor first, after the owner lost its prepare in an earlier
-  migration. The complete rules, for a live row of a moving slot on the survivor:
-
-  | The owner holds | Kind of row on the survivor | Result |
-  |---|---|---|
-  | A live row | Any | Kept. The two are ordered by stamp. |
-  | A tombstone newer than the row | Any | The owner's tombstone is stored, at any age of the row. |
-  | A prepare, and the row can be its value | Any | Kept. The row can be that value unless a tombstone just above the row would still be older than the prepare's original stamp. |
-  | Nothing, or a tombstone no newer than the row | In a sealed slot, marked as an import | Removed if older than the grace period. |
-  | The same | In a sealed slot, without the mark | Removed at any age. On a CRDT tree, only if older than the grace period. |
-  | The same | In no sealed slot | Removed if older than the grace period and than 30 minutes. |
-
-  "Removed" means a tombstone just above the row, so a batch that commits later wins
+  migration. The complete rules are in the table "The clean-up's rules" above.
+  "Removed" there means a tombstone just above the row, so a batch that commits later wins
   over it. The row without the mark was written by the survivor itself before the
   seal, so it is older than the owner's delete. A batch's value behind the seal is
   marked if the commit carried it with its prepare's stamp, and so is the row of a
@@ -253,12 +257,12 @@ under-approximations are stated so that they are not mistaken for coverage:
   prepare without its original stamp, as of a replicated batch, and while the
   donor, the survivor or the coordinator runs v10.6.0 or earlier. Otherwise the
   survivor takes the prepares of the one fold it has admitted
-  (`ShardRootGrain.AdmitFoldAsync`, #6987), which the module does not model. If the fold moves two of the saga's keys, each
-  can wait for the other, until the saga gives its prepares up and rolls back: the
-  module's `RollBack`. That is a loss of availability, not of safety (#6987), and
+  (`ShardRootGrain.AdmitFoldAsync`, #6987), which the module does not model. If
+  the fold moves two of the saga's keys, each can wait for the other, until the
+  saga gives its prepares up and rolls back: the module's `RollBack`. That is a loss of availability, not of safety (#6987), and
   `MigrationCompletes` and `SagaCompletes` hold under it.
   Production symbols: `ShardRootGrain.ThrowIfRejectedForKey`,
-  `ShardRootGrain.IsAdmittedFoldPrepare`.
+  `ShardRootGrain.IsAdmittedFoldPrepare`, `ShardRootGrain.AdmitFoldAsync`.
 - **Repairing routing a pre-fix fold left behind.** A deployment that ran the
   healer before #6083 was fixed can hold a logical map that routes slots to a
   donor the fold retired on the alias target. The fixed protocol cannot reach
