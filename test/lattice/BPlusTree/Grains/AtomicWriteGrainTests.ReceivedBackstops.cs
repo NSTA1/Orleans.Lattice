@@ -39,6 +39,7 @@ public partial class AtomicWriteGrainTests
         var (grain, state, _, _, shard) = CreateGrain(
             configureFactory: factory => factory.GetGrain<IShardRootGrain>($"{TreeId}/{OtherShard}").Returns(other));
         StubForwards(shard, answer);
+        CaptureSentKeys(shard, []);
 
         await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1]), ("b", [2])));
 
@@ -77,6 +78,7 @@ public partial class AtomicWriteGrainTests
         receiver.GetRawEntriesAsync(Arg.Any<List<string>>())
             .Returns(call => Task.FromResult(call.Arg<List<string>>().Select(_ => (LwwEntry?)null).ToList()));
         StubForwards(shard, ForwardAnswer.SlotOfAMoves, map.Resolve(own));
+        CaptureSentKeys(shard, []);
 
         await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1]), (own, [2])));
 
@@ -94,7 +96,14 @@ public partial class AtomicWriteGrainTests
         return other;
     }
 
-    private static void CaptureSentKeys(IShardRootGrain shard, List<string> sent) =>
+    private static void CaptureSentKeys(IShardRootGrain shard, List<string> sent)
+    {
+        shard.AppendTxTerminalAsync(Arg.Any<Guid>(), Arg.Any<IReadOnlyDictionary<string, byte[]>>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                lock (sent) sent.Add(string.Join(',', call.Arg<IReadOnlyDictionary<string, byte[]>>().Keys.Order(StringComparer.Ordinal)));
+                return Task.FromResult(new TxTerminalAnswer { IsStored = true });
+            });
         shard.AppendTxTerminalAsync(Arg.Any<Guid>(), true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(call =>
             {
@@ -102,6 +111,7 @@ public partial class AtomicWriteGrainTests
                 lock (sent) sent.Add(string.Join(',', (values?.Keys ?? []).Order(StringComparer.Ordinal)));
                 return Task.FromResult<WalRecord?>(null);
             });
+    }
 
     private static void StubForwards(IShardRootGrain shard, ForwardAnswer? answer, int target = OtherShard)
     {

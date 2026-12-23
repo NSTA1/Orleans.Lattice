@@ -318,6 +318,73 @@ public partial class ShardRootGrainSplitShadowForwardTests
         Assert.That(await h.Grain.GetSplitForwardSlotsAsync([4], VirtualShardCount * 2), Is.Null);
     }
 
+    /// <summary>
+    /// A shard that is being merged away or split stores a commit's values and says where the slots
+    /// it does not keep went, also once it is frozen. A retired one stores nothing.
+    /// </summary>
+    [TestCase((int)ShardSplitPhase.Drain, false)]
+    [TestCase((int)ShardSplitPhase.Reject, false)]
+    [TestCase(null, true)]
+    public async Task A_commit_with_values_is_answered_with_the_receiver_of_each_slot_the_shard_does_not_keep(int? phase, bool isRetired)
+    {
+        var (moving, kept) = ("k0", Enumerable.Range(1, 100).Select(i => $"k{i}").First(k => SlotOf(k) != SlotOf("k0")));
+        var h = CreateHarness(phase is { } p ? NewSplit((ShardSplitPhase)p) with { MovedSlots = [SlotOf(moving)] } : null);
+        h.State.State.IsRetired = isRetired;
+        h.State.State.MovedAwaySlots = new Dictionary<int, int> { [SlotOf(moving)] = isRetired ? TargetShardIndex : 7 };
+        h.State.State.MovedAwayVirtualShardCount = VirtualShardCount;
+        var values = new Dictionary<string, byte[]> { [moving] = [1], [kept] = [2] };
+
+        var answer = await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), values, VirtualShardCount);
+
+        Assert.That(answer.IsStored, Is.EqualTo(!isRetired));
+        Assert.That(answer.SlotTargets, Is.EqualTo(new Dictionary<int, int> { [SlotOf(moving)] = TargetShardIndex }));
+        await h.Leaf.Received(isRetired ? 0 : 1).ApplyTxTerminalAsync(Arg.Any<Guid>(), true, Arg.Is<IReadOnlyDictionary<string, byte[]>?>(v => v!.Count == 2));
+    }
+
+    [Test]
+    public async Task A_commit_with_values_is_not_answered_for_another_virtual_shard_count()
+    {
+        var h = CreateHarness(NewSplit());
+
+        await Assert.ThatAsync(
+            () => h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), new Dictionary<string, byte[]> { ["k"] = [1] }, VirtualShardCount * 2),
+            Throws.InvalidOperationException);
+    }
+
+    /// <summary>A slot given away, taken back and given away again: the answer names its present receiver.</summary>
+    [Test]
+    public async Task A_commit_with_values_is_answered_with_the_latest_receiver_of_a_slot()
+    {
+        var h = CreateHarness();
+        var slot = SlotOf("k");
+        async Task<int?> ReceiverAsync()
+        {
+            var answer = await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), new Dictionary<string, byte[]> { ["k"] = [1] }, VirtualShardCount);
+            return answer.SlotTargets?.GetValueOrDefault(slot);
+        }
+
+        async Task GiveAwayAsync(int target)
+        {
+            await h.Grain.BeginSplitAsync(target, [slot], VirtualShardCount);
+            await h.Grain.EnterRejectPhaseAsync();
+            await h.Grain.CompleteSplitAsync();
+        }
+
+        await GiveAwayAsync(7);
+        var first = await ReceiverAsync();
+        await h.Grain.ReclaimSlotsAsync([slot], VirtualShardCount);
+        var takenBack = await ReceiverAsync();
+        await h.Grain.BeginSplitAsync(TargetShardIndex, [slot], VirtualShardCount);
+        var moving = await ReceiverAsync();
+        await h.Grain.EnterRejectPhaseAsync();
+        await h.Grain.CompleteSplitAsync();
+        var last = await ReceiverAsync();
+
+        Assert.That(new[] { first, takenBack, moving, last }, Is.EqualTo(new int?[] { 7, null, TargetShardIndex, TargetShardIndex }));
+    }
+
+    private static int SlotOf(string key) => ShardMap.GetVirtualSlot(key, VirtualShardCount);
+
     [Test]
     public async Task GetSplitForwardTargetsAsync_returns_empty_when_no_split_in_progress_and_no_moved_away_slots()
     {

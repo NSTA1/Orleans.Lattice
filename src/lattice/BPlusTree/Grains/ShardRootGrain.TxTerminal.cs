@@ -475,6 +475,34 @@ internal sealed partial class ShardRootGrain
         return pendingTerminal;
     }
 
+    /// <inheritdoc />
+    public async Task<TxTerminalAnswer> AppendTxTerminalAsync(
+        Guid transactionId,
+        IReadOnlyDictionary<string, byte[]> committedValues,
+        int virtualShardCount,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(committedValues);
+
+        var isStored = !state.State.IsRetired;
+        var terminal = await AppendTxTerminalAsync(
+            transactionId, committed: true, committedValues, cancellationToken, inlineWalAppend: false);
+
+        Dictionary<int, int>? slotTargets = null;
+        if (state.State.SplitInProgress is not null || state.State.MovedAwaySlots.Count > 0)
+        {
+            var slots = new HashSet<int>();
+            foreach (var key in committedValues.Keys)
+                slots.Add(ShardMap.GetVirtualSlot(key, virtualShardCount));
+            var report = await GetSplitForwardSlotsAsync([.. slots], virtualShardCount)
+                ?? throw new InvalidOperationException(
+                    $"Shard {MyShardIndex} of tree '{TreeId}' cannot say where the slots of a batch's keys went: its records do not count {virtualShardCount} virtual shards.");
+            slotTargets = report.SlotTargets;
+        }
+
+        return new TxTerminalAnswer { Terminal = terminal, IsStored = isStored, SlotTargets = slotTargets };
+    }
+
     /// <summary>
     /// Walks this shard's leaf chain and collects every leaf grain
     /// reference into a list. The chain walk itself is sequential

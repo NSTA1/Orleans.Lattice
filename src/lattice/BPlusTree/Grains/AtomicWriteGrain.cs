@@ -1853,6 +1853,12 @@ internal sealed partial class AtomicWriteGrain(
         if (perShardCommitted is not null)
             AddReceivedBackstops(perShardCommitted, backstopMap!, closure);
 
+        // Where every shard can say what it passes on, each one that is sent values also says
+        // where they belong now (issue #6991).
+        var deliveries = perShardCommitted is not null && closure.SlotTargets is not null
+            ? new ValueDeliveries(backstopMap!)
+            : null;
+
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG broadcast-initial-fanout] op={OperationKey} tx={transactionId} shards=[{string.Join(",", state.State.TouchedShards)}]");
 #endif
@@ -1866,7 +1872,7 @@ internal sealed partial class AtomicWriteGrain(
             IReadOnlyDictionary<string, byte[]>? subset = null;
             if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var bucket))
                 subset = bucket;
-            pending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, passMap));
+            pending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, passMap, deliveries));
         }
 
         var initialRecords = await Task.WhenAll(pending);
@@ -1953,14 +1959,20 @@ internal sealed partial class AtomicWriteGrain(
                 if (lateToSend.Count == 0) break;
 
                 if (perShardCommitted is not null)
+                {
+                    // Copied: what a shard was already sent is noted by reference.
+                    foreach (var (shardIndex, values) in perShardCommitted.ToArray())
+                        perShardCommitted[shardIndex] = new Dictionary<string, byte[]>(values, StringComparer.Ordinal);
                     AddReceivedBackstops(perShardCommitted, backstopMap!, expanded);
+                }
+
                 var latePending = new List<Task<WalRecord?>>(lateToSend.Count);
                 foreach (var shardIndex in lateToSend)
                 {
                     IReadOnlyDictionary<string, byte[]>? subset = null;
                     if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var existing))
                         subset = existing;
-                    latePending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset));
+                    latePending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, deliveries: deliveries));
                 }
                 var lateRecords = await Task.WhenAll(latePending);
                 await FlushPendingTerminalsAsync(lateRecords);
@@ -1971,6 +1983,9 @@ internal sealed partial class AtomicWriteGrain(
                 await WriteSagaStateAsync("broadcast-touched-late");
             }
         }
+
+        if (deliveries is not null)
+            await SendMovedValuesAsync(physicalTreeId, transactionId, deliveries);
 
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG broadcast-done] op={OperationKey} tx={transactionId} finalTouched=[{string.Join(",", state.State.TouchedShards)}]");
@@ -2597,7 +2612,8 @@ internal sealed partial class AtomicWriteGrain(
         Guid transactionId,
         bool committed,
         IReadOnlyDictionary<string, byte[]>? committedValues,
-        ShardMap? passMap = null)
+        ShardMap? passMap = null,
+        ValueDeliveries? deliveries = null)
     {
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG broadcast-mark-shard] op={OperationKey} tx={transactionId} shardIndex={shardIndex} committed={committed} subsetKeys=[{(committedValues is null ? "<null>" : string.Join(",", committedValues.Keys))}]");
@@ -2654,6 +2670,8 @@ internal sealed partial class AtomicWriteGrain(
                 using var stampScope = LatticeOriginalPrepareStampContext.With(
                     CarriedOriginalStamps(physicalTreeId, committed, committedValues));
                 using var deleteScope = LatticeTerminalDeleteContext.With(CarriedDeletes(committed, committedValues));
+                if (deliveries is not null && committedValues is { Count: > 0 })
+                    return await SendValuesAsync(shard, physicalTreeId, shardIndex, transactionId, committedValues, deliveries);
                 return await shard.AppendTxTerminalAsync(
                     transactionId, committed, committedValues,
                     cancellationToken: CancellationToken.None,

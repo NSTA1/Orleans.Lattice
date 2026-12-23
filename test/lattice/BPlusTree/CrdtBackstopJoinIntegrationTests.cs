@@ -134,6 +134,30 @@ public sealed class CrdtBackstopJoinIntegrationTests
             "A's committed increment and B's acknowledged increment must both count");
     }
 
+    /// <summary>
+    /// A value that reaches the owner while it is being merged away, and also the shard that takes
+    /// over, counts once (issue #6991).
+    /// </summary>
+    [Test]
+    public async Task An_increment_sent_to_a_shard_that_is_merged_away_and_to_its_receiver_counts_once()
+    {
+        var treeId = $"{GCounterPrefix}{Guid.NewGuid():N}";
+        await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 2 });
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
+        var map = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
+        var key = Enumerable.Range(0, 100).Select(i => $"c-{i}").First(k => map.Resolve(k) == 1);
+        await tree.GCounter(key).IncrementAsync("B", 1);
+        var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{treeId}/1");
+
+        await CommitWithHeldTerminalAsync(
+            treeId, await tree.GCounter(key).StageIncrementAsync("A", 1), () => fold.StartAsync(0));
+        for (var i = 0; i < 64 && !await fold.IsIdleAsync(); i++) await fold.RunConsolidationPassAsync();
+
+        Assert.That((await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key), Is.Zero, "precondition: the merge finished");
+        Assert.That(await tree.GCounter(key).ValueAsync(), Is.EqualTo(2));
+    }
+
     /// <summary>Declares the test trees CRDT, as the replication package's resolver does.</summary>
     private sealed class PrefixMergeModeResolver : ILatticeMergeModeResolver
     {

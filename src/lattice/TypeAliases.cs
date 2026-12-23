@@ -1087,4 +1087,7 @@ internal static class TypeAliases
 
     /// <summary>Alias for a shard root's answer to where it passes a batch's slots (#6991).</summary>
     internal const string SplitForwardReport = "ol.xsf";
+
+    /// <summary>Alias for a shard root's answer to a commit that carries values (#6991).</summary>
+    internal const string TxTerminalAnswer = "ol.xta";
 }

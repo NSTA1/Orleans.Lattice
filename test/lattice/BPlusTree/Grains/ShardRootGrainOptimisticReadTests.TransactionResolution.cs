@@ -23,8 +23,10 @@ public sealed partial class ShardRootGrainOptimisticReadTests
         nameof(IShardRootGrain.AppendTxTerminalAsync),
     ];
 
-    private static MethodInfo ShardRootMethod(string name) =>
-        typeof(IShardRootGrain).GetMethods().Single(m => m.Name == name);
+    private static MethodInfo ShardRootMethod(string name) => ShardRootMethods(name)[0];
+
+    private static MethodInfo[] ShardRootMethods(string name) =>
+        [.. typeof(IShardRootGrain).GetMethods().Where(m => m.Name == name)];
 
     [TestCaseSource(nameof(TransactionResolutionMethods))]
     public void Saga_resolution_calls_interleave_and_are_classified_exclusive_of_serial_turns(string methodName)
@@ -32,7 +34,14 @@ public sealed partial class ShardRootGrainOptimisticReadTests
         // Orleans honours [AlwaysInterleave] on the interface only. Without it the
         // runtime runs the call as a non-reentrant request, one at a time per shard
         // root, and sagas sharing the shard queue behind one another again.
-        var method = ShardRootMethod(methodName);
+        Assert.Multiple(() =>
+        {
+            foreach (var method in ShardRootMethods(methodName)) AssertInterleaves(methodName, method);
+        });
+    }
+
+    private static void AssertInterleaves(string methodName, MethodInfo method)
+    {
         Assert.Multiple(() =>
         {
             Assert.That(method.IsDefined(typeof(AlwaysInterleaveAttribute), inherit: true), Is.True,

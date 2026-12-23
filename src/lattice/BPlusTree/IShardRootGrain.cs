@@ -2145,6 +2145,31 @@ internal interface IShardRootGrain : IGrainWithStringKey
 #pragma warning restore ORLEANS0113
 
     /// <summary>
+    /// As <see cref="AppendTxTerminalAsync(Guid, bool, IReadOnlyDictionary{string, byte[]}?, CancellationToken, bool)"/>
+    /// for a commit that carries values and appends the terminal itself, and also says which shard
+    /// needs the values of the slots this one is moving or has moved (issue #6991). A batch resolves
+    /// the owners of its keys once. If a split or a merge begins or finishes after that, this answer
+    /// is how it learns where the values belong now.
+    /// </summary>
+    /// <param name="transactionId">The saga's transaction id.</param>
+    /// <param name="committedValues">The values.</param>
+    /// <param name="virtualShardCount">The virtual shard count of the map the owners were resolved by.</param>
+    /// <param name="cancellationToken">Cooperative cancellation.</param>
+    /// <exception cref="InvalidOperationException">
+    /// This shard's records count slots differently from <paramref name="virtualShardCount"/>.
+    /// </exception>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>, and atomic against the shard root's serial turns, so
+    /// no slot changes hands between storing the values and answering.
+    /// </remarks>
+    [AlwaysInterleave]
+    Task<TxTerminalAnswer> AppendTxTerminalAsync(
+        Guid transactionId,
+        IReadOnlyDictionary<string, byte[]> committedValues,
+        int virtualShardCount,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Returns this shard's transitive split-forward destination set -
     /// the union of (a) the in-flight split's
     /// <see cref="Orleans.Lattice.BPlusTree.State.ShardSplitInProgress.ShadowTargetShardIndex"/> when one
