@@ -53,6 +53,86 @@ public class UpgradeOracleRestartWatchTests
     }
 
     [Test]
+    public async Task Reading_every_key_tells_a_lost_row_from_a_late_one_and_expects_deleted_keys_to_be_absent()
+    {
+        Write("late", 1);
+        Write("deleted", OracleModel.Absent);
+        Write("undone", OracleModel.Absent);
+        Write("rewritten", 1);
+        Write("silent", 1);
+        Write("touched", 1);
+        _watch.Touch("t", "touched");
+        var refusals = 1;
+
+        await _watch.ReadAllAsync(
+            "s", patience: TimeSpan.FromSeconds(5), duration: TimeSpan.FromMilliseconds(200), interval: TimeSpan.FromMilliseconds(10),
+            (_, keys) => refusals-- > 0
+                ? throw new TimeoutException()
+                : Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["undone"] = 1 }),
+            async (_, key) =>
+            {
+                if (key == "rewritten")
+                {
+                    await Task.Delay(50);
+                    _watch.Touch("t", key);
+                }
+
+                return key switch { "silent" => throw new TimeoutException(), "k" or "rewritten" => OracleModel.Absent, _ => 1 };
+            },
+            static (_, _) => Task.FromResult("leaf=l"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_said.First(), Does.Contain("known=6 checked=6 wrong=5 followed=5 stillWrong=2 noAnswer=1 touchedLater=1 rightLater=1 unread=0"));
+            Assert.That(_said.Skip(1).Take(2), Has.All.Contains("still wrong after"), "the lost keys are named first");
+            Assert.That(_said.Last(), Does.Contain("t late").And.Contain("right again after"));
+            Assert.That(_said, Has.Some.Contains("t k: found version 0").And.Some.Contains("t undone: found version 1, acknowledged version 0"));
+            Assert.That(_said, Has.None.Contains("t deleted").And.None.Contains("t touched"));
+            Assert.That(_counters["live:after-start-wrong"], Is.EqualTo(5));
+        });
+    }
+
+    [Test]
+    public async Task More_wrong_keys_than_can_be_followed_are_counted_and_never_hide_a_lost_one()
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            Write($"late{i:000}", 1);
+        }
+
+        await _watch.ReadAllAsync(
+            "s", patience: TimeSpan.FromSeconds(5), duration: TimeSpan.FromMilliseconds(100), interval: TimeSpan.FromMilliseconds(10),
+            static (_, _) => Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int>()),
+            static (_, key) => Task.FromResult(key.EndsWith('7') ? OracleModel.Absent : 1),
+            static (_, _) => Task.FromResult("leaf=l"));
+
+        var lost = int.Parse(System.Text.RegularExpressions.Regex.Match(_said.First(), @"stillWrong=(\d+)").Groups[1].Value);
+        Assert.Multiple(() =>
+        {
+            Assert.That(_said.First(), Does.Contain("wrong=301 followed=256"));
+            Assert.That(lost, Is.Positive);
+            Assert.That(_said.Skip(1).Take(lost), Has.All.Contains("still wrong after"));
+        });
+    }
+
+    [Test]
+    public async Task A_key_written_again_while_it_is_followed_is_not_still_wrong()
+    {
+        var reads = 0;
+        await WatchAsync(key =>
+        {
+            if (++reads == 3)
+            {
+                _watch.Touch("t", key);
+            }
+
+            return Task.FromResult(OracleModel.Absent);
+        });
+
+        Assert.That(_said.First(), Does.Contain("wrong=1 stillWrong=0 touchedLater=1"));
+    }
+
+    [Test]
     public async Task A_key_another_write_has_started_on_is_left_alone()
     {
         Write("before", 1);

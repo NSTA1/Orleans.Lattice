@@ -221,6 +221,12 @@ tested version has. Its settings are the defaults, except:
 Only then are tombstones compacted while a shard split or merge is still finishing, which
 is what #6974 needs. Keep it to a run of its own.
 
+The silos log warnings and errors. Two more variables, each a comma-separated list, add to
+that: `UPGRADE_LOG_INFORMATION` names log categories to keep at Information, and
+`UPGRADE_LOG_COUNTERS` names counters whose totals by tag are printed every minute. For the
+WAL collector's drives they are `Orleans.Lattice.LatticeWalGcScheduler` and
+`orleans.lattice.wal.gc.blocked_leaf_reactivations`.
+
 Reminders are in Azure Table storage, because a killed silo's atomic batches are
 resumed by one.
 
@@ -267,6 +273,11 @@ A wrong answer also prints evidence at once, because it may be gone a second lat
   before. Each is read as soon as it has stopped and then every second for a minute, or
   until a writer touches it again. It names every key that did not hold its acknowledged
   version, for how long, and where its leaf was.
+- `after-start` reads every key whose contents are known once a replacement is up, and follows
+  up to 256 wrong ones (`followed`) for a minute. `stillWrong` counts those that were answered
+  wrongly to the end: a row a leaf lost while it opened (#6985). `rightLater` keys came back.
+  `noAnswer` and `touchedLater` keys, the second written again meanwhile, say nothing about a
+  loss. `unread` keys were not answered within four minutes.
 - `probe` follows the first contents check that fails. It asks every silo for each wrong
   key of the first tree: the map it routes by, the value it reads and what its leaf cache
   holds, and prints what the WAL has for the key. It asks again every 30 s for up to 12
@@ -275,6 +286,10 @@ A wrong answer also prints evidence at once, because it may be gone a second lat
 - `wal.tsv` has the header of every WAL record of the first tree, and of the copy a
   resize fills, because the WAL itself is trimmed within a minute. The oracle prints
   `recorder missed` for any it was too late to read.
+- `leaves.tsv` has a line for each time a leaf opened: when it was first seen, within about
+  two seconds, and on which silo. v10.6.0 can lose a row while a leaf opens as well, so in an
+  upgrade a lost key counts against a version only if its leaf opened there. A line without a
+  leaf is a silo that did not answer, where an opening can have been missed.
 
 The content and `durable` checks run up to three times before anything forces a
 rebuild, so a key that a restart loses is told apart from one that a rebuild loses:

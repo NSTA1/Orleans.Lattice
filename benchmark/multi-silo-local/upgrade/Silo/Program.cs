@@ -10,10 +10,14 @@ using Microsoft.Extensions.Logging;
 using Orleans.Configuration;
 using Orleans.Hosting;
 using Orleans.Lattice;
+using Orleans.Lattice.Benchmark.UpgradeSilo;
 using Orleans.Lattice.Storage.AzureTable;
 
 static string Require(string name) =>
     Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException($"{name} is not set.");
+
+static string[] List(string name) =>
+    (Environment.GetEnvironmentVariable(name) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
 var stateConnection = Require("UPGRADE_STATE_CONN");
 var walConnection = Require("UPGRADE_WAL_CONN");
@@ -24,6 +28,12 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.ClearProviders();
 builder.Logging.AddSimpleConsole(static o => { o.SingleLine = true; o.TimestampFormat = "HH:mm:ss "; });
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
+foreach (var category in List("UPGRADE_LOG_INFORMATION"))
+{
+    builder.Logging.AddFilter(category, LogLevel.Information);
+}
+
+using var counters = new CounterLog(List("UPGRADE_LOG_COUNTERS").ToHashSet(StringComparer.Ordinal));
 builder.UseOrleans(silo =>
 {
     silo.Configure<ClusterOptions>(static o => { o.ClusterId = Require("UPGRADE_CLUSTER_ID"); o.ServiceId = "upgrade"; });

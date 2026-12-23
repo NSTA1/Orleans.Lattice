@@ -4,6 +4,7 @@
 //   /tmp/structural  start an adaptive split and an online resize of the first tree
 //   /tmp/silo-stopped-<name>  a silo has just stopped, which took the seconds in the file: follow
 //                    the keys written just before it began (#6979)
+//   /tmp/silo-started-<name>  its replacement is up: read every key whose contents are known (#6985)
 //   /tmp/stop        stop the workload and run the checks
 //   /tmp/continue-<n>  every silo has been restarted for the n-th time, of UPGRADE_RESTARTS
 // It saves what the trees must hold to /tmp/oracle-model.json. With UPGRADE_MODEL naming such a file
@@ -80,6 +81,7 @@ var running = workload.RunAsync(ReadInt("UPGRADE_WRITERS", 4), ReadInt("UPGRADE_
 var observing = observer.RunAsync(stop.Token);
 using var stopRecording = new CancellationTokenSource();
 var recording = new OracleLogRecorder(grains, trees.First, "/tmp/wal.tsv").RunAsync(stopRecording.Token);
+var recordingLeaves = new OracleLeafRecorder(grains, "/tmp/leaves.tsv").RunAsync(stopRecording.Token);
 var structural = Task.CompletedTask;
 var resharding = Task.CompletedTask;
 var watching = WatchStopsAsync();
@@ -127,8 +129,8 @@ passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0)
 
 // Everything the workload saw go wrong, except what v10.6.0 is known to answer wrongly for a while:
 // an acknowledged key that reads as absent (#6951, #6975), a count or scan beside a leaf division
-// (#6966), and what a leaf answers after its silo stopped (#6979). Those are counted, and a lost key still fails the contents check.
-string[] tolerated = ReadInt("UPGRADE_STRICT_READS", 0) == 1 ? [] : ["get-absent", "get-or-set-absent", "sweep-absent", "count-wrong", "scan-wrong", "scan-absent", "after-stop-wrong"];
+// (#6966), and what a leaf answers after its silo stopped (#6979) or while it opens (#6982). Those are counted, and a lost key still fails the contents check.
+string[] tolerated = ReadInt("UPGRADE_STRICT_READS", 0) == 1 ? [] : ["get-absent", "get-or-set-absent", "sweep-absent", "count-wrong", "scan-wrong", "scan-absent", "after-stop-wrong", "after-start-wrong"];
 passed &= OracleChecks.Report("wrong-answers", [.. counters.Format("live:").Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => !tolerated.Contains(t.Split('=')[0]))], $"tolerated={tolerated.Sum(t => counters["live:" + t])}");
 OracleRecord.Save("/tmp/oracle-model.json", trees, workload.Groups);
 passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).RunAsync(
@@ -137,7 +139,7 @@ passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).R
     ReadInt("UPGRADE_RESTARTS", 0),
     RestartAsync);
 stopRecording.Cancel();
-await recording;
+await Task.WhenAll(recording, recordingLeaves);
 Console.WriteLine($"[oracle] verdict={(passed ? "pass" : "FAIL")}");
 await host.StopAsync();
 return passed ? 0 : 1;
@@ -223,6 +225,23 @@ async Task WatchStopsAsync()
                 recent: stopTook + TimeSpan.FromSeconds(20),
                 duration: TimeSpan.FromSeconds(60),
                 interval: TimeSpan.FromSeconds(1),
+                async (tree, key) => OracleModel.VersionOf(key, await grains.GetGrain<ILattice>(tree).GetAsync(key)),
+                LocateAsync));
+        }
+
+        foreach (var file in Directory.GetFiles("/tmp", "silo-started-*"))
+        {
+            File.Delete(file);
+            watches.Add(watch.ReadAllAsync(
+                Path.GetFileName(file),
+                patience: TimeSpan.FromMinutes(4),
+                duration: TimeSpan.FromSeconds(60),
+                interval: TimeSpan.FromSeconds(1),
+                async (tree, keys) =>
+                {
+                    var read = await grains.GetGrain<ILattice>(tree).GetManyAsync([.. keys]);
+                    return keys.ToDictionary(static key => key, key => OracleModel.VersionOf(key, read.GetValueOrDefault(key)), StringComparer.Ordinal);
+                },
                 async (tree, key) => OracleModel.VersionOf(key, await grains.GetGrain<ILattice>(tree).GetAsync(key)),
                 LocateAsync));
         }

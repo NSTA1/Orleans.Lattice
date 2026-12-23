@@ -210,6 +210,7 @@ try {
 			$took = [math]::Ceiling(((Get-Date) - $stopping).TotalSeconds)
 			Invoke-Docker exec "$run-oracle" sh -c "echo $took > /tmp/stopped && mv /tmp/stopped /tmp/silo-stopped-$($silos[$slot].Name)" | Out-Null
 			Start-Silo $slot $step.Tag
+			Invoke-Docker exec "$run-oracle" touch "/tmp/silo-started-$($silos[$slot].Name)" | Out-Null
 			if (-not $structuralStarted) {
 				# One silo is new and the rest are not: start the split and the resize before the next is replaced.
 				Start-Sleep -Seconds $StructuralDelaySec
@@ -253,7 +254,7 @@ finally {
 	foreach ($name in @(docker ps -a --filter "label=$label" --format '{{.Names}}' | Where-Object { $_ -notmatch '-(azurite|crash|stopped)-|-s\d+-g\d+$' })) {
 		docker logs $name *> (Join-Path $outDir "$($name.Substring($run.Length + 1)).log")
 	}
-	docker cp "$run-oracle`:/tmp/wal.tsv" (Join-Path $outDir 'wal.tsv') *> $null
+	foreach ($file in 'wal.tsv', 'leaves.tsv') { docker cp "$run-oracle`:/tmp/$file" (Join-Path $outDir $file) *> $null }
 	if ($Restarts -gt 0 -and $null -ne $exit) {
 		$copyArgs = @{ Run = $run; ImageTag = $steps[-1].Tag; SiloCount = $SiloCount; OutRoot = $OutRoot }
 		& (Join-Path $PSScriptRoot 'verify-upgrade-copy.ps1') @copyArgs -Copy crash

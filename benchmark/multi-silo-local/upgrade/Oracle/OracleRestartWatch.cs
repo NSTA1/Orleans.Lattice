@@ -37,66 +37,156 @@ internal sealed class OracleRestartWatch(OracleCounters counters, Action<string>
             .OrderByDescending(static p => p.Value.At)
             .Take(Watched)
             .ToList();
-        var results = await Task.WhenAll(keys.Select(p => FollowAsync(p.Key.Tree, p.Key.Key, p.Value.Version, p.Value.At, p.Value.Touch))).ConfigureAwait(false);
-        var wrong = results.Where(static r => r.Wrong > 0).ToList();
+        var results = await Task.WhenAll(keys.Select(p => FollowAsync(p.Key.Tree, p.Key.Key, p.Value.Version, p.Value.At, p.Value.Touch, null, started, duration, interval, read, locate))).ConfigureAwait(false);
+        var wrong = results.Where(static r => r.Wrong > 0).OrderBy(static r => r.End).ToList();
         if (wrong.Count > 0)
         {
             counters.Add("live:after-stop-wrong", wrong.Count);
         }
 
-        say($"after-stop {label} keys={keys.Count} answered={results.Count(static r => r.Answers > 0)} wrong={wrong.Count} stillWrong={wrong.Count(static r => !r.Healed)} firstAnswerMsMedian={Median(results.Where(static r => r.Answers > 0).Select(static r => r.FirstAnswerMs))}");
+        say($"after-stop {label} keys={keys.Count} answered={results.Count(static r => r.Answers > 0)} wrong={wrong.Count} stillWrong={wrong.Count(static r => r.End == End.StillWrong)} touchedLater={wrong.Count(static r => r.End == End.Touched)} firstAnswerMsMedian={Median(results.Where(static r => r.Answers > 0).Select(static r => r.FirstAnswerMs))}");
         foreach (var line in wrong.Take(Named).Select(static r => r.Text))
         {
             say("  " + line);
         }
+    }
 
-        async Task<(int Answers, int Wrong, bool Healed, double FirstAnswerMs, string Text)> FollowAsync(string tree, string key, int version, DateTime at, DateTime touch)
+    /// <summary>
+    /// Reads every key whose contents are known, in groups, until each was answered or
+    /// <paramref name="patience"/> is spent. A row that a leaf loses while it opens (#6985) is lost for
+    /// good, but a later write to the key or a resize can hide that from the checks at the end. A wrong
+    /// key is then followed as <see cref="WatchAsync"/> does, to tell a lost row from a late one.
+    /// </summary>
+    public async Task ReadAllAsync(
+        string label, TimeSpan patience, TimeSpan duration, TimeSpan interval,
+        Func<string, IReadOnlyList<string>, Task<IReadOnlyDictionary<string, int>>> readMany, Func<string, string, Task<int>> read, Func<string, string, Task<string>> locate)
+    {
+        ArgumentNullException.ThrowIfNull(readMany);
+        var started = DateTime.UtcNow;
+        var known = _acknowledged.Where(p => IsUntouched(p.Key, p.Value.Touch)).ToList();
+        var groups = known.GroupBy(static p => p.Key.Tree, StringComparer.Ordinal).SelectMany(static g => g.OrderBy(static p => p.Key.Key, StringComparer.Ordinal).Chunk(16)).ToList();
+        var (checkedKeys, unread, skipped) = (0, 0, 0);
+        var wrong = new ConcurrentBag<(string Tree, string Key, int Version, DateTime At, DateTime Touch, (int Version, DateTime At) Found)>();
+        await Parallel.ForEachAsync(groups, new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (group, _) =>
         {
-            var (answers, wrongs, firstAnswer, found, where) = (0, 0, 0d, 0, "");
-            DateTime? firstWrong = null, healed = null;
-            while (DateTime.UtcNow - started < duration && healed is null)
+            IReadOnlyDictionary<string, int>? found = null;
+            while (found is null && DateTime.UtcNow - started < patience)
             {
-                int? seen = null;
                 try
                 {
-                    seen = await read(tree, key).ConfigureAwait(false);
+                    found = await readMany(group[0].Key.Tree, [.. group.Select(static p => p.Key.Key)]).ConfigureAwait(false);
                 }
                 catch (Exception)
                 {
-                    // Its leaf is still starting on another silo.
+                    await Task.Delay(interval, CancellationToken.None).ConfigureAwait(false);
                 }
-
-                if (!IsUntouched((tree, key), touch))
-                {
-                    break;
-                }
-
-                if (seen is { } answer)
-                {
-                    firstAnswer = answers++ == 0 ? (DateTime.UtcNow - started).TotalMilliseconds : firstAnswer;
-                    if (answer != version)
-                    {
-                        found = answer;
-                        wrongs++;
-                        if (firstWrong is null)
-                        {
-                            firstWrong = DateTime.UtcNow;
-                            where = await locate(tree, key).ConfigureAwait(false);
-                        }
-                    }
-                    else if (firstWrong is not null)
-                    {
-                        healed = DateTime.UtcNow;
-                    }
-                }
-
-                await Task.Delay(interval).ConfigureAwait(false);
             }
 
-            var lasted = firstWrong is { } from ? ((healed ?? DateTime.UtcNow) - from).TotalSeconds : 0;
-            return (answers, wrongs, healed is not null, firstAnswer,
-                $"{tree} {key}: found version {found}, acknowledged version {version} at {at:HH:mm:ss.fff}; first wrong {firstWrong:HH:mm:ss.fff}, {(healed is null ? "not seen right again, for" : "right again after")} {lasted:0.0} s, {wrongs} wrong answers; {where}");
+            foreach (var entry in group)
+            {
+                if (!IsUntouched(entry.Key, entry.Value.Touch))
+                {
+                    Interlocked.Increment(ref skipped);
+                }
+                else if (found is null)
+                {
+                    Interlocked.Increment(ref unread);
+                }
+                else
+                {
+                    Interlocked.Increment(ref checkedKeys);
+                    var answer = found.GetValueOrDefault(entry.Key.Key, OracleModel.Absent);
+                    if (answer != entry.Value.Version)
+                    {
+                        wrong.Add((entry.Key.Tree, entry.Key.Key, entry.Value.Version, entry.Value.At, entry.Value.Touch, (answer, DateTime.UtcNow)));
+                    }
+                }
+            }
+        }).ConfigureAwait(false);
+
+        var followed = await Task.WhenAll(wrong.Take(Watched).Select(p =>
+            FollowAsync(p.Tree, p.Key, p.Version, p.At, p.Touch, p.Found, DateTime.UtcNow, duration, interval, read, locate))).ConfigureAwait(false);
+        int Ended(End end) => followed.Count(r => r.End == end);
+        if (!wrong.IsEmpty)
+        {
+            counters.Add("live:after-start-wrong", wrong.Count);
         }
+
+        say($"after-start {label} known={known.Count} checked={checkedKeys} wrong={wrong.Count} followed={followed.Length} stillWrong={Ended(End.StillWrong)} noAnswer={Ended(End.NoAnswer)} touchedLater={Ended(End.Touched)} rightLater={Ended(End.Right)} unread={unread} touched={skipped} tookSec={(DateTime.UtcNow - started).TotalSeconds:0}");
+        foreach (var line in followed.OrderBy(static r => r.End).Take(Named).Select(static r => r.Text))
+        {
+            say("  " + line);
+        }
+    }
+
+    /// <summary>How following a key ended, worst first: only <see cref="StillWrong"/> says that a row may be lost.</summary>
+    private enum End
+    {
+        StillWrong,
+        NoAnswer,
+        Touched,
+        Right,
+    }
+
+    private async Task<(int Answers, int Wrong, End End, double FirstAnswerMs, string Text)> FollowAsync(
+        string tree, string key, int version, DateTime at, DateTime touch, (int Version, DateTime At)? alreadyWrong, DateTime started, TimeSpan duration, TimeSpan interval,
+        Func<string, string, Task<int>> read, Func<string, string, Task<string>> locate)
+    {
+        var (answers, wrongs, firstAnswer, found) = (0, alreadyWrong is null ? 0 : 1, 0d, alreadyWrong?.Version ?? 0);
+        DateTime? firstWrong = alreadyWrong?.At, healed = null;
+        var where = alreadyWrong is null ? "" : await locate(tree, key).ConfigureAwait(false);
+        var touched = false;
+        while (DateTime.UtcNow - started < duration && healed is null)
+        {
+            int? seen = null;
+            try
+            {
+                seen = await read(tree, key).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Its leaf is still starting on another silo.
+            }
+
+            if (!IsUntouched((tree, key), touch))
+            {
+                touched = true;
+                break;
+            }
+
+            if (seen is { } answer)
+            {
+                firstAnswer = answers++ == 0 ? (DateTime.UtcNow - started).TotalMilliseconds : firstAnswer;
+                if (answer != version)
+                {
+                    found = answer;
+                    wrongs++;
+                    if (firstWrong is null)
+                    {
+                        firstWrong = DateTime.UtcNow;
+                        where = await locate(tree, key).ConfigureAwait(false);
+                    }
+                }
+                else if (firstWrong is not null)
+                {
+                    healed = DateTime.UtcNow;
+                }
+            }
+
+            await Task.Delay(interval).ConfigureAwait(false);
+        }
+
+        var lasted = firstWrong is { } from ? ((healed ?? DateTime.UtcNow) - from).TotalSeconds : 0;
+        var end = touched ? End.Touched : answers == 0 ? End.NoAnswer : wrongs > 0 && healed is null ? End.StillWrong : End.Right;
+        var outcome = end switch
+        {
+            End.StillWrong => "still wrong after",
+            End.NoAnswer => "not answered again for",
+            End.Touched => "until another write to it started, after",
+            _ => "right again after",
+        };
+        return (answers, wrongs, end, firstAnswer,
+            $"{tree} {key}: found version {found}, acknowledged version {version} at {at:HH:mm:ss.fff}; first wrong {firstWrong:HH:mm:ss.fff}, {outcome} {lasted:0.0} s, {wrongs} wrong answers; {where}");
     }
 
     private bool IsUntouched((string, string) key, DateTime touch) => _touched.GetValueOrDefault(key) == touch;
