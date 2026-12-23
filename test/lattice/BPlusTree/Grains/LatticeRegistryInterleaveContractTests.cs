@@ -91,6 +91,8 @@ public sealed class LatticeRegistryInterleaveContractTests
         nameof(ILatticeRegistry.SwapAliasAsync),
         nameof(ILatticeRegistry.SetShardMapAsync),
         nameof(ILatticeRegistry.ReassignSlotsAsync),
+        // Rewrites the shard map's fold notes (#6978): interleaved, it could undo a slot reassignment.
+        nameof(ILatticeRegistry.NoteFoldAsync),
         nameof(ILatticeRegistry.AllocateNextShardIndexAsync),
         nameof(ILatticeRegistry.SetPublishEventsAsync),
         nameof(ILatticeRegistry.SetHistoryRetentionAsync),
