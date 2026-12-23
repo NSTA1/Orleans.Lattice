@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Tests.Storage;
 using Orleans.Serialization;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -107,6 +108,46 @@ public partial class LatticeRegistryGrainShardMapConcurrencyTests
             Assert.That(earlier.Slots, Is.EqualTo(noted.Slots));
             Assert.That(earlier.Version, Is.EqualTo(7));
             Assert.That(same.FoldNotes, Is.EqualTo(noted.FoldNotes));
+        });
+    }
+
+    [Test]
+    public void Json_grain_storage_keeps_the_notes_and_stores_a_map_without_any_as_before()
+    {
+        using var storage = new SiloJsonGrainStorage();
+        var noted = new ShardMap { Slots = [0, 1, 0, 1], Version = 7, FoldNotes = [new(1, 0), new(3, 2)] };
+
+        var kept = storage.RoundTrip(new TreeShardConsolidationState { OriginalShardMap = noted }).OriginalShardMap!;
+        var without = storage.Json.Serialize(ShardMap.CreateDefault(4, 2)).ToString();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(kept.FoldNotes, Is.EqualTo(noted.FoldNotes));
+            Assert.That(without, Does.Contain(nameof(ShardMap.Slots)));
+            Assert.That(without, Does.Not.Contain(nameof(ShardMap.FoldNotes)));
+        });
+    }
+
+    /// <summary>
+    /// After a rollback an earlier build reads grain state that this build stored. It knows
+    /// neither the member nor the type named inside it.
+    /// </summary>
+    [Test]
+    public void An_earlier_build_reads_stored_grain_state_whose_map_carries_notes()
+    {
+        using var storage = new SiloJsonGrainStorage();
+        var noted = new ShardMap { Slots = [0, 1, 0, 1], Version = 7, FoldNotes = [new(1, 0)] };
+        var stored = storage.Json.Serialize(new TreeShardConsolidationState { OriginalShardMap = noted }).ToString();
+        var unknown = stored.Replace(nameof(ShardMap.FoldNotes), "MemberNoBuildKnows").Replace(nameof(ShardFoldNote), "TypeNoBuildKnows");
+        Assert.That(unknown, Does.Contain("MemberNoBuildKnows").And.Contain("TypeNoBuildKnows"), "precondition: both are in the stored form");
+
+        var read = storage.Json.Deserialize<TreeShardConsolidationState>(BinaryData.FromString(unknown))!.OriginalShardMap!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.Slots, Is.EqualTo(noted.Slots));
+            Assert.That(read.Version, Is.EqualTo(7));
+            Assert.That(read.FoldNotes, Is.Null);
         });
     }
 }
