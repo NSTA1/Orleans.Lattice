@@ -1,0 +1,12 @@
+# Pairs with PinIsCovered.
+MODULE: FailedSaveCountsAsStored
+TARGET: PinIsCovered
+CLASS: Invariant
+SUMMARY: the leaf takes a failed save for a stored one
+PERTURBS: Save
+
+--- FIND
+          \/ WriteFails(m) /\ cov' = cov
+--- REPLACE
+          \/ WriteFails(m) /\ cov' = head
+--- END

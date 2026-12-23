@@ -1,0 +1,12 @@
+# Pairs with StoredReachesTheLog. The log up to the newer one is gone.
+MODULE: LateWriteIgnoresAChangedRow
+TARGET: StoredReachesTheLog
+CLASS: Invariant
+SUMMARY: a write that was reported as failed lands over a newer one
+PERTURBS: LateWriteLands
+
+--- FIND
+    /\ row' = IF late.fresh THEN late.snap ELSE row
+--- REPLACE
+    /\ row' = late.snap
+--- END

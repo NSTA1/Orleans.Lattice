@@ -1,0 +1,12 @@
+# Pairs with SnapshotIsWhole.
+MODULE: StoreTakesThePartsAlong
+TARGET: SnapshotIsWhole
+CLASS: Invariant
+SUMMARY: a store that goes away takes the parts of the stored snapshot with it
+PERTURBS: StoreEnds
+
+--- FIND
+    /\ parts' = [r \in Runs |-> IF r = row.run /\ row.count > 0 THEN parts[r] ELSE NoParts]
+--- REPLACE
+    /\ parts' = [r \in Runs |-> NoParts]
+--- END

@@ -1,0 +1,23 @@
+# Pairs with LeafCanOpen. It answers that there is no snapshot, and the log no longer starts at the
+# first write.
+MODULE: StoreStartsWithoutReading
+TARGET: LeafCanOpen
+CLASS: Invariant
+SUMMARY: a store that starts does not read the stored row
+PERTURBS: StoreStarts
+
+--- FIND
+StoreStarts ==
+    /\ ~up
+    /\ up' = TRUE
+    /\ known' = TRUE
+    /\ man' = row
+
+--- REPLACE
+StoreStarts ==
+    /\ ~up
+    /\ up' = TRUE
+    /\ known' = TRUE
+    /\ man' = Nothing
+
+--- END

@@ -1,0 +1,13 @@
+# Pairs with SnapshotIsWhole. The failed write lands after that, and the stored snapshot has the
+# parts of two saves.
+MODULE: NewRunOverAnUnsureOne
+TARGET: SnapshotIsWhole
+CLASS: Invariant
+SUMMARY: a new save writes over the parts that a failed write names
+
+--- FIND
+Newest == Max({man.run} \cup unsure)
+--- REPLACE
+\* MUTATION: only the snapshot in memory counts.
+Newest == man.run
+--- END
