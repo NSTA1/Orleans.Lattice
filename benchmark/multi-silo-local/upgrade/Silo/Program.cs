@@ -44,7 +44,15 @@ foreach (var category in List("UPGRADE_LOG_DEBUG"))
 
 var counterInterval = int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_LOG_COUNTERS_SEC"), out var every) ? every : 60;
 using var counters = new CounterLog(List("UPGRADE_LOG_COUNTERS").ToHashSet(StringComparer.Ordinal), TimeSpan.FromSeconds(counterInterval));
-await using var stateWrites = Environment.GetEnvironmentVariable("UPGRADE_RECORD_STATE") is { Length: > 0 } statePath ? new StateWriteLog(statePath) : null;
+var recordTo = Environment.GetEnvironmentVariable("UPGRADE_RECORD_WRITES") ?? "";
+if (recordTo.Length > 0)
+{
+    Directory.CreateDirectory(recordTo);
+}
+
+await using var stateWrites = recordTo.Length > 0 ? new TableWriteLog(Path.Combine(recordTo, $"state-{DateTime.UtcNow:HHmmss}.gz")) : null;
+await using var walWrites = recordTo.Length > 0 ? new TableWriteLog(Path.Combine(recordTo, $"wal-{DateTime.UtcNow:HHmmss}.gz")) : null;
+Action<TableClientOptions>? walOptions = walWrites is null ? null : o => o.AddPolicy(walWrites, HttpPipelinePosition.PerRetry);
 var stateOptions = new TableClientOptions();
 if (stateWrites is not null)
 {
@@ -61,7 +69,7 @@ builder.UseOrleans(silo =>
         Dns.GetHostAddresses(Dns.GetHostName()).First(static a => a.AddressFamily == AddressFamily.InterNetwork), 11111, 30000, listenOnAnyHostAddress: true);
     silo.AddAzureTableGrainStorageAsDefault((AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection, stateOptions));
     silo.AddLattice((s, name) => s.AddAzureTableGrainStorage(name, (AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection, stateOptions)));
-    silo.AddAzureTableWalStorage(o => o.ConnectionString = walConnection);
+    silo.AddAzureTableWalStorage(o => { o.ConnectionString = walConnection; o.ConfigureClientOptions = walOptions; });
 
     // The only options that differ from their defaults; the README gives the reason for each.
     var segmentBytes = long.TryParse(Environment.GetEnvironmentVariable("UPGRADE_SNAPSHOT_SEGMENT_BYTES"), out var bytes) ? bytes : 0;
@@ -93,7 +101,7 @@ builder.UseOrleans(silo =>
 var host = builder.Build();
 if (extraWalConnections.Length > 0)
 {
-    walAccounts = WalAccounts.Create(host.Services, [walConnection, .. extraWalConnections]);
+    walAccounts = WalAccounts.Create(host.Services, [walConnection, .. extraWalConnections], walOptions);
     Console.WriteLine($"[silo] walAccounts={extraWalConnections.Length + 1} remote={walAccounts.IsRemote} maxBatch={walAccounts.MaxAppendBatchEntries}");
 }
 

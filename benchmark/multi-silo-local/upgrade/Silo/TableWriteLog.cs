@@ -8,25 +8,25 @@ using Azure.Core.Pipeline;
 namespace Orleans.Lattice.Benchmark.UpgradeSilo;
 
 /// <summary>
-/// Keeps every write to the grain state table, with the exact body that was sent and the answer, in a gzip
-/// file. Sampling the table misses each version that is replaced before the next sample, and the version
-/// that explains a lost key may be one of those.
+/// Keeps every write a table client sends, with its exact body and the answer, in a gzip file. Sampling a
+/// table misses each version that is replaced before the next sample, a log is trimmed within a minute, and
+/// what explains a lost key may be just that. Nothing is read from the storage.
 /// </summary>
 /// <remarks>
-/// A record is one line of tab-separated fields - start, end, status, method, path, length - and then
+/// A record is one line of tab-separated fields - start, end, status, method, address, length - and then
 /// that many bytes and a line break. The status is 0 when no answer came, so the write may have landed.
 /// The file can be read up to about its last second when the silo was killed.
 /// </remarks>
-internal sealed class StateWriteLog : HttpPipelinePolicy, IAsyncDisposable
+internal sealed class TableWriteLog : HttpPipelinePolicy, IAsyncDisposable
 {
     private readonly Channel<(string Header, byte[] Body)> _records = Channel.CreateUnbounded<(string, byte[])>(new() { SingleReader = true });
     private readonly Task _writing;
 
-    /// <summary>Opens <paramref name="path"/>, replacing a file that is there.</summary>
-    public StateWriteLog(string path)
+    /// <summary>Opens a new file at <paramref name="path"/>.</summary>
+    public TableWriteLog(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        _writing = WriteAsync(new GZipStream(new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read), CompressionLevel.Fastest));
+        _writing = WriteAsync(new GZipStream(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read), CompressionLevel.Fastest));
     }
 
     /// <inheritdoc />
@@ -91,7 +91,7 @@ internal sealed class StateWriteLog : HttpPipelinePolicy, IAsyncDisposable
     }
 
     private void Record(HttpMessage message, byte[] body, DateTime started, int status) =>
-        _records.Writer.TryWrite((string.Create(CultureInfo.InvariantCulture, $"{started:HH:mm:ss.fff}\t{DateTime.UtcNow:HH:mm:ss.fff}\t{status}\t{message.Request.Method}\t{message.Request.Uri.PathAndQuery}\t{body.Length}\n"), body));
+        _records.Writer.TryWrite((string.Create(CultureInfo.InvariantCulture, $"{started:HH:mm:ss.fff}\t{DateTime.UtcNow:HH:mm:ss.fff}\t{status}\t{message.Request.Method}\t{message.Request.Uri.ToUri()}\t{body.Length}\n"), body));
 
     private async Task WriteAsync(GZipStream file)
     {

@@ -1,4 +1,5 @@
 using System.Reflection;
+using Azure.Data.Tables;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Orleans.Lattice.Storage.AzureTable;
@@ -21,9 +22,9 @@ public class WalAccounts : DispatchProxy
     private IWalStorageProvider[] _accounts = [];
 
     /// <summary>One provider per connection, behind a single one.</summary>
-    internal static IWalStorageProvider Create(IServiceProvider services, IEnumerable<string> connections) =>
+    internal static IWalStorageProvider Create(IServiceProvider services, IEnumerable<string> connections, Action<TableClientOptions>? configure) =>
         Create([.. connections.Select(connection => new AzureTableWalStorageProvider(
-            Options.Create(new AzureTableWalStorageOptions { ConnectionString = connection }),
+            Options.Create(new AzureTableWalStorageOptions { ConnectionString = connection, ConfigureClientOptions = configure }),
             services.GetRequiredService<Serializer<WalRecord>>(),
             services.GetService<IWalSaturationSignal>(),
             services.GetServices<ILatticeCompressor>()))]);

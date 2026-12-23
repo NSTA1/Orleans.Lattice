@@ -242,9 +242,7 @@ snapshot too large for one table row is stored in several (#6999).
 The silos log warnings and errors. Three more variables, each a comma-separated list, add to
 that: `UPGRADE_LOG_INFORMATION` and `UPGRADE_LOG_DEBUG` name log categories to keep at that level, and
 `UPGRADE_LOG_COUNTERS` names instruments whose values by tag are printed every
-`UPGRADE_LOG_COUNTERS_SEC` seconds (60). `UPGRADE_RECORD_STATE` names a file in the silo's
-container that keeps every write to the grain state table with its body and its answer, so every
-version of each leaf's row, snapshot and pins; copy it out before the container is removed. For the
+`UPGRADE_LOG_COUNTERS_SEC` seconds (60). For the
 WAL collector's drives they are `Orleans.Lattice.LatticeWalGcScheduler` and
 `orleans.lattice.wal.gc.blocked_leaf_reactivations`.
 
@@ -316,6 +314,11 @@ A wrong answer also prints evidence at once, because it may be gone a second lat
 - `wal.tsv` has the header of every WAL record of the first tree, and of the copy a
   resize fills, because the WAL itself is trimmed within a minute. The oracle prints
   `recorder missed` for any it was too late to read.
+- `writes/<silo>/` exists with `-RecordWrites`: every write this silo sent to the grain state table
+  (`state-*.gz`) and to the WAL (`wal-*.gz`), with its body and its answer. So it has every version
+  of each leaf's row, snapshot and pins and the whole WAL, whatever was trimmed or replaced later.
+  It costs the storage nothing. The oracle then leaves the WAL alone, which it otherwise reads in
+  full and cannot keep up with under load.
 - `leaves.tsv` has a line for each time a leaf opened: when it was first seen, within about
   two seconds, and on which silo. v10.6.0 can lose a row while a leaf opens as well, so in an
   upgrade a lost key counts against a version only if its leaf opened there. A line without a

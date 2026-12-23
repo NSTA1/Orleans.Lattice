@@ -72,6 +72,9 @@ param(
 	[int] $ReadyTimeoutSec = 180,
 	# Extra NAME=value variables for every silo, for example LATTICE_BENCH_AWAIT_DIAG_MS=5.
 	[string[]] $ExtraSiloEnv = @(),
+	# Keep every write to the grain state and the WAL with its body, in writes/<silo>/. The oracle then no
+	# longer reads the WAL, so wal.tsv and wal-second.tsv stay empty.
+	[switch] $RecordWrites,
 	[int] $ChecksTimeoutSec = 3600,
 	[string] $RunTag = '',
 	# How long the log has, after the final rebuild, to trim past where it then ended.
@@ -124,7 +127,7 @@ function Start-Silo([int] $slot, [string] $tag) {
 	$script:generation++
 	# The oracle reads the version of a silo from its name, up to '-s'.
 	$name = "$tag-s$slot-g$script:generation"
-	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$run-azurite-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$name" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$run-azurite-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$name" + "UPGRADE_RECORD_WRITES=$(if ($RecordWrites) { '/tmp/writes' })" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-$name" --network $network --label $label --cpus $SiloCpus --memory $SiloMemory @envArgs "lattice-upgrade-silo:$tag" | Out-Null
 	# Followed from the start: Docker rotates a busy silo's log away within minutes.
 	$script:followers += Start-Process docker -ArgumentList 'logs', '-f', '-t', "$run-$name" -WindowStyle Hidden -PassThru `
@@ -209,7 +212,7 @@ try {
 	foreach ($role in $storageRoles) { Wait-Azurite "$run-azurite-$role" }
 	foreach ($slot in 1..$SiloCount) { Start-Silo $slot $oldest }
 
-	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" + "UPGRADE_LOG_HEADS_ONLY=$([int][bool]$RecordWrites)" | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-oracle" --network $network --label $label --cpus 2 @envArgs lattice-upgrade-oracle:local | Out-Null
 	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
 	while (-not ((docker logs "$run-oracle" 2>&1) -match '^\[oracle\] running')) {
@@ -312,6 +315,13 @@ finally {
 		docker logs $name *> (Join-Path $outDir "$($name.Substring($run.Length + 1)).log")
 	}
 	foreach ($file in 'wal.tsv', 'wal-second.tsv', 'leaves.tsv', 'writes.tsv', 'oracle-model.json') { docker cp "$run-oracle`:/tmp/$file" (Join-Path $outDir $file) *> $null }
+	if ($RecordWrites) {
+		foreach ($name in @(docker ps -a --filter "label=$label" --format '{{.Names}}' | Where-Object { $_ -match '-s\d+-g\d+$' })) {
+			$to = Join-Path $outDir "writes\$($name.Substring($run.Length + 1))"
+			New-Item -ItemType Directory $to -Force | Out-Null
+			docker cp "$name`:/tmp/writes/." $to *> $null
+		}
+	}
 	if ($Restarts -gt 0 -and $null -ne $exit) {
 		$copyArgs = @{ Run = $run; ImageTag = $steps[-1].Tag; SiloCount = $SiloCount; OutRoot = $OutRoot }
 		& (Join-Path $PSScriptRoot 'verify-upgrade-copy.ps1') @copyArgs -Copy crash

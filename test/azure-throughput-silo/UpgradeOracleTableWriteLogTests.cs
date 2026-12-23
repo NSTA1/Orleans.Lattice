@@ -10,9 +10,9 @@ using Orleans.Lattice.Benchmark.UpgradeSilo;
 
 namespace VehicleFleetSimulator.AzureThroughput.Silo.Tests;
 
-/// <summary>Tests for <see cref="StateWriteLog"/>.</summary>
+/// <summary>Tests for <see cref="TableWriteLog"/>.</summary>
 [TestFixture]
-public sealed class UpgradeOracleStateWriteLogTests
+public sealed class UpgradeOracleTableWriteLogTests
 {
     private string _path = null!;
 
@@ -25,7 +25,7 @@ public sealed class UpgradeOracleStateWriteLogTests
     [Test]
     public async Task Every_write_is_kept_with_its_body_and_its_answer_and_reads_are_not()
     {
-        await using (var log = new StateWriteLog(_path))
+        await using (var log = new TableWriteLog(_path))
         {
             var table = Table(log, HttpStatusCode.NoContent, HttpStatusCode.PreconditionFailed, null, HttpStatusCode.NotFound);
             await table.UpsertEntityAsync(new TableEntity("leaf", "row") { ["Data"] = new byte[] { 1, 2, 3 } }, TableUpdateMode.Replace);
@@ -48,13 +48,13 @@ public sealed class UpgradeOracleStateWriteLogTests
     [Test]
     public async Task What_was_written_can_be_read_while_the_silo_still_runs()
     {
-        await using var log = new StateWriteLog(_path);
+        await using var log = new TableWriteLog(_path);
         await Table(log, HttpStatusCode.NoContent).UpsertEntityAsync(new TableEntity("leaf", "row"), TableUpdateMode.Replace);
 
         Assert.That(() => Read(_path), Has.Count.EqualTo(1).After(5000, 50));
     }
 
-    private static TableClient Table(StateWriteLog log, params HttpStatusCode?[] answers)
+    private static TableClient Table(TableWriteLog log, params HttpStatusCode?[] answers)
     {
         var options = new TableClientOptions { Transport = new HttpClientTransport(new HttpClient(new Answers(answers))) };
         options.Retry.MaxRetries = 0;

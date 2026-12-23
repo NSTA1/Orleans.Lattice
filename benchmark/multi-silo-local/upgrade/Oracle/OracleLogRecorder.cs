@@ -8,7 +8,11 @@ namespace Orleans.Lattice.Benchmark.UpgradeOracle;
 /// Follows every WAL partition of a tree, across a resize and in its copy, and keeps each record's header in a file.
 /// The log itself is trimmed within a minute here, and is what explains a key that later goes wrong.
 /// </summary>
-internal sealed class OracleLogRecorder(IGrainFactory grains, string tree, string path)
+/// <param name="grains">The cluster.</param>
+/// <param name="tree">The tree to follow.</param>
+/// <param name="path">The file.</param>
+/// <param name="headsOnly">Read no record and only follow how long the log is: the silos record their own writes.</param>
+internal sealed class OracleLogRecorder(IGrainFactory grains, string tree, string path, bool headsOnly)
 {
     private static readonly TimeSpan Every = TimeSpan.FromSeconds(2);
     private readonly Dictionary<string, long> _next = new(StringComparer.Ordinal);
@@ -57,6 +61,12 @@ internal sealed class OracleLogRecorder(IGrainFactory grains, string tree, strin
         {
             var wal = grains.GetGrain<IWalShardGrain>(key);
             var head = await wal.GetReadableHeadAsync(CancellationToken.None).ConfigureAwait(false);
+            if (headsOnly)
+            {
+                _next[key] = head;
+                return;
+            }
+
             var from = _next.GetValueOrDefault(key);
             var floor = await wal.GetResumeFloorAsync(CancellationToken.None).ConfigureAwait(false);
             if (floor > from)
