@@ -1,0 +1,14 @@
+# Pairs with AcknowledgedKept. The donor has lost its prepare. The batch commits, and the survivor
+# gets the value first, behind its seal. Without the prepare's original stamp the row has no
+# mark, and the clean-up takes it for one that the survivor wrote before the seal.
+MODULE: SealedRowGoesAtAnyAge
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: reproduces production before #7001 was fixed: the clean-up removes a row without a mark in a sealed slot whatever its age
+BOUNDS: Stamped = FALSE
+
+--- FIND
+Old(r) == r.at # Batch.at \/ sg = "done"
+--- REPLACE
+Old(r) == r.at # Batch.at \/ sg = "done" \/ (~Stamped /\ sealed[dst] # 0) \* MUTATION
+--- END

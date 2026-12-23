@@ -7,7 +7,7 @@ SUMMARY: reproduces production before #6991 was fixed: a prepare on the donor pr
 BOUNDS: WasDeleted = TRUE
 
 --- FIND
-    /\ pend[src] => Stamped /\ row[dst].at + 1 < Batch.at
+    /\ pend[src] => row[dst].at + 1 < Batch.at
 --- REPLACE
     /\ ~pend[src] \* MUTATION: whatever the prepare writes
 --- END

@@ -74,7 +74,7 @@ slot has moved on (see [`RefinementAdmission.md`](RefinementAdmission.md)).
 | [`ShardOwnershipAdmission.tla`](ShardOwnershipAdmission.tla) | Admission: one key and three shards. A fold's survivor has the key's slot sealed and takes the prepares that this fold's donor forwards by name, with late forwards, a fold that is given up, silos that go back to an older build, lost prepares, compaction, and a commit whose values follow their slot. |
 | [`ShardOwnershipAdmission.cfg`](ShardOwnershipAdmission.cfg) | Its TLC model. |
 | [`ShardOwnershipAdmission.ThreeMoves.cfg`](ShardOwnershipAdmission.ThreeMoves.cfg) | Three migrations, also starting with a key that was deleted long ago. Safety only. |
-| [`ShardOwnershipAdmission.WithoutStamps.cfg`](ShardOwnershipAdmission.WithoutStamps.cfg) | A batch whose prepares do not carry their original stamp. Safety only. |
+| [`ShardOwnershipAdmission.WithoutStamps.cfg`](ShardOwnershipAdmission.WithoutStamps.cfg) | A batch whose prepares do not carry their original stamp, also on a key that was deleted long ago. Safety only. |
 | [`ShardOwnershipAdmission.manifest.json`](ShardOwnershipAdmission.manifest.json) | Its manifest. |
 | [`mutations-admission/`](mutations-admission/) | Its mutation catalogue. |
 | [`RefinementAdmission.md`](RefinementAdmission.md) | Its refinement note. |
@@ -419,7 +419,7 @@ standing mutation. The refinement notes record which are fixed.
 | #6987 | An atomic batch on a key failed for as long as a fold moved the key back onto a shard that has its slot sealed (found by the fold module; fixed) | `SealRefusesEveryPrepare` |
 | #6991 | A commit that reached a shard after its slot had moved on did not deliver its value to the new owner (found by the admission module; fixed) | `RetiredShardNamesNoTarget`, `FrozenShardNamesNoTarget` |
 | #6991 | A prepare on the donor protected an old row of the survivor, and a deleted key came back if the batch aborted (found by the fold module; fixed) | `AnyPrepareProtectsTheOldRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
-| #7001 | The clean-up of a fold judges a row by its age and mark, and errs for a batch's row in three rare cases (found while the admission module was written; fixed for batches that are open for less than an hour) | none: both modules assume the cases away and say so. Production's tests cover them |
+| #7001 | The clean-up of a fold judges a row by its age and mark, and errs for a batch's row in three rare cases (found while the admission module was written; fixed for batches that are open for less than an hour; the rest is #7023) | `SealedRowGoesAtAnyAge`, `PrepareWithoutItsStampProtectsEveryRow` |
 
 #4445 (a late forwarded orphan read past the terminal) was fixed elsewhere
 (#4461); its mutation is `NoResurrectionLatePrepareActivationMemory`, and the
@@ -464,7 +464,7 @@ ShardOwnershipFold:      403,217 distinct states, clean, 131 s (in CI)
 ShardOwnershipReuse:         151 distinct states, depth 7, clean, 1 s
 ShardOwnershipAdmission: 2,000,815 distinct states, clean, 10 min 42 s (in CI)
   ThreeMoves:         19,852,479 distinct states, clean, 9 min 19 s (in CI)
-  WithoutStamps:       1,695,267 distinct states, clean, 54 s (in CI)
+  WithoutStamps:       2,114,106 distinct states, clean, 51 s (in CI)
 ```
 
 The current specifications are model-checked in CI by
@@ -486,4 +486,4 @@ TLC's own state counts.
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
 | `ShardOwnershipRangeDelete` | 6 | 1 | 17 | 24 | 22 | 438,629 |
-| `ShardOwnershipAdmission` | 6 | 2 | 26 | 37 | 32 | 2,000,815 |
+| `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |

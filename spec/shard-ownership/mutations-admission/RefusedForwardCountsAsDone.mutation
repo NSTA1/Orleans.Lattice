@@ -7,9 +7,9 @@ PERTURBS: MeetGate
 
 --- FIND
 ELSE NoMsg
-    /\ UNCHANGED <<place, fold, move, data, sg, bdel, bare, prepped, lost,
+    /\ UNCHANGED <<place, fold, move, data, sg, bdel, prepped, lost,
 --- REPLACE
 ELSE NoMsg
     /\ prepped' = (prepped \/ ~Gate(msg.to, msg.op))
-    /\ UNCHANGED <<place, fold, move, data, sg, bdel, bare, lost,
+    /\ UNCHANGED <<place, fold, move, data, sg, bdel, lost,
 --- END

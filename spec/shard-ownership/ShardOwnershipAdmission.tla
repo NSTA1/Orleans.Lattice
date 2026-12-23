@@ -12,8 +12,8 @@ EXTENDS Integers, FiniteSets
 \* prepare that this fold's donor forwards into the sealed slot, and does not forward it
 \* again. The prepare names the fold, because one of an earlier fold may still be on its way.
 \* A donor on an older build names none, and is refused. So is a prepare without its original
-\* stamp, because a value that is stored from it is not marked as one that came from elsewhere. The reclaim that lifts
-\* the seal clears the admission in the same write. A fold that is given up clears it last. A
+\* stamp. That was needed while the clean-up removed an unmarked row at any age, and is not since
+\* #7001. The reclaim that lifts the seal clears the admission in the same write. A fold that is given up clears it last. A
 \* forwarded prepare may arrive at any time, also after the slot has moved on to a third
 \* shard. The survivor looks at the admission again once it has stored the prepare. If it is
 \* gone and the slot has moved on, the prepare goes there too.
@@ -45,8 +45,6 @@ VARIABLES
     sg,       \* the batch: "idle", "exec", "committed", "aborted"; "done" and "gone"
               \* once the outcome is everywhere
     bdel,     \* the batch deletes the key
-    bare,     \* shards that took a prepare without one from a running fold into a sealed slot.
-              \* The rule allows none. The row it leaves has no mark
     prepped,  \* its prepare has been acknowledged
     msg,      \* the forwarded prepare on its way: to a shard, for which migration, past the
               \* gate or not, the shards that hold it
@@ -61,7 +59,7 @@ place == <<owner, used, retired, sealed>>
 fold == <<adm, left>>
 move == <<phase, kind, src, dst, moves, named>>
 data == <<row, pend, term>>
-batch == <<sg, bdel, bare, prepped, msg, lost, told, plan>>
+batch == <<sg, bdel, prepped, msg, lost, told, plan>>
 client == <<later, latest>>
 vars == <<place, fold, move, data, batch, client, faults>>
 
@@ -92,15 +90,16 @@ View(s) == IF pend[s] /\ ~term[s] /\ sg \in {"committed", "done"} THEN Newer(row
 
 \* The final drain. A live row of the survivor gets a tombstone just above it if the frozen
 \* donor holds the key not at all, because compaction has removed its tombstone, or as a
-\* tombstone no newer than the row (#5130, #6991). The row must be old, older than an
-\* undecided batch: a young one is a value that the batch has just committed, and the donor
-\* had lost its prepare. But a row in a sealed slot goes at any age if it is not marked: the
-\* survivor wrote it itself, as the owner. A prepare on the donor protects only a row that may
-\* be its own value: one whose tombstone would not be below the prepare. Without its original
-\* stamp that cannot be told, and it protects every row. A newer tombstone is brought over.
-Old(r) == r.at # Batch.at \/ sg = "done" \/ (dst \in bare /\ sealed[dst] # 0)
+\* tombstone no newer than the row (#5130, #6991). The row must be old, older than a batch that
+\* is still open: a young one is a value that the batch has just committed, and the donor had
+\* lost its prepare. Production goes by the row's age, and takes a batch to be open for an hour
+\* at most (#7001). A prepare on the donor protects only a row that may be its own value: one
+\* whose tombstone would not be below the prepare. Without its original stamp a prepare
+\* protects a row that is less than an hour older. A deleted key's row is older than that.
+\* A newer tombstone is brought over.
+Old(r) == r.at # Batch.at \/ sg = "done"
 DonorDeleted ==
-    /\ pend[src] => Stamped /\ row[dst].at + 1 < Batch.at
+    /\ pend[src] => row[dst].at + 1 < Batch.at
     /\ ~row[src].live
     /\ row[src].at <= row[dst].at
 Drained ==
@@ -147,7 +146,6 @@ TypeOK ==
     /\ term \in [Shards -> BOOLEAN]
     /\ sg \in {"idle", "exec", "committed", "aborted", "done", "gone"}
     /\ bdel \in BOOLEAN
-    /\ bare \subseteq Shards
     /\ prepped \in BOOLEAN
     /\ msg \in [to : 0..3, op : 0..Unnamed, passed : BOOLEAN, seen : SUBSET Shards]
     /\ lost \in BOOLEAN
@@ -190,13 +188,11 @@ BatchEnds == sg = "exec" ~> sg \in {"done", "gone"}
 \* The slot starts on shard 2. Shard 1 gave it away, or never had it. The key is there, or
 \* it never was, or it has been deleted since shard 1 gave it away. Shard 1 then still has
 \* the old row behind its seal. Shard 2 has nothing any more, or a tombstone that an earlier
-\* fold put over a row older than that one (#6991). A batch without original stamps does not
-\* meet a deleted key here: see the deliberate gaps in RefinementAdmission.md.
+\* fold put over a row older than that one (#6991).
 Init ==
     /\ owner = 2
     /\ used = {1, 2}
     /\ retired = {}
-    /\ bare = {}
     /\ \E gave \in BOOLEAN, was \in {"never", "there"} \cup (IF WasDeleted THEN {"deleted"} ELSE {}), covered \in BOOLEAN :
           /\ was = "deleted" => gave
           /\ covered => was = "deleted"
@@ -308,7 +304,7 @@ Sweep ==
                  /\ pend' = [pend EXCEPT ![dst] = FALSE]
                  /\ term' = [term EXCEPT ![dst] = TRUE]
                  /\ UNCHANGED <<msg, faults>>
-    /\ UNCHANGED <<place, fold, kind, src, dst, moves, named, sg, bdel, bare, prepped, lost, told, plan, client>>
+    /\ UNCHANGED <<place, fold, kind, src, dst, moves, named, sg, bdel, prepped, lost, told, plan, client>>
 
 Freeze ==
     /\ phase = "swept"
@@ -373,7 +369,7 @@ ClearAdmission(older) ==
 BatchStart ==
     /\ sg = "idle"
     /\ sg' = "exec"
-    /\ UNCHANGED <<place, fold, move, data, bdel, bare, prepped, msg, lost, told, plan, client, faults>>
+    /\ UNCHANGED <<place, fold, move, data, bdel, prepped, msg, lost, told, plan, client, faults>>
 
 \* The prepare lands on a shard, through a fresh router or a stale one that still goes to a
 \* shard which gave the slot away. A source that mirrors forwards it, and it is acknowledged
@@ -390,14 +386,14 @@ Prepare(s) ==
             /\ UNCHANGED prepped
        ELSE /\ prepped' = TRUE
             /\ UNCHANGED msg
-    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, bare, lost, told, plan, client, faults>>
+    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, lost, told, plan, client, faults>>
 
 \* The forward meets the gate. If it is refused the prepare fails, and is sent again.
 MeetGate ==
     /\ msg.to # 0
     /\ ~msg.passed
     /\ msg' = IF Gate(msg.to, msg.op) THEN [msg EXCEPT !.passed = TRUE] ELSE NoMsg
-    /\ UNCHANGED <<place, fold, move, data, sg, bdel, bare, prepped, lost, told, plan, client, faults>>
+    /\ UNCHANGED <<place, fold, move, data, sg, bdel, prepped, lost, told, plan, client, faults>>
 
 \* The leaf stores it, at any time after that. The shard then looks where the slot is now: it
 \* keeps the prepare while that fold's admission stands, and forwards it if the slot has
@@ -407,8 +403,6 @@ Store ==
     /\ LET s == msg.to
            on == IF msg.op # 0 /\ adm[s] = msg.op /\ Stamped THEN 0 ELSE Given(s)
        IN /\ pend' = [pend EXCEPT ![s] = @ \/ sg = "exec"]
-          /\ bare' = IF ~Stamped /\ sg = "exec" /\ sealed[s] # 0 /\ s = dst /\ msg.op = moves /\ phase \in {"open", "swept"}
-                     THEN bare \cup {s} ELSE bare
           /\ IF on = 0 \/ on \in msg.seen
              THEN /\ msg' = NoMsg
                   /\ prepped' = (prepped \/ sg = "exec")
@@ -427,19 +421,19 @@ LosePrepare(s) ==
     /\ pend' = [pend EXCEPT ![s] = FALSE]
     /\ lost' = TRUE
     /\ faults' = faults + 1
-    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, bare, prepped, msg, told, plan, client>>
+    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, prepped, msg, told, plan, client>>
 
 Commit ==
     /\ sg = "exec"
     /\ prepped
     /\ sg' = "committed"
-    /\ UNCHANGED <<place, fold, move, data, bdel, bare, prepped, msg, lost, told, plan, client, faults>>
+    /\ UNCHANGED <<place, fold, move, data, bdel, prepped, msg, lost, told, plan, client, faults>>
 
 \* The batch is given up. A forward that is still on its way may land afterwards.
 Abort ==
     /\ sg = "exec"
     /\ sg' = "aborted"
-    /\ UNCHANGED <<place, fold, move, data, bdel, bare, prepped, msg, lost, told, plan, client, faults>>
+    /\ UNCHANGED <<place, fold, move, data, bdel, prepped, msg, lost, told, plan, client, faults>>
 
 \* The batch works out once whom it tells and who gets the value, maybe just before it
 \* decides. It looks again only for a shard that has been given a prepare since.
@@ -448,7 +442,7 @@ Announce ==
     /\ plan.to \subseteq told
     /\ plan.to = {} \/ \E s \in Shards \ told : pend[s]
     /\ plan' = [to |-> plan.to \cup Targets, val |-> plan.val \cup Receivers]
-    /\ UNCHANGED <<place, fold, move, data, sg, bdel, bare, prepped, msg, lost, told, client, faults>>
+    /\ UNCHANGED <<place, fold, move, data, sg, bdel, prepped, msg, lost, told, client, faults>>
 
 \* The outcome reaches a shard. A commit drains the prepare. A shard without one takes the
 \* fallback, if it was sent one: a tombstone if the batch deletes the key (#6990).
@@ -464,7 +458,7 @@ Terminal(s) ==
               ELSE row
     /\ pend' = [pend EXCEPT ![s] = FALSE]
     /\ term' = [term EXCEPT ![s] = TRUE]
-    /\ UNCHANGED <<place, fold, move, sg, bdel, bare, prepped, msg, lost, client, faults>>
+    /\ UNCHANGED <<place, fold, move, sg, bdel, prepped, msg, lost, client, faults>>
 
 \* The outcome is everywhere. A committed batch is acknowledged.
 Complete ==
@@ -474,7 +468,7 @@ Complete ==
     /\ \A s \in Shards : pend[s] => s \in told
     /\ sg' = IF sg = "committed" THEN "done" ELSE "gone"
     /\ latest' = IF sg = "committed" THEN Newer(latest, Batch) ELSE latest
-    /\ UNCHANGED <<place, fold, move, data, bdel, bare, prepped, msg, lost, told, plan, later, faults>>
+    /\ UNCHANGED <<place, fold, move, data, bdel, prepped, msg, lost, told, plan, later, faults>>
 
 ---------------------------------------------------------------------------
 \* A later write or delete of the key. A donor mirrors both. A split's source mirrors a

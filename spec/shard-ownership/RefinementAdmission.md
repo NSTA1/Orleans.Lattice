@@ -25,8 +25,11 @@ safe:
   `AnyAdmissionWillDo` accepts it, and the key is torn. A prepare without a name, from a
   donor on an older build, is refused as before; `UnnamedPrepareAccepted` accepts it.
 - **The prepare carries its original stamp.** The value stored from it is then marked as an
-  import, and the clean-up of the fold spares it while the batch is open.
-  `PrepareWithoutItsStampAdmitted` accepts any, and the clean-up removes a committed value.
+  import. This was needed while the clean-up of the fold removed an unmarked row at any age,
+  and a committed value with it. Since #7001 the clean-up spares every row that is young enough
+  to be an open batch's value. A run of this model that admits any prepare finds no error, so
+  the condition is not needed for safety any more. Production keeps it, and replicated batches
+  wait during such a fold.
 - **The survivor looks at the admission again once it has stored the prepare.** By then
   the fold may be over and the slot may have moved on, and the prepare must follow it.
   `StoredPrepareNeverForwarded` leaves that out.
@@ -51,7 +54,6 @@ acknowledged value.
 | `sg`, `bdel`, `prepped`, `told`, `plan` | The batch: its phase, whether it deletes the key, whether its prepare is acknowledged, the shards told, and the shards and values it sends | `AtomicWriteState.Phase`, `AtomicWriteState.EntryDeletes`, and what `AtomicWriteGrain.BroadcastTerminalsAsync` keeps. |
 | `msg` | The forwarded prepare on its way, before and after the gate | The call that forwards it (`ShardRootGrain.ForwardPrepareAsync`). |
 | `stamped` | The batch's prepares carry their original stamp | `LatticeOriginalPrepareStampContext`. |
-| `bare` | Shards that took a prepare without that stamp from a running fold into a sealed slot. The rule allows none | `LwwValue.IsMigrated` is false on the row that such a prepare leaves. |
 | `lost` | A leaf has lost a prepare it had stored | Not a production variable. |
 | `later`, `latest`, `faults` | The later write has happened; the newest version acknowledged; environment faults spent | Not production state. |
 
@@ -130,16 +132,17 @@ acknowledged value.
   see the same gap in [`RefinementFold.md`](RefinementFold.md). `CleanUpTakesAYoungRow` and
   `CleanUpTakesAYoungSealedRow` leave the question out.
   Production symbols: `TreeShardConsolidationGrain.ReapCutoffTicks`.
-- **A batch's own row without a mark.** In the module the clean-up removes a sealed row without
-  the import mark at any age, because the survivor wrote it as the owner. Three cases do not
-  fit that. Production spares such a row for one hour, the longest a batch is taken to be open
-  (#7001); the module has no clock and assumes the cases away. First, a split's
-  source stores the value of a prepare it took directly, after the split has ended. Second, a
-  sealed survivor stores a fallback value of a batch without original stamps. Third, the
-  prepare of such a batch protects an old row, and the batch aborts: the module does not start
-  such a batch on a deleted key. **This module is no proof for those cases.**
+- **A batch is over within an hour.** The clean-up spares the value of an open batch and removes
+  what is older. The module knows which row is which. Production goes by age: a row of an open
+  batch is taken to be younger than one hour, and so is the gap between a row and a prepare that
+  may have written it (#7001). A left-over row is older than its key's delete, and that is older
+  than the grace period. With this, all three cases of #7001 are in the module: a value that a
+  split's source stores from a prepare it took directly, a fallback value of a batch without
+  original stamps (`SealedRowGoesAtAnyAge`), and an old row that the prepare of such a batch
+  protects (`PrepareWithoutItsStampProtectsEveryRow`). **It is no proof for a batch that stays
+  open longer**, a known limit of production (#7023).
   Production symbols: `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`,
-  `TreeShardConsolidationGrain.LongestOpenBatch`, `BPlusLeafGrain.ApplyTxTerminalAsync`, `LatticeOriginalPrepareStampContext`.
+  `TreeShardConsolidationGrain.LongestOpenBatch`, `TreeShardConsolidationGrain.OldestValueOf`.
 - **Two folds in a row over a left-over row.** That case does not occur within this
   module's bounds; `ShardOwnershipFold` starts from it.
   Production symbols: `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`.

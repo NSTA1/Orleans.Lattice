@@ -1,0 +1,14 @@
+# Pairs with AcknowledgedKept. The key was deleted long ago. A batch without original stamps
+# prepares it, the donor is frozen, and the batch aborts. The old row behind the survivor's seal is
+# the key's value again.
+MODULE: PrepareWithoutItsStampProtectsEveryRow
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: reproduces production before #7001 was fixed: a prepare without its original stamp protects a row of any age
+BOUNDS: Stamped = FALSE, WasDeleted = TRUE
+
+--- FIND
+    /\ pend[src] => row[dst].at + 1 < Batch.at
+--- REPLACE
+    /\ pend[src] => Stamped /\ row[dst].at + 1 < Batch.at \* MUTATION
+--- END

@@ -8,7 +8,7 @@
     "invariants": 6,
     "properties": 2,
     "actions": 26,
-    "mutations": 37,
+    "mutations": 38,
     "behaviourRows": 32,
     "distinctStates": 2000815
   },
@@ -17,7 +17,7 @@
       "distinctStates": 19852479
     },
     "WithoutStamps": {
-      "distinctStates": 1695267
+      "distinctStates": 2114106
     }
   }
 }

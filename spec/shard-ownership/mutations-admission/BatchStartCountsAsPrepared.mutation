@@ -7,9 +7,9 @@ PERTURBS: BatchStart
 
 --- FIND
     /\ sg' = "exec"
-    /\ UNCHANGED <<place, fold, move, data, bdel, bare, prepped,
+    /\ UNCHANGED <<place, fold, move, data, bdel, prepped,
 --- REPLACE
     /\ sg' = "exec"
     /\ prepped' = TRUE
-    /\ UNCHANGED <<place, fold, move, data, bdel, bare,
+    /\ UNCHANGED <<place, fold, move, data, bdel,
 --- END

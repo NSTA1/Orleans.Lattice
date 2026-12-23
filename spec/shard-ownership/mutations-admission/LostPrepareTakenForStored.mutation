@@ -8,11 +8,11 @@ PERTURBS: LosePrepare
 --- FIND
     /\ lost' = TRUE
     /\ faults' = faults + 1
-    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, bare, prepped, msg,
+    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, prepped, msg,
 --- REPLACE
     /\ lost' = TRUE
     /\ faults' = faults + 1
     /\ prepped' = FALSE
     /\ msg' = [to |-> 0, op |-> 0, passed |-> FALSE, seen |-> {s}]
-    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel, bare,
+    /\ UNCHANGED <<place, fold, move, row, term, sg, bdel,
 --- END
