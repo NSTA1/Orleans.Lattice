@@ -198,7 +198,7 @@ public sealed class InternalNodeLinkReadWindowIntegrationTests
             siloBuilder.UseInMemoryReminderService();
             for (var attempt = 0; attempt < MaxAttempts; attempt++)
             {
-                siloBuilder.ConfigureLattice(TreeName(rootDriven: false, attempt), o => o.AsyncLeafSplitCompletion = false);
+                siloBuilder.ConfigureLattice(TreeName(rootDriven: true, attempt), o => o.AsyncBatchLeafSplitCompletion = true);
             }
 
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, LinkHoldFilter>();

@@ -208,8 +208,9 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// A request a write makes (<paramref name="requestedByWrite"/>) is declined -
     /// it returns <see langword="false"/> and the write divides inline - for a lone
     /// point writer, while a serial turn is in progress, and while a deactivation is
-    /// pending; a batch write's is otherwise taken even with no other write in
-    /// flight (issue #6942). Any request, including one with no write behind it (the
+    /// pending; a batch write's, offered only with
+    /// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/> on, is otherwise taken
+    /// even with no other write in flight (issue #6942). Any request, including one with no write behind it (the
     /// leaf's re-request after a back-off, or an activation that found an unfinished
     /// division), is declined while the shard root already holds as many divisions
     /// as it will; such a leaf re-requests after a back-off.

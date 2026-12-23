@@ -28,6 +28,9 @@ public sealed class WriteBudgetClusterFixture
     /// </summary>
     public const string BurstTreeId = "write-budget-delete-burst";
 
+    /// <summary>A tree whose batch writes leave their leaf divisions to the shard root.</summary>
+    public const string DeferredSplitTreeId = "write-budget-split-deferred";
+
     /// <summary>The cluster under test.</summary>
     public TestCluster Cluster { get; private set; } = null!;
 
@@ -74,6 +77,8 @@ public sealed class WriteBudgetClusterFixture
             });
 
             siloBuilder.ConfigureLattice(BurstTreeId, o => o.RangeDeleteWindowIdleTimeout = TimeSpan.FromTicks(1));
+
+            siloBuilder.ConfigureLattice(DeferredSplitTreeId, o => o.AsyncBatchLeafSplitCompletion = true);
 
             // Without the durable cursor reporter a newborn leaf seeds no birth pin.
             siloBuilder.AddWalCursorRegistry();

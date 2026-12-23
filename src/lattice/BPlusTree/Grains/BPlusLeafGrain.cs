@@ -2147,7 +2147,7 @@ internal sealed partial class BPlusLeafGrain(
             }
             if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
             {
-                splitResult = await SplitOrRequestCompletionAsync(options);
+                splitResult = await SplitOrRequestBatchCompletionAsync(options);
             }
             if (stranded is not null)
             {

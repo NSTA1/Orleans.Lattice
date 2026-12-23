@@ -271,10 +271,10 @@ public class LatticeOptions
     public long MaxLeafBytes { get; set; } = DefaultMaxLeafBytes;
 
     /// <summary>
-    /// Whether a batch write, or a point write under concurrent load, that leaves a
-    /// leaf over capacity (<c>MaxLeafKeys</c> or <see cref="MaxLeafBytes"/>) is
-    /// acknowledged before the leaf divides (default <see langword="true"/>; issues
-    /// #5847 and #6942).
+    /// Whether a point write under concurrent load that leaves a leaf over capacity
+    /// (<c>MaxLeafKeys</c> or <see cref="MaxLeafBytes"/>) is acknowledged before the
+    /// leaf divides (default <see langword="true"/>; issue #5847). For batch writes
+    /// see <see cref="AsyncBatchLeafSplitCompletion"/>.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -287,8 +287,8 @@ public class LatticeOptions
     /// </para>
     /// <para>
     /// When <see langword="true"/>, such a write offers the division to its shard
-    /// root, which takes a batch write's always and a point write's only while it
-    /// has another write in flight. The write is acknowledged at once; the shard
+    /// root, which takes it only while it has another write in flight, a batch
+    /// write included. The write is acknowledged at once; the shard
     /// root then has the leaf divide and links the new sibling, exactly as it links
     /// a division a write returns. Every serial operation on that shard root except
     /// a by-key read - scans, counts, statistics, conditional writes and every
@@ -325,6 +325,32 @@ public class LatticeOptions
 
     /// <summary>Default value for <see cref="AsyncLeafSplitCompletion"/> (<see langword="true"/>).</summary>
     public const bool DefaultAsyncLeafSplitCompletion = true;
+
+    /// <summary>
+    /// Whether a batch write that leaves a leaf over capacity is acknowledged before
+    /// the leaf divides too (default <see langword="false"/>; issue #6942). Has no
+    /// effect while <see cref="AsyncLeafSplitCompletion"/> is <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When <see langword="false"/>, a batch write divides its leaf before it returns.
+    /// No operation waits for that division.
+    /// </para>
+    /// <para>
+    /// When <see langword="true"/>, the batch write offers the division to its shard
+    /// root as <see cref="AsyncLeafSplitCompletion"/> describes, and a lone batch
+    /// writer's is taken too. Batch writes are faster, and every serial operation on
+    /// the shard root except a by-key read then waits for the division, within the
+    /// bounds described there. Calls queued behind such an operation wait with it,
+    /// by-key reads included, so on a shard kept busy by batch inserts reads, point
+    /// writes and atomic writes slow down. Turn it on for a tree whose load is mostly
+    /// batch inserts and whose other callers tolerate that.
+    /// </para>
+    /// </remarks>
+    public bool AsyncBatchLeafSplitCompletion { get; set; } = DefaultAsyncBatchLeafSplitCompletion;
+
+    /// <summary>Default value for <see cref="AsyncBatchLeafSplitCompletion"/> (<see langword="false"/>).</summary>
+    public const bool DefaultAsyncBatchLeafSplitCompletion = false;
 
     /// <summary>
     /// How long a tree's range-delete window outlives the last range delete that used it

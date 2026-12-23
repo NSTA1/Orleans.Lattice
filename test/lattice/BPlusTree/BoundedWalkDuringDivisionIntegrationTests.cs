@@ -353,10 +353,6 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
             {
                 options.BackgroundDrainLeavesPerPass = 1;
                 options.MaxLeavesPerScanPage = 1;
-
-                // A division the shard root runs would make every scan and range delete
-                // wait for it (#6942), so none would meet the dividing leaf.
-                options.AsyncLeafSplitCompletion = false;
             });
             siloBuilder.ConfigureLattice(UnboundedPages, options =>
             {

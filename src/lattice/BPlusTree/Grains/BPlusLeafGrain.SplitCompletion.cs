@@ -3,10 +3,11 @@ using Microsoft.Extensions.Logging;
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
-/// Asynchronous leaf-split completion, leaf side (issues #5847 and #6942): a batch
-/// write, or a point write under concurrent load, that leaves the leaf over
-/// capacity registers the division with its shard root and is acknowledged; the
-/// shard root drives it (see <c>ShardRootGrain.LeafDivision.cs</c>). A lone point
+/// Asynchronous leaf-split completion, leaf side (issues #5847 and #6942): a point
+/// write under concurrent load that leaves the leaf over capacity registers the
+/// division with its shard root and is acknowledged; the shard root drives it (see
+/// <c>ShardRootGrain.LeafDivision.cs</c>). A batch write does so only with
+/// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/> on. A lone point
 /// writer divides inline, and so does every merge and typed CRDT write.
 /// </summary>
 /// <remarks>
@@ -90,7 +91,7 @@ internal sealed partial class BPlusLeafGrain
     internal bool DivisionRequestedForTest => _divisionRequested;
 
     /// <summary>
-    /// The over-capacity tail of a point or batch write: when
+    /// The over-capacity tail of a point write, or of a batch write that may offer: when
     /// <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> is on and the leaf is
     /// short of twice its capacity, offers the division to the shard root;
     /// otherwise, or when the shard root declines, divides inline as before.
@@ -110,6 +111,16 @@ internal sealed partial class BPlusLeafGrain
 
         return await SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
     }
+
+    /// <summary>
+    /// The over-capacity tail of a batch write: as a point write's when
+    /// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/> is on. Otherwise the
+    /// batch divides the leaf itself, also while a point write's request is outstanding.
+    /// </summary>
+    private Task<SplitResult?> SplitOrRequestBatchCompletionAsync(ResolvedLatticeOptions options)
+        => options.AsyncBatchLeafSplitCompletion
+            ? SplitOrRequestCompletionAsync(options)
+            : SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
 
     /// <summary>
     /// Whether the leaf holds at least twice either bound

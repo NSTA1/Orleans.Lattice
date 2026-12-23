@@ -88,6 +88,7 @@ public partial class BPlusLeafGrainTests
     private static SplitCompletionRig CreateSplitCompletionRig(
         int maxLeafKeys = 3,
         bool asyncCompletion = true,
+        bool asyncBatchCompletion = true,
         bool activatable = false,
         long maxLeafBytes = LatticeOptions.DefaultMaxLeafBytes)
     {
@@ -158,7 +159,7 @@ public partial class BPlusLeafGrainTests
         context.ActivationServices.Returns(services.BuildServiceProvider());
 
         var resolver = TestOptionsResolver.Create(
-            baseOptions: new LatticeOptions { AsyncLeafSplitCompletion = asyncCompletion, WalPartitions = 1, MaxLeafBytes = maxLeafBytes },
+            baseOptions: new LatticeOptions { AsyncLeafSplitCompletion = asyncCompletion, AsyncBatchLeafSplitCompletion = asyncBatchCompletion, WalPartitions = 1, MaxLeafBytes = maxLeafBytes },
             maxLeafKeys: maxLeafKeys,
             shardCount: 1,
             factory: grainFactory);
@@ -454,6 +455,27 @@ public partial class BPlusLeafGrainTests
             Assert.That(rig.Grain.EntriesForTest, Has.Count.EqualTo(5), "every acknowledged row stays until the leaf divides");
             Assert.That(rig.State.State.SplitInFlight, Is.False);
             Assert.That(rig.Grain.DivisionRequestedForTest, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// A batch write divides its own leaf unless the tree turns its deferral on, even
+    /// with a point write's request outstanding, and a point write still offers.
+    /// </summary>
+    [Test]
+    public async Task SetManyAsync_without_batch_completion_divides_inline_and_a_point_write_still_offers()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: LatticeOptions.DefaultAsyncBatchLeafSplitCompletion);
+        await WriteSplitCompletionKeysAsync(rig, 0, 4);
+        Assert.That(rig.Requests, Has.Count.EqualTo(1), "a point write still offers its division");
+
+        var result = await rig.Grain.SetManyAsync(SplitCompletionBatch(4, 5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Not.Null, "THE ASSERTION. The batch write carries its division.");
+            Assert.That(rig.Requests, Has.Count.EqualTo(1), "and offers none");
+            Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(3));
         });
     }
 
