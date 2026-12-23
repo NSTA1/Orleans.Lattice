@@ -3,6 +3,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using Azure.Core;
 using Azure.Data.Tables;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -38,6 +39,13 @@ foreach (var category in List("UPGRADE_LOG_INFORMATION"))
 
 var counterInterval = int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_LOG_COUNTERS_SEC"), out var every) ? every : 60;
 using var counters = new CounterLog(List("UPGRADE_LOG_COUNTERS").ToHashSet(StringComparer.Ordinal), TimeSpan.FromSeconds(counterInterval));
+await using var stateWrites = Environment.GetEnvironmentVariable("UPGRADE_RECORD_STATE") is { Length: > 0 } statePath ? new StateWriteLog(statePath) : null;
+var stateOptions = new TableClientOptions();
+if (stateWrites is not null)
+{
+    stateOptions.AddPolicy(stateWrites, HttpPipelinePosition.PerRetry);
+}
+
 builder.UseOrleans(silo =>
 {
     silo.Configure<ClusterOptions>(static o => { o.ClusterId = Require("UPGRADE_CLUSTER_ID"); o.ServiceId = "upgrade"; });
@@ -46,8 +54,8 @@ builder.UseOrleans(silo =>
     silo.UseAzureTableReminderService(o => o.TableServiceClient = new TableServiceClient(stateConnection));
     silo.ConfigureEndpoints(
         Dns.GetHostAddresses(Dns.GetHostName()).First(static a => a.AddressFamily == AddressFamily.InterNetwork), 11111, 30000, listenOnAnyHostAddress: true);
-    silo.AddAzureTableGrainStorageAsDefault((AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection));
-    silo.AddLattice((s, name) => s.AddAzureTableGrainStorage(name, (AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection)));
+    silo.AddAzureTableGrainStorageAsDefault((AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection, stateOptions));
+    silo.AddLattice((s, name) => s.AddAzureTableGrainStorage(name, (AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection, stateOptions)));
     silo.AddAzureTableWalStorage(o => o.ConnectionString = walConnection);
 
     // The only options that differ from their defaults; the README gives the reason for each.
