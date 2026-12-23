@@ -10,7 +10,8 @@ namespace Orleans.Lattice.Tests.Fakes;
 /// split, <see cref="ITreeResizeGrain.HoldsShardSplitsAsync"/> - before and after
 /// it opens its source shard's record (issues #4452, #4478); the stub answers
 /// that no resize holds either, and returns the shared substitute so a test can
-/// make it hold them.
+/// make it hold them. A migration asks the snapshot coordinator at the same points
+/// (issue #6995), so the stub makes that report idle too.
 /// </summary>
 internal static class ResizeCoordinatorStubs
 {
@@ -25,6 +26,9 @@ internal static class ResizeCoordinatorStubs
         resize.HoldsShardMigrationsAsync().Returns(Task.FromResult(false));
         resize.HoldsShardSplitsAsync().Returns(Task.FromResult(false));
         grainFactory.GetGrain<ITreeResizeGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(resize);
+        var snapshot = Substitute.For<ITreeSnapshotGrain>();
+        snapshot.IsIdleAsync().Returns(Task.FromResult(true));
+        grainFactory.GetGrain<ITreeSnapshotGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(snapshot);
         return resize;
     }
 }

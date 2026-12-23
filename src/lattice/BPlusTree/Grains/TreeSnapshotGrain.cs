@@ -37,7 +37,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </para>
 /// Key format: <c>{sourceTreeId}</c>.
 /// </summary>
-internal sealed class TreeSnapshotGrain(
+internal sealed partial class TreeSnapshotGrain(
     IGrainContext context,
     IGrainFactory grainFactory,
     IReminderRegistry reminderRegistry,
@@ -372,6 +372,7 @@ internal sealed class TreeSnapshotGrain(
         var prevDrainedPositions = state.State.DrainedPositions;
         var prevFailedTicks = state.State.FailedTicks;
         var prevFailureReason = state.State.FailureReason;
+        var prevMigrationWaitStarted = state.State.MigrationWaitStartedTicks;
 
         // Persist intent BEFORE any shard-marking side effects.
         state.State.InProgress = true;
@@ -400,6 +401,7 @@ internal sealed class TreeSnapshotGrain(
         state.State.DrainedPositions = null;
         state.State.FailedTicks = 0;
         state.State.FailureReason = null;
+        state.State.MigrationWaitStartedTicks = null;
         try
         {
             await WriteSnapshotStateAsync();
@@ -427,6 +429,7 @@ internal sealed class TreeSnapshotGrain(
             state.State.DrainedPositions = prevDrainedPositions;
             state.State.FailedTicks = prevFailedTicks;
             state.State.FailureReason = prevFailureReason;
+            state.State.MigrationWaitStartedTicks = prevMigrationWaitStarted;
             throw;
         }
 
@@ -494,6 +497,7 @@ internal sealed class TreeSnapshotGrain(
         if (!state.State.InProgress) return;
 
         await RenewCopyLogHoldAsync();
+        if (!await SettleSourceRoutingAsync()) return;
 
         if (state.State.Phase == SnapshotPhase.Lock)
         {
@@ -513,13 +517,13 @@ internal sealed class TreeSnapshotGrain(
         }
         else
         {
-            while (state.State.NextShardIndex < CopiedShardIndices.Length)
+            while (state.State.InProgress && state.State.NextShardIndex < CopiedShardIndices.Length)
             {
                 await ProcessCurrentPhaseAsync();
             }
         }
 
-        await CompleteSnapshotAsync();
+        if (state.State.InProgress) await CompleteSnapshotAsync();
     }
 
     /// <summary>
@@ -894,6 +898,7 @@ internal sealed class TreeSnapshotGrain(
         var sliceStart = Stopwatch.GetTimestamp();
 
         await RenewCopyLogHoldAsync();
+        if (!await SettleSourceRoutingAsync()) return !state.State.InProgress;
 
         // Always take at least one step, so a slice whose prologue already spent
         // the budget still makes progress; then keep stepping until the snapshot
@@ -1013,6 +1018,8 @@ internal sealed class TreeSnapshotGrain(
                             [new ShardDrainOutcome(state.State.NextShardIndex, Drained: true, null, Progressed: true, null)]);
                         break;
                     }
+
+                    if (await FailIfShardGaveUpSlotsAsync(shardIndex)) break;
 
                     // Snapshot the fields the Copy-success flip mutates
                     // so a failing persist doesn't leak Phase=Unmark /
@@ -1860,6 +1867,7 @@ internal sealed class TreeSnapshotGrain(
         if (state.State.Mode == SnapshotMode.Online && state.State.ReleasesShadowForwardOnCompletion)
         {
             await ReleaseSourceShadowForwardAsync();
+            if (await FailIfSourceMapChangedAsync()) return;
         }
 
         // Snapshot every field the completion flip mutates. Without this,
@@ -2055,6 +2063,22 @@ internal sealed class TreeSnapshotGrain(
     }
 
     /// <inheritdoc />
-    public Task<bool> IsIdleAsync() =>
-        Task.FromResult(!state.State.InProgress);
+    public async Task<bool> IsIdleAsync()
+    {
+        if (!state.State.InProgress) return true;
+
+        // A stop between saving the intent and registering the reminder leaves a
+        // snapshot that nothing drives. Splits, folds and grows wait for it, so
+        // whoever asks also restarts it (issue #6995).
+        try
+        {
+            await StartIfUndrivenAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Snapshot of tree {TreeId}: could not restart a snapshot that nothing drives.", SourceTreeId);
+        }
+
+        return false;
+    }
 }

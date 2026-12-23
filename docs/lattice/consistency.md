@@ -191,8 +191,15 @@ reshaped by an adaptive split (which moves slots to a shard numbered from
 shard consolidation, or an installed app's `virtualShardCount`. A shard that
 gives up a slot keeps its own, now out-of-date, copy of that slot's keys, so
 the copy keeps an entry only when the map routes its key to the shard it was
-read from. The map is captured when the copy starts; the autonomic split
-monitor starts no split while a snapshot or resize is in flight.
+read from. The map is captured before anything is copied, and does not change
+until the copy ends: a snapshot first waits for a shard split or consolidation
+that is already running, and none starts while a snapshot or resize is in flight,
+whether the split monitor, shard healing or a reshard asks for it. A snapshot
+whose map changed all the same fails instead of reporting success; only a silo on
+v10.6.0 or earlier can cause that. A snapshot that such a silo runs itself has no
+such check, and an online one can then lack writes
+([#6995](https://github.com/NSTA1/Orleans.Lattice/issues/6995); see
+[Snapshots](snapshots.md#splits-consolidations-and-reshards)).
 
 ---
 

@@ -267,6 +267,9 @@ internal sealed partial class TreeShardConsolidationGrain(
         await InitiateConsolidationStateAsync(donorShardIndex, survivorShardIndex);
     }
 
+    private string SnapshotHoldsFoldMessage(int donorShardIndex) =>
+        $"Shard {donorShardIndex} of tree '{TreeId}' cannot be consolidated while a snapshot of the tree is running.";
+
     /// <inheritdoc />
     public Task EnsureDrivenAsync() => StartIfUndrivenAsync();
 
@@ -285,6 +288,12 @@ internal sealed partial class TreeShardConsolidationGrain(
         // A new fold binds to the physical tree the logical id resolves to now,
         // not to whichever one an earlier fold on this coordinator used.
         _physicalTreeId = null;
+
+        // Refuse while a snapshot runs (issue #6995), before the map is touched
+        // below; the read after the donor's record opens is what closes the race.
+        if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId))
+            throw new InvalidOperationException(SnapshotHoldsFoldMessage(donorShardIndex));
+
         var registry = grainFactory.GetLatticeRegistry();
 
         // One registry entry carries the shard map, the alias and any in-flight
@@ -440,6 +449,16 @@ internal sealed partial class TreeShardConsolidationGrain(
             await UndoStartAsync();
             throw new InvalidOperationException(
                 $"Shard {donorShardIndex} of tree '{TreeId}' cannot be consolidated while a resize of the tree is in progress or can still be undone.");
+        }
+
+        // The same for a snapshot (issue #6995).
+        if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId))
+        {
+            await SealLeftoversOnSurvivorAsync();
+            await donor.AbortSplitAsync();
+            await EndSurvivorAdmissionAsync();
+            await UndoStartAsync();
+            throw new InvalidOperationException(SnapshotHoldsFoldMessage(donorShardIndex));
         }
 
         // Carry prepares that landed on the donor before the window opened onto
@@ -795,12 +814,17 @@ internal sealed partial class TreeShardConsolidationGrain(
         }
 
         // A resize that started between this fold persisting its intent and
-        // opening the donor's record could not see the fold (issue #4452).
-        if (await ShardMigrationResizeInterlock.ResizeHoldsShardMigrationsAsync(grainFactory, TreeId))
+        // opening the donor's record could not see the fold (issue #4452), nor
+        // could a snapshot (issue #6995).
+        var holder =
+            await ShardMigrationResizeInterlock.ResizeHoldsShardMigrationsAsync(grainFactory, TreeId) ? "a resize of the tree holds shard migrations"
+            : await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId) ? "a snapshot of the tree is running"
+            : null;
+        if (holder is not null)
         {
             Logger.LogWarning(
-                "Consolidation {OperationId} of shard {Donor} into shard {Survivor} on tree {TreeId} abandoned before its drain: a resize of the tree holds shard migrations.",
-                state.State.OperationId, state.State.DonorShardIndex, state.State.SurvivorShardIndex, TreeId);
+                "Consolidation {OperationId} of shard {Donor} into shard {Survivor} on tree {TreeId} abandoned before its drain: {Holder}.",
+                state.State.OperationId, state.State.DonorShardIndex, state.State.SurvivorShardIndex, TreeId, holder);
             await SealLeftoversOnSurvivorAsync();
             await AbandonUnreportedAsync(donorFrozen: false);
             return;

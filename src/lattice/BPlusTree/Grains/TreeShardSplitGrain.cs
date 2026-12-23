@@ -181,17 +181,17 @@ internal sealed class TreeShardSplitGrain(
 
     /// <summary>
     /// Abandons a split resumed in <see cref="ShardSplitPhase.BeginShadowWrite"/>
-    /// while a resize of the tree holds shard migrations (issue #4452). The split's intent
-    /// was persisted before the resize read the shards' migration records, but
-    /// its source record was not yet open, so the resize started; the split backs
-    /// out instead. Nothing has been drained or committed, so the tree is
+    /// while a resize (issue #4452) or a snapshot (issue #6995) of the tree holds shard
+    /// migrations. The split's intent was persisted before the other side read the
+    /// shards' migration records, but its source record was not yet open, so the
+    /// other side went ahead; the split backs out instead. Nothing has been drained or committed, so the tree is
     /// unchanged and a later split can be proposed afresh.
     /// </summary>
-    private async Task AbandonSplitForResizeAsync()
+    private async Task AbandonHeldSplitAsync(string holder)
     {
         Logger.LogWarning(
-            "Shard split {OperationId} of shard {SourceShardIndex} on tree {TreeId} abandoned before its drain: a resize of the tree holds shard migrations.",
-            state.State.OperationId, state.State.SourceShardIndex, TreeId);
+            "Shard split {OperationId} of shard {SourceShardIndex} on tree {TreeId} abandoned before its drain: {Holder}.",
+            state.State.OperationId, state.State.SourceShardIndex, TreeId, holder);
         await AbandonSplitAsync(sourceFrozen: false);
     }
 
@@ -280,6 +280,8 @@ internal sealed class TreeShardSplitGrain(
         if (await ShardMigrationResizeInterlock.ResizeHoldsShardSplitsAsync(grainFactory, TreeId))
             throw new InvalidOperationException(
                 $"Shard {sourceShardIndex} of tree '{TreeId}' cannot be split while a resize of the tree is in progress or being undone.");
+        if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId))
+            throw new InvalidOperationException(SnapshotHoldsSplitMessage(sourceShardIndex));
 
         // Serialise behind any migration already in flight on the source
         // shard. A shard carries a single migration record, and an online
@@ -298,6 +300,9 @@ internal sealed class TreeShardSplitGrain(
 
         await InitiateSplitStateAsync(sourceShardIndex);
     }
+
+    private string SnapshotHoldsSplitMessage(int sourceShardIndex) =>
+        $"Shard {sourceShardIndex} of tree '{TreeId}' cannot be split while a snapshot of the tree is running.";
 
     /// <inheritdoc />
     public Task EnsureDrivenAsync() => StartIfUndrivenAsync();
@@ -422,6 +427,15 @@ internal sealed class TreeShardSplitGrain(
             await UndoStartAsync();
             throw new InvalidOperationException(
                 $"Shard {sourceShardIndex} of tree '{TreeId}' cannot be split while a resize of the tree is in progress or can still be undone.");
+        }
+
+        // The same for a snapshot (issue #6995): one that has not seen this record
+        // has already saved that it is running.
+        if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId))
+        {
+            await source.AbortSplitAsync();
+            await UndoStartAsync();
+            throw new InvalidOperationException(SnapshotHoldsSplitMessage(sourceShardIndex));
         }
 
         // Retroactive shadow-forward of in-flight prepared
@@ -558,7 +572,14 @@ internal sealed class TreeShardSplitGrain(
             // opening the source's record could not see the split (issue #4452).
             if (await ShardMigrationResizeInterlock.ResizeHoldsShardSplitsAsync(grainFactory, TreeId))
             {
-                await AbandonSplitForResizeAsync();
+                await AbandonHeldSplitAsync("a resize of the tree holds shard migrations");
+                return;
+            }
+
+            // Likewise a snapshot (issue #6995).
+            if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId))
+            {
+                await AbandonHeldSplitAsync("a snapshot of the tree is running");
                 return;
             }
 

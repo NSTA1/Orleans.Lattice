@@ -233,6 +233,31 @@ public partial class TreeReshardGrainTests
     }
 
     [Test]
+    public async Task MigrateAsync_starts_no_split_while_a_snapshot_runs()
+    {
+        // The snapshot copies by one map from start to end (issue #6995).
+        var map = ShardMap.CreateDefault(16, 2);
+        var (grain, state, grainFactory, _) = CreateGrain(
+            virtualShardCount: 16, physicalShardCount: 2, existingMap: map);
+        state.State.InProgress = true;
+        state.State.Phase = ReshardPhase.Migrating;
+        state.State.TargetShardCount = 4;
+        var split = Substitute.For<ITreeShardSplitGrain>();
+        grainFactory.GetGrain<ITreeShardSplitGrain>(Arg.Any<string>()).Returns(split);
+        var snapshot = grainFactory.GetGrain<ITreeSnapshotGrain>(TreeId);
+        snapshot.IsIdleAsync().Returns(false);
+
+        await grain.MigrateAsync();
+
+        await split.DidNotReceiveWithAnyArgs().SplitAsync(default);
+        Assert.That(state.State.Phase, Is.EqualTo(ReshardPhase.Migrating));
+
+        snapshot.IsIdleAsync().Returns(true);
+        await grain.MigrateAsync();
+        await split.Received(2).SplitAsync(Arg.Any<int>());
+    }
+
+    [Test]
     public async Task MigrateAsync_respects_max_concurrent_migrations()
     {
         // 4 physical shards, each owning 4 of 16 slots. Target 8 shards (need 4 more).

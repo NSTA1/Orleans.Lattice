@@ -863,8 +863,9 @@ public interface ILattice : IGrainWithStringKey
     /// </para>
     /// <para>
     /// In both modes the destination is registered with the source's shard map
-    /// and split allocation mark, captured when the snapshot starts, and the
-    /// copy - and online the shadow forward - addresses every physical shard
+    /// and split allocation mark, captured once no shard split or consolidation
+    /// is running - the snapshot waits for one, and none starts until it ends -
+    /// and the copy - and online the shadow forward - addresses every physical shard
     /// that map routes to, including one an adaptive shard split added above
     /// the pinned shard count, writing each into the destination shard with the
     /// same index. An entry is copied only when the map routes its key to the

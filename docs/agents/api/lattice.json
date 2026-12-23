@@ -6850,7 +6850,7 @@
         "source": "src/lattice/BPlusTree/Grains/TreeSnapshotGrain.cs#StartSnapshotAsync"
       },
       "concurrency": {
-        "rule": "The snapshot coordinator is a persistent activation keyed by source tree; it rejects different parameters while InProgress and persists InProgress and phase before shard side effects.",
+        "rule": "The snapshot coordinator is a persistent activation keyed by source tree; it rejects different parameters while InProgress and persists InProgress and phase before shard side effects. The call returns at once; the snapshot then waits up to one hour for a running shard split or consolidation before it copies, and none starts while it runs. A snapshot that fails records FailureReason and leaves the destination registered, to be deleted before the call is repeated.",
         "source": "src/lattice/BPlusTree/Grains/TreeSnapshotGrain.cs#StartSnapshotAsync"
       },
       "sources": [

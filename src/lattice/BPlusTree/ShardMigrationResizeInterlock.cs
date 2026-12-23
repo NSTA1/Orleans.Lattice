@@ -135,6 +135,29 @@ internal static class ShardMigrationResizeInterlock
     }
 
     /// <summary>
+    /// Whether a snapshot of <paramref name="treeId"/> is running and so holds shard
+    /// migrations: it copies by one shard map from start to end, and mirrors only the
+    /// shards that map names (issue #6995). Every migration asks where it asks the
+    /// resize, for the same reason: the snapshot saves that it is running before it
+    /// reads the migration records. Unlike a resize, a snapshot waits for a migration
+    /// that is already running. Fails closed: a coordinator that throws reads as a hold.
+    /// </summary>
+    internal static async Task<bool> SnapshotHoldsShardMigrationsAsync(IGrainFactory grainFactory, string treeId)
+    {
+        ArgumentNullException.ThrowIfNull(grainFactory);
+        ArgumentNullException.ThrowIfNull(treeId);
+
+        try
+        {
+            return !await grainFactory.GetGrain<ITreeSnapshotGrain>(treeId).IsIdleAsync();
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Asks both coordinators a migration of shard <paramref name="shardIndex"/>
     /// can belong to, to restart it if nothing is driving it (issue #6969). A
     /// shard's migration record names no coordinator, and one stuck by an earlier

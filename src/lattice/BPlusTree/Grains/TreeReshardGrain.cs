@@ -533,6 +533,10 @@ internal sealed class TreeReshardGrain(
         var dispatchBudget = Math.Min(maxConcurrent - inFlight, Math.Min(eligible.Count, needed));
         if (dispatchBudget <= 0) return;
 
+        // A snapshot copies by one map from start to end, so start no split while
+        // one runs (issue #6995). Splits already running finish; it waits for them.
+        if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId)) return;
+
         var dispatches = new List<Task>(dispatchBudget);
         for (int i = 0; i < dispatchBudget; i++)
         {
@@ -902,7 +906,7 @@ internal sealed class TreeReshardGrain(
     /// empty array when the current map uses a different virtual-slot space,
     /// since its slot indices are then not comparable with the new map's.
     /// </summary>
-    private static MovedSlotFence[] CollectMovedSlotFences(ShardMap currentMap, ShardMap newMap, int virtualShardCount)
+    internal static MovedSlotFence[] CollectMovedSlotFences(ShardMap currentMap, ShardMap newMap, int virtualShardCount)
     {
         if (currentMap.VirtualShardCount != virtualShardCount || newMap.VirtualShardCount != virtualShardCount)
         {
@@ -946,10 +950,10 @@ internal sealed class TreeReshardGrain(
     }
 
     /// <summary>
-    /// The virtual slots one previous owner gives up in an empty-tree reshard,
+    /// The virtual slots one previous owner gives up when an empty tree's map is replaced,
     /// paired with the shard each slot moves to.
     /// </summary>
-    private readonly record struct MovedSlotFence(int OldOwner, int[] Slots, int[] NewOwners);
+    internal readonly record struct MovedSlotFence(int OldOwner, int[] Slots, int[] NewOwners);
 
     private async Task DispatchSplitAsync(ITreeShardSplitGrain split, int sourceShardIndex)
     {
