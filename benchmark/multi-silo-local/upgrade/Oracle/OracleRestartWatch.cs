@@ -66,25 +66,22 @@ internal sealed class OracleRestartWatch(OracleCounters counters, Action<string>
         ArgumentNullException.ThrowIfNull(readMany);
         var started = DateTime.UtcNow;
         var known = _acknowledged.Where(p => (only is null || only(p.Key.Key)) && IsUntouched(p.Key, p.Value.Touch)).ToList();
-        var groups = known.GroupBy(static p => p.Key.Tree, StringComparer.Ordinal).SelectMany(static g => g.OrderBy(static p => p.Key.Key, StringComparer.Ordinal).Chunk(16)).ToList();
-        var (checkedKeys, unread, skipped) = (0, 0, 0);
+        var (checkedKeys, skipped) = (0, 0);
         var wrong = new ConcurrentBag<(string Tree, string Key, int Version, DateTime At, DateTime Touch, (int Version, DateTime At) Found)>();
-        var waiting = new ConcurrentQueue<int>(Enumerable.Range(0, groups.Count));
-
-        void Judge(int index, IReadOnlyDictionary<string, int>? found)
-        {
-            foreach (var entry in groups[index])
+        // Both trees at once: a batch spans them, and one that is slow to open must not delay the other.
+        var left = await Task.WhenAll(known.GroupBy(static p => p.Key.Tree, StringComparer.Ordinal).Select(tree => OracleGroupReader.ReadAsync(
+            tree.OrderBy(static p => p.Key.Key, StringComparer.Ordinal),
+            async entries =>
             {
-                if (!IsUntouched(entry.Key, entry.Value.Touch))
+                var found = await readMany(tree.Key, [.. entries.Select(static p => p.Key.Key)]).ConfigureAwait(false);
+                foreach (var entry in entries)
                 {
-                    Interlocked.Increment(ref skipped);
-                }
-                else if (found is null)
-                {
-                    Interlocked.Increment(ref unread);
-                }
-                else
-                {
+                    if (!IsUntouched(entry.Key, entry.Value.Touch))
+                    {
+                        Interlocked.Increment(ref skipped);
+                        continue;
+                    }
+
                     Interlocked.Increment(ref checkedKeys);
                     var answer = found.GetValueOrDefault(entry.Key.Key, OracleModel.Absent);
                     if (answer != entry.Value.Version)
@@ -92,35 +89,12 @@ internal sealed class OracleRestartWatch(OracleCounters counters, Action<string>
                         wrong.Add((entry.Key.Tree, entry.Key.Key, entry.Value.Version, entry.Value.At, entry.Value.Touch, (answer, DateTime.UtcNow)));
                     }
                 }
-            }
-        }
-
-        // A group that is not answered goes to the end of the queue, so that one slow leaf does not keep the others unread.
-        await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
-        {
-            while (DateTime.UtcNow - started < patience && waiting.TryDequeue(out var next))
-            {
-                IReadOnlyDictionary<string, int> found;
-                try
-                {
-                    found = await readMany(groups[next][0].Key.Tree, [.. groups[next].Select(static p => p.Key.Key)]).ConfigureAwait(false);
-                }
-                catch (Exception)
-                {
-                    waiting.Enqueue(next);
-                    await Task.Delay(interval, CancellationToken.None).ConfigureAwait(false);
-                    continue;
-                }
-
-                Judge(next, found);
-            }
-        })).ConfigureAwait(false);
-
-        foreach (var index in waiting)
-        {
-            Judge(index, found: null);
-        }
-
+            },
+            parallel: 8,
+            patience,
+            interval))).ConfigureAwait(false);
+        var unread = left.SelectMany(static keys => keys).Count(entry => IsUntouched(entry.Key, entry.Value.Touch));
+        skipped += left.Sum(static keys => keys.Count) - unread;
         var followed = await Task.WhenAll(wrong.Take(Watched).Select(p =>
             FollowAsync(p.Tree, p.Key, p.Version, p.At, p.Touch, p.Found, DateTime.UtcNow, duration, interval, read, locate))).ConfigureAwait(false);
         int Ended(End end) => followed.Count(r => r.End == end);

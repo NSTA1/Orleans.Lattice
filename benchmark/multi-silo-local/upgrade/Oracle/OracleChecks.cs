@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.IO.Hashing;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -91,7 +92,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
     /// </summary>
     public async Task<bool> RunAsync(IEnumerable<(string[] InFirst, string[] InSecond)> groups, TimeSpan floorBudget, int restarts, Func<int, Task> restart)
     {
-        var passed = await FirstLookAsync().ConfigureAwait(false);
+        var passed = await FirstLookAsync(groups).ConfigureAwait(false);
         passed &= await VerifyAsync("", groups).ConfigureAwait(false);
         passed &= await DigestsAsync().ConfigureAwait(false);
         passed &= await OrphansAsync().ConfigureAwait(false);
@@ -111,57 +112,46 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
 
     /// <summary>
     /// Reads every key once, as soon as each can be read. A scan waits for the coldest leaf, and what
-    /// was answered wrongly may be right again by then, so each small group is asked for on its own
-    /// and names its wrong keys at once.
+    /// was answered wrongly may be right again by then, so small groups are asked for on their own
+    /// and name their wrong keys at once. An atomic batch is judged as soon as all its keys were read.
     /// </summary>
-    private async Task<bool> FirstLookAsync()
+    private async Task<bool> FirstLookAsync(IEnumerable<(string[] InFirst, string[] InSecond)> groups)
     {
-        var passed = true;
-        foreach (var (tree, model) in new[] { (trees.First, trees.FirstModel), (trees.Second, trees.SecondModel) })
-        {
-            var lattice = grains.GetGrain<ILattice>(tree);
-            var wrong = new List<string>();
-            var waiting = model.Keys.Order(StringComparer.Ordinal).Chunk(16).ToList();
-            for (var deadline = DateTime.UtcNow + FirstLookBudget; waiting.Count > 0 && DateTime.UtcNow < deadline;)
-            {
-                var refused = new List<string[]>();
-                foreach (var round in waiting.Chunk(16))
-                {
-                    var answers = await Task.WhenAll(round.Select(async keys =>
-                    {
-                        try
-                        {
-                            return (keys, Read: (Dictionary<string, byte[]>?)await lattice.GetManyAsync([.. keys]).ConfigureAwait(false));
-                        }
-                        catch (Exception)
-                        {
-                            return (keys, Read: (Dictionary<string, byte[]>?)null);
-                        }
-                    })).ConfigureAwait(false);
-                    foreach (var (keys, read) in answers)
-                    {
-                        if (read is null)
-                        {
-                            refused.Add(keys);
-                            continue;
-                        }
-
-                        foreach (var key in keys.Where(key => !model.Allowed(key).Contains(OracleModel.VersionOf(key, read.GetValueOrDefault(key)))))
-                        {
-                            wrong.Add($"{key} at={DateTime.UtcNow:HH:mm:ss.fff}: found version {OracleModel.VersionOf(key, read.GetValueOrDefault(key))}, may be {string.Join(',', model.Allowed(key))}; {model.History(key)}");
-                        }
-                    }
-                }
-
-                waiting = refused;
-            }
-
-            passed &= Report("first-look", wrong, $"tree={tree} keys={model.Keys.Count} unread={waiting.Sum(static keys => keys.Length)}");
-        }
-
-        return passed;
+        var looks = await Task.WhenAll(LookAsync(trees.First, trees.FirstModel), LookAsync(trees.Second, trees.SecondModel)).ConfigureAwait(false);
+        var (first, second) = (looks[0].Content, looks[1].Content);
+        var complete = groups.Where(g => g.InFirst.All(first.ContainsKey) && g.InSecond.All(second.ContainsKey)).ToList();
+        var torn = complete
+            .Select(g => (Group: g, Versions: g.InFirst.Select(k => first[k]).Concat(g.InSecond.Select(k => second[k])).Distinct().Order().ToArray()))
+            .Where(static g => g.Versions.Length > 1)
+            .Select(static g => $"{g.Group.InFirst[0]}: versions {string.Join(',', g.Versions)}")
+            .ToList();
+        return looks.All(static look => look.Passed) & Report("first-look-atomic", torn, $"batches={groups.Count()} readInFull={complete.Count}");
     }
 
+    private async Task<(bool Passed, IReadOnlyDictionary<string, int> Content)> LookAsync(string tree, OracleModel model)
+    {
+        var lattice = grains.GetGrain<ILattice>(tree);
+        var content = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var wrong = new ConcurrentQueue<string>();
+        var unread = await OracleGroupReader.ReadAsync(
+            model.Keys.Order(StringComparer.Ordinal),
+            async keys =>
+            {
+                var read = await lattice.GetManyAsync([.. keys]).ConfigureAwait(false);
+                foreach (var key in keys)
+                {
+                    var version = content[key] = OracleModel.VersionOf(key, read.GetValueOrDefault(key));
+                    if (!model.Allowed(key).Contains(version))
+                    {
+                        wrong.Enqueue($"{key} at={DateTime.UtcNow:HH:mm:ss.fff}: found version {version}, may be {string.Join(',', model.Allowed(key))}; {model.History(key)}");
+                    }
+                }
+            },
+            parallel: 16,
+            FirstLookBudget,
+            TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+        return (Report("first-look", [.. wrong], $"tree={tree} keys={model.Keys.Count} read={content.Count} unread={unread.Count}"), content);
+    }
     private async Task<bool> DurableAsync(string name)
     {
         var passed = true;
