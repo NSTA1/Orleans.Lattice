@@ -2412,7 +2412,7 @@ internal sealed partial class BPlusLeafGrain(
         else
             stamp = AdvanceClockOrOverride();
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
-        var scope = isPrepared ? null : ScopeOfDelete(key);
+        var scope = isPrepared ? null : ScopeOfDelete(key, stamp);
         // Prepared deletes route to the pending-tx map and skip the
         // Version publication for the same reason as CommitSetAsync (see
         // the build-step comment there for the cache-callerClock argument).
@@ -2601,6 +2601,7 @@ internal sealed partial class BPlusLeafGrain(
         SortedDictionary<int, int>? sealedSlots = null;
         var pinnedStamp = LatticeHlcOverrideContext.Current;
         var uncounted = 0;
+        var someOutlive = false;
         foreach (var (key, lww) in Cache.EnumerateRange(startInclusive, endExclusive))
         {
             var isSealed = sealedCount > 0 && IsKeyMovedAway(key);
@@ -2620,6 +2621,7 @@ internal sealed partial class BPlusLeafGrain(
                     continue;
                 (keysToDelete ??= []).Add(key);
                 var outlives = pinnedStamp is { } pinned && lww.Timestamp > pinned;
+                someOutlive |= outlives;
                 if (isSealed)
                 {
                     var slot = ShardMap.GetVirtualSlot(key, sealedCount);
@@ -2654,7 +2656,7 @@ internal sealed partial class BPlusLeafGrain(
         // delivers every fresh tombstone (see CommitSetAsync for the
         // full invariant).
         var stamp = AdvanceClockOrOverride();
-        var scope = ScopeOfRangeDelete(startInclusive, endExclusive, keysToDelete, predicate is not null, stamp);
+        var scope = ScopeOfRangeDelete(startInclusive, endExclusive, keysToDelete, predicate is not null, someOutlive, stamp);
         PublishVersionAdvance(stamp);
         var tombstone = LwwValue<byte[]>.Tombstone(stamp)
             with

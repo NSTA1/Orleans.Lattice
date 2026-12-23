@@ -39,15 +39,27 @@ internal sealed partial class BPlusLeafGrain
     private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 };
 
     /// <summary>What the delete of one key has to record. Call as it is stamped, with no await between.</summary>
-    private DeleteScope ScopeOfDelete(string key) =>
-        HoldsPrepares ? WithOpenBatches(new(), new() { Kind = MutationKind.Delete, Key = key }) : DeleteScope.NoneOpen;
+    private DeleteScope ScopeOfDelete(string key, HybridLogicalClock stamp)
+    {
+        if (IsOutlivedByCrdtRow(key, stamp))
+            return new() { SparedKeys = [key] };
+        return HoldsPrepares ? WithOpenBatches(new(), new() { Kind = MutationKind.Delete, Key = key }) : DeleteScope.NoneOpen;
+    }
+
+    /// <summary>
+    /// Whether the key's CRDT row is newer than the delete, which then changes nothing. The delete
+    /// got its stamp before it reached the leaf, and a change came in between. An opening reads the
+    /// changes one by one and would remove the older ones, so the delete records that it left the key alone.
+    /// </summary>
+    private bool IsOutlivedByCrdtRow(string key, HybridLogicalClock stamp) =>
+        IsCrdtRow(key) && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp >= stamp;
 
     /// <summary>
     /// The same for a range delete that removes <paramref name="deleted"/>, in key order. A key
     /// may still lie here outside the declared span, so the bounds take in every deleted one.
     /// </summary>
     private DeleteScope ScopeOfRangeDelete(
-        string startInclusive, string endExclusive, List<string> deleted, bool predicated, HybridLogicalClock stamp)
+        string startInclusive, string endExclusive, List<string> deleted, bool predicated, bool someOutlive, HybridLogicalClock stamp)
     {
         var (low, high) = (state.State.LowKeyInclusive, state.State.HighKeyExclusive);
         if (low is not null && string.CompareOrdinal(deleted[0], low) < 0)
@@ -66,14 +78,11 @@ internal sealed partial class BPlusLeafGrain
             });
         }
 
-        // The router stamps a range delete before it reaches the leaf. A CRDT change that a batch
-        // committed in between carries a newer stamp and outlives the delete, so for an opening
-        // that batch was settled after it as well.
-        if (_terminalLandedClock is { Count: > 0 } landed && IsCrdtTree)
+        if (someOutlive)
         {
-            Guid[] later = [.. landed.Where(batch => batch.Value >= stamp).Select(static batch => batch.Key)];
-            if (later.Length > 0)
-                scope = scope with { OpenBatches = [.. scope.OpenBatches ?? [], .. later] };
+            string[] outliving = [.. deleted.Where(key => IsOutlivedByCrdtRow(key, stamp))];
+            if (outliving.Length > 0)
+                scope = scope with { SparedKeys = [.. scope.SparedKeys ?? [], .. outliving] };
         }
 
         return scope;
@@ -111,7 +120,7 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
-        return scope with { OpenBatches = batches?.ToArray(), SparedKeys = spared?.ToArray() };
+        return scope with { OpenBatches = batches?.ToArray(), SparedKeys = delete.Kind == MutationKind.Delete ? null : spared?.ToArray() };
 
         bool HasLiveRow(string key) => Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && !row.IsExpired(now);
     }
@@ -175,6 +184,13 @@ internal sealed partial class BPlusLeafGrain
     }
 
     private bool IsCrdtTree => ResolveMergeMode() != LatticeMergeMode.LwwRegister;
+
+    /// <summary>
+    /// Whether the key holds a CRDT value. A tree declared for one refuses a caller's delete, so
+    /// the rows that are deleted are mostly in trees that declare nothing.
+    /// </summary>
+    private bool IsCrdtRow(string key) =>
+        Cache.GetMergeMode(key) is { } mode ? mode != LatticeMergeMode.LwwRegister : IsCrdtTree;
 
     /// <summary>
     /// How many of its commits the leaf holds back in the partition read last. A commit's record

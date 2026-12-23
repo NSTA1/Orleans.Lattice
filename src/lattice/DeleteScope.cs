@@ -29,7 +29,10 @@ internal sealed record DeleteScope
     /// <summary>The undecided batches with a CRDT change on a covered key, or <see langword="null"/> for none.</summary>
     [Id(0)] public Guid[]? OpenBatches { get; init; }
 
-    /// <summary>The covered keys without a value that an undecided batch had prepared one for, or <see langword="null"/> for none.</summary>
+    /// <summary>
+    /// The keys the delete left alone, or <see langword="null"/> for none: those without a value
+    /// that an undecided batch had prepared one for, and those whose CRDT row was newer.
+    /// </summary>
     [Id(1)] public string[]? SparedKeys { get; init; }
 
     /// <summary>A range delete's lowest key the leaf answered for, or <see langword="null"/> for no bound.</summary>
@@ -44,7 +47,7 @@ internal sealed record DeleteScope
     /// about another leaf's keys: that leaf wrote its own, or had nothing to delete.
     /// </summary>
     public bool Covers(in LatticeMutation delete, string key) => delete.Kind == MutationKind.Delete
-        ? key == delete.Key
+        ? key == delete.Key && SparedKeys is null
         : string.CompareOrdinal(key, delete.Key) >= 0 && string.CompareOrdinal(key, delete.EndExclusiveKey) < 0
             && (LowKeyInclusive is null || string.CompareOrdinal(key, LowKeyInclusive) >= 0)
             && (HighKeyExclusive is null || string.CompareOrdinal(key, HighKeyExclusive) < 0)

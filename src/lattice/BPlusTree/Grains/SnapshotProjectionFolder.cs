@@ -178,7 +178,7 @@ internal sealed class SnapshotProjectionFolder(
             case MutationKind.Delete:
                 if (mutation.IsPrepared)
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true), stampedHere: mutation.PrepareStampOriginal && !mutation.IsMigrated);
-                else
+                else if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
                     MergeIntoEntries(mutation.Key, BuildLww(mutation, isTombstone: true));
                     _modes.Remove(mutation.Key);

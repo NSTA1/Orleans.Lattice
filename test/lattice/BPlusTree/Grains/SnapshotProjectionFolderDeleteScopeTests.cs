@@ -40,7 +40,7 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
             Timestamp = Hlc(20),
             DeleteScope = !batchWasOpen ? DeleteScope.NoneOpen
                 : counter ? new() { OpenBatches = [batch] }
-                : new() { SparedKeys = ["k"] },
+                : range ? new() { SparedKeys = ["k"] } : DeleteScope.NoneOpen,
         };
         var commit = new LatticeMutation { TreeId = TreeId, Kind = MutationKind.TxCommit, TransactionId = batch, Timestamp = Hlc(15) };
 
@@ -57,6 +57,32 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
 
         var live = folder.Entries.TryGetValue("k", out var row) && !row.IsTombstone;
         Assert.That(live, Is.EqualTo(batchWasOpen && (range || counter)));
+    }
+
+    /// <summary>The counter was newer than the delete when that reached the leaf, which kept all of it.</summary>
+    [Test]
+    public void A_counter_that_outlived_the_delete_is_copied_whole([Values] bool range)
+    {
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(TreeId, CrdtShape.ForGCounter());
+        var folder = new SnapshotProjectionFolder(TreeId, shapes);
+        LatticeMutation Change(long amount, long at) => new()
+        {
+            TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Delta = Delta(amount, $"r{at}"), Mode = LatticeMergeMode.GCounter, Timestamp = Hlc(at),
+        };
+        folder.Apply(Change(2, 10));
+        folder.Apply(new LatticeMutation
+        {
+            TreeId = TreeId,
+            Kind = range ? MutationKind.DeleteRange : MutationKind.Delete,
+            Key = "k",
+            EndExclusiveKey = range ? "l" : null,
+            Timestamp = Hlc(20),
+            DeleteScope = new() { SparedKeys = ["k"] },
+        });
+        folder.Apply(Change(5, 25));
+
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(7));
     }
 
     [Test]

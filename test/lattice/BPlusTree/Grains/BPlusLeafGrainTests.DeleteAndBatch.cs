@@ -87,6 +87,29 @@ public partial class BPlusLeafGrainTests
             ? Leaf.Grain.DeleteRangeAsync(RangeStart, Neighbour + "\0")
             : Leaf.Grain.DeleteAsync(Key);
 
+        /// <summary>Opens the leaf; the first opening ends at its <paramref name="cut"/>-th read of the log, if it has that many.</summary>
+        internal async Task<bool> OpenCutShortAsync(int cut)
+        {
+            var reads = 0;
+            foreach (var wal in Leaf.Wal)
+            {
+                wal.MaxRecordsPerSlice = 10;
+                wal.OnRead = () => ++reads == cut ? throw new OperationCanceledException("cut short") : Task.CompletedTask;
+            }
+
+            try
+            {
+                await Leaf.ActivateAsync();
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                Leaf.Crash();
+                await Leaf.ActivateAsync();
+                return true;
+            }
+        }
+
         /// <summary>Makes one partition the longest, so that the opening reads it last.</summary>
         internal async Task PadAsync()
         {
@@ -116,6 +139,9 @@ public partial class BPlusLeafGrainTests
         "written, prepared, commit logged, deleted, commit applied",
         "prepared, delete stamped, committed, deleted",
         "written, prepared, delete stamped, committed, deleted",
+        "prepared, delete stamped, clock moved, committed, deleted",
+        "written, prepared, delete stamped, clock moved, committed, deleted",
+        "written, delete stamped, written again, deleted",
         "deleted, prepared, committed",
         "written, deleted, prepared, committed",
         "prepared, deleted while the prepare is being logged, committed",
@@ -166,26 +192,11 @@ public partial class BPlusLeafGrainTests
                 await it.PadAsync();
             var held = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour), await it.ReadAsync(DeferredWorkKey(1, 40)));
             it.Leaf.Crash();
-            var reads = 0;
-            foreach (var wal in it.Leaf.Wal)
-            {
-                wal.MaxRecordsPerSlice = 10;
-                wal.OnRead = () => cutShort && ++reads == cut ? throw new OperationCanceledException("cut short") : Task.CompletedTask;
-            }
-
-            try
-            {
-                await it.Leaf.ActivateAsync();
-            }
-            catch (OperationCanceledException)
-            {
-                it.Leaf.Crash();
-                await it.Leaf.ActivateAsync();
-            }
+            var wasCut = await it.OpenCutShortAsync(cutShort ? cut : 0);
 
             var opened = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour), await it.ReadAsync(DeferredWorkKey(1, 40)));
             Assert.That(opened, Is.EqualTo(held), $"cut at read {cut}");
-            if (reads < cut)
+            if (!wasCut)
                 return;
         }
     }
@@ -320,22 +331,28 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_prepare_that_arrived_after_the_delete_with_an_older_stamp_is_kept([Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
-        await it.OpenAsync();
-        var older = await it.Leaf.Grain.GetClockAsync();
-        await it.WriteAsync(it.Neighbour, 2);
-        await it.DeleteAsync();
-        var batch = Guid.NewGuid();
-        using (LatticeHlcOverrideContext.With(older))
-            await it.PrepareAsync(batch, 3);
-        await it.CommitAsync(batch);
-        await it.PadAsync();
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3), "precondition: the leaf holds it");
-        it.Leaf.Crash();
+        for (var cut = 1; ; cut++)
+        {
+            var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
+            await it.OpenAsync();
+            var older = await it.Leaf.Grain.GetClockAsync();
+            await it.WriteAsync(it.Neighbour, 2);
+            await it.DeleteAsync();
+            var batch = Guid.NewGuid();
+            using (LatticeHlcOverrideContext.With(older))
+                await it.PrepareAsync(batch, 3);
+            await it.CommitAsync(batch);
+            await it.GoOnAsync(30);
+            await it.PadAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3), "precondition: the leaf holds it");
+            it.Leaf.Crash();
 
-        await it.Leaf.ActivateAsync();
+            var wasCut = await it.OpenCutShortAsync(cut);
 
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3));
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3), $"cut at read {cut}");
+            if (!wasCut)
+                return;
+        }
     }
 
     /// <summary>
@@ -408,6 +425,14 @@ public partial class BPlusLeafGrainTests
                     await LandAsync(held, append);
                 break;
             }
+            case "delete stamped, written again, deleted":
+            {
+                var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+                await it.WriteAsync(it.Key, 7);
+                using (LatticeHlcOverrideContext.With(stamp))
+                    await it.DeleteAsync();
+                break;
+            }
             case "prepared, deleted, committed":
                 await it.PrepareAsync(batch, 3);
                 await it.DeleteAsync();
@@ -425,9 +450,12 @@ public partial class BPlusLeafGrainTests
                 await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
                 break;
             case "prepared, delete stamped, committed, deleted":
+            case "prepared, delete stamped, clock moved, committed, deleted":
             {
                 await it.PrepareAsync(batch, 3);
                 var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+                if (story.Contains("clock moved"))
+                    await it.WriteAsync(DeferredWorkKey(1, 41), 1); // The commit's stamp is then above the delete's.
                 await it.CommitAsync(batch);
                 using (LatticeHlcOverrideContext.With(stamp))
                     await it.DeleteAsync();

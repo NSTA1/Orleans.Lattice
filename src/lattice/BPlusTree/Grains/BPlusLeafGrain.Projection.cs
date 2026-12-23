@@ -1579,7 +1579,8 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = mutation.IsMigrated,
         };
-        MergeIntoProjection(mutation.Key, tombstone);
+        if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
+            MergeIntoProjection(mutation.Key, tombstone);
         CancelPreparesSettledBefore(mutation, tombstone);
         AdvanceProjectionClock(mutation.Timestamp);
         // As for a replayed set: the terminal settled this key here (issue #6990).
