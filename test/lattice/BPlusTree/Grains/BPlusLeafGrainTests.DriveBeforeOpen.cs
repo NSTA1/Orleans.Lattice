@@ -18,13 +18,14 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     [NonParallelizable]
-    public async Task Drive_that_arrives_while_the_snapshot_loads_costs_no_row(
-        [Values] bool trimmed, [Values] bool snapshotAnswersFirst)
+    public Task Drive_that_arrives_while_the_snapshot_loads_costs_no_row(
+        [Values] bool trimmed, [Values] bool snapshotAnswersFirst) => OneTurnAtATimeAsync(async () =>
     {
         BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
         try
         {
-            var leaf = await StopWithSnapshotAndLogAsync(trimmed);
+            // As in production, a checkpoint advance waits in memory before it is saved.
+            var leaf = await StopWithSnapshotAndLogAsync(trimmed, persistInterval: TimeSpan.FromHours(1));
             var load = leaf.HoldLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var read = new HeldRead();
             if (snapshotAnswersFirst)
@@ -47,15 +48,18 @@ public partial class BPlusLeafGrainTests
                 leaf.HoldLoad = null;
             }
 
-            await AssertHoldsEveryRowAsync(leaf, "after opening");
+            var missing = await MissingRowsAsync(leaf);
             await leaf.RestartAsync(cleanly: true);
-            await AssertHoldsEveryRowAsync(leaf, "after the next restart");
+            Assert.That(
+                (string.Join(' ', missing), string.Join(' ', await MissingRowsAsync(leaf))),
+                Is.EqualTo((string.Empty, string.Empty)),
+                "rows missing after opening, and after the next restart");
         }
         finally
         {
             BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
         }
-    }
+    });
 
     /// <summary>
     /// A leaf that cannot load its snapshot is reported as not admitted, which the sweep retries
@@ -132,6 +136,13 @@ public partial class BPlusLeafGrainTests
         await AssertHoldsEveryRowAsync(leaf, "after the retry");
     }
 
+    /// <summary>
+    /// Runs <paramref name="body"/> as a silo runs a grain: interleaving at awaits, never in
+    /// parallel. Two replays in flight at once would otherwise race on the leaf's cache.
+    /// </summary>
+    private static Task OneTurnAtATimeAsync(Func<Task> body) => Task.Factory.StartNew(
+        body, CancellationToken.None, TaskCreationOptions.None, new ConcurrentExclusiveSchedulerPair().ExclusiveScheduler).Unwrap();
+
     /// <summary>A stopped leaf whose snapshot covers offset 1 of each partition, with later records in the log only.</summary>
     private static async Task<DeferredWorkLeaf> StopWithSnapshotAndLogAsync(bool trimmed, TimeSpan persistInterval = default)
     {
@@ -157,7 +168,10 @@ public partial class BPlusLeafGrainTests
             BuildCommittedSet(DeferredWorkKey(partition, (int)offset), DeferredWorkValue($"{partition}.{offset}"), hlcPhysical: 100 + offset);
     }
 
-    private static async Task AssertHoldsEveryRowAsync(DeferredWorkLeaf leaf, string when)
+    private static async Task AssertHoldsEveryRowAsync(DeferredWorkLeaf leaf, string when) =>
+        Assert.That(await MissingRowsAsync(leaf), Is.Empty, $"rows missing {when}");
+
+    private static async Task<List<string>> MissingRowsAsync(DeferredWorkLeaf leaf)
     {
         var missing = new List<string>();
         for (var p = 0; p < DeferredWorkPartitions; p++)
@@ -169,7 +183,7 @@ public partial class BPlusLeafGrainTests
             }
         }
 
-        Assert.That(missing, Is.Empty, $"rows missing {when}");
+        return missing;
     }
 
     /// <summary>A log read that waits until the test lets it go.</summary>
