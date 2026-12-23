@@ -46,7 +46,7 @@ may happen, each a stop of the leaf or an append that is given up.
 | `phase` | How far the leaf has opened. | The replay that `BPlusLeafGrain` runs before it takes calls. |
 | `cache` | The records its rows hold. | The leaf's row cache. |
 | `rp` | Its read position. | `BPlusLeafGrain.GetCurrentCheckpointForPartition`. |
-| `cutEnd`, `cutHigh` | The readable end and the highest stored offset it took. | `WalSplitCut.Head` and `WalSplitCut.HighestStored`. |
+| `cutEnd`, `cutHigh` | The readable end and the highest stored offset it took. | The readable head that `WalSplitCut` carries, and `WalSplitCut.HighestStored`. |
 | `cp`, `snap` | The stored checkpoint, and the stored snapshot's claim and rows. | The persisted `LeafNodeState` and `LeafSnapshotBlob`. |
 | `sib` | A sibling born from a division: where it starts to read, and its rows. | The new leaf of a division. |
 | `faults` | Environment faults spent. | A bound of the instance. |
