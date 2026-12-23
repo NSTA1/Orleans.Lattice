@@ -445,8 +445,7 @@ internal sealed partial class BPlusLeafGrain
             if (abandonStalled)
             {
                 _replayStallRefusedBarrier = null;
-                _replayBarrier = null;
-                CancelReplayBarrier();
+                GiveUpReplay(stillFor >= budget * ReplayBarrierAbandonMultiple ? "four wait budgets" : "second range read");
             }
             else
             {
@@ -531,10 +530,7 @@ internal sealed partial class BPlusLeafGrain
             var abandoned = ReferenceEquals(_replayBarrier, barrier)
                 && Stopwatch.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
             if (abandoned)
-            {
-                _replayBarrier = null;
-                CancelReplayBarrier();
-            }
+                GiveUpReplay("four wait budgets");
 
             // Issue #6691. A range read surfaces the expiry as retryable
             // saturation: the read is side-effect free, so the refusal is safe to
@@ -631,6 +627,25 @@ internal sealed partial class BPlusLeafGrain
         // Likewise a replay that parked in the permit queue keeps its place.
         if (parkedWhileWaiting)
             throw CreateParkedForPermitRefusal();
+    }
+
+    /// <summary>Cancels the replay for a caller, so that the next request starts another, and says why.</summary>
+    private void GiveUpReplay(string rule)
+    {
+        var stoodStill = Stopwatch.GetElapsedTime(_replayBarrierProgressAt);
+        var age = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
+        _replayBarrier = null;
+        CancelReplayBarrier();
+        ResolveLogger()?.LogInformation(
+            "Leaf {LeafId} of tree {TreeId} gave up its catch-up with the log (rule: {Rule}). It had stood still for {StoodStill} and was {Age} old. "
+            + "The leaf's checkpoints were {Checkpoints}, and this activation had applied {Applied} records. The next request starts another (issue #7011).",
+            context.GrainId,
+            MetricTreeId,
+            rule,
+            stoodStill,
+            age,
+            string.Join(',', Enumerable.Range(0, Math.Max(1, _options?.WalPartitions ?? 1)).Select(GetCurrentCheckpointForPartition)),
+            _replayEntriesAppliedThisActivation);
     }
 
     /// <summary>

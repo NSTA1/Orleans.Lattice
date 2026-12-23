@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -39,7 +40,8 @@ public partial class BPlusLeafGrainTests
         var budget = TimeSpan.FromMilliseconds(500);
         var stoppedAt = 0L;
         var stuck = new TaskCompletionSource();
-        var leaf = await SlowLeafAsync(budget, read =>
+        using var log = new ColdReplayLoopCapturingLoggerFactory();
+        var leaf = await SlowLeafAsync(budget, loggerFactory: log, beforeRead: read =>
         {
             if (read != 6)
                 return read < 6 ? Task.Delay(100) : Task.CompletedTask;
@@ -56,6 +58,9 @@ public partial class BPlusLeafGrainTests
             Stopwatch.GetElapsedTime(stoppedAt),
             Is.InRange(allowed - TimeSpan.FromMilliseconds(50), allowed + (budget * 2)),
             "given up once it has stood still for that long, by the next caller to notice");
+        Assert.That(log.At(LogLevel.Information).Where(l => l.Contains("gave up its catch-up")), Has.One.Matches(
+            $@"rule: {(rangeReads ? "second range read" : "four wait budgets")}\). It had stood still for 00:00:0\d\S* and was 00:00:0\d\S* old. "
+            + @"The leaf's checkpoints were -?\d+,-?\d+, and this activation had applied \d+ records."));
         await CallUntilOpenAsync(leaf, rangeReads);
     }
 
@@ -142,7 +147,8 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>A leaf with two partitions to read, half of their records range deletes, and room for ten of them.</summary>
     private static async Task<BPlusLeafGrain> SlowLeafAsync(
-        TimeSpan budget, Func<int, Task> beforeRead, ITxRegistryGrain? registry = null, Func<int, LatticeMutation>? record = null, bool slowWrites = false)
+        TimeSpan budget, Func<int, Task> beforeRead, ITxRegistryGrain? registry = null, Func<int, LatticeMutation>? record = null, bool slowWrites = false,
+        ILoggerFactory? loggerFactory = null)
     {
         var reads = 0;
         record ??= o => o % 2 == 0
@@ -164,7 +170,7 @@ public partial class BPlusLeafGrainTests
         if (slowWrites)
             state.BeforeWrite = () => Task.Delay(100);
         var (grain, _) = BuildResumableLeaf(
-            state, coordinator, new InMemorySnapshotStore().Stub, reclassifyEveryN: 1, maxDurableUnresolvedReplayWork: 10, registry: registry,
+            state, coordinator, new InMemorySnapshotStore().Stub, reclassifyEveryN: 1, maxDurableUnresolvedReplayWork: 10, registry: registry, loggerFactory: loggerFactory,
             configureOptions: o =>
             {
                 o.WalPartitions = 2;
