@@ -117,6 +117,13 @@ other. An effect is named after the record that caused it.
   their effect (`BPlusLeafGrain.KeepUntilSnapshotHoldsEffect`). Pinned by
   `BPlusLeafGrainTests.Division_records_a_moved_prepare_in_the_donors_row_until_its_saga_ends`.
   Production symbols: `BPlusLeafGrain.KeepUntilSnapshotHoldsEffect`.
+- **A retried batch.** The model's batch has one prepare. In production each attempt logs it
+  again, and the ledger keeps the newest per key (#7020); a dropped one counts as recorded
+  (`BPlusLeafGrain.IsUnresolvedReplayWorkRecorded`), because the kept one is in the row too or
+  is read again from the log. Pinned by
+  `BPlusLeafGrainTests.Leaf_opens_over_a_batch_that_was_retried_many_times` and
+  `BPlusLeafGrainTests.Only_a_prepare_a_later_one_repeats_leaves_the_row`.
+  Production symbols: `BPlusLeafGrain.ReplaceRepeatedPrepare`, `BPlusLeafGrain.DropRepeatedPrepares`.
 - **An attempt loads its snapshot in one step.** In production a leaf loads its snapshot over several
   awaits, and log trimming can drive it meanwhile. #6985 was a fault in that window: the
   drive replayed into the still empty cache, the leaf kept those rows in place of the

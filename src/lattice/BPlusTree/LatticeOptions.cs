@@ -1880,7 +1880,8 @@ public class LatticeOptions
     /// never dropped at the bound (issue #2183). Nothing drains a prepare whose
     /// saga never terminates, so dropping one would pin the flush ceiling at
     /// <c>(prepare - 1)</c> permanently and the leaf would bank no durable
-    /// forward progress at all. Past the bound the row is therefore allowed to
+    /// forward progress at all. A retried batch's newest prepare for a key replaces
+    /// the earlier ones (issue #7020). Past the bound the row is therefore allowed to
     /// grow, and the crossing is reported through
     /// <see cref="LatticeMetrics.LeafUnresolvedPrepareLedgerBeyondCap"/> plus a
     /// once-per-activation warning rather than by capping.

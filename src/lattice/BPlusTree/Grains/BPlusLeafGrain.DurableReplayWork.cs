@@ -87,12 +87,14 @@ internal sealed partial class BPlusLeafGrain
     /// the flush ceiling may advance past it. Consulted by both clamp sites -
     /// <c>TryFlushRecoveredCeilingAsync</c>'s deferred-offset bound and
     /// <see cref="MinUnresolvedPrepareOffsetForPartition"/>'s prepare bound -
-    /// so the two can never disagree about which offsets are covered.
+    /// so the two can never disagree about which offsets are covered. A prepare that a
+    /// newer one repeats counts as recorded (issue #7020).
     /// </summary>
     internal bool IsUnresolvedReplayWorkRecorded(int partition, long offset) =>
-        _durableReplayWorkIndex is null
+        _repeatedPrepares?.Contains((partition, offset)) == true
+        || (_durableReplayWorkIndex is null
             ? state.State.UnresolvedReplayWork is { Count: > 0 } && DurableReplayWorkIndex().Contains((partition, offset))
-            : _durableReplayWorkIndex.Contains((partition, offset));
+            : _durableReplayWorkIndex.Contains((partition, offset)));
 
     /// <summary>
     /// Records one piece of unresolved replay work durably, returning
@@ -284,7 +286,7 @@ internal sealed partial class BPlusLeafGrain
     /// decision aged out reads Indeterminate yet may be committed, so
     /// discarding it loses an acknowledged write.
     /// The growth is bounded by the count of genuinely
-    /// unresolved prepares, is observable, and resolves the instant each saga
+    /// unresolved prepares, one per batch and key (issue #7020), is observable, and resolves the instant each saga
     /// terminates through <see cref="ResolveUnresolvedReplayWorkForTransaction"/>.
     /// That is strictly preferable to the alternative it replaces, which is
     /// silent permanent write loss.
@@ -325,7 +327,9 @@ internal sealed partial class BPlusLeafGrain
             return;
 
         var work = state.State.UnresolvedReplayWork ??= [];
-        work.Add(new UnresolvedReplayWorkEntry(partition, offset, mutation));
+        var entry = new UnresolvedReplayWorkEntry(partition, offset, mutation);
+        if (thresholdCap <= 0 || !ReplaceRepeatedPrepare(work, entry))
+            work.Add(entry);
         (_replayWorkNotInStoredRow ??= []).Add((partition, offset));
         ResumeDivisionThatAwaitedPrepares();
 
@@ -527,6 +531,10 @@ internal sealed partial class BPlusLeafGrain
                 }
             }
         }
+
+        // Without the ledger a prepare is protected by its offset alone, so none may count as recorded.
+        if (kept is { Count: > 1 } && _options?.MaxDurableUnresolvedReplayWork > 0)
+            DropRepeatedPrepares(kept);
 
         state.State.UnresolvedReplayWork = kept;
         _durableReplayWorkIndex = null;

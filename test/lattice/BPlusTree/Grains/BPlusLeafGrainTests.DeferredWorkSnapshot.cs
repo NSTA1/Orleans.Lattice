@@ -130,7 +130,17 @@ public partial class BPlusLeafGrainTests
                 throw new IOException("the silo is gone");
         }
 
-        private void WriteRow(LeafNodeState row) => _row = FailRowWrites ? throw new IOException("the row write failed") : Copy(row);
+        /// <summary>The store refuses a row whose recorded prepares are larger than this.</summary>
+        internal long RowLimit { get; init; } = long.MaxValue;
+
+        private void WriteRow(LeafNodeState row)
+        {
+            if (FailRowWrites)
+                throw new IOException("the row write failed");
+            if (row.UnresolvedReplayWork?.Sum(entry => entry.Mutation.Value?.LongLength ?? 0) > RowLimit)
+                throw new IOException("Data too large");
+            _row = Copy(row);
+        }
 
         internal void EditRow(Action<LeafNodeState> edit) => edit(_row);
 

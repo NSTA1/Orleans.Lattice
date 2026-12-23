@@ -999,7 +999,8 @@ is bounded by `MaxDurableUnresolvedReplayWork` (default `1 024`); past
 that bound the flush falls back to holding the checkpoint below the
 deferred entry until the second pass applies it. An unresolved prepare
 is always recorded (issue #2183), because nothing drains a prepare whose
-saga never terminates.
+saga never terminates. A retried batch logs the same prepare again; the
+ledger keeps only the newest per batch and key (issue #7020).
 
 A prepare the leaf appended itself is in the WAL but not yet in the
 ledger, so the checkpoint stops below its record until the saga ends or a

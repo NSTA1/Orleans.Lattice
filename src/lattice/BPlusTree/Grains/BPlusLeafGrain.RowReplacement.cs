@@ -48,6 +48,7 @@ internal sealed partial class BPlusLeafGrain
         _pendingTxDeltas = null;
         _pendingTxBatches = null;
         _pendingTxOffsets = null;
+        _repeatedPrepares = null;
         _prepareRecords = null;
         _unmarkedPrepares = null;
         _unmarkedSupersededByMarkedDrain = null;
