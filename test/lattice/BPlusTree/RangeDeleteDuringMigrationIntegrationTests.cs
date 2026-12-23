@@ -350,6 +350,15 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
             Assert.That(await AliveAsync(tree, victims), Is.Empty);
             Assert.That(refused, Is.True, "the fold still owed its last drain");
         });
+
+        await resize.ResizeAsync(64, 64);
+        for (var wait = 0; wait < 200 && !await resize.IsIdleAsync(); wait++)
+        {
+            await Task.Delay(50);
+        }
+
+        Assert.That(await resize.IsIdleAsync(), Is.True, "the resize runs once the fold has finished");
+        Assert.That(await AliveAsync(tree, keys), Is.EquivalentTo(keys.Except(victims)));
     }
 
     private IShardRootGrain Shard(string id, int shard) => _cluster.Client.GetGrain<IShardRootGrain>($"{id}/{shard}");
