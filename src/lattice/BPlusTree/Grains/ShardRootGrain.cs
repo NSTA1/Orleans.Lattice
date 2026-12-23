@@ -4317,16 +4317,16 @@ internal sealed partial class ShardRootGrain(
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-keys-page-enter] tree={TreeId} start={startInclusive ?? "-"} end={endExclusive ?? "-"} size={pageSize} cont={continuationToken ?? "-"} resume={resumeFromKey ?? "-"}");
         return DiagKeysPageExitAsync(
-            GuardScanPageAsync(
+            WithKeptSlotsVersionAsync(KeptSlotsVersion, GuardScanPageAsync(
                 scan,
                 GetSortedKeysBatchCoreAsync(
-                    startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan)),
+                    startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan))),
             "fwd", continuationToken, resumeFromKey);
 #else
-        return GuardScanPageAsync(
+        return WithKeptSlotsVersionAsync(KeptSlotsVersion, GuardScanPageAsync(
             scan,
             GetSortedKeysBatchCoreAsync(
-                startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan));
+                startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan)));
 #endif
     }
 
@@ -4568,10 +4568,10 @@ internal sealed partial class ShardRootGrain(
         if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
         using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchReverseAsync));
-        return GuardScanPageAsync(
+        return WithKeptSlotsVersionAsync(KeptSlotsVersion, GuardScanPageAsync(
             scan,
             GetSortedKeysBatchReverseCoreAsync(
-                startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan));
+                startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan)));
     }
 
     private async Task<KeysPage> GetSortedKeysBatchReverseCoreAsync(
@@ -4787,16 +4787,16 @@ internal sealed partial class ShardRootGrain(
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-entries-page-enter] tree={TreeId} start={startInclusive ?? "-"} end={endExclusive ?? "-"} size={pageSize} cont={continuationToken ?? "-"} resume={resumeFromKey ?? "-"}");
         return DiagEntriesPageExitAsync(
-            GuardScanPageAsync(
+            WithKeptSlotsVersionAsync(KeptSlotsVersion, GuardScanPageAsync(
                 scan,
                 GetSortedEntriesBatchCoreAsync(
-                    startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan)),
+                    startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan))),
             "fwd", continuationToken, resumeFromKey);
 #else
-        return GuardScanPageAsync(
+        return WithKeptSlotsVersionAsync(KeptSlotsVersion, GuardScanPageAsync(
             scan,
             GetSortedEntriesBatchCoreAsync(
-                startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan));
+                startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan)));
 #endif
     }
 
@@ -4975,10 +4975,10 @@ internal sealed partial class ShardRootGrain(
         if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
         using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchReverseAsync));
-        return GuardScanPageAsync(
+        return WithKeptSlotsVersionAsync(KeptSlotsVersion, GuardScanPageAsync(
             scan,
             GetSortedEntriesBatchReverseCoreAsync(
-                startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan));
+                startInclusive, endExclusive, pageSize, continuationToken, predicate, resumeFromKey, scan)));
     }
 
     private async Task<EntriesPage> GetSortedEntriesBatchReverseCoreAsync(

@@ -93,13 +93,17 @@ result.
 
 ### Scans take a key's value from the shard that owns it
 
-`ScanEntriesAsync` opens a cursor on every physical shard. A shard can hold a row
-for a key whose slot it does not own: an atomic write that overlaps an online reshard
-writes its committed values into every split shard that might be receiving them.
-When several shards return a row for the same key, the scan takes the value from the
-shard its map routes the key to, the same shard a point read asks, rather than
-whichever copy it merged first. Which keys a scan returns, and their order, do not
-depend on this choice.
+A scan opens a cursor on every physical shard. A shard can hold a row for a key
+whose slot it does not own: an atomic write that overlaps an online reshard writes its
+committed values into every split shard that is about to receive them, and an atomic
+write of v10.6.0 or earlier could also leave rows on a shard that never received the
+key. When several shards return a row for the same key, `ScanEntriesAsync` takes the
+value from the shard its map routes the key to, the same shard a point read asks. When
+the owner does not have the key, neither scan returns it
+([#6991](https://github.com/NSTA1/Orleans.Lattice/issues/6991)).
+
+While a rolling upgrade from v10.6.0 or earlier is under way, a scan can still return
+such a key if the shard that owns it is on a silo that has not been upgraded.
 
 ### Retry exhaustion
 

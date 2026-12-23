@@ -108,6 +108,7 @@ internal sealed partial class ShardRootGrain
         var remaining = new Dictionary<int, int>(moved);
         for (var i = 0; i < sortedSlots.Length; i++)
             remaining.Remove(sortedSlots[i]);
+        NoteKeptSlotsChanged();
         state.State.MovedAwaySlots = remaining;
         if (remaining.Count == 0)
             state.State.MovedAwayVirtualShardCount = null;

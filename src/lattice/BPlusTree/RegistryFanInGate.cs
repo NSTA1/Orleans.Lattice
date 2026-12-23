@@ -433,6 +433,26 @@ internal sealed class RegistryFanInGate(
     }
 
     /// <summary>
+    /// As <see cref="GetShardMapAsync"/>, but never joins a read that began before this call: the
+    /// map returned is no older than the call.
+    /// </summary>
+    /// <param name="treeId">The tree whose shard map to read.</param>
+    /// <returns>The shard map, or <c>null</c> when the tree uses the default identity map.</returns>
+    internal async Task<ShardMap?> GetShardMapReadFromNowAsync(string treeId)
+    {
+        Task<TreeRegistryEntry?>? running;
+        lock (_sync)
+        {
+            _dispatched.TryGetValue(treeId, out running);
+        }
+
+        // A read that is only waiting has not begun. One that has is left to finish; the next
+        // starts after it.
+        if (running is not null) await ((Task)running).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return await GetShardMapAsync(treeId).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Dispatches as many batches as the concurrency bound currently allows,
     /// draining <see cref="_waiting"/> in arrival order.
     /// </summary>

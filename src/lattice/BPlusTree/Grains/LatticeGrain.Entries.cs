@@ -196,6 +196,10 @@ internal sealed partial class LatticeGrain
         var lastMapVersion = shardMap0.Version;
         ILatticeRegistry? registry = null;
         var virtualShardCount = shardMap0.VirtualShardCount;
+        var strayRows = isSystemTree || physicalShards.Count == 1 ? null : new StrayRowFilter(
+            shardMap0, physicalShards,
+            i => (cursors[i].HasCurrent ? cursors[i].Current.Key : null, ((EntriesCursor)cursors[i]).KeptSlotsVersion),
+            movedReported!, coveredSlots!, () => optionsResolver.RegistryReads.GetShardMapReadFromNowAsync(TreeId));
         // Start at 0 so any MovedAwaySlots already reported by the initial
         // page fetches trigger reconciliation on the first iteration before
         // any key is dequeued.
@@ -309,9 +313,8 @@ internal sealed partial class LatticeGrain
             // the queue. A shard can hold a copy of a key whose slot it does not own
             // (an atomic write's cross-migration backstop writes the whole batch into
             // every split shard it may reach), so the value comes from the key's
-            // owner rather than whichever copy dequeued first (issue #4361). Only the
-            // value is chosen here: which keys are yielded, and their order, are
-            // exactly as before.
+            // owner rather than whichever copy dequeued first (issue #4361). A key its
+            // owner does not have is not yielded at all (issue #6991).
             List<int>? ties = null;
             while (pq.TryPeek(out var tiedIdx, out var tiedKey)
                 && string.Equals(tiedKey, entry.Key, StringComparison.Ordinal))
@@ -320,12 +323,16 @@ internal sealed partial class LatticeGrain
                 (ties ??= new List<int>(2)).Add(tiedIdx);
             }
 
+            var takenIdx = idx;
             if (ties is not null && !isSystemTree)
             {
-                entry = cursors[ScanOwnership.PickOwnerRow(routedMap, liveShards, idx, ties, entry.Key)].Current;
+                takenIdx = ScanOwnership.PickOwnerRow(routedMap, liveShards, idx, ties, entry.Key);
+                entry = cursors[takenIdx].Current;
             }
 
-            if (yielded is null || yielded.Add(entry.Key))
+            // The owner's own cursor has not moved past a key it holds, so a tie is seen as one.
+            var isStray = strayRows is not null && await strayRows.IsStrayAsync(entry.Key, takenIdx);
+            if (!isStray && (yielded is null || yielded.Add(entry.Key)))
             {
                 // Advance the merge frontier for every key the merge passes,
                 // independently of the access-gate visibility prune, so
@@ -487,6 +494,9 @@ internal sealed partial class LatticeGrain
         public bool HasCurrent => _page is not null && _index < _page.Count;
         public KeyValuePair<string, byte[]> Current => _page![_index];
 
+        /// <summary>See <see cref="KeysPage.KeptSlotsVersion"/>; of the page the cursor is in.</summary>
+        public long? KeptSlotsVersion { get; private set; }
+
         public async Task MoveNextAsync()
         {
             if (_page is not null)
@@ -513,6 +523,7 @@ internal sealed partial class LatticeGrain
                 }
 
                 _page = result.Entries;
+                KeptSlotsVersion = result.KeptSlotsVersion;
                 _index = 0;
                 _hasMore = result.HasMore;
 #if LATTICE_DIAG

@@ -249,6 +249,9 @@ internal sealed partial class LatticeGrain
         var lastMapVersion = shardMap0.Version;
         ILatticeRegistry? registry = null;
         var virtualShardCount = shardMap0.VirtualShardCount;
+        var strayRows = isSystemTree || physicalShards.Count == 1 ? null : new StrayRowFilter(
+            shardMap0, physicalShards, i => (cursors[i].Current, ((ShardCursor)cursors[i]).KeptSlotsVersion),
+            movedReported!, coveredSlots!, () => optionsResolver.RegistryReads.GetShardMapReadFromNowAsync(TreeId));
         // Start at 0 so any MovedAwaySlots already reported by the initial
         // page fetches trigger reconciliation on the first iteration before
         // any key is dequeued.
@@ -370,15 +373,24 @@ internal sealed partial class LatticeGrain
             // committed. Suppress silently.
             if (yielded is null || yielded.Add(key))
             {
-                // Advance the merge frontier for every key the merge passes
-                // (used by reconciliation to drop drained keys behind it),
-                // independently of the access-gate visibility prune, so
-                // ordering/dedup bookkeeping stays correct even when a key is
-                // hidden from the caller. The filter is a caller-visibility
-                // prune only.
-                lastYieldedKey = key;
-                if (keyFilter is null || keyFilter(key))
-                    yield return key;
+                if (strayRows is not null && await strayRows.IsStrayAsync(key, idx))
+                {
+                    // Its owner does not have the key. Taken back, in case a merge gives the key
+                    // to a shard the scan reads again.
+                    yielded!.Remove(key);
+                }
+                else
+                {
+                    // Advance the merge frontier for every key the merge passes
+                    // (used by reconciliation to drop drained keys behind it),
+                    // independently of the access-gate visibility prune, so
+                    // ordering/dedup bookkeeping stays correct even when a key is
+                    // hidden from the caller. The filter is a caller-visibility
+                    // prune only.
+                    lastYieldedKey = key;
+                    if (keyFilter is null || keyFilter(key))
+                        yield return key;
+                }
             }
 
             await cursors[idx].MoveNextAsync();
@@ -503,6 +515,9 @@ internal sealed partial class LatticeGrain
         public bool HasCurrent => _page is not null && _index < _page.Count;
         public string? Current => HasCurrent ? _page![_index] : null;
 
+        /// <summary>See <see cref="KeysPage.KeptSlotsVersion"/>; of the page the cursor is in.</summary>
+        public long? KeptSlotsVersion { get; private set; }
+
         public async Task MoveNextAsync()
         {
             if (_page is not null)
@@ -529,6 +544,7 @@ internal sealed partial class LatticeGrain
                 }
 
                 _page = result.Keys;
+                KeptSlotsVersion = result.KeptSlotsVersion;
                 _index = 0;
                 _hasMore = result.HasMore;
 #if LATTICE_DIAG
