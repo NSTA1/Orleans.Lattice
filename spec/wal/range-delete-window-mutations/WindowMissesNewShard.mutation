@@ -1,0 +1,15 @@
+# Pairs with HandOffBound. A shard that joined the map during the burst would let its leaves past the delete's record.
+MODULE: WindowMissesNewShard
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a delete relies on the open window for a shard where its token was never opened
+PERTURBS: HandOut
+
+--- FIND
+    /\ list[d] \subseteq conf
+
+--- REPLACE
+    \* MUTATION: an open window is taken to cover every shard
+    /\ conf # {}
+
+--- END

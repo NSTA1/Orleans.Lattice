@@ -1,0 +1,18 @@
+# Pairs with HandOffBound. A fence in between may have closed the token, so each activation confirms every shard itself.
+MODULE: ConfirmedSurvivesTakeOver
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: an activation trusts what an earlier one had confirmed
+PERTURBS: TakeOver
+BOUNDS: Grows = FALSE, SameRange = TRUE, MaxTakeovers = 2, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+    /\ ver' = v
+    /\ conf' = {}
+
+--- REPLACE
+    /\ ver' = v
+    \* MUTATION: what was confirmed survives the takeover
+    /\ conf' = conf
+
+--- END

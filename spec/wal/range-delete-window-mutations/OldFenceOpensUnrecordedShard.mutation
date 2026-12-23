@@ -1,0 +1,17 @@
+# Pairs with OpenTokenIsRecorded. The intent is recorded before any marker opens, so that a fence that takes over closes every one of them.
+MODULE: OldFenceOpensUnrecordedShard
+TARGET: OpenTokenIsRecorded
+CLASS: Invariant
+SUMMARY: an older fence opens its token on a shard its intent does not name
+PERTURBS: OldOpenOn
+BOUNDS: Grows = FALSE, MaxTakeovers = 1, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+    /\ s \in ishard[d]
+    /\ d \notin tok[s]
+
+--- REPLACE
+    \* MUTATION: the intent's shards are not consulted
+    /\ d \notin tok[s]
+
+--- END

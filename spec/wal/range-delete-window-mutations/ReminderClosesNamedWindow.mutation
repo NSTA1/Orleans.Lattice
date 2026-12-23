@@ -1,0 +1,14 @@
+# Pairs with MarkerVisibleBeforeForeignAppend. The window's token is also an ordinary intent, so the deadline sweep must leave it to the window's close while the row names it.
+MODULE: ReminderClosesNamedWindow
+TARGET: MarkerVisibleBeforeForeignAppend
+CLASS: Invariant
+SUMMARY: the current fence closes the token its own window names as a plain intent
+PERTURBS: PlainClose
+
+--- FIND
+    /\ ver = "old" \/ t # win
+
+--- REPLACE
+    \* MUTATION: the named window is not excepted
+
+--- END

@@ -1,0 +1,11 @@
+# Pairs with HandOffBound. The shard's row alone would then show a leaf nothing of the deletes open under the window.
+MODULE: ViewIgnoresWindow
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: the view treats the window's token as disjoint from every leaf
+
+--- FIND
+    THEN IF t = win THEN \E d \in wdel : Rng(d) = r ELSE TRUE
+--- REPLACE
+    THEN FALSE \* MUTATION: the window's token holds no leaf
+--- END

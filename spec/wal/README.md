@@ -17,6 +17,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalPinRetirement.tla`](WalPinRetirement.tla) | The GC retiring orphaned materialiser pins - the bulk orphan sweep and the starvation drive, each taking a token per pin-store key, reading the leaf's durable row and removing through a fence as separate steps, two sweepers racing - against the leaf's fold, purge, discard and re-creation under the same grain id. See [below](#walpinretirement). |
 | [`WalAppendEpoch.tla`](WalAppendEpoch.tla) | The append-epoch fence of the fenced live checkpoint advance (epic #5605): one leaf's activations claiming an epoch at a WAL partition in three steps - the epoch row's conditional write, the durable entry's max-merge and the in-memory raise that returns the claim head - the bump on a refusal, and the shard refusing a superseded or retired activation's append, against a WAL shard restart, another leaf's retirement and the leaf's three-step clear. The first module promoted from the design draft below. See [below](#walappendepoch). |
 | [`WalHandOffFence.tla`](WalHandOffFence.tla) | The hand-off fence of the fenced live checkpoint advance (epic #5605): a foreign author's writes to a range the owner leaf owns - opened under the owner's durable marker, stamped at admission, and closed by a fence that re-claims the initiator's generation and records the allocator head - with point and batch writes, another shard's range-delete walk and rule 3's re-stamp, a WAL shard restart, and a hand-off in flight across the fence gate's opening. The second module promoted from the design draft. See [below](#walhandofffence). |
+| [`WalRangeDeleteWindow.tla`](WalRangeDeleteWindow.tla) | One range-delete token for a burst of deletes (#6941): the shard's marker and the fence's own row read together, a shard that joins while the window is open, coalesced closes, a take-over of the fence by an older build that does not know the window, and `WalHandOffFence`'s bound over the view of both rows. See [below](#walrangedeletewindow). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
 | [`WalLiveAdvanceCore.tla`](WalLiveAdvanceCore.tla) | The core of the same live advance: when a leaf's activation is armed to advance its read position over its own applied appends without reading the WAL - its raised claim, its replay to the claim head and to the last close's heads, no open or uninitialised marker, every reported unstamped append read, every own append applied - and the shared snapshot and GC trim that follow, with the other promoted modules' guarantees as environment constraints. The sink of their assume-guarantee graph. See [below](#walliveadvancecore). |
@@ -58,6 +59,7 @@ and its mutations as the record each module took its own from.
 | `WalPinRetirement` | 3 | 3 | 25 | 31 | 30 | 284,019 |
 | `WalAppendEpoch` | 5 | 0 | 17 | 23 | 20 | 150,706 |
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
+| `WalRangeDeleteWindow` | 5 | 0 | 24 | 26 | 27 | 53,317 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
@@ -173,6 +175,10 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalHandOffFence.DeferredClose.cfg` | The lazy key-moving close under pre-arm (#5839), checked against every invariant and the action property. |
 | `WalBulkSwitch.Skip.cfg` | The bulk switch module on a never-written shard (#5812, B2): no root when the load begins, an unstamped seed, and a batch write that may seed a root mid-load, checked against every invariant. |
 | [`handoff-fence-mutations/`](handoff-fence-mutations/) | One or more deliberate defects per property and per action of `WalHandOffFence`. |
+| `WalRangeDeleteWindow.tla` / `.cfg` / `.manifest.json` | The range-delete window module, its TLC model and its manifest. |
+| `WalRangeDeleteWindow.OldFence.cfg`, `.OldFenceAndBack.cfg` | The window module with one take-over of the fence by either build, and with two, checked against every invariant. |
+| [`range-delete-window-mutations/`](range-delete-window-mutations/) | One or more deliberate defects per property and per action of `WalRangeDeleteWindow`. |
+| [`RangeDeleteWindowRefinement.md`](RangeDeleteWindowRefinement.md) | `WalRangeDeleteWindow` mapped to production. |
 | `WalRoutingFloor.tla` / `.cfg` / `.manifest.json` | The routing-floor module, its TLC model and its manifest. |
 | `WalRoutingFloor.WideGenerations.cfg` | The routing-floor module with the purged incarnation's generations up to 3, checked against every invariant and the action property. |
 | [`routing-floor-mutations/`](routing-floor-mutations/) | One or more deliberate defects per property and per action of `WalRoutingFloor`. |
@@ -623,6 +629,36 @@ range delete's deadline reminder; the refinement note's abstraction gaps list th
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalHandOffFence.cfg WalHandOffFence.tla
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalHandOffFence.WideWindows.cfg WalHandOffFence.tla
+```
+
+## WalRangeDeleteWindow
+
+A burst of range deletes shares one open token on each shard (#6941). The tree's
+range-delete fence holds the deletes under it in its own row, each with its range, and a
+shard root shows a leaf only those that overlap it. `WalRangeDeleteWindow` checks
+`WalHandOffFence`'s bound over the two rows together.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `HandOffBound` | Invariant | When a leaf is told that nothing holds it, every range-delete record it must replay lies below the head it is given. |
+| `MarkerVisibleBeforeForeignAppend` | Invariant | Every shard of a delete is held before a stamped record of it can be appended. |
+| `OpenTokenIsRecorded` | Invariant | The fence's row names every open token and its shard, so a fence of either build closes it. |
+| `ViewReadHonest` | Invariant | Two rows read one after the other never let a leaf past a record that was there when it asked. |
+
+The base has two deletes over two ranges, a shard that may join, and the two-row read.
+`WalRangeDeleteWindow.OldFence.cfg` lets a silo of either build take the fence over once,
+and `WalRangeDeleteWindow.OldFenceAndBack.cfg` twice. An older fence sees the window's
+token as an ordinary intent, and its next write drops the window.
+
+### What it covers, and what it does not
+
+It covers one log partition, two shards and two deletes, and it checks safety only. It
+does NOT cover the timers that end a window, the compaction of its closes, bulk switches,
+purges, or a shard's row restored from an older copy; the refinement note lists each.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalRangeDeleteWindow.cfg WalRangeDeleteWindow.tla
 ```
 
 ## WalRoutingFloor
