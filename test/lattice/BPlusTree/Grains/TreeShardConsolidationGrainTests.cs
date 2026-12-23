@@ -96,7 +96,8 @@ public partial class TreeShardConsolidationGrainTests
         ShardMap? existingMap = null,
         FakePersistentState<TreeShardConsolidationState>? existingState = null,
         IReadOnlyList<Dictionary<string, LwwValue<byte[]>>>? leafEntries = null,
-        LatticeOptions? options = null)
+        LatticeOptions? options = null,
+        ILatticeMergeModeResolver? mergeModes = null)
     {
         var log = new CallLog();
 
@@ -109,6 +110,7 @@ public partial class TreeShardConsolidationGrainTests
         var services = Substitute.For<IServiceProvider>();
         var timers = Substitute.For<ITimerRegistry>();
         services.GetService(typeof(ITimerRegistry)).Returns(timers);
+        services.GetService(typeof(ILatticeMergeModeResolver)).Returns(mergeModes);
         context.ActivationServices.Returns(services);
 
         var grainFactory = Substitute.For<IGrainFactory>();

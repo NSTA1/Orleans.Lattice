@@ -1,0 +1,338 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+using Orleans.Runtime;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+internal sealed partial class TreeShardConsolidationGrain
+{
+    /// <summary>
+    /// A live row of the survivor whose key was not seen on the donor.
+    /// </summary>
+    /// <param name="Key">The key.</param>
+    /// <param name="Timestamp">The row's stamp.</param>
+    /// <param name="RefusesImports">
+    /// Whether the survivor would refuse a migration import over it: the row is in no sealed slot
+    /// and no import brought it.
+    /// </param>
+    /// <param name="MayBeReaped">
+    /// Whether the donor can have reaped the key's delete: see <see cref="ReapCutoffTicks"/>.
+    /// </param>
+    private readonly record struct SurvivorRow(string Key, HybridLogicalClock Timestamp, bool RefusesImports, bool MayBeReaped);
+
+    /// <summary>
+    /// Compares the survivor's rows for the folding slots with the frozen donor's while the final
+    /// drain copies them, and has every live row whose key the donor does not hold tombstoned.
+    /// <para>
+    /// There are two kinds. A split leaves its source's rows for the moved slots in place, sealed;
+    /// if the donor has since deleted such a key and compaction reaped the delete, nothing is left
+    /// to drain over it (issue #5130). And an atomic batch of an older build left rows on a shard
+    /// that did not own them, in no sealed slot (issue #6991).
+    /// </para>
+    /// <para>
+    /// Both leaf chains are in key order, so the comparison follows the drain range by range and
+    /// keeps about one batch of donor rows and one survivor leaf in memory. It reads a range only
+    /// after the drain has copied it: a tombstone of a range delete that lands on the survivor in
+    /// between then either is recorded in <see cref="OwnTombstones"/>, because it refused the
+    /// copied row, or lost to that row by its stamp.
+    /// </para>
+    /// <para>
+    /// The comparison only names candidates.
+    /// <see cref="TombstoneRowsTheDonorReapedAsync"/> asks the donor about each one again.
+    /// </para>
+    /// </summary>
+    /// <param name="fold">The coordinator.</param>
+    /// <param name="includeUnsealed">
+    /// Whether rows in no sealed slot are candidates: see
+    /// <see cref="TreeShardConsolidationState.CompareUnsealedRows"/>.
+    /// </param>
+    private sealed class SurvivorComparison(TreeShardConsolidationGrain fold, bool includeUnsealed)
+    {
+        private readonly List<LeafDeltaPage> _copied = [];
+        private readonly List<SurvivorRow> _candidates = [];
+        private readonly long _sealedRowCutoffTicks = fold.ReapCutoffTicks(TimeSpan.Zero);
+        private readonly long _strayRowCutoffTicks = fold.ReapCutoffTicks(LatticeCrossTreeTxGrain.PrepareDecideByDeadline);
+        private readonly bool _marksCommittedCopies = fold.TreeMarksCommittedCopies();
+        private int _copiedRows;
+        private bool _started;
+        private GrainId? _survivorLeaf;
+
+        /// <summary>Where to go on in <see cref="_survivorLeaf"/>, when part of it is compared.</summary>
+        private string? _resumeFrom;
+
+        /// <summary>
+        /// The stamp of every tombstone the survivor holds for a folding slot that no import
+        /// brought: see <see cref="RestoreRowsWrittenAfterARangeDeleteAsync"/>.
+        /// </summary>
+        public Dictionary<string, HybridLogicalClock> OwnTombstones { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The number of survivor leaves read.</summary>
+        public int LeavesVisited { get; private set; }
+
+        /// <summary>Starts over, because the drain does.</summary>
+        public void Restart()
+        {
+            _copied.Clear();
+            _copiedRows = 0;
+            _candidates.Clear();
+            OwnTombstones.Clear();
+            _started = false;
+            _survivorLeaf = null;
+            _resumeFrom = null;
+        }
+
+        /// <summary>
+        /// Notes a donor leaf's rows, and returns whether <paramref name="limit"/> rows are waiting
+        /// to be compared.
+        /// </summary>
+        public bool Add(LeafDeltaPage page, int limit)
+        {
+            _copied.Add(page);
+            _copiedRows += page.Delta.Entries.Count;
+            return _copiedRows >= limit;
+        }
+
+        /// <summary>Compares the range of the donor leaves noted so far. All of it must be copied.</summary>
+        public Task CompareAsync()
+        {
+            var end = EndOf(_copied[^1]);
+            return end is null ? Task.CompletedTask : CompareUpToAsync(end);
+        }
+
+        /// <summary>Compares the rest, once the drain has copied the donor's last leaf.</summary>
+        public async Task CompleteAsync()
+        {
+            await CompareUpToAsync(end: null);
+            await TombstoneCandidatesAsync();
+        }
+
+        private async Task CompareUpToAsync(string? end)
+        {
+            if (!_started)
+            {
+                _survivorLeaf = await (await fold.GetSurvivorAsync()).GetLeftmostLeafIdAsync();
+                _started = true;
+            }
+
+            var slots = fold.DonorSlots;
+            var vsc = fold.VirtualShardCount;
+            while (_survivorLeaf is { } leafId)
+            {
+                var page = await fold.LeafOf(leafId)
+                    .GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, vsc);
+                LeavesVisited++;
+                var wholeLeaf = end is null
+                    || (page.NextSibling is not null
+                        && (EndOf(page) is not { } pageEnd || string.CompareOrdinal(pageEnd, end) <= 0));
+                foreach (var (key, row) in page.Delta.Entries)
+                {
+                    if (_resumeFrom is not null && string.CompareOrdinal(key, _resumeFrom) < 0) continue;
+                    if (!wholeLeaf && string.CompareOrdinal(key, end) >= 0) continue;
+                    Examine(page.Delta, key, row, vsc);
+                }
+
+                if (_candidates.Count >= fold.DrainBatchSize) await TombstoneCandidatesAsync();
+                if (!wholeLeaf)
+                {
+                    // The rest of this leaf is read again once the drain has copied more.
+                    _resumeFrom = end;
+                    break;
+                }
+
+                _resumeFrom = null;
+                _survivorLeaf = page.NextSibling;
+            }
+
+            _copied.Clear();
+            _copiedRows = 0;
+        }
+
+        private void Examine(StateDelta leaf, string key, in LwwValue<byte[]> row, int vsc)
+        {
+            if (row.IsTombstone)
+            {
+                if (IsOwnTombstone(leaf, key, row, vsc)) OwnTombstones[key] = row.Timestamp;
+                return;
+            }
+
+            var isSealed = IsSealed(leaf, key, vsc);
+            if (!isSealed && !includeUnsealed) return;
+
+            var candidate = new SurvivorRow(
+                key,
+                row.Timestamp,
+                RefusesImports: !isSealed && !row.IsMigrated,
+                MayBeReaped: (isSealed && !row.IsMigrated && _marksCommittedCopies)
+                    || row.Timestamp.WallClockTicks <= (isSealed ? _sealedRowCutoffTicks : _strayRowCutoffTicks));
+            foreach (var page in _copied)
+            {
+                if (page.Delta.Entries.TryGetValue(key, out var held) && !IsRefusedDelete(candidate, held)) return;
+            }
+
+            _candidates.Add(candidate);
+        }
+
+        private async Task TombstoneCandidatesAsync()
+        {
+            if (_candidates.Count == 0) return;
+            LeavesVisited += await fold.TombstoneRowsTheDonorReapedAsync(_candidates);
+            _candidates.Clear();
+        }
+
+        /// <summary>
+        /// The key at which <paramref name="page"/>'s range ends, or, from a leaf that does not
+        /// say, the key after its last row; <see langword="null"/> when it has none.
+        /// </summary>
+        private static string? EndOf(LeafDeltaPage page)
+        {
+            if (page.KeyRange.HighKeyExclusive is { } high) return high;
+            string? last = null;
+            foreach (var key in page.Delta.Entries.Keys)
+            {
+                if (last is null || string.CompareOrdinal(key, last) > 0) last = key;
+            }
+
+            return last is null ? null : last + '\0';
+        }
+    }
+
+    /// <summary>
+    /// The wall-clock tick at or below which a row may be a copy whose key the donor deleted and
+    /// reaped.
+    /// <para>
+    /// Such a row is older than the delete, or the expiry, that removed the key from its owner,
+    /// and compaction reaps neither before the grace period has passed. A younger row is something
+    /// else: the owner may have lost the prepare it was given in an earlier migration, and the
+    /// batch committed on the survivor before its values reached the owner.
+    /// </para>
+    /// <para>
+    /// A row in no sealed slot must also be older than the longest deadline a batch is given to
+    /// decide, however short the grace period is. A sealed row need not: earlier builds remove it
+    /// at any age, and a longer limit would bring deleted keys back that they do not.
+    /// </para>
+    /// <para>
+    /// A row that the survivor wrote itself before the slot was sealed needs no limit: see
+    /// <see cref="TreeMarksCommittedCopies"/>. If the grace period was made longer less than one
+    /// such period ago, or compaction was turned off, any other row can be left in place.
+    /// </para>
+    /// </summary>
+    /// <param name="minimumAge">The least age, if the grace period is shorter.</param>
+    private long ReapCutoffTicks(TimeSpan minimumAge)
+    {
+        var age = Options.TombstoneGracePeriod;
+        if (age == Timeout.InfiniteTimeSpan) return long.MinValue;
+        if (age < minimumAge) age = minimumAge;
+        var now = Clock.GetUtcNow().UtcTicks;
+        return age.Ticks >= now ? long.MinValue : now - age.Ticks;
+    }
+
+    /// <summary>
+    /// Whether a value that a batch's commit stored on the survivor without a prepare is marked as
+    /// an import, which tells it from a row the survivor wrote as the owner. It is where the last
+    /// writer wins: such a value keeps its prepare's stamp. A CRDT value gets a stamp of the
+    /// shard's own and no mark.
+    /// </summary>
+    private bool TreeMarksCommittedCopies() =>
+        (Context.ActivationServices.GetService<ILatticeMergeModeResolver>()?.Resolve(TreeId) ?? LatticeMergeMode.LwwRegister)
+            == LatticeMergeMode.LwwRegister;
+
+    private IBPlusLeafGrain LeafOf(GrainId leafId) => grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+
+    private int DrainBatchSize => Options.ConsolidationDrainBatchSize is > 0 and var size
+        ? size
+        : LatticeOptions.DefaultConsolidationDrainBatchSize;
+
+    /// <summary>
+    /// Whether <paramref name="held"/> is a newer delete of <paramref name="row"/> that the drain
+    /// could not bring over. That happens to a CRDT row only: a batch stores one at a stamp of the
+    /// shard's own.
+    /// </summary>
+    private static bool IsRefusedDelete(SurvivorRow row, in LwwValue<byte[]> held) =>
+        row.RefusesImports && held.IsTombstone && held.Timestamp > row.Timestamp;
+
+    /// <summary>
+    /// Tombstones each row of <paramref name="candidates"/> whose key the frozen donor holds
+    /// neither as a row nor as a prepared bucket, and returns the number of donor leaves read.
+    /// <para>
+    /// The donor owns the folding slots and can no longer change, so holding nothing means the key
+    /// was deleted or expired there and then reaped. A row too young for that is left alone. The
+    /// donor is asked by descent, one leaf at a time. The leaf's prepares are read before its
+    /// rows, so a commit that lands in between is seen in one of the two.
+    /// </para>
+    /// <para>
+    /// Each tombstone is stamped just above the row it supersedes, so it covers that row and
+    /// nothing written since. It lands through the drain's own migration import, or, where the
+    /// survivor would refuse that, by last-writer-wins as maintenance. Idempotent: a re-run finds
+    /// the tombstones and skips them.
+    /// </para>
+    /// </summary>
+    private async Task<int> TombstoneRowsTheDonorReapedAsync(List<SurvivorRow> candidates)
+    {
+        candidates.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
+        var slots = DonorSlots;
+        var vsc = VirtualShardCount;
+        var donor = await GetDonorAsync();
+        var donorHasLeaves = await donor.GetLeftmostLeafIdAsync() is not null;
+        var imports = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
+        var overOwnRows = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
+        var leavesRead = 0;
+        GrainId? readLeaf = null;
+        LeafDeltaPage held = default;
+        var prepared = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var candidate in candidates)
+        {
+            if (donorHasLeaves
+                && (readLeaf is null
+                    || held.KeyRange.HighKeyExclusive is not { } high
+                    || string.CompareOrdinal(candidate.Key, high) >= 0))
+            {
+                if (await donor.GetLeafIdForKeyAsync(candidate.Key) is not { } leafId) continue;
+                if (leafId != readLeaf)
+                {
+                    var leaf = LeafOf(leafId);
+                    prepared.Clear();
+                    foreach (var prepare in await leaf.GetPendingMutationsForSlotsAsync(slots, vsc)) prepared.Add(prepare.Key);
+                    held = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, vsc);
+                    readLeaf = leafId;
+                    leavesRead++;
+                }
+            }
+
+            if (prepared.Contains(candidate.Key)) continue;
+            if (!donorHasLeaves || !held.Delta.Entries.TryGetValue(candidate.Key, out var row))
+            {
+                if (!candidate.MayBeReaped) continue;
+                var tombstone = LwwValue<byte[]>.Tombstone(JustAbove(candidate.Timestamp));
+                if (candidate.RefusesImports)
+                    overOwnRows[candidate.Key] = tombstone with { IsMigrated = true };
+                else
+                    imports[candidate.Key] = tombstone;
+            }
+            else if (IsRefusedDelete(candidate, row))
+            {
+                overOwnRows[candidate.Key] = row with { IsMigrated = true };
+            }
+        }
+
+        var survivor = await GetSurvivorAsync();
+        if (imports.Count > 0) await survivor.MergeManyAsync(imports, isCrossShardMigration: true);
+        if (overOwnRows.Count > 0)
+        {
+            using (LatticeMaintenanceContext.BeginScope())
+            {
+                await survivor.MergeManyAsync(overOwnRows, isCrossShardMigration: false);
+            }
+        }
+
+        if (imports.Count + overOwnRows.Count > 0)
+        {
+            Logger.LogInformation(
+                "Consolidation {OperationId} on tree {TreeId} tombstoned {Count} key(s) that shard {Survivor} still held but shard {Donor}, which owns them, did not.",
+                state.State.OperationId, TreeId, imports.Count + overOwnRows.Count, state.State.SurvivorShardIndex, state.State.DonorShardIndex);
+        }
+
+        return leavesRead;
+    }
+}

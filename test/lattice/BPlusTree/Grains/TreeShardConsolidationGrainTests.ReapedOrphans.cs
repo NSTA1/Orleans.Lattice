@@ -56,8 +56,9 @@ public partial class TreeShardConsolidationGrainTests
             Arg.Is<Dictionary<string, LwwValue<byte[]>>>(d => d.ContainsKey(pending)), Arg.Any<bool>());
     }
 
+    /// <summary>A fold whose swap an older build entered or ended has no record of it.</summary>
     [Test]
-    public async Task Swap_leaves_survivor_rows_alone_on_leaves_that_never_sealed_the_folding_slots()
+    public async Task Swap_leaves_unsealed_survivor_rows_alone_without_a_record_that_no_client_wrote_them()
     {
         var unsealed = KeyInDonorSlot(1);
         var h = CreateGrain(existingState: InFlightState(ShardConsolidationPhase.Swap), leafEntries: [Entries(KeyInDonorSlot(0))]);
@@ -101,6 +102,8 @@ public partial class TreeShardConsolidationGrainTests
             }));
         leaf.GetNextSiblingAsync().Returns(Task.FromResult<GrainId?>(null));
         leaf.Separate().GetKeyRangeAsync().Returns(Task.FromResult(new LeafKeyRange()));
+        h.Donor.GetLeafIdForKeyAsync(Arg.Is<string?>(k => k != null && k.StartsWith("orphan-")))
+            .Returns(Task.FromResult<GrainId?>(GrainId.Create("leaf", "donor-leaf-0")));
         h.Survivor.GetLeftmostLeafIdAsync().Returns(Task.FromResult<GrainId?>(leafId));
         h.Factory.GetGrain<IBPlusLeafGrain>(leafId).Returns(leaf);
     }

@@ -149,6 +149,18 @@ internal sealed class TreeShardConsolidationState
     /// </para>
     /// </summary>
     [Id(17)] public string? PhysicalTreeId { get; set; }
+
+    /// <summary>
+    /// Whether the final drain may still tombstone a row of the survivor that is in no sealed slot
+    /// (issue #6991). Set in the write that enters <see cref="ShardConsolidationPhase.Swap"/> and
+    /// cleared in the write that ends that drain, before the survivor owns the slots: from then on
+    /// it may hold a client's write that the donor never had.
+    /// <para>
+    /// An older build drops the field in every write it makes, among them the one that ends its own
+    /// final drain. The fold then goes on with sealed rows only, as that build does.
+    /// </para>
+    /// </summary>
+    [Id(18)] public bool CompareUnsealedRows { get; set; }
 }
 
 /// <summary>
