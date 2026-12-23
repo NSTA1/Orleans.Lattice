@@ -113,6 +113,7 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.GetShardMaterialiserLagBoundedAsync),
         nameof(IShardRootGrain.GetShardProjectionDigestAsync),
         nameof(IShardRootGrain.GetShardProjectionDigestForRangeAsync),
+        nameof(IShardRootGrain.GetSplitForwardSlotsAsync),
         nameof(IShardRootGrain.GetSplitForwardTargetsAsync),
         nameof(IShardRootGrain.GetStorageUsageAsync),
         nameof(IShardRootGrain.GetTopologySnapshotAsync),

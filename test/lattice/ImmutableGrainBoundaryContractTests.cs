@@ -152,7 +152,14 @@ public sealed class ImmutableGrainBoundaryContractTests : ImmutableGrainBoundary
             ["Orleans.Lattice.BPlusTree.ShardMaterialiserLagPage"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardTopologyNode"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.SnapshotBaselineCaptureResult"] = ReadModel,
+            // Issue #6991: Targets and SlotTargets are built fresh per call by the shard root, which
+            // keeps no reference. The batch coordinator enumerates Targets into its own set and looks
+            // slots up in SlotTargets for one broadcast; it writes into neither and persists neither.
+            ["Orleans.Lattice.BPlusTree.SplitForwardReport"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.TerminalTallyResult"] = ReadModel,
+            // Issue #6991: SlotTargets is the same per-call map, only looked up while the answer is
+            // noted. Terminal is the WalRecord that the released overload also returns, appended as it is.
+            ["Orleans.Lattice.BPlusTree.TxTerminalAnswer"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.TxRegistrySnapshot"] = ReadModel,
             ["Orleans.Lattice.ConditionalSetManyResult"] = ReadModel,
             ["Orleans.Lattice.EntryHistoryPage"] = ReadModel,
