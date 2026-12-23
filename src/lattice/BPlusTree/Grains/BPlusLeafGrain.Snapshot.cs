@@ -1974,6 +1974,7 @@ internal sealed partial class BPlusLeafGrain
             // turn for the same reason (issue #6964).
             HoldClaimBelowUnstoredReplayWork(perPartitionOffsets);
             var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
+            var deletesUnderRows = CaptureDeletesUnderRows();
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
             var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);
             var cacheRows = Cache.EnumerateRows();
@@ -2139,6 +2140,7 @@ internal sealed partial class BPlusLeafGrain
                 SnapshotBytes = Cache.StateBytes,
                 SnapshotOffsetsByPartition = perPartitionOffsets,
                 UnappliedReplayRecords = unappliedRecords,
+                DeletesUnderRows = deletesUnderRows,
             };
 
             // Record what the store KEPT, never what this capture offered it
@@ -4732,6 +4734,7 @@ internal sealed partial class BPlusLeafGrain
         // guarantee equivalence with a from-zero replay.
         state.State.ProjectionHash = null;
         AdoptUnappliedReplayRecords(blob);
+        _deletesUnderRows = blob.DeletesUnderRows is { Count: > 0 } under ? new(under) : null;
 
         // Drop the cached XxHash128 hasher so the next contribution
         // allocates a fresh instance. Mirrors the rebuild seam in

@@ -363,6 +363,13 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(11)] public bool StoreKeepsUnappliedReplayRecords { get; set; }
 
     /// <summary>
+    /// The deletes under CRDT rows that no logged change has named yet (issue #7021), by key, or
+    /// <see langword="null"/> for none. A store on a silo that predates the member drops it; the
+    /// key's next change then names no delete, as before.
+    /// </summary>
+    [Id(12)] public Dictionary<string, HybridLogicalClock>? DeletesUnderRows { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

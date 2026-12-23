@@ -12,7 +12,13 @@ public partial class BPlusLeafGrainTests
 {
     private sealed class DeletedBatchLeaf(LatticeMergeMode mode, bool range, int rangeIn, int readLast)
     {
-        internal DeferredWorkLeaf Leaf { get; } = new() { WritesLog = true, MergeMode = mode };
+        internal DeferredWorkLeaf Leaf { get; private init; } = new() { WritesLog = true, MergeMode = mode };
+
+        /// <summary>The tree declares no kind of value, as every tree in which a caller may delete a counter.</summary>
+        internal bool Undeclared
+        {
+            init => Leaf = value ? new() { WritesLog = true } : Leaf;
+        }
         private readonly HashSet<Guid> _committed = [];
 
         /// <summary>The key both touch, in partition 1.</summary>
@@ -133,6 +139,9 @@ public partial class BPlusLeafGrainTests
     [
         "committed, deleted",
         "committed, deleted, written",
+        "written, deleted, written",
+        "written, deleted, compacted, written",
+        "written, prepared, deleted, committed, written",
         "prepared, deleted, committed",
         "written, prepared, deleted, committed",
         "prepared, commit logged, deleted, commit applied",
@@ -225,6 +234,24 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(held));
+    }
+
+    /// <summary>The same for deletes and single changes in a tree that declares no kind of value.</summary>
+    [Test]
+    public async Task A_leaf_opens_with_the_counter_it_held_in_a_tree_that_declares_none(
+        [Values("written, deleted, written", "written, deleted, compacted, written", "written, delete stamped, written again, deleted")] string story,
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values] bool range, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
+    {
+        var it = new DeletedBatchLeaf(mode, range, rangeIn, readLast) { Undeclared = true };
+        await LiveAsync(it, story);
+        await it.PadAsync();
+        var held = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour));
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That((await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour)), Is.EqualTo(held));
     }
 
     /// <summary>
@@ -375,6 +402,30 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected));
     }
 
+    /// <summary>
+    /// A batch's change is the first on a deleted counter, and the leaf logs no record of it. What
+    /// it remembers of the delete has to outlast a snapshot and an opening that starts from it.
+    /// </summary>
+    [Test]
+    public async Task A_deleted_amount_stays_deleted_when_only_a_snapshot_remembered_the_delete(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
+    {
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
+        await LiveAsync(it, "written, prepared, deleted, committed");
+        await it.PadAsync();
+        await it.Leaf.RestartAsync(cleanly: true);
+        await it.Leaf.RestartAsync(cleanly: true);
+        await it.WriteAsync(it.Key, 1);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "precondition: the leaf holds the batch's 3 and the last 1");
+
+        // The snapshot can no longer be read, and the operator has the leaf rebuilt from its whole log.
+        it.Leaf.Stored = null;
+        await it.Leaf.Grain.RebuildProjectionFromWalAsync();
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4));
+    }
+
     private static async Task LiveAsync(DeletedBatchLeaf it, string story, bool opened = false)
     {
         if (!opened)
@@ -433,6 +484,10 @@ public partial class BPlusLeafGrainTests
                     await it.DeleteAsync();
                 break;
             }
+            case "deleted, compacted":
+                await it.DeleteAsync();
+                await it.Leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
+                break;
             case "prepared, deleted, committed":
                 await it.PrepareAsync(batch, 3);
                 await it.DeleteAsync();

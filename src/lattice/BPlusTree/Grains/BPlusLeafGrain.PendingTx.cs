@@ -1129,6 +1129,7 @@ internal sealed partial class BPlusLeafGrain
         }
         else
         {
+            DeleteUnder(key, existing);
             typedState = shape.CreateEmpty();
         }
         shape.MergeDelta(typedState, typedDelta);

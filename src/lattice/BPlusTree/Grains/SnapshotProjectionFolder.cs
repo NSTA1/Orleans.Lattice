@@ -166,6 +166,8 @@ internal sealed class SnapshotProjectionFolder(
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode, mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if (mutation.Mode != LatticeMergeMode.LwwRegister && mutation.Delta is not null)
                 {
+                    if (mutation.BuildsOnDelete is { } delete && _entries.TryGetValue(mutation.Key, out var row) && row.Timestamp < delete)
+                        MergeIntoEntries(mutation.Key, LwwValue<byte[]>.Tombstone(delete));
                     MergeIntoEntries(mutation.Key, BuildFoldedCrdtSet(mutation));
                     RecordMode(mutation.Key, mutation.Mode);
                 }
@@ -591,7 +593,9 @@ internal sealed class SnapshotProjectionFolder(
         if (existing.Timestamp > mutation.Timestamp)
             return;
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        if (!existing.IsTombstone && !existing.IsExpired(nowTicks))
+        // As on the live leaf: a CRDT row older than the reaped one is what a range delete had removed.
+        if (!existing.IsTombstone && !existing.IsExpired(nowTicks)
+            && (existing.Timestamp == mutation.Timestamp || !_modes.ContainsKey(mutation.Key)))
             return;
         _entries.Remove(mutation.Key);
         _modes.Remove(mutation.Key);

@@ -396,4 +396,9 @@ public readonly record struct LatticeMutation
     [Id(28)]
     [Newtonsoft.Json.JsonProperty]
     internal DeleteScope? DeleteScope { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.BuildsOnDelete"/> (issue #7021).</summary>
+    [Id(29)]
+    [Newtonsoft.Json.JsonProperty]
+    internal HybridLogicalClock? BuildsOnDelete { get; init; }
 }

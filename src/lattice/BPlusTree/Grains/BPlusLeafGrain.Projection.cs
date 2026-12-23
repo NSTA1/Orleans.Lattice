@@ -1454,7 +1454,9 @@ internal sealed partial class BPlusLeafGrain
             // (or an empty primitive when the key is absent / tombstoned),
             // applies MergeDelta, and re-serialises the post-fold bytes -
             // exactly the reconstruction this replay path needs.
+            DropWhatWasDeletedUnder(mutation);
             var foldedBytes = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta, mutation.Mode);
+            NoteDeleteNamed(mutation.Key, mutation.BuildsOnDelete);
             // Capture the prior row's expiry before the merge so the expiry
             // can be re-forced to the running max afterwards (see below).
             var priorExpiry = Cache.TryPeekRow(mutation.Key, out var priorRow, out _)
@@ -1768,8 +1770,11 @@ internal sealed partial class BPlusLeafGrain
         // stay. The compactor only emits Tombstone envelopes for entries
         // that already met the tombstone-or-expired predicate at
         // compaction time, so this guard is a defence-in-depth check.
+        // A CRDT row that is older than the reaped one is what a range delete, applied only later,
+        // had removed: a change made after the reaping starts from nothing (issue #7021).
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        if (!existing.IsTombstone && !existing.IsExpired(nowTicks))
+        if (!existing.IsTombstone && !existing.IsExpired(nowTicks)
+            && (existing.Timestamp == mutation.Timestamp || !IsCrdtRow(mutation.Key)))
             return;
         RemoveEntry(mutation.Key);
         AdvanceProjectionClock(mutation.Timestamp);

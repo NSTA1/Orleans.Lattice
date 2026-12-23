@@ -76,6 +76,7 @@ internal static class WalRecordConverter
             IsMigrated = mutation.IsMigrated,
             Principal = mutation.Principal,
             DeleteScope = mutation.DeleteScope,
+            BuildsOnDelete = mutation.BuildsOnDelete,
         };
     }
 
@@ -131,6 +132,7 @@ internal static class WalRecordConverter
             IsMigrated = entry.IsMigrated,
             Principal = entry.Principal,
             DeleteScope = entry.DeleteScope,
+            BuildsOnDelete = entry.BuildsOnDelete,
         };
     }
 }

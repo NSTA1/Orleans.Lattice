@@ -347,6 +347,8 @@ internal sealed partial class BPlusLeafGrain
             && !existing.IsTombstone
             && (existingDeferred || existing.Value is { Length: > 0 });
 
+        var buildsOnDelete = DeleteUnder(key, existing);
+
         // Per-entry (whole-key) expiry convergence: resolve the surviving
         // absolute expiry as a max-absolute-ticks join with 0 (durable) as
         // the semilattice bottom. This is a commutative / associative /
@@ -454,10 +456,11 @@ internal sealed partial class BPlusLeafGrain
                     key,
                     mode,
                     postMergeEntry,
-                    deltaBytes);
+                    deltaBytes) with { BuildsOnDelete = buildsOnDelete };
                 if (batch is null)
                 {
                     crdtOffset = await AppendRoutedAsync(writer, record, routing);
+                    NoteDeleteNamed(key, buildsOnDelete);
                     crdtRecord = record;
                 }
                 else
@@ -516,10 +519,11 @@ internal sealed partial class BPlusLeafGrain
                     key,
                     mode,
                     postMergeEntry,
-                    deltaBytes);
+                    deltaBytes) with { BuildsOnDelete = buildsOnDelete };
                 if (batch is null)
                 {
                     crdtOffset = await AppendRoutedAsync(writer, record, routing);
+                    NoteDeleteNamed(key, buildsOnDelete);
                     crdtRecord = record;
                 }
                 else
@@ -918,6 +922,8 @@ internal sealed partial class BPlusLeafGrain
                     // Every per-key apply landed before the batched append.
                     var crdtOffsets = await AppendManyRoutedAsync(writer, walEntries, routing);
                     MarkLiveAppendApplied(walEntries, crdtOffsets);
+                    foreach (var record in walEntries)
+                        NoteDeleteNamed(record.Key, record.BuildsOnDelete);
                 }
                 catch (WalStampBelowFloorException refusal) when (AbsorbClockFloorRefusalAndRethrow(refusal))
                 {

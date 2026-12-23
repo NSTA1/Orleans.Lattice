@@ -561,5 +561,14 @@ public readonly record struct WalRecord
     [Id(33)]
     [Newtonsoft.Json.JsonProperty]
     internal DeleteScope? DeleteScope { get; init; }
+
+    /// <summary>
+    /// The stamp of the delete a CRDT change was made on top of (issue #7021): what the row held
+    /// below that stamp was gone when the change was added. <see langword="null"/> when the key had
+    /// not been deleted since its last logged change, and from an older build. An older decoder skips it.
+    /// </summary>
+    [Id(34)]
+    [Newtonsoft.Json.JsonProperty]
+    internal HybridLogicalClock? BuildsOnDelete { get; init; }
 }
 

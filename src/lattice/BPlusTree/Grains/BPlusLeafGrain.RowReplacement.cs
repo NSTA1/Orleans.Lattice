@@ -44,6 +44,7 @@ internal sealed partial class BPlusLeafGrain
         // would go on from it (issue #6985).
         _pendingCheckpointOffsetsByPartition = null;
 
+        _deletesUnderRows = null;
         _pendingTx = null;
         _pendingTxDeltas = null;
         _pendingTxBatches = null;

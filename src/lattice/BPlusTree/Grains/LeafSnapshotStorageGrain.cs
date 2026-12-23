@@ -955,7 +955,21 @@ internal sealed class LeafSnapshotStorageGrain(
             SnapshotBytes = 0L,
             SnapshotOffsetsByPartition = mergedOffsets,
             UnappliedReplayRecords = MergeUnappliedReplayRecords(existing, incoming),
+            // An entry too many changes nothing, so both sides' are kept.
+            DeletesUnderRows = MergeDeletesUnderRows(existing.DeletesUnderRows, incoming.DeletesUnderRows),
         };
+    }
+
+    private static Dictionary<string, HybridLogicalClock>? MergeDeletesUnderRows(
+        Dictionary<string, HybridLogicalClock>? stored, Dictionary<string, HybridLogicalClock>? offered)
+    {
+        if (stored is null || offered is null)
+            return stored ?? offered;
+
+        var merged = new Dictionary<string, HybridLogicalClock>(stored);
+        foreach (var (key, delete) in offered)
+            merged[key] = merged.TryGetValue(key, out var other) && other > delete ? other : delete;
+        return merged;
     }
 
     /// <summary>
