@@ -46,34 +46,38 @@ Other(s) == IF s = s1 THEN s2 ELSE s1
 \*
 \* StrayV is an older value that an earlier build left on a shard that does not own
 \* the key. EmptyV is what a fallback value that forgets the delete stores: a live row
-\* with no content, where the batch's delete should be. ReapedS stands for the reaped
-\* tombstone of the saga's delete, Reaped for that of the later one.
+\* with no content, where the batch's delete should be. ReapedO, ReapedS and Reaped
+\* stand for the reaped tombstones of a delete before the saga, of the saga's and of
+\* the later one.
 Absent == 0
-ReapedS == 1
-Reaped == 2
-StrayV == 3
-InitV == 4
-EmptyV == 5
-SagaD == 6
-SagaV == 7
-LaterV == 8
-DelV == 9
+ReapedO == 1
+ReapedS == 2
+Reaped == 3
+StrayV == 4
+InitV == 5
+EmptyV == 6
+SagaD == 7
+SagaV == 8
+LaterV == 9
+DelV == 10
 Live == {StrayV, InitV, EmptyV, SagaV, LaterV}
-Gone == {Absent, ReapedS, Reaped}
+Gone == {Absent, ReapedO, ReapedS, Reaped}
 \* The fold's reconciliation tombstone over a live version v, stamped just above
 \* it (TreeShardConsolidationGrain.JustAbove): it reads as deleted, beats the
 \* version it covers, and loses to any later write. It ranks as the delete whose
 \* tombstone the donor reaped, r.
 ReconOf(v, r) == 10 * r + v
-Recons == {ReconOf(v, r) : v \in Live \cup {SagaD}, r \in {2, 4}}
+Recons == {ReconOf(v, r) : v \in Live \cup {SagaD}, r \in {2, 3, 5}}
+Tombs == {SagaD, DelV} \cup Recons
 Vals == Live \cup Gone \cup {SagaD, DelV} \cup Recons
 
 Rank(v) == CASE v \in Recons -> v \div 10
              [] v \in {Absent, StrayV} -> 0
              [] v \in {InitV, EmptyV} -> 1
-             [] v \in {SagaV, SagaD, ReapedS} -> 2
-             [] v = LaterV -> 3
-             [] v \in {DelV, Reaped} -> 4
+             [] v = ReapedO -> 2
+             [] v \in {SagaV, SagaD, ReapedS} -> 3
+             [] v = LaterV -> 4
+             [] v \in {DelV, Reaped} -> 5
 BaseStamp(v) == CASE v \in Gone -> 0
                   [] v = StrayV -> 5
                   [] v = InitV -> 10
@@ -117,6 +121,7 @@ VARIABLES
     sg,         \* saga phase
     prepped,    \* keys the saga has dispatched
     told,       \* shards the terminal broadcast has visited
+    plan,       \* the shards the saga tells, and the keys it sends each shard a value for
     dec,        \* the registry's recorded decision for the saga
     dels,       \* the keys the saga deletes; it sets the others
     opDone,     \* the later write or delete of a key has happened
@@ -125,12 +130,12 @@ VARIABLES
     vis         \* ghost: vis[k] is the highest rank a fresh reader has been served for k
 
 vars == <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone,
-          cancels, sg, prepped, told, dec, dels, opDone, young, ackOn, vis>>
+          cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn, vis>>
 
 \* Every variable but the ghost vis, which the step relation sets alongside each
 \* action (see VisStep).
 svars == <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone,
-           cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+           cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 -----------------------------------------------------------------------------
 (* Derived state                                                           *)
@@ -166,24 +171,33 @@ ValueAt(s, k) == ValueAtRow(s, k, row[s][k])
 Serves(m, k) == ~Refused(MapOf(m, k), k)
 ReadVia(m, k) == Rank(ValueAt(MapOf(m, k), k))
 
-\* The frozen donor still holds k, as a row or as a prepared bucket.
-DonorHolds(k) == row[src][k] \notin Gone \/ pend[src][k] # "none"
+\* The frozen donor holds k not at all, because compaction has reaped its tombstone, or as
+\* a tombstone no newer than the survivor's row. A fold leaves such a tombstone where a row
+\* it covers was older than the delete it stands for. A prepare on the donor protects only a
+\* row that may be the batch's own value: one whose tombstone would not be below the prepare.
+DonorDeleted(k) ==
+    /\ mk = "fold"
+    /\ pend[src][k] # "none" => Stamp(row[dst][k]) + 1 < Stamp(SagaOf(k))
+    /\ \/ row[src][k] \in Gone
+       \/ row[src][k] \in Tombs /\ Stamp(row[src][k]) <= Stamp(row[dst][k])
 
-\* A fold's reconciliation (TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync):
-\* every live row of a moving key on the survivor, sealed or not, whose key the donor no
-\* longer holds, is tombstoned just above its stamp. A sealed one is from before a split
-\* (#5130); one that is not sealed was left there by a saga's fallback values (#6991).
-\* Production also asks whether the row is old enough; the module has no clock (see the
-\* deliberate gaps in RefinementFold.md).
-\* A tombstone of the saga stays, and from then on stands for the newer delete too, whose
-\* own tombstone the donor reaped: the key reads as deleted either way.
-Reconciled(k, r) ==
-    IF mk = "fold" /\ ~DonorHolds(k) /\ (r \in Live \/ (r = SagaD /\ Rank(row[src][k]) = 4))
-    THEN ReconOf(r, IF row[src][k] = ReapedS THEN 2 ELSE 4)
-    ELSE r
+OldRows == IF sg = "done" THEN Live ELSE Live \ {SagaV, EmptyV}
 
-\* k's row at the destination once the final drain and the reconciliation ran.
-Drained(k) == Reconciled(k, LWW(row[dst][k], row[src][k]))
+\* k's row at the destination once the final drain and the reconciliation ran
+\* (TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync): every live row of a
+\* moving key on the survivor, sealed or not, whose key the donor has deleted is tombstoned
+\* just above its stamp. A sealed one is from before a split (#5130); one that is not sealed
+\* was left there by a saga's fallback values (#6991). The row must be old, that is no value
+\* of a saga that is not over yet: the donor may have lost its prepare of that value. The
+\* module has no clock (see the deliberate gaps in RefinementFold.md).
+\* A tombstone of the saga stays, and from then on stands for the newer delete too: the key
+\* reads as deleted either way.
+Drained(k) ==
+    LET r == row[dst][k]
+        d == Rank(row[src][k])
+    IN IF DonorDeleted(k) /\ (r \in OldRows \/ (r = SagaD /\ d = 5))
+       THEN ReconOf(r, IF d \in {2, 3} THEN d ELSE 5)
+       ELSE LWW(r, row[src][k])
 
 \* What a fresh reader gets. A read the frozen source refuses is retried once
 \* the map has moved, so the reader sees the destination after the final drain.
@@ -221,6 +235,10 @@ FallbackKeys(s) ==
                   \/ k \in sealed[Owner(k)]
                   \/ (mp # "idle" /\ s = dst /\ k \in mv)}
 
+\* A shard that is sent k's value names the shard k's slot goes to, if it is frozen for a
+\* migration or has given the slot away (#6991). The saga sends the value there.
+Names(s, k) == IF Frozen(s, k) THEN {dst} ELSE IF k \in sealed[s] THEN {Other(s)} ELSE {}
+
 \* The fallback value of k: the batch's value, or a tombstone if the batch deletes k.
 Fallback(k) == SagaOf(k)
 
@@ -231,33 +249,43 @@ Fallback(k) == SagaOf(k)
 TermRow(s, k, lost) ==
     IF dec = "aborted" THEN row[s][k]
     ELSE IF pend[s][k] # "none" /\ k \notin lost /\ ~term[s] THEN LWW(row[s][k], SagaOf(k))
-    ELSE IF k \in FallbackKeys(s) THEN LWW(row[s][k], Fallback(k))
+    ELSE IF k \in plan.val[s] /\ ~retired[s] THEN LWW(row[s][k], Fallback(k))
     ELSE row[s][k]
 
 \* The shards in which a scan finds k as a live row. It visits every shard in the
-\* map, and leaves out a row whose slot the shard has sealed or does not own.
+\* map, and a shard leaves out only the slots it has sealed or is frozen for, not a row
+\* of a slot it never owned.
 ScanFinds(k) ==
     {s \in Shards : /\ InMap(s)
                     /\ ~Refused(s, k)
-                    /\ Owner(k) = s
                     /\ ValueAt(s, k) \in Live}
+
+\* The shards whose row of k the scan can return. It takes the owner's row if the owner
+\* has a live one (ScanOwnership.PickOwnerRow). Otherwise it takes whichever it met first.
+ScanTakes(k) == IF Owner(k) \in ScanFinds(k) THEN {Owner(k)} ELSE ScanFinds(k)
 
 -----------------------------------------------------------------------------
 MapWith(slots) == [k \in Slots |-> IF k \in slots THEN s2 ELSE s1]
 
-\* Either nothing has happened yet, or the split has finished and an earlier build
-\* has left an older value of k1 on the split's new shard, which never owned it.
+\* A behaviour starts in one of three ways. 0: nothing has happened yet. 1: the split has
+\* finished, and an earlier build has left an older value of k1 on the split's new shard,
+\* which never owned it. 2: k1's slot went from s1 to a third shard and was folded onto s2,
+\* which had such an older value. k1 had been deleted by then, so that fold covered the old
+\* value with a tombstone. It is older than the row that s1 still has behind its seal.
 Init ==
     /\ \E left \in 0..MaxLeft :
-          LET given == IF left = 1 THEN {k2, other} ELSE {}
+          LET given == IF left = 1 THEN {k2, other} ELSE IF left = 2 THEN {k1, other} ELSE {}
           IN /\ rmap = MapWith(given)
+             /\ ackOn = [k \in Keys |-> IF left = 2 /\ k = k1 THEN 2 ELSE Rank(InitV)]
+             /\ vis = [k \in Keys |-> IF left = 2 /\ k = k1 THEN 2 ELSE Rank(InitV)]
              /\ cmap = MapWith(given)
              /\ published = {MapWith({}), MapWith(given)}
              /\ row = [s \in Shards |-> [k \in Keys |->
-                          IF s = s1 \/ k \in given THEN InitV
+                          IF left = 2 /\ s = s2 THEN IF k = k1 THEN ReconOf(StrayV, 2) ELSE Absent
+                          ELSE IF s = s1 \/ k \in given THEN InitV
                           ELSE IF left = 1 THEN StrayV ELSE Absent]]
              /\ sealed = [s \in Shards |-> IF s = s1 THEN given ELSE {}]
-             /\ mdone = IF left = 1 THEN {"split"} ELSE {}
+             /\ mdone = IF left # 0 THEN {"split"} ELSE {}
     /\ ck = "logical"
     /\ pend = [s \in Shards |-> [k \in Keys |-> "none"]]
     /\ term = [s \in Shards |-> FALSE]
@@ -271,12 +299,11 @@ Init ==
     /\ sg = "idle"
     /\ prepped = {}
     /\ told = {}
+    /\ plan = [to |-> {}, val |-> [s \in Shards |-> {}]]
     /\ dec = "none"
     /\ dels \in SUBSET Keys
     /\ opDone = FALSE
     /\ young = FALSE
-    /\ ackOn = [k \in Keys |-> Rank(InitV)]
-    /\ vis = [k \in Keys |-> Rank(InitV)]
 
 -----------------------------------------------------------------------------
 (* Migrations. The split (TreeShardSplitGrain) and the fold                *)
@@ -295,7 +322,7 @@ SplitBegin ==
     /\ src' = s1
     /\ dst' = s2
     /\ ck' = "logical"
-    /\ UNCHANGED <<rmap, cmap, published, row, pend, term, sealed, retired, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, published, row, pend, term, sealed, retired, mdone, cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 FoldBegin ==
     /\ mp = "idle"
@@ -316,7 +343,7 @@ FoldBegin ==
     /\ \E key \in Rows :
           /\ key = "logical"
           /\ ck' = key
-    /\ UNCHANGED <<rmap, cmap, published, row, pend, term, sealed, retired, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, published, row, pend, term, sealed, retired, mdone, cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 \* The retroactive sweep of a prepare that predates the window: a decided saga
 \* is resolved at the destination by applying the saga's terminal there
@@ -324,10 +351,11 @@ FoldBegin ==
 \* it and gives the moving keys the saga's value, deletes included, for a commit; an undecided one is replayed through the
 \* destination's write gate, so a destination that refuses the slot fails the
 \* sweep, which the coordinator re-runs on its next pass. A fold's survivor can
-\* hold the saga's other buckets; a split's fresh destination never does.
+\* hold the saga's other buckets; a split's fresh destination never does. A prepare that a
+\* newer row of the source supersedes is left out (#6206).
 MigSweep ==
     /\ mp = "shadow"
-    /\ LET found == {k \in mv \cap Keys : pend[src][k] # "none"}
+    /\ LET found == {k \in mv \cap Keys : pend[src][k] # "none" /\ Stamp(row[src][k]) <= Stamp(SagaOf(k))}
        IN IF found = {}
           THEN UNCHANGED <<row, pend, term>>
           ELSE IF RegistryView \in {"committed", "aborted"}
@@ -343,13 +371,13 @@ MigSweep ==
                                    IF k \in found THEN pend[src][k] ELSE pend[dst][k]]]
                     /\ UNCHANGED <<row, term>>
     /\ mp' = "swept"
-    /\ UNCHANGED <<rmap, cmap, ck, published, sealed, retired, mk, src, dst, mv, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, sealed, retired, mk, src, dst, mv, mdone, cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 \* Seal the source's leaves and enter Reject: the source refuses the moving slots.
 MigFreeze ==
     /\ mp = "swept"
     /\ mp' = "frozen"
-    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mk, src, dst, mv, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mk, src, dst, mv, mdone, cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 \* A map once the migration has moved its slots.
 Moved(m) == [k \in Slots |-> IF k \in mv THEN dst ELSE m[k]]
@@ -375,7 +403,7 @@ MigCommit ==
     /\ cmap' = Moved(cmap)
     /\ published' = IF ck = "logical" THEN published \cup {Moved(rmap)} ELSE published
     /\ mp' = "flipped"
-    /\ UNCHANGED <<ck, pend, term, retired, mk, src, dst, mv, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<ck, pend, term, retired, mk, src, dst, mv, mdone, cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 \* A fold's swap runs again if the answer to its map change was lost. Clients may write
 \* to the survivor by then, so this time only its sealed rows are looked at (#6991).
@@ -386,7 +414,7 @@ SwapAgain ==
                   IF k \notin mv THEN row[dst][k]
                   ELSE IF k \in sealed[dst] THEN Drained(k)
                   ELSE LWW(row[dst][k], row[src][k])]]
-    /\ UNCHANGED <<rmap, cmap, ck, published, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 \* The migration finishes: the source records the slot in its permanent seal.
 \* A fold then retires its donor, releasing its storage, unless a prepared
@@ -394,14 +422,17 @@ SwapAgain ==
 MigFinish ==
     /\ mp = "flipped"
     /\ LET release == mk = "fold" /\ \A k \in Keys : pend[src][k] = "none"
-       IN /\ row' = IF release THEN [row EXCEPT ![src] = [k \in Keys |-> Absent]] ELSE row
+       IN /\ row' = [s \in Shards |-> [k \in Keys |->
+                     IF s = dst /\ k \in mv THEN LWW(row[dst][k], row[src][k])
+                     ELSE IF s = src /\ release THEN Absent
+                     ELSE row[s][k]]]
           /\ retired' = IF mk = "fold" THEN [retired EXCEPT ![src] = TRUE] ELSE retired
     /\ sealed' = [sealed EXCEPT ![src] = @ \cup mv]
     /\ mv' = {}
     /\ mdone' = mdone \cup {mk}
     /\ mp' = "idle"
     /\ mk' = "none"
-    /\ UNCHANGED <<rmap, cmap, ck, published, pend, term, src, dst, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, pend, term, src, dst, cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 \* A fold cancelled before its freeze: the donor's window closes and the fold
 \* may start again. The survivor keeps whatever it was given, behind its seal
@@ -415,7 +446,7 @@ FoldCancel ==
     /\ mk' = "none"
     /\ sealed' = [sealed EXCEPT ![dst] = @ \cup mv]
     /\ mv' = {}
-    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, retired, src, dst, mdone, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, retired, src, dst, mdone, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 -----------------------------------------------------------------------------
 (* The atomic-write saga (AtomicWriteGrain), setting or deleting k1 and k2. *)
@@ -423,7 +454,7 @@ FoldCancel ==
 SagaStart ==
     /\ sg = "idle"
     /\ sg' = "exec"
-    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 \* One key's prepared write, dispatched through a router holding map m.
 SagaPrepare(k, m) ==
@@ -436,14 +467,14 @@ SagaPrepare(k, m) ==
           /\ pend' = [x \in Shards |-> [j \in Keys |->
                          IF j = k /\ x \in Landing(s, k) THEN "pending" ELSE pend[x][j]]]
     /\ prepped' = prepped \cup {k}
-    /\ UNCHANGED <<rmap, cmap, ck, published, row, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, told, dec, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, row, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, told, plan, dec, dels, opDone, young, ackOn>>
 
 SagaDecide ==
     /\ sg = "exec"
     /\ prepped = Keys
     /\ dec' = "committed"
     /\ sg' = "decided"
-    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, prepped, told, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, prepped, told, plan, dels, opDone, young, ackOn>>
 
 \* The saga records an abort: a prepare failed past its retries, or the caller
 \* went away.
@@ -451,14 +482,28 @@ SagaAbort ==
     /\ sg = "exec"
     /\ dec' = "aborted"
     /\ sg' = "decided"
-    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, prepped, told, dels, opDone, young, ackOn>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, prepped, told, plan, dels, opDone, young, ackOn>>
+
+\* The saga works out once which shards it tells and which values each of them gets. It
+\* looks again only for a shard that has been given a prepare since.
+SagaAnnounce ==
+    /\ sg = "decided"
+    /\ plan.to \subseteq told
+    /\ plan.to = {} \/ \E s \in Shards \ told, k \in Keys : pend[s][k] # "none"
+    /\ plan' = [to |-> plan.to \cup TermTargets,
+                val |-> [s \in Shards |-> plan.val[s] \cup
+                            IF dec = "committed" THEN FallbackKeys(s) ELSE {}]]
+    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
 
 \* One shard of the terminal broadcast. Any of its buckets may be gone by then: the
 \* leaf that took the prepare divided, or a receiving leaf restarted (#6990).
 SagaTerminal(s) ==
     /\ sg = "decided"
-    /\ s \in TermTargets \ told
-    /\ told' = told \cup {s}
+    /\ s \in plan.to \ told
+    /\ LET sent(x) == {k \in plan.val[s] : x \in Names(s, k)} \ plan.val[x]
+       IN /\ told' = (told \cup {s}) \ {x \in Shards : sent(x) # {}}
+          /\ plan' = [to |-> plan.to \cup {x \in Shards : sent(x) # {}},
+                      val |-> [x \in Shards |-> plan.val[x] \cup sent(x)]]
     /\ \E lost \in SUBSET {k \in Keys : pend[s][k] # "none"} :
           row' = [row EXCEPT ![s] = [k \in Keys |-> TermRow(s, k, lost)]]
     /\ pend' = [pend EXCEPT ![s] = [k \in Keys |-> "none"]]
@@ -469,11 +514,13 @@ SagaTerminal(s) ==
 \* saga's caller is acknowledged.
 SagaComplete ==
     /\ sg = "decided"
-    /\ TermTargets \subseteq told
+    /\ plan.to # {}
+    /\ plan.to \subseteq told
+    /\ \A s \in Shards, k \in Keys : pend[s][k] # "none" => s \in told
     /\ sg' = "done"
     /\ ackOn' = IF dec = "committed" THEN [k \in Keys |-> Max(ackOn[k], Rank(SagaV))] ELSE ackOn
     /\ young' = FALSE
-    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, prepped, told, dec, dels, opDone>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, prepped, told, plan, dec, dels, opDone>>
 
 -----------------------------------------------------------------------------
 (* Environment                                                              *)
@@ -494,7 +541,7 @@ LaterOp(m, k, v) ==
     /\ ackOn' = [ackOn EXCEPT ![k] = Max(@, Rank(v))]
     /\ opDone' = TRUE
     /\ young' = (v = DelV /\ sg = "decided")
-    /\ UNCHANGED <<rmap, cmap, ck, published, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, told, dec, dels>>
+    /\ UNCHANGED <<rmap, cmap, ck, published, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, told, plan, dec, dels>>
 
 \* Tombstone compaction (TombstoneCompactionGrain) reaps a tombstone once its
 \* grace period has passed, on whichever shard holds it. A key whose saga bucket
@@ -513,8 +560,10 @@ Compact(s, k) ==
     /\ pend[s][k] = "none"
     /\ ~young
     /\ row[s][k] = SagaD => sg = "done"
-    /\ row' = [row EXCEPT ![s][k] = IF Rank(@) = 2 THEN ReapedS ELSE Reaped]
-    /\ UNCHANGED <<rmap, cmap, ck, published, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
+    /\ row' = [row EXCEPT ![s][k] = CASE Rank(@) = 2 -> ReapedO
+                                         [] Rank(@) = 3 -> ReapedS
+                                         [] OTHER -> Reaped]
+    /\ UNCHANGED <<rmap, cmap, ck, published, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, told, plan, dec, dels, opDone, young, ackOn>>
 
 \* Nothing is in flight.
 Quiescent ==
@@ -539,6 +588,7 @@ Next ==
     \/ \E k \in Keys, m \in published : SagaPrepare(k, m)
     \/ SagaDecide
     \/ SagaAbort
+    \/ SagaAnnounce
     \/ \E s \in Shards : SagaTerminal(s)
     \/ SagaComplete
     \/ \E m \in published, k \in Keys, v \in {LaterV, DelV} : LaterOp(m, k, v)
@@ -562,7 +612,7 @@ Spec ==
     /\ WF_svars(MigSweep) /\ WF_svars(MigFreeze) /\ WF_svars(MigCommit) /\ WF_svars(MigFinish)
     /\ WF_svars(\E k \in Keys : SagaPrepare(k, rmap))
     /\ WF_svars(SagaDecide) /\ WF_svars(RollBack)
-    /\ WF_svars(\E s \in Shards : SagaTerminal(s)) /\ WF_svars(SagaComplete)
+    /\ WF_svars(SagaAnnounce) /\ WF_svars(\E s \in Shards : SagaTerminal(s)) /\ WF_svars(SagaComplete)
 
 -----------------------------------------------------------------------------
 (* Properties                                                               *)
@@ -587,12 +637,13 @@ TypeOK ==
     /\ sg \in {"idle", "exec", "decided", "done"}
     /\ prepped \subseteq Keys
     /\ told \subseteq Shards
+    /\ plan \in [to : SUBSET Shards, val : [Shards -> SUBSET Keys]]
     /\ dec \in {"none", "committed", "aborted"}
     /\ dels \subseteq Keys
     /\ opDone \in BOOLEAN
     /\ young \in BOOLEAN
-    /\ ackOn \in [Keys -> 0..4]
-    /\ vis \in [Keys -> 0..4]
+    /\ ackOn \in [Keys -> 0..5]
+    /\ vis \in [Keys -> 0..5]
 
 \* Every map any router may hold, fresh or stale, either is refused for a key or
 \* reaches that key's one owner.
@@ -619,14 +670,19 @@ AtomicOnOwner ==
 OwnerMonotonic ==
     \A k \in Keys : OwnerValue(k) >= vis[k]
 
-\* A scan shows no value older than one already acknowledged, and no deleted key. It
-\* merges the rows it finds by stamp, so the newest one counts. A scan that meets a
-\* frozen owner is refused and retried.
+\* A scan shows no value older than one already acknowledged, and no deleted key, with
+\* two exceptions. Both are for a key whose owner has no live row, that is a deleted one.
+\* A row that an earlier build left on a shard that does not own the key shows. And while a
+\* fold copies, its survivor may show what a commit sent it for a key that was deleted just
+\* before the fold opened: the copy brings the tombstone (#7002). A scan that meets a frozen
+\* owner is refused and retried.
 ScanShowsNoOldValue ==
     \A k \in Keys : ~Frozen(Owner(k), k) =>
-        \A s \in ScanFinds(k) :
-            (\A x \in ScanFinds(k) : Stamp(ValueAt(x, k)) <= Stamp(ValueAt(s, k)))
-                => Rank(ValueAt(s, k)) >= ackOn[k]
+        \A s \in ScanTakes(k) :
+            \/ Rank(ValueAt(s, k)) >= ackOn[k]
+            \/ /\ Owner(k) \notin ScanFinds(k)
+               /\ \/ ValueAt(s, k) = StrayV
+                  \/ ValueAt(s, k) = SagaV /\ s = dst /\ k \in mv /\ mp \in {"shadow", "swept"}
 
 \* No shard keeps a live row, outside its seal, of a key it neither owns nor is being
 \* given, but for one an earlier build left.

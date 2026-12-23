@@ -1,0 +1,16 @@
+# Pairs with AtomicOnOwner. A fold's survivor can hold the saga's other buckets; applying
+# the terminal there must drain them all. Here the sweep gives the moved key its value only,
+# yet records the terminal as applied and drops the survivor's own bucket. That key shows its
+# old value beside the batch's until the commit brings the values.
+MODULE: AtomicOnOwnerFoldSweepDrainsOnlyMovedKey
+TARGET: AtomicOnOwner
+CLASS: Invariant
+SUMMARY: the decided sweep records the terminal as applied at the survivor but drains only the moved key's bucket, so the batch reads torn until its values arrive
+PERTURBS: MigSweep
+
+--- FIND
+                                       IF k \in found \/ (pend[dst][k] # "none" /\ ~term[dst])
+--- REPLACE
+\* MUTATION: only the moved key is drained.
+                                       IF k \in found
+--- END

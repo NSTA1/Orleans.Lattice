@@ -53,7 +53,7 @@ and what clients write after it while the slot moves twice
 | [`ShardOwnershipCutover.manifest.json`](ShardOwnershipCutover.manifest.json) | Its manifest. |
 | [`mutations-cutover/`](mutations-cutover/) | Its mutation catalogue. |
 | [`RefinementCutover.md`](RefinementCutover.md) | Its refinement note. |
-| [`ShardOwnershipFold.tla`](ShardOwnershipFold.tla) | Fold: a slot a split moved away and a shard fold moves back, onto a survivor that still holds the slot sealed and still holds its old rows, with the fold's sweep, reclaim, cancel and retirement, the registry row its coordinator is keyed by, a saga that sets or deletes, a later write or delete, and tombstone compaction. Also a fold the other way, and the rows a batch leaves on a shard that owns none of its keys. |
+| [`ShardOwnershipFold.tla`](ShardOwnershipFold.tla) | Fold: a slot a split moved away and a shard fold moves back, onto a survivor that still holds the slot sealed and still holds its old rows, with the fold's sweep, reclaim, cancel and retirement, the registry row its coordinator is keyed by, a saga that sets or deletes, a later write or delete, and tombstone compaction. Also a fold the other way, and the rows a batch leaves on a shard that owns none of its keys, across one fold or the second of two. |
 | [`ShardOwnershipFold.cfg`](ShardOwnershipFold.cfg) | Its TLC model. |
 | [`ShardOwnershipFold.manifest.json`](ShardOwnershipFold.manifest.json) | Its manifest. |
 | [`mutations-fold/`](mutations-fold/) | Its mutation catalogue. |
@@ -314,7 +314,7 @@ them with their issues.
 | `MigrationCompletes` | liveness | fold | A split or a fold that opened its window finishes. |
 | `SeededInMap` | invariant | reuse | No shard outside the registration's map holds a root: a routed call a re-created tree's shard refuses seeds nothing (#6903). |
 | `NoOldValue` | invariant | range delete | What the owner shows is the newest client write, never an older value. |
-| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. |
+| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. The fold module allows two exceptions, both for a deleted key: a row that an older build left on a shard that does not own it, and a value that a commit sent to the survivor while a fold is copying (#7002). |
 | `WriteKept` | invariant | range delete | An acknowledged write is there, unless the range delete may have come after it. |
 | `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan. |
 | `CountedOnce` | invariant | range delete | A key nobody else touched is counted once, if no migration but an unfinished split touches its slot meanwhile (#6984). |
@@ -399,7 +399,7 @@ standing mutation. The refinement notes record which are fixed.
 | #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
 | #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
 | #6990 | A key that an atomic batch deleted came back as an empty row when its leaf had lost the prepare (found by reading, outside this area, whose batches then only set keys; fixed) | `NoKeyLostFoldFallbackForgetsDelete`, `AtomicOnOwnerFoldSweepForgetsDeletes` |
-| #6991 | An atomic batch left rows on a shard that owned none of its keys. Scans showed them, and a later fold onto that shard made them the keys' values (found by reading, outside this area, which then assumed that a shard stores only what it owns; fixed, but a scan can show a row an older build left until a fold removes it) | `NoStrayRowsFoldWholeBatchToNonOwner`, `ScanShowsNoOldValueFoldScanTakesEveryRow`, `ScanShowsNoOldValueFoldBatchLeavesStrays`, `NoKeyLostFoldCleansOnlySealedRows` |
+| #6991 | An atomic batch left rows on a shard that owned none of its keys. Scans showed them, and a later fold onto that shard made them the keys' values (found by reading, outside this area, which then assumed that a shard stores only what it owns; fixed, but a scan can show a row an older build left until a fold removes it) | `NoStrayRowsFoldWholeBatchToNonOwner`, `ScanShowsNoOldValueFoldBatchLeavesStrays`, `NoKeyLostFoldCleansOnlySealedRows`, `NoKeyLostFoldSecondMergeKeepsNewerRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
 
 #4445 (a late forwarded orphan read past the terminal) was fixed elsewhere
 (#4461); its mutation is `NoResurrectionLatePrepareActivationMemory`, and the
@@ -437,7 +437,7 @@ ShardOwnership:          100,666 distinct states, depth 26, clean, 1 min 32 s
 ShardOwnershipRetention: 142,980 distinct states, depth 24, clean, 1 min 18 s
 ShardOwnershipCrdt:        1,573 distinct states, depth 11, clean, 2 s
 ShardOwnershipCutover:     2,088 distinct states, depth 15, clean, 1 s
-ShardOwnershipFold:      164,466 distinct states, clean, 49 s
+ShardOwnershipFold:      403,217 distinct states, clean, 131 s (in CI)
 ShardOwnershipReuse:         151 distinct states, depth 7, clean, 1 s
 ```
 
@@ -457,6 +457,6 @@ TLC's own state counts.
 | `ShardOwnershipRetention` | 7 | 4 | 27 | 36 | 36 | 142,980 |
 | `ShardOwnershipCrdt` | 2 | 0 | 10 | 10 | 10 | 1,573 |
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
-| `ShardOwnershipFold` | 8 | 3 | 17 | 28 | 26 | 164,466 |
+| `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
 | `ShardOwnershipRangeDelete` | 6 | 1 | 17 | 24 | 22 | 438,629 |

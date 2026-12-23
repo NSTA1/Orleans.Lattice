@@ -35,7 +35,9 @@ compaction.
 It also models what an atomic batch leaves on a shard that owns none of its keys
 (#6990, #6991). For that, the split may take only slots that hold neither key,
 the fold may run either way, the batch sets or deletes each key, and a behaviour
-may start with a row that an earlier build left on the split's new shard.
+may start with a row that an earlier build left on the split's new shard. It may
+also start between two folds in a row: a slot went from `s1` to a third shard and
+came back by way of `s2`, which had such a row.
 
 ## The clean-up's rules
 
@@ -89,16 +91,26 @@ reproduction stays as a standing regression check:
   `NoKeyLostFoldFallbackForgetsDelete` reproduces production before the fix.
 - **Who gets them, and what is left behind** (#6991). A shard gets fallback
   values only for keys it owns, or whose slots their owner is passing on to it:
-  `FallbackKeys`. A fold's reconciliation covers every live
-  row of the moving slots on the survivor, not only sealed ones: `Reconciled`. A
-  swap that runs again covers only sealed ones, because clients may write to the
-  survivor by then: `SwapAgain`. The module's scan leaves out a row whose shard
-  does not own it: `ScanFinds`. Production's does not (see the deliberate gaps).
-  `NoStrayRowsFoldWholeBatchToNonOwner`, `NoKeyLostFoldCleansOnlySealedRows`,
-  `ScanShowsNoOldValueFoldScanTakesEveryRow` and
+  `FallbackKeys`. A shard that is sent a value names the shard its slot goes to, and
+  the saga sends the value there too: `Names`. A fold's reconciliation covers every live
+  row of the moving slots on the survivor, not only sealed ones: `Drained`. The donor
+  counts as having deleted a key if it does not hold it, or holds it as a tombstone no
+  newer than the survivor's row: `DonorDeleted`. A prepare on the donor protects a row
+  only if that row may be the prepare's own value. A swap that runs again covers only
+  sealed rows, because clients may write to the survivor by then: `SwapAgain`.
+  `NoStrayRowsFoldWholeBatchToNonOwner`, `NoKeyLostFoldCleansOnlySealedRows` and
   `ScanShowsNoOldValueFoldBatchLeavesStrays` reproduce production before the fix.
+  `NoKeyLostFoldSecondMergeKeepsNewerRow` is a fix that looks only for keys the donor
+  does not hold at all: two folds in a row then bring a deleted key back.
+  `NoKeyLostFoldAnyPrepareProtectsTheOldRow` is production before the fix: a batch that
+  aborts brings the deleted key back.
   `NoKeyLostFoldRepeatedSwapCleansEveryRow` is a fix without the limit on the
   repeated swap.
+
+- **Which row a scan returns** (#4361). A scan visits every shard in the map, and a
+  shard leaves out only the slots it has sealed or is frozen for: `ScanFinds`. If the
+  key's owner has a live row, the scan takes that one: `ScanTakes`.
+  `ScanShowsNoOldValueFoldScanTakesAnyRow` reproduces production before the fix.
 
 ## Variable mapping
 
@@ -120,6 +132,7 @@ reproduction stays as a standing regression check:
 | `mdone` | The migrations that have committed | The coordinators' completed state. |
 | `cancels` | The environment's budget for cancelling a fold | Calls to `TreeShardConsolidationGrain.CancelAsync`. |
 | `sg`, `prepped`, `told`, `dec` | The saga's phase, dispatched keys, visited shards and decision | `AtomicWriteState.Phase`, its dispatched entries, the delivered-shard bookkeeping of `AtomicWriteGrain.BroadcastTerminalsAsync`, and the transaction registry's decision. |
+| `plan` | The shards the terminal goes to, and the keys whose values each of them gets | The target set and the value lists that `AtomicWriteGrain.BroadcastTerminalsAsync` works out before it sends. |
 | `dels` | The keys the batch deletes; it sets the others | `AtomicWriteState.EntryDeletes`. |
 | `opDone` | The later write or delete of a key has happened | A routed `SetAsync` or `DeleteAsync` of the key. |
 | `young` | The delete landed while the saga was deciding and the saga has not completed | Not a production variable: the model's statement that the grace period outlasts a saga's broadcast (see the deliberate gaps). |
@@ -133,7 +146,7 @@ reproduction stays as a standing regression check:
 | `FoldBegin` | A fold opens the donor's window: the split's destination back onto its source, or the source onto the destination | `TreeShardConsolidationGrain.StartAsync` into `TreeShardConsolidationGrain.InitiateConsolidationStateAsync`, which opens the donor's shadow-write window. The coordinator is keyed by the logical tree (`ShardHealingOrchestratorGrain.ConsolidationGrain`, as `TreeReshardGrain` keys its folds), and one keyed by an alias target's own id is refused before the window opens by `ShardMapCommitFence.IsAliasTargetAsync` (#6083). `ShardConsolidationPlanner.TryPlanNext` retires the shard with fewer slots, so either may be the donor. **Environment action:** the fold may begin once the split has committed. | Yes: `TreeShardConsolidationGrainTests.StartAsync_persists_intent_and_opens_the_donor_shadow_write_window`, `ShardConsolidationIntegrationTests.A_shard_split_away_and_then_folded_back_is_fully_readable_again`, `ShardHealingOrchestratorGrainTests.RunHealingPass_starts_an_aliased_tree_fold_on_the_coordinator_keyed_by_the_logical_tree` and `ShardHealingAliasedTreeIntegrationTests.A_fold_keyed_by_a_derived_alias_target_is_refused_before_it_starts`. |
 | `MigSweep` | The retroactive sweep of the source's prepares that predate the window | `TreeShardSplitGrain.RetroactiveSweepPreparedMutationsAsync` for a split and `TreeShardConsolidationGrain.RetroactiveSweepPreparedMutationsAsync` for a fold (#5125): an undecided prepare is replayed through the destination's write gate, so a sealed survivor that has not admitted the fold refuses it and the sweep is re-run on the next pass; a decided one has its terminal applied at the destination through `ShardRootGrain.AppendTxTerminalAsync`, which drains every bucket the destination holds for the saga. The terminal carries the moving keys' values, and says which of them the batch deletes (`PreparedBucketSweep`). | Yes: `PreparedBucketSweepOriginalStampTests.A_committed_delete_is_named_at_its_stamp_and_a_committed_value_is_not`, `TreeShardConsolidationGrainTests.Initiate_replays_a_prepare_already_on_the_donor_onto_the_survivor_before_the_drain`, `TreeShardConsolidationGrainTests.Initiate_stays_in_BeginShadowWrite_when_the_prepared_sweep_fails`, `TreeShardSplitGrainTests.RetroactiveSweep_replays_prepare_when_saga_in_flight` and `ShardConsolidationIntegrationTests.A_saga_prepared_on_the_donor_before_a_fold_opens_stays_atomically_visible_after_the_swap`. |
 | `MigFreeze` | The source refuses the moved slot | Both `TreeShardSplitGrain.SwapAsync` and `TreeShardConsolidationGrain.SwapAsync` call `ShardRootGrain.SealMovedSlotsAndEnterRejectAsync`: it awaits `ShardRootGrain.MarkLeavesMovedAwayAsync` before `ShardRootGrain.EnterRejectPhaseAsync`, with the same leaf seals and Reject write. The final drain still precedes map publication; only the inter-call scheduling gap is removed. | Yes: `TreeShardSplitGrainTests.Swap_enters_reject_phase_before_setting_shard_map` and `TreeShardConsolidationGrainTests.Swap_freezes_the_donor_before_the_routing_map_flips`. |
-| `MigCommit` | The final drain, then for a fold the reconciliation and the reclaim, then the map moves | `TreeShardConsolidationGrain.SwapAsync`: `TreeShardConsolidationGrain.NoteFoldAsync`, before the freeze, so that a survivor's leaf which restarts before the map moves replays the rows it was given (#6978; the model has no leaf restarts); `TreeShardConsolidationGrain.DrainToEndAtomicallyAsync`, a migration import that `BPlusLeafGrain.MergeIntoStateAsync` resolves by last-writer-wins even over a row in a slot the survivor still holds sealed (#5130); with that drain `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`, which tombstones each live survivor row whose key the donor does not hold as a live row, nor as a prepare whose value the row can be (a tombstone newer than the row is brought over instead), at `TreeShardConsolidationGrain.JustAbove` its stamp: a sealed row (#5130), and a row in no sealed slot that a batch of an older build left there (#6991; the module's `StrayV`). Except a row that the survivor wrote itself before the seal, either goes only if it is old enough that the donor can have reaped the delete; then `ShardRootGrain.ReclaimSlotsAsync`; then `TreeShardConsolidationGrain.RestoreRowsWrittenAfterARangeDeleteAsync`, which merges each donor row newer than a tombstone that a range delete left on the survivor inside the fold, because the import guard refuses it (#6976; the model has no range deletes); then the registry's fenced slot diff, onto the row of the tree id the coordinator is keyed by, which `LatticeRegistryGrain.ReassignSlotsAsync` refuses for a copy its owner aliases (#6083), and which it mirrors onto the copy's own row in the same turn (#6089). A split's is `TreeShardSplitGrain.SwapAsync`'s final drain and slot reassignment. | Yes: `ShardConsolidationIntegrationTests.A_deleted_key_stays_deleted_when_its_shard_merges_into_one_that_holds_a_stray_copy`, `TreeShardConsolidationGrainTests.Swap_drains_after_the_freeze_so_the_survivor_copy_is_authoritative`, `TreeShardConsolidationGrainTests.Swap_reclaims_on_the_survivor_after_the_final_drain_and_before_the_flip`, `TreeShardConsolidationGrainTests.Swap_tombstones_a_sealed_survivor_row_the_donor_no_longer_holds_before_reclaiming`, `TreeShardConsolidationGrainTests.Swap_leaves_a_sealed_survivor_row_alone_when_the_donor_holds_a_prepared_bucket_for_it`, `TreeShardConsolidationGrainTests.Swap_tombstones_an_unsealed_survivor_row_the_donor_does_not_hold`, `TreeShardConsolidationGrainTests.Swap_leaves_a_row_alone_that_is_too_young_for_its_delete_to_be_reaped`, `TreeShardConsolidationGrainTests.Swap_tombstones_a_row_newer_than_the_donors_tombstone_unless_it_may_be_a_fresh_commit`, `ShardConsolidationIntegrationTests.A_deleted_key_stays_deleted_when_the_second_of_two_merges_meets_a_newer_old_copy`, `TreeShardConsolidationGrainTests.Swap_gives_the_survivor_back_only_rows_newer_than_its_own_tombstones`, `FoldRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_fold_survives_the_fold`, `MigrationTargetReactivationIntegrationTests.Acknowledged_keys_survive_a_reactivation_of_their_new_owner_before_the_flip`, `BPlusLeafGrainTests.MergeMany_migration_import_supersedes_an_older_row_in_a_sealed_slot`, `BPlusLeafGrainTests.MergeMany_migration_import_does_not_regress_a_sealed_row_with_a_newer_stamp`, `ShardConsolidationIntegrationTests.A_key_updated_after_a_split_keeps_its_new_value_when_the_slot_folds_back`, `TreeShardSplitGrainTests.Swap_runs_final_drain_after_reject_and_before_shard_map_flip`, `LatticeRegistryGrainTests.ReassignSlotsAsync_fenced_refuses_a_derived_copy_its_owner_aliases`, `LatticeRegistryGrainTests.ReassignSlotsAsync_fenced_mirrors_the_diff_onto_the_derived_copy_the_logical_row_aliases`, `ShardHealingAliasedTreeIntegrationTests.Healing_an_aliased_tree_commits_each_fold_onto_the_logical_routing_map` and `ShardHealingAliasedTreeIntegrationTests.Healing_an_aliased_tree_keeps_the_copy_routing_map_in_line`. |
+| `MigCommit` | The final drain, then for a fold the reconciliation and the reclaim, then the map moves | `TreeShardConsolidationGrain.SwapAsync`: `TreeShardConsolidationGrain.NoteFoldAsync`, before the freeze, so that a survivor's leaf which restarts before the map moves replays the rows it was given (#6978; the model has no leaf restarts); `TreeShardConsolidationGrain.DrainToEndAtomicallyAsync`, a migration import that `BPlusLeafGrain.MergeIntoStateAsync` resolves by last-writer-wins even over a row in a slot the survivor still holds sealed (#5130); with that drain `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`, which tombstones each live survivor row whose key the donor does not hold as a live row, nor as a prepare whose value the row can be (a tombstone newer than the row is brought over instead), at `TreeShardConsolidationGrain.JustAbove` its stamp: a sealed row (#5130), and a row in no sealed slot that a batch of an older build left there (#6991; the module's `StrayV`). Except a row that the survivor wrote itself before the seal, either goes only if it is old enough that the donor can have reaped the delete; then `ShardRootGrain.ReclaimSlotsAsync`; then `TreeShardConsolidationGrain.RestoreRowsWrittenAfterARangeDeleteAsync`, which merges each donor row newer than a tombstone that a range delete left on the survivor inside the fold, because the import guard refuses it (#6976; the model has no range deletes); then the registry's fenced slot diff, onto the row of the tree id the coordinator is keyed by, which `LatticeRegistryGrain.ReassignSlotsAsync` refuses for a copy its owner aliases (#6083), and which it mirrors onto the copy's own row in the same turn (#6089). A split's is `TreeShardSplitGrain.SwapAsync`'s final drain and slot reassignment. | Yes: `ShardConsolidationIntegrationTests.A_deleted_key_stays_deleted_when_the_second_of_two_merges_meets_a_newer_old_copy`, `TreeShardConsolidationGrainTests.Swap_tombstones_a_row_newer_than_the_donors_tombstone_unless_it_may_be_a_fresh_commit`, `TreeShardConsolidationGrainTests.Swap_tombstones_a_row_older_than_the_donors_prepare`, `ShardConsolidationIntegrationTests.A_deleted_key_stays_deleted_when_its_shard_merges_into_one_that_holds_a_stray_copy`, `TreeShardConsolidationGrainTests.Swap_drains_after_the_freeze_so_the_survivor_copy_is_authoritative`, `TreeShardConsolidationGrainTests.Swap_reclaims_on_the_survivor_after_the_final_drain_and_before_the_flip`, `TreeShardConsolidationGrainTests.Swap_tombstones_a_sealed_survivor_row_the_donor_no_longer_holds_before_reclaiming`, `TreeShardConsolidationGrainTests.Swap_leaves_a_sealed_survivor_row_alone_when_the_donor_holds_a_prepared_bucket_for_it`, `TreeShardConsolidationGrainTests.Swap_tombstones_an_unsealed_survivor_row_the_donor_does_not_hold`, `TreeShardConsolidationGrainTests.Swap_leaves_a_row_alone_that_is_too_young_for_its_delete_to_be_reaped`, `TreeShardConsolidationGrainTests.Swap_tombstones_a_row_newer_than_the_donors_tombstone_unless_it_may_be_a_fresh_commit`, `ShardConsolidationIntegrationTests.A_deleted_key_stays_deleted_when_the_second_of_two_merges_meets_a_newer_old_copy`, `TreeShardConsolidationGrainTests.Swap_gives_the_survivor_back_only_rows_newer_than_its_own_tombstones`, `FoldRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_fold_survives_the_fold`, `MigrationTargetReactivationIntegrationTests.Acknowledged_keys_survive_a_reactivation_of_their_new_owner_before_the_flip`, `BPlusLeafGrainTests.MergeMany_migration_import_supersedes_an_older_row_in_a_sealed_slot`, `BPlusLeafGrainTests.MergeMany_migration_import_does_not_regress_a_sealed_row_with_a_newer_stamp`, `ShardConsolidationIntegrationTests.A_key_updated_after_a_split_keeps_its_new_value_when_the_slot_folds_back`, `TreeShardSplitGrainTests.Swap_runs_final_drain_after_reject_and_before_shard_map_flip`, `LatticeRegistryGrainTests.ReassignSlotsAsync_fenced_refuses_a_derived_copy_its_owner_aliases`, `LatticeRegistryGrainTests.ReassignSlotsAsync_fenced_mirrors_the_diff_onto_the_derived_copy_the_logical_row_aliases`, `ShardHealingAliasedTreeIntegrationTests.Healing_an_aliased_tree_commits_each_fold_onto_the_logical_routing_map` and `ShardHealingAliasedTreeIntegrationTests.Healing_an_aliased_tree_keeps_the_copy_routing_map_in_line`. |
 | `SwapAgain` | A fold's swap runs again after the map has changed, because the coordinator did not get the answer | `TreeShardConsolidationGrain.SwapAsync` from the start. The comparison of unsealed rows is over by then: `TreeShardConsolidationState.CompareUnsealedRows` was cleared in the write that ended the last copy. **Environment action:** the answer may be lost. | Yes: `TreeShardConsolidationGrainTests.A_repeated_swap_leaves_a_row_alone_that_a_client_may_have_written`. |
 | `MigFinish` | The source records the slot in its permanent seal; a fold retires its donor | For a split, `TreeShardSplitGrain.FinaliseAsync` promoting the moved slots into the source's seal; for a fold, `TreeShardConsolidationGrain.FinaliseAsync`, which drains once more and retires the donor through `TreeShardConsolidationGrain.RetireDonorAsync`, keeping its storage while anything still needs it. | Yes: `ShardRootGrainSplitTests.CompleteSplitAsync_promotes_moved_slots_into_MovedAwaySlots`, `TreeShardConsolidationGrainTests.Finalise_retires_the_donor_and_clears_the_coordinator` and `ShardConsolidationIntegrationTests.A_fold_releases_the_donor_storage_only_after_the_survivor_has_absorbed_it`. |
 | `FoldCancel` | A fold is cancelled before its freeze | `TreeShardConsolidationGrain.CancelAsync`, which abandons a fold that has not reached its swap and restores the donor, and leaves one past it to finish. It first seals the folding slots on the survivor, which keeps the rows already copied (`TreeShardConsolidationGrain.SealLeftoversOnSurvivorAsync`, #6981). **Environment action:** an operator's call, so neither fair nor bounded by the fold. | Yes: `TreeShardConsolidationGrainTests.Cancel_during_drain_abandons_the_fold_and_restores_the_donor` and `TreeShardConsolidationGrainTests.Cancel_past_the_swap_still_lets_the_fold_run_to_completion`. |
@@ -141,7 +154,8 @@ reproduction stays as a standing regression check:
 | `SagaPrepare(k, m)` | One key's prepared write through a router holding map `m` | A routed prepare refused at a shard that froze or sealed the slot (`ShardRootGrain.ThrowIfRejectedForKey`), retried by the router; in a window, forwarded to the destination through its write gate, so a sealed survivor that has not admitted the fold refuses it too. **Over-approximation:** one key per step. | Yes: `ShardRootGrainSplitTests.SetAsync_throws_StaleShardRouting_for_key_in_MovedAwaySlots_after_complete` and `LatticeGrainTests.SetAsync_absorbs_repeated_StaleShardRoutingException_throws`. |
 | `SagaDecide` | The commit decision is recorded | `AtomicWriteGrain` recording the decision in the transaction registry once every entry is prepared. | Yes: `AtomicWriteGrainTests.ExecuteAsync_stays_bound_across_a_move_only_when_its_bound_copy_mirrors_into_the_new_copy`. |
 | `SagaAbort` | The abort decision is recorded | `AtomicWriteGrain.BroadcastTerminalsAsync` with an abort after a failed execute phase. **Environment action:** unguarded through the execute phase and not fair. | Yes: `CompensationContinuousReaderTests.Compensation_broadcasts_TxAbort_to_every_touched_shard`. |
-| `SagaTerminal(s)` | One shard of the terminal broadcast | `AtomicWriteGrain.MarkOneShardAsync` into `ShardRootGrain.AppendTxTerminalAsync`; the leaf applies it through `MigrationTerminalCore.DecideBucketAction`, and stores the fallback value of a key it holds no bucket for: a tombstone for a key the batch deletes (#6990). The targets are the keys' owners, the shards that hold a bucket, and every shard one of those has given slots to or is giving them to (`TerminalFanOutResolver`, `ShardRootGrain.GetSplitForwardTargetsAsync`). A shard is sent values only for keys it owns, or whose slots their owner is passing on to it (`SplitForwardClosure.ReceiversOf`, #6991). It answers which of those slots it is moving or has moved, and the saga sends their values on (`AtomicWriteGrain.SendMovedValuesAsync`). **Over-approximation:** any bucket may be gone when the terminal arrives, because its leaf divided or restarted. | Yes: `AtomicWriteBackstopOriginalStampIntegrationTests.An_atomic_delete_survives_a_division_of_its_leaf_before_the_commit`, `AtomicWriteGrainTests.A_shard_that_owns_no_key_of_the_batch_is_sent_only_what_it_is_about_to_own`, `AtomicWriteBackstopOriginalStampIntegrationTests.A_commit_that_reaches_a_shard_after_it_was_merged_away_still_delivers_its_values`, `AtomicWriteGrainTests.A_value_is_sent_on_once_to_the_shard_its_slot_went_to`, `ShardRootGrainShadowForwardTests.AppendTxTerminalAsync_addressed_to_the_fenced_copy_directly_is_applied_and_forwarded` and `CompensationContinuousReaderTests.Successful_saga_broadcasts_TxCommit_to_every_touched_shard`. |
+| `SagaAnnounce` | The saga works out which shards it tells, and which values each gets | `AtomicWriteGrain.BroadcastTerminalsAsync` before it sends: the targets are the keys' owners, the shards that hold a bucket, and every shard one of those has given slots to or is giving them to (`TerminalFanOutResolver`, `ShardRootGrain.GetSplitForwardTargetsAsync`). A shard is sent values only for keys it owns, or whose slots their owner is passing on to it (`SplitForwardClosure.ReceiversOf`, #6991). The step runs again only for a shard that was given a prepare in the meantime. | Yes: `AtomicWriteGrainTests.A_shard_that_owns_no_key_of_the_batch_is_sent_only_what_it_is_about_to_own`. |
+| `SagaTerminal(s)` | One shard of the terminal broadcast | `AtomicWriteGrain.MarkOneShardAsync` into `ShardRootGrain.AppendTxTerminalAsync`; the leaf applies it through `MigrationTerminalCore.DecideBucketAction`, and stores the fallback value of a key it holds no bucket for: a tombstone for a key the batch deletes (#6990). A retired shard stores no value. A shard that is sent values answers which of their slots it is moving or has moved, and the saga sends their values on (`AtomicWriteGrain.SendMovedValuesAsync`). **Over-approximation:** any bucket may be gone when the terminal arrives, because its leaf divided or restarted. | Yes: `AtomicWriteBackstopOriginalStampIntegrationTests.An_atomic_delete_survives_a_division_of_its_leaf_before_the_commit`, `AtomicWriteBackstopOriginalStampIntegrationTests.A_commit_that_reaches_a_shard_after_it_was_merged_away_still_delivers_its_values`, `AtomicWriteGrainTests.A_value_is_sent_on_once_to_the_shard_its_slot_went_to`, `ShardRootGrainShadowForwardTests.AppendTxTerminalAsync_addressed_to_the_fenced_copy_directly_is_applied_and_forwarded` and `CompensationContinuousReaderTests.Successful_saga_broadcasts_TxCommit_to_every_touched_shard`. |
 | `SagaComplete` | The broadcast finished; the caller is acknowledged | `AtomicWriteGrain.CompleteSagaAsync` after the broadcast reached every target. | Yes: `CompensationContinuousReaderTests.Successful_saga_broadcasts_TxCommit_to_every_touched_shard`. |
 | `LaterOp(m, k, v)` | A later write or delete of `k` through a router holding map `m` | A routed `SetAsync` or `DeleteAsync`, refused at a frozen or sealed shard. In a window a write is forwarded to the destination as a migration import, which no gate refuses; in a fold a plain delete forwards its tombstone the same way (`ShardRootGrain.ForwardLocalDeleteToShadowIfNeededAsync`), and so does a range delete (`ShardRootGrain.MirrorRangeDeleteToFoldSurvivorAsync`, #6981), which the module does not model: there only the final drain carries it. **Environment action:** any published map may carry it. | Yes: `ShardRootGrainSplitTests.SetAsync_throws_StaleShardRouting_for_key_in_MovedAwaySlots_after_complete`, `ShardConsolidationIntegrationTests.A_concurrent_writer_loses_no_write_across_a_fold` and `ShardConsolidationIntegrationTests.A_key_deleted_after_a_split_stays_deleted_when_the_slot_folds_back`. |
 | `Compact(s, k)` | Tombstone compaction reaps a tombstone past its grace period | `TombstoneCompactionGrain` driving `BPlusLeafGrain.CompactTombstonesAsync` on every leaf of every shard. **Environment action:** compaction may run on any shard between migrations; see the deliberate gaps for its guards. | Yes: `TombstoneCompactionGrainTests.ProcessNextShard_passes_configured_grace_period_to_leaves` and `ShardConsolidationIntegrationTests.A_key_deleted_and_reaped_after_a_split_stays_deleted_when_the_slot_folds_back`. |
@@ -156,7 +170,7 @@ reproduction stays as a standing regression check:
 | `NoResurrection` | No read through any map returns a version older than one acknowledged, including a deleted key. | Yes: `ShardConsolidationIntegrationTests.A_key_deleted_after_a_split_stays_deleted_when_the_slot_folds_back` and `ShardConsolidationIntegrationTests.Tombstones_and_expiring_entries_survive_a_fold`. |
 | `AtomicOnOwner` | A fresh reader sees a saga's batch on both keys or on neither across a fold. | Yes: `ShardConsolidationIntegrationTests.A_saga_prepared_on_the_donor_before_a_fold_opens_stays_atomically_visible_after_the_swap` and `ShardConsolidationIntegrationTests.A_saga_prepared_on_the_donor_after_a_fold_opens_stays_atomically_visible_after_the_swap`. |
 | `OwnerMonotonic` | A fresh reader's value for a key never moves backwards across a fold. | Yes: `ShardConsolidationIntegrationTests.A_concurrent_reader_observes_no_missing_key_at_any_instant_of_a_fold`. |
-| `ScanShowsNoOldValue` | A scan shows no value older than one acknowledged, and no deleted key, whatever other shards hold. | Yes: `AtomicWriteBackstopOriginalStampIntegrationTests.An_atomic_batch_on_a_split_source_leaves_no_row_on_the_shard_it_split_off`, for rows this build could leave; those an older build left are a deliberate gap. |
+| `ScanShowsNoOldValue` | A scan shows no value older than one acknowledged, and no deleted key. Two exceptions, both for a key that is deleted on its owner: a row that an older build left on a shard that does not own the key, until a fold makes that shard the owner; and, while a fold copies, a value that a commit sent to the survivor (#7002). | Yes: `AtomicWriteBackstopOriginalStampIntegrationTests.An_atomic_batch_on_a_split_source_leaves_no_row_on_the_shard_it_split_off`. |
 | `NoStrayRows` | A batch, a split and a fold leave no live row in view on a shard that neither owns its key nor is being given it. | Yes: `AtomicWriteBackstopOriginalStampIntegrationTests.An_atomic_batch_on_a_split_source_leaves_no_row_on_the_shard_it_split_off`. |
 | `MigrationCompletes` | A split or fold that opened its window finishes. | Yes: `TreeShardConsolidationGrainTests.RunConsolidationPass_drives_a_fold_from_start_to_completion` and `ShardConsolidationIntegrationTests.Repeated_consolidation_folds_an_over_split_tree_back_down`. |
 | `SagaCompletes` | A saga that started completes. | Yes: `CompensationContinuousReaderTests.Successful_saga_broadcasts_TxCommit_to_every_touched_shard`. |
@@ -175,8 +189,8 @@ under-approximations are stated so that they are not mistaken for coverage:
 
 - **One physical copy.** The resize, its undo and the registry's retention are
   the other modules'; a fold refuses while a resize holds migrations.
-- **Two shards, one split, one fold.** A second round trip adds no new way for
-  the survivor's old rows to meet the donor's.
+- **Two shards, one split, one fold.** A second fold in a row is covered by the
+  starting state after the first of two, not by running both.
 - **The drain imports the whole row.** Production's drains page through slots;
   for one key a page is the row.
 - **Stamps follow real time.** Every version's stamp is ordered as its write
@@ -207,13 +221,11 @@ under-approximations are stated so that they are not mistaken for coverage:
   module claims nothing about such a read (#6990).
   Production symbols: `BPlusLeafGrain.ApplyTxTerminalAsync`,
   `BPlusLeafGrain.IsForwardablePreparedValue`.
-- **Fallback values follow the map of the moment.** The module takes the owners
-  when the terminal arrives. The saga takes them once, before it sends, so a map
-  change in between reaches a shard with the keys it owned before. That shard names
-  the one that has them now, and the saga sends the values there before it is done.
-  If the slots still move after five rounds, the broadcast fails and the saga repeats
-  it under the same transaction and stamps, which the module does not have. A shard
-  of a build that predates #6991 does not name anyone. Pinned by
+- **How often a value is passed on.** The saga passes a value on for at most five rounds.
+  Then the broadcast fails, and the saga repeats it under the same transaction and stamps.
+  The module has no limit. A shard of a build that predates #6991 does not name anyone, and
+  the module has no such shard. With two migrations the loss of a value cannot be shown here:
+  `ShardOwnershipAdmission` shows it, with a third shard. Pinned by
   `AtomicWriteGrainTests.A_batch_whose_slot_keeps_moving_is_retried_with_the_same_stamps`.
   Production symbols: `AtomicWriteGrain.BroadcastTerminalsAsync`,
   `AtomicWriteGrain.SendMovedValuesAsync`.
@@ -224,8 +236,8 @@ under-approximations are stated so that they are not mistaken for coverage:
   module has the rule.
   Production symbols: `BPlusLeafGrain.MergeIntoStateAsync`,
   `BPlusLeafGrain.CollectBackstopOriginalStamps`.
-- **When the clean-up removes a row.** The module has no clock and treats "old enough"
-  as given: every row its clean-up meets is older than the delete it stands for.
+- **When the clean-up removes a row.** The module has no clock. Its clean-up spares a
+  row only if it is the value of a batch that is still open: `OldRows`.
   Production has to ask, because a young row can be a value that a batch has just
   committed on the survivor first, after the owner lost its prepare in an earlier
   migration. The complete rules are in the table "The clean-up's rules" above.
@@ -236,19 +248,29 @@ under-approximations are stated so that they are not mistaken for coverage:
   forwarded prepare that kept its original stamp. A forwarded prepare without that
   stamp (of a replicated batch, or sent by an older routing tier) would leave an
   unmarked row, so a sealed survivor must not accept one. #7001 names the rare cases
-  in which a batch still leaves an unmarked row there, and the clean-up errs. On a CRDT tree the mark does
-  not tell them apart. If the grace period is shorter than a batch takes to decide, the
+  in which a batch still leaves an unmarked row there, or a prepare protects a row that it
+  should not, and the clean-up errs. The module assumes those cases away: its clean-up knows
+  a batch's value, and its prepares carry their original stamp. **It is no proof for them.**
+  On a CRDT tree the mark does not tell a batch's row from the survivor's own. If the grace period is shorter than a batch takes to decide, the
   limit does not protect a value in a sealed slot. Pinned by
   `TreeShardConsolidationGrainTests.Swap_leaves_a_row_alone_that_is_too_young_for_its_delete_to_be_reaped`
   and `TreeShardConsolidationGrainTests.Swap_tombstones_a_row_older_than_the_donors_prepare`.
   Production symbols: `TreeShardConsolidationGrain.ReapCutoffTicks`,
   `TreeShardConsolidationGrain.TreeMarksCommittedCopies`,
   `TreeShardConsolidationGrain.MayBeValueOf`.
+- **A key deleted just before a fold opens.** A batch commits, one of its keys is
+  deleted, and a fold opens before the commit has reached the donor. The survivor stores the value it
+  is sent, and the tombstone is still on the donor alone. Until the fold has copied it, a scan
+  can show the key; reads by key are right. `ScanShowsNoOldValue` allows it. It is a known
+  limit of production, v10.6.0 included, by reading and not reproduced (#7002).
+  Production symbols: `ShardRootGrain.AppendTxTerminalAsync`,
+  `TreeShardConsolidationGrain.DrainToEndAtomicallyAsync`.
 - **Older builds.** A source shard on a build that predates #6991 does not report
   what it has given away, so the whole batch is sent as before and rows can be
-  left behind. They are the module's `StrayV`, and the next fold removes them. The
-  module hides them from scans. Production does not, because the check slowed every
-  scan: until that fold, a scan shows such a row once its key is deleted on the owner.
+  left behind. They are the module's `StrayV`, and the next fold removes them. Until
+  then a scan can show such a row, with its old value, once its key is deleted on the
+  owner; reads by key are right. `ScanShowsNoOldValue` allows exactly that. A check in
+  the scan was tried and taken out again, because it slowed every scan (#6991).
   Production symbols: `ShardRootGrain.GetSplitForwardSlotsAsync`.
 - **A sealed survivor refuses a prepare in the window.** In the module, a saga's
   prepare of a folding slot, forwarded to a survivor that still holds the slot
@@ -257,8 +279,8 @@ under-approximations are stated so that they are not mistaken for coverage:
   prepare without its original stamp, as of a replicated batch, and while the
   donor, the survivor or the coordinator runs v10.6.0 or earlier. Otherwise the
   survivor takes the prepares of the one fold it has admitted
-  (`ShardRootGrain.AdmitFoldAsync`, #6987), which the module does not model. If
-  the fold moves two of the saga's keys, each can wait for the other, until the
+  (`ShardRootGrain.AdmitFoldAsync`, #6987), which `ShardOwnershipAdmission`
+  models and this module does not. If the fold moves two of the saga's keys, each can wait for the other, until the
   saga gives its prepares up and rolls back: the module's `RollBack`. That is a loss of availability, not of safety (#6987), and
   `MigrationCompletes` and `SagaCompletes` hold under it.
   Production symbols: `ShardRootGrain.ThrowIfRejectedForKey`,

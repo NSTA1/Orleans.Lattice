@@ -1,9 +1,9 @@
-# Regression check for #6991, both halves together: no row is left over when the
-# behaviour starts, and the batch itself puts one there.
+# Regression check for #6991. No row is left over when the behaviour starts. The batch
+# itself puts one there, and the scan shows it once the key is deleted on its owner.
 MODULE: ScanShowsNoOldValueFoldBatchLeavesStrays
 TARGET: ScanShowsNoOldValue
 CLASS: Invariant
-SUMMARY: reproduces production before #6991 was fixed, whole: the batch leaves rows on a shard that owns none of its keys, and a scan shows them
+SUMMARY: reproduces production before #6991 was fixed: the batch leaves rows on a shard that owns none of its keys, and a scan shows them
 BOUNDS: MaxLeft = 0
 
 --- FIND
@@ -15,12 +15,4 @@ FallbackKeys(s) ==
 \* MUTATION: a shard that owns none of the keys gets them all.
 FallbackKeys(s) ==
     IF \E k \in Keys : Owner(k) = s THEN {k \in Keys : Owner(k) = s} ELSE Keys
---- END
-
---- FIND
-                    /\ Owner(k) = s
-                    /\ ValueAt(s, k) \in Live}
---- REPLACE
-\* MUTATION: the scan takes every row a shard shows it.
-                    /\ ValueAt(s, k) \in Live}
 --- END

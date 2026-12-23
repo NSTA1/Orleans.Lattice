@@ -1,0 +1,15 @@
+# Pairs with NoKeyLost. The saga tells its shards of the commit and sends none of them a
+# value. The owner's leaf has lost the prepare and has nothing to store.
+MODULE: NoKeyLostFoldSagaSendsNoValues
+TARGET: NoKeyLost
+CLASS: Invariant
+SUMMARY: the terminal carries no fallback values, so a prepare its leaf has lost is gone
+PERTURBS: SagaAnnounce
+
+--- FIND
+                val |-> [s \in Shards |-> plan.val[s] \cup
+                            IF dec = "committed" THEN FallbackKeys(s) ELSE {}]]
+--- REPLACE
+\* MUTATION: no shard gets a value.
+                val |-> plan.val]
+--- END
