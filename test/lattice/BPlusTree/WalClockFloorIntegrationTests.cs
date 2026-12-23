@@ -54,6 +54,26 @@ public sealed class WalClockFloorIntegrationTests
     }
 
     [Test]
+    public async Task A_counter_change_under_an_expired_key_is_refused_although_its_row_is_newer()
+    {
+        var tree = $"floor-idem-crdt-{Guid.NewGuid():N}";
+        var router = _fixture.Cluster.Client.GetGrain<ILattice>(tree);
+        await router.GCounter("k").IncrementAsync("other", 3);
+        var floor = await _fixture.RaiseFloorsAsync(tree);
+        var stale = new LatticeIdempotencyKey { Timestamp = Ago(TimeSpan.FromSeconds(30)) };
+        Assert.That(stale.Timestamp, Is.LessThan(floor), "precondition: the key is older than the floor");
+
+        LatticeIdempotencyKeyExpiredException? expired;
+        using (LatticeIdempotencyContext.With(stale))
+            expired = Assert.ThrowsAsync<LatticeIdempotencyKeyExpiredException>(async () => await router.GCounter("k").IncrementAsync("me", 5));
+
+        Assert.That(expired!.KeyTimestamp, Is.EqualTo(stale.Timestamp));
+        Assert.That(await router.GCounter("k").ValueAsync(), Is.EqualTo(3), "a refused change is not applied");
+        await router.GCounter("k").IncrementAsync("other", 1);
+        Assert.That(await router.GCounter("k").ValueAsync(), Is.EqualTo(4), "nor does a later one bring it along");
+    }
+
+    [Test]
     public async Task An_idempotency_key_retried_inside_the_floor_lag_commits_once()
     {
         var tree = $"floor-idem-fresh-{Guid.NewGuid():N}";

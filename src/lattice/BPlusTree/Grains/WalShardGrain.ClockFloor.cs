@@ -41,15 +41,22 @@ internal sealed partial class WalShardGrain
     }
 
     /// <summary>
+    /// The stamp of the idempotency key the append in this turn was made under, or
+    /// <see langword="null"/>. Read before the first await of an append.
+    /// </summary>
+    private static HybridLogicalClock? CallerKeyStamp() =>
+        LatticeFreshStampContext.IsActive ? LatticeHlcOverrideContext.Current : null;
+
+    /// <summary>
     /// Whether every entry from <paramref name="start"/> on is admitted by the
     /// floor in force. Called under <see cref="_stateGate"/>.
     /// </summary>
-    private bool IsBatchRemainderAdmitted(IReadOnlyList<WalRecord> entries, int start)
+    private bool IsBatchRemainderAdmitted(IReadOnlyList<WalRecord> entries, int start, HybridLogicalClock? keyStamp)
     {
         for (var j = start; j < entries.Count; j++)
         {
             var record = entries[j];
-            if (!WalClockFloorCore.IsAdmitted(in record, _floor, _localClusterId))
+            if (!WalClockFloorCore.IsAdmitted(in record, _floor, _localClusterId, keyStamp))
             {
                 return false;
             }
@@ -59,7 +66,7 @@ internal sealed partial class WalShardGrain
     }
 
     /// <summary>The stamp of the first entry from <paramref name="start"/> on that the floor in force refuses.</summary>
-    private HybridLogicalClock FirstRefusedStamp(IReadOnlyList<WalRecord> entries, int start)
+    private HybridLogicalClock FirstRefusedStamp(IReadOnlyList<WalRecord> entries, int start, HybridLogicalClock? keyStamp)
     {
         HybridLogicalClock floor;
         lock (_stateGate)
@@ -70,9 +77,9 @@ internal sealed partial class WalShardGrain
         for (var j = start; j < entries.Count; j++)
         {
             var record = entries[j];
-            if (!WalClockFloorCore.IsAdmitted(in record, floor, _localClusterId))
+            if (!WalClockFloorCore.IsAdmitted(in record, floor, _localClusterId, keyStamp))
             {
-                return record.Timestamp;
+                return WalClockFloorCore.AskedStamp(in record, keyStamp);
             }
         }
 

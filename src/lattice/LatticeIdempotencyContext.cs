@@ -27,9 +27,16 @@ namespace Orleans.Lattice;
 /// mechanism. The result is that retries of the same operation under
 /// the same key produce <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/> instances with
 /// identical <see cref="Orleans.Lattice.Primitives.LwwValue{T}.Timestamp"/> values - which the
-/// WAL-append HWM dedup, the LWW merge tie-break, and the
-/// <see cref="PnCounterAccessor"/> counter-side dedup guard collapse
-/// to a single observable mutation.
+/// WAL-append HWM dedup and the LWW merge tie-break collapse to a
+/// single observable mutation.
+/// </para>
+/// <para>
+/// A CRDT change is merged into its row. When the row is already stamped at
+/// or above the key, the change is stored with a fresh stamp above the row
+/// instead of the key's, so that it is not lost. A retry of the same change
+/// has no further effect, but a second call to an accessor method such as
+/// <c>IncrementAsync</c> of <see cref="PnCounterAccessor"/> is a new change,
+/// also under the same key.
 /// </para>
 /// <para>
 /// When the context is unset (the default), the leaf grain falls back

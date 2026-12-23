@@ -785,6 +785,7 @@ internal sealed partial class WalShardGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         EnsureInitialized();
         ThrowIfMoveFenced();
+        var keyStamp = CallerKeyStamp();
 
         // Phase A horizontal-scaling diagnostic: stamp the wall-clock
         // entry timestamp so we can attribute caller-visible append
@@ -901,7 +902,7 @@ internal sealed partial class WalShardGrain(
             {
                 fenced = true;
             }
-            else if (!WalClockFloorCore.IsAdmitted(in entry, _floor, _localClusterId))
+            else if (!WalClockFloorCore.IsAdmitted(in entry, _floor, _localClusterId, keyStamp))
             {
                 // Issue #4586: the floor check and the offset assignment are one
                 // atomic step under the gate, exactly as a floor publication
@@ -978,7 +979,7 @@ internal sealed partial class WalShardGrain(
         if (refusedBelow != HybridLogicalClock.Zero)
         {
             ReturnSegment(segment);
-            throw RefuseBelowFloor(entry.Timestamp, refusedBelow, 1);
+            throw RefuseBelowFloor(WalClockFloorCore.AskedStamp(in entry, keyStamp), refusedBelow, 1);
         }
         if (TShape.Stamped && fenceOutcome == WalAppendFenceOutcome.UnloadedGeneration && !generationLoadTried && !stamp.IsBulkSeed)
         {
@@ -1123,6 +1124,7 @@ internal sealed partial class WalShardGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         EnsureInitialized();
         ThrowIfMoveFenced();
+        var keyStamp = CallerKeyStamp();
 
         if (entries.Count == 0)
         {
@@ -1298,7 +1300,7 @@ internal sealed partial class WalShardGrain(
                     {
                         fenced = true;
                     }
-                    else if (_floor != admittedAgainst && !IsBatchRemainderAdmitted(entries, i))
+                    else if (_floor != admittedAgainst && !IsBatchRemainderAdmitted(entries, i, keyStamp))
                     {
                         // Issue #4586: the remainder of the batch is checked against
                         // the floor in force when its next offset is assigned, and
@@ -1459,7 +1461,7 @@ internal sealed partial class WalShardGrain(
                     {
                         ReturnSegment(segments[j]);
                     }
-                    throw RefuseBelowFloor(FirstRefusedStamp(entries, i), refusedBelow, count - i);
+                    throw RefuseBelowFloor(FirstRefusedStamp(entries, i, keyStamp), refusedBelow, count - i);
                 }
                 if (kickFlush)
                 {

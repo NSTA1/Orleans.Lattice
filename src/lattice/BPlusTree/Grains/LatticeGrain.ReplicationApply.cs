@@ -625,7 +625,9 @@ internal sealed partial class LatticeGrain
         // wrapped in the source-cluster ambient scopes so the receiver
         // stamps the origin id, vector-clock frontier, and HLC verbatim
         // (LatticeHlcOverrideContext makes AdvanceClockOrOverride re-stamp
-        // the source HLC instead of advancing the local clock). Items are
+        // the source HLC instead of advancing the local clock), except on a
+        // row that is not older, where the leaf raises the stamp above the
+        // row so that the folded state is kept. Items are
         // folded in arrival order; CRDT commutativity makes the converged
         // state independent of that order, and same-key deltas compose
         // because each fold reads the prior post-fold state back out.

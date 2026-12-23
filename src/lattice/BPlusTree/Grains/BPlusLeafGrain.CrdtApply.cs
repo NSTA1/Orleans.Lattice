@@ -341,7 +341,8 @@ internal sealed partial class BPlusLeafGrain
         // fold time. Identity (deltaBytes itself) when no versioning is active.
         var foldDelta = StripDeltaForFold(deltaBytes);
         var typedDelta = shape.DeserializeDelta(foldDelta);
-        var hasExistingRow = Cache.TryPeekRow(key, out var existing, out var existingDeferred)
+        var hasRow = Cache.TryPeekRow(key, out var existing, out var existingDeferred);
+        var hasExistingRow = hasRow
             && !existing.IsTombstone
             && (existingDeferred || existing.Value is { Length: > 0 });
 
@@ -391,6 +392,16 @@ internal sealed partial class BPlusLeafGrain
         // Version[ReplicaId] advance for the cache filter, same shape
         // as CommitSetAsync.
         var stamp = AdvanceClockOrOverride();
+        if (hasRow && existing.Timestamp >= stamp)
+        {
+            // The stamp is a peer's, an idempotency key's, or this leaf's clock runs behind
+            // the one that wrote the row. The folded state holds the row's content and the
+            // change, so it must win over the row, here and when the record is replayed. At
+            // its own stamp it would lose and the change with it.
+            stamp = state.State.Clock = HybridLogicalClock.Tick(
+                HybridLogicalClock.Merge(state.State.Clock, existing.Timestamp));
+        }
+
         PublishVersionAdvance(stamp);
 
         // step 3 (path select) - the post-merge full-state re-serialisation is
@@ -468,15 +479,9 @@ internal sealed partial class BPlusLeafGrain
             // the shadow consistent with the row.
             StoreEntry(key, postMergeEntry);
 
-            // Expiry-join correction. StoreEntry LWW-merges by HLC, so when an
-            // existing row dominates the new stamp (the receive path can fold a
-            // delta whose source HLC is <= the local row's) the merged row
-            // keeps the existing (smaller) expiry, discarding the max-join
-            // result. The typed shadow re-stored below preserves the folded
-            // *value* regardless of who won the HLC merge, so the expiry must
-            // be forced to match, keeping the max-absolute-ticks join intact.
-            // A no-op when the merged row already carries resolvedExpiry (the
-            // common monotonic-HLC case).
+            // StoreEntry LWW-merges by HLC, and the stamp above is always newer than
+            // the row's, so the merged row is this one with its resolved expiry. This
+            // only guards that the max-absolute-ticks join stays intact.
             ForceEntryExpiry(key, resolvedExpiry);
             Cache.StoreTyped(key, typedState);
         }

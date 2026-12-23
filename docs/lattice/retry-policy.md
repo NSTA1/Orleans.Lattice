@@ -82,7 +82,9 @@ activation. Both leave the tree blocked and preserve bounded cooldowns.
 - `Timestamp` - a `HybridLogicalClock` that pins the logical write time.
   Every retry under the same key re-stamps this exact HLC on the leaf,
   so LWW resolution treats the retry as a tie and the stored timestamp
-  does not advance.
+  does not advance. A CRDT change is the exception: when the row is already
+  stamped at or above the key, the change is stored with a fresh stamp above
+  the row. It is merged into the row, so it must not lose to it.
 
 The authoring cluster identity is **not** part of the key. Origin is
 infrastructure-resolved provenance, owned by the silo via
@@ -246,6 +248,12 @@ Two storage paths participate:
   rather than ticking its local HLC. A retry under the same key stamps
   the same HLC, so the receiver's LWW resolution treats the retry as a
   tie and the stored value does not advance.
+- **Leaf CRDT changes.** A change made under a key is merged into the row.
+  If the row's stamp is not below the key's, for example because another
+  writer was faster or an earlier change used the same key, the leaf gives
+  the change a fresh stamp above the row. Sending the same delta again
+  changes nothing, because every CRDT type absorbs a delta it already holds.
+  An expired key is still refused.
 - **PnCounter accessor.** `PnCounterAccessor.IncrementAsync` /
   `DecrementAsync` perform a single read plus one delta apply rather than
   a read-modify-write CAS loop - the leaf grain is the single writer
