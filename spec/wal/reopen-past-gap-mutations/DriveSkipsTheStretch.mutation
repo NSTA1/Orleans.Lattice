@@ -1,0 +1,16 @@
+# Pairs with LandedRecordServed. An append that lands in the gap later is not applied until the log
+# grows past the stretch.
+MODULE: DriveSkipsTheStretch
+TARGET: LandedRecordServed
+CLASS: Temporal
+SUMMARY: a drive does not go back over what the leaf read when it opened
+PERTURBS: Drive
+
+--- FIND
+    /\ rp < ReadableEnd - 1
+
+--- REPLACE
+    /\ rp < ReadableEnd - 1
+    /\ cutHigh < ReadableEnd - 1 \* MUTATION: the stretch is taken for read
+
+--- END

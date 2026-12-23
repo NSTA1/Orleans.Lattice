@@ -1,0 +1,13 @@
+# Pairs with OpenLeafServesPromised. This is #6979: an append in flight, of any leaf, hides an
+# acknowledged write above it, and the restarted leaf answers without it.
+MODULE: OpensAtTheReadableEnd
+TARGET: OpenLeafServesPromised
+CLASS: Invariant
+SUMMARY: the leaf opens once it has replayed to the readable end
+PERTURBS: ReplayBelowGap
+
+--- FIND
+phase' = IF cutHigh >= cutEnd THEN "past" ELSE "open"
+--- REPLACE
+phase' = "open" \* MUTATION: what is stored beyond the gap is not read
+--- END

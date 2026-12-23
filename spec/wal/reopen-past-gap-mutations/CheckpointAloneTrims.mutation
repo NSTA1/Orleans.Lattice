@@ -1,0 +1,14 @@
+# Pairs with PromisedRecoverable. No snapshot holds what is trimmed.
+MODULE: CheckpointAloneTrims
+TARGET: PromisedRecoverable
+CLASS: Invariant
+SUMMARY: the log is trimmed to the checkpoint alone
+PERTURBS: Trim
+
+--- FIND
+    /\ Min({cp, snap.cov}) + 1 > tail
+    /\ tail' = Min({cp, snap.cov}) + 1
+--- REPLACE
+    /\ cp + 1 > tail
+    /\ tail' = cp + 1
+--- END

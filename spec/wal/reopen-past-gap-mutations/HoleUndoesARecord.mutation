@@ -1,0 +1,12 @@
+# Pairs with TypeOK. It shows that the state of an offset is checked against its domain.
+MODULE: HoleUndoesARecord
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a settled hole leaves the offset in a state no step knows
+PERTURBS: SettleHole
+
+--- FIND
+![o] = "hole"]
+--- REPLACE
+![o] = "gone"]
+--- END

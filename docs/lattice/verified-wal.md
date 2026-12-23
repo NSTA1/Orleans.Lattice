@@ -226,6 +226,9 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   same bound as `WalHandOffFence`, over the shard's marker and the fence's own row read one
   after the other, with a shard that joins meanwhile and a fence taken over by an older
   build;
+- `WalReopenPastGap.tla`, a leaf that opens while an earlier append of its log partition is
+  still open (#6979): it serves every acknowledged write above that append without waiting
+  for it, and counts none of what it read there as read;
 - `WalRoutingFloor.tla`, the routing floor of the same advance: a tree's purge
   raising every shard root's routing floor before it retires their rows, the floor
   checked where a generation is claimed, a straddling write's seam retry that never

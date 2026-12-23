@@ -1,0 +1,12 @@
+# Pairs with TypeOK. It shows that the checkpoint is checked against its domain.
+MODULE: CheckpointPassesTheReadPosition
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the stored checkpoint lies past every offset
+PERTURBS: PersistCheckpoint
+
+--- FIND
+    /\ cp' = rp
+--- REPLACE
+    /\ cp' = MaxOff
+--- END
