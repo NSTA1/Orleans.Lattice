@@ -29,8 +29,9 @@ public sealed partial class AzureTableWalStorageProvider
     /// Claims <c>[startOffset, endOffsetInclusive]</c> on the overlap
     /// guard of <paramref name="activity"/> after proving it overlaps no batch
     /// written or in motion at a different start offset. Throws
-    /// <see cref="InvalidOperationException"/> on overlap with a written
-    /// batch that is not this instance's own reclaimable failed batch. The
+    /// <see cref="InvalidOperationException"/> on overlap with a committed
+    /// batch, and a retryable <see cref="TimeoutException"/> on overlap with
+    /// one that has no manifest row. The
     /// claim is held only when the method returns normally, and returns the
     /// commit fence generation it was made under (issue #5810).
     /// <para>
@@ -40,10 +41,11 @@ public sealed partial class AzureTableWalStorageProvider
     /// and the writer has since resynced and reissued the offsets. The claim
     /// waits for that call to release and then claims again, bounded only by
     /// <paramref name="cancellationToken"/> - the caller's own deadline - so
-    /// no wait is added beyond it. If the abandoned batch then proves to be a
-    /// recorded failed batch of this instance with no manifest row, its rows
-    /// are reclaimed and the claim proceeds; if it committed, the overlap is
-    /// real and is thrown (issue #6677).
+    /// no wait is added beyond it. If the abandoned batch then has rows but no
+    /// manifest row, the append is refused and nothing is deleted: the shard's
+    /// resync commits those rows or moves TAIL past them, and the retry gets a
+    /// free offset (issues #6677, #7017). If it committed, the overlap is real
+    /// and is thrown.
     /// </para>
     /// </summary>
     private async Task<long> ClaimOverlapFreeAsync(
@@ -87,21 +89,21 @@ public sealed partial class AzureTableWalStorageProvider
 
         try
         {
-            while (true)
+            var writtenStart = await FindOverlappingWrittenBatchAsync(
+                table, treeId, shardIndex, startOffset, endOffsetInclusive, cancellationToken).ConfigureAwait(false);
+            if (writtenStart < 0L)
             {
-                var writtenStart = await FindOverlappingWrittenBatchAsync(
-                    table, treeId, shardIndex, startOffset, endOffsetInclusive, cancellationToken).ConfigureAwait(false);
-                if (writtenStart < 0L)
-                {
-                    return generation;
-                }
-
-                if (!await TryReclaimRecordedFailedBatchAsync(
-                        table, treeId, shardIndex, writtenStart, -1L, cancellationToken).ConfigureAwait(false))
-                {
-                    throw CreateOverlapException(treeId, shardIndex, startOffset, endOffsetInclusive, writtenStart, inMotion: false);
-                }
+                return generation;
             }
+
+            var overlap = CreateOverlapException(treeId, shardIndex, startOffset, endOffsetInclusive, writtenStart, inMotion: false);
+            throw await TryReadEntityAsync(table, manifestPartitionKey, BuildManifestRowKey(writtenStart), cancellationToken)
+                .ConfigureAwait(false) is null
+                ? new TimeoutException(
+                    $"{overlap.Message} That batch is not committed, so nothing was written. The shard resyncs from "
+                    + "storage, which decides its outcome; the write may be retried (issue #6689).",
+                    overlap)
+                : overlap;
         }
         catch
         {

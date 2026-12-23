@@ -35,7 +35,7 @@ The table is split by behaviour, not by public .NET type:
 | Commit metadata | Records that a batch is committed and the inclusive offset range it covers. Reads enumerate committed metadata in offset order before fetching entry rows. |
 | Tail metadata | Stores the highest committed offset for a shard. Highest-offset recovery is a point read rather than a scan over all entries. |
 | Trim watermark | Records the highest offset a trim has covered for a shard, so a reader can tell a trimmed range from a hole. It is written durably before a trim deletes any entry and never lowered. |
-| Recovery markers or discoverable batch state | Lets reconciliation find interrupted appends after a crash and either complete the contiguous prefix or remove non-contiguous leftovers. |
+| Recovery markers or discoverable batch state | Lets reconciliation find interrupted appends after a crash and complete those above the tail or remove leftovers the tail has passed. |
 
 Tree ids are encoded for Azure Table key safety. The table is created on first use. Use a non-default `TableName` when multiple deployments share one storage account.
 
@@ -66,11 +66,11 @@ By default an append returns only after its own completion is stored, so a confi
 
 ### Acknowledged writes lost under pipelining (issue #7016)
 
-With `PipelinePhaseTwoCommits = true` a batch is confirmed before its own completion lands. If the completion then does not land, the batch has entry rows but no commit metadata, so no reader returns it. Recovery rolls such a batch forward only when it starts directly above the stored tail. It is deleted, without an error to its caller, when:
+With `PipelinePhaseTwoCommits = true` a batch is confirmed before its own completion lands. If the completion then does not land, the batch has entry rows but no commit metadata, so no reader returns it. Recovery rolls such a batch forward only while it starts above the stored tail. It is deleted, without an error to its caller, when:
 
 - its completion fails and the next append on the shard moves the tail past it;
-- a batch below it never stored its entry rows, because that write failed or because the silo stopped;
-- another silo has taken the shard over and committed past it.
+- another silo has taken the shard over and committed past it;
+- on releases up to 10.6.0 also when a batch below it never stored its entry rows, because that write failed or because the silo stopped. Later releases [commit it across the gap](#two-writers-on-one-wal-partition-issue-7017).
 
 Any record can be lost this way: a single write, one key of an atomic batch, a range delete, or a saga's commit record. A leaf still serves the write from memory, so the loss shows only after the leaf opens again without a snapshot that holds it.
 
@@ -86,7 +86,7 @@ Set `PipelinePhaseTwoCommits = false`. The stored format is the same in both mod
 
 The read path is derived from the commit metadata written in stage 3, so a batch becomes readable when its completion lands rather than when its append returns. Under `PipelinePhaseTwoCommits = true` the trailing batch on a shard is therefore durable but not yet readable for a short interval, and a read can omit it.
 
-The reported highest offset does **not** share that lag. `GetHighestOffsetAsync` folds the contiguous run of already-durable batches the shard's live completion worker has accepted over the stored tail, so an offset returned by a completed append is never reported back as though it did not exist. The fold walks upward from the stored tail and stops at the first gap, which is exactly the run reconciliation would roll forward, so it can never claim a batch whose lower neighbour is still in flight. It degrades to the stored tail alone when this provider instance has no live worker for the shard - a fresh activation or another silo. With `PipelinePhaseTwoCommits = false` the worker is still live, but every append waits for its own completion, so the fold can add only batches whose appends have not yet returned. The stored tail keeps its former meaning everywhere else, including on the reconciliation path.
+The reported highest offset does **not** share that lag. `GetHighestOffsetAsync` folds the contiguous run of already-durable batches the shard's live completion worker has accepted over the stored tail, so an offset returned by a completed append is never reported back as though it did not exist. The fold walks upward from the stored tail and stops at the first gap, so it can never claim a batch whose lower neighbour is still in flight. It degrades to the stored tail alone when this provider instance has no live worker for the shard - a fresh activation or another silo. With `PipelinePhaseTwoCommits = false` the worker is still live, but every append waits for its own completion, so the fold can add only batches whose appends have not yet returned. The stored tail keeps its former meaning everywhere else, including on the reconciliation path.
 
 WAL consumers poll, and the core WAL grain tracks its next offset in memory rather than re-reading the tail, so the read lag is invisible on the canonical replication path.
 
@@ -98,11 +98,11 @@ A completion transaction can also land and still fail: the Azure SDK resends a t
 
 ### Overlap rejection
 
-Every batch is stored in its own partition, keyed by its first offset, so storage on its own would accept a batch that starts inside one already written, and a read would then return the shared offsets twice. The provider rejects an overlap with a written batch with `InvalidOperationException` before writing anything, as the `IWalStorageProvider` contract requires, with two exceptions that are not real overlaps. A batch still in motion on this instance at a different start - an append the shard abandoned on its deadline or after an unknown outcome, whose call has not unwound yet - is waited out, bounded only by the caller's own cancellation, and the check then runs again. A written batch that this instance recorded as its own failed batch, and that has no manifest row, is uncommitted garbage nothing can read: its rows are reclaimed and the append proceeds. Any other written overlap, such as a committed batch, throws.
+Every batch is stored in its own partition, keyed by its first offset, so storage on its own would accept a batch that starts inside one already written, and a read would then return the shared offsets twice. The provider rejects an overlap with a written batch with `InvalidOperationException` before writing anything, as the `IWalStorageProvider` contract requires, with two exceptions. A batch still in motion on this instance at a different start - an append the shard abandoned on its deadline or after an unknown outcome, whose call has not unwound yet - is waited out, bounded only by the caller's own cancellation, and the check then runs again. A written batch without a manifest row is not committed: the append writes nothing and fails with a retryable `TimeoutException`, and the shard's resync settles the batch it ran into. An overlap with a committed batch throws `InvalidOperationException`.
 
 The check costs nothing on the steady-state path. The provider keeps, per WAL partition, an upper bound on the offsets that may be written, and an append starting above it is admitted with no storage call; the core WAL grain always appends above it. Any other append, such as an out-of-order arrival or a retry, is checked against the batches in motion on this instance and then with one query over the few storage partitions that could hold an overlapping entry. The first append on a WAL partition reads the bound from the stored tail and any uncommitted batches above it. Reconciliation re-establishes it.
 
-A re-append that starts at the same offset as a written batch is not rejected here: it collides on the batch's own rows (`409 EntityAlreadyExists`) and is resolved by the idempotent-replay check, which accepts an identical retry. When the occupant is not a replay but is this instance's own never-committed failed batch, its rows are reclaimed and the batch is resubmitted, at most once. Any other collision writes nothing and surfaces as a retryable `TimeoutException` whose inner exception is the `409`; the shard's resync from storage decides the occupant's fate. The bound covers only what this instance has written or read, so it cannot see a batch another writer adds afterwards; the [commit fence](#commit-fence) is what stops such a batch from ever becoming visible over this instance's committed offsets, or this instance's over another's. The storage check looks for stored entry rows, so an offset whose rows a trim has already deleted is not detected either: an append that reuses only trimmed offsets is accepted.
+A re-append that starts at the same offset as a written batch is not rejected here: it collides on the batch's own rows (`409 EntityAlreadyExists`) and is resolved by the idempotent-replay check, which accepts an identical retry. Any other collision writes and deletes nothing, even when the rows belong to this instance's own failed batch, and surfaces as a retryable `TimeoutException` whose inner exception is the `409`; the shard's resync from storage decides the occupant's fate. The bound covers only what this instance has written or read, so it cannot see a batch another writer adds afterwards; the [commit fence](#commit-fence) is what stops such a batch from ever becoming visible over this instance's committed offsets, or this instance's over another's. The storage check looks for stored entry rows, so an offset whose rows a trim has already deleted is not detected either: an append that reuses only trimmed offsets is accepted.
 
 ### Commit fence
 
@@ -126,8 +126,8 @@ The fence adds one column to the tail row, the commit nonce, and changes no othe
 
 On activation, and again after a failed flush, the core WAL grain calls the provider reconciliation hook. The provider compares the committed tail with interrupted append evidence and applies these rules:
 
-- If an interrupted batch contiguously extends the committed tail, reconciliation completes it and advances the tail.
-- If an interrupted batch is below the tail or above a gap, reconciliation removes it so the next append can use the correct next offset.
+- Reconciliation completes every interrupted batch above the committed tail whose entry rows are stored, lowest first, and advances the tail past them. It does so across a gap too: the missing offsets stay a hole that readers skip and no writer fills.
+- An interrupted batch that starts at or below the tail, or overlaps a committed batch or one already completed, is removed, and only after the tail has moved past its start. A recovery marker whose entry rows are not stored is removed alone.
 - A batch whose manifest row already exists is committed, even when the stored tail has not caught up with it. Reconciliation keeps it and re-anchors the tail on it; it never rolls a committed batch back.
 - Reconciliation never lowers the stored tail. The tail write is conditional on the tail it read, so a concurrent commit makes the pass retry rather than overwrite. A rollforward larger than one transaction (more than 49 batches) writes the tail in every transaction, each conditional on the ETag the previous one left, so once another writer moves the tail no further transaction of the pass adds a metadata row.
 - A pass that rolls nothing forward still rewrites the stored tail at the value it read, conditionally on the ETag it read it with (issue #5825). Completions are committed as they arrive, so a writer can commit a batch while a lower one is still being written and commit the lower one later. A predecessor activation still running after a silo failure or a WAL placement move could otherwise do that after this instance had recovered and its readers had passed the lower offset as a gap, leaving a record below their positions that a replay from the start would apply and they never will. Rewriting the tail moves its ETag, so the [commit fence](#commit-fence) refuses every completion the predecessor makes afterwards. It costs one write per recovery, and none when the tail row does not exist yet.
@@ -137,7 +137,17 @@ Recovery completes before any read is served. On activation the grain reconciles
 
 The post-failure call is not quiescent: pipelined completions accepted before the failure may still be committing. Reconciliation is serialised per WAL partition and first waits, on this provider instance, for that partition's in-motion appends, its queued completions, and any completion transaction abandoned on its commit deadline to settle, so it never mistakes a live batch for an orphan. A writer on another process is covered only by the conditional writes above.
 
-When `EliminateCandidateRowOnHotPath` is enabled, reconciliation recognizes both the legacy recovery-marker shape and the newer discoverable-batch shape. Upgrading from the legacy setting to the default setting is safe. Before downgrading back to the legacy setting, drain pending appends and allow reconciliation to complete on a deployment that still has the default setting enabled.
+Reconciliation finds interrupted batches by their entry rows and by their recovery markers, whatever `EliminateCandidateRowOnHotPath` says, so that option can be changed in both directions. Releases up to 10.6.0 with the option off look for the marker only: before rolling back to such a deployment, drain pending appends and let reconciliation complete.
+
+A failed append can therefore still be in the log after the recovery that follows it, as its error says: the outcome is unknown, and the caller retries.
+
+### Two writers on one WAL partition (issue #7017)
+
+The [commit fence](#commit-fence) keeps a writer that has lost its WAL partition from committing over its successor. Up to and including 10.6.0 it did not keep it from deleting: an instance that collided with entry rows at the offsets of its own failed batch took them for its leftovers and deleted them, although the successor may have stored them and be about to commit. The successor's append was then confirmed without its rows. Two more windows had the same effect: on a WAL partition with no tail row yet, a recovery deleted a batch above a gap that the predecessor could still commit; and a recovery deleted rows at offsets it left free for a later append, so a slow delete could take that append's rows.
+
+A collision now deletes nothing, and a recovery deletes only rows whose start the stored tail has already passed. A writer that commits at such a start after that is refused by the fence, or its rows are at an offset nobody is given again.
+
+This needs two provider instances writing one WAL partition at the same time, which arises only around a silo failure or a WAL placement move, so it is unlikely. No configuration avoids it. During a rolling upgrade a silo on an older release still deletes as before; finish the roll before relying on this.
 
 ## Read, trim, and capacity behaviour
 

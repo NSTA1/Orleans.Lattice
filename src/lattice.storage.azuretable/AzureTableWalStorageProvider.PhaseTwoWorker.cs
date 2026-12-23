@@ -62,7 +62,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
 
     /// <summary>
     /// Where the batches of a failed commit are recorded for reconciliation to
-    /// reclaim, or <see langword="null"/> for a test worker that does not track them.
+    /// settle, or <see langword="null"/> for a test worker that does not track them.
     /// </summary>
     private readonly WalShardFailedBatches? _failedBatches;
 
@@ -109,13 +109,13 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     /// What it is missing is only the manifest row and the <c>TAIL</c>
     /// upsert - precisely the state
     /// <see cref="AzureTableWalStorageProvider.ReconcileAsync"/> rolls
-    /// <i>forward</i> when the orphan contiguously extends <c>TAIL</c>.
+    /// <i>forward</i> while it starts above <c>TAIL</c>.
     /// </para>
     /// <para>
     /// <see cref="ContiguousAcceptedEndOffsetInclusive"/> walks this
     /// set upward from a caller-supplied persisted <c>TAIL</c>, so
-    /// nothing is ever reported across a gap and the answer matches
-    /// what crash recovery would keep. The set is bounded by the
+    /// nothing is ever reported across a gap and the answer never
+    /// exceeds what crash recovery would keep. The set is bounded by the
     /// producer's in-flight batch count
     /// (<c>WalMaxPendingBatches</c>): entries are pruned as phase 2
     /// commits them and cleared wholesale when a commit fails.
@@ -441,10 +441,8 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     /// accepted while <c>[4..7]</c> is still in phase 1, and it can
     /// even be the <i>first</i> batch this lazily-created worker ever
     /// sees. Reporting <c>11</c> there would assert durability across
-    /// a gap that does not exist yet, and would diverge from crash
-    /// recovery, which rolls an orphan above a gap <i>back</i> rather
-    /// than forward. Walking upward from the persisted <c>TAIL</c>
-    /// instead makes the answer exactly the run
+    /// offsets that are not stored yet. Walking upward from the persisted
+    /// <c>TAIL</c> instead reports only the unbroken run, all of which
     /// <see cref="AzureTableWalStorageProvider.ReconcileAsync"/> would
     /// keep.
     /// </para>
@@ -564,36 +562,6 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                 _acceptedRanges.Remove(start);
                 _acceptedCommits.Remove(start);
             }
-        }
-    }
-
-    /// <summary>
-    /// Whether any commit this worker has accepted and not yet discarded or
-    /// pruned covers an offset in
-    /// [<paramref name="startOffset"/>, <paramref name="endOffsetInclusive"/>]
-    /// (issue #6543). Every outstanding commit is in the accepted set from
-    /// <see cref="EnqueueAsync"/> until it commits or is faulted, so a range no
-    /// accepted commit overlaps is one no outstanding commit of this worker can
-    /// still record a manifest row for.
-    /// </summary>
-    internal bool HasAcceptedRangeOverlapping(long startOffset, long endOffsetInclusive)
-    {
-        lock (_acceptedGate)
-        {
-            foreach (var (start, endInclusive) in _acceptedRanges)
-            {
-                if (start > endOffsetInclusive)
-                {
-                    return false;
-                }
-
-                if (endInclusive >= startOffset)
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
     }
 
@@ -1157,7 +1125,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             // pointer past a hole the reconciliation step needs to
             // see.
             // Every faulted batch's entry rows have landed (phase 2 follows phase 1),
-            // so record each for the reconciliation this fault triggers to reclaim.
+            // so record each for the reconciliation this fault triggers to settle.
             for (var i = 0; i < commits.Count; i++)
             {
                 _failedBatches?.Add(commits[i].StartOffset, commits[i].EndOffsetInclusive);
@@ -1242,7 +1210,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         _pending.RemoveWhere(p => p.Generation != current);
 
         // Their entry rows have landed (phase 2 follows phase 1): each is recorded for the
-        // reconciliation of the grain's resync to reclaim, and none is vouched for any
+        // reconciliation of the grain's resync to settle, and none is vouched for any
         // longer, before the first fault can wake a caller (see the failure path's
         // ordering note).
         foreach (var commit in refused)

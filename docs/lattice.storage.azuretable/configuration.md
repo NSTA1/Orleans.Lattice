@@ -190,7 +190,7 @@ The option can be changed with a rolling restart: the stored format is the same,
 
 ### `EliminateCandidateRowOnHotPath`
 
-When `true`, the provider removes an extra recovery-marker write from the normal append path. Recovery still detects interrupted batches using stored batch metadata and the committed shard tail. Upgrade from `false` to `true` is safe because both recovery shapes are recognized. Before moving from `true` back to `false`, drain pending appends and let reconciliation complete on a `true` deployment.
+When `true`, the provider removes an extra recovery-marker write from the normal append path. Recovery finds an interrupted batch by its stored entry rows and the committed shard tail in either mode, so the option can be changed in both directions. Releases up to 10.6.0 that run with `false` look for the recovery marker only: before you move from `true` to `false` on such a release, or roll back to one that runs with `false`, drain pending appends and let reconciliation complete with `true`.
 
 ### `PipelinedPhaseTwoFaultHandler`
 

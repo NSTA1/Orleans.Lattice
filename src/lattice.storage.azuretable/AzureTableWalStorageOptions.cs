@@ -233,9 +233,9 @@ public sealed class AzureTableWalStorageOptions
     /// stored and the phase-2 commit handed over before it has landed,
     /// while its own commit is still open. When that commit does not
     /// land, the batch has no manifest row, no reader sees it, and
-    /// recovery deletes its rows if a later batch has moved <c>TAIL</c>
-    /// past it, if a batch below it never stored its rows, or if another
-    /// silo has taken the shard over. The caller is not told. An atomic
+    /// recovery deletes its rows if a later batch or another silo that
+    /// has taken the shard over has moved <c>TAIL</c> past it. The
+    /// caller is not told. An atomic
     /// batch can lose one of its keys this way. The provider logs a
     /// warning at start while this is on.
     /// </para>
@@ -274,13 +274,11 @@ public sealed class AzureTableWalStorageOptions
     /// When <see langword="true"/>, <c>AppendBatchAsync</c> and
     /// <c>AppendEncodedBatchAsync</c> skip the phase-0 candidate-row
     /// (C-row) <c>UpsertEntityAsync</c> against the shard's manifest
-    /// partition entirely. Activation-time
-    /// <see cref="IWalStorageProvider.ReconcileAsync"/> falls back to
-    /// a cross-partition discovery scan that enumerates batch
-    /// partitions for the shard with a partition-key range filter
-    /// anchored at <c>TAIL + 1</c>; the C-row scan still runs first so
-    /// any pre-upgrade orphans stamped while the option was off are
-    /// still reconciled. Default is <see langword="true"/> - the
+    /// partition entirely.
+    /// <see cref="IWalStorageProvider.ReconcileAsync"/> finds an
+    /// interrupted batch by its entry rows in either mode: it scans the
+    /// shard's batch partitions with a partition-key range filter
+    /// anchored at <c>TAIL + 1</c>, and the C-rows as well. Default is <see langword="true"/> - the
     /// throughput campaign's measured Azure-Tables operating-point
     /// default. An A/B against real Azure Tables at the 25k-writer
     /// saturation rung moved the sustained-ingest watermark from
@@ -289,8 +287,8 @@ public sealed class AzureTableWalStorageOptions
     /// contends with the per-shard <c>PhaseTwoWorker</c> on the shared
     /// manifest partition. Set to <see langword="false"/> to restore
     /// the pre-v6.0 historical behaviour (C-row written inline on
-    /// every batch; reconciliation discovers orphans via the
-    /// manifest-partition C-row scan).
+    /// every batch). Releases up to 10.6.0 with the option off find an
+    /// interrupted batch by its C-row alone.
     /// <para>
     /// <b>Why elide.</b> The C-row sits in the per-shard manifest
     /// partition, which is the same partition the per-shard
@@ -323,11 +321,10 @@ public sealed class AzureTableWalStorageOptions
     /// the WAL table, filtered to partition keys of the form
     /// <c>{BatchPartitionPrefix}|{encoded-treeId}|{shardIndex}|S*</c>
     /// with row-key bound anchored at <c>TAIL + 1</c>. In steady
-    /// state with no orphans this returns immediately. The discovery
-    /// scan replaces the legacy C-row scan only on shards where every
-    /// in-flight batch was appended with the option on; the legacy
-    /// scan still runs first so a silo upgraded mid-life finds both
-    /// pre- and post-upgrade orphans.
+    /// state with no orphans this returns immediately. The scan runs in
+    /// both modes, because a batch whose C-row write failed has entry
+    /// rows only and would otherwise block its offsets for good (issue
+    /// #7017).
     /// </para>
     /// </summary>
     public bool EliminateCandidateRowOnHotPath { get; set; } = DefaultEliminateCandidateRowOnHotPath;

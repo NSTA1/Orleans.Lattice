@@ -78,6 +78,13 @@ internal sealed class InMemoryWalTable
     public Action<IReadOnlyList<TableTransactionAction>>? BeforeTransaction { get; set; }
 
     /// <summary>
+    /// A hook invoked before <see cref="BeforeTransaction"/>, given the actions about to be
+    /// applied. The transaction waits for the task it returns and fails when that task does,
+    /// without blocking the caller's thread.
+    /// </summary>
+    public Func<IReadOnlyList<TableTransactionAction>, Task?>? HoldTransaction { get; set; }
+
+    /// <summary>
     /// A hook invoked after a transaction commits, given its actions. When it
     /// returns <see langword="true"/> the same transaction is submitted again
     /// and the caller observes the resend's outcome instead of the commit's.
@@ -203,7 +210,7 @@ internal sealed class InMemoryWalTable
         client.SubmitTransactionAsync(
                 Arg.Any<IEnumerable<TableTransactionAction>>(),
                 Arg.Any<CancellationToken>())
-            .Returns(call => SubmitTransaction(call.ArgAt<IEnumerable<TableTransactionAction>>(0)));
+            .Returns(call => SubmitHeldTransaction(call.ArgAt<IEnumerable<TableTransactionAction>>(0)));
 
         client.GetEntityAsync<AzureTableWalEntity>(
                 Arg.Any<string>(),
@@ -260,6 +267,18 @@ internal sealed class InMemoryWalTable
             }
 
             return Task.FromResult(Response.FromValue(Clone(found), (Response)new FakeResponse(200)));
+        }
+    }
+
+    private Task<Response<IReadOnlyList<Response>>> SubmitHeldTransaction(IEnumerable<TableTransactionAction> actions)
+    {
+        var materialised = actions as IReadOnlyList<TableTransactionAction> ?? actions.ToList();
+        return HoldTransaction?.Invoke(materialised) is { } held ? AfterAsync(held) : SubmitTransaction(materialised);
+
+        async Task<Response<IReadOnlyList<Response>>> AfterAsync(Task release)
+        {
+            await release;
+            return await SubmitTransaction(materialised);
         }
     }
 

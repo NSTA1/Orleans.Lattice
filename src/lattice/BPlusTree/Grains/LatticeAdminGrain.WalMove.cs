@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.Operations;
@@ -515,6 +516,10 @@ internal sealed partial class LatticeAdminGrain
             {
                 await ReportMoveProgressAsync(
                     LatticeMaintenanceProgress.Copying, 0, srcHighest - srcLowest + 1, LatticeMaintenanceProgress.Entries);
+                // No WAL grain opens the target, so nothing else settles what an
+                // earlier attempt left half-written there; its rows would refuse
+                // every append at their offsets (issue #7017).
+                await dstProvider.ReconcileAsync(physicalTreeId, partition, cancellationToken);
                 var dstHighestBefore = await dstProvider.GetHighestOffsetAsync(physicalTreeId, partition, cancellationToken);
                 if (!WalMoveResumeCore.IsTargetCleanPrefix(dstHighestBefore, srcHighest))
                 {
@@ -523,9 +528,11 @@ internal sealed partial class LatticeAdminGrain
                         + $"{dstHighestBefore}, beyond the source highest {srcHighest}. The target is not a clean "
                         + "prefix of the source; resolve the divergence before retrying.");
                 }
+                var dstLowestBefore = dstHighestBefore < 0
+                    ? -1
+                    : await dstProvider.GetLowestOffsetAsync(physicalTreeId, partition, cancellationToken);
                 if (dstHighestBefore >= srcLowest)
                 {
-                    var dstLowestBefore = await dstProvider.GetLowestOffsetAsync(physicalTreeId, partition, cancellationToken);
                     if (!WalMoveResumeCore.TargetHoldsResumedPrefix(dstHighestBefore, dstLowestBefore, srcLowest))
                     {
                         throw new InvalidOperationException(
@@ -535,11 +542,33 @@ internal sealed partial class LatticeAdminGrain
                             + "after an earlier placement. Resuming past that mark would skip live entries. Move to a "
                             + $"different provider key, or retry once the source's retained range starts above {dstHighestBefore}.");
                     }
+
+                    // The copy resumes past everything the target holds, so all of it
+                    // must be the source's. The target may hold a write left over from
+                    // an earlier placement, at an offset the source has since given to
+                    // another record, or miss a record below one it holds. Checked on
+                    // every attempt: the reconcile above commits a leftover once, and
+                    // only the first attempt would see it as new.
+                    if (await FirstDivergentOffsetAsync(
+                            srcProvider, dstProvider, physicalTreeId, partition, srcLowest, dstHighestBefore,
+                            opts.EffectiveCopyPageSize, encoder, cancellationToken) is { } divergent)
+                    {
+                        throw new InvalidOperationException(
+                            $"WAL move of {physicalTreeId}/{partition} aborted: the target does not hold the source's record at "
+                            + $"offset {divergent}, although it holds records up to {dstHighestBefore}. They were left by an "
+                            + "earlier placement or an interrupted move. The pin was not flipped; the source remains live. Move to "
+                            + $"a different provider key, or reclaim this partition on provider key '{targetProviderKey}' "
+                            + $"({nameof(ReclaimMovedWalSourceAsync)}) and retry once the source's retained range starts above "
+                            + $"{dstHighestBefore}.");
+                    }
                 }
-                if (WalMoveResumeCore.NeedsFloorReserve(dstHighestBefore, srcLowest))
+                if (WalMoveResumeCore.NeedsFloorReserve(dstHighestBefore, srcLowest)
+                    || (dstLowestBefore >= 0 && dstLowestBefore < srcLowest))
                 {
                     // Reserve the destination trim floor so the first append's
-                    // offset (srcLowest) is contiguous with the reserved point.
+                    // offset (srcLowest) is contiguous with the reserved point, and
+                    // so the target keeps nothing below the source's floor, which
+                    // the check above has nothing to compare with.
                     await dstProvider.TrimAsync(physicalTreeId, partition, srcLowest - 1, cancellationToken);
                 }
 
@@ -651,6 +680,81 @@ internal sealed partial class LatticeAdminGrain
         }
 
         return new MoveCopyResult(copiedFrom, copiedThrough, srcHighest, dstHighest);
+    }
+
+    /// <summary>
+    /// The first offset in <c>[<paramref name="fromInclusive"/>, <paramref name="throughInclusive"/>]</c>
+    /// that only one of the two logs holds, or that they hold with different content;
+    /// <see langword="null"/> when the range is the same in both. An offset neither
+    /// holds is a hole of the source and is not a difference.
+    /// </summary>
+    private static async Task<long?> FirstDivergentOffsetAsync(
+        IWalStorageProvider source,
+        IWalStorageProvider target,
+        string physicalTreeId,
+        int partition,
+        long fromInclusive,
+        long throughInclusive,
+        int pageSize,
+        IWalRecordEncoder encoder,
+        CancellationToken cancellationToken)
+    {
+        WalShardEncodedPage sourcePage = default, targetPage = default;
+        int sourceIndex = 0, targetIndex = 0;
+        long sourceCursor = fromInclusive - 1, targetCursor = fromInclusive - 1;
+        while (true)
+        {
+            if (sourceIndex == sourcePage.Offsets.Length && sourceCursor < throughInclusive)
+            {
+                sourcePage = await source.ReadEncodedAsync(
+                    physicalTreeId, partition, sourceCursor, pageSize, encoder, cancellationToken);
+                sourceIndex = 0;
+                sourceCursor = sourcePage.Offsets.Length == 0 ? throughInclusive : sourcePage.Offsets.Span[^1];
+            }
+            if (targetIndex == targetPage.Offsets.Length && targetCursor < throughInclusive)
+            {
+                targetPage = await target.ReadEncodedAsync(
+                    physicalTreeId, partition, targetCursor, pageSize, encoder, cancellationToken);
+                targetIndex = 0;
+                targetCursor = targetPage.Offsets.Length == 0 ? throughInclusive : targetPage.Offsets.Span[^1];
+            }
+
+            var sourceOffset = OffsetAt(sourcePage, sourceIndex, throughInclusive);
+            var targetOffset = OffsetAt(targetPage, targetIndex, throughInclusive);
+            if (sourceOffset is null && targetOffset is null)
+            {
+                return null;
+            }
+            if (sourceOffset != targetOffset)
+            {
+                return Math.Min(sourceOffset ?? long.MaxValue, targetOffset ?? long.MaxValue);
+            }
+            if (!IsSameRecord(
+                    sourcePage.EncodedEntries.Span[sourceIndex++], targetPage.EncodedEntries.Span[targetIndex++], encoder))
+            {
+                return sourceOffset;
+            }
+        }
+
+        static long? OffsetAt(WalShardEncodedPage page, int index, long throughInclusive) =>
+            index < page.Offsets.Length && page.Offsets.Span[index] <= throughInclusive ? page.Offsets.Span[index] : null;
+    }
+
+    /// <summary>
+    /// Whether two encoded records are the same record. A provider that stores
+    /// decoded records re-encodes them on read, so bytes an older release wrote can
+    /// differ while the record does not; differing bytes are compared re-encoded.
+    /// </summary>
+    private static bool IsSameRecord(ArraySegment<byte> left, ArraySegment<byte> right, IWalRecordEncoder encoder)
+    {
+        return left.AsSpan().SequenceEqual(right) || Reencode(left).AsSpan().SequenceEqual(Reencode(right));
+
+        byte[] Reencode(ArraySegment<byte> encoded)
+        {
+            var writer = new ArrayBufferWriter<byte>(Math.Max(1, encoded.Count));
+            encoder.Encode(encoder.Decode(encoded), writer);
+            return writer.WrittenSpan.ToArray();
+        }
     }
 
     /// <summary>

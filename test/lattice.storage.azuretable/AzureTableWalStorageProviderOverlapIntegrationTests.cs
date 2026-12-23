@@ -152,13 +152,14 @@ public sealed class AzureTableWalStorageProviderOverlapIntegrationTests
 
         Assert.That(
             async () => await _sut.AppendBatchAsync(TreeId, 0, Entries(1, 3), CancellationToken.None),
-            Throws.InvalidOperationException);
+            Throws.TypeOf<TimeoutException>().With.InnerException.TypeOf<InvalidOperationException>(),
+            "retryable: the batch it overlaps is not committed");
 
         await _sut.AppendBatchAsync(TreeId, 0, Entries(3, 2), CancellationToken.None);
     }
 
     [Test]
-    public async Task Offsets_a_reconcile_rolled_back_can_be_written_again_at_a_different_start()
+    public async Task A_hole_a_reconcile_left_is_never_filled_and_the_shard_writes_on_above_it()
     {
         // The orphan predates this instance's first append, as one left
         // by a crashed earlier writer does.
@@ -167,13 +168,17 @@ public sealed class AzureTableWalStorageProviderOverlapIntegrationTests
 
         Assert.That(
             async () => await _sut.AppendBatchAsync(TreeId, 0, Entries(2, 10), CancellationToken.None),
-            Throws.InvalidOperationException,
+            Throws.TypeOf<TimeoutException>(),
             "Before reconciliation the orphan's offsets are still written.");
 
         await _sut.ReconcileAsync(TreeId, 0, CancellationToken.None);
-        await _sut.AppendBatchAsync(TreeId, 0, Entries(2, 10), CancellationToken.None);
+        Assert.That(
+            async () => await _sut.AppendBatchAsync(TreeId, 0, Entries(2, 10), CancellationToken.None),
+            Throws.InvalidOperationException,
+            "the batch is committed now");
+        await _sut.AppendBatchAsync(TreeId, 0, Entries(15, 2), CancellationToken.None);
 
-        Assert.That(await ReadOffsetsAsync(_sut), Is.EqualTo(Enumerable.Range(0, 12).Select(i => (long)i).ToArray()));
+        Assert.That(await ReadOffsetsAsync(_sut), Is.EqualTo(new long[] { 0, 1, 10, 11, 12, 13, 14, 15, 16 }));
     }
 
     // ----- Two writers over one shard (issue #5799) -----
@@ -239,15 +244,15 @@ public sealed class AzureTableWalStorageProviderOverlapIntegrationTests
     public async Task A_late_manifest_row_from_an_abandoned_submit_never_displaces_an_acknowledged_batch()
     {
         // The residual from #5799: an abandoned phase-2 submit that the service applies
-        // after the writer stopped waiting for it lands its manifest row late. Here the
-        // orphan it belongs to, above a gap, was rolled back by a reconcile, the gap
-        // was filled and a batch was acknowledged over the orphan's offsets.
+        // after the writer stopped waiting for it lands its manifest row late. The
+        // reconcile has committed its batch by then, so no other batch is ever
+        // acknowledged over its offsets.
         await _sut.AppendBatchAsync(TreeId, 0, Entries(0, 2, value: 1), CancellationToken.None);
         await SynthesiseUncommittedBatchAsync(startOffset: 3L, entryCount: 3);
         await _sut.ReconcileAsync(TreeId, 0, CancellationToken.None);
-        await _sut.AppendBatchAsync(TreeId, 0, Entries(2, 4, value: 3), CancellationToken.None);
+        await _sut.AppendBatchAsync(TreeId, 0, Entries(6, 2, value: 3), CancellationToken.None);
 
-        // The late manifest row for the rolled-back orphan [3, 5] lands.
+        // The late manifest row for the orphan [3, 5] lands.
         var late = new AzureTableWalEntity
         {
             PartitionKey = AzureTableWalStorageProvider.BuildManifestPartitionKey(TreeId, 0),
@@ -266,7 +271,7 @@ public sealed class AzureTableWalStorageProviderOverlapIntegrationTests
 
         await using var reader = CreateProvider();
         Assert.That(await ReadValuesAsync(reader),
-            Is.EqualTo(new[] { (0L, 1), (1L, 1), (2L, 3), (3L, 3), (4L, 3), (5L, 3) }),
+            Is.EqualTo(new[] { (0L, 1), (1L, 1), (3L, 1), (4L, 1), (5L, 1), (6L, 3), (7L, 3) }),
             "every acknowledged offset still holds the write that was acknowledged there, once");
     }
     [Test]

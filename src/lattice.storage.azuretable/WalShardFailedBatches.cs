@@ -1,8 +1,9 @@
 namespace Orleans.Lattice.Storage.AzureTable;
 
 /// <summary>
-/// The batches on one shard whose phase-2 commit failed on this provider instance,
-/// held until the next reconciliation reclaims any it can prove dead.
+/// The batches on one shard whose append failed on this provider instance, held until
+/// the next reconciliation deletes those it can prove dead: at or below <c>TAIL</c>,
+/// with no manifest row.
 /// </summary>
 /// <remarks>
 /// A batch reaches phase 2 only after its entry rows landed, so a failed commit
@@ -35,35 +36,6 @@ internal sealed class WalShardFailedBatches
             }
 
             _batches.Add((start, endInclusive));
-        }
-    }
-
-    /// <summary>
-    /// Removes the recorded batch starting at <paramref name="start"/>, returning
-    /// <see langword="false"/> when this instance recorded none: proof that the
-    /// rows at that start were written by this instance and their commit failed.
-    /// </summary>
-    internal bool TryRemove(long start, out long endInclusive)
-    {
-        endInclusive = 0;
-        lock (_gate)
-        {
-            if (_batches is null)
-            {
-                return false;
-            }
-
-            for (var i = 0; i < _batches.Count; i++)
-            {
-                if (_batches[i].Start == start)
-                {
-                    endInclusive = _batches[i].EndInclusive;
-                    _batches.RemoveAt(i);
-                    return true;
-                }
-            }
-
-            return false;
         }
     }
 

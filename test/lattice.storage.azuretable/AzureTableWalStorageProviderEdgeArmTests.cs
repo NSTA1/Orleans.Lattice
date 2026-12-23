@@ -291,7 +291,7 @@ public class AzureTableWalStorageProviderEdgeArmTests
 
         Assert.That(
             async () => await restarted.AppendBatchAsync(TreeId, ShardIndex, Entries(1, 2), CancellationToken.None),
-            Throws.InstanceOf<InvalidOperationException>().With.Message.Contains("overlaps"),
+            Throws.TypeOf<TimeoutException>().With.Message.Contains("overlaps"),
             "the uncommitted batch must still raise the written bound");
     }
 
@@ -509,12 +509,12 @@ public class AzureTableWalStorageProviderEdgeArmTests
     }
 
     [Test]
-    public async Task ReconcileAsync_rolls_back_an_orphan_discovered_without_a_candidate_row()
+    public async Task ReconcileAsync_rolls_back_an_overlapping_orphan_discovered_without_a_candidate_row()
     {
         // In C-row-elided mode a rolled-back orphan has no candidate row to
         // delete, so roll-back must return after wiping the batch partition
-        // rather than attempting a manifest delete. The gap below the second
-        // batch is what routes it to roll-back.
+        // rather than attempting a manifest delete. A committed batch above it
+        // that covers its offsets is what routes it to roll-back.
         var table = new InMemoryWalTable();
         var writer = CreateProvider(table, o => o.EliminateCandidateRowOnHotPath = true);
         await using (writer)
@@ -547,7 +547,14 @@ public class AzureTableWalStorageProviderEdgeArmTests
             await client.DeleteEntityAsync(row.PartitionKey, row.RowKey, ETag.All, CancellationToken.None);
         }
 
-        // Raise TAIL above the surviving batch's start so it sits above a gap.
+        // A committed batch [3, 5] above TAIL overlaps the survivor [2, 3].
+        table.Seed(new AzureTableWalEntity
+        {
+            PartitionKey = manifestPartitionKey,
+            RowKey = AzureTableWalStorageProvider.BuildManifestRowKey(3L),
+            Offset = 5L,
+            Payload = null,
+        });
         table.Seed(new AzureTableWalEntity
         {
             PartitionKey = manifestPartitionKey,
@@ -565,7 +572,7 @@ public class AzureTableWalStorageProviderEdgeArmTests
         Assert.That(
             table.Partition(secondBatchPartition),
             Is.Empty,
-            "the orphan above the gap must have its batch partition wiped");
+            "the overlapping orphan must have its batch partition wiped");
     }
 
     [Test]

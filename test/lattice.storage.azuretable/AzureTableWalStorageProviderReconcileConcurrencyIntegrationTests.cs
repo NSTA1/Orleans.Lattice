@@ -224,12 +224,11 @@ public class AzureTableWalStorageProviderReconcileConcurrencyIntegrationTests
     }
 
     [Test]
-    public async Task ReconcileAsync_committed_batch_above_gap_advances_tail_and_rolls_back_uncommitted_below()
+    public async Task ReconcileAsync_commits_an_uncommitted_batch_between_a_gap_and_a_committed_batch()
     {
         // TAIL = 1; [2,4] is missing entirely, [5,7] is an uncommitted
-        // C-row orphan above that gap, and [8,9] is committed. The
-        // committed batch re-anchors TAIL; the gapped uncommitted
-        // orphan still rolls back.
+        // C-row orphan above that gap, and [8,9] is committed. Both end
+        // up committed, and the gap stays a hole.
         await using var provider = await CreateProviderAsync(eliminateCandidateRow: false);
         await WriteEntryRowsAsync(0L, 2);
         await UpsertManifestRowAsync(AzureTableWalStorageProvider.BuildManifestRowKey(0L), 1L);
@@ -245,7 +244,8 @@ public class AzureTableWalStorageProviderReconcileConcurrencyIntegrationTests
         {
             Assert.That(await provider.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None), Is.EqualTo(9L));
             Assert.That(await RowExistsAsync(AzureTableWalStorageProvider.BuildCandidateRowKey(5L)), Is.False);
-            Assert.That(await RowExistsAsync(AzureTableWalStorageProvider.BuildManifestRowKey(5L)), Is.False);
+            Assert.That(await RowExistsAsync(AzureTableWalStorageProvider.BuildManifestRowKey(5L)), Is.True);
+            Assert.That(await ReadOffsetsAsync(provider), Is.EqualTo(new[] { 0L, 1L, 5L, 6L, 7L, 8L, 9L }));
         });
     }
 
@@ -399,14 +399,14 @@ public class AzureTableWalStorageProviderReconcileConcurrencyIntegrationTests
         var highest = await resync.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.That(resyncRanUnderTheZombie, Is.False,
             "the resync must not reconcile or read the tail while the abandoned transaction is in flight");
-        Assert.That(highest, Is.EqualTo(-1L), "a failed zombie wrote nothing, so the gapped orphan rolls back");
+        Assert.That(highest, Is.EqualTo(4L), "a failed zombie committed nothing, so the resync commits the batch it left");
 
         await provider.AppendBatchAsync(TreeId, 0, Entries(highest + 1, 3), CancellationToken.None);
 
         Assert.Multiple(async () =>
         {
-            Assert.That(await provider.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None), Is.EqualTo(2L));
-            Assert.That(await ReadOffsetsAsync(provider), Is.EqualTo(new[] { 0L, 1L, 2L }));
+            Assert.That(await provider.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None), Is.EqualTo(7L));
+            Assert.That(await ReadOffsetsAsync(provider), Is.EqualTo(new[] { 2L, 3L, 4L, 5L, 6L, 7L }));
         });
     }
 

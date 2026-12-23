@@ -12,7 +12,7 @@ Durable Azure Table Storage-backed WAL provider for [Orleans.Lattice](../../READ
 
 - **Durable WAL storage.** `AzureTableWalStorageProvider` stores per-tree, per-partition WAL batches in Azure Table Storage and implements the public `IWalStorageProvider` contract.
 - **Atomic batch append.** Each append batch is made visible all-or-nothing, and its caller-assigned offsets must be dense within the batch.
-- **Restart recovery.** Activation-time reconciliation completes an interrupted batch that contiguously extends the stored tail and removes any other, so a crash never leaves a half-committed batch behind and never lowers the tail.
+- **Restart recovery.** Reconciliation completes every interrupted batch above the stored tail whose entry rows are stored and removes any other, so a crash never leaves a half-committed batch behind and never lowers the tail.
 - **Azure SDK integration.** `AzureTableWalStorageOptions` controls authentication, table selection, retry tuning, stored-payload compression, phase-two commit behaviour, and WAL saturation-aware retries.
 - **Drop-in registration.** `AddAzureTableWalStorage` replaces the in-memory WAL backend installed by core lattice registration, and wires the durable-WAL garbage-collection stack (WAL cursor registry, leaf reporter, and WAL GC) alongside it.
 

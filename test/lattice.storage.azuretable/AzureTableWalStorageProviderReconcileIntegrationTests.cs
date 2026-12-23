@@ -229,12 +229,11 @@ public class AzureTableWalStorageProviderReconcileIntegrationTests
     }
 
     [Test]
-    public async Task ReconcileAsync_rolls_back_an_orphan_with_a_gap_below_it()
+    public async Task ReconcileAsync_rolls_forward_an_orphan_with_a_gap_below_it()
     {
         // Commit [0, 1] via the normal path (TAIL = 1) then
-        // synthesise an orphan at [10, 14] - a gap below it (offsets
-        // 2..9 missing) means rollback. Entry rows must be gone
-        // and TAIL must not advance.
+        // synthesise an orphan at [10, 14]. It may have been confirmed
+        // (issue #7017), so offsets 2..9 stay a hole and TAIL moves past it.
         await _sut.AppendBatchAsync(TreeId, 0, new[]
         {
             Entry(0L), Entry(1L),
@@ -245,33 +244,33 @@ public class AzureTableWalStorageProviderReconcileIntegrationTests
         await _sut.ReconcileAsync(TreeId, 0, CancellationToken.None);
 
         var head = await _sut.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None);
-        Assert.That(head, Is.EqualTo(1L), "TAIL must not advance over a gap");
+        Assert.That(head, Is.EqualTo(14L));
 
         var orphanRows = await CountEntryRowsAsync(TreeId, 0, startOffset: 10L);
-        Assert.That(orphanRows, Is.Zero, "Rolled-back orphan entry rows must be deleted");
+        Assert.That(orphanRows, Is.EqualTo(5));
     }
 
     [Test]
-    public async Task ReconcileAsync_rolls_back_orphan_after_first_contiguity_break()
+    public async Task ReconcileAsync_rolls_back_only_an_orphan_that_overlaps_one_already_taken()
     {
         // TAIL = 1 (from a committed batch). Orphans: [2, 4]
-        // contiguous - rollforward; [20, 22] gap - rollback.
+        // is taken; [4, 6] overlaps it and is deleted.
         await _sut.AppendBatchAsync(TreeId, 0, new[]
         {
             Entry(0L), Entry(1L),
         }, CancellationToken.None);
 
         await SynthesiseOrphanBatchAsync(TreeId, 0, startOffset: 2L, entryCount: 3);
-        await SynthesiseOrphanBatchAsync(TreeId, 0, startOffset: 20L, entryCount: 3);
+        await SynthesiseOrphanBatchAsync(TreeId, 0, startOffset: 4L, entryCount: 3);
 
         await _sut.ReconcileAsync(TreeId, 0, CancellationToken.None);
 
         var head = await _sut.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None);
-        Assert.That(head, Is.EqualTo(4L), "TAIL advances only through the rollforward prefix");
+        Assert.That(head, Is.EqualTo(4L), "TAIL ends with the batch that was taken");
 
         Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 2L), Is.EqualTo(3),
             "Rolled-forward orphan entry rows must be preserved");
-        Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 20L), Is.Zero,
+        Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 4L), Is.Zero,
             "Rolled-back orphan entry rows must be deleted");
     }
 

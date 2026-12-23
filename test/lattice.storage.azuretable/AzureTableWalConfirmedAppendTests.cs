@@ -82,6 +82,7 @@ public sealed class AzureTableWalConfirmedAppendTests
         await SettleAsync(provider);
         _release.Set();
         Assert.That(await ConfirmsAsync(lower), Is.False, "precondition: the lower batch failed");
+        _table.BeforeTransaction = null;
 
         await AssertInLogIfConfirmedAsync(provider, confirmed, 2);
     }
@@ -92,9 +93,10 @@ public sealed class AzureTableWalConfirmedAppendTests
     {
         var stopped = await SeededAsync();
         using var held = new ManualResetEventSlim();
+        var successorOpens = false;
         _table.BeforeTransaction = actions =>
         {
-            if (IsRowsOf(actions, 1) || IsCommitOf(actions, 2))
+            if (!Volatile.Read(ref successorOpens) && (IsRowsOf(actions, 1) || IsCommitOf(actions, 2)))
             {
                 held.Set();
                 _release.Wait(Limit);
@@ -106,6 +108,7 @@ public sealed class AzureTableWalConfirmedAppendTests
         var upper = stopped.AppendBatchAsync(Tree, 0, Entry(2), CancellationToken.None);
         await Task.WhenAny(upper, Task.Delay(500));
         var confirmed = upper.IsCompletedSuccessfully;
+        Volatile.Write(ref successorOpens, true);
 
         await using var successor = Create();
         await AssertInLogIfConfirmedAsync(successor, confirmed, 2);
