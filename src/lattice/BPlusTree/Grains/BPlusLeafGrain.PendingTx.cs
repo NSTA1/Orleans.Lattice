@@ -2044,6 +2044,7 @@ internal sealed partial class BPlusLeafGrain
         // strand the record forever and leak the leaf's state row.
         ResolveUnresolvedReplayWorkForTransaction(transactionId, committed);
         _prepareRecords?.Remove(transactionId);
+        ResumeDivisionThatAwaitedPrepares();
 
         if (_pendingTxOffsets is null || _pendingTxOffsets.Count == 0)
             return;

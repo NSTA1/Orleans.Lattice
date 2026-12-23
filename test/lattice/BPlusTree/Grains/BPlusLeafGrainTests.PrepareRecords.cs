@@ -1,3 +1,4 @@
+using System.Reflection;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -231,6 +232,93 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(leaf.Row.HighKeyExclusive, Is.Not.Null);
         Assert.That(await leaf.Grain.GetAsync("m0"), Has.Length.EqualTo(256), "it took writes while it waited");
+    }
+
+    public enum PrepareWaitEnd { Commit, Abort, Discard, RecordedByDrive }
+
+    /// <summary>
+    /// The write that made the division due may have been the leaf's last, as on a tree an online
+    /// resize filled. So the leaf asks for the division itself once nothing holds it back.
+    /// </summary>
+    [TestCase(PrepareWaitEnd.Commit)]
+    [TestCase(PrepareWaitEnd.Abort)]
+    [TestCase(PrepareWaitEnd.Discard)]
+    [TestCase(PrepareWaitEnd.RecordedByDrive)]
+    public async Task Division_that_waited_for_prepares_runs_without_another_write_once_the_wait_ends(PrepareWaitEnd end)
+    {
+        var saga = Guid.NewGuid();
+        var leaf = await LeafWhoseDivisionWaitsForPreparesAsync((saga, "z"));
+
+        await (end switch
+        {
+            PrepareWaitEnd.Commit => leaf.Grain.ApplyTxTerminalAsync(saga, committed: true),
+            PrepareWaitEnd.Abort => leaf.Grain.ApplyTxTerminalAsync(saga, committed: false),
+            PrepareWaitEnd.Discard => leaf.Grain.DiscardPendingTransactionsAndGetNextSiblingAsync([saga]),
+            _ => leaf.Grain.DriveStarvedCheckpointAsync(),
+        });
+
+        var watchdog = ArmedDivisionWatchdog(leaf);
+        Assert.That(watchdog?.Options.DueTime, Is.EqualTo(TimeSpan.Zero), "nothing else asks for the division");
+        await watchdog!.Turn(CancellationToken.None);
+        await leaf.ShardRoot.Received(1).RequestLeafDivisionAsync(Arg.Any<GrainId>(), false);
+        await leaf.Grain.CompleteRequestedDivisionAsync();
+        Assert.That(leaf.Row.HighKeyExclusive, Is.Not.Null);
+    }
+
+    [Test]
+    public async Task Division_still_waits_while_another_saga_holds_too_much_prepared_data()
+    {
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        var leaf = await LeafWhoseDivisionWaitsForPreparesAsync((first, "y"), (second, "z"));
+
+        await leaf.Grain.ApplyTxTerminalAsync(first, committed: false);
+        await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+
+        Assert.That(await leaf.Grain.CompleteRequestedDivisionAsync(), Is.Null);
+        Assert.That(leaf.Row.HighKeyExclusive, Is.Null, "the row still could not take the other saga's prepare");
+
+        await leaf.Grain.ApplyTxTerminalAsync(second, committed: false);
+
+        Assert.That(ArmedDivisionWatchdog(leaf)?.Options.DueTime, Is.EqualTo(TimeSpan.Zero), "the second wait ends at once too");
+        Assert.That(await leaf.Grain.CompleteRequestedDivisionAsync(), Is.Not.Null);
+    }
+
+    [Test]
+    public async Task Saga_that_ends_on_a_leaf_with_no_waiting_division_asks_for_none()
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, MaxLeafBytes = 1024, Timers = [] };
+        await leaf.ActivateAsync();
+        var saga = Guid.NewGuid();
+        await PrepareAsync(leaf.Grain, saga, "z");
+
+        await leaf.Grain.ApplyTxTerminalAsync(saga, committed: true);
+
+        Assert.That(ArmedDivisionWatchdog(leaf), Is.Null);
+    }
+
+    /// <summary>
+    /// A leaf with too many keys whose division declined, because each saga's prepare alone is too
+    /// much for its row. By keys, because a snapshot capture divides a leaf with too many bytes.
+    /// </summary>
+    private static async Task<DeferredWorkLeaf> LeafWhoseDivisionWaitsForPreparesAsync(params (Guid Saga, string Key)[] prepares)
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, MaxLeafKeys = 3, Timers = [] };
+        await leaf.ActivateAsync();
+        foreach (var (saga, key) in prepares)
+            await PrepareAsync(leaf.Grain, saga, new byte[BPlusLeafGrain.MaxRecordedPrepareBytesToDivide], key);
+        for (var i = 0; i < 6; i++)
+            await leaf.Grain.SetAsync($"m{i}", new byte[256]);
+        Assert.That((leaf.Row.HighKeyExclusive, ArmedDivisionWatchdog(leaf)), Is.EqualTo(((string?)null, (SplitCompletionTimer?)null)),
+            "precondition: the division declined, and nothing repeats it");
+        leaf.ShardRoot.ClearReceivedCalls();
+        return leaf;
+    }
+
+    private static SplitCompletionTimer? ArmedDivisionWatchdog(DeferredWorkLeaf leaf)
+    {
+        var field = typeof(BPlusLeafGrain).GetField("_divisionWatchdog", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.That(field, Is.Not.Null, "_divisionWatchdog was renamed; update this fixture.");
+        return field!.GetValue(leaf.Grain) is { } armed ? leaf.Timers!.Single(t => ReferenceEquals(t.Timer, armed)) : null;
     }
 
     [Test]

@@ -327,6 +327,7 @@ internal sealed partial class BPlusLeafGrain
         var work = state.State.UnresolvedReplayWork ??= [];
         work.Add(new UnresolvedReplayWorkEntry(partition, offset, mutation));
         (_replayWorkNotInStoredRow ??= []).Add((partition, offset));
+        ResumeDivisionThatAwaitedPrepares();
 
         if (thresholdCap > 0 && work.Count >= thresholdCap)
         {

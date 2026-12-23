@@ -34,6 +34,9 @@ internal sealed partial class BPlusLeafGrain
 
     private bool _warnedDivisionAwaitsPrepares;
 
+    /// <summary>The last division this activation tried waits for prepares (<see cref="DivisionAwaitsPrepares"/>).</summary>
+    private bool _divisionAwaitsPrepares;
+
     /// <summary>Notes the record of a prepare this activation has appended and buffered.</summary>
     /// <param name="entry">The appended record; anything but a buffered prepare is ignored.</param>
     /// <param name="offset">The offset the append returned; -1, which holds the partition where it is, if none.</param>
@@ -138,6 +141,22 @@ internal sealed partial class BPlusLeafGrain
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Has the division watchdog ask for a division that waited for prepares. Called wherever that
+    /// wait can end: a saga ends on this leaf, however it does, or a drive records a prepare in the
+    /// row. No write need follow: a leaf an online resize filled may never get one. If other prepares
+    /// still hold the division back it declines again, and the next of them to end asks again.
+    /// </summary>
+    private void ResumeDivisionThatAwaitedPrepares()
+    {
+        if (!_divisionAwaitsPrepares)
+            return;
+
+        _divisionAwaitsPrepares = false;
+        _divisionWatchdogRequests = 0;
+        TryArmDivisionWatchdog(TimeSpan.Zero);
     }
 
     // The constant covers an entry's other fields, about 100 bytes in the stored row.

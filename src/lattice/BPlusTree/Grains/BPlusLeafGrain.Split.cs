@@ -1123,7 +1123,8 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // Issue #6972: the row takes the prepares this division moves, and has a size limit.
-        if (DivisionAwaitsPrepares(splitKey))
+        _divisionAwaitsPrepares = DivisionAwaitsPrepares(splitKey);
+        if (_divisionAwaitsPrepares)
         {
             RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
             return null;

@@ -9,6 +9,7 @@ using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.Serialization;
 using Orleans.Storage;
+using Orleans.Timers;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -57,6 +58,7 @@ public partial class BPlusLeafGrainTests
         internal ILeafCursorReporter Reporter { get; } = Substitute.For<ILeafCursorReporter>();
         internal LeafSnapshotBlob? Stored { get; set; }
         internal long MaxLeafBytes { get; init; }
+        internal int MaxLeafKeys { get; init; } = 128;
         internal TimeSpan WaitBudget { get; init; } = LatticeOptions.DefaultLeafReplayBarrierWaitBudget;
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
         internal TimeSpan PersistInterval { get; init; } = TimeSpan.Zero;
@@ -66,6 +68,10 @@ public partial class BPlusLeafGrainTests
         internal bool ReportsOffsets { get; init; } = true;
         internal DeferredWorkWriter? Writer { get; private set; }
         internal LatticeMergeMode? MergeMode { get; init; }
+
+        /// <summary>When set, takes every timer the leaf arms; without it the leaf cannot arm any.</summary>
+        internal List<SplitCompletionTimer>? Timers { get; init; }
+        internal IShardRootGrain ShardRoot { get; } = Substitute.For<IShardRootGrain>();
 
         /// <summary>The snapshot store runs on a silo that predates the snapshot's list of unapplied records.</summary>
         internal bool StoreIsOlder { get; set; }
@@ -157,6 +163,25 @@ public partial class BPlusLeafGrainTests
                 services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets));
             if (MergeMode is { } mode)
                 services.AddSingleton<ILatticeMergeModeResolver>(new FixedMergeModeResolver(mode));
+            if (Timers is { } timers)
+            {
+                factory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(ShardRoot);
+                var registry = Substitute.For<ITimerRegistry>();
+                registry.RegisterGrainTimer(
+                        Arg.Any<IGrainContext>(),
+                        Arg.Any<Func<Func<CancellationToken, Task>, CancellationToken, Task>>(),
+                        Arg.Any<Func<CancellationToken, Task>>(),
+                        Arg.Any<GrainTimerCreationOptions>())
+                    .Returns(ci =>
+                    {
+                        var timer = Substitute.For<IGrainTimer>();
+                        timers.Add(new SplitCompletionTimer(
+                            ci.ArgAt<Func<CancellationToken, Task>>(2), ci.ArgAt<GrainTimerCreationOptions>(3), timer));
+                        return timer;
+                    });
+                services.AddSingleton(registry);
+            }
+
             var context = Substitute.For<IGrainContext>();
             context.GrainId.Returns(GrainId.Create("leaf", _key.ToString("N")));
             context.ActivationServices.Returns(services.BuildServiceProvider());
@@ -174,7 +199,7 @@ public partial class BPlusLeafGrainTests
                     LeafReplayBarrierWaitBudget = WaitBudget,
                     MaxDurableUnresolvedReplayWork = Cap,
                 },
-                maxLeafKeys: 128,
+                maxLeafKeys: MaxLeafKeys,
                 shardCount: 1,
                 factory: factory);
             Grain = new BPlusLeafGrain(context, State, factory, options,

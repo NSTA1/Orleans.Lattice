@@ -4957,7 +4957,8 @@ public static class LatticeMetrics
     /// leaf admitted before capturing the sibling's read position had still not applied
     /// after the drain deadline (issue #5706), or because the undecided atomic-write
     /// data it would move does not fit the leaf's state row (issue #6972). Nothing was
-    /// persisted; a later write retries the division.
+    /// persisted; a later write retries the division, and in the second case the leaf
+    /// asks for it again itself once those atomic writes are decided.
     /// </summary>
     public static readonly KeyValuePair<string, object?> LeafSplitCommitsInFlight =
         new(TagOutcome, "commits_in_flight");

@@ -130,9 +130,14 @@ arrive without end.
   the leaf's row, because nothing else durable holds them, and more than that would not
   fit. `DrainExpires` covers a decline once in a behaviour. This one repeats until those
   atomic writes end or a drive records their prepares, so `DivisionEventuallyCompletes`
-  and `QuietLeafComesBackUnder` hold only from then on. Pinned by
-  `BPlusLeafGrainTests.Leaf_divides_only_once_the_prepares_it_would_record_fit_its_row`.
+  and `QuietLeafComesBackUnder` hold only from then on. The leaf then makes the request
+  itself (`WatchdogRequests`), also for a division no request was outstanding for, such as
+  one a merge declined. An activation that ends first forgets the wait and leaves the leaf
+  to its next write. Pinned by
+  `BPlusLeafGrainTests.Leaf_divides_only_once_the_prepares_it_would_record_fit_its_row` and
+  `BPlusLeafGrainTests.Division_that_waited_for_prepares_runs_without_another_write_once_the_wait_ends`.
   Production symbols: `BPlusLeafGrain.DivisionAwaitsPrepares`,
+  `BPlusLeafGrain.ResumeDivisionThatAwaitedPrepares`,
   `BPlusLeafGrain.MaxRecordedPrepareBytesToDivide`.
 - **A write that hands a division back takes the gate in one step.** Production waits
   for the gate there, as every write that recovers a division does.
