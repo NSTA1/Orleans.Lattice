@@ -191,6 +191,31 @@ public class TerminalFanOutResolverTests
         Assert.That(targets, Is.EqualTo(new[] { 1, 3, 5, 10 }));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ResolveTransitiveWithSlotsAsync_asks_each_shard_where_the_slots_go(bool oneShardCannotSay)
+    {
+        var shards = Enumerable.Range(0, 3).Select(_ => Substitute.For<IShardRootGrain>()).ToArray();
+        int[] slots = [4, 9];
+        shards[0].GetSplitForwardSlotsAsync(slots, 16).Returns(Task.FromResult<SplitForwardReport?>(
+            new SplitForwardReport { Targets = [1], SlotTargets = new() { [4] = 1 } }));
+        shards[1].GetSplitForwardSlotsAsync(slots, 16).Returns(Task.FromResult<SplitForwardReport?>(
+            oneShardCannotSay ? null : new SplitForwardReport { Targets = [2] }));
+        shards[1].GetSplitForwardTargetsAsync().Returns(Task.FromResult(new List<int> { 2 }));
+        shards[2].GetSplitForwardSlotsAsync(slots, 16).Returns(Task.FromResult<SplitForwardReport?>(
+            new SplitForwardReport { Targets = [] }));
+
+        var closure = await TerminalFanOutResolver.ResolveTransitiveWithSlotsAsync(
+            shard => shards[shard], [0], slots, 16, CancellationToken.None);
+
+        Assert.That(closure.Shards, Is.EqualTo(new[] { 0, 1, 2 }));
+        if (oneShardCannotSay)
+            Assert.That(closure.SlotTargets, Is.Null);
+        else
+            Assert.That(closure.SlotTargets![0], Is.EqualTo(new Dictionary<int, int> { [4] = 1 }));
+        await shards[0].DidNotReceive().GetSplitForwardTargetsAsync();
+    }
+
     [Test]
     public void ResolveTransitiveAsync_throws_on_null_grain_factory()
     {

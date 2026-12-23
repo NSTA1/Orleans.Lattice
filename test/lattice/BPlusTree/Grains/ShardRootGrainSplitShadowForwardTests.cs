@@ -284,6 +284,40 @@ public partial class ShardRootGrainSplitShadowForwardTests
     // same-physical-tree forward to split destinations - that
     // responsibility is owned by the saga's flat fan-out.
 
+    /// <summary>The slots moving now come before the slots moved earlier, as for a mirrored write.</summary>
+    [Test]
+    public async Task GetSplitForwardSlotsAsync_names_the_receiver_of_each_slot_that_moves_or_has_moved()
+    {
+        var h = CreateHarness(NewSplit(ShardSplitPhase.Drain) with { MovedSlots = [3, 4] });
+        h.State.State.MovedAwaySlots = new Dictionary<int, int> { [4] = 7, [5] = 7, [6] = SourceShardIndex };
+        h.State.State.MovedAwayVirtualShardCount = VirtualShardCount;
+
+        var report = await h.Grain.GetSplitForwardSlotsAsync([2, 3, 4, 5, 6], VirtualShardCount);
+        var kept = await h.Grain.GetSplitForwardSlotsAsync([2], VirtualShardCount);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report!.Targets, Is.EqualTo(new[] { TargetShardIndex, 7 }));
+            Assert.That(report.SlotTargets, Is.EqualTo(new Dictionary<int, int> { [3] = TargetShardIndex, [4] = TargetShardIndex, [5] = 7 }));
+            Assert.That(kept!.Targets, Is.EqualTo(new[] { TargetShardIndex, 7 }));
+            Assert.That(kept.SlotTargets, Is.Null);
+        });
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task GetSplitForwardSlotsAsync_does_not_answer_for_another_virtual_shard_count(bool migrating)
+    {
+        var h = CreateHarness(migrating ? NewSplit() : null);
+        if (!migrating)
+        {
+            h.State.State.MovedAwaySlots = new Dictionary<int, int> { [4] = 7 };
+            h.State.State.MovedAwayVirtualShardCount = VirtualShardCount;
+        }
+
+        Assert.That(await h.Grain.GetSplitForwardSlotsAsync([4], VirtualShardCount * 2), Is.Null);
+    }
+
     [Test]
     public async Task GetSplitForwardTargetsAsync_returns_empty_when_no_split_in_progress_and_no_moved_away_slots()
     {
