@@ -68,6 +68,12 @@ reader is most likely to over-read are these.
   every fold committed onto the logical row is mirrored onto the copy's own
   row, which a router addressed by the copy reads (#6089, fixed).
   `ShardOwnershipRetention` still models only the split.
+- **Range deletes have a module of their own.** No shard refuses a range delete, so
+  the rules that keep every other call right do not cover it.
+  `ShardOwnershipRangeDelete` checks one beside two moves of a slot, together with
+  what clients write after it and with tombstone compaction (#6962, #6963, #6974,
+  #6976, #6978, #6981, all fixed). It assumes that clocks agree; [consistency](consistency.md)
+  names the one case where that matters.
 - **Cross-cluster replication is not modelled.** Unlike the
   [atomic-commit protocol](verified-atomic-commit.md#the-replicated-half), whose
   replicated half has its own module, shard ownership's has no formal artefact.
@@ -96,6 +102,9 @@ reader is most likely to over-read are these.
 | `CommittedBatchOnBoundCopy` | A committed atomic write holds prepared buckets only on the copy it is bound to: every copy it re-bound away from was discarded. | `ShardOwnershipCutover` |
 | `SagaSettles` | An atomic write settles however a restore and its revert interleave with it. | `ShardOwnershipCutover` |
 | `MigrationCompletes` | A split or a shard fold that opened its window finishes, across a fold back onto the split's source. | `ShardOwnershipFold`, which also checks `UniqueOwner`, `NoKeyLost`, `NoResurrection`, `AtomicOnOwner`, `OwnerMonotonic`, `SagaCompletes` and `RoutingConverges` across the round trip |
+| `DeletedKeyGone`, `NoOldValue`, `ScanShowsNoOldValue` | A key a range delete removed stays gone, and no older value comes back, by key or in a scan, however its slot moves. | `ShardOwnershipRangeDelete` |
+| `WriteKept` | A write made after a range delete took effect is kept. | `ShardOwnershipRangeDelete` |
+| `DeleteSettles`, `CountedOnce` | A range delete ends, and counts a key once. The count can be wrong for a key whose slot moves meanwhile. | `ShardOwnershipRangeDelete` |
 
 Every property has a mutation that breaks it: the full-bound clean control
 holds and the targeted mutant fails. If the mutant cfg differs, the clean source
@@ -104,7 +113,7 @@ TypeOK plus the named target; separate base/variant runs check their full cfgs.
 A declared deadlock override adds a deadlock-on mutant control. See the
 [controlled-experiment format](../../spec/atomic-commit/mutations/README.md#each-mutation-is-a-controlled-experiment-not-a-red-run).
 Every action in
-each module is perturbed by at least one mutation. All five run in CI through
+each module is perturbed by at least one mutation. All seven run in CI through
 `TlcModelCheckTests`.
 
 ## Defects the coverage found

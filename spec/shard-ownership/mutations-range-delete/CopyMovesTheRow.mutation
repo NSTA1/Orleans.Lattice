@@ -1,0 +1,14 @@
+# Pairs with WriteKept. The source still serves the slot.
+MODULE: CopyMovesTheRow
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: a background copy takes the row from the source
+PERTURBS: Copy
+
+--- FIND
+    /\ phase[m] = "shadow"
+    /\ row' = [row EXCEPT ![m + 1] = Import(m + 1, row[m])]
+--- REPLACE
+    /\ phase[m] = "shadow"
+    /\ row' = [row EXCEPT ![m + 1] = Import(m + 1, row[m]), ![m] = None]
+--- END

@@ -1,0 +1,14 @@
+# Pairs with WriteKept. The last copy may have passed the key already.
+MODULE: FrozenSourceTakesAWrite
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: a frozen source accepts a write
+PERTURBS: Write
+
+--- FIND
+Write(v, sent) ==
+    /\ Serving
+--- REPLACE
+Write(v, sent) ==
+    /\ TRUE
+--- END
