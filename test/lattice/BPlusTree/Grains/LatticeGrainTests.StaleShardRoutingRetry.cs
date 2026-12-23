@@ -200,14 +200,16 @@ public partial class LatticeGrainTests
     }
 
     /// <summary>
-    /// Every attempt logs a prepare on the shard the write goes to, so a refusal by that shard's
-    /// migration target must not be retried in a tight loop (#6981).
+    /// Every attempt logs a record on the healthy shards the write also goes to, so a refusal that a
+    /// fresh map does not end must not be retried in a tight loop: a shard frozen before the map
+    /// changes (#7018), or a migration's target that refuses a forwarded prepare (#6981). A busy
+    /// machine makes fewer attempts, never more.
     /// </summary>
     [Test]
-    public void A_write_whose_forwarded_prepare_is_refused_makes_a_bounded_number_of_attempts(
-        [Values("set", "set with a ttl", "delete", "many")] string form)
+    public void A_write_refused_again_on_the_same_map_makes_a_bounded_number_of_attempts(
+        [Values("set", "set with a ttl", "delete", "many")] string form, [Values] bool forwardRefusal)
     {
-        var (grain, attempts) = SetupRefusingShard(marked: true, refusals: int.MaxValue);
+        var (grain, attempts) = SetupRefusingShard(forwardRefusal, refusals: int.MaxValue);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
 
         Assert.That(() => WriteAsync(grain, form, cts.Token), Throws.InstanceOf<OperationCanceledException>());
@@ -216,9 +218,9 @@ public partial class LatticeGrainTests
     }
 
     [Test]
-    public async Task A_write_that_met_a_stale_map_is_retried_without_a_pause([Values("set", "set with a ttl", "delete", "many")] string form)
+    public async Task A_write_that_meets_a_changed_map_each_time_is_retried_without_a_pause([Values("set", "set with a ttl", "delete", "many")] string form)
     {
-        var (grain, attempts) = SetupRefusingShard(marked: false, refusals: 30);
+        var (grain, attempts) = SetupRefusingShard(forwardRefusal: false, refusals: 30, mapChanges: true);
         var started = System.Diagnostics.Stopwatch.StartNew();
 
         await WriteAsync(grain, form, CancellationToken.None);
@@ -235,18 +237,20 @@ public partial class LatticeGrainTests
         _ => grain.SetManyAsync([new("k1", [1])], cancellationToken),
     };
 
-    private static (LatticeGrain Grain, Func<int> Attempts) SetupRefusingShard(bool marked, int refusals)
+    private static (LatticeGrain Grain, Func<int> Attempts) SetupRefusingShard(
+        bool forwardRefusal, int refusals, bool mapChanges = false)
     {
-        var treeId = $"refused-forward-{Guid.NewGuid():N}";
+        var treeId = $"refused-write-{Guid.NewGuid():N}";
         var (grain, factory, registry) = CreateGrainWithRegistry(treeId, shardCount: 1, virtualShardCount: 2);
         SetupCompactionGrain(factory, treeId);
-        registry.GetShardMapAsync(treeId).Returns(Task.FromResult<ShardMap?>(new ShardMap { Slots = [0, 0], Version = 1 }));
+        var attempts = 0;
+        registry.GetShardMapAsync(treeId).Returns(_ => Task.FromResult<ShardMap?>(
+            new ShardMap { Slots = [0, 0], Version = mapChanges ? attempts + 1 : 1 }));
         var shard = Substitute.For<IShardRootGrain>();
         factory.GetGrain<IShardRootGrain>($"{treeId}/0", Arg.Any<string>()).Returns(shard);
-        var attempts = 0;
         Task Answer() => ++attempts > refusals
             ? Task.CompletedTask
-            : Task.FromException(new StaleShardRoutingException(1, 0, 0) { IsForwardRefusal = marked });
+            : Task.FromException(new StaleShardRoutingException(1, 0, 0) { IsForwardRefusal = forwardRefusal });
         shard.SetAsync("k1", Arg.Any<byte[]>()).Returns(_ => Answer());
         shard.SetAsync("k1", Arg.Any<byte[]>(), Arg.Any<long>()).Returns(_ => Answer());
         shard.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>()).Returns(_ => Answer());
