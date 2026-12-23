@@ -1,0 +1,58 @@
+// One silo of the rolling-upgrade test (#6949). See ../README.md.
+
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using Azure.Data.Tables;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Orleans.Configuration;
+using Orleans.Hosting;
+using Orleans.Lattice;
+using Orleans.Lattice.Storage.AzureTable;
+
+static string Require(string name) =>
+    Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException($"{name} is not set.");
+
+var stateConnection = Require("UPGRADE_STATE_CONN");
+var walConnection = Require("UPGRADE_WAL_CONN");
+var library = typeof(ILattice).Assembly;
+Console.WriteLine($"[silo] name={Require("UPGRADE_SILO_NAME")} library={library.GetName().Version!.ToString(3)} informational={library.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion}");
+
+var builder = Host.CreateApplicationBuilder(args);
+builder.Logging.ClearProviders();
+builder.Logging.AddSimpleConsole(static o => { o.SingleLine = true; o.TimestampFormat = "HH:mm:ss "; });
+builder.Logging.SetMinimumLevel(LogLevel.Warning);
+builder.UseOrleans(silo =>
+{
+    silo.Configure<ClusterOptions>(static o => { o.ClusterId = Require("UPGRADE_CLUSTER_ID"); o.ServiceId = "upgrade"; });
+    silo.Configure<SiloOptions>(static o => o.SiloName = Require("UPGRADE_SILO_NAME"));
+    silo.UseAzureStorageClustering(o => o.TableServiceClient = new TableServiceClient(stateConnection));
+    silo.UseAzureTableReminderService(o => o.TableServiceClient = new TableServiceClient(stateConnection));
+    silo.ConfigureEndpoints(
+        Dns.GetHostAddresses(Dns.GetHostName()).First(static a => a.AddressFamily == AddressFamily.InterNetwork), 11111, 30000, listenOnAnyHostAddress: true);
+    silo.AddAzureTableGrainStorageAsDefault((AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection));
+    silo.AddLattice((s, name) => s.AddAzureTableGrainStorage(name, (AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection)));
+    silo.AddAzureTableWalStorage(o => o.ConnectionString = walConnection);
+
+    // The only options that differ from their defaults; the README gives the reason for each.
+    var tombstoneGraceSec = int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_TOMBSTONE_GRACE_SEC"), out var sec) ? sec : 0;
+    silo.ConfigureLattice(o =>
+    {
+        if (tombstoneGraceSec > 0)
+        {
+            o.TombstoneGracePeriod = TimeSpan.FromSeconds(tombstoneGraceSec);
+        }
+
+        o.WalGcInterval = TimeSpan.FromSeconds(20);
+        o.WalGcMinInterval = TimeSpan.FromSeconds(10);
+        o.WalGcStartupDelay = TimeSpan.FromSeconds(5);
+        o.LeafSnapshotMaxCoverageLagSeconds = 20;
+    });
+});
+
+var host = builder.Build();
+await host.StartAsync();
+Console.WriteLine("[silo] ready");
+await host.WaitForShutdownAsync();

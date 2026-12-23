@@ -19,12 +19,12 @@ public class BenchStructuralTests
 
     private static async Task<List<string>> RunAsync(BenchStructuralSettings settings, ILattice lattice)
     {
-        var log = new List<string>();
-        var scenario = new BenchStructuralScenario(settings, _ => lattice, log.Add, steadyFrom: TimeSpan.Zero);
+        var log = new ConcurrentQueue<string>();
+        var scenario = new BenchStructuralScenario(settings, _ => lattice, log.Enqueue, steadyFrom: TimeSpan.Zero);
         await scenario.PrepareAsync(CancellationToken.None);
         await scenario.RunAsync(TimeSpan.FromMilliseconds(400), CancellationToken.None);
         scenario.ReportFinal();
-        return log;
+        return [.. log];
     }
 
     private static ILattice Lattice(ConcurrentQueue<string> calls)
@@ -82,23 +82,36 @@ public class BenchStructuralTests
     {
         var calls = new ConcurrentQueue<string>();
         var asked = new ConcurrentQueue<string>();
+        var askedMany = new ConcurrentQueue<int>();
         var lattice = Lattice(calls);
         lattice.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
+            // Absent the first time it is asked for, and there when it is asked for again.
+            var isFirst = !asked.Contains(call.Arg<string>());
             asked.Enqueue(call.Arg<string>());
-            return Task.FromResult<byte[]?>(asked.Count % 2 == 0 ? null : [1]);
+            return Task.FromResult<byte[]?>(isFirst ? null : [1]);
+        });
+        lattice.GetManyAsync(Arg.Any<List<string>>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            var keys = call.Arg<List<string>>();
+            askedMany.Enqueue(keys.Count);
+            return Task.FromResult(keys.Skip(1).ToDictionary(static k => k, static _ => new byte[] { 1 }));
         });
         lattice.GetOrSetAsync(Arg.Any<string>(), Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns([1]);
 
         var log = await RunAsync(
-            Settings([("BENCH_STRUCTURAL_SCENARIO", "split-batch"), ("BENCH_STRUCTURAL_READBACK_RATE", "50"), ("BENCH_STRUCTURAL_GETORSET_RATE", "50"), .. NoBackground]),
+            Settings([("BENCH_STRUCTURAL_SCENARIO", "split-batch"), ("BENCH_STRUCTURAL_READBACK_RATE", "50"), ("BENCH_STRUCTURAL_READBACKMANY_RATE", "50"), ("BENCH_STRUCTURAL_GETORSET_RATE", "50"), .. NoBackground]),
             lattice);
+        var misses = log.Where(static l => l.Contains("structural-miss op=read-back ", StringComparison.Ordinal)).ToList();
 
         Assert.Multiple(() =>
         {
             Assert.That(asked, Has.Count.GreaterThan(1));
             Assert.That(asked, Has.All.StartsWith("s00/"));
-            Assert.That(log, Has.Some.Match(@"structural-final op=read-back .* failed=0 shed=0 absent=" + (asked.Count / 2) + "$"));
+            Assert.That(log, Has.Some.Match(@"structural-final op=read-back .* failed=0 shed=0 absent=" + misses.Count + "$"));
+            Assert.That(misses, Is.Not.Empty);
+            Assert.That(misses, Has.All.Match(@"key=s00/\S+ .* rereads=1 foundAfterMs="));
+            Assert.That(log, Has.Some.Match($@"structural-final op=read-back-many .* absent={askedMany.Count} keys={askedMany.Sum()}$"));
             Assert.That(log, Has.Some.Match(@"structural-final op=get-or-set count=[1-9].* absent=0$"));
         });
     }

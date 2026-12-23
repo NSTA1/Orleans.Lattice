@@ -95,6 +95,7 @@
     <InternalsVisibleTo Include="Orleans.Lattice.Benchmark.LeafCacheGrowth" />
     <InternalsVisibleTo Include="Orleans.Lattice.Benchmark.RegistryFanIn" />
     <InternalsVisibleTo Include="Orleans.Lattice.Benchmark.SplitWriteBudget" />
+    <InternalsVisibleTo Include="Orleans.Lattice.Benchmark.UpgradeOracle" />
     <InternalsVisibleTo Include="VehicleFleetSimulator.AzureThroughput.Engine" />
     <InternalsVisibleTo Include="VehicleFleetSimulator.AzureThroughput.Producer" />
     <InternalsVisibleTo Include="VehicleFleetSimulator.AzureThroughput.Silo" />

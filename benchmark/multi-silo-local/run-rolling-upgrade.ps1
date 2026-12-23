@@ -1,0 +1,272 @@
+<#
+.SYNOPSIS
+	Replaces the silos of a running cluster one at a time with other builds, and checks
+	that nothing an operation was acknowledged for is lost.
+
+.DESCRIPTION
+	Starts -SiloCount silos of the first image tag and the oracle, which runs a workload
+	and remembers what every acknowledged operation did. Then works through the rest of
+	-Sequence. Each step names a tag, and optionally how many silos should run it:
+
+	  v10.6.0, cand           every silo to cand
+	  v10.6.0, cand:2, v10.6.0   two silos to cand, then back
+
+	Each silo is stopped gracefully, or killed with -Kill, and its replacement starts on
+	the same storage. After the last step the oracle stops the workload and makes its
+	checks; the script throws unless they all pass. See README.md, "Rolling upgrade".
+
+	Results are in benchmark/.run/msl/<run>/: oracle.log, one log per silo, steps.csv.
+
+.EXAMPLE
+	./build-upgrade-images.ps1 -Oracle
+	./build-upgrade-images.ps1 -Tag v10.6.0 -LatticeRef lattice-v10.6.0
+	./build-upgrade-images.ps1 -Tag cand
+	./run-rolling-upgrade.ps1 -Sequence v10.6.0, cand -ExpectVersion @{ 'v10.6.0' = '10.6.0' }
+#>
+[CmdletBinding()]
+param(
+	[Parameter(Mandatory)] [ValidateCount(1, 10)] [ValidatePattern('^[a-z0-9][a-z0-9_.]*(:\d)?$')] [string[]] $Sequence,
+	[ValidateRange(3, 8)] [int] $SiloCount = 3,
+	# Kill the silos instead of stopping them.
+	[switch] $Kill,
+	# Fail on every wrong answer, including those v10.6.0 is known to give. Only for a sequence
+	# whose every build has the fixes of #6951, #6966 and #6975.
+	[switch] $StrictReads,
+	# Fails the run when a silo of a tag reports another library version.
+	[hashtable] $ExpectVersion = @{},
+	# Seconds of workload before the first replacement, after each one, and after each step.
+	[int] $WarmUpSec = 60,
+	[int] $SoakSec = 90,
+	[int] $HoldSec = 60,
+	# Seconds from the first replacement to the adaptive split and the resize, so that leaves divide
+	# and the WAL is trimmed on the original tree while it is served by two versions.
+	[int] $StructuralDelaySec = 90,
+	[int] $Writers = 4,
+	# Writers that send batches of new keys and nothing else.
+	[int] $BatchWriters = 2,
+	# Writers that range-delete and refill keys of the second tree, whose shards are merged and split meanwhile.
+	[int] $RefillWriters = 2,
+	[int] $SagaWriters = 2,
+	# A smaller value loads the single-threaded WAL Azurite less; leaves divide at the same key count.
+	[ValidateRange(64, 32768)] [int] $ValueBytes = 2048,
+	[ValidateRange(0, 200)] [int] $StorageLatencyMs = 2,
+	[double] $SiloCpus = 2,
+	[string] $SiloMemory = '3g',
+	[int] $ReadyTimeoutSec = 180,
+	# Extra NAME=value variables for every silo, for example LATTICE_BENCH_AWAIT_DIAG_MS=5.
+	[string[]] $ExtraSiloEnv = @(),
+	[int] $ChecksTimeoutSec = 3600,
+	[string] $RunTag = '',
+	# How long the log has, after the final rebuild, to trim past where it then ended.
+	[ValidateRange(60, 3600)] [int] $FloorBudgetSec = 600,
+	# Graceful restarts of every silo, a quiet minute apart, before the rebuild; and before
+	# the first, a copy of the storage that is checked last. 0 leaves out all of it.
+	[ValidateRange(0, 5)] [int] $Restarts = 2,
+	[switch] $KeepContainers,
+	[string] $OutRoot = (Join-Path $PSScriptRoot '..\.run\msl')
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$run = "upg$((Get-Date).ToUniversalTime().ToString('MMddHHmmss'))" + $(if ($RunTag) { "-$RunTag" } else { '' })
+$label = "lattice.msl.run=$run"
+$network = "$run-net"
+$outDir = Join-Path $OutRoot $run
+New-Item -ItemType Directory -Force $outDir | Out-Null
+# Start-Process does not take a \\?\ path for a redirection.
+$logDir = (Resolve-Path $outDir).ProviderPath -replace '^\\\\\?\\', ''
+
+$accountKey = 'Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=='
+function Get-AzuriteConn([string] $hostName) {
+	"DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=$accountKey;TableEndpoint=http://${hostName}:10002/devstoreaccount1;"
+}
+
+function Invoke-Docker {
+	$output = & docker @args 2>&1
+	if ($LASTEXITCODE -ne 0) { throw "docker $($args[0]) $($args[1]) failed: $output" }
+	$output
+}
+
+function Write-Step([string] $what) {
+	"$((Get-Date).ToUniversalTime().ToString('o')),$what" | Add-Content (Join-Path $outDir 'steps.csv')
+	Write-Host "[upgrade] $what"
+}
+
+function Assert-OracleRunning {
+	if ((docker inspect -f '{{.State.Running}}' "$run-oracle") -ne 'true') { throw "The oracle stopped early; see $outDir." }
+}
+
+$shared = @("UPGRADE_CLUSTER_ID=$run", "UPGRADE_STATE_CONN=$(Get-AzuriteConn "$run-azurite-state")")
+$silos = @{}
+$generation = 0
+
+function Start-Silo([int] $slot, [string] $tag) {
+	$script:generation++
+	# The oracle reads the version of a silo from its name, up to '-s'.
+	$name = "$tag-s$slot-g$script:generation"
+	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_SILO_NAME=$name" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
+	Invoke-Docker run -d --name "$run-$name" --network $network --label $label --cpus $SiloCpus --memory $SiloMemory @envArgs "lattice-upgrade-silo:$tag" | Out-Null
+	# Followed from the start: Docker rotates a busy silo's log away within minutes.
+	Start-Process docker -ArgumentList 'logs', '-f', '-t', "$run-$name" -WindowStyle Hidden `
+		-RedirectStandardOutput (Join-Path $logDir "$name.log") -RedirectStandardError (Join-Path $logDir "$name.err.log")
+	$script:silos[$slot] = [pscustomobject]@{ Tag = $tag; Name = $name; Container = "$run-$name" }
+	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
+	while (-not ((docker logs "$run-$name" 2>&1) -match '^\[silo\] ready')) {
+		if ((docker inspect -f '{{.State.Running}}' "$run-$name") -ne 'true') { throw "$name exited before it was ready; see its log." }
+		if ((Get-Date) -gt $deadline) { throw "$name was not ready within ${ReadyTimeoutSec}s." }
+		Start-Sleep -Seconds 1
+	}
+	$banner = [string]((docker logs "$run-$name" 2>&1) -match '^\[silo\] name=' | Select-Object -First 1)
+	$version = [regex]::Match($banner, 'library=(\S+)').Groups[1].Value
+	if ($ExpectVersion.ContainsKey($tag) -and $version -ne $ExpectVersion[$tag]) { throw "$name reports library $version, not $($ExpectVersion[$tag])." }
+	Write-Step "started $name $($banner -replace '^\[silo\] name=\S+ ', '')"
+}
+
+function Stop-Silo([int] $slot) {
+	$silo = $silos[$slot]
+	if ($Kill) { Invoke-Docker kill $silo.Container | Out-Null } else { Invoke-Docker stop -t 60 $silo.Container | Out-Null }
+	Write-Step "$(if ($Kill) { 'killed' } else { 'stopped' }) $($silo.Name)"
+}
+
+function Wait-Azurite([string] $name) {
+	$deadline = (Get-Date).AddSeconds(60)
+	do {
+		if ((Get-Date) -gt $deadline) { throw "$name is not listening." }
+		Start-Sleep -Milliseconds 500
+		docker exec $name nc -z 127.0.0.1 10002 *> $null
+	} while ($LASTEXITCODE -ne 0)
+}
+
+# Copies the storage to two Azurites of its own, <run>-<as>-state and -wal. No silo may be
+# running, or writing. The copies stay in memory: Azurite on disk rewrites its whole database
+# every few seconds, which alone saturates this cluster.
+function Save-Storage([string] $as) {
+	foreach ($role in 'state', 'wal') {
+		$copy = "$run-$as-$role"
+		Invoke-Docker run -d --name $copy --network $network --label $label mcr.microsoft.com/azure-storage/azurite:latest `
+			azurite-table --tableHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --loose --silent | Out-Null
+		Wait-Azurite $copy
+		$copied = Invoke-Docker run --rm --network $network --label $label -e "UPGRADE_COPY_FROM=$(Get-AzuriteConn "$run-azurite-$role")" -e "UPGRADE_COPY_TO=$(Get-AzuriteConn $copy)" lattice-upgrade-oracle:local
+		Write-Step "copied $role to $copy`: $((@($copied) -replace '^\[oracle\] copied ', '') -join ', ')"
+	}
+}
+
+# The slot to replace next: the one that hosts the range-delete fence when it can be, so
+# that the fence moves while ranges are open.
+function Select-Slot([string] $tag) {
+	$candidates = @($silos.Keys | Where-Object { $silos[$_].Tag -ne $tag } | Sort-Object)
+	$fence = [regex]::Match([string]((docker logs --tail 200 "$run-oracle" 2>&1) -match '^\[oracle\] fence silo=' | Select-Object -Last 1), 'silo=(\S+)').Groups[1].Value
+	$host_ = @($candidates | Where-Object { $silos[$_].Name -eq $fence })
+	if ($host_.Count -gt 0) { $host_[0] } else { $candidates[0] }
+}
+
+$steps = @($Sequence | ForEach-Object { $tag, $count = $_ -split ':'; [pscustomobject]@{ Tag = $tag; Count = $(if ($count) { [int]$count } else { $SiloCount }) } })
+if ($steps[0].Count -ne $SiloCount) { throw 'The first step of -Sequence starts every silo, so it takes no count.' }
+foreach ($step in $steps) { if ($step.Count -lt 1 -or $step.Count -gt $SiloCount) { throw "-Sequence asks for $($step.Count) silos of $($step.Tag); the cluster has $SiloCount." } }
+$oldest = $steps[0].Tag
+$rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Count -gt 0
+
+[ordered]@{
+	run = $run; sequence = $Sequence; siloCount = $SiloCount; kill = [bool]$Kill; strictReads = [bool]$StrictReads
+	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs
+	revisions = [ordered]@{ oracle = (docker image inspect lattice-upgrade-oracle:local --format '{{ index .Config.Labels "lattice.msl.revision" }}') }
+	silos = @($steps.Tag | Select-Object -Unique | ForEach-Object { "$_=$(docker image inspect "lattice-upgrade-silo:$_" --format '{{ index .Config.Labels "lattice.msl.revision" }}')" })
+} | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json')
+
+$exit = $null
+try {
+	Invoke-Docker network create --label $label $network | Out-Null
+	foreach ($role in 'state', 'wal') {
+		$name = "$run-azurite-$role"
+		Invoke-Docker run -d --name $name --network $network --label $label mcr.microsoft.com/azure-storage/azurite:latest `
+			azurite-table --tableHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --loose --silent | Out-Null
+		if ($StorageLatencyMs -gt 0) {
+			Invoke-Docker run --rm --network "container:$name" --cap-add NET_ADMIN lattice-msl-netem:local qdisc add dev eth0 root netem delay "${StorageLatencyMs}ms" limit 100000 | Out-Null
+		}
+	}
+	foreach ($role in 'state', 'wal') { Wait-Azurite "$run-azurite-$role" }
+	foreach ($slot in 1..$SiloCount) { Start-Silo $slot $oldest }
+
+	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" | ForEach-Object { '-e'; $_ })
+	Invoke-Docker run -d --name "$run-oracle" --network $network --label $label --cpus 2 @envArgs lattice-upgrade-oracle:local | Out-Null
+	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
+	while (-not ((docker logs "$run-oracle" 2>&1) -match '^\[oracle\] running')) {
+		Assert-OracleRunning
+		if ((Get-Date) -gt $deadline) { throw 'The oracle did not start its workload in time.' }
+		Start-Sleep -Seconds 1
+	}
+	Write-Step 'workload running'
+	Start-Sleep -Seconds $WarmUpSec
+
+	$structuralStarted = $false
+	foreach ($step in ($steps | Select-Object -Skip 1)) {
+		Write-Step "step $($step.Tag):$($step.Count)"
+		while (@($silos.Values | Where-Object Tag -eq $step.Tag).Count -lt $step.Count) {
+			Assert-OracleRunning
+			$slot = Select-Slot $step.Tag
+			$stopping = Get-Date
+			Stop-Silo $slot
+			$took = [math]::Ceiling(((Get-Date) - $stopping).TotalSeconds)
+			Invoke-Docker exec "$run-oracle" sh -c "echo $took > /tmp/stopped && mv /tmp/stopped /tmp/silo-stopped-$($silos[$slot].Name)" | Out-Null
+			Start-Silo $slot $step.Tag
+			if (-not $structuralStarted) {
+				# One silo is new and the rest are not: start the split and the resize before the next is replaced.
+				Start-Sleep -Seconds $StructuralDelaySec
+				Invoke-Docker exec "$run-oracle" touch /tmp/structural | Out-Null
+				$structuralStarted = $true
+				Write-Step 'adaptive split and resize requested'
+			}
+			Start-Sleep -Seconds $SoakSec
+		}
+		Start-Sleep -Seconds $HoldSec
+	}
+
+	Invoke-Docker exec "$run-oracle" touch /tmp/stop | Out-Null
+	Write-Step 'workload stopping; checking'
+	$deadline = (Get-Date).AddSeconds($ChecksTimeoutSec)
+	$restarted = 0
+	while ((docker inspect -f '{{.State.Running}}' "$run-oracle") -eq 'true') {
+		if ((Get-Date) -gt $deadline) { throw "The checks did not finish within ${ChecksTimeoutSec}s." }
+		if ($restarted -lt $Restarts -and ((docker logs --tail 5 "$run-oracle" 2>&1) -match "^\[oracle\] waiting for restart $($restarted + 1)$")) {
+			$restarted++
+			Invoke-Docker cp "$run-oracle`:/tmp/oracle-model.json" (Join-Path $outDir 'oracle-model.json') | Out-Null
+			# Frozen silos and their storage are what a crash of every silo at once leaves.
+			$containers = @($silos.Values.Container)
+			if ($restarted -eq 1) {
+				Invoke-Docker pause @containers | Out-Null
+				Save-Storage 'crash'
+				Invoke-Docker unpause @containers | Out-Null
+			}
+			Invoke-Docker stop -t 90 @containers | Out-Null
+			Write-Step "every silo stopped ($restarted of $Restarts)"
+			if ($restarted -eq 1) { Save-Storage 'stopped' }
+			foreach ($slot in 1..$SiloCount) { Start-Silo $slot $silos[$slot].Tag }
+			Invoke-Docker exec "$run-oracle" touch "/tmp/continue-$restarted" | Out-Null
+			Write-Step 'every silo restarted'
+		}
+		Start-Sleep -Seconds 2
+	}
+	$exit = [int](docker inspect -f '{{.State.ExitCode}}' "$run-oracle")
+}
+finally {
+	foreach ($name in @(docker ps -a --filter "label=$label" --format '{{.Names}}' | Where-Object { $_ -notmatch '-(azurite|crash|stopped)-|-s\d+-g\d+$' })) {
+		docker logs $name *> (Join-Path $outDir "$($name.Substring($run.Length + 1)).log")
+	}
+	docker cp "$run-oracle`:/tmp/wal.tsv" (Join-Path $outDir 'wal.tsv') *> $null
+	if ($Restarts -gt 0 -and $null -ne $exit) {
+		$copyArgs = @{ Run = $run; ImageTag = $steps[-1].Tag; SiloCount = $SiloCount; OutRoot = $OutRoot }
+		& (Join-Path $PSScriptRoot 'verify-upgrade-copy.ps1') @copyArgs -Copy crash
+		if ($LASTEXITCODE -ne 0) { $exit = 1 }
+	}
+	if (-not $KeepContainers) {
+		$ids = @(docker ps -aq --filter "label=$label")
+		if ($ids.Count -gt 0) { docker rm -f -v @ids *> $null }
+		docker network rm $network *> $null
+	}
+}
+
+Get-Content (Join-Path $outDir 'oracle.log') | Where-Object { $_ -match '^\[oracle\]( |   )(check=|period |placement |stopped |verdict=|  )' }
+Write-Host "[upgrade] results in $outDir"
+
+if ($exit -ne 0) { throw "The rolling upgrade failed its checks (exit $exit)." }
