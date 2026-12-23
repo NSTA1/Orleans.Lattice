@@ -282,6 +282,37 @@ public partial class ShardRootGrainConsolidationTests
         Assert.That(harness.State.WriteCount, Is.Zero);
     }
 
+    /// <summary>
+    /// The first abort clears the record in memory. Were the repeat to return because of that, the
+    /// stored record would come back with the next activation, and no coordinator would own it.
+    /// </summary>
+    [Test]
+    public async Task AbortSplit_repeated_after_a_failed_write_leaves_no_record_for_the_next_activation()
+    {
+        var harness = CreateHarness(shardIndex: DonorShardIndex);
+        var stored = harness.State.State.SplitInProgress = new ShardSplitInProgress
+        {
+            Phase = ShardSplitPhase.Drain,
+            ShadowTargetShardIndex = SurvivorShardIndex,
+            MovedSlots = [1, 3],
+            VirtualShardCount = VirtualShardCount,
+        };
+        harness.State.OnWriteState = saved => stored = saved.SplitInProgress;
+        harness.State.ThrowOnWrite = new IOException("lost");
+
+        Assert.ThrowsAsync<IOException>(() => harness.Grain.AbortSplitAsync());
+        Assert.That(stored, Is.Not.Null, "precondition: storage still holds the record");
+        await harness.Grain.AbortSplitAsync();
+
+        var restarted = new FakePersistentState<ShardRootState>();
+        restarted.State.SplitInProgress = stored;
+        var next = CreateHarness(shardIndex: DonorShardIndex, persistentState: restarted);
+        Assert.That(await next.Grain.GetMigrationTargetShardIndexAsync(), Is.Null);
+
+        await harness.Grain.AbortSplitAsync();
+        Assert.That(harness.State.WriteCount, Is.EqualTo(1), "a further repeat has nothing left to write");
+    }
+
     [Test]
     public Task AbortSplit_clears_a_migration_in_the_shadow_write_phase()
         => AssertAbortClearsAsync(ShardSplitPhase.BeginShadowWrite);

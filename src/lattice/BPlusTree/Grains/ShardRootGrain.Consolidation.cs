@@ -130,11 +130,28 @@ internal sealed partial class ShardRootGrain
         return removed;
     }
 
+    /// <summary>
+    /// Whether <see cref="AbortSplitAsync"/> has cleared the migration record in memory and not
+    /// yet in storage.
+    /// </summary>
+    private bool _abortUnsaved;
+
     /// <inheritdoc />
     public async Task AbortSplitAsync()
     {
         var sip = state.State.SplitInProgress;
-        if (sip is null) return;
+        if (sip is null)
+        {
+            // The caller repeats an abort whose write failed. Without this write the stored
+            // record would return with the next activation, and nothing would own it (#6981).
+            if (_abortUnsaved)
+            {
+                await WriteShardStateAsync();
+                _abortUnsaved = false;
+            }
+
+            return;
+        }
 
         // Past the freeze the donor's leaves have been sealed and the routing
         // map may already have flipped, so the operation is no longer
@@ -146,7 +163,9 @@ internal sealed partial class ShardRootGrain
 
         NoteStructuralRoutingChange(); // #5876
         state.State.SplitInProgress = null;
+        _abortUnsaved = true;
         await WriteShardStateAsync();
+        _abortUnsaved = false;
     }
 
     /// <summary>
