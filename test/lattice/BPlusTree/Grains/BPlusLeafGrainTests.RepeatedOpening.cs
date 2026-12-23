@@ -169,6 +169,85 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    /// <summary>
+    /// A leaf without a snapshot reads the log from its start at every attempt, but still knows
+    /// how far the attempt before had come. A snapshot taken before it has come that far again
+    /// claims to there, so it must name what the attempt before held back and this one has not
+    /// read yet (issue #7019). The first attempt itself stores nothing: its fault is not one that
+    /// saves progress, or the store declines what it saves.
+    /// </summary>
+    [Test]
+    public async Task Held_back_record_survives_a_snapshot_taken_before_a_cold_opening_has_read_it_again(
+        [Values] DeferredRecord deferred, [Values] bool progressIsDeclined)
+    {
+        var key = DeferredWorkKey(1);
+        var saga = Guid.NewGuid();
+        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromHours(1) };
+        leaf.Wal[1].GrowTo(2, o => o == 1
+            ? BuildCommittedSet(key, DeferredWorkValue("old"), hlcPhysical: 100)
+            : deferred == DeferredRecord.Commit
+                ? BuildPreparedSet(saga, key, DeferredWorkValue("new"), hlcPhysical: 200)
+                : BuildDeleteRange(key, key + "\0", hlcPhysical: 200, treeId: MaterialiserTreeId));
+        leaf.Wal[0].GrowTo(20, o => o == 1 && deferred == DeferredRecord.Commit
+            ? BuildTerminal(saga, committed: true)
+            : Filler(0, 300));
+
+        // The first attempt reads partition 1 and fails in partition 0; the second fails at once.
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        leaf.Wal[0].OnRead = () => throw (progressIsDeclined ? new IOException("the log did not answer") : new InvalidOperationException("the log failed"));
+        Assert.That(async () => await leaf.ActivateAsync(), Throws.Exception);
+        var secondFailed = false;
+        leaf.Wal[1].OnRead = () =>
+        {
+            secondFailed = true;
+            throw new InvalidOperationException("the log failed");
+        };
+        while (!secondFailed)
+            await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
+        await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
+        leaf.OnSave = null;
+        await leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(leaf.Stored?.SnapshotOffsetsByPartition?[1], Is.EqualTo(2), "precondition: the snapshot claims what the first attempt had read");
+
+        leaf.Wal[0].OnRead = leaf.Wal[1].OnRead = null;
+        leaf.Crash();
+        await leaf.ActivateAsync();
+        var expected = deferred == DeferredRecord.Commit ? DeferredWorkValue("new") : null;
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(expected), "the next activation");
+        await leaf.RestartAsync(cleanly: true);
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(expected), "and the one after");
+    }
+
+    /// <summary>
+    /// A cold attempt keeps a prepare the attempt before had read and reads it again too. A prepare
+    /// whose stamp is not its original is applied at a fresh one, so twice could undo a later write.
+    /// </summary>
+    [Test]
+    public async Task Prepare_a_cold_opening_keeps_and_reads_again_is_applied_once([Values] bool original, [Values] bool laterWrite)
+    {
+        var (key, saga) = (DeferredWorkKey(1), Guid.NewGuid());
+        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromHours(1) };
+        leaf.Wal[1].GrowTo(2, o => o == 1
+            ? BuildPreparedSet(saga, key, DeferredWorkValue("saga"), hlcPhysical: 200) with { PrepareStampOriginal = original }
+            : laterWrite ? BuildCommittedSet(key, DeferredWorkValue("later"), hlcPhysical: 600) : Filler(1, 600));
+        leaf.Wal[0].GrowTo(20, o => o == 1 ? BuildTerminal(saga, committed: true) : Filler(0, 300));
+        var applied = await ReadAfterColdOpeningsAsync(interruptions: 0);
+        var twice = await ReadAfterColdOpeningsAsync(interruptions: 2);
+        Assert.That(twice, Is.EqualTo(applied), "what an opening that was never interrupted holds");
+
+        async Task<byte[]?> ReadAfterColdOpeningsAsync(int interruptions)
+        {
+            leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+            leaf.Wal[0].OnRead = () => interruptions-- > 0 ? throw new InvalidOperationException("the log failed") : Task.CompletedTask;
+            await leaf.ActivateAsync().ContinueWith(_ => { }, TaskScheduler.Current);
+            for (var calls = 0; calls < 20 && !leaf.Grain.ReplayBarrierSatisfiedForTest; calls++)
+                await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
+            var value = await leaf.Grain.GetAsync(key);
+            leaf.Crash();
+            return value;
+        }
+    }
+
     // A caller that gives up on a slow opening lets the next one start another attempt. The tests
     // below let the slow call answer then, so that the first attempt goes on beside the second.
 

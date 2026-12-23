@@ -376,8 +376,15 @@ internal sealed partial class BPlusLeafGrain
     /// loads cache rows only and never repopulates <c>_pendingTx</c>, so a
     /// banked frontier ABOVE an unresolved prepare would resume past a prepare
     /// the next activation cannot reconstruct. Because the ceiling is clamped
-    /// below the earliest unresolved prepare, no unresolved prepare can ever lie
-    /// below a banked frontier and the re-read necessarily re-reads it.
+    /// below the earliest unresolved prepare THAT IS NOT RECORDED, every unresolved
+    /// record below a banked frontier stands in the row's
+    /// <c>UnresolvedReplayWork</c> (issue #2165), and the snapshot names it as missing.
+    /// </para>
+    /// <para>
+    /// It outlives an attempt to open the leaf, as does the checkpoint in memory, while the next
+    /// attempt reads from the WAL start again. So that attempt keeps the recorded entries up to
+    /// here (<see cref="UnanchoredCoverageFor"/>, issue #7019): dropped as "read again anyway",
+    /// they were missing from a snapshot taken before that reading had come so far, and lost.
     /// </para>
     /// </summary>
     private long[]? _coldReplayFrontierByPartition;
@@ -457,19 +464,22 @@ internal sealed partial class BPlusLeafGrain
     private long[] BuildUnanchoredCoverage(int partitionCount)
     {
         var offsets = new long[ResolveCoveragePartitionCount(partitionCount)];
-        var entry = _coldRebuildEntryCheckpoints;
         for (var p = 0; p < offsets.Length; p++)
-        {
-            var current = GetCurrentCheckpointForPartition(p);
-            var held = entry is null
-                ? GetPersistedCheckpointForPartition(p)
-                : p < entry.Length ? entry[p] : -1L;
-            offsets[p] = held < 0 || current > held
-                ? current
-                : ColdReplayFrontierForPartition(p);
-        }
+            offsets[p] = UnanchoredCoverageFor(p);
 
         return offsets;
+    }
+
+    /// <summary>What <see cref="BuildUnanchoredCoverage"/> claims for <paramref name="partition"/>.</summary>
+    private long UnanchoredCoverageFor(int partition)
+    {
+        var current = GetCurrentCheckpointForPartition(partition);
+        var held = _coldRebuildEntryCheckpoints is not { } entry
+            ? GetPersistedCheckpointForPartition(partition)
+            : partition < entry.Length ? entry[partition] : -1L;
+        return held < 0 || current > held
+            ? current
+            : ColdReplayFrontierForPartition(partition);
     }
 
     /// <summary>

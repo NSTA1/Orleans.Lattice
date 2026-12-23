@@ -503,8 +503,13 @@ internal sealed partial class BPlusLeafGrain
             // checkpoint, but the log may already be trimmed behind that snapshot.
             // One only offered counts too (issue #7004), since its save may still
             // land; the entry is then read again as well, which changes nothing.
+            // So does what a snapshot taken during a cold rebuild would claim before
+            // the rebuild has read that far again (issue #7019).
             if (entry.Offset > checkpoint && !retainedMovedPrepare
-                && !MayBeClaimedBySnapshot(entry.Partition, entry.Offset))
+                && !MayBeClaimedBySnapshot(entry.Partition, entry.Offset)
+                && !(checkpointOverride == -1L && entry.Offset <= Math.Max(
+                    UnanchoredCoverageFor(entry.Partition),
+                    ColdReplayFrontierForPartition(entry.Partition))))
                 continue; // Replay re-reads it; the WAL stays the single source.
 
             (kept ??= []).Add(entry);
