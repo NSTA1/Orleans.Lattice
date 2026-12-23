@@ -79,7 +79,7 @@ public sealed partial class LeafRestartBelowInFlightAppendIntegrationTests
             case Meanwhile.LogTrim:
                 await RestartLeavesAsync();
                 await AssertHoldsAsync("after a second restart");
-                await ((InProcessSiloHandle)_cluster.Primary).SiloHost.Services.GetRequiredService<ILatticeWalGc>().RunOnceAsync(id);
+                await ((InProcessSiloHandle)_cluster.Primary!).SiloHost.Services.GetRequiredService<ILatticeWalGc>().RunOnceAsync(id);
                 break;
         }
 

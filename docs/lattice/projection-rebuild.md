@@ -1134,6 +1134,14 @@ retries it. Pair the rebuild
 with a digest re-poll after replay stabilises to confirm the
 projection converged.
 
+A leaf that is being divided is rebuilt once the division has ended: the
+division still has to read the rows it moves. The rebuild waits for it for at
+most `LatticeOptions.LeafReplayBarrierWaitBudget`, then refuses without having
+changed the leaf. `RebuildLeafProjectionAsync` retries that refusal with backoff
+before it reports it. Up to and including v10.6.0 the rebuild did not wait, and
+about half of the leaf's rows could be lost for good
+([#6994](https://github.com/NSTA1/Orleans.Lattice/issues/6994)).
+
 Error surface:
 
 | Condition | Exception |
@@ -1142,6 +1150,7 @@ Error surface:
 | Tree id starts with the reserved system prefix `_lattice_` | `LatticeReservedTreeNamespaceException` (an `InvalidOperationException` subclass) |
 | `cancellationToken` was already cancelled | `OperationCanceledException` |
 | An access gate is configured and does not authorise the caller for whole-tree admin | `LatticeAuthorizationDeniedException` |
+| A division of a leaf did not end within the wait, on every retry | `LatticeSaturatedException` (retry later; leaves already rebuilt stay rebuilt) |
 | A leaf's snapshot load throws, so the rebuild cannot tell an unreachable snapshot from an unreadable one | `InvalidOperationException` (retry once the store answers) |
 
 ### An unreadable leaf snapshot
