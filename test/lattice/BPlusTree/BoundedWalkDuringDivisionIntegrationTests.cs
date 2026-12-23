@@ -229,7 +229,8 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
 
         /// <summary>
         /// Makes every leaf answer as v10.6.0 does: for its own rows only, and without saying
-        /// that it is dividing.
+        /// that it is dividing. Such a leaf does not know the marker a shard root sends, so
+        /// the marker is dropped, whichever call the leaf would make for the moving half.
         /// </summary>
         public static void AnswerAsOlderLeaves() => _olderLeaves = true;
 
@@ -281,12 +282,6 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
                 await _releaseRead.Task;
             }
 
-            if (_olderLeaves && caller is BPlusLeafGrain && context.MethodName == nameof(IBPlusLeafGrain.GetKeysAsync))
-            {
-                context.Result = new List<string>();
-                return;
-            }
-
             if (caller is BPlusLeafGrain && Volatile.Read(ref _armed) != 0)
             {
                 // The last call before the donor narrows its range: every row has moved.
@@ -318,7 +313,7 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
                 }
             }
 
-            if (_olderShardRoots && caller is ShardRootGrain)
+            if ((_olderShardRoots || _olderLeaves) && caller is ShardRootGrain)
             {
                 RequestContext.Remove(LatticeEventConstants.DividingReadRequestContextKey);
             }
