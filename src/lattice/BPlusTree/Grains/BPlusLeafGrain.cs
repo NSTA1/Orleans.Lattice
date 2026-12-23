@@ -4737,14 +4737,20 @@ internal sealed partial class BPlusLeafGrain(
 
         if (TryGetMovingHalf(scanEnd, out var sibling, out var movingFrom))
         {
-            await AddMovedRowsAsync(
+            var after = await AddMovedRowsAsync(
                 keys,
                 OwnDecisions(movingFrom, scanEnd, outcomes, pendingKeys, nowTicks),
                 sibling,
                 OrdinalStrings.MaxBound(movingFrom, scanStart)!,
                 scanEnd,
-                (leaf, from) => leaf.GetKeysAsync(from, endExclusive, afterExclusive, beforeExclusive, predicate),
+                async (leaf, from) => afterExclusive is null && beforeExclusive is null && predicate is null
+                    ? await leaf.GetKeysAndNextSiblingAsync(from, endExclusive)
+                    : (await leaf.GetKeysAsync(from, endExclusive, afterExclusive, beforeExclusive, predicate),
+                        await leaf.GetKeyRangeAndNextSiblingAsync()),
                 static key => key);
+
+            // The sibling is answered for, so a walk goes on past it.
+            link = link with { NextSibling = after ?? link.NextSibling };
         }
 
         var elapsedMs = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
@@ -4878,7 +4884,9 @@ internal sealed partial class BPlusLeafGrain(
                 sibling,
                 OrdinalStrings.MaxBound(movingFrom, scanStart)!,
                 scanEnd,
-                (leaf, from) => leaf.GetEntriesAsync(from, endExclusive, afterExclusive, beforeExclusive, predicate),
+                async (leaf, from) => (
+                    await leaf.GetEntriesAsync(from, endExclusive, afterExclusive, beforeExclusive, predicate),
+                    await leaf.GetKeyRangeAndNextSiblingAsync()),
                 static entry => entry.Key);
         }
 
