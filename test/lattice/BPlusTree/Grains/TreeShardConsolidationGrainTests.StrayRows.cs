@@ -139,6 +139,57 @@ public partial class TreeShardConsolidationGrainTests
         Assert.That(merged.Any(m => m.Key == key && m.Row.IsTombstone && m.Row.Timestamp > stamp), Is.EqualTo(isTombstoned));
     }
 
+    /// <summary>
+    /// At equal stamps the drain cannot bring the tombstone over a row that the survivor wrote
+    /// itself and has not sealed.
+    /// </summary>
+    [Test]
+    public async Task Swap_tombstones_a_row_with_the_stamp_of_the_donors_tombstone()
+    {
+        var key = KeyInDonorSlot(0);
+        var h = CreateGrain(existingState: SwapStateComparingAllRows(), leafEntries: [new() { [key] = Tombstone(500) }]);
+        WireSurvivorRows(h, new() { [key] = LwwValue<byte[]>.Create([7], Tombstone(500).Timestamp) });
+        var merged = CaptureMerges(h);
+
+        await h.Grain.SwapAsync();
+
+        Assert.That(merged.Any(m => !m.AsImport && m.Key == key && m.Row.IsTombstone && m.Row.Timestamp > Tombstone(500).Timestamp), Is.True);
+    }
+
+    /// <summary>
+    /// The donor holds an undecided batch's prepare for a key it does not have. A row that cannot be
+    /// the batch's value goes, or the key would come back if the batch aborts. The tombstone must
+    /// stay older than the prepare, or it would hide the value if the batch commits.
+    /// </summary>
+    [TestCase(2, true, true)]
+    [TestCase(1, true, false, Description = "the tombstone would have the prepare's own stamp")]
+    [TestCase(0, true, false, Description = "the batch's value, committed here first")]
+    [TestCase(-5, true, false, Description = "a committed CRDT value, at a newer stamp of the shard's own")]
+    [TestCase(2, false, false, Description = "the prepare's stamp is not its original one")]
+    public async Task Swap_tombstones_a_row_older_than_the_donors_prepare(int stampsBeforePrepare, bool isOriginal, bool isTombstoned)
+    {
+        var key = KeyInDonorSlot(1);
+        var h = CreateGrain(existingState: SwapStateComparingAllRows(), leafEntries: [Entries(KeyInDonorSlot(0))]);
+        var stamp = OrphanStamp;
+        WireSurvivorRows(h, new() { [key] = LwwValue<byte[]>.Create([7], stamp) with { IsMigrated = true } }, sealedSlots: DonorSlotsSorted);
+        h.Factory.GetGrain<IBPlusLeafGrain>(GrainId.Create("leaf", "donor-leaf-0")).GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns(_ => Task.FromResult(new List<PendingMutationSnapshot>
+            {
+                new()
+                {
+                    TransactionId = Guid.NewGuid(), Key = key, Value = [1], StampIsOriginal = isOriginal,
+                    Timestamp = stamp with { Counter = stamp.Counter + stampsBeforePrepare },
+                },
+                // A later batch's prepare does not lift the first one's protection.
+                new() { TransactionId = Guid.NewGuid(), Key = key, Value = [2], StampIsOriginal = true, Timestamp = stamp with { Counter = stamp.Counter + 50 } },
+            }));
+        var merged = CaptureMerges(h);
+
+        await h.Grain.SwapAsync();
+
+        Assert.That(merged.Any(m => m.Key == key && m.Row.IsTombstone), Is.EqualTo(isTombstoned));
+    }
+
     /// <summary>A leaf's rows that still wait for a full batch are copied before they are compared.</summary>
     [Test]
     public async Task Swap_copies_a_range_before_it_reads_the_survivors_rows_for_it()

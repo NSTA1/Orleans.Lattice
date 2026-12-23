@@ -268,12 +268,23 @@ internal sealed partial class TreeShardConsolidationGrain
         held.IsTombstone && held.Timestamp <= row.Timestamp;
 
     /// <summary>
-    /// Tombstones each row of <paramref name="candidates"/> whose key the frozen donor holds
-    /// neither as a live row nor as a prepared bucket, and returns the number of donor leaves read.
+    /// Whether <paramref name="row"/> may be the value of a batch that the donor still holds a
+    /// prepare of. That value has the prepare's stamp, or a newer one of the shard's own. A row
+    /// whose tombstone would still be older than the prepare is older than the batch: the batch's
+    /// value wins over the tombstone, and if the batch aborts the key stays deleted.
+    /// </summary>
+    private static bool MayBeValueOf(in HybridLogicalClock prepare, SurvivorRow row) =>
+        JustAbove(row.Timestamp) >= prepare;
+
+    /// <summary>
+    /// Tombstones each row of <paramref name="candidates"/> whose key the frozen donor does not
+    /// hold as a live row, and returns the number of donor leaves read. All rules are in one table
+    /// in <c>spec/shard-ownership/RefinementFold.md</c>, "When the clean-up removes a row".
     /// <para>
     /// The donor owns the folding slots and can no longer change, so holding nothing means the key
     /// was deleted or expired there and then reaped. So does a tombstone older than the row: see
-    /// <see cref="IsOutrankedDelete"/>. A row too young for that is left alone. The
+    /// <see cref="IsOutrankedDelete"/>. A row too young for that is left alone, and so is one that
+    /// <see cref="MayBeValueOf"/> an undecided batch. The
     /// donor is asked by descent, one leaf at a time. The leaf's prepares are read before its
     /// rows, so a commit that lands in between is seen in one of the two.
     /// </para>
@@ -296,7 +307,8 @@ internal sealed partial class TreeShardConsolidationGrain
         var leavesRead = 0;
         GrainId? readLeaf = null;
         LeafDeltaPage held = default;
-        var prepared = new HashSet<string>(StringComparer.Ordinal);
+        // The oldest prepare of each key; the least stamp of all for one whose own is not known.
+        var prepared = new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
         foreach (var candidate in candidates)
         {
             if (donorHasLeaves
@@ -309,14 +321,18 @@ internal sealed partial class TreeShardConsolidationGrain
                 {
                     var leaf = LeafOf(leafId);
                     prepared.Clear();
-                    foreach (var prepare in await leaf.GetPendingMutationsForSlotsAsync(slots, vsc)) prepared.Add(prepare.Key);
+                    foreach (var prepare in await leaf.GetPendingMutationsForSlotsAsync(slots, vsc))
+                    {
+                        var stamp = prepare.StampIsOriginal ? prepare.Timestamp : HybridLogicalClock.Zero;
+                        if (!prepared.TryGetValue(prepare.Key, out var oldest) || stamp < oldest) prepared[prepare.Key] = stamp;
+                    }
                     held = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, vsc);
                     readLeaf = leafId;
                     leavesRead++;
                 }
             }
 
-            if (prepared.Contains(candidate.Key)) continue;
+            if (prepared.TryGetValue(candidate.Key, out var preparedAt) && MayBeValueOf(preparedAt, candidate)) continue;
             if (!donorHasLeaves
                 || !held.Delta.Entries.TryGetValue(candidate.Key, out var row)
                 || IsOutrankedDelete(candidate, row))
