@@ -8,7 +8,7 @@ namespace Orleans.Lattice.Benchmark.UpgradeOracle;
 /// The operations that run while the silos are replaced. Each writer owns its keys and makes one
 /// operation at a time on them, so <see cref="OracleModel"/> always knows what they must hold.
 /// </summary>
-internal sealed class OracleWorkload(IGrainFactory grains, OracleTrees trees, OracleCounters counters, OracleRestartWatch watch, int valueBytes)
+internal sealed class OracleWorkload(IGrainFactory grains, OracleTrees trees, OracleCounters counters, OracleRestartWatch watch, int valueBytes, OraclePace? pace = null)
 {
     private const int BatchKeys = 32;
     private const int SagaKeys = 6;
@@ -32,6 +32,11 @@ internal sealed class OracleWorkload(IGrainFactory grains, OracleTrees trees, Or
     /// <summary>Makes one call, counts it, and says when it ran and whether it was acknowledged.</summary>
     private async Task<OracleCall> TryAsync(string operation, Func<Task> call)
     {
+        if (pace is not null && OracleWriteRate.Counts(operation))
+        {
+            await pace.WaitAsync().ConfigureAwait(false);
+        }
+
         var started = DateTime.UtcNow;
         try
         {

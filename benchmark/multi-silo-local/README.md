@@ -205,6 +205,11 @@ one, and after each step. `-ValueBytes` sets the size of a value (2,048), and
 for the WAL, because one uses a single core and a saturated one stalls every replay. The eight
 WAL partitions of every tree are spread over them, through `LatticeOptions.WalStorageProvider`.
 
+`-FirstPace` holds the writes at so many a second until one soak after the first replacement, so
+that this replacement can be compared with another run's at the same rate; the full load follows.
+`-MinRefills` delays the second replacement until the second tree was refilled that often. A long
+log makes leaves replay for longer, and only then are replays cut off and started again.
+
 ### Both arms run one host
 
 [`upgrade/Silo`](upgrade/Silo/Program.cs) is the host of every silo.

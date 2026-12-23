@@ -10,6 +10,9 @@ internal sealed class OracleWriteRate
     internal static readonly string[] Counted =
         [.. new[] { "batch", "set", "delete", "get-or-set", "refill", "refill-delete", "range-delete", "range-delete-overlapping", "cursor-delete", "saga", "saga-cross-tree" }.Select(static name => "ok:" + name)];
 
+    /// <summary>Whether <paramref name="operation"/> writes.</summary>
+    internal static bool Counts(string operation) => Counted.Contains("ok:" + operation);
+
     private static readonly TimeSpan BeforeStop = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(10);
 

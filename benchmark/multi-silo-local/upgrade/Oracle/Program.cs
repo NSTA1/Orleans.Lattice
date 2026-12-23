@@ -5,6 +5,7 @@
 //   /tmp/silo-stopped-<name>  a silo has just stopped, which took the seconds in the file: follow
 //                    the keys written just before it began (#6979)
 //   /tmp/silo-started-<name>  its replacement is up: read every key whose contents are known (#6985)
+//   /tmp/full-load   end the write rate that UPGRADE_FIRST_PACE sets
 //   /tmp/stop        stop the workload and run the checks
 //   /tmp/continue-<n>  every silo has been restarted for the n-th time, of UPGRADE_RESTARTS
 // It saves what the trees must hold to /tmp/oracle-model.json. With UPGRADE_MODEL naming such a file
@@ -75,7 +76,8 @@ await grains.GetGrain<ILattice>(trees.Deleted).DeleteTreeAsync();
 
 var counters = new OracleCounters();
 var watch = new OracleRestartWatch(counters, static line => Console.WriteLine("[oracle] " + line));
-var workload = new OracleWorkload(grains, trees, counters, watch, ReadInt("UPGRADE_VALUE_BYTES", 2048));
+var pace = ReadInt("UPGRADE_FIRST_PACE", 0) is var perSecond and > 0 ? new OraclePace(perSecond, TimeProvider.System) : null;
+var workload = new OracleWorkload(grains, trees, counters, watch, ReadInt("UPGRADE_VALUE_BYTES", 2048), pace);
 var observer = new OracleObserver(grains, trees, Require("UPGRADE_OLDEST_TAG"));
 using var stop = new CancellationTokenSource();
 var running = workload.RunAsync(ReadInt("UPGRADE_WRITERS", 4), ReadInt("UPGRADE_BATCH_WRITERS", 2), ReadInt("UPGRADE_REFILL_WRITERS", 2), ReadInt("UPGRADE_SAGA_WRITERS", 2), stop.Token);
@@ -100,6 +102,13 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
         File.Delete("/tmp/structural");
         structural = StructuralAsync();
         resharding = ReshardBackAndForthAsync();
+    }
+
+    if (pace is not null && File.Exists("/tmp/full-load"))
+    {
+        pace.Lift();
+        pace = null;
+        Console.WriteLine("[oracle] full load");
     }
 
     if (tick % 15 == 0)
