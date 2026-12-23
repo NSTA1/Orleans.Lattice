@@ -421,7 +421,12 @@ public partial class BPlusLeafGrainTests
         {
         }
 
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(_lines);
+        internal string? FailsFor { get; set; }
+
+        public ILogger CreateLogger(string categoryName) =>
+            FailsFor is { } name && categoryName.EndsWith(name, StringComparison.Ordinal)
+                ? throw new ObjectDisposedException(categoryName)
+                : new CapturingLogger(_lines);
 
         public void Dispose()
         {

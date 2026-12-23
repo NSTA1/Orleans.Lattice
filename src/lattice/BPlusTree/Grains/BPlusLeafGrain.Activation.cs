@@ -4594,6 +4594,7 @@ internal sealed partial class BPlusLeafGrain
 
             // Step 0 (see above).
             _replayAdmissionPhase = ReplayAdmissionPhase.RehydratingSnapshot;
+            BeginOpeningReport();
             using (AwaitDiagnostics.Begin("leaf.replay.rehydrate", context.GrainId))
             {
                 do
@@ -4626,6 +4627,7 @@ internal sealed partial class BPlusLeafGrain
 
             if (rehydratedFromSnapshot)
             {
+                NoteSnapshotInOpeningReport();
                 // The rehydrate replaced the cache, so whatever an earlier cold
                 // attempt re-read is gone and its progress claims nothing.
                 _coldRebuildPending = false;
@@ -4767,6 +4769,7 @@ internal sealed partial class BPlusLeafGrain
             // it can only be true when the whole guarded region completed - a
             // partial replay is not evidence the heap has room again.
             replayCompletedCleanly = true;
+            LogOpening(cold: replayCheckpointOverride == -1L);
         }
         catch (Exception ex)
         {
@@ -6019,6 +6022,7 @@ internal sealed partial class BPlusLeafGrain
         // nothing is applied twice.
         RestoreUnresolvedReplayWork(
             projection, partitionCount, checkpointOverride, deferredTerminals);
+        var openingReport = activationCut != ActivationCut.None ? _openingReport : null;
 
         foreach (var (partition, probedHead, sweptCut) in sweep)
         {
@@ -6049,6 +6053,8 @@ internal sealed partial class BPlusLeafGrain
                 checkpoint = await StartAtBirthPositionAsync(treeId, partition, born, checkpoint, cancellationToken);
 
             perPartitionMaxScanned[partition] = checkpoint;
+            if (activationCut != ActivationCut.None)
+                NoteStartInOpeningReport(partition, partitionCount, checkpoint, persistedCheckpoint);
             if (activationCut != ActivationCut.None && AwaitDiagnostics.Enabled)
             {
                 CountActivationReplayStart(activationCut, partition, persistedCheckpoint, checkpoint, probedHead, census);
@@ -6377,6 +6383,8 @@ internal sealed partial class BPlusLeafGrain
 
             deferredOffsets.Resolve(terminal.Partition, terminal.Offset);
             ResolveUnresolvedReplayWork(terminal.Partition, terminal.Offset);
+            if (openingReport is not null)
+                openingReport.Applied++;
             if (await TryFlushRecoveredCeilingAsync(
                 terminal.Partition,
                 perPartitionMaxScanned[terminal.Partition],

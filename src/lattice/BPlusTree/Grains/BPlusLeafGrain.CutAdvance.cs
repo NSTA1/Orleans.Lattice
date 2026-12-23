@@ -481,12 +481,17 @@ internal sealed partial class BPlusLeafGrain
                         // bound names its commit (#7005). The bounded read leaves this partition
                         // alone; the cut after it finds the prepare pending, or passes both.
                         bounds[p] = ReplayOutOfScope;
+                        _openingReport?.NoteCommitPartitionLeft();
                         continue;
                     }
 
                     bounds[p] = target > current ? target : current;
                     if (target > current)
                     {
+                        if (atActivation)
+                            _openingReport?.NoteCut(p, current, target);
+                        else
+                            LogCommitPartitionPassed(p, partitions, current, target, live: false);
                         await StampAdvanceAsync(p, target, live: false);
                         stamped = true;
                     }

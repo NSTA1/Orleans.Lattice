@@ -63,6 +63,7 @@ public partial class BPlusLeafGrainTests
         internal GrowingWal[] Wal { get; } = [new(), new()];
         internal FakePersistentState<LeafNodeState> State { get; private set; } = null!;
         internal BPlusLeafGrain Grain { get; private set; } = null!;
+        internal IGrainFactory Factory { get; private set; } = null!;
         internal IBPlusLeafGrain Sibling { get; } = CreateSibling();
         internal ILeafCursorReporter Reporter { get; } = Substitute.For<ILeafCursorReporter>();
         internal LeafSnapshotBlob? Stored { get; set; }
@@ -238,6 +239,7 @@ public partial class BPlusLeafGrainTests
                 maxLeafKeys: MaxLeafKeys,
                 shardCount: 1,
                 factory: factory);
+            Factory = factory;
             Grain = new BPlusLeafGrain(context, State, factory, options,
                 TestMutationObservers.NoObservers(), TestOriginClusterIdResolver.Default());
             await LeafActivationHarness.ActivateAsync(Grain, CancellationToken.None);

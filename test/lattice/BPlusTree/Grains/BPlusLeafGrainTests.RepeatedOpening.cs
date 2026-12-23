@@ -89,6 +89,86 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    /// <summary>
+    /// The pattern of the upgrade run that lost three keys (issue #7004): one cut, two groups of
+    /// batches lost, and batches between them kept. The first batches were still undecided on the
+    /// leaf when it stored its last snapshot, and the ones between were in that snapshot. The
+    /// opening stored one that claims past all it had read, and was cut after it had applied the
+    /// first commits the leaf's own snapshot lacked.
+    /// </summary>
+    [Test]
+    public async Task One_cut_opening_keeps_undecided_batches_older_than_those_the_snapshot_holds()
+    {
+        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromHours(1), WritesLog = true };
+        await StoreFirstSnapshotAsync(leaf);
+        var batches = new List<(string Name, string Key, byte[] Value)>();
+        await CommitAsync("undecided when the snapshot was taken", 1, appliedLive: false);
+        await CommitAsync("in the snapshot", 2, appliedLive: true);
+        await leaf.Grain.CaptureSnapshotAsync();
+        var stored = leaf.Stored!.SnapshotOffsetsByPartition!;
+        await CommitAsync("after the snapshot", 3, appliedLive: true);
+        var cutAfter = leaf.Wal[0].NewestOffset;
+        await CommitAsync("not reached by the first attempt", 4, appliedLive: true);
+
+        // The partition with more to read is read last, so its commits are applied as they are read.
+        leaf.Wal[0].GrowTo(40, _ => Filler(0, 300));
+        leaf.Crash();
+        for (var p = 0; p < DeferredWorkPartitions; p++)
+            leaf.Wal[p].TrimThrough(stored[p]);
+
+        var commits = leaf.Wal[0];
+        var reads = 0;
+        commits.MaxRecordsPerSlice = 1;
+        commits.OnRead = async () =>
+        {
+            if (reads == 0)
+            {
+                await leaf.Grain.CaptureSnapshotAsync();
+                leaf.OnSave = _ => throw new IOException("the snapshot was not stored");
+            }
+
+            if (reads++ == cutAfter - stored[0])
+                throw new OperationCanceledException("the opening was cancelled");
+        };
+        Assert.That(async () => await leaf.ActivateAsync(), Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(leaf.Stored.SnapshotOffsetsByPartition![1], Is.EqualTo(leaf.Wal[1].NewestOffset), "precondition: the opening's snapshot claims past every prepare");
+
+        commits.OnRead = null;
+        leaf.OnSave = null;
+        Assert.That(async () => await leaf.Grain.GetAsync("any"), Throws.InstanceOf<LatticeSaturatedException>(), "the failed opening is reported once");
+        Assert.That(await LostAsync(), Is.Empty, "second attempt");
+        await leaf.RestartAsync(cleanly: true);
+        Assert.That(await LostAsync(), Is.Empty, "after a restart");
+
+        async Task CommitAsync(string name, int n, bool appliedLive)
+        {
+            var key = DeferredWorkKey(1, n);
+            for (var version = 1; version <= 2; version++)
+            {
+                var saga = Guid.NewGuid();
+                var value = DeferredWorkValue($"{name}, version {version}");
+                await PrepareAsync(leaf.Grain, saga, value, key);
+                leaf.Wal[0].GrowTo(leaf.Wal[0].NewestOffset + 1, _ => BuildTerminal(saga, committed: true));
+                if (appliedLive)
+                    await leaf.Grain.ApplyTxTerminalAsync(saga, true, new Dictionary<string, byte[]> { [key] = value });
+                if (version == 2)
+                    batches.Add((name, key, value));
+            }
+        }
+
+        async Task<string> LostAsync()
+        {
+            var lost = new List<string>();
+            foreach (var (name, key, value) in batches)
+            {
+                if (await leaf.Grain.GetAsync(key) is not { } read || !read.SequenceEqual(value))
+                    lost.Add(name);
+            }
+
+            return string.Join("; ", lost);
+        }
+    }
+
     // A caller that gives up on a slow opening lets the next one start another attempt. The tests
     // below let the slow call answer then, so that the first attempt goes on beside the second.
 
