@@ -917,7 +917,8 @@ internal sealed class TreeResizeGrain(
         int? migratingShard = null;
         try
         {
-            migratingShard = await ShardMigrationResizeInterlock.FindMigratingShardAsync(grainFactory, currentPhysical, shardIndices);
+            migratingShard = await ShardMigrationResizeInterlock.FindMigratingShardAsync(
+                grainFactory, currentPhysical, AllocatedShardIndices(shardIndices, oldEntry?.NextShardIndex));
             refusal = migratingShard is { } migrating
                 ? $"{ShardMigrationResizeInterlock.MigrationInProgressRefusalPrefix} on shard {migrating} of tree '{TreeId}'; resize refused until it completes."
                 : await TreeBootstrapReadFence.FindFencedShardAsync(grainFactory, currentPhysical, shardIndices) is { } fenced
@@ -2585,6 +2586,14 @@ internal sealed class TreeResizeGrain(
         var progress = await GetProgressAsync();
         return new ResizeStatusSnapshot(idle, undoPending, progress);
     }
+
+    /// <summary>
+    /// Every shard index of the tree up to the highest one ever allocated. A fold's donor has
+    /// left the map once the fold has flipped it, but still owes the survivor its last drain,
+    /// which fails for good once the resize redirects the tree.
+    /// </summary>
+    private static int[] AllocatedShardIndices(int[] routed, int? highestAllocated) =>
+        [.. Enumerable.Range(0, Math.Max(routed.DefaultIfEmpty(-1).Max(), highestAllocated ?? -1) + 1)];
 
     /// <summary>
     /// How long <see cref="HoldsShardMigrationsAsync"/> waits for one old-copy
