@@ -9,8 +9,10 @@ PERTURBS: CaptureReplyLost
 --- FIND
     /\ claimed' = [q \in Parts |-> Max(claimed[q], Claim[q])]
     /\ faults' = faults + 1
+    /\ late' = NoSnapshot
 --- REPLACE
     \* MUTATION: the offered coverage is not remembered.
     /\ claimed' = claimed
     /\ faults' = faults + 1
+    /\ late' = NoSnapshot
 --- END

@@ -1,0 +1,17 @@
+# Pairs with ReplayedWorkHeld. It is wrong as soon as the leaf opens, before any snapshot.
+MODULE: SecondAttemptServesOldRows
+TARGET: ReplayedWorkHeld
+CLASS: Invariant
+SUMMARY: the same fault as SecondAttemptSkipsAppliedRecords, seen by a reader: the leaf completes its replay without an acknowledged value, or with a range-deleted row
+PERTURBS: AttemptAgain
+
+--- FIND
+    /\ ledger' = {r \in ledger : Owed(r) \/ OfferedPast(r)}
+    /\ waiting' = {}
+    /\ held' = ledger' \cap held
+--- REPLACE
+    \* MUTATION: the note outlives the rows it was about.
+    /\ ledger' = {r \in ledger : Owed(r) \/ OfferedPast(r) \/ r \in waiting}
+    /\ waiting' = waiting
+    /\ held' = ledger' \cap held
+--- END

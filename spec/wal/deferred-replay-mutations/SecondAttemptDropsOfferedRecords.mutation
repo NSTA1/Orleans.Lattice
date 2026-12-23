@@ -1,0 +1,14 @@
+# Pairs with AcknowledgedWorkRecoverable. The log would serve them again, but once that snapshot
+# lands the next activation starts past them.
+MODULE: SecondAttemptDropsOfferedRecords
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a second replay attempt drops the records above the snapshot it loaded, although an earlier one that claims past them may still land
+PERTURBS: AttemptAgain
+
+--- FIND
+    /\ ledger' = {r \in ledger : Owed(r) \/ OfferedPast(r)}
+--- REPLACE
+    \* MUTATION: only the loaded snapshot counts.
+    /\ ledger' = {r \in ledger : Owed(r)}
+--- END

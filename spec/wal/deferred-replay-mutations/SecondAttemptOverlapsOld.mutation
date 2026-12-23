@@ -1,0 +1,23 @@
+# Pairs with ReplayedWorkHeld. The position belongs to rows that the second attempt has replaced.
+MODULE: SecondAttemptOverlapsOld
+TARGET: ReplayedWorkHeld
+CLASS: Invariant
+SUMMARY: reproduces production before C32 was fixed: a second replay attempt starts while the one its caller gave up on still runs, which then saves its own read position over the older rows
+PERTURBS: AttemptAgain
+
+--- FIND
+    /\ ~old.runs
+    /\ faults < MaxFaults
+    /\ rp' = snap.cov
+--- REPLACE
+    /\ faults < MaxFaults
+    \* MUTATION: it does not wait.
+    /\ old' = IF old.runs THEN [old EXCEPT !.at = rp] ELSE old
+    /\ rp' = snap.cov
+--- END
+
+--- FIND
+    /\ UNCHANGED <<up, claimed, row, snap, arrived, forgotten, late, old, tail, sib>>
+--- REPLACE
+    /\ UNCHANGED <<up, claimed, row, snap, arrived, forgotten, late, tail, sib>>
+--- END

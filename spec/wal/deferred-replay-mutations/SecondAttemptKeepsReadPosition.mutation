@@ -1,0 +1,18 @@
+# Pairs with ReplayedWorkHeld. The read position describes the rows that are gone (#6985). The
+# records between the snapshot and it are in neither.
+MODULE: SecondAttemptKeepsReadPosition
+TARGET: ReplayedWorkHeld
+CLASS: Invariant
+SUMMARY: a second replay attempt resumes at the read position of the first one, over the older rows of the snapshot
+PERTURBS: AttemptAgain
+
+--- FIND
+    /\ rp' = snap.cov
+    /\ rows' = snap.rows
+    /\ ledger' = {r \in ledger : Owed(r) \/ OfferedPast(r)}
+--- REPLACE
+    \* MUTATION: the first attempt's position.
+    /\ rp' = rp
+    /\ rows' = snap.rows
+    /\ ledger' = {r \in ledger : Owed(r) \/ OfferedPast(r)}
+--- END

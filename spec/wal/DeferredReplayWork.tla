@@ -15,6 +15,19 @@
 (* durable as the row that holds it: a snapshot that claims past a record  *)
 (* no stored row holds loses the effect in a crash.                        *)
 (*                                                                         *)
+(* A replay can also be interrupted after it has applied some of them, and *)
+(* run again in the same activation. The second attempt loads the rows     *)
+(* from the stored snapshot again, which may be older than what the first  *)
+(* one applied. The activation kept its note of what it had applied, so    *)
+(* the second attempt skipped those records and the next snapshot struck   *)
+(* them: acknowledged values were gone, and a range-deleted row was back.  *)
+(* What an activation notes about its rows goes with the rows.             *)
+(*                                                                         *)
+(* A leaf that opens with a long backlog may skip a partition that holds   *)
+(* nothing it could own. A commit is not such a record: it is written once *)
+(* for the whole shard. So the leaf may skip its shard's commits only once *)
+(* it knows its prepares, and none of them is open (#7005).                *)
+(*                                                                         *)
 (* One leaf reads two partitions.                                          *)
 (* Partition "a" holds a range delete and then a saga's commit, which may  *)
 (* arrive at any time; partition "b" holds the saga's prepare and then a   *)
@@ -25,7 +38,8 @@
 EXTENDS Naturals, Integers, FiniteSets
 
 CONSTANTS
-    MaxFaults,        \* Crashes, failed writes, lost replies and overlapped rebuilds the environment may spend.
+    MaxFaults,        \* Crashes, failed writes, lost snapshots and replies, interrupted replays and
+                      \* overlapped rebuilds the environment may spend.
     StoreKeepsNames   \* FALSE: the snapshot store runs on an older silo, which drops the names.
 
 Parts == {"a", "b"}
@@ -53,15 +67,19 @@ NoSibling == [rows |-> {}, start |-> 0, exists |-> FALSE]
 (* snap      the stored snapshot: coverage, rows, and the records it names *)
 (*           as missing from them.                                         *)
 (* arrived   whether the saga's commit is in the log.                      *)
+(* forgotten the decision registry no longer knows the saga's outcome.     *)
+(* late      a snapshot reported as not kept, which may still land.        *)
+(* old       an attempt nobody waits for any more: whether it still runs,  *)
+(*           and the read position it holds beside a newer attempt.         *)
 (* tail      the oldest offset the log still serves, per partition.        *)
 (* sib       a sibling leaf born from a division at the capture seam.      *)
 (* repeated  a ghost: an activation restored a record its rows held.       *)
 (* faults    environment faults spent.                                     *)
 (***************************************************************************)
-VARIABLES up, rp, rows, ledger, waiting, held, claimed, row, snap, arrived, tail, sib, repeated, faults
+VARIABLES up, rp, rows, ledger, waiting, held, claimed, row, snap, arrived, forgotten, late, old, tail, sib, repeated, faults
 
 memVars == <<up, rp, rows, ledger, waiting, held, claimed>>
-vars == <<up, rp, rows, ledger, waiting, held, claimed, row, snap, arrived, tail, sib, repeated, faults>>
+vars == <<up, rp, rows, ledger, waiting, held, claimed, row, snap, arrived, forgotten, late, old, tail, sib, repeated, faults>>
 
 TypeOK ==
     /\ up \in BOOLEAN
@@ -74,6 +92,9 @@ TypeOK ==
     /\ row \in [cp : [Parts -> Pos], ledger : SUBSET Records]
     /\ snap \in [cov : [Parts -> Pos], rows : SUBSET Records, names : (SUBSET Records) \cup {Unknown}, exists : BOOLEAN]
     /\ arrived \in BOOLEAN
+    /\ forgotten \in BOOLEAN
+    /\ late \in [cov : [Parts -> Pos], rows : SUBSET Records, names : (SUBSET Records) \cup {Unknown}, exists : BOOLEAN]
+    /\ old \in [runs : BOOLEAN, at : [Parts -> Pos]]
     /\ tail \in [Parts -> 0..2]
     /\ sib \in [rows : SUBSET Records, start : Pos, exists : BOOLEAN]
     /\ repeated \in BOOLEAN
@@ -86,6 +107,8 @@ InLog(r) == r # "commit" \/ arrived
 ReplayedAll == \A q \in Parts : rp[q] = End(q)
 Unapplied == ledger \ waiting
 
+NoOldAttempt == [runs |-> FALSE, at |-> [q \in Parts |-> -1]]
+
 Init ==
     /\ up = TRUE
     /\ rp = [q \in Parts |-> -1]
@@ -97,6 +120,9 @@ Init ==
     /\ row = [cp |-> [q \in Parts |-> -1], ledger |-> {}]
     /\ snap = NoSnapshot
     /\ arrived = FALSE
+    /\ forgotten = FALSE
+    /\ late = NoSnapshot
+    /\ old = NoOldAttempt
     /\ tail = [q \in Parts |-> 0]
     /\ sib = NoSibling
     /\ repeated = FALSE
@@ -109,7 +135,17 @@ Init ==
 CommitArrives ==
     /\ ~arrived
     /\ arrived' = TRUE
-    /\ UNCHANGED <<memVars, row, snap, tail, sib, repeated, faults>>
+    /\ UNCHANGED <<memVars, row, snap, forgotten, late, old, tail, sib, repeated, faults>>
+
+(***************************************************************************)
+(* RegistryForgets: the registry prunes the saga's outcome. From then on   *)
+(* only the log, the leaf's row and its snapshot can settle the prepare.   *)
+(***************************************************************************)
+RegistryForgets ==
+    /\ arrived
+    /\ ~forgotten
+    /\ forgotten' = TRUE
+    /\ UNCHANGED <<memVars, row, snap, arrived, late, old, tail, sib, repeated, faults>>
 
 (***************************************************************************)
 (* Read(q): the replay reads the next record of a partition. A row lands   *)
@@ -124,7 +160,25 @@ Read(q) ==
        IN /\ rows' = IF r = "set" THEN rows \cup {r} ELSE rows
           /\ ledger' = IF r = "set" \/ r \in rows THEN ledger ELSE ledger \cup {r}
     /\ rp' = [rp EXCEPT ![q] = @ + 1]
-    /\ UNCHANGED <<up, waiting, held, claimed, row, snap, arrived, tail, sib, repeated, faults>>
+    /\ UNCHANGED <<up, waiting, held, claimed, row, snap, arrived, forgotten, late, old, tail, sib, repeated, faults>>
+
+(***************************************************************************)
+(* SkipCommit: the leaf skips the unread rest of the commit's partition,   *)
+(* which holds nothing it owns but the commit. It asks once it has nothing *)
+(* left to read in the other partition, and holds no open prepare: neither *)
+(* one it has just read nor one its row had stored.                        *)
+(***************************************************************************)
+NothingOwnedUnread(q) == \A o \in (rp[q] + 1)..End(q) : At(q, o) = "commit"
+OpenPrepare == "prepare" \in Unapplied
+
+SkipCommit ==
+    /\ up
+    /\ rp["a"] < End("a")
+    /\ NothingOwnedUnread("a")
+    /\ NothingOwnedUnread("b")
+    /\ ~OpenPrepare
+    /\ rp' = [rp EXCEPT !["a"] = End("a")]
+    /\ UNCHANGED <<up, rows, ledger, waiting, held, claimed, row, snap, arrived, forgotten, late, old, tail, sib, repeated, faults>>
 
 (***************************************************************************)
 (* The effect of records lands in memory. A record a stored snapshot may   *)
@@ -147,17 +201,17 @@ Drain(r) ==
     /\ r \in Unapplied \cap Terminals
     /\ r = "commit" => "prepare" \in Unapplied \cup rows
     /\ Land(IF r = "commit" THEN {"commit", "prepare"} ELSE {r})
-    /\ UNCHANGED <<up, rp, held, claimed, row, snap, arrived, tail, sib, repeated, faults>>
+    /\ UNCHANGED <<up, rp, held, claimed, row, snap, arrived, forgotten, late, old, tail, sib, repeated, faults>>
 
 \* The commit reaches a leaf that holds the prepare undecided, or the leaf asks
-\* the registry about a prepare that an older store let it restore again.
+\* the registry, which may have forgotten.
 LiveCommit ==
     /\ up
     /\ arrived
-    /\ rp["a"] < 1 \/ "prepare" \in rows
+    /\ ~forgotten
     /\ "prepare" \in Unapplied
     /\ Land({"commit", "prepare"})
-    /\ UNCHANGED <<up, rp, held, claimed, row, snap, arrived, tail, sib, repeated, faults>>
+    /\ UNCHANGED <<up, rp, held, claimed, row, snap, arrived, forgotten, late, old, tail, sib, repeated, faults>>
 
 (***************************************************************************)
 (* PersistRow: an ordinary write of the leaf's row: the checkpoint and the *)
@@ -169,7 +223,7 @@ PersistRow ==
     /\ row # [cp |-> rp, ledger |-> ledger] \/ held # ledger
     /\ row' = [cp |-> rp, ledger |-> ledger]
     /\ held' = ledger
-    /\ UNCHANGED <<up, rp, rows, ledger, waiting, claimed, snap, arrived, tail, sib, repeated, faults>>
+    /\ UNCHANGED <<up, rp, rows, ledger, waiting, claimed, snap, arrived, forgotten, late, old, tail, sib, repeated, faults>>
 
 RowWriteFails ==
     /\ up
@@ -177,7 +231,7 @@ RowWriteFails ==
     /\ row # [cp |-> rp, ledger |-> ledger]
     /\ faults' = faults + 1
     /\ held' = held
-    /\ UNCHANGED <<up, rp, rows, ledger, waiting, claimed, row, snap, arrived, tail, sib, repeated>>
+    /\ UNCHANGED <<up, rp, rows, ledger, waiting, claimed, row, snap, arrived, forgotten, late, old, tail, sib, repeated>>
 
 (***************************************************************************)
 (* Capture: the leaf stores a snapshot. It holds the rows, and claims the  *)
@@ -203,7 +257,8 @@ Capture ==
     /\ claimed' = [q \in Parts |-> Max(claimed[q], Claim[q])]
     /\ ledger' = ledger \ waiting
     /\ waiting' = {}
-    /\ UNCHANGED <<up, rp, rows, held, row, arrived, tail, sib, repeated, faults>>
+    /\ late' = NoSnapshot
+    /\ UNCHANGED <<up, rp, rows, held, row, arrived, forgotten, old, tail, sib, repeated, faults>>
 
 \* The store keeps the snapshot and the leaf is told that it failed.
 CaptureReplyLost ==
@@ -213,7 +268,27 @@ CaptureReplyLost ==
     /\ snap' = Offer
     /\ claimed' = [q \in Parts |-> Max(claimed[q], Claim[q])]
     /\ faults' = faults + 1
-    /\ UNCHANGED <<up, rp, rows, ledger, waiting, held, row, arrived, tail, sib, repeated>>
+    /\ late' = NoSnapshot
+    /\ UNCHANGED <<up, rp, rows, ledger, waiting, held, row, arrived, forgotten, old, tail, sib, repeated>>
+
+\* The store does not keep the snapshot, or not yet: a write that timed out can
+\* land later. The leaf cannot tell, so its claim stays noted.
+CaptureNotKept ==
+    /\ up
+    /\ faults < MaxFaults
+    /\ Advances
+    /\ late' = Offer
+    /\ claimed' = [q \in Parts |-> Max(claimed[q], Claim[q])]
+    /\ faults' = faults + 1
+    /\ UNCHANGED <<up, rp, rows, ledger, waiting, held, row, snap, arrived, forgotten, old, tail, sib, repeated>>
+
+\* The late write lands. The store takes writes in the order they were made, so
+\* it lands before the next snapshot or not at all.
+LateSnapshotLands ==
+    /\ late.exists
+    /\ snap' = late
+    /\ late' = NoSnapshot
+    /\ UNCHANGED <<memVars, row, arrived, forgotten, old, tail, sib, repeated, faults>>
 
 (***************************************************************************)
 (* Trim(q): the log is trimmed up to what the stored checkpoint and the    *)
@@ -223,7 +298,7 @@ Trim(q) ==
     /\ snap.exists
     /\ Min(row.cp[q], snap.cov[q]) + 1 > tail[q]
     /\ tail' = [tail EXCEPT ![q] = Min(row.cp[q], snap.cov[q]) + 1]
-    /\ UNCHANGED <<memVars, row, snap, arrived, sib, repeated, faults>>
+    /\ UNCHANGED <<memVars, row, snap, arrived, forgotten, late, old, sib, repeated, faults>>
 
 (***************************************************************************)
 (* DivideAtCapture: a capture divides an oversized leaf. The sibling takes *)
@@ -239,7 +314,7 @@ DivideAtCapture ==
     /\ "set" \in rows
     /\ MayDivide
     /\ sib' = [rows |-> rows \cap {"set", "delete"}, start |-> rp["a"], exists |-> TRUE]
-    /\ UNCHANGED <<memVars, row, snap, arrived, tail, repeated, faults>>
+    /\ UNCHANGED <<memVars, row, snap, arrived, forgotten, late, old, tail, repeated, faults>>
 
 (***************************************************************************)
 (* Crash: the activation ends and its memory is lost. A clean stop is one  *)
@@ -254,9 +329,11 @@ Crash ==
     /\ ledger' = {}
     /\ waiting' = {}
     /\ held' = {}
+    /\ late' = NoSnapshot
+    /\ old' = NoOldAttempt
     /\ claimed' = [q \in Parts |-> -1]
     /\ faults' = faults + 1
-    /\ UNCHANGED <<row, snap, arrived, tail, sib, repeated>>
+    /\ UNCHANGED <<row, snap, arrived, forgotten, tail, sib, repeated>>
 
 (***************************************************************************)
 (* Activate: the leaf loads its snapshot and resumes past its coverage. A  *)
@@ -276,7 +353,54 @@ Activate ==
     /\ held' = {r \in row.ledger : Owed(r)}
     /\ claimed' = snap.cov
     /\ repeated' = (repeated \/ {r \in row.ledger : Owed(r)} \cap snap.rows # {})
-    /\ UNCHANGED <<row, snap, arrived, tail, sib, faults>>
+    /\ UNCHANGED <<row, snap, arrived, forgotten, late, old, tail, sib, faults>>
+
+(***************************************************************************)
+(* GiveUp: the caller of a slow replay stops waiting for it. The replay    *)
+(* itself runs on until it notices.                                        *)
+(* OldAttemptEnds: it does, and saves the read position it holds. The next *)
+(* attempt waits for that, so it is the position of these rows.            *)
+(***************************************************************************)
+GiveUp ==
+    /\ up
+    /\ snap.exists
+    /\ faults < MaxFaults
+    /\ ~old.runs
+    /\ old' = [old EXCEPT !.runs = TRUE]
+    /\ UNCHANGED <<memVars, row, snap, arrived, forgotten, late, tail, sib, repeated, faults>>
+
+OldAttemptEnds ==
+    /\ old.runs
+    /\ rp' = [q \in Parts |-> Max(rp[q], old.at[q])]
+    /\ old' = NoOldAttempt
+    /\ UNCHANGED <<up, rows, ledger, waiting, held, claimed, row, snap, arrived, forgotten, late, tail, sib, repeated, faults>>
+
+(***************************************************************************)
+(* AttemptAgain: the replay was interrupted, and runs again in the same    *)
+(* activation. The rows are the stored snapshot's again, and so is the     *)
+(* read position. A record the snapshot lacks is owed again, whether the   *)
+(* first attempt had applied it or not, and one above its coverage is read *)
+(* from the log. It stays in the ledger as well if an earlier snapshot was *)
+(* offered that claims past it: that one may still land. (Where the loaded *)
+(* rows hold its effect already, reading the log again settles it.) An     *)
+(* interruption may come at any time here, which production allows only    *)
+(* while a replay runs.                                                    *)
+(***************************************************************************)
+OfferedPast(r) == Off(r) > snap.cov[Part(r)] /\ Claimed(r) /\ r \notin snap.rows
+
+AttemptAgain ==
+    /\ up
+    /\ snap.exists
+    /\ ~old.runs
+    /\ faults < MaxFaults
+    /\ rp' = snap.cov
+    /\ rows' = snap.rows
+    /\ ledger' = {r \in ledger : Owed(r) \/ OfferedPast(r)}
+    /\ waiting' = {}
+    /\ held' = ledger' \cap held
+    /\ repeated' = (repeated \/ ledger' \cap snap.rows # {})
+    /\ faults' = faults + 1
+    /\ UNCHANGED <<up, claimed, row, snap, arrived, forgotten, late, old, tail, sib>>
 
 (***************************************************************************)
 (* RebuildOverlapped: an operator rebuilds the leaf's projection while a   *)
@@ -296,25 +420,34 @@ RebuildOverlapped ==
     /\ ledger' = {}
     /\ waiting' = {}
     /\ held' = {}
+    /\ late' = NoSnapshot
+    /\ old' = NoOldAttempt
     /\ claimed' = [q \in Parts |-> -1]
     /\ faults' = faults + 1
-    /\ UNCHANGED <<snap, arrived, tail, sib, repeated>>
+    /\ UNCHANGED <<snap, arrived, forgotten, tail, sib, repeated>>
 
 Stutter == UNCHANGED vars
 
 Next ==
     \/ CommitArrives
+    \/ RegistryForgets
     \/ \E q \in Parts : Read(q)
+    \/ SkipCommit
     \/ \E r \in Terminals : Drain(r)
     \/ LiveCommit
     \/ PersistRow
     \/ RowWriteFails
     \/ Capture
     \/ CaptureReplyLost
+    \/ CaptureNotKept
+    \/ LateSnapshotLands
     \/ \E q \in Parts : Trim(q)
     \/ DivideAtCapture
     \/ Crash
     \/ Activate
+    \/ GiveUp
+    \/ OldAttemptEnds
+    \/ AttemptAgain
     \/ RebuildOverlapped
     \/ Stutter
 
@@ -363,16 +496,21 @@ SiblingHonorsRangeDelete ==
     (sib.exists /\ "set" \in sib.rows) => ("delete" \in sib.rows \/ Off("delete") > sib.start)
 
 \* The activation serves every record it has read past, once its replay is
-\* complete, or still owes it.
+\* complete, or still has to apply it. A record it only believes to have applied
+\* does not count.
 ReplayedWorkHeld ==
-    (up /\ ReplayedAll) => \A r \in Records : InLog(r) => r \in rows \cup ledger
+    (up /\ ReplayedAll) => \A r \in Records : InLog(r) => r \in rows \cup Unapplied
 
 (***************************************************************************)
 (* Liveness.                                                               *)
 (***************************************************************************)
 
 \* The ledger drains once the saga is decided: no record stays in the row for
-\* ever, so none can hold a slot or grow it.
-LedgerEventuallyDrains == <>[](row.ledger = {} /\ {"commit", "delete", "set"} \subseteq rows)
+\* ever, so none can hold a slot or grow it. An older store can bring back a
+\* prepare whose row the leaf already holds; if the registry has forgotten the
+\* saga by then, nothing settles it, and it stays.
+LedgerEventuallyDrains ==
+    <>[](\/ row.ledger = {} /\ {"commit", "delete", "set"} \subseteq rows
+         \/ forgotten /\ ~StoreKeepsNames)
 
 =============================================================================
