@@ -56,14 +56,16 @@ internal sealed class OracleRestartWatch(OracleCounters counters, Action<string>
     /// <paramref name="patience"/> is spent. A row that a leaf loses while it opens (#6985) is lost for
     /// good, but a later write to the key or a resize can hide that from the checks at the end. A wrong
     /// key is then followed as <see cref="WatchAsync"/> does, to tell a lost row from a late one.
+    /// <paramref name="kind"/> names the report, and <paramref name="only"/> limits the keys.
     /// </summary>
     public async Task ReadAllAsync(
         string label, TimeSpan patience, TimeSpan duration, TimeSpan interval,
-        Func<string, IReadOnlyList<string>, Task<IReadOnlyDictionary<string, int>>> readMany, Func<string, string, Task<int>> read, Func<string, string, Task<string>> locate)
+        Func<string, IReadOnlyList<string>, Task<IReadOnlyDictionary<string, int>>> readMany, Func<string, string, Task<int>> read, Func<string, string, Task<string>> locate,
+        string kind = "after-start", Func<string, bool>? only = null)
     {
         ArgumentNullException.ThrowIfNull(readMany);
         var started = DateTime.UtcNow;
-        var known = _acknowledged.Where(p => IsUntouched(p.Key, p.Value.Touch)).ToList();
+        var known = _acknowledged.Where(p => (only is null || only(p.Key.Key)) && IsUntouched(p.Key, p.Value.Touch)).ToList();
         var groups = known.GroupBy(static p => p.Key.Tree, StringComparer.Ordinal).SelectMany(static g => g.OrderBy(static p => p.Key.Key, StringComparer.Ordinal).Chunk(16)).ToList();
         var (checkedKeys, unread, skipped) = (0, 0, 0);
         var wrong = new ConcurrentBag<(string Tree, string Key, int Version, DateTime At, DateTime Touch, (int Version, DateTime At) Found)>();
@@ -109,10 +111,10 @@ internal sealed class OracleRestartWatch(OracleCounters counters, Action<string>
         int Ended(End end) => followed.Count(r => r.End == end);
         if (!wrong.IsEmpty)
         {
-            counters.Add("live:after-start-wrong", wrong.Count);
+            counters.Add($"live:{kind}-wrong", wrong.Count);
         }
 
-        say($"after-start {label} known={known.Count} checked={checkedKeys} wrong={wrong.Count} followed={followed.Length} stillWrong={Ended(End.StillWrong)} noAnswer={Ended(End.NoAnswer)} touchedLater={Ended(End.Touched)} rightLater={Ended(End.Right)} unread={unread} touched={skipped} tookSec={(DateTime.UtcNow - started).TotalSeconds:0}");
+        say($"{kind} {label} known={known.Count} checked={checkedKeys} wrong={wrong.Count} followed={followed.Length} stillWrong={Ended(End.StillWrong)} noAnswer={Ended(End.NoAnswer)} touchedLater={Ended(End.Touched)} rightLater={Ended(End.Right)} unread={unread} touched={skipped} tookSec={(DateTime.UtcNow - started).TotalSeconds:0}");
         foreach (var line in followed.OrderBy(static r => r.End).Take(Named).Select(static r => r.Text))
         {
             say("  " + line);

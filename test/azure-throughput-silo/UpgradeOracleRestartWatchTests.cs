@@ -150,4 +150,30 @@ public class UpgradeOracleRestartWatchTests
             Assert.That(_counters.Format("live:"), Is.Empty);
         });
     }
+
+    [Test]
+    public async Task Reading_only_the_batch_keys_leaves_the_others_out_and_says_what_it_read()
+    {
+        Write("g0/00/00000001", 2);
+        Write("w00/00000001", 1);
+        var asked = new List<string>();
+
+        await _watch.ReadAllAsync(
+            "s", patience: TimeSpan.FromSeconds(5), duration: TimeSpan.FromMilliseconds(50), interval: TimeSpan.FromMilliseconds(10),
+            (_, keys) =>
+            {
+                asked.AddRange(keys);
+                return Task.FromResult<IReadOnlyDictionary<string, int>>(keys.ToDictionary(static key => key, static _ => 2));
+            },
+            (_, _) => Task.FromResult(2),
+            (_, _) => Task.FromResult(""),
+            "batches-before-stop",
+            OracleWorkload.IsBatchKey);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(asked, Is.EqualTo(new[] { "g0/00/00000001" }));
+            Assert.That(_said.Single(), Does.StartWith("batches-before-stop s known=1 checked=1 wrong=0 "));
+        });
+    }
 }

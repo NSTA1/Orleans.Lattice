@@ -22,6 +22,9 @@ internal sealed class OracleWorkload(IGrainFactory grains, OracleTrees trees, Or
     /// <summary>The keys of every atomic batch: those of one group must all have the same version.</summary>
     public IEnumerable<(string[] InFirst, string[] InSecond)> Groups => _groups;
 
+    /// <summary>Whether <paramref name="key"/> is one that only atomic batches write.</summary>
+    public static bool IsBatchKey(string key) => key.StartsWith('g');
+
     /// <summary>Runs until <paramref name="stop"/>, then waits for the calls in flight.</summary>
     public Task RunAsync(int writers, int batchWriters, int refillWriters, int sagaWriters, CancellationToken stop) =>
         Task.WhenAll(Enumerable.Range(0, writers).Select(w => new Writer(this, w, trees.First, trees.FirstModel).RunAsync(stop))
@@ -61,7 +64,8 @@ internal sealed class OracleWorkload(IGrainFactory grains, OracleTrees trees, Or
         {
             // The keys of one batch are far apart, so that they fall in different leaves.
             var keys = Enumerable.Range(0, SagaKeys).Select(k => string.Create(CultureInfo.InvariantCulture, $"g{k}/{worker:x2}/{n:x8}")).ToArray();
-            var isCrossTree = n % 5 is 2 or 3;
+            // First of all, so that they are written while the leaves of the second tree still open.
+            var isCrossTree = n % 5 is 0 or 1;
             var inFirst = isCrossTree ? keys[..(SagaKeys / 2)] : keys;
             var inSecond = isCrossTree ? keys[(SagaKeys / 2)..] : [];
             _groups.Add((inFirst, inSecond));

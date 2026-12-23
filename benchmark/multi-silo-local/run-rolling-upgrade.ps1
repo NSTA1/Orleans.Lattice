@@ -230,6 +230,10 @@ try {
 				# Long enough for the oracle to have started the split, and shorter than the split.
 				Start-Sleep -Seconds 2
 			}
+			$leaving = $silos[$slot].Name
+			Invoke-Docker exec "$run-oracle" touch "/tmp/before-stop-$leaving" | Out-Null
+			$readUntil = (Get-Date).AddSeconds(45)
+			while (-not (@(docker logs --tail 60 "$run-oracle" 2>&1) -match "^\[oracle\] batches-before-stop before-stop-$leaving ") -and (Get-Date) -lt $readUntil) { Start-Sleep -Milliseconds 500 }
 			$stopping = Get-Date
 			Stop-Silo $slot
 			$took = [math]::Ceiling(((Get-Date) - $stopping).TotalSeconds)

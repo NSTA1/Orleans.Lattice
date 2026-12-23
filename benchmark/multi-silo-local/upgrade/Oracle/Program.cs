@@ -2,6 +2,7 @@
 //
 // run-rolling-upgrade.ps1 steers it by creating files in the container:
 //   /tmp/structural  start an adaptive split, and then an online resize, of the first tree
+//   /tmp/before-stop-<name>   a silo is about to be stopped: read every key of an atomic batch
 //   /tmp/silo-stopped-<name>  a silo has just stopped, which took the seconds in the file: follow
 //                    the keys written just before it began (#6979)
 //   /tmp/silo-started-<name>  its replacement is up: read every key whose contents are known (#6985)
@@ -157,7 +158,7 @@ passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0)
 // Everything the workload saw go wrong, except what v10.6.0 is known to answer wrongly for a while:
 // an acknowledged key that reads as absent (#6951, #6975), a count or scan beside a leaf division
 // (#6966), and what a leaf answers after its silo stopped (#6979) or while it opens (#6982). Those are counted, and a lost key still fails the contents check.
-string[] tolerated = ReadInt("UPGRADE_STRICT_READS", 0) == 1 ? [] : ["get-absent", "get-or-set-absent", "sweep-absent", "count-wrong", "scan-wrong", "scan-absent", "after-stop-wrong", "after-start-wrong"];
+string[] tolerated = ReadInt("UPGRADE_STRICT_READS", 0) == 1 ? [] : ["get-absent", "get-or-set-absent", "sweep-absent", "count-wrong", "scan-wrong", "scan-absent", "after-stop-wrong", "after-start-wrong", "batches-before-stop-wrong", "batches-after-stop-wrong"];
 passed &= OracleChecks.Report("wrong-answers", [.. counters.Format("live:").Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => !tolerated.Contains(t.Split('=')[0]))], $"tolerated={tolerated.Sum(t => counters["live:" + t])}");
 OracleRecord.Save("/tmp/oracle-model.json", trees, workload.Groups);
 passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).RunAsync(
@@ -307,23 +308,19 @@ async Task WatchStopsAsync()
                 interval: TimeSpan.FromSeconds(1),
                 async (tree, key) => OracleModel.VersionOf(key, await grains.GetGrain<ILattice>(tree).GetAsync(key)),
                 LocateAsync));
+            watches.Add(ReadKnownAsync(Path.GetFileName(file), "batches-after-stop", TimeSpan.FromMinutes(4), OracleWorkload.IsBatchKey));
+        }
+
+        foreach (var file in Directory.GetFiles("/tmp", "before-stop-*"))
+        {
+            File.Delete(file);
+            watches.Add(ReadKnownAsync(Path.GetFileName(file), "batches-before-stop", TimeSpan.FromSeconds(30), OracleWorkload.IsBatchKey));
         }
 
         foreach (var file in Directory.GetFiles("/tmp", "silo-started-*"))
         {
             File.Delete(file);
-            watches.Add(watch.ReadAllAsync(
-                Path.GetFileName(file),
-                patience: TimeSpan.FromMinutes(4),
-                duration: TimeSpan.FromSeconds(60),
-                interval: TimeSpan.FromSeconds(1),
-                async (tree, keys) =>
-                {
-                    var read = await grains.GetGrain<ILattice>(tree).GetManyAsync([.. keys]);
-                    return keys.ToDictionary(static key => key, key => OracleModel.VersionOf(key, read.GetValueOrDefault(key)), StringComparer.Ordinal);
-                },
-                async (tree, key) => OracleModel.VersionOf(key, await grains.GetGrain<ILattice>(tree).GetAsync(key)),
-                LocateAsync));
+            watches.Add(ReadKnownAsync(Path.GetFileName(file), "after-start", TimeSpan.FromMinutes(4), only: null));
         }
 
         await Task.Delay(200);
@@ -331,6 +328,22 @@ async Task WatchStopsAsync()
 
     await Task.WhenAll(watches);
 }
+
+Task ReadKnownAsync(string label, string kind, TimeSpan patience, Func<string, bool>? only) =>
+    watch.ReadAllAsync(
+        label,
+        patience,
+        duration: TimeSpan.FromSeconds(60),
+        interval: TimeSpan.FromSeconds(1),
+        async (tree, keys) =>
+        {
+            var read = await grains.GetGrain<ILattice>(tree).GetManyAsync([.. keys]);
+            return keys.ToDictionary(static key => key, key => OracleModel.VersionOf(key, read.GetValueOrDefault(key)), StringComparer.Ordinal);
+        },
+        async (tree, key) => OracleModel.VersionOf(key, await grains.GetGrain<ILattice>(tree).GetAsync(key)),
+        LocateAsync,
+        kind,
+        only);
 
 async Task<string> LocateAsync(string tree, string key)
 {

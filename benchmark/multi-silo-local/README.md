@@ -210,6 +210,9 @@ that this replacement can be compared with another run's at the same rate; the f
 `-MinRefills` delays the second replacement until the second tree was refilled that often. A long
 log makes leaves replay for longer, and only then are replays cut off and started again.
 
+Every key of an atomic batch is read right before each silo is stopped and again after it, so that a lost
+batch can be told from one that the stopped silo no longer served either.
+
 ### Both arms run one host
 
 [`upgrade/Silo`](upgrade/Silo/Program.cs) is the host of every silo.
