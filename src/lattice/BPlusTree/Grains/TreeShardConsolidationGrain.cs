@@ -863,6 +863,9 @@ internal sealed class TreeShardConsolidationGrain(
             return;
         }
 
+        // Before the freeze, so waiting for a running compaction batch delays no write.
+        await HoldSurvivorCompactionAsync();
+
         // Seal the donor's leaves first so no read crosses the freeze
         // observing an unsealed leaf under a frozen shard.
         await donor.SealMovedSlotsAndEnterRejectAsync(slots, vsc);
@@ -1207,12 +1210,20 @@ internal sealed class TreeShardConsolidationGrain(
     }
 
     /// <summary>
+    /// See <see cref="MigrationCompactionHold"/>. Taken again after the flip, for a fold whose
+    /// swap an older build ran.
+    /// </summary>
+    private async Task HoldSurvivorCompactionAsync() => await MigrationCompactionHold.TakeAsync(
+        grainFactory, TreeId, await GetPhysicalTreeIdAsync(), state.State.DonorShardIndex, state.State.SurvivorShardIndex);
+
+    /// <summary>
     /// Idempotent re-assertion of the donor's frozen state after the flip, so
     /// a coordinator that crashed between the flip and this phase still leaves
     /// stale routes self-healing. Exposed as <c>internal</c> for unit testing.
     /// </summary>
     internal async Task EnterRejectAsync()
     {
+        await HoldSurvivorCompactionAsync();
         var donor = await GetDonorAsync();
         await donor.EnterRejectPhaseAsync();
         await AdvancePhaseAsync(ShardConsolidationPhase.Complete);
@@ -1228,6 +1239,8 @@ internal sealed class TreeShardConsolidationGrain(
     /// </summary>
     internal async Task<bool> FinaliseAsync()
     {
+        await HoldSurvivorCompactionAsync();
+
         // The retirement below releases the donor's storage, and a snapshot or
         // merge that began before the fold may still read the shards it
         // recorded then - the donor among them - straight from their leaves.

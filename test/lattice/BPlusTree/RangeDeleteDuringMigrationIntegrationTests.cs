@@ -207,7 +207,7 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
     }
 
     [Test]
-    public async Task A_live_row_carried_across_again_never_returns_to_an_owner_that_deleted_and_compacted_it()
+    public async Task A_live_row_carried_across_again_never_returns_to_an_owner_that_deleted_and_compacted_it([Values(1, 2)] int owner)
     {
         // The source's copy of a moved row stays live, and its last drain sends it once more.
         var (tree, id, _) = await CreateAsync();
@@ -219,7 +219,7 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
             {
                 await SplitAsync(id, 1);
                 var map = await MapAsync(id);
-                victim = Enumerable.Range(0, 64).Select(i => $"k-{i:D3}").First(key => map.Resolve(key) == 2);
+                victim = Enumerable.Range(0, 64).Select(i => $"k-{i:D3}").First(key => map.Resolve(key) == owner);
                 Assert.That(await tree.DeleteAsync(victim), Is.True);
                 await Task.Delay(50);
                 await _cluster.Client.GetGrain<ITombstoneCompactionGrain>(id).RunCompactionPassAsync().WaitAsync(Limit);
@@ -229,6 +229,80 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
 
         Assert.That(victim, Is.Not.Empty);
         Assert.That(await tree.GetAsync(victim), Is.Null);
+    }
+
+    [Test]
+    public async Task A_live_row_carried_across_again_never_returns_to_a_survivor_that_deleted_and_compacted_it(
+        [Values] bool range)
+    {
+        // The donor has left the map, so nothing but the survivor holds the delete.
+        var (tree, id, _) = await CreateAsync();
+        await SplitAsync(id, 0);
+        var map = await MapAsync(id);
+        var victims = Enumerable.Range(0, 64).Select(i => $"k-{i:D3}").Where(key => map.Resolve(key) == 0).ToArray();
+        MigrationFlipHook.Arm(
+            id,
+            beforeFlip: static () => Task.CompletedTask,
+            afterFlip: async () =>
+            {
+                if (range)
+                {
+                    await tree.DeleteRangeAsync(Low, High);
+                }
+                else
+                {
+                    foreach (var key in victims)
+                    {
+                        await tree.DeleteAsync(key);
+                    }
+                }
+
+                await Task.Delay(50);
+                await _cluster.Client.GetGrain<ITombstoneCompactionGrain>(id).RunCompactionPassAsync().WaitAsync(Limit);
+            });
+
+        await FoldAsync(id, 0, 1);
+
+        Assert.That(await AliveAsync(tree, victims), Is.Empty);
+
+        // The hold ends with the fold.
+        var leafId = await Shard(id, 1).GetLeafIdForKeyAsync(victims[0]);
+        var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>(leafId!.Value);
+        Assert.That((await leaf.GetRawEntryAsync(victims[0]))?.IsTombstone, Is.True, "kept for the last drain");
+        await Task.Delay(50);
+        await _cluster.Client.GetGrain<ITombstoneCompactionGrain>(id).RunCompactionPassAsync().WaitAsync(Limit);
+        Assert.That(await leaf.GetRawEntryAsync(victims[0]), Is.Null, "compacted once the fold has finished");
+    }
+
+    [Test]
+    public async Task Deleted_keys_never_return_when_two_folds_in_a_row_have_the_same_survivor()
+    {
+        var (tree, id, keys) = await CreateAsync();
+        await SplitAsync(id, 0);
+        await SplitAsync(id, 0);
+        foreach (var donor in new[] { 0, 2 })
+        {
+            var map = await MapAsync(id);
+            var victims = keys.Where(key => map.Resolve(key) == donor).ToArray();
+            Assert.That(victims, Is.Not.Empty, "precondition: the donor owns keys");
+            MigrationFlipHook.Arm(
+                id,
+                beforeFlip: static () => Task.CompletedTask,
+                afterFlip: async () =>
+                {
+                    foreach (var key in victims)
+                    {
+                        await tree.DeleteAsync(key);
+                    }
+
+                    await Task.Delay(50);
+                    await _cluster.Client.GetGrain<ITombstoneCompactionGrain>(id).RunCompactionPassAsync().WaitAsync(Limit);
+                });
+
+            await FoldAsync(id, donor, 1);
+
+            Assert.That(await AliveAsync(tree, victims), Is.Empty, $"after the fold of shard {donor}");
+        }
     }
 
     private IShardRootGrain Shard(string id, int shard) => _cluster.Client.GetGrain<IShardRootGrain>($"{id}/{shard}");

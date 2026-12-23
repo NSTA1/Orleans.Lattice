@@ -156,8 +156,12 @@ under-approximations are stated so that they are not mistaken for coverage:
   Production symbols: `BPlusLeafGrain.CompactTombstonesAsync`.
 - **Compaction runs between migrations.** Reaping a tombstone that had aged out
   before a window opened is the same as reaping it just before; one that ages
-  out inside a window needs a migration open for most of the grace period.
-  Production symbols: `TombstoneCompactionGrain`.
+  out inside a window needs a migration open for most of the grace period. The
+  code does not rely on that: from its swap on, a migration keeps compaction off
+  the shard it moves slots to until its source has finished (#6974).
+  Production symbols: `TombstoneCompactionGrain`,
+  `TombstoneCompactionGrain.HoldReceivingShardAsync`,
+  `MigrationCompactionHold.TakeAsync`.
 - **A sealed survivor refuses a prepare in the window.** A saga's prepare of a
   folding slot, forwarded to a survivor that still holds the slot sealed, or
   replayed there by the sweep, is refused until the survivor reclaims the slot,
