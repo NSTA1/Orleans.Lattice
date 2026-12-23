@@ -833,6 +833,46 @@ public partial class ShardRootGrainSplitShadowForwardTests
         await h.ShadowTarget.Received(2).MergeManyAsync(Arg.Is<Dictionary<string, LwwValue<byte[]>>>(rows => rows.ContainsKey("k")), true);
     }
 
+    /// <summary>
+    /// The mark makes the router pause. After the migration a fresh shard map names the new owner,
+    /// so the router must retry at once.
+    /// </summary>
+    [Test]
+    public void A_prepare_the_target_refuses_is_marked_only_while_the_migration_runs([Values] bool running, [Values] bool delete)
+    {
+        var h = CreateHarness(NewSplit(ShardSplitPhase.Drain));
+        Func<Task> refuse = () =>
+        {
+            if (!running)
+            {
+                h.State.State.SplitInProgress = null;
+            }
+
+            return Task.FromException(new StaleShardRoutingException(TargetShardIndex, SourceShardIndex, 0));
+        };
+        h.ShadowTarget.SetAsync("k", Arg.Any<byte[]>()).Returns(_ => refuse());
+        h.ShadowTarget.DeleteAsync("k").Returns(async _ =>
+        {
+            await refuse();
+            return true;
+        });
+        LatticeTransactionContext.Set(Guid.NewGuid());
+        try
+        {
+            using (LatticePreparedContext.BeginScope())
+            {
+                var refusal = Assert.ThrowsAsync<StaleShardRoutingException>(
+                    () => delete ? h.Grain.DeleteAsync("k") : h.Grain.SetAsync("k", [1]));
+
+                Assert.That(refusal!.IsForwardRefusal, Is.EqualTo(running));
+            }
+        }
+        finally
+        {
+            LatticeTransactionContext.Set(Guid.Empty);
+        }
+    }
+
     private sealed record Row(int n);
 
     private static ILatticeRegistry StubMap(Harness h, bool fold)

@@ -198,4 +198,63 @@ public partial class LatticeGrainTests
         Assert.That(throwCount, Is.EqualTo(1),
             "Helper must check the cancellation token before retrying, not after attempting the operation.");
     }
+
+    /// <summary>
+    /// Every attempt logs a prepare on the shard the write goes to, so a refusal by that shard's
+    /// migration target must not be retried in a tight loop (#6981).
+    /// </summary>
+    [Test]
+    public void A_write_whose_forwarded_prepare_is_refused_makes_a_bounded_number_of_attempts(
+        [Values("set", "set with a ttl", "delete", "many")] string form)
+    {
+        var (grain, attempts) = SetupRefusingShard(marked: true, refusals: int.MaxValue);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        Assert.That(() => WriteAsync(grain, form, cts.Token), Throws.InstanceOf<OperationCanceledException>());
+
+        Assert.That(attempts(), Is.InRange(2, 10));
+    }
+
+    [Test]
+    public async Task A_write_that_met_a_stale_map_is_retried_without_a_pause([Values("set", "set with a ttl", "delete", "many")] string form)
+    {
+        var (grain, attempts) = SetupRefusingShard(marked: false, refusals: 30);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        await WriteAsync(grain, form, CancellationToken.None);
+
+        Assert.That(attempts(), Is.EqualTo(31));
+        Assert.That(started.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)), "with the pauses it takes over 20 seconds");
+    }
+
+    private static Task WriteAsync(LatticeGrain grain, string form, CancellationToken cancellationToken) => form switch
+    {
+        "set" => grain.SetAsync("k1", [1], cancellationToken),
+        "set with a ttl" => grain.SetAsync("k1", [1], TimeSpan.FromHours(1), cancellationToken),
+        "delete" => grain.DeleteAsync("k1", cancellationToken),
+        _ => grain.SetManyAsync([new("k1", [1])], cancellationToken),
+    };
+
+    private static (LatticeGrain Grain, Func<int> Attempts) SetupRefusingShard(bool marked, int refusals)
+    {
+        var treeId = $"refused-forward-{Guid.NewGuid():N}";
+        var (grain, factory, registry) = CreateGrainWithRegistry(treeId, shardCount: 1, virtualShardCount: 2);
+        SetupCompactionGrain(factory, treeId);
+        registry.GetShardMapAsync(treeId).Returns(Task.FromResult<ShardMap?>(new ShardMap { Slots = [0, 0], Version = 1 }));
+        var shard = Substitute.For<IShardRootGrain>();
+        factory.GetGrain<IShardRootGrain>($"{treeId}/0", Arg.Any<string>()).Returns(shard);
+        var attempts = 0;
+        Task Answer() => ++attempts > refusals
+            ? Task.CompletedTask
+            : Task.FromException(new StaleShardRoutingException(1, 0, 0) { IsForwardRefusal = marked });
+        shard.SetAsync("k1", Arg.Any<byte[]>()).Returns(_ => Answer());
+        shard.SetAsync("k1", Arg.Any<byte[]>(), Arg.Any<long>()).Returns(_ => Answer());
+        shard.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>()).Returns(_ => Answer());
+        shard.DeleteAsync("k1").Returns(async _ =>
+        {
+            await Answer();
+            return true;
+        });
+        return (grain, () => attempts);
+    }
 }

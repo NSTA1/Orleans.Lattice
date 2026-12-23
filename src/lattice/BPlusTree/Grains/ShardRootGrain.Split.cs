@@ -599,9 +599,9 @@ internal sealed partial class ShardRootGrain
             using (LatticeOriginalPrepareStampContext.With(originalStamps))
             {
                 if (expiresAtTicks > 0L)
-                    await ForwardWithDeadlineAsync(() => target.SetAsync(key, value, expiresAtTicks));
+                    await ForwardPrepareAsync(() => target.SetAsync(key, value, expiresAtTicks));
                 else
-                    await ForwardWithDeadlineAsync(() => target.SetAsync(key, value));
+                    await ForwardPrepareAsync(() => target.SetAsync(key, value));
             }
 
             // Install the destination-side shadow marker for this in-flight
@@ -772,13 +772,31 @@ internal sealed partial class ShardRootGrain
         using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
         using (LatticeOriginalPrepareStampContext.With(originalStamps))
         {
-            await ForwardWithDeadlineAsync(() => target.DeleteAsync(key));
+            await ForwardPrepareAsync(() => target.DeleteAsync(key));
         }
         // The marker carries the marked P as on the write path (issue #4545).
         using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
         using (LatticeOriginalPrepareStampContext.With(markerStamps))
         {
             await ForwardWithDeadlineAsync(() => target.MarkSagaShadowAsync(shadowTxId, new[] { key }));
+        }
+    }
+
+    /// <summary>
+    /// Forwards a saga's prepare to the migration target. While the migration runs it marks the
+    /// target's refusal, so that the router pauses before it retries: a fresh shard map still
+    /// names this shard, and each retry logs a prepare here again (#6981).
+    /// </summary>
+    private async Task ForwardPrepareAsync(Func<Task> forward)
+    {
+        try
+        {
+            await ForwardWithDeadlineAsync(forward);
+        }
+        catch (StaleShardRoutingException refusal)
+        {
+            refusal.IsForwardRefusal = state.State.SplitInProgress is not null;
+            throw;
         }
     }
 

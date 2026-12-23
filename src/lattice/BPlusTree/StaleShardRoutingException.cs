@@ -37,6 +37,12 @@ internal sealed class StaleShardRoutingException : Exception
     /// </summary>
     [Id(2)] public int VirtualSlot { get; set; }
 
+    /// <summary>
+    /// Whether the shard the caller addressed took the write and the target of its running
+    /// migration refused the prepare it forwarded there (#6981). An older build never sets it.
+    /// </summary>
+    [Id(3)] public bool IsForwardRefusal { get; set; }
+
     /// <summary>Creates a new <see cref="StaleShardRoutingException"/>.</summary>
     public StaleShardRoutingException(int sourceShardIndex, int targetShardIndex, int virtualSlot)
         : base($"Virtual slot {virtualSlot} has been migrated from shard {sourceShardIndex} to shard {targetShardIndex}. Refresh the shard map and retry.")

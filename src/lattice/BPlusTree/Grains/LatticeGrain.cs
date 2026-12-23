@@ -2128,6 +2128,7 @@ internal sealed partial class LatticeGrain(
             // pre-existing single-retry shape for that catch so a deleted
             // tree surfaces on the second throw, not after 60 seconds.
             var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
+            var refusedForwards = 0;
             var invalidOpRetried = false;
 #if LATTICE_DIAG
             var swSetCore = System.Diagnostics.Stopwatch.StartNew();
@@ -2156,13 +2157,15 @@ internal sealed partial class LatticeGrain(
                         await shard.SetAsync(key, value);
                         break;
                     }
-                    catch (StaleShardRoutingException)
+                    catch (StaleShardRoutingException stale)
                     {
 #if LATTICE_DIAG
                         DiagSink.Write($"[DIAG setcore-stale-shard] tree={TreeId} key={key} attempt={setCoreAttempts} elapsedMs={swSetCore.Elapsed.TotalMilliseconds:F0} deadlineRemainMs={(deadline - DateTime.UtcNow).TotalMilliseconds:F0}");
 #endif
                         if (DateTime.UtcNow >= deadline) throw;
                         InvalidateShardMap();
+                        if (stale.IsForwardRefusal)
+                            await Task.Delay(ForwardRefusalRetry.Pause(refusedForwards++, deadline - DateTime.UtcNow), cancellationToken);
                     }
                     catch (StaleTreeRoutingException)
                     {
@@ -5891,6 +5894,7 @@ internal sealed partial class LatticeGrain(
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
+        var refusedForwards = 0;
         var invalidOpRetried = false;
         while (true)
         {
@@ -5899,10 +5903,12 @@ internal sealed partial class LatticeGrain(
             {
                 return await operation(state);
             }
-            catch (StaleShardRoutingException)
+            catch (StaleShardRoutingException stale)
             {
                 if (DateTime.UtcNow >= deadline) throw;
                 InvalidateShardMap();
+                if (stale.IsForwardRefusal)
+                    await Task.Delay(ForwardRefusalRetry.Pause(refusedForwards++, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (StaleTreeRoutingException)
             {
@@ -5955,6 +5961,7 @@ internal sealed partial class LatticeGrain(
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
+        var refusedForwards = 0;
         var invalidOpRetried = false;
         while (true)
         {
@@ -5964,10 +5971,12 @@ internal sealed partial class LatticeGrain(
                 await operation(state);
                 return;
             }
-            catch (StaleShardRoutingException)
+            catch (StaleShardRoutingException stale)
             {
                 if (DateTime.UtcNow >= deadline) throw;
                 InvalidateShardMap();
+                if (stale.IsForwardRefusal)
+                    await Task.Delay(ForwardRefusalRetry.Pause(refusedForwards++, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (StaleTreeRoutingException)
             {
