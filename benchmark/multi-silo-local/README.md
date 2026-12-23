@@ -251,7 +251,7 @@ After the last step the workload stops, and each of these prints
 | Check | Fails when |
 |-------|------------|
 | `trimmed-while-mixed` | No WAL floor moved during a period with two versions up. |
-| `splits-across-versions` | No split was seen with its new leaf on a newer silo and its donor, or its shard root, on the oldest version. |
+| `splits-across-versions` | No split was seen with its new leaf on a newer silo and its donor, or its shard root, on the oldest version. `skippedSamples` counts the times the cluster did not answer the observer, which may have missed one then. |
 | `fence-takeover` | The sequence rolls back, and the oldest version never took over the range-delete fence from a newer silo that had a range open. |
 | `wrong-answers` | A call returned a wrong value, count or scan while the workload ran. v10.6.0 is known to answer some wrongly for a while: an acknowledged key as absent (#6951, #6975), a count or scan beside a leaf division (#6966), and a leaf's answers after its silo stopped (#6979). Those are counted beside it as `tolerated`, and fail it only with `-StrictReads`, which is for sequences whose every build has the fixes. |
 | `first-look` | A key read as soon as the workload stops has a wrong value. Keys that could not be read within four minutes are counted as `unread`, and do not fail it. |

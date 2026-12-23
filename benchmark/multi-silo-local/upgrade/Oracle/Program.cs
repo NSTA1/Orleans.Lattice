@@ -124,7 +124,7 @@ Console.WriteLine($"[oracle] placement fenceTakeoversByOldest={observer.FenceTak
 
 // A run that never reached the states it exists to test proves nothing, so that fails too.
 var passed = OracleChecks.Report("trimmed-while-mixed", [.. observer.Periods.Where(static p => p.IsMixed && p.FloorMoves == 0).Select(static p => $"no WAL floor moved while {p.Versions} were up, from {p.Started:O}")], $"mixedPeriods={observer.Periods.Count(static p => p.IsMixed)}");
-passed &= OracleChecks.Report("splits-across-versions", observer.Periods.Any(static p => p.IsMixed) && observer.SplitsAcrossVersions == 0 ? ["no split had its new leaf on a newer silo and its donor or shard root on the oldest"] : [], $"seen={observer.SplitsAcrossVersions}");
+passed &= OracleChecks.Report("splits-across-versions", observer.Periods.Any(static p => p.IsMixed) && observer.SplitsAcrossVersions == 0 ? ["no split had its new leaf on a newer silo and its donor or shard root on the oldest"] : [], $"seen={observer.SplitsAcrossVersions} skippedSamples={observer.SkippedSamples}");
 passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0) == 1 && observer.FenceTakeoversByOldest == 0 ? ["the oldest version never took over the range-delete fence with a range open"] : [], $"seen={observer.FenceTakeoversByOldest}");
 
 // Everything the workload saw go wrong, except what v10.6.0 is known to answer wrongly for a while:
@@ -190,7 +190,7 @@ async Task StructuralAsync()
     // is accepted without starting them. The resize would then be refused for the whole run.
     if (splitStartFailed && split is not null && !await split.IsIdleAsync())
     {
-        counters.Add("live:adaptive-split-driven-after-failed-start");
+        counters.Add("ok:adaptive-split-driven-after-failed-start");
         await UntilAcceptedAsync("adaptive-split-drive", async () =>
         {
             await split.RunSplitPassAsync();

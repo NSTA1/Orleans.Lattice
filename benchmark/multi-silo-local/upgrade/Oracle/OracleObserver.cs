@@ -38,6 +38,9 @@ internal sealed class OracleObserver(IGrainFactory grains, OracleTrees trees, st
     /// <summary>Splits seen whose new leaf is on a newer silo and whose donor, or shard root, is on the oldest version.</summary>
     public int SplitsAcrossVersions { get; private set; }
 
+    /// <summary>Samples that failed. A split seen only in one of them is not counted.</summary>
+    public int SkippedSamples { get; private set; }
+
     /// <summary>Samples until <paramref name="stop"/>. A sample that fails is skipped: silos are going down on purpose.</summary>
     public async Task RunAsync(CancellationToken stop)
     {
@@ -49,6 +52,7 @@ internal sealed class OracleObserver(IGrainFactory grains, OracleTrees trees, st
             }
             catch (Exception ex)
             {
+                SkippedSamples++;
                 Console.WriteLine($"[oracle] observer sample skipped: {ex.GetType().Name}");
             }
 

@@ -7,7 +7,7 @@ internal static class OracleStorageCopy
 {
     private const int Parallelism = 32;
 
-    /// <summary>Copies from <paramref name="source"/> to <paramref name="target"/>. Nothing may write to the source meanwhile.</summary>
+    /// <summary>Copies from <paramref name="source"/> to <paramref name="target"/>. Nothing may write to the source meanwhile, and the target must be empty.</summary>
     public static async Task RunAsync(string source, string target)
     {
         var from = new TableServiceClient(source);
@@ -22,7 +22,9 @@ internal static class OracleStorageCopy
                 new ParallelOptions { MaxDegreeOfParallelism = Parallelism },
                 async (entity, ct) =>
                 {
-                    await destination.UpsertEntityAsync(entity, TableUpdateMode.Replace, ct).ConfigureAwait(false);
+                    // Inserted, not replaced: Azurite measures a replaced row as base64 text and refuses one of
+                    // 0.8 MB, which Azure stores.
+                    await destination.AddEntityAsync(entity, ct).ConfigureAwait(false);
                     Interlocked.Increment(ref copied);
                 }).ConfigureAwait(false);
             Console.WriteLine($"[oracle] copied table={table.Name} entities={copied}");
