@@ -1,0 +1,14 @@
+# Pairs with OffsetsOnce.
+MODULE: CommitLeavesTheOtherViewCurrent
+TARGET: OffsetsOnce
+CLASS: Invariant
+SUMMARY: a commit does not put the other silo's view of TAIL out of date
+PERTURBS: CommitStored
+
+--- FIND
+          /\ ph' = [ph EXCEPT ![w] = "committed"]
+    /\ current' = [j \in Silos |-> j = i]
+--- REPLACE
+          /\ ph' = [ph EXCEPT ![w] = "committed"]
+    /\ UNCHANGED current \* MUTATION
+--- END

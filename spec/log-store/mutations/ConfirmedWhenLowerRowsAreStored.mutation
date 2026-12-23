@@ -1,0 +1,37 @@
+# Pairs with ConfirmedVisibleAtRest. It was the other candidate for the fix. A silo that has been
+# replaced sees nothing amiss, and confirms a batch that the new one has not seen.
+MODULE: ConfirmedWhenLowerRowsAreStored
+TARGET: ConfirmedVisibleAtRest
+CLASS: Invariant
+SUMMARY: a batch is confirmed when its rows and those of every lower offset are stored, commits go in offset order, and none follows a failure before the resync
+
+--- FIND
+SaysStored(w) == IF silo[w] \in OldSilos THEN OldSaysStored(w) ELSE ph[w] = "committed"
+--- REPLACE
+SaysStored(w) ==  \* MUTATION: its rows and those of every lower offset, and none has failed
+    /\ ph[w] \in {"queued", "committed"}
+    /\ failed[silo[w]] = {}
+    /\ \A o \in 0..(start[w] - 1) :
+        \E v \in Writes : /\ start[v] <= o /\ o <= End(v)
+                          /\ v \in Committed \/ (v \in Queued(silo[w]) /\ rows[start[v]] = v)
+--- END
+
+--- FIND
+SaysFailed(w) == IF silo[w] \in OldSilos THEN OldSaysFailed(w) ELSE ph[w] \in {"refused", "norows", "late"}
+--- REPLACE
+SaysFailed(w) == ph[w] \in {"refused", "norows", "late"} \/ (ph[w] = "queued" /\ failed[silo[w]] # {})
+--- END
+
+--- FIND
+MayCommit(w) == TRUE
+--- REPLACE
+MayCommit(w) ==
+    /\ failed[silo[w]] = {}
+    /\ \A v \in Of(silo[w]) : start[v] < start[w] => v \in Committed
+--- END
+
+--- FIND
+       IN /\ w \notin fresh \/ ~MayCommit(w)
+--- REPLACE
+       IN /\ w \notin fresh \/ failed[i] # {}
+--- END

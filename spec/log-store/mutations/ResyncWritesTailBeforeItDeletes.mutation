@@ -1,0 +1,18 @@
+# Pairs with ConfirmedKept. It was the first candidate for the fix. The other silo resyncs too
+# and writes at that place again, and then the first one deletes.
+MODULE: ResyncWritesTailBeforeItDeletes
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: the same resync, but it always writes TAIL before it deletes, also where there is none
+
+--- FIND
+Takes(o, end) == o > end
+--- REPLACE
+Takes(o, end) == o = end + 1 \* MUTATION
+--- END
+
+--- FIND
+        none == end = NoTail
+--- REPLACE
+        none == FALSE
+--- END

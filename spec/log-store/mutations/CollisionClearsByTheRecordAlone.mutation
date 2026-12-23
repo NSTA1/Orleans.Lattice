@@ -1,0 +1,14 @@
+# Pairs with ConfirmedKept. Another silo has stored them, and commits them next.
+MODULE: CollisionClearsByTheRecordAlone
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: reproduces production before #7017 was fixed: a silo that finds its place taken deletes the rows there, if it remembers a failed batch of its own at that offset
+
+--- FIND
+MayClear(w) == FALSE
+--- REPLACE
+MayClear(w) ==  \* MUTATION
+    /\ start[w] \in failed[silo[w]]
+    /\ mani[start[w]] = None
+    /\ \A v \in Queued(silo[w]) : start[v] # start[w]
+--- END

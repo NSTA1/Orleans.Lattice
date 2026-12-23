@@ -1,0 +1,36 @@
+# Pairs with VisibleStays. It was the other candidate for #7017. Between the two steps another
+# silo adds the leftover to the manifest.
+MODULE: CollisionClearsItsOwnRows
+TARGET: VisibleStays
+CLASS: Action
+SUMMARY: a silo that finds its place taken deletes the rows there if they carry its own mark: first it looks for a manifest row, then it deletes
+PERTURBS: RowsCollide
+
+--- FIND
+       THEN /\ rows' = [rows EXCEPT ![start[w]] = None]
+            /\ UNCHANGED ph
+--- REPLACE
+       THEN /\ ph' = [ph EXCEPT ![w] = "clearing"] \* MUTATION
+            /\ UNCHANGED rows
+--- END
+
+--- FIND
+MayClear(w) == FALSE
+--- REPLACE
+Clears(w) ==
+    /\ ph[w] = "clearing"
+    /\ rows' = [rows EXCEPT ![start[w]] = IF @ = None THEN None ELSE IF silo[@] = silo[w] THEN None ELSE @]
+    /\ ph' = [ph EXCEPT ![w] = "writing"]
+    /\ UNCHANGED <<start, len, silo, before, fresh, answers, mani, tail, views, faults>>
+MayClear(w) ==
+    /\ start[w] \in failed[silo[w]]
+    /\ mani[start[w]] = None
+    /\ silo[IF rows[start[w]] = None THEN w ELSE rows[start[w]]] = silo[w]
+    /\ \A v \in Queued(silo[w]) : start[v] # start[w]
+--- END
+
+--- FIND
+    \/ \E w \in Writes : RowsCollide(w)
+--- REPLACE
+    \/ \E w \in Writes : RowsCollide(w) \/ Clears(w)
+--- END

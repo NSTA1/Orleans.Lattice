@@ -1,0 +1,180 @@
+# Refinement note: WalTwoPhaseCommit to production
+
+This note maps the TLA+ specification in [`WalTwoPhaseCommit.tla`](WalTwoPhaseCommit.tla) to Orleans.Lattice as it exists
+in code. The Detector column names the production test that goes red if the behaviour a row
+abstracts regresses.
+
+## What this module is for
+
+The Azure Table provider writes a batch in two transactions, because the rows and the manifest
+are in different partitions. Phase 1 stores the rows. Phase 2 adds the batch to the manifest and
+moves `TAIL`. Readers see a batch only through the manifest. After a failure, and when a silo
+opens the shard, a resync decides about the batches that have rows and no manifest line.
+
+### A finding about the other models
+
+`WalDurability` ([its note](../wal/Refinement.md)) stores a write, moves `TAIL` and confirms it
+in one step. Its results about confirmed writes were proven for a provider that keeps what it
+confirms. In its default mode the Azure Table provider did not: it confirmed a batch after its
+own phase 1 and the phase 2 of the batch before it. The proof was sound and its assumption was
+false, so it could not find the loss, and nothing in the note said that the assumption was made.
+Here `ConfirmedIsVisible` states it, and TLC checks it.
+
+These models make the same assumption. None of them changes, and each holds for a provider that
+keeps what it confirms:
+
+- `WalDurability`: `FlushAck` stores a write and confirms it in one step.
+- `WalMove`: `FlushAck` does the same, on whichever store the log has at that time.
+- `WalReopenPastGap`: `Settle` answers an append, and an answered one counts as stored.
+- `WalLiveAdvanceCore`: `Land` takes an append for stored, and nothing takes it back.
+- `WalBirthPosition`: `Write` puts a record into the log at once.
+- `DeferredReplayWork`: the prepares are in the log from the start, and `CommitArrives` adds the commit at once.
+- `WalAppendEpoch`, `WalHandOffFence`, `WalRoutingFloor`, `WalBulkSwitch` and `WalLiveAdvanceComposite`: an offset
+  that is given out is a record in the log.
+- `WalRangeDeleteWindow`: the same, for the records of a range delete.
+- `WalPinRetirement`: the same, for the writes that a pin protects.
+
+### The rules
+
+- **A batch is confirmed after its own phase 2.** Before, five paths lost a confirmed batch.
+- **A silo that finds the place of its batch taken deletes nothing.** Its batch fails, and the
+  resync decides.
+- **A resync adds every batch that it finds above `TAIL`, also above a gap.** It used to delete
+  what lay above a gap. A gap is an offset that nobody was promised. What is still deleted starts
+  at or below the new `TAIL`, and nobody writes or commits there again.
+- **A resync looks for rows, in every mode.** One that looks for candidate rows only can miss a
+  leftover, and then every new batch fails at that place (`ResyncMissesALeftover`).
+
+### What was tried and does not hold
+
+- **To confirm a batch when its rows and those of every lower offset are stored**
+  (`ConfirmedWhenLowerRowsAreStored`). It saves the wait for phase 2, but a silo that has been
+  replaced notices nothing and confirms a batch that the new owner has not seen. It would have to
+  ask the store before every confirmation, which costs the round trip it was meant to save.
+- **To mark rows with their writer, and to delete only one's own** (`CollisionClearsItsOwnRows`).
+  Between the look at the manifest and the deletion, the other silo adds the batch.
+- **To write `TAIL` before the deletion, also on a shard that has none**
+  (`ResyncWritesTailBeforeItDeletes`). The other silo resyncs as well and writes at that place
+  again, and then the deletion arrives.
+
+### A write whose answer was lost
+
+A phase 2 can be stored although its caller is told that it failed. The caller then writes again,
+as a batch of its own. `VisibleStays` says that the first copy is never removed, and
+`ConfirmedKept` covers the second. So each attempt is stored at most once, a confirmed one
+exactly once, and the resync cannot take a copy that readers have seen. The caller has to allow
+for both copies, as it did before.
+
+## Variable mapping
+
+| Spec variable | Protocol role | Code counterpart |
+|---------------|---------------|------------------|
+| `start`, `len`, `silo` | A batch: its first offset, its length and its writer | One call of `AzureTableWalStorageProvider.AppendBatchAsync` on one silo's provider instance. |
+| `ph` | How far it is | The two phases of that call, and the end of either. |
+| `before` | The batch that reached phase 2 before it | The slot that `AzureTableWalStorageProvider.AwaitPreviousPipelinedAsync` waits for. Only the old rule reads it. |
+| `fresh`, `known`, `current` | Whether a batch was started under the silo's present view of `TAIL`, whether it has one, and whether `TAIL` is still the same | The generation, the known flag and the ETag of `WalShardCommitFence`. |
+| `conf`, `told` | What the callers have heard | The result of the append at `WalShardGrain.FlushAsync`. |
+| `rows` | The stored rows, by first offset | The batch partitions (`AzureTableWalStorageProvider.BuildBatchPartitionKey`). |
+| `mani`, `tail` | The manifest, and how far the log is committed | The manifest rows and the `TAIL` row. |
+| `owns` | The silos that believe they own the shard | The activations of one `WalShardGrain`, two while the shard moves. |
+| `nxt`, `sick` | The next offset, and that the silo has to resync first | The allocator of `WalShardGrain` and its latched failure. |
+| `failed` | The batches that the silo knows to have failed | `WalShardFailedBatches`. |
+| `doomed` | The rows that a resync is still to delete | The rest of the plan of `AzureTableWalStorageProvider.ReconcileOnceAsync`, and `AzureTableWalStorageProvider.ReclaimFailedBatchesAsync`. |
+| `faults` | Faults spent | Not a production variable: the bound of the model. |
+
+## Action mapping
+
+| Spec action | Protocol step | Code counterpart | Detector |
+|-------------|---------------|------------------|----------|
+| `Start` | A silo gives out offsets and starts a batch under its view of `TAIL` | `WalShardGrain.FlushAsync` into `AzureTableWalStorageProvider.ClaimOverlapFreeAsync`. | Yes: `PhaseTwoWorkerTests.A_commit_claimed_under_an_older_generation_is_refused_without_a_submit`. |
+| `StartsTooLow` | A silo without a view finds `TAIL` at or past its next offset | The overlap check refuses the batch, and the shard resyncs. | Yes: `AzureTableWalStorageProviderOverlapIntegrationTests.A_second_writer_reissuing_an_acknowledged_batchs_offsets_is_refused_and_changes_no_row`. |
+| `RowsStored` | Phase 1 is stored, all rows or none | One transaction on the batch's own partition, of at most `AzureTableWalStorageProvider.MaxEntriesPerBatch` rows. | Yes: `AzureTableWalStorageProviderAppendPipelineTests.AppendBatchAsync_places_each_batch_in_its_own_partition`. |
+| `RowsCollide` | The place is taken. The batch fails and nothing is deleted | The insert is refused, and the append fails. | Yes: `AzureTableWalTwoWriterCleanupTests.A_replaced_silo_that_collides_with_the_new_owners_rows_does_not_delete_them`. |
+| `RowsFail` | Phase 1 fails, for certain or as far as the silo knows | A fault of the transaction. **Environment action.** | Yes: `AzureTableWalStorageProviderAppendPipelineTests.AppendBatchAsync_surfaces_a_phase_one_transaction_failure`. |
+| `RowsStoredLate` | Rows that were reported as failed are stored after all | A request that the store finishes after its caller has given up. **Environment action.** | Yes: `AzureTableWalFailedAppendRecoveryTests.Rows_that_land_after_the_resync_cost_one_more_failed_append`. |
+| `CommitStored` | Phase 2 is stored | `PhaseTwoWorker.CommitBatchAsync`: the manifest row and `TAIL` in one transaction, conditional on the ETag. | Yes: `AzureTableWalStorageProviderAppendPipelineTests.AppendBatchAsync_commits_a_manifest_row_and_moves_TAIL`. |
+| `CommitFails` | Phase 2 fails, and it may be stored nevertheless. The batches that wait fail with it | `PhaseTwoWorker.CommitBatchAsync` on a fault. **Environment action.** | Yes: `PhaseTwoWorkerTests.A_failed_commit_records_its_batches_and_the_pending_ones_for_reclaim` and `AzureTableWalConfirmedAppendTests.A_commit_that_fails_before_the_next_append_passes_it`. |
+| `CommitRefused` | `TAIL` has moved, and the store refuses. The silo looks whether its first try was stored | The ETag condition, then `AzureTableWalStorageProvider.ProvePhaseTwoReplayAsync`. | Yes: `PhaseTwoWorkerTests.A_refused_tail_write_invalidates_the_fence_and_refuses_the_claims_made_under_it` and `AzureTableWalPhaseTwoReplayProofTests.PhaseTwoWorker_settles_a_409_its_replay_proof_accepts`. |
+| `CommitOutdated` | A batch of an older view is refused without asking, and alone | The generation check of `WalShardCommitFence.TryGetCondition`. | Yes: `PhaseTwoWorkerTests.A_locally_refused_stale_commit_leaves_the_fence_and_current_commits_intact`. |
+| `Confirm` | The caller is told that the batch is stored | The append returns after its own phase 2. | Yes: `AzureTableWalConfirmedAppendTests.A_commit_that_fails_before_the_next_append_passes_it` and `AzureTableWalConfirmedAppendTests.A_batch_of_a_replaced_silo_that_its_successor_has_passed`. |
+| `Tell` | The caller is told that it failed, and so are those of the later batches | `WalShardGrain.HandleFlushFailureAsync`. | Yes: `WalShardGrainTests.AppendAsync_multi_batch_failure_faults_failed_and_later_windows_and_pending`. |
+| `Resync` | The silo reads what lies above `TAIL`, and writes `TAIL` and the manifest | `AzureTableWalStorageProvider.ReconcileAsync`, once nothing of its own is under way. | Yes: `AzureTableWalTwoWriterCleanupTests.A_batch_whose_rows_the_new_owner_deleted_is_not_committed_on_a_shard_without_a_tail`. |
+| `Deletes` | The rows that it could not add go, whatever they are by now | `AzureTableWalStorageProvider.RollBackOrphanAsync` and `AzureTableWalStorageProvider.ReclaimFailedBatchesAsync`. | Yes: `AzureTableWalTwoWriterCleanupTests.A_slow_delete_of_a_replaced_silo_does_not_take_the_rows_the_new_owner_stored_since` and `AzureTableWalTwoWriterCleanupTests.A_batch_the_old_silo_commits_while_the_new_owner_deletes_it_is_not_confirmed`. |
+| `SiloStops` | A silo stops and the shard opens again, with a request that is still stored | A crash. **Environment action.** | Yes: `AzureTableWalConfirmedAppendTests.A_batch_above_an_unfinished_one_when_the_silo_stops`. |
+| `SecondSiloOpens` | A second silo opens the shard while the first one runs | An activation on another silo while the old one still answers. **Environment action.** | Yes: `AzureTableWalConfirmedAppendTests.A_batch_of_a_replaced_silo_that_its_successor_has_passed`. |
+| `Stutter` | Nothing happens | Not a protocol step. | Not applicable: not a protocol step, so there is no production behaviour to detect. |
+
+## Property mapping
+
+| Spec property | Production meaning | Detector |
+|---------------|--------------------|----------|
+| `ConfirmedKept` | No clean-up takes the rows of a confirmed append. | Yes: `AzureTableWalTwoWriterCleanupTests.A_replaced_silo_that_collides_with_the_new_owners_rows_does_not_delete_them`, `AzureTableWalTwoWriterCleanupTests.A_batch_whose_rows_the_new_owner_deleted_is_not_committed_on_a_shard_without_a_tail` and `AzureTableWalTwoWriterCleanupTests.A_slow_delete_of_a_replaced_silo_does_not_take_the_rows_the_new_owner_stored_since`. |
+| `ConfirmedIsListed` | A silo never takes another silo's manifest row for its own. | Yes: `AzureTableWalTwoWriterCleanupTests.A_replaced_silo_that_collides_with_the_new_owners_rows_does_not_delete_them`. |
+| `ConfirmedIsVisible` | An append returns only when its batch can be read. | Yes: `AzureTableWalConfirmedAppendTests.A_commit_that_fails_before_the_next_append_passes_it`, `AzureTableWalConfirmedAppendTests.A_batch_above_one_whose_rows_were_never_stored`, `AzureTableWalConfirmedAppendTests.A_batch_above_an_unfinished_one_when_the_silo_stops`, `AzureTableWalConfirmedAppendTests.A_batch_of_a_replaced_silo_that_its_successor_has_passed` and `AzureTableWalConfirmedAppendTests.A_batch_the_batch_above_it_has_already_passed`. |
+| `ConfirmedVisibleAtRest` | After every failure and resync, each confirmed append can be read. | Yes: `AzureTableWalConfirmedAppendTests.A_commit_that_fails_before_the_next_append_passes_it`, `AzureTableWalConfirmedAppendTests.A_batch_above_one_whose_rows_were_never_stored`, `AzureTableWalConfirmedAppendTests.A_batch_above_an_unfinished_one_when_the_silo_stops`, `AzureTableWalConfirmedAppendTests.A_batch_of_a_replaced_silo_that_its_successor_has_passed` and `AzureTableWalConfirmedAppendTests.A_batch_the_batch_above_it_has_already_passed`. |
+| `OffsetsOnce` | Two silos never commit the same offset. | Yes: `AzureTableWalStorageProviderOverlapIntegrationTests.A_stale_writers_later_batch_never_lands_over_a_successors_acknowledged_batch`. |
+| `TailCoversVisible` | `TAIL` never goes back below a committed batch. | Yes: `PhaseTwoWorkerTests.A_fenced_commit_never_writes_tail_below_the_value_the_fence_observed`. |
+| `OneAnswer` | A caller hears one result. | Yes: `WalShardGrainTests.AppendAsync_multi_batch_failure_faults_failed_and_later_windows_and_pending`. |
+| `VisibleStays` | A batch that readers may have seen is not removed, also when its caller was told that it failed. | Yes: `AzureTableWalStorageProviderOverlapIntegrationTests.A_failed_commit_that_reconcile_rolls_forward_is_not_reclaimed`. |
+| `ResyncFreesTheNextPlace` | A leftover costs one failed append and one resync, and does not stop the shard. | Yes: `AzureTableWalFailedAppendRecoveryTests.The_shard_writes_on_after_storage_failed_for_a_while` and `AzureTableWalFailedAppendRecoveryTests.An_abandoned_append_that_stores_its_rows_later_does_not_block_the_shard`. |
+| `EveryWriteAnswered` | No caller waits for ever. | Yes: `PhaseTwoWorkerTests.EnqueueAsync_failure_faults_every_commit_in_the_coalesced_group`. |
+
+## Excluded properties
+
+| Spec property | Reason |
+|---------------|--------------|
+| `TypeOK` | It bounds the model's variables and says nothing about production. |
+
+## Deliberate abstraction gaps
+
+These are modelled abstractly or not at all. **No conclusion about them may be drawn
+from this specification.**
+
+- **An old silo that deletes is a limit of a rolling upgrade.** In `OldFirst` and `NewFirst` the
+  older silo confirms by the old rule, and nothing that a newer silo has confirmed is lost. The
+  variants do not let it delete by the old rules. A silo of version 10.6.0 does, and then it can
+  take the rows of a newer silo between that silo's two phases. A separate run with such a silo
+  showed this in both orders, in a trace of twelve states. No rule of the newer silo prevents
+  it. The risk ends when no silo of the older version runs, and it needs a shard that both
+  believe to own.
+  No production symbol: the code that deletes this way is in the older version only.
+- **A resync reads and writes in one step.** It reads `TAIL` first and writes it conditionally, so
+  it starts again if another silo has written meanwhile. Its deletions are a step of their own. A
+  resync that commits in several transactions is one step here: each of them is conditional on the
+  `TAIL` that the one before it has written.
+  Production symbols: `AzureTableWalStorageProvider.ReconcileAsync`, `AzureTableWalStorageProvider.CommitRollForwardAsync`.
+- **A batch that starts inside another one is left out.** The model refuses a place that is taken
+  only by its first offset. Production also refuses a batch that overlaps one with another start,
+  with a query that the model does not have. A leftover that starts at or below `TAIL` and reaches
+  above it blocks nothing: after a resync the next batch is admitted without that query. Pinned by
+  `AzureTableWalFailedAppendRecoveryTests.A_leftover_that_starts_below_the_tail_and_reaches_above_it_blocks_nothing`.
+  Production symbols: `AzureTableWalStorageProvider.FindOverlappingWrittenBatchAsync`.
+- **Batches wait alone.** Production commits up to 49 batches in one transaction. Here each has a
+  commit of its own, lowest first among those that wait, and a failure takes all that wait.
+  Production symbols: `PhaseTwoWorker.CommitBatchAsync`.
+- **A log move writes without a shard.** The copy of a move appends to the target store itself, one
+  piece after the other, and no shard resyncs there. A gap on the target can then be a record that
+  the source has, which the rule "a gap is an offset that nobody was promised" does not allow for.
+  Production therefore resyncs the target first, and stops if a record of the source is missing
+  there or differs. The rules hold for it after that, by reading: a piece starts only when the one
+  before it is stored. The module has no such caller. Pinned by
+  `WalMoveTargetLeftoverIntegrationTests.A_leftover_above_a_gap_stops_the_move`.
+  Production symbols: `LatticeAdminGrain.FirstDivergentOffsetAsync`.
+- **Trims are not modelled.** Nothing here removes a confirmed batch on purpose. The trim sweep
+  deletes rows without a manifest line at or below `TAIL`, where no batch is written or committed.
+  Production symbols: `AzureTableWalStorageProvider.SweepEntryRowsAsync`.
+- **What a failed write does to its caller is not modelled.** A batch that was reported as failed
+  can become visible at the next resync. That was already so for one that followed `TAIL` without
+  a gap. The model says only that it then stays. A prepare of a batch that was given up stays
+  invisible, pinned by
+  `AbandonedPrepareAboveGapIntegrationTests.A_prepare_the_resync_commits_above_a_gap_stays_invisible_when_its_batch_is_given_up`.
+  Production symbols: `WalShardGrain.HandleFlushFailureAsync`.
+- **A resync sees rows, not candidate rows.** In the mode with candidate rows, production adds a
+  batch only if its rows are there. The module has no candidate rows. `ResyncMissesALeftover` shows
+  what a missed leftover does. Pinned by
+  `AzureTableWalFailedAppendRecoveryTests.A_candidate_row_without_entry_rows_is_deleted_and_commits_nothing`. Nor does it have a committed batch above `TAIL`, which an old version
+  could leave: production keeps it and deletes an uncommitted one that overlaps it.
+  Production symbols: `AzureTableWalStorageProvider.PlanReconciliation`.
+- **Small bounds.** Three batches of one or two offsets, two silos and two faults. A third silo,
+  or a third fault in one history, is outside the model.
+  No production symbol: a bound of the model.

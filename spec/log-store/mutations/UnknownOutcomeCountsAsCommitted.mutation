@@ -1,0 +1,27 @@
+# Pairs with ConfirmedIsVisible.
+MODULE: UnknownOutcomeCountsAsCommitted
+TARGET: ConfirmedIsVisible
+CLASS: Invariant
+SUMMARY: a commit whose outcome is unknown is taken for stored
+PERTURBS: CommitFails
+
+--- FIND
+    /\ LET w == Lowest(Queued(i))
+       IN /\ w \in fresh
+          /\ current[i]
+          /\ IF stored
+--- REPLACE
+    /\ LET w == Lowest(Queued(i))
+       IN /\ w \in fresh
+          /\ current[i]
+          /\ conf' = conf \cup {w} \* MUTATION
+          /\ IF stored
+--- END
+
+--- FIND
+    /\ LosesView(i)
+    /\ UNCHANGED <<start, len, silo, before, answers, rows, owns, nxt, last, sick, doomed>>
+--- REPLACE
+    /\ LosesView(i)
+    /\ UNCHANGED <<start, len, silo, before, told, rows, owns, nxt, last, sick, doomed>>
+--- END

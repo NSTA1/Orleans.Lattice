@@ -1,0 +1,12 @@
+# Pairs with ConfirmedKept.
+MODULE: FailedRowsCountAsStored
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: a batch whose rows failed goes on to phase 2 and is confirmed
+PERTURBS: RowsFail
+
+--- FIND
+    /\ ph' = [ph EXCEPT ![w] = IF late THEN "late" ELSE "norows"]
+--- REPLACE
+    /\ ph' = [ph EXCEPT ![w] = "committed"] \* MUTATION
+--- END

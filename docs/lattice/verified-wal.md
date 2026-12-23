@@ -235,6 +235,10 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
 - `WalSnapshotStore.tla`, in [`spec/snapshot-store/`](../../spec/snapshot-store/README.md), the grain that
   stores a leaf's snapshot (#6999, #7000): a write that fails, a store that is replaced in the
   middle of a save, and the pin that relies on what is stored;
+- `WalTwoPhaseCommit.tla`, in [`spec/log-store/`](../../spec/log-store/README.md), the two phases in which the
+  Azure Table log provider stores a batch (#7016, #7017): when a caller may be told that it is
+  stored, and what may be deleted after a failure while two silos both believe to own the shard.
+  The other modules take a confirmed write for a stored one, and this one checks it;
 - `WalRoutingFloor.tla`, the routing floor of the same advance: a tree's purge
   raising every shard root's routing floor before it retires their rows, the floor
   checked where a generation is claimed, a straddling write's seam retry that never
