@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The client of the rolling-upgrade test (#6949): it drives the workload, remembers what every
+    acknowledged operation did, and checks the cluster against that. It always builds from this
+    checkout, and calls the older silos over the wire as any client would.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\src\lattice\Orleans.Lattice.csproj" />
+    <InternalsVisibleTo Include="VehicleFleetSimulator.AzureThroughput.Silo.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Orleans.Client" Version="10.4.2" />
+    <PackageReference Include="Microsoft.Orleans.Clustering.AzureStorage" Version="10.4.2" />
+  </ItemGroup>
+
+</Project>

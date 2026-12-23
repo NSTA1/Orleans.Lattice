@@ -138,6 +138,10 @@ latency. `BENCH_STRUCTURAL_READ_RATE`, `_WRITE_RATE`, `_SCAN_RATE` and
 `split-batch` also reads back keys of the writers' last 64 acknowledged batches
 (20/s, `BENCH_STRUCTURAL_READBACK_RATE`) and counts those that come back `absent`.
 Nothing deletes these keys, so every one is a wrong answer.
+`BENCH_STRUCTURAL_READBACKMANY_RATE` (default `0`) does the same with a
+`GetManyAsync` of 16 keys, and counts keys rather than calls. Each missed key is
+read again at once, then every 50 ms for up to 10 s: a `structural-miss` line in
+`producer.log` says when it came back.
 `BENCH_STRUCTURAL_GETORSET_RATE` (default `0`) sends `GetOrSetAsync` to such keys
 in the same way: one counted `absent` has overwritten an acknowledged value. It
 adds writes to the leaves being measured, so give it a cohort of its own.
@@ -173,6 +177,129 @@ The summary's `structural` section holds:
 
 The window stays open for `-StructuralSettleSec` after the writers stop, so writes
 that an operation defers are counted. Keep it longer than any such delay.
+
+## Rolling upgrade (#6949)
+
+`run-rolling-upgrade.ps1` replaces the silos of a running cluster one at a time
+with another build, while a workload runs, and then checks that nothing an
+operation was acknowledged for is lost. The image tags are parameters, so it
+serves any pair of versions.
+
+```powershell
+./build-upgrade-images.ps1 -Oracle
+./build-upgrade-images.ps1 -Tag v10.6.0 -LatticeRef lattice-v10.6.0
+./build-upgrade-images.ps1 -Tag cand
+
+$expect = @{ 'v10.6.0' = '10.6.0' }
+# Upgrade; upgrade half-way and back; upgrade and back; the same, and forward again.
+./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand
+./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand:2, v10.6.0
+./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand, v10.6.0
+./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand, v10.6.0, cand
+```
+
+`-Kill` kills each silo instead of stopping it. `-WarmUpSec`, `-SoakSec` and
+`-HoldSec` set how long the workload runs before the first replacement, after each
+one, and after each step. `-ValueBytes` sets the size of a value (2,048), and
+`-ExtraSiloEnv` passes variables to every silo.
+
+### Both arms run one host
+
+[`upgrade/Silo`](upgrade/Silo/Program.cs) is the host of every silo.
+`build-upgrade-images.ps1` builds it against the library of `-LatticeRef`, so
+versions differ in the library and in nothing else. It uses only API that every
+tested version has. Its settings are the defaults, except:
+
+| Option | Value | Why |
+|--------|-------|-----|
+| `WalGcInterval` | 20 s (default 1 h) | The WAL must be trimmed during the run. A record that a leaf wrongly counted as applied is only lost once it is trimmed. |
+| `WalGcMinInterval` | 10 s (default 30 s) | Lets passes follow that interval. |
+| `WalGcStartupDelay` | 5 s (default 30 s) | A silo that has just been replaced starts trimming within its soak. |
+| `LeafSnapshotMaxCoverageLagSeconds` | 20 s (default 300 s) | A leaf holds back trimming until a snapshot covers its writes. |
+
+`-ExtraSiloEnv UPGRADE_TOMBSTONE_GRACE_SEC=<n>` also shortens `TombstoneGracePeriod` (24 h).
+Only then are tombstones compacted while a shard split or merge is still finishing, which
+is what #6974 needs. Keep it to a run of its own.
+
+Reminders are in Azure Table storage, because a killed silo's atomic batches are
+resumed by one.
+
+### Workload and checks
+
+[`upgrade/Oracle`](upgrade/Oracle) is a client. Every key has one writer, which
+makes one operation on it at a time, so the oracle knows each key's exact value. A
+call that fails has an unknown outcome: its keys may then have either value, and are
+not used again. It runs batches that split leaves, point writes and deletes,
+disjoint and overlapping range deletes, stepped cursor deletes, reads, `GetOrSetAsync`,
+counts, scans, and atomic batches on one and two trees, some of which must abort. An
+adaptive split and an online resize start `-StructuralDelaySec` (90) after the first silo
+has been replaced. `-BatchWriters` (2) writers send nothing but batches of new keys, so
+that leaves go on dividing while the others wait for leaves on the silo just replaced.
+From the same moment the second tree is resharded to 2 shards and back to 4, over and over,
+while `-RefillWriters` (2) writers range-delete windows of its keys and write them again. A
+silo is then always replaced while keys are moving between shards.
+
+After the last step the workload stops, and each of these prints
+`check=<name> result=pass|FAIL`:
+
+| Check | Fails when |
+|-------|------------|
+| `trimmed-while-mixed` | No WAL floor moved during a period with two versions up. |
+| `splits-across-versions` | No split was seen with its new leaf on a newer silo and its donor, or its shard root, on the oldest version. |
+| `fence-takeover` | The sequence rolls back, and the oldest version never took over the range-delete fence from a newer silo that had a range open. |
+| `wrong-answers` | A call returned a wrong value, count or scan while the workload ran. v10.6.0 is known to answer some wrongly for a while: an acknowledged key as absent (#6951, #6975), a count or scan beside a leaf division (#6966), and a leaf's answers after its silo stopped (#6979). Those are counted beside it as `tolerated`, and fail it only with `-StrictReads`, which is for sequences whose every build has the fixes. |
+| `first-look` | A key read as soon as the workload stops has a wrong value. Keys that could not be read within four minutes are counted as `unread`, and do not fail it. |
+| `contents-scan`, `contents-get` | A full scan, or a read of every key, differs from what the oracle expects in presence or in value. |
+| `contents-atomic` | The keys of one atomic batch have different versions. |
+| `digests` | A shard's digest differs from one folded from its leaves. |
+| `orphaned-leaves` | The orphaned-leaf audit finds one, or could not decide. |
+| `durable` | A live key is in neither its leaf's snapshot nor the WAL that is left, so the next rebuild of the leaf would lose it. |
+| `contents-after-rebuild-*` | The contents differ after every leaf was rebuilt from its snapshot and the WAL. |
+| `open-hand-offs` | A shard still has a hand-off open two minutes after the last operation. |
+| `wal-floors` | A WAL partition has not been trimmed past its old head within `-FloorBudgetSec` (600 s). |
+
+The first three make a run fail when it never reached the states it exists to test.
+
+A wrong answer also prints evidence at once, because it may be gone a second later:
+
+- `live-wrong` names the key, what was found, what it may be, and the key's history.
+- `after-stop` follows the keys acknowledged while a silo was stopping and in the 20 s
+  before. Each is read as soon as it has stopped and then every second for a minute, or
+  until a writer touches it again. It names every key that did not hold its acknowledged
+  version, for how long, and where its leaf was.
+- `probe` follows the first contents check that fails. It asks every silo for each wrong
+  key of the first tree: the map it routes by, the value it reads and what its leaf cache
+  holds, and prints what the WAL has for the key. It asks again every 30 s for up to 12
+  minutes. `contents-settled` then lists the keys that are still wrong, so a key that is
+  lost is told apart from one that was only answered wrongly for a while. Both are faults.
+- `wal.tsv` has the header of every WAL record of the first tree, and of the copy a
+  resize fills, because the WAL itself is trimmed within a minute. The oracle prints
+  `recorder missed` for any it was too late to read.
+
+The content and `durable` checks run up to three times before anything forces a
+rebuild, so a key that a restart loses is told apart from one that a rebuild loses:
+
+1. On the running cluster (`contents-*`, `durable`).
+2. Before and after every silo was stopped gracefully and started again, `-Restarts`
+   times (2) with a quiet minute between (`-before-restart-<n>`, `-after-restart-<n>`).
+   A single restart can look clean and still leave behind what the next one loses.
+3. On a copy of the storage taken while every silo was frozen, which is what a crash
+   of the whole cluster leaves, with new silos (`-of-copy`). `verify-upgrade-copy.ps1`
+   runs this one, last.
+
+`-Restarts 0` leaves out the second and third. Each content check also prints `*-unchanged`:
+the keys whose version changed since the check before, while nothing was writing. `-KeepContainers` keeps the cluster and
+both copies of its storage (`crash`, and `stopped`, taken after the graceful stop), and
+`verify-upgrade-copy.ps1` can then check either again, with any image. It works on a
+copy of the copy. Every Azurite is in memory, so removing the containers removes them.
+
+One WAL Azurite serves the whole cluster and is the first thing to saturate: leaf replays
+then wait for it and the workload stalls after each replacement. If its CPU stays near one
+core, use smaller values (`-ValueBytes 256`) or fewer writers.
+
+Results are in `benchmark/.run/msl/<run>/`: `oracle.log`, a log per silo,
+`steps.csv`, `oracle-model.json` (what the trees must hold, with every key's history)
+and `meta.json`, which records the commit of every image.
 
 ## Outputs
 

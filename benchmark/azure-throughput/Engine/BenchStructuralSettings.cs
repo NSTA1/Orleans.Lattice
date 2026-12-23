@@ -36,6 +36,10 @@ internal enum BenchStructuralKind
 /// (<c>BENCH_STRUCTURAL_READBACK_RATE</c>), <c>split-batch</c> only. One that comes back
 /// absent is counted: nothing deletes those keys, so it is a wrong answer.
 /// </param>
+/// <param name="ReadBackManyRatePerSec">
+/// The same for a <c>GetManyAsync</c> of <see cref="BenchStructuralScenario.ReadBackManyKeys"/>
+/// such keys (<c>BENCH_STRUCTURAL_READBACKMANY_RATE</c>, off by default); each key is counted.
+/// </param>
 /// <param name="GetOrSetRatePerSec">
 /// The same for a conditional write (<c>BENCH_STRUCTURAL_GETORSET_RATE</c>, off by default):
 /// one that writes has replaced an acknowledged value.
@@ -57,6 +61,7 @@ internal sealed record BenchStructuralSettings(
     int ScanRatePerSec,
     int SagaRatePerSec,
     int ReadBackRatePerSec,
+    int ReadBackManyRatePerSec,
     int GetOrSetRatePerSec,
     int SettleSec)
 {
@@ -88,13 +93,14 @@ internal sealed record BenchStructuralSettings(
             ScanRatePerSec: Read(env, "BENCH_STRUCTURAL_SCAN_RATE", 1, 0, 1_000),
             SagaRatePerSec: Read(env, "BENCH_STRUCTURAL_SAGA_RATE", 2, 0, 1_000),
             ReadBackRatePerSec: Read(env, "BENCH_STRUCTURAL_READBACK_RATE", 20, 0, 10_000),
+            ReadBackManyRatePerSec: Read(env, "BENCH_STRUCTURAL_READBACKMANY_RATE", 0, 0, 10_000),
             GetOrSetRatePerSec: Read(env, "BENCH_STRUCTURAL_GETORSET_RATE", 0, 0, 10_000),
             SettleSec: Read(env, "BENCH_STRUCTURAL_SETTLE_SEC", 20, 0, 3600));
     }
 
     /// <summary>The settings as <c>name=value</c> tokens for the producer's log.</summary>
     public string Describe() => string.Create(CultureInfo.InvariantCulture,
-        $"scenario={(Kind == BenchStructuralKind.SplitBatch ? "split-batch" : "range-delete")} writers={Writers} batchKeys={BatchKeys} valueBytes={ValueBytes} roundBatches={RoundBatches} backgroundKeys={BackgroundKeys} readRate={ReadRatePerSec} writeRate={WriteRatePerSec} scanRate={ScanRatePerSec} sagaRate={SagaRatePerSec} readBackRate={ReadBackRatePerSec} getOrSetRate={GetOrSetRatePerSec} settleSec={SettleSec}");
+        $"scenario={(Kind == BenchStructuralKind.SplitBatch ? "split-batch" : "range-delete")} writers={Writers} batchKeys={BatchKeys} valueBytes={ValueBytes} roundBatches={RoundBatches} backgroundKeys={BackgroundKeys} readRate={ReadRatePerSec} writeRate={WriteRatePerSec} scanRate={ScanRatePerSec} sagaRate={SagaRatePerSec} readBackRate={ReadBackRatePerSec} readBackManyRate={ReadBackManyRatePerSec} getOrSetRate={GetOrSetRatePerSec} settleSec={SettleSec}");
 
     private static int Read(Func<string, string?> env, string name, int fallback, int min, int max) =>
         int.TryParse(env(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? Math.Clamp(value, min, max) : fallback;

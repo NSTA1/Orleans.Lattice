@@ -1,0 +1,283 @@
+// The client of the rolling-upgrade test (#6949). See ../README.md.
+//
+// run-rolling-upgrade.ps1 steers it by creating files in the container:
+//   /tmp/structural  start an adaptive split and an online resize of the first tree
+//   /tmp/silo-stopped-<name>  a silo has just stopped, which took the seconds in the file: follow
+//                    the keys written just before it began (#6979)
+//   /tmp/stop        stop the workload and run the checks
+//   /tmp/continue-<n>  every silo has been restarted for the n-th time, of UPGRADE_RESTARTS
+// It saves what the trees must hold to /tmp/oracle-model.json. With UPGRADE_MODEL naming such a file
+// it runs no workload and changes nothing: it checks the cluster against the file, and with
+// UPGRADE_REBUILD=1 then rebuilds every leaf and checks again. With
+// UPGRADE_COPY_FROM and UPGRADE_COPY_TO it only copies one storage account to another.
+// It exits 0 when every check passed and 1 when one failed.
+
+using Azure.Data.Tables;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Orleans.Configuration;
+using Orleans.Hosting;
+using Orleans.Lattice;
+using Orleans.Lattice.Benchmark.UpgradeOracle;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.State;
+
+static string Require(string name) =>
+    Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException($"{name} is not set.");
+static int ReadInt(string name, int fallback) => int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : fallback;
+
+if (Environment.GetEnvironmentVariable("UPGRADE_COPY_TO") is { Length: > 0 } target)
+{
+    await OracleStorageCopy.RunAsync(Require("UPGRADE_COPY_FROM"), target);
+    return 0;
+}
+
+var builder = Host.CreateApplicationBuilder(args);
+builder.Logging.ClearProviders();
+builder.Logging.AddSimpleConsole(static o => { o.SingleLine = true; o.TimestampFormat = "HH:mm:ss "; });
+builder.Logging.SetMinimumLevel(LogLevel.Error);
+builder.UseOrleansClient(static client =>
+{
+    client.Configure<ClusterOptions>(static o => { o.ClusterId = Require("UPGRADE_CLUSTER_ID"); o.ServiceId = "upgrade"; });
+    client.Configure<GatewayOptions>(static o => o.GatewayListRefreshPeriod = TimeSpan.FromSeconds(5));
+    client.UseAzureStorageClustering(static o => o.TableServiceClient = new TableServiceClient(Require("UPGRADE_STATE_CONN")));
+});
+using var host = builder.Build();
+await host.StartAsync();
+var grains = host.Services.GetRequiredService<IClusterClient>();
+var trees = new OracleTrees("upgrade-a", "upgrade-b", "upgrade-deleted");
+if (Environment.GetEnvironmentVariable("UPGRADE_MODEL") is { Length: > 0 } saved)
+{
+    var groups = OracleRecord.Load(saved, trees);
+    var checks = new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID"), settle: false);
+    var verified = await checks.VerifyAsync(Environment.GetEnvironmentVariable("UPGRADE_STAGE") ?? "", groups);
+    if (ReadInt("UPGRADE_REBUILD", 0) == 1)
+    {
+        verified &= await checks.RebuildAsync(groups);
+    }
+
+    Console.WriteLine($"[oracle] verdict={(verified ? "pass" : "FAIL")}");
+    await host.StopAsync();
+    return verified ? 0 : 1;
+}
+
+var first = grains.GetGrain<ILattice>(trees.First);
+
+// Created with few shards rather than resharded to them: a reshard folds the default 64 one at a
+// time, and one of an empty tree leaves a WAL that is never trimmed (#6971).
+await RegisterAsync(trees.First, ReadInt("UPGRADE_SHARDS", 8));
+await RegisterAsync(trees.Second, 4);
+await grains.GetGrain<ILattice>(trees.Deleted).SetAsync("x", [1]);
+await grains.GetGrain<ILattice>(trees.Deleted).DeleteTreeAsync();
+
+var counters = new OracleCounters();
+var watch = new OracleRestartWatch(counters, static line => Console.WriteLine("[oracle] " + line));
+var workload = new OracleWorkload(grains, trees, counters, watch, ReadInt("UPGRADE_VALUE_BYTES", 2048));
+var observer = new OracleObserver(grains, trees, Require("UPGRADE_OLDEST_TAG"));
+using var stop = new CancellationTokenSource();
+var running = workload.RunAsync(ReadInt("UPGRADE_WRITERS", 4), ReadInt("UPGRADE_BATCH_WRITERS", 2), ReadInt("UPGRADE_REFILL_WRITERS", 2), ReadInt("UPGRADE_SAGA_WRITERS", 2), stop.Token);
+var observing = observer.RunAsync(stop.Token);
+using var stopRecording = new CancellationTokenSource();
+var recording = new OracleLogRecorder(grains, trees.First, "/tmp/wal.tsv").RunAsync(stopRecording.Token);
+var structural = Task.CompletedTask;
+var resharding = Task.CompletedTask;
+var watching = WatchStopsAsync();
+Console.WriteLine("[oracle] running");
+for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
+{
+    await Task.Delay(1000);
+    if (structural.IsCompleted && File.Exists("/tmp/structural"))
+    {
+        File.Delete("/tmp/structural");
+        structural = StructuralAsync();
+        resharding = ReshardBackAndForthAsync();
+    }
+
+    if (tick % 15 == 0)
+    {
+        Console.WriteLine($"[oracle] t={tick}s ok: {counters.Format("ok:")}");
+        Console.WriteLine($"[oracle] t={tick}s failed: {counters.Format("failed:")}");
+    }
+
+    if (running.IsFaulted)
+    {
+        await running;
+    }
+}
+
+stop.Cancel();
+await Task.WhenAll(running, observing, structural, resharding, watching);
+Console.WriteLine($"[oracle] stopped ok: {counters.Format("ok:")}");
+Console.WriteLine($"[oracle] stopped failed: {counters.Format("failed:")}");
+Console.WriteLine($"[oracle] stopped classes: {counters.Format("class:")}");
+Console.WriteLine($"[oracle] stopped live: {counters.Format("live:")}");
+Console.WriteLine($"[oracle] stopped swept: {counters["swept"]} answers");
+foreach (var period in observer.Periods)
+{
+    Console.WriteLine($"[oracle] period versions={period.Versions} started={period.Started:O} floorMoves={period.FloorMoves} partitionsMoved={period.PartitionsMoved.Count}");
+}
+
+Console.WriteLine($"[oracle] placement fenceTakeoversByOldest={observer.FenceTakeoversByOldest} splitsAcrossVersions={observer.SplitsAcrossVersions}");
+
+// A run that never reached the states it exists to test proves nothing, so that fails too.
+var passed = OracleChecks.Report("trimmed-while-mixed", [.. observer.Periods.Where(static p => p.IsMixed && p.FloorMoves == 0).Select(static p => $"no WAL floor moved while {p.Versions} were up, from {p.Started:O}")], $"mixedPeriods={observer.Periods.Count(static p => p.IsMixed)}");
+passed &= OracleChecks.Report("splits-across-versions", observer.Periods.Any(static p => p.IsMixed) && observer.SplitsAcrossVersions == 0 ? ["no split had its new leaf on a newer silo and its donor or shard root on the oldest"] : [], $"seen={observer.SplitsAcrossVersions}");
+passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0) == 1 && observer.FenceTakeoversByOldest == 0 ? ["the oldest version never took over the range-delete fence with a range open"] : [], $"seen={observer.FenceTakeoversByOldest}");
+
+// Everything the workload saw go wrong, except what v10.6.0 is known to answer wrongly for a while:
+// an acknowledged key that reads as absent (#6951, #6975), a count or scan beside a leaf division
+// (#6966), and what a leaf answers after its silo stopped (#6979). Those are counted, and a lost key still fails the contents check.
+string[] tolerated = ReadInt("UPGRADE_STRICT_READS", 0) == 1 ? [] : ["get-absent", "get-or-set-absent", "sweep-absent", "count-wrong", "scan-wrong", "scan-absent", "after-stop-wrong"];
+passed &= OracleChecks.Report("wrong-answers", [.. counters.Format("live:").Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => !tolerated.Contains(t.Split('=')[0]))], $"tolerated={tolerated.Sum(t => counters["live:" + t])}");
+OracleRecord.Save("/tmp/oracle-model.json", trees, workload.Groups);
+passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).RunAsync(
+    workload.Groups,
+    TimeSpan.FromSeconds(ReadInt("UPGRADE_FLOOR_BUDGET_SEC", 600)),
+    ReadInt("UPGRADE_RESTARTS", 0),
+    RestartAsync);
+stopRecording.Cancel();
+await recording;
+Console.WriteLine($"[oracle] verdict={(passed ? "pass" : "FAIL")}");
+await host.StopAsync();
+return passed ? 0 : 1;
+
+static async Task RestartAsync(int number)
+{
+    Console.WriteLine($"[oracle] waiting for restart {number}");
+    while (!File.Exists($"/tmp/continue-{number}"))
+    {
+        await Task.Delay(1000);
+    }
+}
+
+Task RegisterAsync(string tree, int shards) =>
+    grains.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).RegisterAsync(tree, new TreeRegistryEntry { ShardCount = shards });
+
+static async Task ReshardAsync(ILattice tree, int shards)
+{
+    await tree.ReshardAsync(shards);
+    while (!await tree.IsReshardCompleteAsync())
+    {
+        await Task.Delay(500);
+    }
+}
+
+// Both are retried: each is refused while another structural operation runs on the tree.
+async Task StructuralAsync()
+{
+    ITreeShardSplitGrain? split = null;
+    var splitStartFailed = false;
+    await UntilAcceptedAsync("adaptive-split", async () =>
+    {
+        var routing = await first.GetRoutingAsync(forceRefresh: true);
+        var source = routing.Map.GetPhysicalShardIndices()[0];
+        split = grains.GetGrain<ITreeShardSplitGrain>($"{routing.PhysicalTreeId}/{source}");
+        try
+        {
+            await split.SplitAsync(source);
+        }
+        catch (Exception)
+        {
+            splitStartFailed = true;
+            throw;
+        }
+    });
+
+    // A split whose start fails after it saved its intent has no timer and no reminder, and a retry
+    // is accepted without starting them. The resize would then be refused for the whole run.
+    if (splitStartFailed && split is not null && !await split.IsIdleAsync())
+    {
+        counters.Add("live:adaptive-split-driven-after-failed-start");
+        await UntilAcceptedAsync("adaptive-split-drive", async () =>
+        {
+            await split.RunSplitPassAsync();
+            if (!await split.IsIdleAsync())
+            {
+                throw new InvalidOperationException("the split is still in progress");
+            }
+        });
+    }
+
+    await UntilAcceptedAsync("resize", async () =>
+    {
+        await first.ResizeAsync(64, 64);
+        while (!await first.IsResizeCompleteAsync())
+        {
+            await Task.Delay(1000);
+        }
+    });
+}
+
+async Task WatchStopsAsync()
+{
+    var watches = new List<Task>();
+    while (!File.Exists("/tmp/stop"))
+    {
+        foreach (var file in Directory.GetFiles("/tmp", "silo-stopped-*"))
+        {
+            var stopTook = TimeSpan.FromSeconds(int.Parse(File.ReadAllText(file)));
+            File.Delete(file);
+            watches.Add(watch.WatchAsync(
+                Path.GetFileName(file),
+                recent: stopTook + TimeSpan.FromSeconds(20),
+                duration: TimeSpan.FromSeconds(60),
+                interval: TimeSpan.FromSeconds(1),
+                async (tree, key) => OracleModel.VersionOf(key, await grains.GetGrain<ILattice>(tree).GetAsync(key)),
+                LocateAsync));
+        }
+
+        await Task.Delay(200);
+    }
+
+    await Task.WhenAll(watches);
+}
+
+async Task<string> LocateAsync(string tree, string key)
+{
+    try
+    {
+        var routing = await grains.GetGrain<ILattice>(tree).GetRoutingAsync(forceRefresh: true);
+        var shard = $"{routing.PhysicalTreeId}/{routing.Map.Resolve(key)}";
+        var leaf = await grains.GetGrain<IShardRootGrain>(shard).GetLeafIdForKeyAsync(key);
+        var management = grains.GetGrain<IManagementGrain>(0);
+        var silo = leaf is { } id ? await management.GetActivationAddress(grains.GetGrain<IBPlusLeafGrain>(id)) : null;
+        return $"shard={shard} leaf={leaf} silo={silo}";
+    }
+    catch (Exception ex)
+    {
+        return $"leaf unknown: {ex.GetType().Name}";
+    }
+}
+
+// Merges and splits the second tree's shards for as long as silos are being replaced, so that every
+// replacement meets keys that are moving.
+async Task ReshardBackAndForthAsync()
+{
+    var second = grains.GetGrain<ILattice>(trees.Second);
+    for (var shards = 2; !File.Exists("/tmp/stop"); shards = shards == 2 ? 4 : 2)
+    {
+        await UntilAcceptedAsync($"reshard-second-to-{shards}", () => ReshardAsync(second, shards));
+        counters.Add($"ok:reshard-to-{shards}");
+    }
+}
+
+async Task UntilAcceptedAsync(string name, Func<Task> operation)
+{
+    for (var attempt = 1; attempt <= 60; attempt++)
+    {
+        try
+        {
+            await operation();
+            Console.WriteLine($"[oracle] structural {name} done attempt={attempt}");
+            return;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[oracle] structural {name} attempt={attempt} {ex.GetType().Name}: {ex.Message.Split('\n')[0]}");
+            await Task.Delay(5000);
+        }
+    }
+
+    counters.Add($"live:structural-{name}-never-accepted");
+}

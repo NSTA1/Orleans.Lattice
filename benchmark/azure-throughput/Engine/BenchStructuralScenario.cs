@@ -22,6 +22,11 @@ internal sealed class BenchStructuralScenario
     /// <summary>The acknowledged batches the read-back picks from, newest last.</summary>
     internal const int RecentBatches = 64;
 
+    /// <summary>Keys per multi-key read-back.</summary>
+    internal const int ReadBackManyKeys = 16;
+
+    private const int FollowedMisses = 200;
+    private static readonly TimeSpan FollowMissFor = TimeSpan.FromSeconds(10);
     private const int SagaKeys = 4;
     private const int ScanSlices = 16;
     private const int SeedChunk = 256;
@@ -31,7 +36,8 @@ internal sealed class BenchStructuralScenario
     private readonly Action<string> _log;
     private readonly TimeSpan _steadyFrom;
     private readonly ConcurrentDictionary<string, OpStats> _ops = new(StringComparer.Ordinal);
-    private readonly (string Prefix, long FirstKey)[] _recent = new (string, long)[RecentBatches];
+    private readonly (string Prefix, long FirstKey, long At)[] _recent = new (string, long, long)[RecentBatches];
+    private readonly ConcurrentBag<Task> _follows = [];
     private long _acknowledged;
     private long _next;
     private long _keysWritten;
@@ -79,6 +85,7 @@ internal sealed class BenchStructuralScenario
         var background = new[]
         {
             BackgroundAsync("read-back", isSplitBatch ? _settings.ReadBackRatePerSec : 0, ReadBackAsync, stop.Token, AnyAcknowledged),
+            BackgroundAsync("read-back-many", isSplitBatch ? _settings.ReadBackManyRatePerSec : 0, ReadBackManyAsync, stop.Token, AnyAcknowledged),
             BackgroundAsync("get-or-set", isSplitBatch ? _settings.GetOrSetRatePerSec : 0, GetOrSetAsync, stop.Token, AnyAcknowledged),
             BackgroundAsync("read", _settings.ReadRatePerSec, ReadAsync, stop.Token),
             BackgroundAsync("write", _settings.WriteRatePerSec, WriteAsync, stop.Token),
@@ -96,6 +103,7 @@ internal sealed class BenchStructuralScenario
         await Task.WhenAll(writers).ConfigureAwait(false);
         _activeSec = Stopwatch.GetElapsedTime(started).TotalSeconds;
         await Task.WhenAll(background).ConfigureAwait(false);
+        await Task.WhenAll(_follows).ConfigureAwait(false);
         await steady.ConfigureAwait(false);
     }
 
@@ -106,7 +114,7 @@ internal sealed class BenchStructuralScenario
         {
             var summary = stats.Latency.Steady();
             _log(string.Create(CultureInfo.InvariantCulture,
-                $"[producer] structural-final op={name} count={summary.Count} p50Ms={summary.P50Ms:0.000} p90Ms={stats.Latency.SteadyQuantileMs(0.90):0.000} p99Ms={summary.P99Ms:0.000} maxMs={summary.MaxMs:0.000} total={stats.Completed} failed={stats.Failed} shed={stats.Shed} absent={stats.Absent}"));
+                $"[producer] structural-final op={name} count={summary.Count} p50Ms={summary.P50Ms:0.000} p90Ms={stats.Latency.SteadyQuantileMs(0.90):0.000} p99Ms={summary.P99Ms:0.000} maxMs={summary.MaxMs:0.000} total={stats.Completed} failed={stats.Failed} shed={stats.Shed} absent={stats.Absent}{(stats.Keys > 0 ? $" keys={stats.Keys}" : "")}"));
             foreach (var (failure, count) in stats.Failures.OrderBy(static p => p.Key, StringComparer.Ordinal))
             {
                 _log(string.Create(CultureInfo.InvariantCulture, $"[producer] structural-failures op={name} class={failure} count={count}"));
@@ -199,7 +207,7 @@ internal sealed class BenchStructuralScenario
             Interlocked.Add(ref _keysWritten, entries.Count);
             lock (_recent)
             {
-                _recent[_acknowledged++ % RecentBatches] = (prefix, first);
+                _recent[_acknowledged++ % RecentBatches] = (prefix, first, Stopwatch.GetTimestamp());
             }
         }
     }
@@ -207,12 +215,12 @@ internal sealed class BenchStructuralScenario
     private static string BatchKey(string prefix, long index) => string.Create(CultureInfo.InvariantCulture, $"{prefix}{index:x16}");
 
     /// <summary>A key of a recently acknowledged batch; call only once there is one.</summary>
-    private string RecentKey()
+    private (string Key, long AcknowledgedAt) RecentKey()
     {
         lock (_recent)
         {
-            var (prefix, first) = _recent[Random.Shared.NextInt64(Math.Min(_acknowledged, RecentBatches))];
-            return BatchKey(prefix, first + Random.Shared.Next(_settings.BatchKeys));
+            var (prefix, first, at) = _recent[Random.Shared.NextInt64(Math.Min(_acknowledged, RecentBatches))];
+            return (BatchKey(prefix, first + Random.Shared.Next(_settings.BatchKeys)), at);
         }
     }
 
@@ -224,17 +232,80 @@ internal sealed class BenchStructuralScenario
         }
     }
 
-    private Task ReadBackAsync() => CountAbsentAsync("read-back", Lattice().GetAsync(RecentKey()));
-
-    private Task GetOrSetAsync() => CountAbsentAsync("get-or-set", Lattice().GetOrSetAsync(RecentKey(), Value(64)));
-
-    /// <summary>Counts a call that found no value under a key that was acknowledged before the call began.</summary>
-    private async Task CountAbsentAsync(string op, Task<byte[]?> call)
+    // Each of these counts a key found without a value although it was acknowledged before the call began.
+    private async Task ReadBackAsync()
     {
-        if (await call.ConfigureAwait(false) is null)
+        var (key, at) = RecentKey();
+        if (await Lattice().GetAsync(key).ConfigureAwait(false) is null)
         {
-            Interlocked.Increment(ref Stats(op).Absent);
+            CountMiss("read-back", key, at);
         }
+    }
+
+    private async Task ReadBackManyAsync()
+    {
+        var asked = new Dictionary<string, long>(StringComparer.Ordinal);
+        for (var i = 0; i < ReadBackManyKeys; i++)
+        {
+            var (key, at) = RecentKey();
+            asked[key] = at;
+        }
+
+        var stats = Stats("read-back-many");
+        var found = await Lattice().GetManyAsync([.. asked.Keys]).ConfigureAwait(false);
+        Interlocked.Add(ref stats.Keys, asked.Count);
+        foreach (var (key, at) in asked)
+        {
+            if (!found.ContainsKey(key))
+            {
+                CountMiss("read-back-many", key, at);
+            }
+        }
+    }
+
+    private async Task GetOrSetAsync()
+    {
+        var (key, _) = RecentKey();
+        if (await Lattice().GetOrSetAsync(key, Value(64)).ConfigureAwait(false) is null)
+        {
+            Interlocked.Increment(ref Stats("get-or-set").Absent);
+        }
+    }
+
+    private void CountMiss(string op, string key, long acknowledgedAt)
+    {
+        if (Interlocked.Increment(ref Stats(op).Absent) <= FollowedMisses)
+        {
+            _follows.Add(FollowMissAsync(op, key, DateTime.UtcNow, Stopwatch.GetElapsedTime(acknowledgedAt)));
+        }
+    }
+
+    /// <summary>Reads a missed key again at once and then every 50 ms, to show whether the miss passes by itself.</summary>
+    private async Task FollowMissAsync(string op, string key, DateTime missedAt, TimeSpan sinceAcknowledged)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var rereads = 0;
+        var isFound = false;
+        while (!isFound && Stopwatch.GetElapsedTime(started) < FollowMissFor)
+        {
+            try
+            {
+                rereads++;
+                isFound = await Lattice().GetAsync(key).ConfigureAwait(false) is not null;
+            }
+            catch (Exception)
+            {
+                // A read that fails says nothing about the key.
+            }
+
+            if (!isFound)
+            {
+                await Task.Delay(50).ConfigureAwait(false);
+            }
+        }
+
+        _log(string.Create(CultureInfo.InvariantCulture,
+            $"[producer] structural-miss op={op} key={key} missedAt={missedAt:HH:mm:ss.fff} sinceAcknowledgedMs={sinceAcknowledged.TotalMilliseconds:0} rereads={rereads} {(isFound ? "found" : "stillAbsent")}AfterMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0}"));
     }
 
     private Task ReadAsync() => Lattice().GetAsync(RandomBackgroundKey());
@@ -331,5 +402,6 @@ internal sealed class BenchStructuralScenario
         public long Failed;
         public long Shed;
         public long Absent;
+        public long Keys;
     }
 }

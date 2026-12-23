@@ -37,6 +37,7 @@
 	  keeps the IDE's intellisense aware of the public surface the tests
 	  assert against.
 	-->
+	<ProjectReference Include="..\..\benchmark\multi-silo-local\upgrade\Oracle\Orleans.Lattice.Benchmark.UpgradeOracle.csproj" />
 	<ProjectReference Include="..\..\src\lattice\Orleans.Lattice.csproj" />
 	<ProjectReference Include="..\shared\Orleans.Lattice.Testing\Orleans.Lattice.Testing.csproj" />
   </ItemGroup>
