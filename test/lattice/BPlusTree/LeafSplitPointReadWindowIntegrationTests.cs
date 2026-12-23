@@ -20,8 +20,9 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// in flight on the shard root while the triggering write runs, and
 /// <see cref="A_lone_writer_divides_inline_with_asynchronous_completion_on"/> pins
 /// that without one the write still carries its division. A batch write's division
-/// is taken even from a lone writer (issue #6942), so the batch-triggered cases run
-/// with no companion.
+/// is taken even from a lone writer once
+/// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/> is on, as it is here (issue
+/// #6942), so the batch-triggered cases run with no companion.
 /// </para>
 /// <para>
 /// A division hands the upper half of the donor's rows to a new sibling and
@@ -490,6 +491,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
         {
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.UseInMemoryReminderService();
+            siloBuilder.ConfigureLattice(o => o.AsyncBatchLeafSplitCompletion = true);
             foreach (var purpose in Purposes)
             {
                 foreach (var window in Enum.GetValues<SplitReadWindow>())

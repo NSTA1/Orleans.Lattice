@@ -12,9 +12,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// (<see cref="RequestLeafDivisionAsync"/>). When this shard root takes it the
 /// write returns, and the root has the leaf divide and links the result through
 /// <see cref="PromoteRootAsync"/>, the same path a division returned by a write
-/// takes, with the same donor acknowledgement. A batch write's division is taken
-/// even from a lone writer; a point write's only while another write is in flight,
-/// so a lone point writer still divides inline (see
+/// takes, with the same donor acknowledgement. A batch write offers only with
+/// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/> on, and its division is
+/// taken even from a lone writer; a point write's only while another write is in
+/// flight, so a lone point writer still divides inline (see
 /// <see cref="ShouldDeferLeafDivision"/>).
 /// </para>
 /// <para>
@@ -137,8 +138,8 @@ internal sealed partial class ShardRootGrain
 
     /// <summary>
     /// Whether a division a write made due is taken off that write's latency. A
-    /// batch write's always is: with a batch write in flight the requester is either
-    /// that write or a point write beside it, and either way the division leaves a
+    /// batch write that offers one is always relieved of it: with a batch write in flight
+    /// the requester is either that write or a point write beside it, and either way the division leaves a
     /// write's latency. A lone point writer divides inline. So does any write
     /// while a serial turn is active or a deactivation is pending: a division
     /// deferred then would only wait for that turn or be lost with the activation.

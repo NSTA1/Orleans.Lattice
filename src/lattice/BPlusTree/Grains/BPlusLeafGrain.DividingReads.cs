@@ -106,25 +106,30 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Adds to <paramref name="rows"/> what the moving half's new owner answers for the keys
-    /// this leaf does not decide itself, in key order.
+    /// this leaf does not decide itself, in key order. Returns the leaf after the last one
+    /// asked when their answers together reach this leaf's upper bound, otherwise
+    /// <see langword="null"/>.
     /// </summary>
-    private async Task AddMovedRowsAsync<TRow>(
+    private async Task<GrainId?> AddMovedRowsAsync<TRow>(
         List<TRow> rows,
         HashSet<string> decided,
         GrainId sibling,
         string from,
         string? endExclusive,
-        Func<IBPlusLeafGrain, string, Task<List<TRow>>> read,
+        Func<IBPlusLeafGrain, string, Task<(List<TRow> Rows, LeafChainLink Link)>> read,
         Func<TRow, string> keyOf)
     {
         // This answer rests on another leaf's rows, which can change without this leaf's
         // revision changing, so no later walk may be served it again.
         PublishLeafTransactionalRead(context.GrainId);
-        var high = OrdinalStrings.MinBound(state.State.HighKeyExclusive, endExclusive);
+        var declaredHigh = state.State.HighKeyExclusive;
+        var high = OrdinalStrings.MinBound(declaredHigh, endExclusive);
+        LeafChainLink link;
         while (true)
         {
             var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(sibling);
-            foreach (var row in await read(leaf, from))
+            (var moved, link) = await read(leaf, from);
+            foreach (var row in moved)
             {
                 if (decided.Add(keyOf(row)))
                 {
@@ -133,7 +138,6 @@ internal sealed partial class BPlusLeafGrain
             }
 
             // The sibling may have divided in turn, and answers only for what it kept.
-            var link = await leaf.GetKeyRangeAndNextSiblingAsync();
             if (link.KeyRange.HighKeyExclusive is not { } covered
                 || link.NextSibling is not { } next
                 || string.CompareOrdinal(covered, from) <= 0
@@ -148,5 +152,8 @@ internal sealed partial class BPlusLeafGrain
 
         rows.Sort((a, b) => string.CompareOrdinal(keyOf(a), keyOf(b)));
         PublishLeafTransactionalRead(context.GrainId);
+        return declaredHigh is not null && !link.Dividing && link.KeyRange.HighKeyExclusive == declaredHigh
+            ? link.NextSibling
+            : null;
     }
 }

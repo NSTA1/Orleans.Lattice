@@ -119,6 +119,8 @@ internal sealed class FakeLatticeRegistry : ILatticeRegistry
 
     public Task<int> AllocateNextShardIndexAsync(string treeId, int currentMaxFromMap) => throw NotUsed();
 
+    public Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex) => throw NotUsed();
+
     public Task<ShardMap> ReassignSlotsAsync(
         string treeId,
         int[] slots,

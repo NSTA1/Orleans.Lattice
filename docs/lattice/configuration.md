@@ -145,6 +145,7 @@ leave it off until every leaf has captured at least once, and only then roll bac
 | [`ActivationReadyTimeout`](#activationreadytimeout) | `TimeSpan` | 15 seconds | Yes (on next seed) |
 | [`AdmissionAdvisoryBytes`](#admissionadvisorybytes) | `long?` | `null` (advisory dry-run off) | Yes |
 | [`AdmissionAdvisoryLiveKeys`](#admissionadvisorylivekeys) | `long?` | `null` (advisory dry-run off) | Yes |
+| [`AsyncBatchLeafSplitCompletion`](#asyncbatchleafsplitcompletion) | `bool` | `false` | Yes |
 | [`AsyncLeafSplitCompletion`](#asyncleafsplitcompletion) | `bool` | `true` | Yes |
 | [`AtomicActionRetention`](#atomicactionretention) | `TimeSpan` | 48 hours | Yes (global; read from the default options) |
 | [`AtomicWriteRetention`](#atomicwriteretention) | `TimeSpan` | 48 hours | Yes |
@@ -347,11 +348,32 @@ Optional non-enforcing advisory ceiling on a tree's live (non-tombstone) key cou
 siloBuilder.ConfigureLattice("bulk-ingest", o => o.AdmissionAdvisoryLiveKeys = 1_000_000);
 ```
 
+### `AsyncBatchLeafSplitCompletion`
+
+Whether a batch write that leaves a leaf over capacity is acknowledged before the leaf divides, as a point write under concurrent load is (default: `false`; [#6942](https://github.com/NSTA1/Orleans.Lattice/issues/6942)). It has no effect while [`AsyncLeafSplitCompletion`](#asyncleafsplitcompletion) is `false`.
+
+**When off:** the batch write divides the leaf before it returns. No operation waits for that division, and operations that run beside it are answered correctly.
+
+**When on:** the batch write offers the division to its shard root, as described under [`AsyncLeafSplitCompletion`](#asyncleafsplitcompletion). The shard root takes it even when no other write is in flight. Batch writes return sooner, but scans, counts, conditional writes and topology changes on that shard then wait for the division, and calls queued behind one of those wait with it, by-key reads included.
+
+What it costs and gains, measured on one machine with one silo and two shards:
+
+- **Shards kept saturated by four batch writers:** batch throughput rose by about 10% and the median batch took about a quarter less time. The p99 of point reads and atomic writes rose by about 30%, that of point writes by about 25%, and the median point read took more than twice as long.
+- **Two batches a second:** the median batch took about a third of the time, and the p99 of the other operations did not change measurably.
+
+Turn it on for a tree whose load is mostly batch inserts and whose other callers tolerate slower tails:
+
+```csharp verify
+siloBuilder.ConfigureLattice("bulk-ingest", o => o.AsyncBatchLeafSplitCompletion = true);
+```
+
+This option can be changed at any time; a leaf reads it with the rest of its resolved options.
+
 ### `AsyncLeafSplitCompletion`
 
-Whether a batch write, or a point write under concurrent load, that leaves a leaf over capacity ([`MaxLeafBytes`](#maxleafbytes) or the tree's key-count bound) is acknowledged before the leaf divides (default: `true`). A division captures the write-ahead log's heads, drains the commits admitted before them, persists its intent, opens the new sibling's hand-off marker, moves the upper half of the rows, closes the marker, and then needs its separator linked into a parent - several storage round trips. Run inline, all of them land on the one write that tipped the leaf over, which is what lifts write p99 on a growing tree.
+Whether a point write under concurrent load that leaves a leaf over capacity ([`MaxLeafBytes`](#maxleafbytes) or the tree's key-count bound) is acknowledged before the leaf divides (default: `true`). For batch writes see [`AsyncBatchLeafSplitCompletion`](#asyncbatchleafsplitcompletion). A division captures the write-ahead log's heads, drains the commits admitted before them, persists its intent, opens the new sibling's hand-off marker, moves the upper half of the rows, closes the marker, and then needs its separator linked into a parent - several storage round trips. Run inline, all of them land on the one write that tipped the leaf over, which is what lifts write p99 on a growing tree.
 
-When on, such a write offers the division to its shard root. The shard root takes a batch write's division whether or not other writes are in flight, and a point write's only while it has another write in flight; the write is acknowledged at once, and the shard root then has the leaf divide and links the new sibling, exactly as it links a division a write returns. Scans, counts, statistics, conditional writes and topology changes on that shard wait for a division the shard root is running, as they waited for a point write that divided inline, so none of them sees that division half-done. By-key reads do not wait: the leaf sends a read for a moved key on to its new leaf, so they are answered correctly while the division runs ([#6958](https://github.com/NSTA1/Orleans.Lattice/issues/6958)). No operation waits for a batch write that divides inline. Beside one, point reads, conditional writes and typed CRDT writes are still answered correctly, because the leaf sends a call for a moved key on to its new leaf ([#6951](https://github.com/NSTA1/Orleans.Lattice/issues/6951), [#6965](https://github.com/NSTA1/Orleans.Lattice/issues/6965)). So are scans and counts, because a dividing leaf also answers for the rows it is moving ([#6966](https://github.com/NSTA1/Orleans.Lattice/issues/6966)). While a rolling upgrade from v10.6.0 is under way, a scan or a count served by an older silo, or one that reaches a leaf on an older silo, can still miss such rows.
+When on, such a write offers the division to its shard root. The shard root takes it only while it has another write in flight, a batch write included; the write is acknowledged at once, and the shard root then has the leaf divide and links the new sibling, exactly as it links a division a write returns. Scans, counts, statistics, conditional writes and topology changes on that shard wait for a division the shard root is running, as they waited for a point write that divided inline, so none of them sees that division half-done. By-key reads do not wait: the leaf sends a read for a moved key on to its new leaf, so they are answered correctly while the division runs ([#6958](https://github.com/NSTA1/Orleans.Lattice/issues/6958)). No operation waits for a batch write that divides inline. Beside one, point reads, conditional writes and typed CRDT writes are still answered correctly, because the leaf sends a call for a moved key on to its new leaf ([#6951](https://github.com/NSTA1/Orleans.Lattice/issues/6951), [#6965](https://github.com/NSTA1/Orleans.Lattice/issues/6965)). So are scans and counts, because a dividing leaf also answers for the rows it is moving ([#6966](https://github.com/NSTA1/Orleans.Lattice/issues/6966)). While a rolling upgrade from v10.6.0 is under way, a scan or a count served by an older silo, or one that reaches a leaf on an older silo, can still miss such rows.
 
 That wait is bounded. The shard root lets a waiting operation run before it starts another division, and it holds at most four divisions at a time, so an operation waits for at most four divisions and their links. A write divides inline when it is a lone point writer, while one of those operations or a deactivation is in progress, while the shard root already holds four divisions, or when it finds its leaf at twice either capacity bound. Merges (replication apply, migration drains and restores) and typed CRDT writes always divide inline, and an atomic write's prepares never divide a leaf. One division is in flight per leaf; a division that declines to start or is lost is re-requested after a short back-off, and a leaf that activates with a division it had not finished or seen linked requests it too. See [Leaf Splits](tree-structure.md#leaf-splits).
 

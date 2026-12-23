@@ -8,10 +8,17 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 internal static class WriteBudgets
 {
     /// <summary>
-    /// Writes a batch that splits one leaf awaits: what a plain batch awaits, since the shard
-    /// root runs the division behind the call.
+    /// Writes a batch that splits one leaf awaits: the division's own and its link's, since the
+    /// batch runs the division unless its tree sets
+    /// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/>.
     /// </summary>
-    public const int SplitBatchAwaited = 0;
+    public const int SplitBatchAwaited = 22;
+
+    /// <summary>
+    /// The same with that option on: what a plain batch awaits, since the shard root runs the
+    /// division behind the call.
+    /// </summary>
+    public const int DeferredSplitBatchAwaited = 0;
 
     /// <summary>
     /// Every write a split-bearing batch leads to, on the call or behind it. The budgets below

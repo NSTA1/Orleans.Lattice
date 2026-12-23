@@ -20,8 +20,9 @@ internal readonly record struct LeafChainLink
 
     /// <summary>
     /// Whether the leaf was dividing when it gave the count or keys this link came with, and
-    /// so answered for the whole range it declares, the half on <see cref="NextSibling"/>
-    /// included (#6966). Set only by <see cref="IBPlusLeafGrain.CountAndNextSiblingAsync"/> and
+    /// so answered for the whole range it declares, the half it is moving to a new sibling
+    /// included (#6966). <see cref="NextSibling"/> then names the leaf after that sibling, or
+    /// the sibling itself when what follows it is not known. Set only by <see cref="IBPlusLeafGrain.CountAndNextSiblingAsync"/> and
     /// <see cref="IBPlusLeafGrain.GetKeysAndNextSiblingAsync"/>; <see langword="false"/> from an
     /// older build.
     /// </summary>

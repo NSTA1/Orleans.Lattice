@@ -9926,6 +9926,13 @@ internal sealed partial class BPlusLeafGrain
     /// entry is owned iff the current routing map resolves its key's slot to
     /// this leaf's shard; when no map is available the legacy stamped
     /// <see cref="LatticeMutation.ShardIndex"/> is used instead.
+    /// <para>
+    /// While a fold makes its last copy the map still routes the slots to the donor, so a record
+    /// of such a slot is also owned by the survivor when it was logged for the survivor
+    /// (issue #6978). That keeps what the survivor held before it restarted: the copied rows and
+    /// tombstones, and, in a fold back onto a split's source, the rows that source had kept
+    /// sealed. The donor's own records are in the same log and stay the donor's.
+    /// </para>
     /// </summary>
     private static bool IsShardOwnedDuringReplay(
         in LatticeMutation mutation,
@@ -9936,7 +9943,11 @@ internal sealed partial class BPlusLeafGrain
             return true;
 
         if (currentShardMap is not null)
-            return currentShardMap.Resolve(mutation.Key) == shard;
+        {
+            var slot = ShardMap.GetVirtualSlot(mutation.Key, currentShardMap.VirtualShardCount);
+            return currentShardMap.Slots[slot] == shard
+                || (mutation.ShardIndex == shard && currentShardMap.IsFoldingInto(slot, shard));
+        }
 
         return mutation.ShardIndex == shard;
     }

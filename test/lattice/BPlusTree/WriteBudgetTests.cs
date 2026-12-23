@@ -15,8 +15,9 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// <remarks>
 /// Each operation is repeated, and its median is held to the budget: an occasional extra
 /// background publish does not fail the test, and a write added to every operation does. A
-/// split is counted by row over everything written until the cluster falls quiet, because the
-/// shard root runs the division behind the call, where the operation's name need not follow.
+/// split is counted by row over everything written until the cluster falls quiet, because with
+/// batch deferral on the shard root runs the division behind the call, where the operation's
+/// name need not follow.
 /// Timers of other leaves write in that window too and can only add, so there the lowest
 /// repetition is held to the budget.
 /// </remarks>
@@ -34,6 +35,7 @@ public sealed class WriteBudgetTests
     private const string RangeDeleteFence = "treerangedeletefence";
 
     private readonly WriteBudgetClusterFixture _fixture = new();
+    private readonly List<Split> _inlineSplits = [];
     private readonly List<Split> _splits = [];
     private readonly Dictionary<int, List<Measured>> _rangeDeletes = [];
 
@@ -41,7 +43,8 @@ public sealed class WriteBudgetTests
     public async Task SetUpAsync()
     {
         await _fixture.InitializeAsync();
-        await MeasureSplitsAsync();
+        await MeasureSplitsAsync("write-budget-split", _inlineSplits);
+        await MeasureSplitsAsync(WriteBudgetClusterFixture.DeferredSplitTreeId, _splits);
         await MeasureRangeDeletesAsync(shardCount: 2);
         await MeasureRangeDeletesAsync(shardCount: 16);
     }
@@ -51,13 +54,17 @@ public sealed class WriteBudgetTests
 
     // A leaf sends its own pin reports without waiting for them, so of the pin writes only the
     // birth seed, which the split does wait for, is counted.
-    [Test]
-    public void A_split_bearing_batch_awaits_its_budget_of_writes() =>
+    [TestCase(false, WriteBudgets.SplitBatchAwaited)]
+    [TestCase(true, WriteBudgets.DeferredSplitBatchAwaited)]
+    public void A_split_bearing_batch_awaits_its_budget_of_writes(bool deferred, int budget)
+    {
+        var splits = deferred ? _splits : _inlineSplits;
         AssertBudget(
-            _splits.Select(static s => s.Batch.Awaited.Count(w => w.RowType != PinSlot || SeedsPinsOf(s.Sibling, w))),
-            WriteBudgets.SplitBatchAwaited,
-            $"writes a split-bearing batch awaits ({ByRowType(_splits[^1].Batch.Awaited)}; landed after it returned: {_splits.Sum(static s => s.Batch.All.Count - s.Batch.Awaited.Count)})",
-            mayBeZero: true);
+            splits.Select(static s => s.Batch.Awaited.Count(w => w.RowType != PinSlot || SeedsPinsOf(s.Sibling, w))),
+            budget,
+            $"writes a split-bearing batch awaits ({ByRowType(splits[^1].Batch.Awaited)}; landed after it returned: {splits.Sum(static s => s.Batch.All.Count - s.Batch.Awaited.Count)})",
+            mayBeZero: deferred);
+    }
 
     [Test]
     public void A_split_makes_its_budget_of_writes_on_the_call_or_behind_it() =>
@@ -187,9 +194,9 @@ public sealed class WriteBudgetTests
         string.Join(", ", writes.GroupBy(static w => w.RowType).OrderBy(static g => g.Key, StringComparer.Ordinal).Select(static g => $"{g.Key} {g.Count()}"));
 
     /// <summary>Appends batches to a one-shard tree; once it has an inner root, each splits its last leaf.</summary>
-    private async Task MeasureSplitsAsync()
+    private async Task MeasureSplitsAsync(string treeId, List<Split> splits)
     {
-        var tree = await _fixture.CreateTreeAsync("write-budget-split", shardCount: 1);
+        var tree = await _fixture.CreateTreeAsync(treeId, shardCount: 1);
         const int WarmupBatches = 4;
         for (var b = 0; b < WarmupBatches; b++)
         {
@@ -203,7 +210,7 @@ public sealed class WriteBudgetTests
             var measured = await MeasureAsync(() => tree.SetManyAsync(batch));
             var born = measured.All.Where(static w => w.RowType == LeafBirthRecord).Select(static w => w.Key).Distinct().ToArray();
             Assert.That(born, Has.Length.EqualTo(1), "each measured batch must split exactly one leaf");
-            _splits.Add(new Split(measured, born[0]));
+            splits.Add(new Split(measured, born[0]));
         }
     }
 

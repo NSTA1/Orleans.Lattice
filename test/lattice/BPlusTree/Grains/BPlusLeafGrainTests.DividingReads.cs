@@ -26,11 +26,13 @@ public partial class BPlusLeafGrainTests
             .Returns(_ => ["m", "p", "q"]);
         sibling.GetEntriesAsync(Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<LatticePredicateNode?>())
             .Returns(_ => [Old("m"), Old("p"), Old("q")]);
-        sibling.GetKeyRangeAndNextSiblingAsync().Returns(new LeafChainLink
+        var siblingLink = new LeafChainLink
         {
             KeyRange = new LeafKeyRange { LowKeyInclusive = "m", HighKeyExclusive = siblingHigh },
             NextSibling = beyond?.Id,
-        });
+        };
+        sibling.GetKeyRangeAndNextSiblingAsync().Returns(siblingLink);
+        sibling.GetKeysAndNextSiblingAsync(Arg.Any<string?>(), Arg.Any<string?>()).Returns(_ => (["m", "p", "q"], siblingLink));
 
         var state = new FakePersistentState<LeafNodeState>();
         state.State.LowKeyInclusive = "a";
@@ -126,11 +128,31 @@ public partial class BPlusLeafGrainTests
     {
         using var understood = LatticeDividingReadContext.BeginScope();
         var beyond = Substitute.For<IBPlusLeafGrain>();
-        beyond.GetKeysAsync(Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<LatticePredicateNode?>())
-            .Returns(_ => ["s"]);
+        beyond.GetKeysAndNextSiblingAsync(Arg.Any<string?>(), Arg.Any<string?>()).Returns(_ => (["s"], default));
         var (leaf, _) = DividingLeaf(siblingHigh: "r", beyond: (GrainId.Create("leaf", "beyond"), beyond));
 
         Assert.That(await leaf.GetKeysAsync(), Is.EqualTo(new[] { "b", "p", "q", "s" }));
+    }
+
+    /// <summary>
+    /// A walk that met the sibling as well would ask it three times for one answer, and
+    /// each time wait for the rows it is taking in.
+    /// </summary>
+    [Test]
+    public async Task A_dividing_leaf_asks_its_sibling_once_and_sends_a_count_on_past_it()
+    {
+        using var understood = LatticeDividingReadContext.BeginScope();
+        var successor = GrainId.Create("leaf", "old-successor");
+        var (leaf, sibling) = DividingLeaf(beyond: (successor, Substitute.For<IBPlusLeafGrain>()));
+
+        var count = await leaf.CountAndNextSiblingAsync(null, null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(count.Count, Is.EqualTo(3));
+            Assert.That(count.Link.NextSibling, Is.EqualTo(successor));
+            Assert.That(sibling.ReceivedCalls().Count(), Is.EqualTo(1));
+        });
     }
 
     [Test]
