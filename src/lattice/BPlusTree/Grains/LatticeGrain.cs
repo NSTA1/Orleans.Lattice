@@ -2164,7 +2164,7 @@ internal sealed partial class LatticeGrain(
 #endif
                         if (DateTime.UtcNow >= deadline) throw;
                         InvalidateShardMap();
-                        await Task.Delay(refused.NextPause(_staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
+                        await Task.Delay(refused.NextPause(_physicalTreeId, _staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
                     }
                     catch (StaleTreeRoutingException)
                     {
@@ -2172,7 +2172,9 @@ internal sealed partial class LatticeGrain(
                         DiagSink.Write($"[DIAG setcore-stale-tree] tree={TreeId} key={key} attempt={setCoreAttempts} elapsedMs={swSetCore.Elapsed.TotalMilliseconds:F0} deadlineRemainMs={(deadline - DateTime.UtcNow).TotalMilliseconds:F0}");
 #endif
                         if (DateTime.UtcNow >= deadline) throw;
+                        var refusedTreeId = _physicalTreeId;
                         if (!TryInvalidateStaleAlias()) throw;
+                        await Task.Delay(refused.NextPause(refusedTreeId, deadline - DateTime.UtcNow), cancellationToken);
                     }
                     catch (ShardActivationTimeoutException)
                     {
@@ -5858,8 +5860,9 @@ internal sealed partial class LatticeGrain(
     /// retry hits the same Reject-phase source. The wall-clock budget
     /// (<see cref="StaleRoutingWriteRetryBudget"/>) absorbs that window
     /// and any cascading reshard storm, while still surfacing the original
-    /// throw if the topology never quiesces. A write refused again on a map
-    /// that has not changed since waits before it is retried (issue #7018); see
+    /// throw if the topology never quiesces. A write refused again on a map, or by
+    /// a copy of the tree, that has not changed since waits before it is retried
+    /// (issue #7018); see
     /// <see cref="RefusedWriteRetry"/>.
     /// <para>
     /// The <see cref="InvalidOperationException"/> catch keeps the
@@ -5908,12 +5911,14 @@ internal sealed partial class LatticeGrain(
             {
                 if (DateTime.UtcNow >= deadline) throw;
                 InvalidateShardMap();
-                await Task.Delay(refused.NextPause(_staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
+                await Task.Delay(refused.NextPause(_physicalTreeId, _staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (StaleTreeRoutingException)
             {
                 if (DateTime.UtcNow >= deadline) throw;
+                var refusedTreeId = _physicalTreeId;
                 if (!TryInvalidateStaleAlias()) throw;
+                await Task.Delay(refused.NextPause(refusedTreeId, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (ShardActivationTimeoutException)
             {
@@ -5975,12 +5980,14 @@ internal sealed partial class LatticeGrain(
             {
                 if (DateTime.UtcNow >= deadline) throw;
                 InvalidateShardMap();
-                await Task.Delay(refused.NextPause(_staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
+                await Task.Delay(refused.NextPause(_physicalTreeId, _staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (StaleTreeRoutingException)
             {
                 if (DateTime.UtcNow >= deadline) throw;
+                var refusedTreeId = _physicalTreeId;
                 if (!TryInvalidateStaleAlias()) throw;
+                await Task.Delay(refused.NextPause(refusedTreeId, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (ShardActivationTimeoutException)
             {

@@ -261,4 +261,57 @@ public partial class LatticeGrainTests
         });
         return (grain, () => attempts);
     }
+
+    /// <summary>
+    /// A resize closes the old copy before the alias names the new one, and its silo may stop in
+    /// between. Shards that are not closed yet log the write again on every attempt (#7018).
+    /// </summary>
+    [Test]
+    public void A_write_refused_again_by_the_same_copy_makes_a_bounded_number_of_attempts(
+        [Values("set", "set with a ttl", "delete", "many")] string form)
+    {
+        var (grain, attempts) = SetupRefusingCopy(refusals: int.MaxValue, aliasChanges: false);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        Assert.That(() => WriteAsync(grain, form, cts.Token), Throws.InstanceOf<OperationCanceledException>());
+
+        Assert.That(attempts(), Is.InRange(2, 10));
+    }
+
+    [Test]
+    public async Task A_write_that_finds_a_new_copy_each_time_is_retried_without_a_pause([Values("set", "set with a ttl", "delete", "many")] string form)
+    {
+        var (grain, attempts) = SetupRefusingCopy(refusals: 30, aliasChanges: true);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        await WriteAsync(grain, form, CancellationToken.None);
+
+        Assert.That(attempts(), Is.EqualTo(31));
+        Assert.That(started.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)), "with the pauses it takes over 20 seconds");
+    }
+
+    private static (LatticeGrain Grain, Func<int> Attempts) SetupRefusingCopy(int refusals, bool aliasChanges)
+    {
+        var treeId = $"refused-write-{Guid.NewGuid():N}";
+        var (grain, factory, registry) = CreateGrainWithRegistry(treeId, shardCount: 1, virtualShardCount: 2);
+        SetupCompactionGrain(factory, treeId);
+        var attempts = 0;
+        string Copy() => $"{treeId}/resized/{(aliasChanges ? attempts : 0)}";
+        registry.ResolveAsync(treeId).Returns(_ => Task.FromResult(Copy()));
+        registry.GetShardMapAsync(Arg.Any<string>()).Returns(Task.FromResult<ShardMap?>(new ShardMap { Slots = [0, 0], Version = 1 }));
+        var shard = Substitute.For<IShardRootGrain>();
+        factory.GetGrain<IShardRootGrain>(Arg.Is<string>(k => k.StartsWith($"{treeId}/resized/")), Arg.Any<string>()).Returns(shard);
+        Task Answer() => ++attempts > refusals
+            ? Task.CompletedTask
+            : Task.FromException(new StaleTreeRoutingException(treeId, Copy(), "next"));
+        shard.SetAsync("k1", Arg.Any<byte[]>()).Returns(_ => Answer());
+        shard.SetAsync("k1", Arg.Any<byte[]>(), Arg.Any<long>()).Returns(_ => Answer());
+        shard.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>()).Returns(_ => Answer());
+        shard.DeleteAsync("k1").Returns(async _ =>
+        {
+            await Answer();
+            return true;
+        });
+        return (grain, () => attempts);
+    }
 }
