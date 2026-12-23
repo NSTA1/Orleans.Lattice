@@ -1,0 +1,18 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: WriteIsNotServed
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: an acknowledged write is not in the leaf's rows
+PERTURBS: Write
+
+--- FIND
+    /\ cache' = cache \cup {head}
+    /\ rp' = IF rp = head - 1 THEN head ELSE rp
+    /\ old' = NoOld
+
+--- REPLACE
+    /\ cache' = cache \* MUTATION
+    /\ rp' = IF rp = head - 1 THEN head ELSE rp
+    /\ old' = NoOld
+
+--- END

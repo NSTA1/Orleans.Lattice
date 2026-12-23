@@ -1,0 +1,14 @@
+# Pairs with BirthLeafOpens. It is #6999 again, and the leaf refuses or opens with rows missing.
+MODULE: FalseSaveGoesUnnoticed
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: a save that failed is taken for stored also by a silo of this build
+PERTURBS: FalseSave
+
+--- FIND
+    /\ spoiled' = TRUE
+    /\ UNCHANGED <<log, stored, up, cache, rp, slice, from, atB, old, odd, rebuiltAt, known>>
+--- REPLACE
+    /\ spoiled' = spoiled \* MUTATION
+    /\ UNCHANGED <<log, stored, up, cache, rp, slice, from, atB, old, odd, rebuiltAt, known>>
+--- END

@@ -1,0 +1,14 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: PinIgnoresTheSnapshot
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: the pin follows the checkpoint alone
+PERTURBS: PublishPin
+
+--- FIND
+    /\ pin' = Max(pin, Min(cov, Reached))
+
+--- REPLACE
+    /\ pin' = Max(pin, Reached) \* MUTATION
+
+--- END

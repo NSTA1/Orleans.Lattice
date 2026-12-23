@@ -1,0 +1,12 @@
+# Pairs with MarkedPositionHolds. The log is trimmed while the leaf reads, and it opens without the
+# records.
+MODULE: NoSecondLook
+TARGET: MarkedPositionHolds
+CLASS: Invariant
+SUMMARY: the opening does not look again whether what it reads was still there
+
+--- FIND
+Looks == atB /\ row.marked
+--- REPLACE
+Looks == FALSE \* MUTATION
+--- END

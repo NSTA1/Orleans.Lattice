@@ -1,0 +1,14 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: LostSnapshotLeavesTheClaim
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a snapshot loses its rows and keeps its claim
+PERTURBS: LoseSnapshot
+
+--- FIND
+    /\ snap' = NoSnapshot
+
+--- REPLACE
+    /\ snap' = [snap EXCEPT !.rows = {}] \* MUTATION
+
+--- END

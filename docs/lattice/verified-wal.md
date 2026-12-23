@@ -227,6 +227,8 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   same bound as `WalHandOffFence`, over the shard's marker and the fence's own row read one
   after the other, with a shard that joins meanwhile and a fence taken over by an older
   build;
+- `WalBirthPosition.tla`, where a leaf that a division has created starts to read its log when it
+  opens again (#7003), checked beside the rule it replaced;
 - `WalReopenPastGap.tla`, a leaf that opens while an earlier append of its log partition is
   still open (#6979): it serves every acknowledged write above that append without waiting
   for it, and counts none of what it read there as read;

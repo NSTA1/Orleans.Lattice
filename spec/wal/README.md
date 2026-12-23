@@ -19,6 +19,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalHandOffFence.tla`](WalHandOffFence.tla) | The hand-off fence of the fenced live checkpoint advance (epic #5605): a foreign author's writes to a range the owner leaf owns - opened under the owner's durable marker, stamped at admission, and closed by a fence that re-claims the initiator's generation and records the allocator head - with point and batch writes, another shard's range-delete walk and rule 3's re-stamp, a WAL shard restart, and a hand-off in flight across the fence gate's opening. The second module promoted from the design draft. See [below](#walhandofffence). |
 | [`WalRangeDeleteWindow.tla`](WalRangeDeleteWindow.tla) | One range-delete token for a burst of deletes (#6941): the shard's marker and the fence's own row read together, a shard that joins while the window is open, coalesced closes, a take-over of the fence by an older build that does not know the window, and `WalHandOffFence`'s bound over the view of both rows. See [below](#walrangedeletewindow). |
 | [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, and the checkpoint, the snapshot and a division that all stay below the gap. See [below](#walreopenpastgap). |
+| [`WalBirthPosition.tla`](WalBirthPosition.tla) | Where a leaf that a division has created starts to read the log when it opens again (#7003): its birth position, half-saved snapshots, trims up to its pin and past it, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
 | [`WalLiveAdvanceCore.tla`](WalLiveAdvanceCore.tla) | The core of the same live advance: when a leaf's activation is armed to advance its read position over its own applied appends without reading the WAL - its raised claim, its replay to the claim head and to the last close's heads, no open or uninitialised marker, every reported unstamped append read, every own append applied - and the shared snapshot and GC trim that follow, with the other promoted modules' guarantees as environment constraints. The sink of their assume-guarantee graph. See [below](#walliveadvancecore). |
@@ -62,6 +63,7 @@ and its mutations as the record each module took its own from.
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
 | `WalRangeDeleteWindow` | 5 | 0 | 24 | 26 | 27 | 53,317 |
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
+| `WalBirthPosition` | 7 | 0 | 19 | 25 | 24 | 1,582,734 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
@@ -193,6 +195,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalReopenPastGap.tla` / `.cfg` / `.manifest.json` | The reopening module, its TLC model and its manifest. |
 | [`reopen-past-gap-mutations/`](reopen-past-gap-mutations/) | One or more deliberate defects per property and per action of `WalReopenPastGap`. |
 | [`ReopenPastGapRefinement.md`](ReopenPastGapRefinement.md) | `WalReopenPastGap` mapped to production. |
+| `WalBirthPosition.tla` / `.cfg` / `.manifest.json` | The birth position module, its TLC model and its manifest. |
+| [`birth-position-mutations/`](birth-position-mutations/) | One or more deliberate defects per property and per action of `WalBirthPosition`. |
+| [`BirthPositionRefinement.md`](BirthPositionRefinement.md) | `WalBirthPosition` mapped to production. |
 | `WalRoutingFloor.tla` / `.cfg` / `.manifest.json` | The routing-floor module, its TLC model and its manifest. |
 | `WalRoutingFloor.WideGenerations.cfg` | The routing-floor module with the purged incarnation's generations up to 3, checked against every invariant and the action property. |
 | [`routing-floor-mutations/`](routing-floor-mutations/) | One or more deliberate defects per property and per action of `WalRoutingFloor`. |
@@ -678,6 +683,41 @@ purges, or a shard's row restored from an older copy; the refinement note lists 
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalRangeDeleteWindow.cfg WalRangeDeleteWindow.tla
+```
+
+## WalBirthPosition
+
+A leaf that a division has created holds nothing below its birth position, and the log may be
+trimmed up to it. `WalBirthPosition` checks that such a leaf opens again whatever snapshot saves
+failed, and that the rule which starts it there is never worse than the one it replaced: both
+open from the same stored state.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `BirthLeafOpens` | Invariant | A leaf born by a division refuses only when a stored snapshot is gone. |
+| `OpenLeafIsWhole` | Invariant | An open leaf holds every record it has acknowledged. |
+| `NeverQuieterThanBefore` | Invariant | It never opens with rows missing where the old rule refuses or serves everything. |
+| `RefusesNoMoreThanBefore` | Invariant | It refuses where the old rule serves everything only behind a position that a rebuild has marked. |
+| `RebuildRepairs` | Invariant | A rebuilt leaf does not refuse again until the log is trimmed further. |
+| `MarkedPositionHolds` | Invariant | Behind a marked position no row goes missing without a refusal, unless a stored claim has taken its place. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7003 | A leaf born by a division whose first snapshot saves failed read the log from its start, saved a snapshot below its own pin, and refused every call once the log was trimmed to that pin. **Fixed**: it stores its birth position and starts there. | `ReadsFromTheStart` |
+| #7003 | Found by this module's rule before it was built: a leaf with a checkpoint and no snapshot would still have read from the start. **Fixed** before release. | `ComparesWithTheCheckpoint` |
+| #7009 | A log trimmed while a leaf reads it is passed over in silence. Older than this rule, which leaves it as it was except behind a marked position. | none: `OpenLeafIsWhole` leaves these leaves out |
+
+### What it covers, and what it does not
+
+It covers one leaf, one partition of four offsets, and two faults. It does NOT cover several
+partitions, deferred records, or a division that cannot tell the birth position; the refinement
+note says what happens there.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBirthPosition.cfg WalBirthPosition.tla
 ```
 
 ## WalReopenPastGap

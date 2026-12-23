@@ -1,0 +1,26 @@
+# Pairs with MarkedPositionHolds. A snapshot that claims -1 looks as if nothing could be missing.
+MODULE: ClaimsHeldBackBelowThePin
+TARGET: MarkedPositionHolds
+CLASS: Invariant
+SUMMARY: an uncovered leaf claims nothing below its pin, and an opening ignores the birth position
+
+--- FIND
+ClaimNow == rp
+
+--- REPLACE
+ClaimNow == IF ~row.covered /\ cov < 0 /\ rp < pin THEN -1 ELSE rp \* MUTATION
+
+--- END
+
+--- FIND
+UsesB == row.b > OldStart /\ ~Trimmed(row.b)
+--- REPLACE
+UsesB == FALSE
+--- END
+
+--- FIND
+    \/ row.b > OldStart /\ Trimmed(row.b) /\ row.marked
+
+--- REPLACE
+
+--- END

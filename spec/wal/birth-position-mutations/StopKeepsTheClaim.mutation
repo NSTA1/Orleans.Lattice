@@ -1,0 +1,15 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: StopKeepsTheClaim
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a clean stop stores the position without the rows
+PERTURBS: Stop
+
+--- FIND
+    /\ old' = NoOld
+    /\ UNCHANGED <<log, stored, ghosts, faults>>
+--- REPLACE
+    /\ old' = NoOld
+    /\ snap' = [exists |-> TRUE, claim |-> Max(rp, snap.claim), rows |-> snap.rows] \* MUTATION
+    /\ UNCHANGED <<log, row, ghosts, faults>>
+--- END

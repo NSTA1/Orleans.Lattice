@@ -1,0 +1,14 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: SaveClaimsTheHead
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a snapshot claims the head, whatever the leaf has read
+PERTURBS: Save
+
+--- FIND
+       THEN snap' = [exists |-> TRUE, claim |-> ClaimNow, rows |-> cache]
+
+--- REPLACE
+       THEN snap' = [exists |-> TRUE, claim |-> head - 1, rows |-> cache] \* MUTATION
+
+--- END

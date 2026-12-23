@@ -1,0 +1,13 @@
+# Pairs with RefusesNoMoreThanBefore. The position lies below the birth pin. The log is trimmed to
+# that pin, and the leaf refuses although nothing is missing.
+MODULE: RebuildMarksAnUnknownPosition
+TARGET: RefusesNoMoreThanBefore
+CLASS: Invariant
+SUMMARY: a rebuild gives a position and a mark also to a leaf whose row holds none
+PERTURBS: Rebuild
+
+--- FIND
+b |-> RaisedB, marked |-> row.b >= 0]
+--- REPLACE
+b |-> Max(row.b, tail - 1), marked |-> TRUE] \* MUTATION
+--- END

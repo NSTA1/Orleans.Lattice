@@ -1,0 +1,12 @@
+# Pairs with NeverQuieterThanBefore. The leaf saves a claim below b again. A pin raised from an
+# unsaved snapshot then lets the log go while the leaf reads.
+MODULE: ComparesWithTheCheckpoint
+TARGET: NeverQuieterThanBefore
+CLASS: Invariant
+SUMMARY: the birth position is compared with the stored checkpoint, although a leaf without a snapshot reads from the start whatever its checkpoint says
+
+--- FIND
+UsesB == row.b > OldStart /\ ~Trimmed(row.b)
+--- REPLACE
+UsesB == row.b > OldChecked /\ ~Trimmed(row.b) \* MUTATION
+--- END
