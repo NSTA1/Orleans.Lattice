@@ -48,9 +48,9 @@ survivor:
 |---|---|---|
 | A live row | Any | Kept. The two are ordered by stamp. |
 | A tombstone newer than the row | Any | The owner's tombstone is stored, at any age of the row. |
-| A prepare, and the row can be its value | Any | Kept. The row can be that value unless a tombstone just above the row would still be older than the prepare's original stamp. |
+| A prepare, and the row can be its value | Any | Kept. The row can be that value unless a tombstone just above the row would still be older than the prepare's original stamp. For a prepare without that stamp, one hour is taken off the stamp it has. |
 | Nothing, or a tombstone no newer than the row | In a sealed slot, marked as an import | Removed if older than the grace period. |
-| The same | In a sealed slot, without the mark | Removed at any age. On a CRDT tree, only if older than the grace period. |
+| The same | In a sealed slot, without the mark | Removed if older than the grace period, or than one hour if that is less. On a CRDT tree, only if older than the grace period. |
 | The same | In no sealed slot | Removed if older than the grace period and than 30 minutes. |
 
 ## The base module models the fixed design
@@ -247,15 +247,18 @@ under-approximations are stated so that they are not mistaken for coverage:
   marked if the commit carried it with its prepare's stamp, and so is the row of a
   forwarded prepare that kept its original stamp. A forwarded prepare without that
   stamp (of a replicated batch, or sent by an older routing tier) would leave an
-  unmarked row, so a sealed survivor must not accept one. #7001 names the rare cases
-  in which a batch still leaves an unmarked row there, or a prepare protects a row that it
-  should not, and the clean-up errs. The module assumes those cases away: its clean-up knows
-  a batch's value, and its prepares carry their original stamp. **It is no proof for them.**
+  unmarked row, so a sealed survivor must not accept one. A batch can still
+  leave an unmarked row there, and a prepare without its original stamp can meet an old row
+  (#6996, #7001). Production tells them apart by time: a batch is taken to be open for one
+  hour at most (`TreeShardConsolidationGrain.LongestOpenBatch`). The module assumes those
+  cases away: its clean-up knows a batch's value, and its prepares carry their original
+  stamp. **It is no proof for them.**
   On a CRDT tree the mark does not tell a batch's row from the survivor's own. If the grace period is shorter than a batch takes to decide, the
   limit does not protect a value in a sealed slot. Pinned by
   `TreeShardConsolidationGrainTests.Swap_leaves_a_row_alone_that_is_too_young_for_its_delete_to_be_reaped`
   and `TreeShardConsolidationGrainTests.Swap_tombstones_a_row_older_than_the_donors_prepare`.
-  Production symbols: `TreeShardConsolidationGrain.ReapCutoffTicks`,
+  Production symbols: `TreeShardConsolidationGrain.LongestOpenBatch`,
+  `TreeShardConsolidationGrain.ReapCutoffTicks`,
   `TreeShardConsolidationGrain.TreeMarksCommittedCopies`,
   `TreeShardConsolidationGrain.MayBeValueOf`.
 - **A key deleted just before a fold opens.** A batch commits, one of its keys is

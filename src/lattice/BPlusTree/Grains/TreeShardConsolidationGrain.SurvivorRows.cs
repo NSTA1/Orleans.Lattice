@@ -62,8 +62,10 @@ internal sealed partial class TreeShardConsolidationGrain
         private readonly List<LeafDeltaPage> _copied = [];
         private readonly List<SurvivorRow> _candidates = [];
         private readonly long _sealedRowCutoffTicks = fold.ReapCutoffTicks(TimeSpan.Zero);
+        private readonly long _sealedOwnRowCutoffTicks = fold.TreeMarksCommittedCopies()
+            ? fold.ReapCutoffTicks(TimeSpan.Zero, LongestOpenBatch)
+            : fold.ReapCutoffTicks(TimeSpan.Zero);
         private readonly long _strayRowCutoffTicks = fold.ReapCutoffTicks(LatticeCrossTreeTxGrain.PrepareDecideByDeadline);
-        private readonly bool _marksCommittedCopies = fold.TreeMarksCommittedCopies();
         private int _copiedRows;
         private bool _started;
         private GrainId? _survivorLeaf;
@@ -173,8 +175,8 @@ internal sealed partial class TreeShardConsolidationGrain
                 key,
                 row.Timestamp,
                 RefusesImports: !isSealed && !row.IsMigrated,
-                MayBeReaped: (isSealed && !row.IsMigrated && _marksCommittedCopies)
-                    || row.Timestamp.WallClockTicks <= (isSealed ? _sealedRowCutoffTicks : _strayRowCutoffTicks));
+                MayBeReaped: row.Timestamp.WallClockTicks
+                    <= (!isSealed ? _strayRowCutoffTicks : row.IsMigrated ? _sealedRowCutoffTicks : _sealedOwnRowCutoffTicks));
             foreach (var page in _copied)
             {
                 if (page.Delta.Entries.TryGetValue(key, out var held)
@@ -223,19 +225,25 @@ internal sealed partial class TreeShardConsolidationGrain
     /// </para>
     /// <para>
     /// A row in no sealed slot must also be older than the longest deadline a batch is given to
-    /// decide, however short the grace period is. A sealed row need not: earlier builds remove it
-    /// at any age, and a longer limit would bring deleted keys back that they do not.
+    /// decide, however short the grace period is.
     /// </para>
     /// <para>
-    /// A row that the survivor wrote itself before the slot was sealed needs no limit: see
-    /// <see cref="TreeMarksCommittedCopies"/>. If the grace period was made longer less than one
-    /// such period ago, or compaction was turned off, any other row can be left in place.
+    /// A sealed row without the import mark is one that the survivor wrote before the slot was
+    /// sealed, or the value of a batch that took its prepare here and has just committed (issue
+    /// #7001; see <see cref="TreeMarksCommittedCopies"/>). The second is no older than
+    /// <see cref="LongestOpenBatch"/>, so an older one goes even within the grace period.
+    /// </para>
+    /// <para>
+    /// If the grace period was made longer less than one such period ago, or compaction was turned
+    /// off, a row that is younger than the limit can be left in place.
     /// </para>
     /// </summary>
     /// <param name="minimumAge">The least age, if the grace period is shorter.</param>
-    private long ReapCutoffTicks(TimeSpan minimumAge)
+    /// <param name="maximumAge">The greatest age, if the grace period is longer or endless.</param>
+    private long ReapCutoffTicks(TimeSpan minimumAge, TimeSpan? maximumAge = null)
     {
         var age = Options.TombstoneGracePeriod;
+        if (maximumAge is { } most && (age == Timeout.InfiniteTimeSpan || age > most)) age = most;
         if (age == Timeout.InfiniteTimeSpan) return long.MinValue;
         if (age < minimumAge) age = minimumAge;
         var now = Clock.GetUtcNow().UtcTicks;

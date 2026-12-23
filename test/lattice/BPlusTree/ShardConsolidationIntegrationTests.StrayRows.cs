@@ -70,7 +70,7 @@ public partial class ShardConsolidationIntegrationTests
         const int Source = 2, Middle = 3;
         var treeId = $"cons-twice-{Guid.NewGuid():N}";
         var tree = await _fixture.CreateTreeAsync(treeId);
-        await PopulateAsync(tree, "orphan", 250);
+        await PopulateTwoHoursAgoAsync(treeId, "orphan", 250);
         var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{treeId}/{Source}");
         await split.SplitAsync(sourceShardIndex: Source);
         await split.RunSplitPassAsync();

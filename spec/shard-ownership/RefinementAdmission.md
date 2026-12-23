@@ -107,10 +107,10 @@ acknowledged value.
 ## Deliberate abstraction gaps
 
 - **A late prepare of a decided batch.** The module assumes that a leaf stores no prepare of
-  a batch that is already decided: it asks for the outcome first. Production can miss that in
-  two rare cases, a known limit that is older than the admission (#6996). For a batch with original stamps,
-  such a prepare no longer protects an old row in the clean-up, since the fix of #6991; for
-  other batches it still does. `LatePrepareOfADecidedBatch` shows that the assumption is
+  a batch that is already decided: it asks for the outcome first, and again after the log append (#6996). Production can still
+  miss that if the registry does not answer. Such a prepare does not protect an old row in the
+  clean-up: not at all for a batch with original stamps, since the fix of #6991, and for other
+  batches only a row that is less than an hour older. `LatePrepareOfADecidedBatch` shows that the assumption is
   needed.
   Production symbols: `BPlusLeafGrain.IsLatePrepareForTerminalTransactionAsync`,
   `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`.
@@ -130,16 +130,16 @@ acknowledged value.
   see the same gap in [`RefinementFold.md`](RefinementFold.md). `CleanUpTakesAYoungRow` and
   `CleanUpTakesAYoungSealedRow` leave the question out.
   Production symbols: `TreeShardConsolidationGrain.ReapCutoffTicks`.
-- **A batch's own row without a mark.** The clean-up removes a sealed row without the import
-  mark at any age, because the survivor wrote it as the owner. Three cases do not fit that.
-  They are a known limit of production, in released versions too (#7001), and this module
-  assumes them away. First, a split's
+- **A batch's own row without a mark.** In the module the clean-up removes a sealed row without
+  the import mark at any age, because the survivor wrote it as the owner. Three cases do not
+  fit that. Production spares such a row for one hour, the longest a batch is taken to be open
+  (#7001); the module has no clock and assumes the cases away. First, a split's
   source stores the value of a prepare it took directly, after the split has ended. Second, a
   sealed survivor stores a fallback value of a batch without original stamps. Third, the
   prepare of such a batch protects an old row, and the batch aborts: the module does not start
   such a batch on a deleted key. **This module is no proof for those cases.**
   Production symbols: `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`,
-  `BPlusLeafGrain.ApplyTxTerminalAsync`, `LatticeOriginalPrepareStampContext`.
+  `TreeShardConsolidationGrain.LongestOpenBatch`, `BPlusLeafGrain.ApplyTxTerminalAsync`, `LatticeOriginalPrepareStampContext`.
 - **Two folds in a row over a left-over row.** That case does not occur within this
   module's bounds; `ShardOwnershipFold` starts from it.
   Production symbols: `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`.

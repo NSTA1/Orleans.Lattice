@@ -80,9 +80,10 @@ reader is most likely to over-read are these.
   A survivor that gave a slot away refuses it until the fold ends, and used to refuse the
   batches on its keys too (#6987, fixed). `ShardOwnershipAdmission` checks that it can take
   the prepares of the fold it has admitted, and no others, and that a commit delivers its
-  values to the shard their slot has moved to (#6991, fixed). Four rare cases stay open and are
+  values to the shard their slot has moved to (#6991, fixed). Four rare cases are
   assumed away in the model: [#6996](https://github.com/NSTA1/Orleans.Lattice/issues/6996) and
-  the three of [#7001](https://github.com/NSTA1/Orleans.Lattice/issues/7001).
+  the three of [#7001](https://github.com/NSTA1/Orleans.Lattice/issues/7001). The code handles
+  them for batches that are open for less than an hour, and tests, not the model, show that.
 - **Cross-cluster replication is not modelled.** Unlike the
   [atomic-commit protocol](verified-atomic-commit.md#the-replicated-half), whose
   replicated half has its own module, shard ownership's has no formal artefact.

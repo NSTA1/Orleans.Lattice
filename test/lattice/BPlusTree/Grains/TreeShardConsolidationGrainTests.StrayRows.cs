@@ -43,8 +43,8 @@ public partial class TreeShardConsolidationGrainTests
     /// deleted, which the row's age shows.
     /// </summary>
     /// <remarks>
-    /// A row in no sealed slot must be at least 30 minutes old. Earlier builds remove a sealed row at
-    /// any age, so there the grace period alone counts.
+    /// A row in no sealed slot must be at least 30 minutes old. For a sealed one that an import
+    /// brought the grace period alone counts.
     /// </remarks>
     [TestCase(24 * 60, 24 * 60 - 1, false, false)]
     [TestCase(24 * 60, 24 * 60 + 1, true, true)]
@@ -65,15 +65,23 @@ public partial class TreeShardConsolidationGrainTests
     }
 
     /// <summary>
-    /// A sealed row from before the split goes whatever its age, or a tree with a short grace period
-    /// would bring deleted keys back. On a CRDT tree a value that a batch has just committed looks
-    /// the same.
+    /// Issue #7001. A sealed row that no import brought is from before the split, or the value that
+    /// an open batch has just stored here, while the owner has lost the batch's prepare. The second
+    /// is at most an hour old. A row whose delete is reaped is older than the grace period, so a
+    /// shorter one counts. On a CRDT tree the two look the same at any age.
     /// </summary>
-    [TestCase(LatticeMergeMode.LwwRegister, true)]
-    [TestCase(LatticeMergeMode.GCounter, false)]
-    public async Task Swap_tombstones_a_young_sealed_row_that_the_survivor_wrote_itself(LatticeMergeMode mode, bool isTombstoned) =>
+    [TestCase(24 * 60, 59, LatticeMergeMode.LwwRegister, false)]
+    [TestCase(24 * 60, 61, LatticeMergeMode.LwwRegister, true)]
+    [TestCase(1, 0, LatticeMergeMode.LwwRegister, false)]
+    [TestCase(1, 2, LatticeMergeMode.LwwRegister, true)]
+    [TestCase(-1, 59, LatticeMergeMode.LwwRegister, false)]
+    [TestCase(-1, 61, LatticeMergeMode.LwwRegister, true)]
+    [TestCase(24 * 60, 61, LatticeMergeMode.GCounter, false)]
+    [TestCase(24 * 60, 24 * 60 + 1, LatticeMergeMode.GCounter, true)]
+    public async Task Swap_leaves_a_sealed_row_alone_that_an_open_batch_may_just_have_stored(
+        int graceMinutes, int rowAgeMinutes, LatticeMergeMode mode, bool isTombstoned) =>
         Assert.That(
-            await TombstonesAsync(graceMinutes: 1, rowAgeMinutes: 0, isSealed: true, isImport: false, mode), Is.EqualTo(isTombstoned));
+            await TombstonesAsync(graceMinutes, rowAgeMinutes, isSealed: true, isImport: false, mode), Is.EqualTo(isTombstoned));
 
     /// <summary>
     /// Issues #6996 and #7001. The donor's prepare does not carry its original stamp. The batch's
@@ -150,7 +158,8 @@ public partial class TreeShardConsolidationGrainTests
     /// survivor's newer copy must not win. A row young enough to be a value that a batch has just
     /// committed stays.
     /// </summary>
-    [TestCase(true, false, 0, true)]
+    [TestCase(true, false, 61, true)]
+    [TestCase(true, false, 59, false)]
     [TestCase(true, true, 24 * 60 + 1, true)]
     [TestCase(false, true, 24 * 60 + 1, true)]
     [TestCase(true, true, 24 * 60 - 1, false)]
