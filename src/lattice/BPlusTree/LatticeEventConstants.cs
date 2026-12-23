@@ -299,6 +299,13 @@ public static class LatticeEventConstants
     internal const string FinaliseDrainRequestContextKey = "ol.mig.fin";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key marking a shard root's leaf reads for a scan or count
+    /// that understands a dividing leaf's wider answer (#6966). Internal - set through
+    /// <see cref="LatticeDividingReadContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string DividingReadRequestContextKey = "ol.scan.div";
+
+    /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key carrying a create intent
     /// for one leaf: the string form of the leaf's grain id. A leaf whose state row
     /// is missing writes a first row only under an intent naming it, so a leaf whose

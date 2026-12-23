@@ -2687,6 +2687,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new ShardCountPage { Count = 0 });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(CountBoundedAsync));
         return GuardScanPageAsync(scan, CountBoundedCoreAsync(startInclusive, endExclusive, scan));
     }
@@ -2889,6 +2890,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new ShardAnyPage { Found = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(AnyBoundedAsync));
         return GuardScanPageAsync(scan, AnyBoundedCoreAsync(resumeFromInclusive, scan));
     }
@@ -2992,6 +2994,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new ShardCountWithMovedAwayPage { Count = 0 });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(CountWithMovedAwayBoundedAsync));
         return GuardScanPageAsync(scan, CountWithMovedAwayBoundedCoreAsync(resumeFromInclusive, scan));
     }
@@ -3131,6 +3134,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new ShardCountPage { Count = 0 });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(CountForSlotsBoundedAsync));
         return GuardScanPageAsync(
             scan,
@@ -4294,6 +4298,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchAsync));
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-keys-page-enter] tree={TreeId} start={startInclusive ?? "-"} end={endExclusive ?? "-"} size={pageSize} cont={continuationToken ?? "-"} resume={resumeFromKey ?? "-"}");
@@ -4547,6 +4552,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchReverseAsync));
         return GuardScanPageAsync(
             scan,
@@ -4762,6 +4768,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchAsync));
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-entries-page-enter] tree={TreeId} start={startInclusive ?? "-"} end={endExclusive ?? "-"} size={pageSize} cont={continuationToken ?? "-"} resume={resumeFromKey ?? "-"}");
@@ -4952,6 +4959,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchReverseAsync));
         return GuardScanPageAsync(
             scan,
@@ -5164,6 +5172,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchForSlotsAsync));
         return GuardScanPageAsync(
             scan,
@@ -5310,6 +5319,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchForSlotsAsync));
         return GuardScanPageAsync(
             scan,

@@ -28,7 +28,7 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
 
     private static void ConfigureScanTrees(ISiloBuilder siloBuilder)
     {
-        foreach (var purpose in new[] { "held", "ends", "older" })
+        foreach (var purpose in new[] { "held", "ends", "older", "older-root" })
         {
             foreach (var pages in Enum.GetValues<Pages>())
             {
@@ -163,6 +163,30 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
 
         Assert.That(await ListAsync(tree.ScanKeysAsync()), Is.EqualTo(all));
         Assert.That(await ListAsync(tree.ScanKeysAsync(reverse: true)), Is.EqualTo(all.Reverse()));
+
+        DivisionHook.ReleaseDivision();
+        await write.WaitAsync(Limit);
+    }
+
+    [Test]
+    public async Task A_shard_root_of_an_older_build_gets_from_a_dividing_leaf_what_it_gets_today([Values] bool last)
+    {
+        // v10.6.0 returns every row here: it reads the new sibling as a leaf of its own.
+        var (tree, _, keys) = await CreateAsync(ScanTree("older-root", Pages.AreLong, false, last));
+        DivisionHook.CallAsOlderShardRoots();
+        var at = last ? "k-036" : "k-004";
+        var write = await DivideAsync(tree, at: at);
+        var all = keys.Concat(Enumerable.Range(0, LeafKeys).Select(i => $"{at}-{i}")).Order(StringComparer.Ordinal).ToArray();
+
+        Assert.That(await ListAsync(tree.ScanKeysAsync()), Is.EqualTo(all));
+        if (last)
+        {
+            Assert.That(await tree.CountAsync(), Is.EqualTo(all.Length));
+        }
+        else
+        {
+            Assert.That(await ListAsync(tree.ScanKeysAsync(reverse: true)), Is.EqualTo(all.Reverse()));
+        }
 
         DivisionHook.ReleaseDivision();
         await write.WaitAsync(Limit);
