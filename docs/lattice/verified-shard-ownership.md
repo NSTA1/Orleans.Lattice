@@ -66,7 +66,9 @@ reader is most likely to over-read are these.
   copy is an aliased tree's target, and a fold keyed by the copy's own id,
   which committed onto a row no router reads, is refused (#6083, fixed), and
   every fold committed onto the logical row is mirrored onto the copy's own
-  row, which a router addressed by the copy reads (#6089, fixed).
+  row, which a router addressed by the copy reads (#6089, fixed). And it models what
+  an atomic batch leaves on a shard that owns none of its keys, and what a scan and a
+  later fold onto that shard make of it (#6990, #6991, fixed).
   `ShardOwnershipRetention` still models only the split.
 - **Range deletes have a module of their own.** No shard refuses a range delete, so
   the rules that keep every other call right do not cover it.
@@ -102,7 +104,8 @@ reader is most likely to over-read are these.
 | `CommittedBatchOnBoundCopy` | A committed atomic write holds prepared buckets only on the copy it is bound to: every copy it re-bound away from was discarded. | `ShardOwnershipCutover` |
 | `SagaSettles` | An atomic write settles however a restore and its revert interleave with it. | `ShardOwnershipCutover` |
 | `MigrationCompletes` | A split or a shard fold that opened its window finishes, across a fold back onto the split's source. | `ShardOwnershipFold`, which also checks `UniqueOwner`, `NoKeyLost`, `NoResurrection`, `AtomicOnOwner`, `OwnerMonotonic`, `SagaCompletes` and `RoutingConverges` across the round trip |
-| `DeletedKeyGone`, `NoOldValue`, `ScanShowsNoOldValue` | A key a range delete removed stays gone, and no older value comes back, by key or in a scan, however its slot moves. | `ShardOwnershipRangeDelete` |
+| `NoStrayRows` | A batch, a split and a fold leave no live row in view on a shard that neither owns its key nor is being given it. | `ShardOwnershipFold` |
+| `DeletedKeyGone`, `NoOldValue`, `ScanShowsNoOldValue` | A key a range delete removed stays gone, and no older value comes back, by key or in a scan, however its slot moves. | `ShardOwnershipRangeDelete`; `ShardOwnershipFold` checks the scan beside atomic batches |
 | `WriteKept` | A write made after a range delete took effect is kept. | `ShardOwnershipRangeDelete` |
 | `DeleteSettles`, `CountedOnce` | A range delete ends, and counts a key once. The count can be wrong for a key whose slot moves meanwhile. | `ShardOwnershipRangeDelete` |
 

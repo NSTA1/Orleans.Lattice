@@ -260,6 +260,14 @@ for the publish gate's call site, and the tests named in the `SagaPrepare`,
 What the module does **not** cover, stated so that coverage of one part is
 not read as coverage of another:
 
+- **Fallback values at a shard that does not own the key.** The module gives a
+  terminal's fallback values only to a shard that owns the key, and its batches
+  only set keys. Before #6990 and #6991 were fixed, production sent the whole batch
+  to a shard that owned none of its keys, and stored a deleted key as an empty live
+  row. `ShardOwnershipFold` models both, and what a scan and a later fold make of
+  such a row.
+  Production symbols: `AtomicWriteGrain.BroadcastTerminalsAsync`,
+  `BPlusLeafGrain.ApplyTxTerminalAsync`.
 - **Registry retention and leaf reactivation.** This module's registry always
   reports the decision and its leaves never lose memory. Both are the
   companion module's, which keeps the split, the resize and the undo they act

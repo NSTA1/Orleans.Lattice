@@ -1,0 +1,18 @@
+# Regression check for #6991. After a split that moved neither key, the
+# terminal still reaches the new shard, which owns none of the batch. It was
+# sent the whole batch and stored all of it.
+MODULE: NoStrayRowsFoldWholeBatchToNonOwner
+TARGET: NoStrayRows
+CLASS: Invariant
+SUMMARY: reproduces production before #6991 was fixed: a shard that owns none of the keys stores the whole batch
+
+--- FIND
+FallbackKeys(s) ==
+    {k \in Keys : \/ Owner(k) = s
+                  \/ k \in sealed[Owner(k)]
+                  \/ (mp # "idle" /\ s = dst /\ k \in mv)}
+--- REPLACE
+\* MUTATION: a shard that owns none of the keys gets them all.
+FallbackKeys(s) ==
+    IF \E k \in Keys : Owner(k) = s THEN {k \in Keys : Owner(k) = s} ELSE Keys
+--- END

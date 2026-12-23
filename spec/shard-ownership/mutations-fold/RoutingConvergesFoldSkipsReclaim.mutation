@@ -8,7 +8,7 @@ SUMMARY: the fold moves the map back onto the survivor without reclaiming the sl
 PERTURBS: MigCommit
 
 --- FIND
-    /\ sealed' = IF mk = "fold" THEN [sealed EXCEPT ![dst] = FALSE] ELSE sealed
+    /\ sealed' = IF mk = "fold" THEN [sealed EXCEPT ![dst] = @ \ mv] ELSE sealed
 --- REPLACE
 \* MUTATION: no reclaim.
     /\ sealed' = sealed
