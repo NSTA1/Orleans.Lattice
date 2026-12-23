@@ -53,9 +53,16 @@ public sealed class ShardMap
     /// <see cref="Version"/> does not move with it. A build that does not know the member drops
     /// it, and its leaves then replay as they did before.
     /// </summary>
+    /// <remarks>
+    /// Only the registry's row acts on a note. A map copied into another tree's row, or published
+    /// by an alias change, is built from its slots and version and carries none. Marked for both
+    /// JSON serializers, which skip internal members: the row is stored with System.Text.Json,
+    /// the grain states that hold a map with Newtonsoft.
+    /// </remarks>
     [Id(2)]
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
     internal ShardFoldNote[]? FoldNotes { get; set; }
 
     /// <summary>
