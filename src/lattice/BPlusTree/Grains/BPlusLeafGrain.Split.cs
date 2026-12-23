@@ -1112,6 +1112,13 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
+        // Issue #6972: the row takes the prepares this division moves, and has a size limit.
+        if (DivisionAwaitsPrepares(splitKey))
+        {
+            RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
+            return null;
+        }
+
         // Snapshot the WAL head per partition before the split's
         // intent is persisted. Under multi-partition replay every
         // partition has its own offset space, so the sibling's per-
@@ -1774,6 +1781,7 @@ internal sealed partial class BPlusLeafGrain
 
         state.State.HighKeyExclusive = splitKey;
         _lastDivided = Stopwatch.GetTimestamp();
+        RecordPreparesOutsideSpan();
         state.State.OldNextSibling = null;
         state.State.SplitInFlight = false;
 

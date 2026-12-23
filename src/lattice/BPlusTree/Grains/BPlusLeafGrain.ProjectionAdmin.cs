@@ -170,6 +170,7 @@ internal sealed partial class BPlusLeafGrain
         _unmarkedPrepares = null;
         _unmarkedSupersededByMarkedDrain = null;
         _pendingTxOffsets = null;
+        _prepareRecords = null;
         _pendingTxBatches = null;
         _recentlyTerminal = null;
         _backstoppedTerminals = null;

@@ -44,6 +44,12 @@ public partial class BPlusLeafGrainTests
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
         internal TimeSpan PersistInterval { get; init; } = TimeSpan.Zero;
 
+        /// <summary>The leaf appends its own writes to <see cref="Wal"/>.</summary>
+        internal bool WritesLog { get; init; }
+        internal bool ReportsOffsets { get; init; } = true;
+        internal DeferredWorkWriter? Writer { get; private set; }
+        internal LatticeMergeMode? MergeMode { get; init; }
+
         /// <summary>The snapshot store runs on a silo that predates the snapshot's list of unapplied records.</summary>
         internal bool StoreIsOlder { get; set; }
 
@@ -122,6 +128,10 @@ public partial class BPlusLeafGrainTests
             var services = new ServiceCollection();
             services.AddSingleton(Substitute.For<ICommitLogReader>());
             services.AddSingleton(Substitute.For<ILeafCursorReporter>());
+            if (WritesLog)
+                services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets));
+            if (MergeMode is { } mode)
+                services.AddSingleton<ILatticeMergeModeResolver>(new FixedMergeModeResolver(mode));
             var context = Substitute.For<IGrainContext>();
             context.GrainId.Returns(GrainId.Create("leaf", _key.ToString("N")));
             context.ActivationServices.Returns(services.BuildServiceProvider());

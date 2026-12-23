@@ -484,14 +484,17 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             }
 
-            var checkpoint = checkpointOverride ?? GetPersistedCheckpointForPartition(entry.Partition);
+            // The pending checkpoint, not the persisted one: a drive need not read every
+            // partition again, and may fail, so an entry the checkpoint has passed is kept
+            // (issue #6972). Dropping it saved that checkpoint without it.
+            var checkpoint = checkpointOverride ?? GetCurrentCheckpointForPartition(entry.Partition);
             // A cold rebuild re-reads the WAL, but its narrowed live span
             // excludes prepares retained by a donor before its split. Keep
-            // those checkpointed payloads until their terminal reaches the
-            // new owner; the range-filtered read cannot reconstruct them.
+            // those payloads until their terminal reaches the new owner,
+            // wherever the checkpoint stands (issue #6972); the range-filtered
+            // read cannot reconstruct them.
             var retainedMovedPrepare = entry.Mutation.IsPrepared
-                && !DeclaresKey(entry.Mutation.Key)
-                && entry.Offset <= GetPersistedCheckpointForPartition(entry.Partition);
+                && !DeclaresKey(entry.Mutation.Key);
             // An entry below the stored snapshot's coverage is kept whatever the
             // checkpoint says (issue #6964): a projection rebuild resets the
             // checkpoint, but the log may already be trimmed behind that snapshot.
@@ -643,6 +646,11 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool KeepUntilSnapshotHoldsEffect(in UnresolvedReplayWorkEntry entry)
     {
+        // The effect of a prepare whose key moved lies in the leaf that declares it, which
+        // stored it before this leaf settled the prepare; no snapshot of this leaf will hold it.
+        if (entry.Mutation.IsPrepared && !DeclaresKey(entry.Mutation.Key))
+            return false;
+
         if (!MayBeClaimedBySnapshot(entry.Partition, entry.Offset)
             || (_storeKeepsUnappliedReplayRecords == false && !IsHarmlessToApplyAgain(entry.Mutation)))
             return false;
