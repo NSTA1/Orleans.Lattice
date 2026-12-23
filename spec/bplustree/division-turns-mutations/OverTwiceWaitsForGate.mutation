@@ -1,0 +1,15 @@
+# Pairs with SerialTurnEventuallyRuns. The gate's holder drains the writes admitted before it (#5706), so the run and the write wait for each other and the serial turn waits for both.
+MODULE: OverTwiceWaitsForGate
+TARGET: SerialTurnEventuallyRuns
+CLASS: Temporal
+SUMMARY: an admitted write at twice capacity waits for the split gate instead of returning
+PERTURBS: WriteReturns
+
+--- FIND
+       \/ size[l] > Cap /\ GateHeld(l)
+    /\ Leave(w)
+--- REPLACE
+       \* MUTATION: at High the write waits for the gate
+       \/ size[l] > Cap /\ size[l] < High /\ GateHeld(l)
+    /\ Leave(w)
+--- END

@@ -1,0 +1,15 @@
+# Pairs with TypeOK. The type invariant rejects a state outside the declared domains.
+MODULE: UnknownWriteStage
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: an admitted write enters a stage the protocol does not have
+PERTURBS: Admit
+
+--- FIND
+    /\ ~Moving(l)
+    /\ wst' = [wst EXCEPT ![w] = "admitted"]
+--- REPLACE
+    /\ ~Moving(l)
+    \* MUTATION: an unknown stage
+    /\ wst' = [wst EXCEPT ![w] = "admitting"]
+--- END

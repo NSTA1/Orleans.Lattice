@@ -1,0 +1,15 @@
+# Pairs with OnlyReadsRunBesideRootDivision. The run must stay counted from the division's start to its link.
+MODULE: RunDropsItsDivision
+TARGET: OnlyReadsRunBesideRootDivision
+CLASS: Invariant
+SUMMARY: a run ends when the leaf has divided, without linking the result
+PERTURBS: RunDivides
+
+--- FIND
+    /\ run[l] = "moving"
+    /\ run' = [run EXCEPT ![l] = "linking"]
+--- REPLACE
+    /\ run[l] = "moving"
+    \* MUTATION: the result is dropped
+    /\ run' = [run EXCEPT ![l] = "none"]
+--- END

@@ -1,0 +1,16 @@
+# Pairs with OnlyReadsRunBesideRootDivision. The run must wait for the turn to end, not only for the turn that parked it to be waiting.
+MODULE: ResumeIgnoresTurn
+TARGET: OnlyReadsRunBesideRootDivision
+CLASS: Invariant
+SUMMARY: a parked run is counted while a serial turn is still active
+PERTURBS: Resume
+
+--- FIND
+    /\ run[l] = "parked"
+    /\ ~TurnActive
+
+--- REPLACE
+    /\ run[l] = "parked"
+    \* MUTATION: the active turn is not awaited
+
+--- END

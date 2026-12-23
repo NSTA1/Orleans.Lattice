@@ -1,0 +1,17 @@
+# Pairs with DivisionEventuallyCompletes. The divided leaf's sibling stays unrouted.
+MODULE: InlineLinksNothing
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a write's shard-root turn ends without linking its division
+PERTURBS: WriteLinks
+
+--- FIND
+    /\ mark' = [mark EXCEPT ![l] = IF first THEN "none" ELSE @]
+    /\ wst' = [v \in Writers |->
+                   IF v = w
+--- REPLACE
+    \* MUTATION: the division stays unlinked
+    /\ mark' = mark
+    /\ wst' = [v \in Writers |->
+                   IF v = w
+--- END

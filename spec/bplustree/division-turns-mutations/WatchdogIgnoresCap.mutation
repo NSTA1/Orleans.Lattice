@@ -1,0 +1,17 @@
+# Pairs with RunsCapped. The cap covers every way a run is registered, not only a write's offer.
+MODULE: WatchdogIgnoresCap
+TARGET: RunsCapped
+CLASS: Invariant
+SUMMARY: a watchdog request registers a run above the cap
+PERTURBS: WatchdogRequests
+BOUNDS: LeafCount = 2, WriterCount = 1
+
+--- FIND
+    /\ HasWork(l)
+    /\ Room
+
+--- REPLACE
+    /\ HasWork(l)
+    \* MUTATION: no cap on a watchdog's request
+
+--- END

@@ -1,0 +1,16 @@
+# Pairs with DivisionEventuallyCompletes. Nothing else re-requests it: a write that finds the request outstanding returns.
+MODULE: WatchdogDoesNotReplaceLostRun
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a run that was lost is never requested again
+PERTURBS: WatchdogRequests
+
+--- FIND
+WatchdogRequests(l) ==
+    /\ req[l]
+--- REPLACE
+WatchdogRequests(l) ==
+    \* MUTATION: the watchdog is not re-armed after a loss
+    /\ ~lost
+    /\ req[l]
+--- END

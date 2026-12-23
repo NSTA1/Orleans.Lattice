@@ -1,0 +1,20 @@
+# Pairs with QuietLeafComesBackUnder. The leaf may still be over capacity after the run's last division.
+MODULE: CeilingRetiresRequest
+TARGET: QuietLeafComesBackUnder
+CLASS: Temporal
+SUMMARY: a run that reaches its division ceiling retires the request
+PERTURBS: RunReachesCeiling
+
+--- FIND
+RunReachesCeiling(l) ==
+    /\ run[l] = "between"
+    /\ run' = [run EXCEPT ![l] = "none"]
+    /\ UNCHANGED <<size, req, refused, mark,
+--- REPLACE
+RunReachesCeiling(l) ==
+    /\ run[l] = "between"
+    /\ run' = [run EXCEPT ![l] = "none"]
+    \* MUTATION: the request is dropped with the run
+    /\ req' = [req EXCEPT ![l] = FALSE]
+    /\ UNCHANGED <<size, refused, mark,
+--- END
