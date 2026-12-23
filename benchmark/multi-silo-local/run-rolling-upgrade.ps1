@@ -38,8 +38,9 @@ param(
 	[int] $WarmUpSec = 60,
 	[int] $SoakSec = 90,
 	[int] $HoldSec = 60,
-	# Seconds from the first replacement to the adaptive split and the resize, so that leaves divide
-	# and the WAL is trimmed on the original tree while it is served by two versions.
+	# Seconds from the first replacement during which leaves divide and the WAL is trimmed on the
+	# original tree while two versions serve it. The adaptive split and the resize are requested
+	# after them, just before the next silo is stopped.
 	[int] $StructuralDelaySec = 90,
 	[int] $Writers = 4,
 	# Writers that send batches of new keys and nothing else.
@@ -50,6 +51,9 @@ param(
 	# A smaller value loads the single-threaded WAL Azurite less; leaves divide at the same key count.
 	[ValidateRange(64, 32768)] [int] $ValueBytes = 2048,
 	[ValidateRange(0, 200)] [int] $StorageLatencyMs = 2,
+	# Azurites for the WAL. One uses a single core; the eight WAL partitions of every tree are
+	# spread over them.
+	[ValidateRange(1, 8)] [int] $WalAccounts = 4,
 	[double] $SiloCpus = 2,
 	[string] $SiloMemory = '3g',
 	[int] $ReadyTimeoutSec = 180,
@@ -99,13 +103,14 @@ function Assert-OracleRunning {
 
 $shared = @("UPGRADE_CLUSTER_ID=$run", "UPGRADE_STATE_CONN=$(Get-AzuriteConn "$run-azurite-state")")
 $silos = @{}
+$storageRoles = @('state', 'wal') + @(if ($WalAccounts -gt 1) { 1..($WalAccounts - 1) | ForEach-Object { "wal$_" } })
 $generation = 0
 
 function Start-Silo([int] $slot, [string] $tag) {
 	$script:generation++
 	# The oracle reads the version of a silo from its name, up to '-s'.
 	$name = "$tag-s$slot-g$script:generation"
-	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_SILO_NAME=$name" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$run-azurite-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$name" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-$name" --network $network --label $label --cpus $SiloCpus --memory $SiloMemory @envArgs "lattice-upgrade-silo:$tag" | Out-Null
 	# Followed from the start: Docker rotates a busy silo's log away within minutes.
 	Start-Process docker -ArgumentList 'logs', '-f', '-t', "$run-$name" -WindowStyle Hidden `
@@ -138,11 +143,11 @@ function Wait-Azurite([string] $name) {
 	} while ($LASTEXITCODE -ne 0)
 }
 
-# Copies the storage to two Azurites of its own, <run>-<as>-state and -wal. No silo may be
+# Copies the storage to Azurites of its own, <run>-<as>-state, -wal, -wal1 and so on. No silo may be
 # running, or writing. The copies stay in memory: Azurite on disk rewrites its whole database
 # every few seconds, which alone saturates this cluster.
 function Save-Storage([string] $as) {
-	foreach ($role in 'state', 'wal') {
+	foreach ($role in $storageRoles) {
 		$copy = "$run-$as-$role"
 		Invoke-Docker run -d --name $copy --network $network --label $label mcr.microsoft.com/azure-storage/azurite:latest `
 			azurite-table --tableHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --loose --silent | Out-Null
@@ -165,11 +170,13 @@ $steps = @($Sequence | ForEach-Object { $tag, $count = $_ -split ':'; [pscustomo
 if ($steps[0].Count -ne $SiloCount) { throw 'The first step of -Sequence starts every silo, so it takes no count.' }
 foreach ($step in $steps) { if ($step.Count -lt 1 -or $step.Count -gt $SiloCount) { throw "-Sequence asks for $($step.Count) silos of $($step.Tag); the cluster has $SiloCount." } }
 $oldest = $steps[0].Tag
+# Exact enough for the checks, which only ask for none, one or more.
+$replacements = [int](@($steps | Select-Object -Skip 1 | Measure-Object Count -Sum).Sum)
 $rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Count -gt 0
 
 [ordered]@{
 	run = $run; sequence = $Sequence; siloCount = $SiloCount; kill = [bool]$Kill; strictReads = [bool]$StrictReads
-	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs
+	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
 	revisions = [ordered]@{ oracle = (docker image inspect lattice-upgrade-oracle:local --format '{{ index .Config.Labels "lattice.msl.revision" }}') }
 	silos = @($steps.Tag | Select-Object -Unique | ForEach-Object { "$_=$(docker image inspect "lattice-upgrade-silo:$_" --format '{{ index .Config.Labels "lattice.msl.revision" }}')" })
 } | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json')
@@ -177,7 +184,7 @@ $rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Co
 $exit = $null
 try {
 	Invoke-Docker network create --label $label $network | Out-Null
-	foreach ($role in 'state', 'wal') {
+	foreach ($role in $storageRoles) {
 		$name = "$run-azurite-$role"
 		Invoke-Docker run -d --name $name --network $network --label $label mcr.microsoft.com/azure-storage/azurite:latest `
 			azurite-table --tableHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --loose --silent | Out-Null
@@ -185,10 +192,10 @@ try {
 			Invoke-Docker run --rm --network "container:$name" --cap-add NET_ADMIN lattice-msl-netem:local qdisc add dev eth0 root netem delay "${StorageLatencyMs}ms" limit 100000 | Out-Null
 		}
 	}
-	foreach ($role in 'state', 'wal') { Wait-Azurite "$run-azurite-$role" }
+	foreach ($role in $storageRoles) { Wait-Azurite "$run-azurite-$role" }
 	foreach ($slot in 1..$SiloCount) { Start-Silo $slot $oldest }
 
-	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-oracle" --network $network --label $label --cpus 2 @envArgs lattice-upgrade-oracle:local | Out-Null
 	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
 	while (-not ((docker logs "$run-oracle" 2>&1) -match '^\[oracle\] running')) {
@@ -199,26 +206,37 @@ try {
 	Write-Step 'workload running'
 	Start-Sleep -Seconds $WarmUpSec
 
-	$structuralStarted = $false
+	$structural = 'waiting'
+	function Request-Structural {
+		Invoke-Docker exec "$run-oracle" touch /tmp/structural | Out-Null
+		Write-Step 'adaptive split and resize requested'
+	}
 	foreach ($step in ($steps | Select-Object -Skip 1)) {
 		Write-Step "step $($step.Tag):$($step.Count)"
 		while (@($silos.Values | Where-Object Tag -eq $step.Tag).Count -lt $step.Count) {
 			Assert-OracleRunning
 			$slot = Select-Slot $step.Tag
+			if ($structural -eq 'due') {
+				Request-Structural
+				$structural = 'requested'
+				# Long enough for the oracle to have started the split, and shorter than the split.
+				Start-Sleep -Seconds 2
+			}
 			$stopping = Get-Date
 			Stop-Silo $slot
 			$took = [math]::Ceiling(((Get-Date) - $stopping).TotalSeconds)
 			Invoke-Docker exec "$run-oracle" sh -c "echo $took > /tmp/stopped && mv /tmp/stopped /tmp/silo-stopped-$($silos[$slot].Name)" | Out-Null
 			Start-Silo $slot $step.Tag
 			Invoke-Docker exec "$run-oracle" touch "/tmp/silo-started-$($silos[$slot].Name)" | Out-Null
-			if (-not $structuralStarted) {
-				# One silo is new and the rest are not: start the split and the resize before the next is replaced.
+			if ($structural -eq 'waiting') {
 				Start-Sleep -Seconds $StructuralDelaySec
-				Invoke-Docker exec "$run-oracle" touch /tmp/structural | Out-Null
-				$structuralStarted = $true
-				Write-Step 'adaptive split and resize requested'
+				$structural = 'due'
 			}
 			Start-Sleep -Seconds $SoakSec
+		}
+		if ($structural -eq 'due' -and $replacements -eq 1) {
+			Request-Structural
+			$structural = 'requested'
 		}
 		Start-Sleep -Seconds $HoldSec
 	}

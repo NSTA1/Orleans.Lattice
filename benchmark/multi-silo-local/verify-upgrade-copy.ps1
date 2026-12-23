@@ -33,6 +33,8 @@ Set-StrictMode -Version Latest
 $outDir = (Resolve-Path (Join-Path $OutRoot $Run)).ProviderPath -replace '^\\\\\?\\', ''
 $name = "$Run-$Copy-$((Get-Date).ToUniversalTime().ToString('HHmmss'))"
 $label = "lattice.msl.run=$name"
+$walAccounts = (Get-Content (Join-Path $outDir 'meta.json') -Raw | ConvertFrom-Json -AsHashtable)['walAccounts'] ?? 1
+$storageRoles = @('state', 'wal') + @(if ($walAccounts -gt 1) { 1..($walAccounts - 1) | ForEach-Object { "wal$_" } })
 
 function Invoke-Docker {
 	$output = & docker @args 2>&1
@@ -47,7 +49,7 @@ function Get-AzuriteConn([string] $hostName) {
 
 $exit = 1
 try {
-	foreach ($role in 'state', 'wal') {
+	foreach ($role in $storageRoles) {
 		Invoke-Docker run -d --name "$name-$role" --network "$Run-net" --label $label mcr.microsoft.com/azure-storage/azurite:latest `
 			azurite-table --tableHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --loose --silent | Out-Null
 		foreach ($try in 1..60) { docker exec "$name-$role" nc -z 127.0.0.1 10002 *> $null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Seconds 1 }
@@ -58,7 +60,7 @@ try {
 	# new cluster would otherwise wait for them to be declared dead.
 	$shared = @("UPGRADE_CLUSTER_ID=$name", "UPGRADE_STATE_CONN=$(Get-AzuriteConn "$name-state")")
 	foreach ($slot in 1..$SiloCount) {
-		$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$name-wal")" + "UPGRADE_SILO_NAME=$ImageTag-s$slot-g1" | ForEach-Object { '-e'; $_ })
+		$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$name-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$name-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$ImageTag-s$slot-g1" | ForEach-Object { '-e'; $_ })
 		Invoke-Docker run -d --name "$name-s$slot" --network "$Run-net" --label $label --cpus 2 --memory 3g @envArgs "lattice-upgrade-silo:$ImageTag" | Out-Null
 	}
 	$envArgs = @($shared + 'UPGRADE_MODEL=/run-record/oracle-model.json' + 'UPGRADE_STAGE=-of-copy' + "UPGRADE_REBUILD=$([int][bool]$Rebuild)" | ForEach-Object { '-e'; $_ })

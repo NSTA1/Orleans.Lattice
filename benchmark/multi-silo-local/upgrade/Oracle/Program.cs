@@ -1,7 +1,7 @@
 // The client of the rolling-upgrade test (#6949). See ../README.md.
 //
 // run-rolling-upgrade.ps1 steers it by creating files in the container:
-//   /tmp/structural  start an adaptive split and an online resize of the first tree
+//   /tmp/structural  start an adaptive split, and then an online resize, of the first tree
 //   /tmp/silo-stopped-<name>  a silo has just stopped, which took the seconds in the file: follow
 //                    the keys written just before it began (#6979)
 //   /tmp/silo-started-<name>  its replacement is up: read every key whose contents are known (#6985)
@@ -69,6 +69,7 @@ var first = grains.GetGrain<ILattice>(trees.First);
 // time, and one of an empty tree leaves a WAL that is never trimmed (#6971).
 await RegisterAsync(trees.First, ReadInt("UPGRADE_SHARDS", 8));
 await RegisterAsync(trees.Second, 4);
+await RegisterAsync("upgrade-divide", 1);
 await grains.GetGrain<ILattice>(trees.Deleted).SetAsync("x", [1]);
 await grains.GetGrain<ILattice>(trees.Deleted).DeleteTreeAsync();
 
@@ -79,6 +80,9 @@ var observer = new OracleObserver(grains, trees, Require("UPGRADE_OLDEST_TAG"));
 using var stop = new CancellationTokenSource();
 var running = workload.RunAsync(ReadInt("UPGRADE_WRITERS", 4), ReadInt("UPGRADE_BATCH_WRITERS", 2), ReadInt("UPGRADE_REFILL_WRITERS", 2), ReadInt("UPGRADE_SAGA_WRITERS", 2), stop.Token);
 var observing = observer.RunAsync(stop.Token);
+var overlap = new OracleOverlap();
+var divisions = new OracleDivisionProbe(grains, "upgrade-divide", Require("UPGRADE_OLDEST_TAG"));
+var dividing = divisions.RunAsync(stop.Token);
 using var stopRecording = new CancellationTokenSource();
 var recording = new OracleLogRecorder(grains, trees.First, "/tmp/wal.tsv").RunAsync(stopRecording.Token);
 var recordingLeaves = new OracleLeafRecorder(grains, "/tmp/leaves.tsv").RunAsync(stopRecording.Token);
@@ -109,7 +113,7 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
 }
 
 stop.Cancel();
-await Task.WhenAll(running, observing, structural, resharding, watching);
+await Task.WhenAll(running, observing, dividing, structural, resharding, watching);
 Console.WriteLine($"[oracle] stopped ok: {counters.Format("ok:")}");
 Console.WriteLine($"[oracle] stopped failed: {counters.Format("failed:")}");
 Console.WriteLine($"[oracle] stopped classes: {counters.Format("class:")}");
@@ -124,7 +128,14 @@ Console.WriteLine($"[oracle] placement fenceTakeoversByOldest={observer.FenceTak
 
 // A run that never reached the states it exists to test proves nothing, so that fails too.
 var passed = OracleChecks.Report("trimmed-while-mixed", [.. observer.Periods.Where(static p => p.IsMixed && p.FloorMoves == 0).Select(static p => $"no WAL floor moved while {p.Versions} were up, from {p.Started:O}")], $"mixedPeriods={observer.Periods.Count(static p => p.IsMixed)}");
-passed &= OracleChecks.Report("splits-across-versions", observer.Periods.Any(static p => p.IsMixed) && observer.SplitsAcrossVersions == 0 ? ["no split had its new leaf on a newer silo and its donor or shard root on the oldest"] : [], $"seen={observer.SplitsAcrossVersions} skippedSamples={observer.SkippedSamples}");
+passed &= OracleChecks.Report(
+    "splits-across-versions",
+    ReadInt("UPGRADE_REPLACEMENTS", 0) > 0 && observer.SplitsAcrossVersions + divisions.AcrossVersions == 0 ? ["not shown: no split was seen with its new leaf on a newer silo and its donor or shard root on the oldest"] : [],
+    $"seen={observer.SplitsAcrossVersions} skippedSamples={observer.SkippedSamples} probeSeen={divisions.AcrossVersions} probeDivisions={divisions.Divisions} probeUnproven={divisions.Unproven}");
+passed &= OracleChecks.Report(
+    "split-during-replacement",
+    ReadInt("UPGRADE_REPLACEMENTS", 0) > 1 && overlap.Overlapped().Count == 0 ? ["not shown: the adaptive split never said it was in progress while a silo was being stopped"] : [],
+    $"during={string.Join(',', overlap.Overlapped())}");
 passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0) == 1 && observer.FenceTakeoversByOldest == 0 ? ["the oldest version never took over the range-delete fence with a range open"] : [], $"seen={observer.FenceTakeoversByOldest}");
 
 // Everything the workload saw go wrong, except what v10.6.0 is known to answer wrongly for a while:
@@ -138,6 +149,8 @@ passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).R
     TimeSpan.FromSeconds(ReadInt("UPGRADE_FLOOR_BUDGET_SEC", 600)),
     ReadInt("UPGRADE_RESTARTS", 0),
     RestartAsync);
+var missing = await divisions.MissingAsync();
+passed &= OracleChecks.Report("contents-divided", missing, $"tree=upgrade-divide keys={divisions.Acknowledged}");
 stopRecording.Cancel();
 await Task.WhenAll(recording, recordingLeaves);
 Console.WriteLine($"[oracle] verdict={(passed ? "pass" : "FAIL")}");
@@ -185,6 +198,8 @@ async Task StructuralAsync()
             throw;
         }
     });
+    using var splitEnded = new CancellationTokenSource();
+    var polling = PollSplitAsync(split!, splitEnded.Token);
 
     // A split whose start fails after it saved its intent has no timer and no reminder, and a retry
     // is accepted without starting them. The resize would then be refused for the whole run.
@@ -201,14 +216,41 @@ async Task StructuralAsync()
         });
     }
 
+    // The resize is refused until the split has finished, so the poll ends with it.
     await UntilAcceptedAsync("resize", async () =>
     {
         await first.ResizeAsync(64, 64);
+        splitEnded.Cancel();
         while (!await first.IsResizeCompleteAsync())
         {
             await Task.Delay(1000);
         }
     });
+    splitEnded.Cancel();
+    await polling;
+}
+
+async Task PollSplitAsync(ITreeShardSplitGrain split, CancellationToken ended)
+{
+    while (!ended.IsCancellationRequested)
+    {
+        var asked = DateTime.UtcNow;
+        try
+        {
+            if (await split.IsIdleAsync())
+            {
+                return;
+            }
+
+            overlap.InProgress(asked);
+        }
+        catch (Exception)
+        {
+            // Its silo is the one being replaced.
+        }
+
+        await Task.Delay(250);
+    }
 }
 
 async Task WatchStopsAsync()
@@ -220,6 +262,7 @@ async Task WatchStopsAsync()
         {
             var stopTook = TimeSpan.FromSeconds(int.Parse(File.ReadAllText(file)));
             File.Delete(file);
+            overlap.Stopped(Path.GetFileName(file)["silo-stopped-".Length..], DateTime.UtcNow - stopTook + TimeSpan.FromSeconds(1), DateTime.UtcNow);
             watches.Add(watch.WatchAsync(
                 Path.GetFileName(file),
                 recent: stopTook + TimeSpan.FromSeconds(20),

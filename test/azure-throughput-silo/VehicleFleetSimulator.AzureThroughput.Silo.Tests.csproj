@@ -24,6 +24,11 @@
   </ItemGroup>
 
   <ItemGroup>
+	<!-- Not referenced: that host builds against the library of -LatticeRoot. -->
+	<Compile Include="..\..\benchmark\multi-silo-local\upgrade\Silo\WalAccounts.cs" Link="Upgrade\WalAccounts.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
 	<!--
 	  Reference the silo's Exe project so the test fixture can call into
 	  BenchWorkloadDispatcher.DispatchAsync directly. The silo's csproj

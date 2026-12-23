@@ -201,7 +201,9 @@ $expect = @{ 'v10.6.0' = '10.6.0' }
 `-Kill` kills each silo instead of stopping it. `-WarmUpSec`, `-SoakSec` and
 `-HoldSec` set how long the workload runs before the first replacement, after each
 one, and after each step. `-ValueBytes` sets the size of a value (2,048), and
-`-ExtraSiloEnv` passes variables to every silo.
+`-ExtraSiloEnv` passes variables to every silo. `-WalAccounts` (4) is the number of Azurites
+for the WAL, because one uses a single core and a saturated one stalls every replay. The eight
+WAL partitions of every tree are spread over them, through `LatticeOptions.WalStorageProvider`.
 
 ### Both arms run one host
 
@@ -238,8 +240,10 @@ call that fails has an unknown outcome: its keys may then have either value, and
 not used again. It runs batches that split leaves, point writes and deletes,
 disjoint and overlapping range deletes, stepped cursor deletes, reads, `GetOrSetAsync`,
 counts, scans, and atomic batches on one and two trees, some of which must abort. An
-adaptive split and an online resize start `-StructuralDelaySec` (90) after the first silo
-has been replaced. `-BatchWriters` (2) writers send nothing but batches of new keys, so
+adaptive split is requested just before the second silo is stopped, so that it is under way
+meanwhile, and an online resize follows it. Before that, two versions serve the original tree for
+`-StructuralDelaySec` (90) and one soak. A small tree of its own, `upgrade-divide`, has its leaves
+divided for as long as two versions are up. `-BatchWriters` (2) writers send nothing but batches of new keys, so
 that leaves go on dividing while the others wait for leaves on the silo just replaced.
 From the same moment the second tree is resharded to 2 shards and back to 4, over and over,
 while `-RefillWriters` (2) writers range-delete windows of its keys and write them again. A
@@ -251,7 +255,9 @@ After the last step the workload stops, and each of these prints
 | Check | Fails when |
 |-------|------------|
 | `trimmed-while-mixed` | No WAL floor moved during a period with two versions up. |
-| `splits-across-versions` | No split was seen with its new leaf on a newer silo and its donor, or its shard root, on the oldest version. `skippedSamples` counts the times the cluster did not answer the observer, which may have missed one then. |
+| `splits-across-versions` | No split was seen with its new leaf on a newer silo and its donor, or its shard root, on the oldest version. `seen` counts those of the workload; `skippedSamples` are the times the cluster did not answer, when one may have been missed. `probeSeen` counts those of `upgrade-divide`, and only when the same silos were up before and after. |
+| `split-during-replacement` | The adaptive split never answered that it was in progress while a silo was being stopped. |
+| `contents-divided` | An acknowledged key of `upgrade-divide` is missing, after everything below. |
 | `fence-takeover` | The sequence rolls back, and the oldest version never took over the range-delete fence from a newer silo that had a range open. |
 | `wrong-answers` | A call returned a wrong value, count or scan while the workload ran. v10.6.0 is known to answer some wrongly for a while: an acknowledged key as absent (#6951, #6975), a count or scan beside a leaf division (#6966), and a leaf's answers after its silo stopped (#6979). Those are counted beside it as `tolerated`, and fail it only with `-StrictReads`, which is for sequences whose every build has the fixes. |
 | `first-look` | A key read as soon as the workload stops has a wrong value. Keys that could not be read within four minutes are counted as `unread`, and do not fail it. |

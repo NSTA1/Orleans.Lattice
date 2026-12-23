@@ -21,6 +21,9 @@ static string[] List(string name) =>
 
 var stateConnection = Require("UPGRADE_STATE_CONN");
 var walConnection = Require("UPGRADE_WAL_CONN");
+// Separated by '|', because a connection string contains ';'.
+var extraWalConnections = (Environment.GetEnvironmentVariable("UPGRADE_WAL_EXTRA_CONNS") ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries);
+IWalStorageProvider? walAccounts = null;
 var library = typeof(ILattice).Assembly;
 Console.WriteLine($"[silo] name={Require("UPGRADE_SILO_NAME")} library={library.GetName().Version!.ToString(3)} informational={library.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion}");
 
@@ -55,6 +58,11 @@ builder.UseOrleans(silo =>
             o.TombstoneGracePeriod = TimeSpan.FromSeconds(tombstoneGraceSec);
         }
 
+        if (extraWalConnections.Length > 0)
+        {
+            o.WalStorageProvider = _ => walAccounts ?? throw new InvalidOperationException("The silo has not been built.");
+        }
+
         o.WalGcInterval = TimeSpan.FromSeconds(20);
         o.WalGcMinInterval = TimeSpan.FromSeconds(10);
         o.WalGcStartupDelay = TimeSpan.FromSeconds(5);
@@ -63,6 +71,12 @@ builder.UseOrleans(silo =>
 });
 
 var host = builder.Build();
+if (extraWalConnections.Length > 0)
+{
+    walAccounts = WalAccounts.Create(host.Services, [walConnection, .. extraWalConnections]);
+    Console.WriteLine($"[silo] walAccounts={extraWalConnections.Length + 1} remote={walAccounts.IsRemote} maxBatch={walAccounts.MaxAppendBatchEntries}");
+}
+
 await host.StartAsync();
 Console.WriteLine("[silo] ready");
 await host.WaitForShutdownAsync();
