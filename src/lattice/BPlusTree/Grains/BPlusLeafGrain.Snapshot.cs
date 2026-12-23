@@ -2043,7 +2043,8 @@ internal sealed partial class BPlusLeafGrain
                                     new ReadOnlySpan<LeafSnapshotRow>(buffer, start, runLength));
                                 stagedSegmentCount++;
                                 largestStagedFrameBytes = Math.Max(largestStagedFrameBytes, frame.LongLength);
-                                await snapshotGrain.StageSnapshotSegmentAsync(frame, runLength, cancellationToken);
+                                ThrowIfStagedRunRestarted(
+                                    await snapshotGrain.StageSnapshotSegmentAsync(frame, runLength, cancellationToken), stagedSegmentCount - 1);
 
                                 start = i;
                                 runLength = 0;
@@ -2058,7 +2059,8 @@ internal sealed partial class BPlusLeafGrain
                             new ReadOnlySpan<LeafSnapshotRow>(buffer, start, runLength));
                         stagedSegmentCount++;
                         largestStagedFrameBytes = Math.Max(largestStagedFrameBytes, tail.LongLength);
-                        await snapshotGrain.StageSnapshotSegmentAsync(tail, runLength, cancellationToken);
+                        ThrowIfStagedRunRestarted(
+                            await snapshotGrain.StageSnapshotSegmentAsync(tail, runLength, cancellationToken), stagedSegmentCount - 1);
                     }
                     else
                     {
@@ -2224,6 +2226,22 @@ internal sealed partial class BPlusLeafGrain
             // - not a spike, not a zero - and was indistinguishable from one
             // that had never attempted a capture.
             ObserveSnapshotCaptureAttempt(captureSucceeded, cancellationToken, captureStartedAt);
+        }
+    }
+
+    /// <summary>
+    /// Gives a staged capture up when the store stored a segment at another index than the one
+    /// this leaf sent (issue #7000). The store counts a run in memory only, so an activation that
+    /// replaced it part-way starts again at zero. A commit would then publish the rest of the
+    /// rows as the whole snapshot, under the full coverage, and retire the previous one.
+    /// </summary>
+    private void ThrowIfStagedRunRestarted(int storedAt, int sent)
+    {
+        if (storedAt != sent)
+        {
+            throw new InvalidOperationException(
+                $"The snapshot store of leaf '{context.GrainId}' stored segment {sent} of a capture at index {storedAt}: "
+                + "its activation was replaced part-way and no longer has the segments before it. The capture is given up; the next one starts again.");
         }
     }
 

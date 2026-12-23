@@ -99,14 +99,19 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// Builds a real <see cref="LeafSnapshotStorageGrain"/> wired to an
     /// in-memory segment store, and returns the segment map so a test can
-    /// inspect or corrupt individual segments.
+    /// inspect or corrupt individual segments. Given the parts of an earlier one, it
+    /// builds that grain's next activation.
     /// </summary>
     private static (LeafSnapshotStorageGrain Store,
                     Dictionary<string, FakeSegmentGrain> Segments,
                     FakePersistentState<LeafSnapshotBlob> State)
-        CreateSegmentingStore(long windowBytes = SegmentTestWindowBytes)
+        CreateSegmentingStore(
+            long windowBytes = SegmentTestWindowBytes,
+            Dictionary<string, FakeSegmentGrain>? segments = null,
+            FakePersistentState<LeafSnapshotBlob>? state = null,
+            IGrainContext? context = null)
     {
-        var segments = new Dictionary<string, FakeSegmentGrain>(StringComparer.Ordinal);
+        segments ??= new Dictionary<string, FakeSegmentGrain>(StringComparer.Ordinal);
 
         var factory = Substitute.For<IGrainFactory>();
         factory.GetGrain<ILeafSnapshotSegmentGrain>(Arg.Any<string>())
@@ -125,10 +130,13 @@ public partial class BPlusLeafGrainTests
         var monitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
         monitor.CurrentValue.Returns(new LatticeOptions { LeafSnapshotSegmentBytes = windowBytes });
 
-        var context = Substitute.For<IGrainContext>();
-        context.GrainId.Returns(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+        if (context is null)
+        {
+            context = Substitute.For<IGrainContext>();
+            context.GrainId.Returns(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+        }
 
-        var state = new FakePersistentState<LeafSnapshotBlob>();
+        state ??= new FakePersistentState<LeafSnapshotBlob>();
         var store = new LeafSnapshotStorageGrain(context, state, factory, monitor);
 
         return (store, segments, state);
