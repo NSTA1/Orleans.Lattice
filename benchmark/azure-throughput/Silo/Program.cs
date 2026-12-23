@@ -116,14 +116,15 @@
 //                           empty-tree fast-path and returns synchronously; (c) the
 //                           harness polls IsReshardCompleteAsync before opening the TCP
 //                           listener so writes never race a still-running migration.
-//   BENCH_PIPELINE_PHASE2   Set to 0 to disable AzureTableWalStorageOptions.
+//   BENCH_PIPELINE_PHASE2   Set to 1 to enable AzureTableWalStorageOptions.
 //                           PipelinePhaseTwoCommits, which overlaps phase 2 of batch N
 //                           with phase 0+1 of batch N+1 on the same shard. Halves the
 //                           steady-state request-path latency under WalMaxPendingBatches=1
 //                           and lets the PhaseTwoWorker's coalescing window actually
 //                           collapse multiple commits into one Azure Tables transaction.
 //                           Default inherits AzureTableWalStorageOptions
-//                           .DefaultPipelinePhaseTwoCommits (on).
+//                           .DefaultPipelinePhaseTwoCommits (off): on can lose
+//                           acknowledged writes (issue #7016).
 //   BENCH_WAL_PHASE2_COALESCING_WINDOW_MS
 //                           AzureTableWalStorageOptions.PhaseTwoCoalescingWindow in ms.
 //                           Default inherits AzureTableWalStorageOptions

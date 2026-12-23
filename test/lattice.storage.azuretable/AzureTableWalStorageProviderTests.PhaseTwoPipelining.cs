@@ -65,17 +65,12 @@ public class AzureTableWalStorageProviderPhaseTwoPipeliningTests
     }
 
     [Test]
-    public void PipelinePhaseTwoCommits_default_value_is_true()
+    public void PipelinePhaseTwoCommits_is_off_by_default()
     {
-        // The throughput campaign's measured Azure-Tables operating-
-        // point flip: pipelining halves the steady-state per-shard
-        // request-path latency by overlapping phase-2 of batch N with
-        // phase 0+1 of batch N+1. Hosts that require the pre-v6.0
-        // strict-serial-phase-2 shape (failure surfaces on the failing
-        // call instead of the next one) opt out explicitly.
+        // On, a confirmed append can be lost (issue #7016).
         var options = new AzureTableWalStorageOptions();
-        Assert.That(options.PipelinePhaseTwoCommits, Is.True);
-        Assert.That(AzureTableWalStorageOptions.DefaultPipelinePhaseTwoCommits, Is.True);
+        Assert.That(options.PipelinePhaseTwoCommits, Is.False);
+        Assert.That(AzureTableWalStorageOptions.DefaultPipelinePhaseTwoCommits, Is.False);
     }
 
     [Test]

@@ -108,7 +108,7 @@ authoritative list with per-scenario knobs is in
 | Read-write mix      | `read-write-mix-ordered`                     | Nominal 50:50 mix (see below), point reads in key order   |
 | Durable WAL         | `current-state-no-replication-azuretable`    | Same write topology with Azure Table WAL durable storage  |
 | Durable WAL         | `current-state-no-replication-azuretable-no-crow` | As above, with the WAL's phase-0 candidate row elided (`AzureTableWalStorageOptions.EliminateCandidateRowOnHotPath`) |
-| Durable WAL         | `current-state-no-replication-azuretable-pipelined` | As above, with pipelined phase-2 commits (`AzureTableWalStorageOptions.PipelinePhaseTwoCommits`) |
+| Durable WAL         | `current-state-no-replication-azuretable-pipelined` | As above, with pipelined phase-2 commits (`AzureTableWalStorageOptions.PipelinePhaseTwoCommits`), which can lose acknowledged writes; for measurement only |
 | Atomic writes       | `atomic-write`                               | Sustained `SetManyAtomicAsync` saga throughput            |
 | Atomic writes       | `atomic-write-replication`                   | Two-cluster bidirectional atomic-saga visibility          |
 | Replication         | `current-state-single-peer`                  | Current-state tree, single-peer replication               |

@@ -62,7 +62,25 @@ A normal append has three behavioural stages. The first two run concurrently, an
 2. **Write entries.** Entry payload rows are written in a single Azure Table transaction for that batch.
 3. **Complete in offset order.** Each commit writes the metadata of the completions pending at that moment in ascending offset order and raises the shard tail to the highest end offset committed so far; the tail never moves backward. Under load, multiple completions can be coalesced into one transaction, bounded by Azure Table transaction limits.
 
-`PipelinePhaseTwoCommits = true` lets a caller return after durable entry write and observation of the previous pending completion for the shard. It does not change ordering, recovery, or all-or-nothing durability; it changes which append observes a completion fault, and it introduces a bounded read visibility lag. `PipelinedPhaseTwoFaultHandler` exists so an idle shard can still report a completion fault for observability.
+By default an append returns only after its own completion is stored, so a confirmed append is in the log. `PipelinePhaseTwoCommits = true` lets a caller return after durable entry write and observation of the previous pending completion for the shard, while its own completion is still open. That is faster for a single append and can lose acknowledged writes; see [Acknowledged writes lost under pipelining](#acknowledged-writes-lost-under-pipelining-issue-7016). `PipelinedPhaseTwoFaultHandler` exists so an idle shard in that mode can still report a completion fault for observability.
+
+### Acknowledged writes lost under pipelining (issue #7016)
+
+With `PipelinePhaseTwoCommits = true` a batch is confirmed before its own completion lands. If the completion then does not land, the batch has entry rows but no commit metadata, so no reader returns it. Recovery rolls such a batch forward only when it starts directly above the stored tail. It is deleted, without an error to its caller, when:
+
+- its completion fails and the next append on the shard moves the tail past it;
+- a batch below it never stored its entry rows, because that write failed or because the silo stopped;
+- another silo has taken the shard over and committed past it.
+
+Any record can be lost this way: a single write, one key of an atomic batch, a range delete, or a saga's commit record. A leaf still serves the write from memory, so the loss shows only after the leaf opens again without a snapshot that holds it.
+
+#### Releases affected
+
+The option exists since 6.0.0 and was on by default from 6.0.1 up to and including 10.6.0. The loss is reproduced on 10.6.0; earlier releases confirm an append at the same point and have not been tested one by one. The in-memory and file WAL providers confirm an append only after it is written and are not affected.
+
+#### What to do
+
+Set `PipelinePhaseTwoCommits = false`. The stored format is the same in both modes and silos in different modes can share the storage, so a rolling restart is enough, on 10.6.0 too. A silo keeps the risk until it runs with `false`. A host that sets the option to `true` itself keeps it after an upgrade; the provider then logs a warning at start. Writes already lost are not in the log and cannot be recovered from it.
 
 ### Read visibility lag under pipelining
 
@@ -70,7 +88,7 @@ The read path is derived from the commit metadata written in stage 3, so a batch
 
 The reported highest offset does **not** share that lag. `GetHighestOffsetAsync` folds the contiguous run of already-durable batches the shard's live completion worker has accepted over the stored tail, so an offset returned by a completed append is never reported back as though it did not exist. The fold walks upward from the stored tail and stops at the first gap, which is exactly the run reconciliation would roll forward, so it can never claim a batch whose lower neighbour is still in flight. It degrades to the stored tail alone when this provider instance has no live worker for the shard - a fresh activation or another silo. With `PipelinePhaseTwoCommits = false` the worker is still live, but every append waits for its own completion, so the fold can add only batches whose appends have not yet returned. The stored tail keeps its former meaning everywhere else, including on the reconciliation path.
 
-Nothing is lost. The entries are durable before the append returns, and reconciliation rolls the batch forward if the process restarts first. WAL consumers poll, and the core WAL grain tracks its next offset in memory rather than re-reading the tail, so the read lag is invisible on the canonical replication path.
+WAL consumers poll, and the core WAL grain tracks its next offset in memory rather than re-reading the tail, so the read lag is invisible on the canonical replication path.
 
 A caller that genuinely needs read-after-write - a controlled hand-off, an operator consistency probe, or a test - awaits the provider's phase-two flush barrier, which drains the completions outstanding at the moment of the call and then rethrows any that failed. Prefer that barrier over sleeping or polling for an expected count.
 
@@ -135,7 +153,7 @@ Every read clamps to the trim watermark the provider instance has cached, so a c
 
 #### Releases affected
 
-Every `Orleans.Lattice.Storage.AzureTable` release from 10.0.0 to 10.2.0 with pipelined phase-2 commits, the default. On a silo that cached such a watermark, reads skipped the batch until the silo restarted or the WAL partition moved: a view stalled on the partition, and once a later entry landed, view subscribers and the replication shipper read past the range, so views missed those writes and peers never received them. A leaf that replayed the range on reactivation could lose acknowledged writes its snapshot did not hold. 10.3.0 is the first release with the fix, and the upgrade's restart clears any cached value.
+Every `Orleans.Lattice.Storage.AzureTable` release from 10.0.0 to 10.2.0 with pipelined phase-2 commits, the default at the time. On a silo that cached such a watermark, reads skipped the batch until the silo restarted or the WAL partition moved: a view stalled on the partition, and once a later entry landed, view subscribers and the replication shipper read past the range, so views missed those writes and peers never received them. A leaf that replayed the range on reactivation could lose acknowledged writes its snapshot did not hold. 10.3.0 is the first release with the fix, and the upgrade's restart clears any cached value.
 
 #### Remediation after upgrading
 

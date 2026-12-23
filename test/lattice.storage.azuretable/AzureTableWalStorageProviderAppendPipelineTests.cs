@@ -138,11 +138,17 @@ public class AzureTableWalStorageProviderAppendPipelineTests
         // manifest insert, rather than the row never having been written.
         var (provider, table) = CreateProvider(o => o.EliminateCandidateRowOnHotPath = false);
         await using var _ = provider;
+        var stampedAtCommit = 0;
+        table.BeforeTransaction = actions =>
+        {
+            if (actions.Any(a => a.Entity.RowKey == AzureTableWalStorageProvider.TailRowKey))
+            {
+                stampedAtCommit = CandidateRows(table).Count;
+            }
+        };
 
         await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None);
-        Assert.That(CandidateRows(table), Is.Not.Empty, "phase 0 should stamp a candidate row");
-
-        await provider.FlushPhaseTwoAsync(CancellationToken.None);
+        Assert.That(stampedAtCommit, Is.EqualTo(1), "phase 0 should stamp a candidate row");
         Assert.That(CandidateRows(table), Is.Empty, "phase 2 should delete the candidate row");
     }
 

@@ -52,21 +52,13 @@ namespace Orleans.Lattice.Storage.AzureTable;
 /// into a single phase-2 transaction. The strict-offset drain order
 /// makes TAIL unconditionally monotonic regardless of phase-1
 /// completion order, and the coalescing collapses N round-trips into
-/// one under burst load. The v6.0.1 default
+/// one under burst load. <see cref="AppendBatchAsync"/> awaits its own
+/// phase-2 commit before it returns, so a confirmed batch is in the
+/// log. With
 /// <see cref="AzureTableWalStorageOptions.PipelinePhaseTwoCommits"/>
-/// = <see langword="true"/> makes <see cref="AppendBatchAsync"/>
-/// await the <i>previous</i> append's phase-2 task on the same
-/// shard before returning - phase 2 of batch N runs in parallel with
-/// phase 0+1 of batch N+1, halving the steady-state request-path
-/// latency while preserving every durability and ordering invariant
-/// the synchronous mode enforces (sticky failure still surfaces, just
-/// on the next call; reconciliation still rolls forward any
-/// phase-1-durable batch after a crash). Set the option to
-/// <see langword="false"/> to restore the pre-v6.0.1 synchronous
-/// shape where each <see cref="AppendBatchAsync"/> awaits its own
-/// phase-2 commit (the rare host that needs failure-on-the-failing-
-/// call semantics, or that runs against a single-writer backend
-/// where overlapping writes contend rather than overlap).
+/// on, it awaits the <i>previous</i> append's phase-2 task instead,
+/// and a batch confirmed that way can be lost when its own commit does
+/// not land (issue #7016).
 /// </para>
 /// <para>
 /// <b>Capacity.</b> Azure Tables caps a single transaction at 100
@@ -268,8 +260,8 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// time keeps the Phase A provider hot path allocation-free. The
     /// tag is emitted on <see cref="LatticeMetrics.ProviderCommitDuration"/>
     /// and <see cref="LatticeMetrics.ProviderRetryExhausted"/> so the
-    /// attribution sweep can pivot between synchronous and pipelined
-    /// (default) phase-2 modes in a single dashboard query.
+    /// attribution sweep can pivot between synchronous (default) and
+    /// pipelined phase-2 modes in a single dashboard query.
     /// </summary>
     private readonly KeyValuePair<string, object?> _pipelinePhaseTwoTag;
 
@@ -1607,18 +1599,18 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// on per the configured durability mode.
     /// <para>
     /// <b>Synchronous mode (<see cref="AzureTableWalStorageOptions.PipelinePhaseTwoCommits"/>
-    /// is <see langword="false"/>).</b> Awaits the new batch's own
+    /// is <see langword="false"/>, the default).</b> Awaits the new batch's own
     /// phase-2 task, so a post-append <see cref="ReadAsync"/> and
     /// <see cref="GetHighestOffsetAsync"/> observe the new batch.
     /// </para>
     /// <para>
-    /// <b>Pipelined mode (option <see langword="true"/>, the
-    /// default).</b>
+    /// <b>Pipelined mode (option <see langword="true"/>).</b>
     /// Atomically swaps the new batch's phase-2 task into the
     /// per-shard slot and awaits whatever the slot held before.
     /// That previous task is the previous append's phase-2 commit
     /// on the same shard; once it lands, the current call returns,
-    /// even though the current batch's phase-2 is still in flight.
+    /// even though the current batch's phase-2 is still in flight and
+    /// can still fail, which loses the confirmed batch (issue #7016).
     /// A failed phase-2 surfaces on the next
     /// <see cref="AppendBatchAsync"/> on the same shard (the worker's
     /// sticky-failure semantics still hold because <c>WalShardGrain</c>
@@ -1809,7 +1801,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// <para>
     /// <b>Why this exists.</b> With
     /// <see cref="AzureTableWalStorageOptions.PipelinePhaseTwoCommits"/>
-    /// enabled (the default), <see cref="AppendBatchAsync"/> returns
+    /// enabled, <see cref="AppendBatchAsync"/> returns
     /// once the batch's phase 0+1 rows are durable and the
     /// <i>previous</i> batch's phase-2 commit has landed, so the
     /// returning batch's own manifest row and <c>TAIL</c> upsert may
@@ -1910,7 +1902,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// <inheritdoc />
     /// <remarks>
     /// With <see cref="AzureTableWalStorageOptions.PipelinePhaseTwoCommits"/>
-    /// (the default) an append returns before its own phase-2 manifest commit,
+    /// an append returns before its own phase-2 manifest commit,
     /// and <see cref="ReadAsync"/> / <see cref="ReadEncodedAsync"/> stream only
     /// batches the manifest records. This waits for the shard's phase-2 commits
     /// accepted before the call to settle, then for the shard's most recent
@@ -2287,7 +2279,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// <para>
     /// Under
     /// <see cref="AzureTableWalStorageOptions.PipelinePhaseTwoCommits"/>
-    /// (on by default) an append returns once its own phase 1 has
+    /// an append returns once its own phase 1 has
     /// committed and only the <i>predecessor's</i> phase 2 has
     /// landed, so <c>TAIL</c> alone lags by one batch per shard. The
     /// entries are nonetheless durable - phase 1 wrote their entry rows

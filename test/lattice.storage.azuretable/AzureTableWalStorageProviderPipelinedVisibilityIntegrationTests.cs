@@ -13,7 +13,7 @@ namespace Orleans.Lattice.Storage.AzureTable.Tests;
 /// <see cref="AzureTableWalStorageProvider.FlushPhaseTwoAsync"/>
 /// barrier that closes it (issue #2509).
 /// <para>
-/// <b>What went wrong.</b> With the shipping default
+/// <b>What went wrong.</b> With the default of that time,
 /// <see cref="AzureTableWalStorageOptions.PipelinePhaseTwoCommits"/>
 /// = <see langword="true"/>, <c>AppendBatchAsync</c> returns once the
 /// batch's phase 0+1 rows are durable and the <i>previous</i> batch's

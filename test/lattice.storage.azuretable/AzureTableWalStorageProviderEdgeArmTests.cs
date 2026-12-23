@@ -87,9 +87,7 @@ public class AzureTableWalStorageProviderEdgeArmTests
     public async Task Append_commits_and_reads_back_with_phase_two_pipelining_disabled()
     {
         // With pipelining off, an append awaits its own phase-2 commit instead
-        // of chaining onto the previous one. The observable outcome must be
-        // identical to the pipelined default, which is what makes the knob an
-        // operating-point choice rather than a behaviour change.
+        // of chaining onto the previous one.
         var table = new InMemoryWalTable();
         var provider = CreateProvider(table, o => o.PipelinePhaseTwoCommits = false);
         await using var _ = provider;

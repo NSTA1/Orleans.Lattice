@@ -41,6 +41,7 @@ public class AzureTableWalStorageProviderPipelinedCommitTests
                 ServiceClient = table.BuildServiceClient(),
                 TableName = "Tpipelined",
                 Compression = LatticeCompression.None,
+                PipelinePhaseTwoCommits = true,
             }),
             _serializer,
             saturationSignal: null,

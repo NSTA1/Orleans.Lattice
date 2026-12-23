@@ -59,6 +59,8 @@ public sealed class AzureTableWalMoveIntegrationTests
                     ConnectionString = AzuriteConnectionString,
                     TableName = Providers.TableName,
                     Compression = LatticeCompression.None,
+                    // The mode in which an append returns before its batch is readable (issue #5470).
+                    PipelinePhaseTwoCommits = true,
                 }),
                 sp.GetRequiredService<Serializer<WalRecord>>()));
             siloBuilder.UseInMemoryReminderService();

@@ -75,7 +75,7 @@ siloBuilder.AddAzureTableWalStorage(o =>
 
 | Option | Type | Default |
 |---|---|---|
-| [`PipelinePhaseTwoCommits`](#pipelinephasetwocommits) | `bool` | `true` |
+| [`PipelinePhaseTwoCommits`](#pipelinephasetwocommits) | `bool` | `false` |
 | [`EliminateCandidateRowOnHotPath`](#eliminatecandidaterowonhotpath) | `bool` | `true` |
 | [`PipelinedPhaseTwoFaultHandler`](#pipelinedphasetwofaulthandler) | `Action<Exception>?` | `null` |
 | [`PhaseTwoCoalescingWindow`](#phasetwocoalescingwindow) | `TimeSpan` | 5 ms |
@@ -178,9 +178,15 @@ siloBuilder.AddAzureTableWalStorage(o =>
 
 ### `PipelinePhaseTwoCommits`
 
-When `true`, the provider can return from an append after the durable entry write and after observing the previous pending completion for the same shard. Each completion commit still writes its pending batches in ascending offset order, and failures remain sticky to a later append or the configured fault handler. Set to `false` when you want every append to wait for its own completion before returning.
+When `false`, the default, an append returns only after its own completion is stored, so a confirmed append is in the log. A failed completion surfaces on the append it belongs to.
 
-Because the read path is derived from commit metadata, this option introduces a bounded read visibility lag: the trailing batch on a shard is durable when the append returns but is not readable until its completion lands, so a read can omit it. The reported highest offset does not lag - `GetHighestOffsetAsync` folds the already-durable batches the shard's completion worker has accepted over the stored tail, so it never reports an offset lower than one a completed append returned. Callers that need read-after-write should await the provider's phase-two flush barrier rather than sleeping or polling; see [Architecture](architecture.md#read-visibility-lag-under-pipelining). Set the option to `false` if you would rather pay the latency on every append than take a barrier where you need one.
+> **Warning:** `true` can lose acknowledged writes. An append then returns while its own completion is still open, and when that completion does not land, the batch can be deleted by recovery without an error to its caller. See [Acknowledged writes lost under pipelining](architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016). The provider logs a warning at start while the option is on.
+
+The default costs a single append the wait for its completion, including `PhaseTwoCoalescingWindow`. Under load the shard commits all waiting batches in one transaction, so appends in flight together share that cost.
+
+With `true` there is also a bounded read visibility lag: the trailing batch on a shard is not readable until its completion lands. The reported highest offset does not lag. Callers that need read-after-write in that mode await the provider's phase-two flush barrier; see [Architecture](architecture.md#read-visibility-lag-under-pipelining).
+
+The option can be changed with a rolling restart: the stored format is the same, and silos in different modes can share the storage.
 
 ### `EliminateCandidateRowOnHotPath`
 
