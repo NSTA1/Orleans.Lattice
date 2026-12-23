@@ -8,7 +8,7 @@ namespace Orleans.Lattice.BPlusTree;
 /// </summary>
 [GenerateSerializer]
 [Alias(TypeAliases.KeysPage)]
-internal sealed record KeysPage : IScanPage
+internal sealed record KeysPage
 {
     /// <summary>The keys in this page, in sorted order.</summary>
     [Id(0)] public required List<string> Keys { get; init; }
@@ -52,13 +52,4 @@ internal sealed record KeysPage : IScanPage
     /// </para>
     /// </summary>
     [Id(3)] public string? ResumeFromKey { get; init; }
-
-    /// <summary>
-    /// A number that stays the same while the shard keeps every slot it kept before, or
-    /// <see langword="null"/> when it is about to give slots away, has been retired, or runs a build
-    /// that does not know the field. A scan reads the shard map once for a number and then knows,
-    /// for every later page with the same number, that a key missing from the page is missing from
-    /// the tree, whatever another shard returns for it (issue #6991). See <see cref="StrayRowFilter"/>.
-    /// </summary>
-    [Id(4)] public long? KeptSlotsVersion { get; set; }
 }

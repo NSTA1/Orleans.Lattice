@@ -78,8 +78,8 @@ reproduction stays as a standing regression check:
   `FallbackKeys`. A fold's reconciliation covers every live
   row of the moving slots on the survivor, not only sealed ones: `Reconciled`. A
   swap that runs again covers only sealed ones, because clients may write to the
-  survivor by then: `SwapAgain`. A scan leaves out a row whose shard does not own
-  it: `ScanFinds`.
+  survivor by then: `SwapAgain`. The module's scan leaves out a row whose shard
+  does not own it: `ScanFinds`. Production's does not (see the deliberate gaps).
   `NoStrayRowsFoldWholeBatchToNonOwner`, `NoKeyLostFoldCleansOnlySealedRows`,
   `ScanShowsNoOldValueFoldScanTakesEveryRow` and
   `ScanShowsNoOldValueFoldBatchLeavesStrays` reproduce production before the fix.
@@ -142,7 +142,7 @@ reproduction stays as a standing regression check:
 | `NoResurrection` | No read through any map returns a version older than one acknowledged, including a deleted key. | Yes: `ShardConsolidationIntegrationTests.A_key_deleted_after_a_split_stays_deleted_when_the_slot_folds_back` and `ShardConsolidationIntegrationTests.Tombstones_and_expiring_entries_survive_a_fold`. |
 | `AtomicOnOwner` | A fresh reader sees a saga's batch on both keys or on neither across a fold. | Yes: `ShardConsolidationIntegrationTests.A_saga_prepared_on_the_donor_before_a_fold_opens_stays_atomically_visible_after_the_swap` and `ShardConsolidationIntegrationTests.A_saga_prepared_on_the_donor_after_a_fold_opens_stays_atomically_visible_after_the_swap`. |
 | `OwnerMonotonic` | A fresh reader's value for a key never moves backwards across a fold. | Yes: `ShardConsolidationIntegrationTests.A_concurrent_reader_observes_no_missing_key_at_any_instant_of_a_fold`. |
-| `ScanShowsNoOldValue` | A scan shows no value older than one acknowledged, and no deleted key, whatever other shards hold. | Yes: `AtomicWriteBackstopOriginalStampIntegrationTests.A_scan_leaves_out_a_row_on_a_shard_that_does_not_own_it`. |
+| `ScanShowsNoOldValue` | A scan shows no value older than one acknowledged, and no deleted key, whatever other shards hold. | Yes: `AtomicWriteBackstopOriginalStampIntegrationTests.An_atomic_batch_on_a_split_source_leaves_no_row_on_the_shard_it_split_off`, for rows this build could leave; those an older build left are a deliberate gap. |
 | `NoStrayRows` | A batch, a split and a fold leave no live row in view on a shard that neither owns its key nor is being given it. | Yes: `AtomicWriteBackstopOriginalStampIntegrationTests.An_atomic_batch_on_a_split_source_leaves_no_row_on_the_shard_it_split_off`. |
 | `MigrationCompletes` | A split or fold that opened its window finishes. | Yes: `TreeShardConsolidationGrainTests.RunConsolidationPass_drives_a_fold_from_start_to_completion` and `ShardConsolidationIntegrationTests.Repeated_consolidation_folds_an_over_split_tree_back_down`. |
 | `SagaCompletes` | A saga that started completes. | Yes: `CompensationContinuousReaderTests.Successful_saga_broadcasts_TxCommit_to_every_touched_shard`. |
@@ -219,8 +219,9 @@ under-approximations are stated so that they are not mistaken for coverage:
   `TreeShardConsolidationGrain.TreeMarksCommittedCopies`.
 - **Older builds.** A source shard on a build that predates #6991 does not report
   what it has given away, so the whole batch is sent as before and rows can be
-  left behind. They are the module's `StrayV`: hidden from scans, and removed by
-  the next fold.
+  left behind. They are the module's `StrayV`, and the next fold removes them. The
+  module hides them from scans. Production does not, because the check slowed every
+  scan: until that fold, a scan shows such a row once its key is deleted on the owner.
   Production symbols: `ShardRootGrain.GetSplitForwardSlotsAsync`.
 - **A sealed survivor refuses a prepare in the window.** A saga's prepare of a
   folding slot, forwarded to a survivor that still holds the slot sealed, or

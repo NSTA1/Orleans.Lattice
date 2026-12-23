@@ -39,37 +39,4 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         await router.DeleteAsync(written);
         await AssertDeletedAsync(router, written, "after a later delete");
     }
-
-    /// <summary>
-    /// A batch of an older build did leave such rows. A scan returns a key only if its owner has it,
-    /// with the owner's value.
-    /// </summary>
-    [Test]
-    public async Task A_scan_leaves_out_a_row_on_a_shard_that_does_not_own_it([Values] bool reverse)
-    {
-        var (tree, router, _) = await CreateTreeAsync("scan-stray", shardCount: 2);
-        for (var i = 0; i < KeyCount; i++)
-            await router.SetAsync(Key(i), Encoding.UTF8.GetBytes("own"));
-        var map = (await router.GetRoutingAsync(forceRefresh: true)).Map;
-        var keys = Enumerable.Range(0, KeyCount).Select(Key).ToArray();
-        foreach (var shard in new[] { 0, 1 })
-        {
-            await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{tree}/{shard}").AppendTxTerminalAsync(
-                Guid.NewGuid(), committed: true, keys.Where(k => map.Resolve(k) != shard).ToDictionary(k => k, _ => Encoding.UTF8.GetBytes("stray")));
-        }
-
-        var deleted = keys.Where((_, i) => i % 3 == 0).ToArray();
-        foreach (var key in deleted)
-            await router.DeleteAsync(key);
-
-        var scannedKeys = new List<string>();
-        await foreach (var key in router.ScanKeysAsync(reverse: reverse)) scannedKeys.Add(key);
-        var scannedEntries = new List<(string, string)>();
-        await foreach (var entry in router.ScanEntriesAsync(reverse: reverse)) scannedEntries.Add((entry.Key, Encoding.UTF8.GetString(entry.Value)));
-
-        var expected = keys.Except(deleted).ToArray();
-        if (reverse) Array.Reverse(expected);
-        Assert.That(scannedKeys, Is.EqualTo(expected));
-        Assert.That(scannedEntries, Is.EqualTo(expected.Select(k => (k, "own"))));
-    }
 }

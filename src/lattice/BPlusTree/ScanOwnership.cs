@@ -16,11 +16,10 @@ namespace Orleans.Lattice.BPlusTree;
 /// </para>
 /// <para>
 /// Every cursor holding a row for a key is tied at the top of the merge when the key
-/// is reached, so the scan takes the owner's row from among them. A key that only a
-/// non-owner holds is <see cref="StrayRowFilter"/>'s to judge: a consolidation's
-/// survivor holds a retired donor's keys before a scan opened under the older map has
-/// learned the donor is gone, and dropping them would yield those keys later and out
-/// of order.
+/// is reached, so the scan takes the owner's row from among them. It never drops a
+/// key that only a non-owner holds: a consolidation's survivor holds a retired
+/// donor's keys before a scan opened under the older map has learned the donor is
+/// gone, and dropping them would yield those keys later and out of order.
 /// </para>
 /// </summary>
 internal static class ScanOwnership

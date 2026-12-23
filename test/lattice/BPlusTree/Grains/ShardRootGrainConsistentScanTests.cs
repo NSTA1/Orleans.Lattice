@@ -15,7 +15,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// methods.
 /// </summary>
 [TestFixture]
-public partial class ShardRootGrainConsistentScanTests
+public class ShardRootGrainConsistentScanTests
 {
     private const string TreeId = "scan-tree";
     private const string ShardKey = TreeId + "/0";

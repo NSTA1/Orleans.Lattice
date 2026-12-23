@@ -136,7 +136,6 @@ internal sealed partial class ShardRootGrain
         Array.Sort(sorted);
 
         NoteStructuralRoutingChange(); // #5876
-        _sealingForMigration = false;
         state.State.SplitInProgress = new ShardSplitInProgress
         {
             Phase = ShardSplitPhase.BeginShadowWrite,
@@ -154,7 +153,6 @@ internal sealed partial class ShardRootGrain
     /// <inheritdoc />
     public async Task SealMovedSlotsAndEnterRejectAsync(int[] sortedMovedSlots, int virtualShardCount)
     {
-        _sealingForMigration = true;
         await MarkLeavesMovedAwayAsync(sortedMovedSlots, virtualShardCount);
         await EnterRejectPhaseAsync();
     }
@@ -198,7 +196,6 @@ internal sealed partial class ShardRootGrain
         await OpenMigrationHandOffAsync(sip);
         await CloseMigrationHandOffAsync(sip);
 
-        NoteKeptSlotsChanged();
         var moved = state.State.MovedAwaySlots;
         foreach (var slot in sip.MovedSlots)
         {
