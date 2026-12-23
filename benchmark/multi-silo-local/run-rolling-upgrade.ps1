@@ -298,7 +298,7 @@ finally {
 	foreach ($name in @(docker ps -a --filter "label=$label" --format '{{.Names}}' | Where-Object { $_ -notmatch '-(azurite|crash|stopped)-|-s\d+-g\d+$' })) {
 		docker logs $name *> (Join-Path $outDir "$($name.Substring($run.Length + 1)).log")
 	}
-	foreach ($file in 'wal.tsv', 'leaves.tsv', 'writes.tsv') { docker cp "$run-oracle`:/tmp/$file" (Join-Path $outDir $file) *> $null }
+	foreach ($file in 'wal.tsv', 'wal-second.tsv', 'leaves.tsv', 'writes.tsv', 'oracle-model.json') { docker cp "$run-oracle`:/tmp/$file" (Join-Path $outDir $file) *> $null }
 	if ($Restarts -gt 0 -and $null -ne $exit) {
 		$copyArgs = @{ Run = $run; ImageTag = $steps[-1].Tag; SiloCount = $SiloCount; OutRoot = $OutRoot }
 		& (Join-Path $PSScriptRoot 'verify-upgrade-copy.ps1') @copyArgs -Copy crash
