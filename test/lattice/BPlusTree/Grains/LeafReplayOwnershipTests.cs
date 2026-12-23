@@ -18,6 +18,13 @@ public sealed class LeafReplayOwnershipTests
 
     private static readonly ShardMap Map = ShardMap.CreateDefault(64, 4);
 
+    /// <summary><see cref="Map"/> while shard 0 folds into the leaf's shard, and shard 3 into another.</summary>
+    private static readonly ShardMap Folding = new()
+    {
+        Slots = Map.Slots,
+        FoldNotes = [new(DonorShardIndex: 0, SurvivorShardIndex: LeafShard), new(DonorShardIndex: 3, SurvivorShardIndex: 2)],
+    };
+
     private static readonly string[] Keys =
         ["a", "m", "m-owned", "mz", "n", "z", "\u00FCber", .. Enumerable.Range(0, 48).Select(i => $"k{i:D3}")];
 
@@ -42,6 +49,7 @@ public sealed class LeafReplayOwnershipTests
             {
                 yield return (State(shard, low, high), null);
                 yield return (State(shard, low, high), Map);
+                yield return (State(shard, low, high), Folding);
             }
         }
     }
@@ -81,6 +89,30 @@ public sealed class LeafReplayOwnershipTests
         });
 
         Assert.That(checkedRecords, Is.GreaterThan(1000));
+    }
+
+    [Test]
+    public void A_fold_in_its_last_copy_adds_the_records_logged_for_the_survivor_and_no_others()
+    {
+        var before = LeafReplayOwnership.Capture(State(LeafShard, null, null), Map);
+        var during = LeafReplayOwnership.Capture(State(LeafShard, null, null), Folding);
+        var added = new HashSet<(int Owner, int LoggedFor)>();
+        foreach (var kind in new[] { MutationKind.Set, MutationKind.Delete, MutationKind.Tombstone })
+        {
+            foreach (var key in Keys)
+            {
+                for (var stamp = 0; stamp < 4; stamp++)
+                {
+                    var mutation = new LatticeMutation { TreeId = "t", Kind = kind, Key = key, ShardIndex = stamp };
+                    if (during.ShouldApply(mutation) != before.ShouldApply(mutation))
+                    {
+                        added.Add((Map.Resolve(key), stamp));
+                    }
+                }
+            }
+        }
+
+        Assert.That(added, Is.EquivalentTo(new[] { (0, LeafShard) }));
     }
 
     [Test]

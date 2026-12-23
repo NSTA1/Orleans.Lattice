@@ -431,6 +431,24 @@ internal interface ILatticeRegistry : IGrainWithStringKey
         string treeId, int[] slots, int targetShardIndex, ShardMap fallbackMap, string boundPhysicalTreeId);
 
     /// <summary>
+    /// Notes on <paramref name="treeId"/>'s shard map that the fold of
+    /// <paramref name="donorShardIndex"/> into <paramref name="survivorShardIndex"/> has started
+    /// its last copy, or removes the donor's note when <paramref name="survivorShardIndex"/> is
+    /// <see langword="null"/> (issue #6978). A leaf of the survivor that replays its log reads the
+    /// note with the map and keeps the rows the fold has copied to it.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="treeId"/> is the tree the leaves belong to: the physical copy, for a tree
+    /// that was resized. A donor has at most one note, and the reassignment that takes its slots
+    /// removes it in the same write. Does nothing when the tree has no map of its own, because
+    /// its leaves then go by the shard each record was logged for.
+    /// </remarks>
+    /// <param name="treeId">The physical tree whose shards the fold moves rows between.</param>
+    /// <param name="donorShardIndex">The shard being folded away.</param>
+    /// <param name="survivorShardIndex">The shard that takes its slots, or <see langword="null"/> to remove the note.</param>
+    Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex);
+
+    /// <summary>
     /// Atomically allocates a fresh physical shard index for an adaptive split
     ///. Returns <c>max(currentMaxFromMap, persisted) + 1</c> and
     /// persists the new high-water mark so concurrent split coordinators each

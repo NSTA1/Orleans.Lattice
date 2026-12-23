@@ -866,6 +866,11 @@ internal sealed class TreeShardConsolidationGrain(
         // Before the freeze, so waiting for a running compaction batch delays no write.
         await HoldSurvivorCompactionAsync();
 
+        // Before the last copy, so that a survivor's leaf which restarts after it keeps what was
+        // copied (issue #6978); the map change below removes the note in the same write. Before
+        // the freeze, so that a registry fault here costs no availability.
+        await NoteFoldAsync(state.State.SurvivorShardIndex);
+
         // Seal the donor's leaves first so no read crosses the freeze
         // observing an unsealed leaf under a frozen shard.
         await donor.SealMovedSlotsAndEnterRejectAsync(slots, vsc);
@@ -1427,7 +1432,28 @@ internal sealed class TreeShardConsolidationGrain(
             "Consolidation {OperationId} of shard {Donor} into shard {Survivor} on tree {TreeId} abandoned in phase {Phase}: the tree no longer resolves to physical tree {PhysicalTreeId}, whose shards the fold migrated.",
             state.State.OperationId, state.State.DonorShardIndex, state.State.SurvivorShardIndex, TreeId,
             state.State.Phase, physicalTreeId);
+
+        // Before the state write: a crash between the two repeats both.
+        await NoteFoldAsync(survivorShardIndex: null);
         await AbandonUnreportedAsync(donorFrozen);
+    }
+
+    /// <summary>
+    /// Notes on the physical tree's shard map that this fold has started its last copy, or removes
+    /// that note (issue #6978). See <see cref="ILatticeRegistry.NoteFoldAsync"/>. A registry on an
+    /// earlier build does not know the call; the fold then goes on without the note, as it did on
+    /// that build.
+    /// </summary>
+    private async Task NoteFoldAsync(int? survivorShardIndex)
+    {
+        try
+        {
+            await grainFactory.GetLatticeRegistry().NoteFoldAsync(
+                await GetPhysicalTreeIdAsync(), state.State.DonorShardIndex, survivorShardIndex);
+        }
+        catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+        {
+        }
     }
 
     /// <summary>

@@ -180,6 +180,7 @@ internal static class TypeAliases
     internal const string ShardConsolidationPhase = "ol.cnp";
     internal const string ShardConsolidationProgress = "ol.cnr";
     internal const string ShardConsolidationPlan = "ol.cnl";
+    internal const string ShardFoldNote = "ol.cnf";
 
     // Automatic over-split healing (the orchestrator that drives consolidation).
     internal const string ShardHealingOrchestratorState = "ol.hls";
