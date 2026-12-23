@@ -1,0 +1,18 @@
+# Pairs with TypeOK. The type invariant rejects a state outside the declared domains.
+MODULE: OldOpenUnknownStage
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: an older fence's delete enters a stage the protocol does not have
+PERTURBS: OldOpen
+BOUNDS: Grows = FALSE, MaxTakeovers = 1, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+    /\ ishard' = [ishard EXCEPT ![d] = map]
+    /\ dst' = [dst EXCEPT ![d] = "asked"]
+
+--- REPLACE
+    /\ ishard' = [ishard EXCEPT ![d] = map]
+    \* MUTATION: an unknown stage
+    /\ dst' = [dst EXCEPT ![d] = "queued"]
+
+--- END

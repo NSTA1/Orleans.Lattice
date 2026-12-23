@@ -222,6 +222,10 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   re-claims the initiator's generation and records the allocator head - with another
   shard's range-delete walk, a WAL shard restart and a hand-off in flight across the
   fence gate's opening. It is the second module promoted from that draft;
+- `WalRangeDeleteWindow.tla`, the token that a burst of range deletes shares (#6941): the
+  same bound as `WalHandOffFence`, over the shard's marker and the fence's own row read one
+  after the other, with a shard that joins meanwhile and a fence taken over by an older
+  build;
 - `WalRoutingFloor.tla`, the routing floor of the same advance: a tree's purge
   raising every shard root's routing floor before it retires their rows, the floor
   checked where a generation is claimed, a straddling write's seam retry that never

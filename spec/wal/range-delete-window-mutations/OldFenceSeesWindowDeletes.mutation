@@ -1,0 +1,16 @@
+# Pairs with HandOffBound. An older fence can then close the window's token and still answer that the delete is open, so its rejected walk goes on under a generation above the closed heads.
+MODULE: OldFenceSeesWindowDeletes
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a delete under the window is also recorded as an ordinary intent
+PERTURBS: RecordDelete
+BOUNDS: Grows = FALSE, MaxTakeovers = 1, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+        /\ int' = [int EXCEPT ![w] = "open"]
+
+--- REPLACE
+        \* MUTATION: the delete is an ordinary intent as well
+        /\ int' = [int EXCEPT ![w] = "open", ![d] = "open"]
+
+--- END

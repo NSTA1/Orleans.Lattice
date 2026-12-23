@@ -1,0 +1,16 @@
+# Pairs with HandOffBound. A shard that already took the window's closes records its token closed and never opens it again, so the delete holds nothing there.
+MODULE: DeleteJoinsClosingWindow
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a delete is recorded under a window that has begun to close
+PERTURBS: RecordDelete
+
+--- FIND
+    /\ dst[d] = "idle"
+    /\ ~wend
+
+--- REPLACE
+    /\ dst[d] = "idle"
+    \* MUTATION: a closing window still takes deletes
+
+--- END

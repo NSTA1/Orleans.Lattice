@@ -1,0 +1,39 @@
+# Pairs with ViewReadHonest. That read may miss a delete whose record the request must already account for, so only a read that has not started may be shared.
+MODULE: ReadJoinsStartedFenceRead
+TARGET: ViewReadHonest
+CLASS: Invariant
+SUMMARY: a view request joins a read of the fence's row that started before it
+PERTURBS: ReadShardRow, ReadFenceRow
+
+--- FIND
+    /\ rst' = "shard"
+    /\ rd' = [s |-> s, r |-> r, upTo |-> next, wins |-> tok[s] \cap Wins,
+              held |-> \E t \in tok[s] \ Wins : Rng(t) = r, head |-> shead[s][r]]
+
+--- REPLACE
+    /\ rst' = "shard"
+    \* MUTATION: this step is the shared read of the fence's row; wins are the tokens it lets the leaf past
+    /\ rd' = [s |-> s, r |-> r, upTo |-> 0,
+              wins |-> IF win # NoWin /\ ~\E d \in wdel : Rng(d) = r THEN {win} ELSE {},
+              held |-> FALSE, head |-> whead[r]]
+
+--- END
+
+--- FIND
+    /\ LET held == rd.held \/ \E t \in rd.wins : TokenHolds(t, rd.r)
+           head == Max2(rd.head, IF win \in rd.wins THEN whead[rd.r] ELSE 0)
+
+--- REPLACE
+    \* MUTATION: the request arrives here, reads the shard's row and uses that earlier read
+    /\ LET held == \E t \in tok[rd.s] : IF t \in Wins THEN t \notin rd.wins ELSE Rng(t) = rd.r
+           head == Max2(shead[rd.s][rd.r], rd.head)
+
+--- END
+
+--- FIND
+                /\ o < rd.upTo
+
+--- REPLACE
+                /\ o < next
+
+--- END

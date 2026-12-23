@@ -63,7 +63,7 @@ once, either here or in the
 | Area | Modules | Mutations | Behaviour rows | Detector tests | Page |
 |------|---------|-----------|----------------|----------------|------|
 | Single-cluster atomic commit | 1 | 21 | 17 | 42 | [Verified Atomic-Commit](verified-atomic-commit.md) |
-| WAL durability lifecycle | 10 | 417 | 318 | 558 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
+| WAL durability lifecycle | 11 | 443 | 345 | 572 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
 | Shard ownership | 7 | 159 | 154 | 245 | [Verified Shard Ownership](verified-shard-ownership.md) |
 | Cross-cluster atomic visibility | 1 | 66 | 43 | 150 | [Verified Atomic-Commit: the replicated half](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | 5 | 100 | 82 | 218 | [Replication: formal verification](../lattice.replication/architecture.md#formal-verification) |
@@ -493,6 +493,9 @@ gaps, states its full scope.
       the owner's durable marker, stamped at admission and closed by a generation
       re-claim that records the allocator head, with another shard's range-delete
       walk, a WAL shard restart and a hand-off spanning the fence gate;
+    - the range-delete window (`WalRangeDeleteWindow`), beside the contract: one token for
+      a burst of range deletes, refined by the fence's own row, with a shard that joins
+      meanwhile and a fence taken over by an older build;
     - the routing floor (`WalRoutingFloor`): a tree's purge raising each shard
       root's routing floor before it retires their rows, the floor checked where a
       generation is claimed, a straddling write's seam retry that never re-stamps
