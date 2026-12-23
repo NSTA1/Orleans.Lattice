@@ -796,6 +796,9 @@ internal sealed class TreeShardSplitGrain(
             return;
         }
 
+        // Before the freeze, so waiting for a running compaction batch delays no write.
+        await HoldTargetCompactionAsync(physicalTreeId);
+
         // Mark every source leaf with the moved-slot set BEFORE the
         // source enters Reject phase, so no read crosses the Swap
         // boundary observing an unmarked leaf under a Reject-phase
@@ -885,6 +888,13 @@ internal sealed class TreeShardSplitGrain(
     }
 
     /// <summary>
+    /// See <see cref="MigrationCompactionHold"/>. Taken again after the flip, for a split whose
+    /// swap an older build ran.
+    /// </summary>
+    private Task HoldTargetCompactionAsync(string physicalTreeId) => MigrationCompactionHold.TakeAsync(
+        grainFactory, TreeId, physicalTreeId, state.State.SourceShardIndex, state.State.TargetShardIndex);
+
+    /// <summary>
     /// Transitions the source shard to reject moved-slot operations so stale
     /// <c>LatticeGrain</c> activations refresh their cached
     /// <see cref="ShardMap"/>. Exposed as <c>internal</c> for unit testing.
@@ -892,6 +902,7 @@ internal sealed class TreeShardSplitGrain(
     internal async Task EnterRejectAsync()
     {
         var physicalTreeId = await GetPhysicalTreeIdAsync();
+        await HoldTargetCompactionAsync(physicalTreeId);
         var source = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{state.State.SourceShardIndex}");
         await source.EnterRejectPhaseAsync();
 

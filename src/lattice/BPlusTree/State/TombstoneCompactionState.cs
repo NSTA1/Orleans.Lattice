@@ -139,4 +139,11 @@ internal sealed class TombstoneCompactionState
     /// </para>
     /// </summary>
     [Id(10)] public int CurrentShardDirtyIndex { get; set; }
+
+    /// <summary>
+    /// The shards a split or fold is moving slots to, by shard grain key, each with the shards
+    /// it receives them from (#6974). Compaction skips such a shard until none of those still
+    /// names it as its migration target. An older build drops this and compacts every shard.
+    /// </summary>
+    [Id(11)] public Dictionary<string, List<int>> ReceivingShards { get; set; } = [];
 }

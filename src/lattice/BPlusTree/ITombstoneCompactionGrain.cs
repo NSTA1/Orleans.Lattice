@@ -48,6 +48,17 @@ internal interface ITombstoneCompactionGrain : IGrainWithStringKey
     Task<bool> RequestCompactionAsync(int shardIndex, string triggerKind);
 
     /// <summary>
+    /// Leaves shard <paramref name="shardIndex"/> uncompacted while shard
+    /// <paramref name="sourceShardIndex"/> is migrating slots to it (#6974). Durable when it
+    /// returns, and no batch is running then. Every later batch asks the source, and the first
+    /// one to learn that it no longer migrates to this shard compacts it as usual.
+    /// </summary>
+    /// <param name="physicalTreeId">The physical tree both shards belong to.</param>
+    /// <param name="shardIndex">The shard receiving the slots.</param>
+    /// <param name="sourceShardIndex">The split's source or the fold's donor.</param>
+    Task HoldReceivingShardAsync(string physicalTreeId, int shardIndex, int sourceShardIndex);
+
+    /// <summary>
     /// Unregisters all compaction reminders and deactivates the grain.
     /// Called when the tree is deleted and compaction is no longer needed.
     /// </summary>

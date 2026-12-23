@@ -1016,8 +1016,80 @@ internal sealed class TombstoneCompactionGrain(
         this.DeactivateOnIdle();
     }
 
+    /// <inheritdoc />
+    public async Task HoldReceivingShardAsync(string physicalTreeId, int shardIndex, int sourceShardIndex)
+    {
+        ArgumentNullException.ThrowIfNull(physicalTreeId);
+
+        var key = $"{physicalTreeId}/{shardIndex}";
+        var known = state.State.ReceivingShards.TryGetValue(key, out var sources);
+        if (known && sources!.Contains(sourceShardIndex)) return;
+
+        state.State.ReceivingShards[key] = [.. sources ?? [], sourceShardIndex];
+        try
+        {
+            await state.WriteStateAsync();
+        }
+        catch
+        {
+            if (known) state.State.ReceivingShards[key] = sources!;
+            else state.State.ReceivingShards.Remove(key);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Whether a migration is still moving slots to the shard. The source's own migration record
+    /// decides, so a migration that ended or was abandoned needs to tell nobody. A source that
+    /// cannot answer counts as still migrating.
+    /// </summary>
+    private async Task<bool> IsReceivingShardAsync(string physicalTreeId, int shardIndex)
+    {
+        var key = $"{physicalTreeId}/{shardIndex}";
+        if (!state.State.ReceivingShards.TryGetValue(key, out var sources)) return false;
+
+        try
+        {
+            foreach (var source in sources)
+            {
+                if (await grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{source}")
+                        .GetMigrationTargetShardIndexAsync() == shardIndex)
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex,
+                "Could not establish whether shard {ShardKey} is still receiving a migration's rows; compaction skips it in this pass.",
+                key);
+            return true;
+        }
+
+        state.State.ReceivingShards.Remove(key);
+        try
+        {
+            await state.WriteStateAsync();
+        }
+        catch
+        {
+            state.State.ReceivingShards[key] = sources;
+            throw;
+        }
+
+        return false;
+    }
+
     private async Task<bool> CompactShardBatchAsync(string physicalTreeId, int shardIndex, TimeSpan gracePeriod)
     {
+        // The shard's dirty marks stay, so the pass after the migration compacts it.
+        if (await IsReceivingShardAsync(physicalTreeId, shardIndex))
+        {
+            ClearShardCursor();
+            return true;
+        }
+
         // Compaction is a maintenance pass: every WAL envelope emitted
         // by the leaf-level reap loop must be classified
         // `MutationCategory.Maintenance` so producer-side replication
