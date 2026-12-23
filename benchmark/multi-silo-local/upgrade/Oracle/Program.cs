@@ -97,6 +97,7 @@ var recording = Task.WhenAll(firstLog.RunAsync(stopRecording.Token), secondLog.R
 var recordingLeaves = new OracleLeafRecorder(grains, "/tmp/leaves.tsv").RunAsync(stopRecording.Token);
 var structural = Task.CompletedTask;
 var resharding = Task.CompletedTask;
+var resizing = Task.CompletedTask;
 var watching = WatchStopsAsync();
 Console.WriteLine("[oracle] running");
 for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
@@ -106,6 +107,7 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
     {
         File.Delete("/tmp/structural");
         structural = StructuralAsync();
+        resizing = WatchResizeAsync(structural);
         resharding = ReshardBackAndForthAsync();
     }
 
@@ -288,6 +290,37 @@ async Task StructuralAsync()
     });
     splitEnded.Cancel();
     await polling;
+}
+
+// Says which step the resize is in and which silo runs it, so that a silo stopped in the short switch
+// from the old copy to the new one can be told from one stopped while the resize still copies (#7018).
+async Task WatchResizeAsync(Task structuralEnded)
+{
+    var resize = grains.GetGrain<ITreeResizeGrain>(trees.First);
+    var management = grains.GetGrain<IManagementGrain>(0);
+    var seen = "idle";
+    for (var ended = false; !ended;)
+    {
+        try
+        {
+            // One more look after the end, so that the last line says how it ended.
+            ended = structuralEnded.IsCompleted;
+            var (idle, _, progress) = await resize.GetStatusAsync();
+            var address = await management.GetActivationAddress(resize);
+            var silo = address is null ? null : (await management.GetDetailedHosts(onlyActive: false)).Where(h => h.SiloAddress.Equals(address)).Select(h => h.SiloName).FirstOrDefault();
+            var now = progress.InProgress ? $"{progress.Phase} silo={silo}" : idle ? "idle" : "ending";
+            if (now != seen)
+            {
+                Console.WriteLine($"[oracle] resize at={DateTime.UtcNow:HH:mm:ss.fff} step={seen = now} done={progress.CompletedUnits} of {progress.TotalUnits}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[oracle] resize at={DateTime.UtcNow:HH:mm:ss.fff} gave no answer: {ex.GetType().Name}");
+        }
+
+        await Task.Delay(200);
+    }
 }
 
 async Task MeasureWritesAsync(CancellationToken ended)

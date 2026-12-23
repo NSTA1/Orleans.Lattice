@@ -199,6 +199,15 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
             }
         }
 
+        // A batch read answers from the leaf caches, a single read from the leaves themselves.
+        var alone = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        await Parallel.ForEachAsync(model.Keys.ToList(), new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (key, _) =>
+        {
+            alone[key] = OracleModel.VersionOf(key, await RetryAsync(() => lattice.GetAsync(key)).ConfigureAwait(false));
+        }).ConfigureAwait(false);
+        var apart = alone.Where(entry => entry.Value != read.GetValueOrDefault(entry.Key)).OrderBy(static entry => entry.Key, StringComparer.Ordinal)
+            .Select(entry => $"{entry.Key}: version {entry.Value} alone and {read.GetValueOrDefault(entry.Key)} in a batch; {model.History(entry.Key)}").ToList();
+
         // Nothing writes any more, so nothing may change from one comparison to the next.
         if (_lastContents.TryGetValue(tree, out var before))
         {
@@ -211,7 +220,8 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
 
         _lastContents[tree] = scanned;
         var size = $"tree={tree} keys={scanned.Count} touched={model.Keys.Count} retired={model.Keys.Count(model.IsRetired)}";
-        var passed = Report(name + "-scan", model.Violations(scanned).ToList(), size) & Report(name + "-get", model.Violations(read).ToList(), size);
+        var passed = Report(name + "-scan", model.Violations(scanned).ToList(), size) & Report(name + "-get", model.Violations(read).ToList(), size)
+            & Report(name + "-get-alone", apart, size);
         return (passed, scanned);
     }
 

@@ -296,7 +296,8 @@ After the last step the workload stops, and each of these prints
 | `wrong-answers` | A call returned a wrong value, count or scan while the workload ran. v10.6.0 is known to answer some wrongly for a while: an acknowledged key as absent (#6951, #6975), a count or scan beside a leaf division (#6966), what a leaf answers after its silo stopped (#6979), and what a write that met a range delete left behind (not with `-RacesAfterUpgrade`). Those are counted beside it as `tolerated`, and fail it only with `-StrictReads`, which is for sequences whose every build has the fixes. |
 | `first-look` | A key read as soon as the workload stops has a wrong value. Keys that could not be read within four minutes are counted as `unread`, and do not fail it. A group of 16 keys that gets no answer is asked for again key by key, so `unread` keys are on a shard with a leaf that does not open. |
 | `first-look-atomic` | An atomic batch whose keys were all read by then shows more than one version. `readInFull` counts these batches. |
-| `contents-scan`, `contents-get` | A full scan, or a read of every key, differs from what the oracle expects in presence or in value. |
+| `contents-scan`, `contents-get` | A full scan, or a batch read of every key, differs from what the oracle expects in presence or in value. |
+| `contents-get-alone` | A key read alone differs from the same key read in a batch. A batch is answered by the leaf caches, a single read by the leaves. |
 | `contents-atomic` | The keys of one atomic batch have different versions. |
 | `digests` | A shard's digest differs from one folded from its leaves. |
 | `orphaned-leaves` | The orphaned-leaf audit finds one, or could not decide. |
