@@ -37,6 +37,11 @@ foreach (var category in List("UPGRADE_LOG_INFORMATION"))
     builder.Logging.AddFilter(category, LogLevel.Information);
 }
 
+foreach (var category in List("UPGRADE_LOG_DEBUG"))
+{
+    builder.Logging.AddFilter(category, LogLevel.Debug);
+}
+
 var counterInterval = int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_LOG_COUNTERS_SEC"), out var every) ? every : 60;
 using var counters = new CounterLog(List("UPGRADE_LOG_COUNTERS").ToHashSet(StringComparer.Ordinal), TimeSpan.FromSeconds(counterInterval));
 await using var stateWrites = Environment.GetEnvironmentVariable("UPGRADE_RECORD_STATE") is { Length: > 0 } statePath ? new StateWriteLog(statePath) : null;

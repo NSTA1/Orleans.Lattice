@@ -239,8 +239,8 @@ is what #6974 needs. Keep it to a run of its own.
 `-ExtraSiloEnv UPGRADE_SNAPSHOT_SEGMENT_BYTES=<n>` sets `LeafSnapshotSegmentBytes`, so that a leaf
 snapshot too large for one table row is stored in several (#6999).
 
-The silos log warnings and errors. Two more variables, each a comma-separated list, add to
-that: `UPGRADE_LOG_INFORMATION` names log categories to keep at Information, and
+The silos log warnings and errors. Three more variables, each a comma-separated list, add to
+that: `UPGRADE_LOG_INFORMATION` and `UPGRADE_LOG_DEBUG` name log categories to keep at that level, and
 `UPGRADE_LOG_COUNTERS` names instruments whose values by tag are printed every
 `UPGRADE_LOG_COUNTERS_SEC` seconds (60). `UPGRADE_RECORD_STATE` names a file in the silo's
 container that keeps every write to the grain state table with its body and its answer, so every
