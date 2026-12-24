@@ -122,6 +122,36 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
         Assert.That(folder.GetMode("k"), Is.EqualTo(LatticeMergeMode.GCounter));
     }
 
+    /// <summary>
+    /// The rows the copy starts from are ahead of the log it reads (#7036): a change that was deleted
+    /// since stays deleted, one that names the delete counts, and so does one that landed late.
+    /// </summary>
+    [TestCase(20L, 0L, false, 8)]
+    [TestCase(20L, 0L, true, 10)]
+    [TestCase(null, 0L, false, 10)]
+    [TestCase(null, 15L, false, 8)]
+    [TestCase(null, 5L, false, 10)]
+    [TestCase(null, null, false, 8, Description = "from an older build")]
+    [TestCase(null, 0L, false, 8, 1, Description = "logged by the shard the row was copied from")]
+    public void An_older_change_counts_only_if_it_was_not_deleted_since(long? deletedAt, long? unknownUpTo, bool namesTheDelete, int expected, int shard = 0)
+    {
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(TreeId, CrdtShape.ForGCounter());
+        var folder = new SnapshotProjectionFolder(TreeId, shapes);
+        var held = (GCounter)CrdtShape.ForGCounter().CreateEmpty();
+        CrdtShape.ForGCounter().MergeDelta(held, new GCounterDelta { Increments = new Dictionary<string, long> { ["kept"] = 8 } });
+        folder.SeedRow("k", new() { Value = CrdtShape.ForGCounter().SerializeState(held), Timestamp = Hlc(30) }, LatticeMergeMode.GCounter);
+        folder.SeedDeletes(deletedAt is { } at ? new() { ["k"] = Hlc(at) } : null, unknownUpTo is { } limit ? Hlc(limit) : null, shard);
+
+        folder.Apply(new LatticeMutation
+        {
+            TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Delta = Delta(2, "older"), Mode = LatticeMergeMode.GCounter,
+            Timestamp = Hlc(10), BuildsOnDelete = namesTheDelete ? Hlc(20) : null,
+        });
+
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(expected));
+    }
+
     /// <summary>A batch's counter that came without a prepare is joined with the row and ends its expiry, as on the open leaf.</summary>
     [Test]
     public void A_counter_a_batch_brings_is_joined_and_ends_the_expiry()

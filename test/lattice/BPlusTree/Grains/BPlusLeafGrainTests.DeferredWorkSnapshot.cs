@@ -67,6 +67,9 @@ public partial class BPlusLeafGrainTests
         internal IBPlusLeafGrain Sibling { get; } = CreateSibling();
         internal ILeafCursorReporter Reporter { get; } = TestLeafCursorReporter.Create();
         internal LeafSnapshotBlob? Stored { get; set; }
+
+        /// <summary>When set, an opening reads the records of every key this names the leaf's shard for, whichever shard logged them.</summary>
+        internal ShardMap? Map { get; set; }
         internal long MaxLeafBytes { get; init; }
         internal int MaxLeafKeys { get; init; } = 128;
         internal TimeSpan WaitBudget { get; init; } = LatticeOptions.DefaultLeafReplayBarrierWaitBudget;
@@ -271,6 +274,8 @@ public partial class BPlusLeafGrainTests
                 shardCount: 1,
                 factory: factory);
             Factory = factory;
+            if (Map is not null)
+                factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(Map));
             Grain = new BPlusLeafGrain(context, State, factory, options,
                 TestMutationObservers.NoObservers(), TestOriginClusterIdResolver.Default());
             await LeafActivationHarness.ActivateAsync(Grain, CancellationToken.None);

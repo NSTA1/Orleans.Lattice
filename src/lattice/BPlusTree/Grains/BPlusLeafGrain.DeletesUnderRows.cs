@@ -78,10 +78,15 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether a change or copy that is read had been applied before, and deleted since. Without
-    /// knowing the delete, an older one than its row loses to it, as it did in v10.6.0.
+    /// knowing the delete, an older one than its row loses to it, as it did in v10.6.0. So does one
+    /// that another shard logged before a migration brought the key here: the copy holds it, or it
+    /// was deleted before the copy was made, and a later copy has a record of its own.
     /// </summary>
     private bool WasDeletedSince(in LatticeMutation change)
     {
+        if (state.State.ShardIndex is { } shard && change.ShardIndex != shard)
+            return Cache.TryPeekRow(change.Key, out var copied, out _) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
+
         if (_deletesUnderRows?.TryGetValue(change.Key, out var delete) == true)
             return change.Timestamp < delete && !(change.BuildsOnDelete >= delete);
 

@@ -222,7 +222,7 @@ internal sealed partial class BPlusLeafGrain
         {
             folder.SeedRow(row.Key, row.Value, row.MergeMode);
         }
-        folder.SeedDeletes(freeze.DeletesUnderRows, freeze.DeletesUnknownUpTo);
+        folder.SeedDeletes(freeze.DeletesUnderRows, freeze.DeletesUnknownUpTo, state.State.ShardIndex);
         foreach (var p in freeze.Pending)
         {
             folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere);

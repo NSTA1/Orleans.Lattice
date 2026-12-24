@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
@@ -99,6 +100,83 @@ public sealed partial class BPlusLeafGrainTests
             if (openedTwice && opening == 0)
                 await StoreSnapshotAsync(it);
         }
+    }
+
+    /// <summary>
+    /// A shard split copies a counter that was deleted and increased again on the old shard. The new
+    /// shard's leaf reads the old shard's records of the key too, from before the copy.
+    /// </summary>
+    [Test]
+    public async Task A_change_deleted_on_the_old_shard_stays_deleted_on_the_new_one(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool range, [Values(0, 1)] int rangeIn,
+        [Values] bool increasedHereToo, [Values("again", "opening", "opening behind", "online snapshot")] string reads)
+    {
+        var old = await RewrittenAfterDeleteAsync(mode, range, rangeIn, twice: false);
+        var it = new DeletedBatchLeaf(mode, range, rangeIn, 1) { Undeclared = true };
+        await it.OpenAsync();
+        for (var partition = 0; partition < 2; partition++)
+        {
+            foreach (var mutation in await LogOfAsync(old, partition))
+                it.Leaf.Wal[partition].GrowTo(Math.Max(1, it.Leaf.Wal[partition].NewestOffset + 1), _ => mutation with { ShardIndex = 1 });
+        }
+
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = old.Leaf.Grain.EntriesForTest[it.Key] }, isCrossShardMigration: true);
+        if (increasedHereToo)
+            await it.WriteAsync(it.Key, 9);
+        var expected = increasedHereToo ? 17 : 8;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "precondition: the open leaf");
+
+        if (reads == "again")
+        {
+            foreach (var partition in new[] { 1, 0 })
+            {
+                foreach (var mutation in await LogOfAsync(it, partition))
+                {
+                    ((ILeafProjection)it.Leaf.Grain).Apply(mutation);
+                    Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected));
+                }
+            }
+        }
+        else if (reads == "online snapshot")
+        {
+            it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+            it.Leaf.Factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(it.Leaf.Map));
+            var frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
+            frozen.FrontierPerPartition = [-1, -1];
+            var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
+            await it.Leaf.Grain.DeleteAsync(it.Key);
+            await it.Leaf.Grain.MergeManyAsync(
+                new() { [it.Key] = rows.Single(row => row.Key == it.Key).Value with { Timestamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()) } },
+                isCrossShardMigration: false);
+        }
+        else
+        {
+            if (reads == "opening behind")
+            {
+                await StoreSnapshotAsync(it);
+                it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+            }
+
+            it.Leaf.Crash();
+            it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+            await it.Leaf.ActivateAsync();
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected));
+    }
+
+    /// <summary>An online snapshot takes the rows as they are and reads the log from where the leaf had read it.</summary>
+    [Test]
+    public async Task A_deleted_change_stays_deleted_in_an_online_snapshot([Values(0, 1)] int rangeIn, [Values] bool twice)
+    {
+        var it = await RewrittenAfterDeleteAsync(LatticeMergeMode.GCounter, range: true, rangeIn, twice);
+        var frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
+        frozen.FrontierPerPartition = [-1, -1];
+
+        var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
+
+        var row = rows.Single(entry => entry.Key == it.Key).Value;
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(row.Value!)).Value, Is.EqualTo(8));
     }
 
     /// <summary>

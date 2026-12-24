@@ -120,13 +120,15 @@ internal sealed class SnapshotProjectionFolder(
 
     private Dictionary<string, HybridLogicalClock> _deletesUnderRows = [];
     private HybridLogicalClock _deletesUnknownUpTo;
+    private int? _seededFromShard;
 
     /// <summary>
-    /// What the leaf knew of the deletes under the seeded rows. Call after the last
+    /// What the leaf, of shard <paramref name="shard"/>, knew of the deletes under the seeded rows. Call after the last
     /// <see cref="SeedRow"/>; <see langword="null"/> from a leaf of an older build, which knew none.
     /// </summary>
-    public void SeedDeletes(Dictionary<string, HybridLogicalClock>? underRows, HybridLogicalClock? unknownUpTo)
+    public void SeedDeletes(Dictionary<string, HybridLogicalClock>? underRows, HybridLogicalClock? unknownUpTo, int? shard)
     {
+        _seededFromShard = shard;
         _deletesUnderRows = underRows is null ? [] : new(underRows);
         _deletesUnknownUpTo = unknownUpTo ?? _entries.Values.Select(static row => row.Timestamp).DefaultIfEmpty().Max();
     }
@@ -310,6 +312,9 @@ internal sealed class SnapshotProjectionFolder(
     /// <summary>As on the live leaf: the rows can hold a change already, or its deletion.</summary>
     private bool WasDeletedSince(in LatticeMutation change)
     {
+        if (_seededFromShard is { } shard && change.ShardIndex != shard)
+            return _entries.TryGetValue(change.Key, out var copied) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
+
         if (_deletesUnderRows.TryGetValue(change.Key, out var delete))
             return change.Timestamp < delete && !(change.BuildsOnDelete >= delete);
 
