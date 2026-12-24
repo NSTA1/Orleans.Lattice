@@ -76,7 +76,7 @@ internal static class FormalCoverageAreaCensus
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
         {
             ["Single-cluster atomic commit"] = ["AtomicCommit"],
-            ["WAL durability lifecycle"] = ["WalDurability", "WalMove", "WalPinRetirement", "WalAppendEpoch", "WalHandOffFence", "WalRangeDeleteWindow", "WalRoutingFloor", "WalBulkSwitch", "WalLiveAdvanceCore", "WalLiveAdvanceComposite", "DeferredReplayWork", "WalDeleteOrder", "WalBirthPosition", "WalEmptyPin", "WalReopenPastGap", "WalSnapshotStore", "WalTwoPhaseCommit"],
+            ["WAL durability lifecycle"] = ["WalDurability", "WalMove", "WalPinRetirement", "WalAppendEpoch", "WalHandOffFence", "WalRangeDeleteWindow", "WalRoutingFloor", "WalBulkSwitch", "WalLiveAdvanceCore", "WalLiveAdvanceComposite", "DeferredReplayWork", "WalDeleteOrder", "WalCarriedPrepares", "WalBirthPosition", "WalEmptyPin", "WalReopenPastGap", "WalSnapshotStore", "WalTwoPhaseCommit"],
             ["Shard ownership"] =
             [
                 "ShardOwnership", "ShardOwnershipAdmission", "ShardOwnershipCounter", "ShardOwnershipCrdt", "ShardOwnershipCutover",

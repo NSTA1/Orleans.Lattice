@@ -1,0 +1,12 @@
+# Pairs with DeletedStaysDeleted. The sum gets a stamp above the delete.
+MODULE: HandOverDoesNotWait
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a change that is handed on is added to an amount that a delete is about to remove
+PERTURBS: Commit
+
+--- FIND
+    /\ shape[b].counter => ~Deleting
+--- REPLACE
+    /\ shape[b].counter /\ shape[b].way = "passed" => ~Deleting
+--- END

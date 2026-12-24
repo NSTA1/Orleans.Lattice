@@ -234,6 +234,9 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   #7027, #7036): what a key shows is the result of some order of the calls, and the leaf shows the
   same when it opens again, also from a snapshot that claims less than its rows hold, and when it
   reads its log again while it runs;
+- `WalCarriedPrepares.tla`, batches whose prepares bring their stamp from another leaf, shard or
+  cluster, and range deletes over their keys (#7006, #7043): an opening brings no deleted value
+  back and loses none that was acknowledged later;
 - `WalReopenPastGap.tla`, a leaf that opens while an earlier append of its log partition is
   still open (#6979): it serves every acknowledged write above that append without waiting
   for it, and counts none of what it read there as read;

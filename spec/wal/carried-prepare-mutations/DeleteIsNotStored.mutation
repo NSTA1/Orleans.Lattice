@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: DeleteIsNotStored
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a range delete lands without a record
+PERTURBS: StoreDelete
+
+--- FIND
+    /\ wal' = [wal EXCEPT ![del[d].part] = Append(@, [kind |-> "delete", b |-> d])]
+--- REPLACE
+    /\ wal' = wal
+--- END

@@ -1,0 +1,11 @@
+# Pairs with CommittedStays. What the leaf knows of the batch is only its marker.
+MODULE: MarkerIsNotNamed
+TARGET: CommittedStays
+CLASS: Invariant
+SUMMARY: a delete does not name a batch that is open on the neighbour
+
+--- FIND
+\/ b \in marker}
+--- REPLACE
+\/ FALSE}
+--- END

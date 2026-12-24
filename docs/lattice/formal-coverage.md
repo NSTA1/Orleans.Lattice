@@ -63,7 +63,7 @@ once, either here or in the
 | Area | Modules | Mutations | Behaviour rows | Detector tests | Page |
 |------|---------|-----------|----------------|----------------|------|
 | Single-cluster atomic commit | 1 | 21 | 17 | 42 | [Verified Atomic-Commit](verified-atomic-commit.md) |
-| WAL durability lifecycle | 17 | 602 | 479 | 667 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
+| WAL durability lifecycle | 18 | 621 | 494 | 677 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
 | Shard ownership | 9 | 249 | 220 | 304 | [Verified Shard Ownership](verified-shard-ownership.md) |
 | Cross-cluster atomic visibility | 1 | 66 | 43 | 150 | [Verified Atomic-Commit: the replicated half](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | 5 | 100 | 82 | 218 | [Replication: formal verification](../lattice.replication/architecture.md#formal-verification) |
@@ -485,7 +485,8 @@ gaps, states its full scope.
     read every partition (`DeferredReplayWork`), also when
     it is interrupted and runs again; writes, deletes and a batch that overlap on a leaf, and
     what it shows when it opens again, from its log or from a snapshot that claims less than it
-    holds (`WalDeleteOrder`); a leaf that opens behind an append that is
+    holds (`WalDeleteOrder`); the same for batches that come from another leaf, shard or cluster
+    with their stamp (`WalCarriedPrepares`); a leaf that opens behind an append that is
     still open (`WalReopenPastGap`); when a leaf whose log was trimmed may open, and where it
     starts to read (`WalBirthPosition`); what a trim may take where a leaf holds
     nothing yet (`WalEmptyPin`); the grain that stores a leaf's snapshot, whose writes can
