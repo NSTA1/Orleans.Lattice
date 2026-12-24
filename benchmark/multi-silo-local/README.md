@@ -207,6 +207,9 @@ WAL partitions of every tree are spread over them, through `LatticeOptions.WalSt
 
 `-FirstPace` holds the writes at so many a second until one soak after the first replacement, so
 that this replacement can be compared with another run's at the same rate; the full load follows.
+With `-PaceUntilTrimmed` it follows only once a WAL was trimmed while two versions are up, or after
+`-TrimWaitSec`. At the full load the log can grow faster than the leaves read it here, and then it is
+not trimmed at all (#7058).
 `-MinRefills` delays the second replacement until the second tree was refilled that often. A long
 log makes leaves replay for longer, and only then are replays cut off and started again.
 
@@ -267,6 +270,11 @@ that leaves go on dividing while the others wait for leaves on the silo just rep
 From the same moment the second tree is resharded to 2 shards and back to 4, over and over,
 while `-RefillWriters` (2) writers range-delete windows of its keys and write them again. A
 silo is then always replaced while keys are moving between shards.
+
+`-StructuralAfterUpgrade` starts all of these, and the library's own shard splits and merges, only after
+the last replacement. A v10.6.0 silo repeats a write that meets a shard being closed without a pause
+(#7018); once that took another silo all its memory. Operators are told to upgrade this way, so use it
+where the sequence starts with v10.6.0. `split-during-replacement` is then not asked for.
 
 `-RacingWriters` (1) adds writes that meet a range delete, on both trees. One writer increases
 counters, deletes them by range or one by one, and increases them again, some while a range delete
@@ -380,8 +388,12 @@ One WAL Azurite serves the whole cluster and is the first thing to saturate: lea
 then wait for it and the workload stalls after each replacement. If its CPU stays near one
 core, use smaller values (`-ValueBytes 256`) or fewer writers.
 
+A silo that dies by itself ends the run within seconds: `steps.csv` then says `FAILED`, with its name,
+exit code and first fatal line.
+
 Results are in `benchmark/.run/msl/<run>/`: `oracle.log`, a log per silo,
-`steps.csv`, `oracle-model.json` (what the trees must hold, with every key's history)
+`steps.csv`, `memory.tsv` (memory and CPU of every silo, about every eight seconds),
+`oracle-model.json` (what the trees must hold, with every key's history)
 and `meta.json`, which records the commit of every image.
 
 ## Outputs

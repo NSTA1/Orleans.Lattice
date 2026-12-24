@@ -8,6 +8,7 @@ using Azure.Data.Tables;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Orleans.Configuration;
 using Orleans.Hosting;
 using Orleans.Lattice;
@@ -62,6 +63,7 @@ if (stateWrites is not null)
 
 var holdDivision = Environment.GetEnvironmentVariable("UPGRADE_HOLD_DIVISION") is "1";
 var productDefaults = Environment.GetEnvironmentVariable("UPGRADE_PRODUCT_DEFAULTS") is "1";
+var autoStructure = Environment.GetEnvironmentVariable("UPGRADE_AUTO_STRUCTURE") is not "0";
 var printed = 0;
 builder.UseOrleans(silo =>
 {
@@ -105,6 +107,12 @@ builder.UseOrleans(silo =>
             o.LeafSnapshotSegmentBytes = segmentBytes;
         }
 
+        if (!Volatile.Read(ref autoStructure))
+        {
+            o.AutoSplitEnabled = false;
+            o.ShardHealingEnabled = false;
+        }
+
         o.WalGcInterval = productDefaults ? o.WalGcMinInterval : TimeSpan.FromSeconds(20);
         if (!productDefaults)
         {
@@ -115,7 +123,7 @@ builder.UseOrleans(silo =>
 
         if (Interlocked.Exchange(ref printed, 1) == 0)
         {
-            Console.WriteLine($"[silo] settings snapshotIntervalSec={o.LeafSnapshotMaxCoverageLagSeconds} walGcSec={o.WalGcInterval.TotalSeconds:0} walGcMinSec={o.WalGcMinInterval.TotalSeconds:0} walGcDelaySec={o.WalGcStartupDelay.TotalSeconds:0} snapshotSegmentBytes={o.LeafSnapshotSegmentBytes} tombstoneGraceSec={o.TombstoneGracePeriod.TotalSeconds:0} walPartitions={o.WalPartitions}");
+            Console.WriteLine($"[silo] settings snapshotIntervalSec={o.LeafSnapshotMaxCoverageLagSeconds} walGcSec={o.WalGcInterval.TotalSeconds:0} walGcMinSec={o.WalGcMinInterval.TotalSeconds:0} walGcDelaySec={o.WalGcStartupDelay.TotalSeconds:0} snapshotSegmentBytes={o.LeafSnapshotSegmentBytes} tombstoneGraceSec={o.TombstoneGracePeriod.TotalSeconds:0} walPartitions={o.WalPartitions} autoStructure={o.AutoSplitEnabled && o.ShardHealingEnabled}");
         }
     });
 });
@@ -129,4 +137,18 @@ if (extraWalConnections.Length > 0)
 
 await host.StartAsync();
 Console.WriteLine("[silo] ready");
+var ending = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+while (!autoStructure && !ending.IsCancellationRequested)
+{
+    if (File.Exists("/tmp/auto-structure"))
+    {
+        // The library asks for its options again on every use, so dropping the cached ones is enough.
+        Volatile.Write(ref autoStructure, true);
+        host.Services.GetRequiredService<IOptionsMonitorCache<LatticeOptions>>().Clear();
+        Console.WriteLine("[silo] automatic shard splits and merges on");
+    }
+
+    await Task.Delay(1000, ending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+}
+
 await host.WaitForShutdownAsync();

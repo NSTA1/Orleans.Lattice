@@ -55,6 +55,8 @@ param(
 	# Writes per second until one soak after the first replacement, so that it can be compared with
 	# another run's; then the full load. 0 is the full load from the start.
 	[ValidateRange(0, 1000)] [int] $FirstPace = 0,
+	# Keep that pace until a WAL was trimmed while two versions are up, or -TrimWaitSec is over.
+	[switch] $PaceUntilTrimmed,
 	[int] $Writers = 4,
 	# Writers that send batches of new keys and nothing else.
 	[int] $BatchWriters = 2,
@@ -75,6 +77,10 @@ param(
 	[switch] $KillDuringDivision,
 	# How long a silo is waited for that no leaf brings to a second division. The load goes on meanwhile.
 	[ValidateRange(1, 60)] [int] $DivisionWaitMin = 10,
+	# Request the adaptive split, the resize and the reshards only after the last replacement, and keep
+	# the library's own shard splits and merges off until then. A v10.6.0 silo floods any other silo
+	# with a write that meets a shard being closed (#7018).
+	[switch] $StructuralAfterUpgrade,
 	# Leave the library's options at their defaults, except how often the WAL is trimmed: once an hour
 	# would be never in a run. The resizes then keep the default of 128 children, too.
 	[switch] $ProductDefaults,
@@ -130,8 +136,30 @@ function Write-Step([string] $what) {
 	Write-Host "[upgrade] $what"
 }
 
-function Assert-OracleRunning {
+function Assert-Running {
 	if ((docker inspect -f '{{.State.Running}}' "$run-oracle") -ne 'true') { throw "The oracle stopped early; see $outDir." }
+	Assert-Silos
+}
+
+# Every silo the run counts as up must be, so call this only where none is being replaced.
+function Assert-Silos {
+	foreach ($silo in @($silos.Values)) {
+		$running, $code, $ended = "$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}} {{.State.FinishedAt}}' $silo.Container)" -split ' '
+		if ($running -eq 'true') { continue }
+		$why = [string](@(docker logs $silo.Container 2>&1) -match 'Out of memory|OutOfMemoryException|Fatal error|Unhandled exception' | Select-Object -First 1)
+		$what = "$($silo.Name) died by itself at $ended with exit code $code$(if ($why) { ": $($why.Substring(0, [math]::Min(160, $why.Length)))" })"
+		Write-Step "FAILED: $what"
+		throw $what
+	}
+}
+
+function Wait-Running([int] $seconds) {
+	$until = (Get-Date).AddSeconds($seconds)
+	do {
+		Assert-Running
+		$left = ($until - (Get-Date)).TotalSeconds
+		if ($left -gt 0) { Start-Sleep -Milliseconds ([int](1000 * [math]::Min(5, $left))) }
+	} while ((Get-Date) -lt $until)
 }
 
 $shared = @("UPGRADE_CLUSTER_ID=$run", "UPGRADE_STATE_CONN=$(Get-AzuriteConn "$run-azurite-state")")
@@ -139,12 +167,13 @@ $silos = @{}
 $storageRoles = @('state', 'wal') + @(if ($WalAccounts -gt 1) { 1..($WalAccounts - 1) | ForEach-Object { "wal$_" } })
 $generation = 0
 $followers = @()
+$memory = $null
 
-function Start-Silo([int] $slot, [string] $tag) {
+function Start-Silo([int] $slot, [string] $tag, [bool] $autoStructure = $true) {
 	$script:generation++
 	# The oracle reads the version of a silo from its name, up to '-s'.
 	$name = "$tag-s$slot-g$script:generation"
-	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$run-azurite-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$name" + "UPGRADE_RECORD_WRITES=$(if ($RecordWrites) { '/tmp/writes' })" + "UPGRADE_HOLD_DIVISION=$([int][bool]$KillDuringDivision)" + "UPGRADE_PRODUCT_DEFAULTS=$([int][bool]$ProductDefaults)" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$run-azurite-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$name" + "UPGRADE_RECORD_WRITES=$(if ($RecordWrites) { '/tmp/writes' })" + "UPGRADE_HOLD_DIVISION=$([int][bool]$KillDuringDivision)" + "UPGRADE_PRODUCT_DEFAULTS=$([int][bool]$ProductDefaults)" + "UPGRADE_AUTO_STRUCTURE=$([int]$autoStructure)" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-$name" --network $network --label $label --cpus $SiloCpus --memory $SiloMemory @envArgs "lattice-upgrade-silo:$tag" | Out-Null
 	# Followed from the start: Docker rotates a busy silo's log away within minutes.
 	$script:followers += Start-Process docker -ArgumentList 'logs', '-f', '-t', "$run-$name" -WindowStyle Hidden -PassThru `
@@ -195,7 +224,7 @@ function Save-Storage([string] $as) {
 # that the fence moves while ranges are open.
 function Select-Slot([string] $tag) {
 	$candidates = @($silos.Keys | Where-Object { $silos[$_].Tag -ne $tag } | Sort-Object)
-	$fence = [regex]::Match([string]((docker logs --tail 200 "$run-oracle" 2>&1) -match '^\[oracle\] fence silo=' | Select-Object -Last 1), 'silo=(\S+)').Groups[1].Value
+	$fence = [regex]::Match("$(@(docker logs --tail 200 "$run-oracle" 2>&1) -match '^\[oracle\] fence silo=' | Select-Object -Last 1)", 'silo=(\S+)').Groups[1].Value
 	$host_ = @($candidates | Where-Object { $silos[$_].Name -eq $fence })
 	if ($host_.Count -gt 0) { $host_[0] } else { $candidates[0] }
 }
@@ -205,14 +234,14 @@ function Invoke-KillDuringDivision {
 	$deadline = (Get-Date).AddMinutes($DivisionWaitMin)
 	foreach ($slot in $waiting) { Invoke-Docker exec $silos[$slot].Container touch /tmp/hold-division | Out-Null }
 	while ($waiting.Count -gt 0 -and (Get-Date) -lt $deadline) {
-		Assert-OracleRunning
+		Assert-Running
 		foreach ($slot in @($waiting)) {
 			$silo = $silos[$slot]
 			$held = [string](@(docker logs $silo.Container 2>&1) -match '^\[silo\] holds the end of a second division' | Select-Object -First 1)
 			if (-not $held) { continue }
 			Invoke-Docker kill $silo.Container | Out-Null
 			Write-Step "killed $($silo.Name) in a second division: $($held -replace '^\[silo\] holds the end of a second division: ', '')"
-			Start-Silo $slot $silo.Tag
+			Start-Silo $slot $silo.Tag (-not $StructuralAfterUpgrade)
 			$waiting.Remove($slot) | Out-Null
 		}
 		Start-Sleep -Milliseconds 500
@@ -262,7 +291,7 @@ function Invoke-KillDuringSwitch {
 		$deadline = (Get-Date).AddMinutes(20)
 		$victim = $null
 		while ($null -eq $victim) {
-			Assert-OracleRunning
+			Assert-Running
 			if ((Get-Date) -gt $deadline) { throw 'The resize that was to be interrupted did not reach its switch within 20 minutes.' }
 			$seen = Read-Resize $since
 			$name = [regex]::Match("$($seen | Select-Object -Last 1)", 'step=Swap silo=(\S+)').Groups[1].Value
@@ -280,7 +309,7 @@ function Invoke-KillDuringSwitch {
 			Start-Silo $victim $silos[$victim].Tag
 		}
 		while (-not ((Read-Resize $since) -match 'complete at=')) {
-			Assert-OracleRunning
+			Assert-Running
 			if ((Get-Date) -gt $deadline.AddMinutes(10)) { throw "The resize to $leafKeys did not finish within 10 minutes." }
 			Start-Sleep -Seconds 1
 		}
@@ -312,7 +341,7 @@ $rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Co
 
 [ordered]@{
 	run = $run; sequence = $Sequence; siloCount = $SiloCount; kill = [bool]$Kill; strictReads = [bool]$StrictReads
-	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
+	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; structuralAfterUpgrade = [bool]$StructuralAfterUpgrade; paceUntilTrimmed = [bool]$PaceUntilTrimmed; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
 	revisions = [ordered]@{ oracle = (docker image inspect lattice-upgrade-oracle:local --format '{{ index .Config.Labels "lattice.msl.revision" }}') }
 	silos = @($steps.Tag | Select-Object -Unique | ForEach-Object { "$_=$(docker image inspect "lattice-upgrade-silo:$_" --format '{{ index .Config.Labels "lattice.msl.revision" }}')" })
 } | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json')
@@ -329,20 +358,38 @@ try {
 		}
 	}
 	foreach ($role in $storageRoles) { Wait-Azurite "$run-azurite-$role" }
-	foreach ($slot in 1..$SiloCount) { Start-Silo $slot $oldest }
+	$memory = Start-ThreadJob -ArgumentList $run, (Join-Path $logDir 'memory.tsv') {
+		param($run, $file)
+		"utc`tcontainer`tmemory`tcpu`tthreads" | Set-Content $file
+		while ($true) {
+			$start = [Diagnostics.ProcessStartInfo]::new('docker', "stats --no-stream --format `"{{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}\t{{.PIDs}}`"")
+			$start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true; $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+			$stats = [Diagnostics.Process]::Start($start)
+			$output = $stats.StandardOutput.ReadToEndAsync()
+			$at = (Get-Date).ToUniversalTime().ToString('HH:mm:ss')
+			# It waits forever for a container that stops meanwhile.
+			if ($stats.WaitForExit(8000)) {
+				$output.Result -split "`r?`n" | Where-Object { $_ -match "^$run-(.+-s\d+-g\d+|oracle)\t" } | ForEach-Object { "$at`t$($_.Substring($run.Length + 1))" } | Add-Content $file
+				Start-Sleep -Seconds 6
+			}
+			else { $stats.Kill() }
+			$stats.Dispose()
+		}
+	}
+	foreach ($slot in 1..$SiloCount) { Start-Silo $slot $oldest (-not $StructuralAfterUpgrade) }
 
-	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_RACING_WRITERS=$RacingWriters" + "UPGRADE_RACES_LATER=$([int][bool]$RacesAfterUpgrade)" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESIZE_CHILDREN=$(if ($ProductDefaults) { 128 } else { 64 })" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" + "UPGRADE_LOG_HEADS_ONLY=$([int][bool]$RecordWrites)" | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_RACING_WRITERS=$RacingWriters" + "UPGRADE_RACES_LATER=$([int][bool]$RacesAfterUpgrade)" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESIZE_CHILDREN=$(if ($ProductDefaults) { 128 } else { 64 })" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" + "UPGRADE_LOG_HEADS_ONLY=$([int][bool]$RecordWrites)" + "UPGRADE_STRUCTURAL_LATER=$([int][bool]$StructuralAfterUpgrade)" | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-oracle" --network $network --label $label --cpus 2 @envArgs lattice-upgrade-oracle:local | Out-Null
 	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
 	while (-not ((docker logs "$run-oracle" 2>&1) -match '^\[oracle\] running')) {
-		Assert-OracleRunning
+		Assert-Running
 		if ((Get-Date) -gt $deadline) { throw 'The oracle did not start its workload in time.' }
 		Start-Sleep -Seconds 1
 	}
 	Write-Step "$(@(docker logs $silos[1].Container 2>&1) -match '^\[silo\] settings' | Select-Object -First 1)"
 	Write-Step 'workload running'
 	if ($KillDuringDivision) { Invoke-KillDuringDivision }
-	Start-Sleep -Seconds $WarmUpSec
+	Wait-Running $WarmUpSec
 
 	$structural = 'waiting'
 	function Request-Structural {
@@ -352,9 +399,9 @@ try {
 	foreach ($step in ($steps | Select-Object -Skip 1)) {
 		Write-Step "step $($step.Tag):$($step.Count)"
 		while (@($silos.Values | Where-Object Tag -eq $step.Tag).Count -lt $step.Count) {
-			Assert-OracleRunning
+			Assert-Running
 			$slot = Select-Slot $step.Tag
-			if ($structural -eq 'due') {
+			if ($structural -eq 'due' -and -not $StructuralAfterUpgrade) {
 				Request-Structural
 				$structural = 'requested'
 				# Long enough for the oracle to have started the split, and shorter than the split.
@@ -368,24 +415,29 @@ try {
 			Stop-Silo $slot
 			$took = [math]::Ceiling(((Get-Date) - $stopping).TotalSeconds)
 			Invoke-Docker exec "$run-oracle" sh -c "echo $took > /tmp/stopped && mv /tmp/stopped /tmp/silo-stopped-$($silos[$slot].Name)" | Out-Null
-			Start-Silo $slot $step.Tag
+			$isLast = $step -eq $steps[-1] -and @($silos.Values | Where-Object Tag -ne $step.Tag).Count -eq 1
+			Start-Silo $slot $step.Tag ($isLast -or -not $StructuralAfterUpgrade)
 			Invoke-Docker exec "$run-oracle" touch "/tmp/silo-started-$($silos[$slot].Name)" | Out-Null
 			if ($structural -eq 'waiting') {
-				if ($FirstPace -gt 0) {
-					Start-Sleep -Seconds $SoakSec
+				if ($FirstPace -gt 0 -and -not $PaceUntilTrimmed) {
+					Wait-Running $SoakSec
 					Invoke-Docker exec "$run-oracle" touch /tmp/full-load | Out-Null
 					Write-Step 'full load'
 				}
-				Start-Sleep -Seconds $StructuralDelaySec
+				Wait-Running $StructuralDelaySec
 				$waitUntil = (Get-Date).AddSeconds($TrimWaitSec)
 				do {
-					Assert-OracleRunning
+					Assert-Running
 					$trimmed = @(docker logs "$run-oracle" 2>&1) -match '^\[oracle\] trimmed while mixed'
 					if (-not $trimmed) { Start-Sleep -Seconds 5 }
 				} while (-not $trimmed -and (Get-Date) -lt $waitUntil)
 				Write-Step $(if ($trimmed) { 'a WAL was trimmed while two versions were up' } else { "no WAL was trimmed within ${TrimWaitSec}s while two versions were up" })
+				if ($FirstPace -gt 0 -and $PaceUntilTrimmed) {
+					Invoke-Docker exec "$run-oracle" touch /tmp/full-load | Out-Null
+					Write-Step 'full load'
+				}
 				do {
-					Assert-OracleRunning
+					Assert-Running
 					$said = @(docker logs --tail 60 "$run-oracle" 2>&1)
 					$refills = [int]([regex]::Matches(($said -match ' ok: ' | Select-Object -Last 1), ' refill=(\d+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Last 1)
 					$log = [int]([regex]::Matches(($said -match 'log records per partition' | Select-Object -Last 1), ' first=(\d+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Last 1)
@@ -395,17 +447,21 @@ try {
 				if ($MinRefills -gt 0 -or $MinLog -gt 0) { Write-Step "the second tree was refilled $refills times, and the first has $log log records per partition" }
 				$structural = 'due'
 			}
-			Start-Sleep -Seconds $SoakSec
+			Wait-Running $SoakSec
 		}
 		if ($RacesAfterUpgrade -and @($silos.Values | Where-Object Tag -ne $steps[-1].Tag).Count -eq 0) {
 			Invoke-Docker exec "$run-oracle" touch /tmp/races | Out-Null
 			Write-Step 'races from here on'
 		}
-		if ($structural -eq 'due' -and $replacements -eq 1) {
+		if ($structural -eq 'due' -and ($replacements -eq 1 -or ($StructuralAfterUpgrade -and $step -eq $steps[-1]))) {
+			if ($StructuralAfterUpgrade) {
+				foreach ($silo in $silos.Values) { Invoke-Docker exec $silo.Container touch /tmp/auto-structure | Out-Null }
+				Write-Step 'automatic shard splits and merges are on'
+			}
 			Request-Structural
 			$structural = 'requested'
 		}
-		Start-Sleep -Seconds $HoldSec
+		Wait-Running $HoldSec
 	}
 
 	if ($KillDuringSwitch) { Invoke-KillDuringSwitch }
@@ -433,11 +489,13 @@ try {
 			Invoke-Docker exec "$run-oracle" touch "/tmp/continue-$restarted" | Out-Null
 			Write-Step 'every silo restarted'
 		}
+		Assert-Silos
 		Start-Sleep -Seconds 2
 	}
 	$exit = [int](docker inspect -f '{{.State.ExitCode}}' "$run-oracle")
 }
 finally {
+	if ($memory) { $memory | Stop-Job -PassThru | Remove-Job -Force }
 	foreach ($name in @(docker ps -a --filter "label=$label" --format '{{.Names}}' | Where-Object { $_ -notmatch '-(azurite|crash|stopped)-|-s\d+-g\d+$' })) {
 		docker logs $name *> (Join-Path $outDir "$($name.Substring($run.Length + 1)).log")
 	}

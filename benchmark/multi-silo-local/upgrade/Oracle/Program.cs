@@ -182,6 +182,7 @@ foreach (var slow in writes.Slowdowns())
 Console.WriteLine($"[oracle] placement fenceTakeoversByOldest={observer.FenceTakeoversByOldest} splitsAcrossVersions={observer.SplitsAcrossVersions}");
 
 // A run that never reached the states it exists to test proves nothing, so that fails too.
+var splitsLater = ReadInt("UPGRADE_STRUCTURAL_LATER", 0) == 1;
 var passed = OracleChecks.Report("trimmed-while-mixed", [.. observer.Periods.Where(static p => p.IsMixed && p.FloorMoves == 0).Select(static p => $"no WAL floor moved while {p.Versions} were up, from {p.Started:O}")], $"mixedPeriods={observer.Periods.Count(static p => p.IsMixed)}");
 passed &= OracleChecks.Report(
     "splits-across-versions",
@@ -189,8 +190,8 @@ passed &= OracleChecks.Report(
     $"seen={observer.SplitsAcrossVersions} skippedSamples={observer.SkippedSamples} probeSeen={divisions.AcrossVersions} probeDivisions={divisions.Divisions} probeUnproven={divisions.Unproven}");
 passed &= OracleChecks.Report(
     "split-during-replacement",
-    ReadInt("UPGRADE_REPLACEMENTS", 0) > 1 && overlap.Overlapped().Count == 0 ? ["not shown: the adaptive split never said it was in progress while a silo was being stopped"] : [],
-    $"during={string.Join(',', overlap.Overlapped())}");
+    ReadInt("UPGRADE_REPLACEMENTS", 0) > 1 && !splitsLater && overlap.Overlapped().Count == 0 ? ["not shown: the adaptive split never said it was in progress while a silo was being stopped"] : [],
+    splitsLater ? "not asked for: no shard was split before the last replacement" : $"during={string.Join(',', overlap.Overlapped())}");
 passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0) == 1 && observer.FenceTakeoversByOldest == 0 ? ["the oldest version never took over the range-delete fence with a range open"] : [], $"seen={observer.FenceTakeoversByOldest}");
 
 // Everything the workload saw go wrong, except what v10.6.0 is known to answer wrongly for a while:
