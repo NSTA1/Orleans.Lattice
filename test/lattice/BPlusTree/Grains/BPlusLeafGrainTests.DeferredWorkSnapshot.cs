@@ -82,6 +82,9 @@ public partial class BPlusLeafGrainTests
         internal DeferredWorkWriter? Writer { get; private set; }
         internal LatticeMergeMode? MergeMode { get; init; }
 
+        /// <summary>When set, the shard all keys are routed to. Without a map a leaf reads only its own shard's records of a key.</summary>
+        internal int? RoutedTo { get; set; }
+
         /// <summary>When set, how the leaf handles CRDT values.</summary>
         internal CrdtShapeRegistry? Shapes { get; init; }
 
@@ -273,6 +276,9 @@ public partial class BPlusLeafGrainTests
                 maxLeafKeys: MaxLeafKeys,
                 shardCount: 1,
                 factory: factory);
+            if (RoutedTo is { } shard)
+                factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>())
+                    .Returns(new ShardMap { Slots = [.. Enumerable.Repeat(shard, LatticeConstants.DefaultVirtualShardCount)] });
             Factory = factory;
             if (Map is not null)
                 factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(Map));

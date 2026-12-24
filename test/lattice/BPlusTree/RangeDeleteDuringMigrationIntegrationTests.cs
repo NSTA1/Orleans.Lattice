@@ -361,6 +361,78 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
         Assert.That(await AliveAsync(tree, keys), Is.EquivalentTo(keys.Except(victims)));
     }
 
+    /// <summary>
+    /// A batch's prepare reaches both shards of a running split, and the old shard's leaf reads both
+    /// records when it opens again. A delete it took before that must still be known to it, or the
+    /// split's next drain sends the deleted value to the new shard (#7006).
+    /// </summary>
+    [Test]
+    public async Task What_was_deleted_after_a_batch_stays_deleted_in_both_shards_when_the_old_ones_leaf_opens_again(
+        [Values("range", "predicate", "single", "written after")] string change)
+    {
+        var (tree, id, keys) = await CreateAsync();
+
+        // A leaf reads another shard's records only once the tree has a stored map.
+        await SplitAsync(id, 0);
+        await tree.GetRoutingAsync(forceRefresh: true);
+        var split = _cluster.Client.GetGrain<ITreeShardSplitGrain>($"{id}/0");
+        var batch = Encoding.UTF8.GetBytes("""{"n":2}""");
+        var before = await MapAsync(id);
+        // New keys: over an older row an opening finds something to delete in any case.
+        var victims = keys.Select(key => key + "x").Where(key => before.Resolve(key) == 0).ToArray();
+        TreeShardSplitGrain.HoldBackgroundDrainForTest(id);
+        SnapshotRefusal.On = true;
+        try
+        {
+            await split.SplitAsync(0);
+            await tree.SetManyAtomicAsync([.. victims.Select(key => new KeyValuePair<string, byte[]>(key, batch))]);
+            foreach (var key in victims)
+            {
+                _ = change switch
+                {
+                    "predicate" => await tree.DeleteRangeWherePredicateAsync(LatticePredicateTranslator.Translate<Row>(r => r.n == 2), key, key + "\0"),
+                    "single" => await tree.DeleteAsync(key) ? 1 : 0,
+                    _ => await tree.DeleteRangeAsync(key, key + "\0"),
+                };
+                if (change == "written after")
+                    await tree.SetAsync(key, "later"u8.ToArray());
+            }
+
+            for (var next = await Shard(id, 0).GetLeftmostLeafIdAsync(); next is { } leafId;)
+            {
+                var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>(leafId);
+                next = await leaf.GetNextSiblingAsync();
+                await leaf.ForceDeactivateAsync();
+            }
+
+            await Task.Delay(500);
+            await split.RunSplitPassAsync().WaitAsync(Limit);
+        }
+        finally
+        {
+            TreeShardSplitGrain.ReleaseBackgroundDrainForTest(id);
+            SnapshotRefusal.On = false;
+        }
+
+        var map = await MapAsync(id);
+        Assert.That(victims.Select(map.Resolve).Distinct().Count(), Is.EqualTo(2), "precondition: some keys moved");
+        Assert.That(SnapshotRefusal.Count, Is.Positive, "precondition: the leaf had no snapshot to open from");
+        var wrong = new List<string>();
+        foreach (var key in victims)
+        {
+            foreach (var shard in new[] { 0, map.Resolve(key) }.Distinct())
+            {
+                var leafId = await Shard(id, shard).GetLeafIdForKeyAsync(key);
+                var row = leafId is { } holder ? await _cluster.Client.GetGrain<IBPlusLeafGrain>(holder).GetRawEntryAsync(key) : null;
+                var held = row is { IsTombstone: false } live ? Encoding.UTF8.GetString(live.Value!) : null;
+                if (held != (change == "written after" ? "later" : null))
+                    wrong.Add($"{key} in shard {shard} of {map.Resolve(key)}: {held ?? "nothing"}");
+            }
+        }
+
+        Assert.That(wrong, Is.Empty);
+    }
+
     private IShardRootGrain Shard(string id, int shard) => _cluster.Client.GetGrain<IShardRootGrain>($"{id}/{shard}");
 
     private async Task<ShardMap> MapAsync(string id) =>
@@ -449,6 +521,28 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
         public int n { get; set; }
     }
 
+    /// <summary>No leaf can store a snapshot while this is on.</summary>
+    private sealed class SnapshotRefusal : IIncomingGrainCallFilter
+    {
+        private static int _count;
+
+        public static bool On { get; set; }
+
+        public static int Count => _count;
+
+        public Task Invoke(IIncomingGrainCallContext context)
+        {
+            if (On && context.InterfaceMethod.DeclaringType == typeof(ILeafSnapshotStorageGrain)
+                && context.InterfaceMethod.Name == nameof(ILeafSnapshotStorageGrain.SaveAsync))
+            {
+                Interlocked.Increment(ref _count);
+                throw new IOException("the snapshot store is not available");
+            }
+
+            return context.Invoke();
+        }
+    }
+
     /// <summary>
     /// Holds a migration at the two sides of its flip: before the coordinator's registry call
     /// that changes the map, when its last drain has finished, and before the first shard or
@@ -525,6 +619,7 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddOutgoingGrainCallFilter<RangeDeleteWalkHook>();
             siloBuilder.AddOutgoingGrainCallFilter<MigrationFlipHook>();
+            siloBuilder.AddIncomingGrainCallFilter<SnapshotRefusal>();
         }
     }
 }

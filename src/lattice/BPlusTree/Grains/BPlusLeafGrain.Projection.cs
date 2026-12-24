@@ -1632,7 +1632,8 @@ internal sealed partial class BPlusLeafGrain
             delta: mutation.Delta,
             mode: mutation.Mode,
             batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex),
-            stampOriginal: mutation.PrepareStampOriginal);
+            stampOriginal: mutation.PrepareStampOriginal,
+            replayedFromShard: mutation.ShardIndex);
         AdvanceProjectionClock(mutation.Timestamp);
     }
 
@@ -1674,7 +1675,7 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = mutation.IsMigrated,
         };
-        AddPreparedMutation(mutation.TransactionId, mutation.Key, tombstone, batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex), stampOriginal: mutation.PrepareStampOriginal);
+        AddPreparedMutation(mutation.TransactionId, mutation.Key, tombstone, batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex), stampOriginal: mutation.PrepareStampOriginal, replayedFromShard: mutation.ShardIndex);
         AdvanceProjectionClock(mutation.Timestamp);
     }
 

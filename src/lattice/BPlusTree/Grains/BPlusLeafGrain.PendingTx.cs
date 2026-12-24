@@ -438,6 +438,7 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="key">The key modified by the prepared mutation.</param>
     /// <param name="mode">The value merge mode.</param>
     /// <param name="transactionId">The transaction owning the prepared mutation.</param>
+    /// <param name="replayedFromShard">The shard that logged the record, when the prepare is read from the log.</param>
     private void AddPreparedMutation(
         Guid transactionId,
         string key,
@@ -446,7 +447,8 @@ internal sealed partial class BPlusLeafGrain
         byte[]? delta = null,
         LatticeMergeMode mode = LatticeMergeMode.LwwRegister,
         (int Size, int Index) batch = default,
-        bool stampOriginal = false)
+        bool stampOriginal = false,
+        int? replayedFromShard = null)
     {
         if (transactionId == Guid.Empty)
         {
@@ -482,6 +484,11 @@ internal sealed partial class BPlusLeafGrain
         if (bucket.TryGetValue(key, out var existing))
         {
             var merged = LwwValue<byte[]>.Merge(existing, incoming);
+            // While a shard is split the same prepare is logged by both shards, and a leaf of either
+            // reads both records. Only its own shard's says whether the prepare was copied in, which
+            // decides whether a later range delete removed it (#7006).
+            if (replayedFromShard is { } shard && existing.Timestamp.Equals(incoming.Timestamp))
+                merged = merged with { IsMigrated = (shard == (state.State.ShardIndex ?? 0) ? incoming : existing).IsMigrated };
             bucket[key] = merged;
             // The mark follows the value the merge kept: a re-delivered prepare
             // that loses the merge leaves the surviving value's classification.

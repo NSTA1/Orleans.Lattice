@@ -108,4 +108,97 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(GCounterState(("B", 5))));
     }
+
+    /// <summary>
+    /// A split makes both shards log the same prepare, and the old shard's leaf reads both records.
+    /// The other one says that the prepare was copied, which it was not here, so a delete that came
+    /// after it still removes what it brought (issue #7006).
+    /// </summary>
+    [Test]
+    public async Task What_a_delete_removed_stays_removed_when_the_log_also_holds_the_prepare_another_shard_got(
+        [Values("own, other, delete", "own, delete, other", "other, own, delete")] string order,
+        [Values("range", "predicated range", "one key")] string kind,
+        [Values(0, 1)] int partition, [Values] bool readLast, [Values] bool firstIsInTheSnapshot, [Values] bool writtenAfter)
+    {
+        var (key, saga) = (DeferredWorkKey(1), Guid.NewGuid());
+        var leaf = new DeferredWorkLeaf { WritesLog = true, RoutedTo = 0 };
+        leaf.EditRow(row => row.ShardIndex = 0);
+        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(TxStatus.InFlight);
+        await leaf.ActivateAsync();
+        var own = BuildPreparedSet(saga, key, DeferredWorkValue("batch"), hlcPhysical: 150) with { ShardIndex = 0, PrepareStampOriginal = true };
+        foreach (var record in order.Split(", "))
+        {
+            switch (record)
+            {
+                case "own":
+                    Log(leaf, 1, own);
+                    break;
+                case "other":
+                    Log(leaf, 1, own with { ShardIndex = 1, IsMigrated = true });
+                    break;
+                case "delete" when kind == "one key":
+                    Log(leaf, 1, BuildCommittedSet(key, [], hlcPhysical: 200) with
+                    {
+                        Kind = MutationKind.Delete, Value = null, IsTombstone = true, ShardIndex = 0, DeleteScope = DeleteScope.NoneOpen,
+                    });
+                    break;
+                case "delete":
+                    Log(leaf, partition, BuildDeleteRange(key, key + "\0", hlcPhysical: 200, treeId: MaterialiserTreeId) with
+                    {
+                        ShardIndex = 0,
+                        DeleteScope = DeleteScope.NoneOpen,
+                        MatchedKeys = kind == "range" ? null : [key],
+                    });
+                    break;
+            }
+
+            if (firstIsInTheSnapshot && order.StartsWith(record))
+            {
+                await leaf.RestartAsync(cleanly: false);
+                await leaf.Grain.CaptureSnapshotAsync();
+                Assert.That(leaf.Stored, Is.Not.Null, "precondition: a snapshot holds the first record");
+            }
+        }
+
+        if (writtenAfter)
+            Log(leaf, 1, BuildCommittedSet(key, DeferredWorkValue("later"), hlcPhysical: 300) with { ShardIndex = 0 });
+        Log(leaf, 0, BuildTerminal(saga, committed: true) with { ShardIndex = 0 });
+        var longer = readLast ? partition : 1 - partition;
+        for (var i = 0; i < 10; i++)
+            Log(leaf, longer, BuildCommittedSet(DeferredWorkKey(longer, 9), DeferredWorkValue("filler"), hlcPhysical: 190) with { ShardIndex = 0 });
+        leaf.Crash();
+        await leaf.ActivateAsync();
+
+        var expected = writtenAfter ? DeferredWorkValue("later") : null;
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(expected));
+        await leaf.RestartAsync(cleanly: true);
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(expected), "after another opening");
+    }
+
+    /// <summary>
+    /// The new shard's leaf reads both records as well. Its own says that the prepare was copied, so
+    /// the row stays a copy, and the old shard's newer value is still taken (issue #7032).
+    /// </summary>
+    [Test]
+    public async Task Value_of_a_copied_prepare_stays_a_copy_when_the_log_also_holds_the_old_shards_prepare(
+        [Values] bool ownFirst, [Values] bool isTombstone)
+    {
+        var (key, saga) = (DeferredWorkKey(1), Guid.NewGuid());
+        var leaf = await FilledBySplitAsync(key, DeferredWorkValue("first"));
+        leaf.RoutedTo = 1;
+        var old = BuildPreparedSet(saga, key, DeferredWorkValue("batch"), hlcPhysical: 150, isTombstone: isTombstone) with { ShardIndex = 0, PrepareStampOriginal = true };
+        if (isTombstone)
+            old = old with { Kind = MutationKind.Delete };
+        var own = old with { ShardIndex = 1, IsMigrated = true };
+        foreach (var record in ownFirst ? [own, old] : new[] { old, own })
+            Log(leaf, 1, record);
+        Log(leaf, 0, BuildTerminal(saga, committed: true) with { ShardIndex = 1 });
+        leaf.Crash();
+        await leaf.ActivateAsync();
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(isTombstone ? null : DeferredWorkValue("batch")), "precondition: the batch was applied");
+
+        await leaf.Grain.MergeManyAsync(new() { [key] = CopiedRow(DeferredWorkValue("second"), 300) }, isCrossShardMigration: true);
+
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("second")));
+    }
 }
