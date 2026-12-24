@@ -488,6 +488,95 @@ public partial class BPlusLeafGrainTests
         Assert.That((live, await it.ReadAsync(it.Key)), Is.EqualTo((expected, expected)), "the open leaf, and after it opened again");
     }
 
+    /// <summary>
+    /// A batch's counter reaches a leaf that has no prepare for it, and is joined with the row. An
+    /// increase that is logged at the same time counts as well.
+    /// </summary>
+    [Test]
+    public async Task A_counter_a_batch_brings_without_a_prepare_counts_beside_an_increase(
+        [Values] bool isNewHere, [Values] bool increaseSentFirst, [Values] bool increaseAnsweredFirst, [Values] bool deletedBefore)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 1);
+        await it.OpenAsync();
+        if (!isNewHere)
+            await it.WriteAsync(it.Key, 2);
+        if (deletedBefore)
+            await it.DeleteAsync();
+        var batch = Guid.NewGuid();
+        var brought = (await RowOfAnotherShardAsync(it, 10)).Value!;
+        it.LogCommit(batch);
+
+        (TaskCompletionSource Answer, Task Call) Begin(Func<Task> call)
+        {
+            var answer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+            var running = call();
+            it.Leaf.Writer!.HoldReplies = null;
+            return (answer, running);
+        }
+
+        Task CommitAsync() => it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = brought });
+        Task IncreaseAsync() => it.WriteAsync(it.Key, 7);
+        var first = Begin(increaseSentFirst ? IncreaseAsync : CommitAsync);
+        var second = Begin(increaseSentFirst ? CommitAsync : IncreaseAsync);
+        foreach (var (answer, call) in increaseSentFirst == increaseAnsweredFirst ? new[] { first, second } : [second, first])
+        {
+            answer.SetResult();
+            await call;
+        }
+
+        var expected = isNewHere || deletedBefore ? 17 : 19;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
+    }
+
+    /// <summary>Such a value ends the row's expiry, also after an opening: a batch's value can be read once it is confirmed.</summary>
+    [Test]
+    public async Task A_counter_a_batch_brings_ends_the_expiry([Values] bool expired)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 1);
+        await it.OpenAsync();
+        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r2", 2), DateTime.UtcNow.AddHours(expired ? -1 : 1).Ticks);
+        var batch = Guid.NewGuid();
+        it.LogCommit(batch);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = (await RowOfAnotherShardAsync(it, 10)).Value! });
+
+        var held = (await it.ReadAsync(it.Key), it.Leaf.Grain.EntriesForTest[it.Key].ExpiresAtTicks);
+        Assert.That(held, Is.EqualTo((12, 0L)), "the open leaf");
+        await it.PadAsync();
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That((await it.ReadAsync(it.Key), it.Leaf.Grain.EntriesForTest[it.Key].ExpiresAtTicks), Is.EqualTo(held), "after it opened again");
+    }
+
+    /// <summary>A division takes the counter while the batch's value is being logged: its owner gets that value, not the old row again.</summary>
+    [Test]
+    public async Task A_counter_a_batch_brings_goes_on_alone_when_a_division_takes_it([Values] bool increasedMeanwhile)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 1);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
+        var batch = Guid.NewGuid();
+        var brought = (await RowOfAnotherShardAsync(it, 10)).Value!;
+        List<(byte[] Value, bool HasStamp)> sent = [];
+        it.Leaf.Sibling.When(s => s.ApplyTxTerminalAsync(batch, true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>())).Do(call =>
+            sent.Add((call.ArgAt<IReadOnlyDictionary<string, byte[]>>(2)[it.Key], LatticeOriginalPrepareStampContext.TryGetStamp(it.Key, out _))));
+
+        var answer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+        var settling = it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = brought });
+        it.Leaf.Writer!.HoldReplies = null;
+        if (increasedMeanwhile)
+            await it.WriteAsync(it.Key, 7);
+        it.Leaf.State.State.HighKeyExclusive = it.Key;
+        it.Leaf.State.State.NextSibling = ((IGrainBase)it.Leaf.Sibling).GrainContext.GrainId;
+        answer.SetResult();
+        await settling;
+
+        Assert.That(sent, Is.EqualTo(new[] { (brought, true) }).Using<(byte[] Value, bool HasStamp)>(static (a, b) => a.HasStamp == b.HasStamp && a.Value.SequenceEqual(b.Value)));
+    }
+
     /// <summary>The same when the other change comes from the batch method or from an atomic batch (#7036).</summary>
     [Test]
     public async Task A_change_that_lands_after_a_batch_of_changes_counts_beside_it([Values] bool atomic, [Values] bool singleFirst)

@@ -2399,6 +2399,31 @@ internal sealed partial class BPlusLeafGrain
     private static bool IsForwardablePreparedValue(in LwwValue<byte[]> prepared) =>
         prepared.IsTombstone || (prepared.Value is not null && prepared.ExpiresAtTicks == 0);
 
+    /// <summary>Whether a division has taken a prepared key, whose value then goes to the leaf that has it now.</summary>
+    private bool IsStrandedPrepare(string key, in LwwValue<byte[]> prepared, IReadOnlyDictionary<string, byte[]>? committedValues) =>
+        !DeclaresKey(key) && (committedValues?.ContainsKey(key) == true || IsForwardablePreparedValue(prepared));
+
+    /// <summary>Whether a division took a prepared key after <paramref name="stranded"/> was collected.</summary>
+    private bool HasNewlyStrandedPrepare(Guid transactionId, HashSet<string>? stranded, IReadOnlyDictionary<string, byte[]>? committedValues) =>
+        _pendingTx?.TryGetValue(transactionId, out var bucket) == true
+        && bucket.Any(row => stranded?.Contains(row.Key) != true && IsStrandedPrepare(row.Key, row.Value, committedValues));
+
+    /// <summary>
+    /// Passes on the batch's values whose keys a division took while they were being logged here.
+    /// The leaf that has a key now settles it like any other delivery, so a repeat changes nothing.
+    /// It gets the stamp that is in the log already: a later write there must be above it.
+    /// </summary>
+    private async Task PassOnStrandedTerminalAsync(Guid transactionId, Dictionary<string, LwwValue<byte[]>> stranded)
+    {
+        var deletes = stranded.Where(static row => row.Value.IsTombstone).ToDictionary(static row => row.Key, static _ => false);
+        using (LatticeOriginalPrepareStampContext.With(stranded.ToDictionary(static row => row.Key, static row => row.Value.Timestamp)))
+        using (LatticeTerminalDeleteContext.With(deletes.Count > 0 ? deletes : null))
+        {
+            await ApplyTxTerminalAsync(transactionId, committed: true,
+                stranded.Where(static row => !row.Value.IsTombstone).ToDictionary(static row => row.Key, static row => row.Value.Value!));
+        }
+    }
+
     /// <inheritdoc />
     public async Task ApplyTxTerminalAsync(
         Guid transactionId,
@@ -2480,12 +2505,8 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var (key, prepared) in bucket!)
             {
-                if (DeclaresKey(key))
-                    continue;
-                var hasCommittedValue = committedValues is not null && committedValues.ContainsKey(key);
-                if (!hasCommittedValue && !IsForwardablePreparedValue(prepared))
-                    continue;
-                (strandedPrepared ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
+                if (IsStrandedPrepare(key, prepared, committedValues))
+                    (strandedPrepared ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
             }
         }
 
@@ -2625,6 +2646,14 @@ internal sealed partial class BPlusLeafGrain
                 }
             }
             await Task.WhenAll(forwards);
+
+            // A division may have taken more of the prepared keys meanwhile. Nothing is applied
+            // here yet, and the leaves above ignore a repeat, so the delivery starts again.
+            if (hadPending && !alreadyFlipped && HasNewlyStrandedPrepare(transactionId, strandedPrepared, committedValues))
+            {
+                await ApplyTxTerminalAsync(transactionId, committed, committedValues);
+                return;
+            }
         }
 
         // Pending-flip path: drain the bucket into Entries (commit) or
@@ -2770,6 +2799,7 @@ internal sealed partial class BPlusLeafGrain
         // standalone state-row persist that used to follow this loop
         // is gone - every leaf foreground commit now obeys the
         // WAL-as-sole-commit-point invariant.
+        Dictionary<string, LwwValue<byte[]>>? passedOn = null;
         if (missingKeys is { Count: > 0 })
         {
             // Cross-shard-migration LWW dominance (Fix M, backstop variant).
@@ -2802,6 +2832,9 @@ internal sealed partial class BPlusLeafGrain
                 {
                     baseClock = preExisting.Timestamp;
                 }
+                // The log may hold a joined value at the stamp it was passed on with.
+                if (missingStamps?.TryGetValue(kvp.Key, out var carried) == true && carried > baseClock)
+                    baseClock = carried;
             }
             var stamp = Orleans.Lattice.HybridLogicalClock.Tick(baseClock);
             var anyFreshStamp = false;
@@ -2823,8 +2856,12 @@ internal sealed partial class BPlusLeafGrain
                 var isDelete = missingDeletes?.Contains(kvp.Key) == true;
                 var joins = joinCrdtState && !isDelete;
                 var installed = isDelete ? null : kvp.Value;
+                LwwValue<byte[]> joinedWith = default;
+                HybridLogicalClock? buildsOnDelete = null;
                 if (joins)
                 {
+                    Cache.TryGetRow(kvp.Key, out joinedWith);
+                    buildsOnDelete = DeleteUnder(kvp.Key, joinedWith);
                     // A join cannot overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
                     // dominates the row it already contains (StoreEntry is LWW).
@@ -2849,7 +2886,8 @@ internal sealed partial class BPlusLeafGrain
 
                 WalRecord? backstopEntry = null;
                 long backstopOffset = -1;
-                if (writer is not null)
+                // A division may have taken this key while an earlier one was being logged.
+                if (writer is not null && !(HasDeclaredSpan && TryResolveSpanForwardTarget(kvp.Key, out _, out _)))
                 {
                     var entry = new WalRecord
                     {
@@ -2866,6 +2904,9 @@ internal sealed partial class BPlusLeafGrain
                         Category = maintenance,
                         IsPrepared = false,
                         IsBackstop = true,
+                        // An increase logged beside this value is not in it, so an opening joins it too.
+                        JoinedAs = joins ? backstopMode : null,
+                        BuildsOnDelete = buildsOnDelete,
                         ShardIndex = shardIndex,
                         IsMigrated = migrated,
                         // A joined state carries no delta, so the encoder keeps its
@@ -2888,6 +2929,7 @@ internal sealed partial class BPlusLeafGrain
                     {
                         backstopOffset = await AppendRoutedAsync(writer, entry, backstopAdmission);
                         backstopEntry = entry;
+                        NoteDeleteNamed(kvp.Key, buildsOnDelete);
                     }
                     finally
                     {
@@ -2899,6 +2941,14 @@ internal sealed partial class BPlusLeafGrain
                     }
                 }
 
+                // A change that landed during the append is not in the joined value (as in #7038).
+                if (joins && Cache.TryGetRow(kvp.Key, out var row) && !row.IsTombstone && row.Timestamp != joinedWith.Timestamp
+                    && DeleteBeingLoggedOver(kvp.Key) is null)
+                {
+                    installed = JoinCrdtStateIntoRow(kvp.Key, backstopMode, kvp.Value);
+                    keyStamp = stamp = Orleans.Lattice.HybridLogicalClock.Tick(row.Timestamp > stamp ? row.Timestamp : stamp);
+                }
+
                 var value = new Primitives.LwwValue<byte[]>
                 {
                     Value = installed,
@@ -2908,8 +2958,14 @@ internal sealed partial class BPlusLeafGrain
                     VectorClock = vc,
                     IsMigrated = migrated,
                 };
-                StoreEntry(kvp.Key, value);
-                if (joins)
+                StoreAdmittedEntry(kvp.Key, value, ref passedOn);
+                if (passedOn?.TryGetValue(kvp.Key, out var leaving) == true)
+                {
+                    // Its owner joins the batch's own value; what this leaf's row held went there with the division.
+                    if (joins && !leaving.IsTombstone)
+                        passedOn[kvp.Key] = leaving with { Value = kvp.Value };
+                }
+                else if (joins)
                     Cache.SetMergeMode(kvp.Key, backstopMode);
                 // The backstop's append is applied (issue #5572).
                 if (backstopEntry is { } appliedBackstop)
@@ -2968,11 +3024,14 @@ internal sealed partial class BPlusLeafGrain
             }
             foreach (var kvp in missingKeys)
             {
+                if (passedOn?.ContainsKey(kvp.Key) == true)
+                    continue;
                 perTxBackstopped.Add(kvp.Key);
                 // A backstop that carried the prepare's stamp P installed the key
                 // at P, which the read gate's self-check recognises; only a
-                // backstop without one needs the witness (issue #4545).
-                if (missingStamps is null || !missingStamps.ContainsKey(kvp.Key))
+                // backstop without one needs the witness (issue #4545). A leaf that
+                // passes a key on may have sent its own stamp, so those get it too.
+                if (missingStamps is null || !missingStamps.ContainsKey(kvp.Key) || WalForwardChain.Current is not null)
                     RecordTerminalWitness(transactionId, kvp.Key);
             }
         }
@@ -3003,6 +3062,9 @@ internal sealed partial class BPlusLeafGrain
         // ran, so _digestDirty is still false). Saga terminal is a
         // structural event - bypass the c2-xxviii coalescing window.
         await PublishDigestUpwardInlineAsync();
+
+        if (passedOn is not null)
+            await PassOnStrandedTerminalAsync(transactionId, passedOn);
     }
 
     /// <summary>

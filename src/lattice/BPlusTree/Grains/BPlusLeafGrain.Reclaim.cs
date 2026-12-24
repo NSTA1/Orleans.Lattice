@@ -177,7 +177,7 @@ internal sealed partial class BPlusLeafGrain
     /// (<c>ApplyPreparedReplayCommitAsync</c>). Two appends are deliberately
     /// unscoped. The saga terminal backstop (<c>ApplyTxTerminalAsync</c>) appends
     /// terminal records, which replay applies whatever the span, so no narrow can
-    /// make a leaf skip one. The tombstone reap (<c>CompactTombstonesCoreAsync</c>)
+    /// make a leaf skip one, and passes a value on when a narrow took its key meanwhile. The tombstone reap (<c>CompactTombstonesCoreAsync</c>)
     /// appends reap records, whose loss only defers a reap.
     /// </para>
     /// </remarks>

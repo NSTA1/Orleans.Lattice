@@ -122,6 +122,26 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
         Assert.That(folder.GetMode("k"), Is.EqualTo(LatticeMergeMode.GCounter));
     }
 
+    /// <summary>A batch's counter that came without a prepare is joined with the row and ends its expiry, as on the open leaf.</summary>
+    [Test]
+    public void A_counter_a_batch_brings_is_joined_and_ends_the_expiry()
+    {
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(TreeId, CrdtShape.ForGCounter());
+        var folder = new SnapshotProjectionFolder(TreeId, shapes);
+        var brought = (GCounter)CrdtShape.ForGCounter().CreateEmpty();
+        CrdtShape.ForGCounter().MergeDelta(brought, new GCounterDelta { Increments = new Dictionary<string, long> { ["other"] = 10 } });
+        folder.Apply(new LatticeMutation { TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Delta = Delta(5), Mode = LatticeMergeMode.GCounter, Timestamp = Hlc(12), ExpiresAtTicks = 99 });
+        folder.Apply(new LatticeMutation
+        {
+            TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Value = CrdtShape.ForGCounter().SerializeState(brought), Timestamp = Hlc(11),
+            IsBackstop = true, Mode = LatticeMergeMode.GCounter, JoinedAs = LatticeMergeMode.GCounter,
+        });
+
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(15));
+        Assert.That(folder.Entries["k"].ExpiresAtTicks, Is.Zero);
+    }
+
     [Test]
     public void A_counter_change_of_a_batch_is_added_to_a_row_written_after_its_prepare()
     {

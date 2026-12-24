@@ -1556,11 +1556,14 @@ internal sealed partial class BPlusLeafGrain
                 Timestamp = joinedWith.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(heldBytes)
                     ? joinedWith.Timestamp with { Counter = joinedWith.Timestamp.Counter + 1 }
                     : mutation.Timestamp,
-                ExpiresAtTicks = Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
+                // A batch's value ends the row's expiry, as it does on the open leaf.
+                ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
             };
             MergeIntoProjection(mutation.Key, incoming);
             Cache.SetMergeMode(mutation.Key, joinedAs);
             AdvanceProjectionClock(incoming.Timestamp);
+            if (mutation.IsBackstop)
+                RecordTerminalWitness(mutation.TransactionId, mutation.Key);
             return;
         }
 

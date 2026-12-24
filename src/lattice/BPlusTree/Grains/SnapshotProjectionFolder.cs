@@ -297,7 +297,7 @@ internal sealed class SnapshotProjectionFolder(
             Timestamp = row.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(held)
                 ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
                 : mutation.Timestamp,
-            ExpiresAtTicks = Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
+            ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
         };
     }
 
