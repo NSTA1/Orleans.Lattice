@@ -402,11 +402,15 @@ reshard to fewer shards is folding the key's shard into another one at the time
 ([#6976](https://github.com/NSTA1/Orleans.Lattice/issues/6976)), and also when the
 silo that takes the write has a clock behind the one that stamped the range delete
 ([#7052](https://github.com/NSTA1/Orleans.Lattice/issues/7052)). The same holds for
-an atomic write that commits after the range delete has passed. One narrow case
-remains. During such a fold, a single-key delete is still on its way to the other
-shard when the range delete walks it, and the silo that takes the later write has
-a clock behind the one that stamped the range delete. The later write can then
-sort below the range delete, and the key stays deleted.
+an atomic write that commits after the range delete has passed. Two narrow cases
+remain. In one, during such a fold, a single-key delete is still on its way to the
+other shard when the range delete walks it, and the silo that takes the later write
+has a clock behind the one that stamped the range delete. The later write can then
+sort below the range delete, and the key stays deleted. In the other, a silo whose
+clock is behind takes the later write, and a shard split or merge then copies the
+key to a shard that the range delete has already visited. The value can be read
+there, but is gone once its leaf opens again, unless the key is written once more
+([#7057](https://github.com/NSTA1/Orleans.Lattice/issues/7057)).
 
 While a shard split or merge is moving keys, the **number a range delete
 returns** can be wrong for the keys it moves: some may be counted twice or not at
