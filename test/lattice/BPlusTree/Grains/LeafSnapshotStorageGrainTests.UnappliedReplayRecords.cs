@@ -54,6 +54,20 @@ public sealed partial class LeafSnapshotStorageGrainTests
         Assert.That(await SaveBothAsync(older, UnappliedBlob(200, 40)), Is.Null);
     }
 
+    /// <summary>The leaf took in what either side names, so the higher offset of each partition is kept (issue #7006).</summary>
+    [Test]
+    public async Task Merged_capture_keeps_the_higher_offset_of_the_prepares_taken_in([Values] bool olderSideNamesNone)
+    {
+        var (stored, offered) = (UnappliedBlob(100, 50), UnappliedBlob(200, 40));
+        stored.CarriedPreparesUpTo = olderSideNamesNone ? null : [90, 12];
+        offered.CarriedPreparesUpTo = [30, 35];
+        var (grain, _) = CreateGrain();
+        await grain.SaveAsync(stored, CancellationToken.None);
+        await grain.SaveAsync(offered, CancellationToken.None);
+
+        Assert.That((await grain.LoadAsync(CancellationToken.None))!.CarriedPreparesUpTo, Is.EqualTo(olderSideNamesNone ? new long[] { 30, 35 } : [90, 35]));
+    }
+
     [Test]
     public async Task Loaded_snapshot_says_that_the_store_keeps_the_records()
     {

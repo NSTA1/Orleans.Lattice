@@ -42,6 +42,7 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="offset">The offset the append returned; -1, which holds the partition where it is, if none.</param>
     private void NotePrepareRecord(in WalRecord entry, long offset)
     {
+        NoteCarriedPrepare(entry, offset);
         if (entry.IsPrepared && _pendingTx?.ContainsKey(entry.TransactionId) == true)
         {
             // The writer stamps the tree's merge mode on its own copy of the record.

@@ -958,6 +958,7 @@ internal sealed class LeafSnapshotStorageGrain(
             // An entry too many changes nothing, so both sides' are kept.
             DeletesUnderRows = NewestStamps(existing.DeletesUnderRows, incoming.DeletesUnderRows),
             CopiesUnderRows = NewestStamps(existing.CopiesUnderRows, incoming.CopiesUnderRows),
+            CarriedPreparesUpTo = HighestOffsets(existing.CarriedPreparesUpTo, incoming.CarriedPreparesUpTo),
             DeletesUnknownUpTo = existing.DeletesUnknownUpTo is { } stored && incoming.DeletesUnknownUpTo is { } offered
                 ? HybridLogicalClock.Merge(stored, offered)
                 : null,
@@ -966,6 +967,15 @@ internal sealed class LeafSnapshotStorageGrain(
                 ? [.. known.Intersect(named)]
                 : null,
         };
+    }
+
+    private static long[]? HighestOffsets(long[]? stored, long[]? offered)
+    {
+        if (stored is null || offered is null)
+            return stored ?? offered;
+
+        var (longer, shorter) = stored.Length >= offered.Length ? (stored, offered) : (offered, stored);
+        return [.. longer.Select((offset, p) => p < shorter.Length ? Math.Max(offset, shorter[p]) : offset)];
     }
 
     private static Dictionary<string, HybridLogicalClock>? NewestStamps(

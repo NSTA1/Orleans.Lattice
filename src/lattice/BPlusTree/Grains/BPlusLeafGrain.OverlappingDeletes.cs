@@ -94,7 +94,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Waits until no delete of a key the batch changes as a CRDT is being logged.</summary>
     private async Task AwaitDeletesUnderCommitAsync(Guid batch, IReadOnlyDictionary<string, byte[]>? committedValues)
     {
-        while (_deletesBeingLogged is { Count: > 0 } && IsCrdtTree)
+        while (_deletesBeingLogged is { Count: > 0 } && (IsCrdtTree || _pendingTxDeltas?.ContainsKey(batch) == true))
         {
             var delete = (_pendingTx?.GetValueOrDefault(batch)?.Keys ?? Enumerable.Empty<string>())
                 .Concat(committedValues?.Keys ?? [])

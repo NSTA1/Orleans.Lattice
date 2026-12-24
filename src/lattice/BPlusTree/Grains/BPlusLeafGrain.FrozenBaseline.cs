@@ -171,9 +171,13 @@ internal sealed partial class BPlusLeafGrain
                     delta = dm.Delta;
                     mode = dm.Mode;
                 }
+                var carried = CarriedPrepareOf(txId, key);
                 pending.Add(new LeafBaselinePendingEntry(txId, key, value, delta, mode)
                 {
                     StampedHere = IsPrepareStampOriginal(txId, key) && !value.IsMigrated,
+                    CarriedShard = carried?.Shard,
+                    CarriedPartition = carried?.Partition ?? 0,
+                    CarriedOffset = carried?.Offset ?? 0,
                 });
             }
         }
@@ -229,7 +233,7 @@ internal sealed partial class BPlusLeafGrain
         folder.SeedCopies(freeze.CopiesUnderRows);
         foreach (var p in freeze.Pending)
         {
-            folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere);
+            folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere, p.Carried());
         }
 
         var replayShardMap = await ResolveReplayShardMapAsync(treeId);
@@ -310,7 +314,7 @@ internal sealed partial class BPlusLeafGrain
                     }
                     else
                     {
-                        folder.Apply(entry.Mutation);
+                        folder.Apply(entry.Mutation, partition, entry.Offset);
                     }
                 }
 

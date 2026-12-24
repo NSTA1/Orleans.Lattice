@@ -390,6 +390,13 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(15)] public Dictionary<string, HybridLogicalClock>? CopiesUnderRows { get; set; }
 
     /// <summary>
+    /// Per log partition, the highest offset of a prepare with a stamp from elsewhere that the leaf
+    /// had taken in (issue #7006), or <see langword="null"/> for none. Its later deletes record it, for a
+    /// reader that has the log without this snapshot. See <see cref="DeleteScope.CarriedPreparesUpTo"/>.
+    /// </summary>
+    [Id(16)] public long[]? CarriedPreparesUpTo { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

@@ -774,7 +774,7 @@ internal sealed class SnapshotLeafGrain(
                             totalEntriesObserved++;
                             continue;
                         }
-                        _folder!.Apply(entry.Mutation);
+                        _folder!.Apply(entry.Mutation, partition, entry.Offset);
                     }
                     totalEntriesObserved++;
                 }

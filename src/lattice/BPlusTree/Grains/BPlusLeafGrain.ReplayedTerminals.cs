@@ -16,12 +16,16 @@ internal sealed partial class BPlusLeafGrain
         Guid transactionId, HybridLogicalClock terminalTimestamp, int remainingForwards = 64)
     {
         HashSet<string>? forwarded = null;
-        while (HasDeclaredSpan
-            && _pendingTx is not null
-            && _pendingTx.TryGetValue(transactionId, out var bucket))
+        while (true)
         {
+            // A running leaf commits here too: what an opening leaf hands on, and what it reads
+            // while it serves. Nothing may come between this wait and the commit (issue #7006).
+            await AwaitDeletesUnderCommitAsync(transactionId, committedValues: null);
+            if (!HasDeclaredSpan || _pendingTx?.TryGetValue(transactionId, out var bucket) != true)
+                break;
+
             Dictionary<GrainId, List<PendingMutationSnapshot>>? targets = null;
-            foreach (var (key, value) in bucket)
+            foreach (var (key, value) in bucket!)
             {
                 if (forwarded?.Contains(key) == true || DeclaresKey(key))
                     continue;
@@ -171,8 +175,15 @@ internal sealed partial class BPlusLeafGrain
         });
         var writer = ResolveCommitLogWriter();
         IReadOnlyList<long>? replayedOffsets = null;
+        // A delete that comes now has to name them as open: one that is logged after them can be
+        // taken in before, and the delete then records an offset above theirs (issue #7006).
+        using var beingLogged = BeginLoggingPrepare(
+            transactionId, null, [.. preparedMutations.Select(static mutation => new KeyValuePair<string, byte[]>(mutation.Key, []))]);
         if (writer is not null)
             replayedOffsets = await writer.AppendManyAsync(records);
+        // Now, since a delete that comes while the values are handed on again has to find them.
+        for (var i = 0; replayedOffsets?.Count == records.Count && i < records.Count; i++)
+            NoteCarriedPrepare(records[i], replayedOffsets[i]);
 
         // The WAL append may have overlapped another split. Bucket the exact
         // typed prepares, then re-route before draining, just as on the donor.
@@ -182,6 +193,7 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             ((ILeafProjection)this).Apply(WalRecordConverter.FromWalRecord(record));
         }
+        beingLogged.Dispose();
         await ApplyReplayTxCommitAsync(transactionId, terminalTimestamp, remainingForwards);
         var visibleStamp = HybridLogicalClock.Zero;
         foreach (var record in records)

@@ -17,6 +17,11 @@ namespace Orleans.Lattice;
 /// CRDT change is added to what the row holds, so there the order counts, and the batch is named:
 /// the opening applies the delete first and the commit after it.
 /// </para>
+/// <para>
+/// A prepare that brought its stamp from another leaf, shard or cluster can lie below the delete and
+/// still have arrived after it. There the log positions decide (<see cref="CarriedPreparesUpTo"/>):
+/// unlike a clock they are the same for every leaf, so one that came later never looks older.
+/// </para>
 /// </remarks>
 [GenerateSerializer]
 [Alias(TypeAliases.DeleteScope)]
@@ -40,6 +45,21 @@ internal sealed record DeleteScope
 
     /// <summary>The end of the keys the leaf answered for, or <see langword="null"/> for no bound.</summary>
     [Id(3)] public string? HighKeyExclusive { get; init; }
+
+    /// <summary>
+    /// Per log partition, the highest offset of a prepare with a stamp from elsewhere that the leaf
+    /// had taken in when it stamped the delete, or <see langword="null"/> if it knew of none, and
+    /// from an older build. An older decoder skips it.
+    /// </summary>
+    [Id(4)] public long[]? CarriedPreparesUpTo { get; init; }
+
+    /// <summary>
+    /// Whether the leaf that wrote <paramref name="delete"/>, which carries this scope, had taken in
+    /// the prepare recorded there. <see langword="false"/> if that is not known.
+    /// </summary>
+    public bool HadTakenIn(in LatticeMutation delete, in CarriedPrepareRecord prepare) =>
+        delete.ShardIndex == prepare.Shard && CarriedPreparesUpTo is { } upTo
+        && (uint)prepare.Partition < (uint)upTo.Length && prepare.Offset <= upTo[prepare.Partition];
 
     /// <summary>
     /// Whether <paramref name="delete"/>, which carries this scope, removed <paramref name="key"/>

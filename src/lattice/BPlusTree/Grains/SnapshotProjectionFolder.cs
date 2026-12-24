@@ -65,6 +65,9 @@ internal sealed class SnapshotProjectionFolder(
     // can be compared with (issue #7006).
     private readonly HashSet<(Guid TxId, string Key)> _stampedHere = [];
 
+    // Where the others lie, for the log position to decide.
+    private readonly Dictionary<(Guid TxId, string Key), CarriedPrepareRecord> _carriedPrepares = [];
+
     // What is known only from another shard's records, as on the live leaf (issue #7052).
     private readonly HashSet<string> _rowsOfOtherShards = new(StringComparer.Ordinal);
     private readonly HashSet<(Guid TxId, string Key)> _preparesOfOtherShards = [];
@@ -199,8 +202,21 @@ internal sealed class SnapshotProjectionFolder(
     /// Used to pre-load a leaf's frozen pending-tx state before the tail fold
     /// so a terminal in the tail resolves against the real prepared mutation.
     /// </summary>
-    public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode, bool stampedHere = false) =>
+    public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode, bool stampedHere = false, CarriedPrepareRecord? carried = null)
+    {
         AddPreparedMutation(txId, key, value, delta, mode, stampedHere);
+        if (carried is { } at)
+            NoteCarriedPrepare(txId, key, at);
+    }
+
+    private void NoteCarriedPrepare(Guid txId, string key, in CarriedPrepareRecord at)
+    {
+        var known = _carriedPrepares.TryGetValue((txId, key), out var other) ? other.Or(at, Shard ?? at.Shard) : at;
+        _carriedPrepares[(txId, key)] = known;
+        // The old leaf's own record of it says nothing about the one that was handed on.
+        if (Shard is null || known.Shard == Shard)
+            _stampedHere.Remove((txId, key));
+    }
 
     /// <summary>
     /// Folds one already-ownership-filtered WAL mutation into the projection.
@@ -208,10 +224,20 @@ internal sealed class SnapshotProjectionFolder(
     /// stores into this folder's own dictionaries. Unknown kinds are dropped
     /// (forward-compat), matching the snapshot-leaf replay.
     /// </summary>
-    public void Apply(in LatticeMutation mutation)
+    /// <param name="mutation">The record.</param>
+    /// <param name="partition">The log partition it was read from.</param>
+    /// <param name="offset">Its offset there, or -1 if that is not known.</param>
+    public void Apply(in LatticeMutation mutation, int partition = 0, long offset = -1)
     {
         if (mutation.Kind is MutationKind.Set or MutationKind.Delete)
             NoteWhoseRecord(mutation);
+        ApplyKind(mutation);
+        if (offset >= 0 && CarriedPrepareRecord.Is(mutation))
+            NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
+    }
+
+    private void ApplyKind(in LatticeMutation mutation)
+    {
 
         switch (mutation.Kind)
         {
@@ -516,7 +542,9 @@ internal sealed class SnapshotProjectionFolder(
             var deltas = _pendingTxDeltas.GetValueOrDefault(txId);
             foreach (var (key, value) in prepared)
             {
-                if (value.Timestamp >= delete.Timestamp || !_stampedHere.Contains((txId, key)) || !scope.Covers(delete, key)
+                if (value.Timestamp >= delete.Timestamp || !scope.Covers(delete, key)
+                    || !(_stampedHere.Contains((txId, key))
+                        || (_carriedPrepares.TryGetValue((txId, key), out var at) && scope.HadTakenIn(delete, at)))
                     || (deltas?.ContainsKey(key) == true && scope.OpenBatches?.AsSpan().Contains(txId) == true)
                     || (IsOtherShards(delete) && !_preparesOfOtherShards.Contains((txId, key))))
                     continue;

@@ -29,21 +29,26 @@ internal sealed partial class BPlusLeafGrain
     /// Call as the prepare is stamped, with no await between. Dispose as it enters
     /// <see cref="_pendingTx"/>, and on every way out; a second call does nothing.
     /// </summary>
-    private PrepareBeingLogged BeginLoggingPrepare(string? key, List<KeyValuePair<string, byte[]>>? entries = null)
+    private PrepareBeingLogged BeginLoggingPrepare(string? key, List<KeyValuePair<string, byte[]>>? entries = null) =>
+        BeginLoggingPrepare(LatticeTransactionContext.Current, key, entries);
+
+    private PrepareBeingLogged BeginLoggingPrepare(Guid batch, string? key, List<KeyValuePair<string, byte[]>>? entries)
     {
-        var prepare = new PrepareBeingLogged(this, LatticeTransactionContext.Current, key, entries);
+        var prepare = new PrepareBeingLogged(this, batch, key, entries);
         (_preparesBeingLogged ??= []).Add(prepare);
         return prepare;
     }
 
-    private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 };
+    private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || _shadowedSagas is { Count: > 0 };
 
     /// <summary>What the delete of one key has to record. Call as it is stamped, with no await between.</summary>
     private DeleteScope ScopeOfDelete(string key, HybridLogicalClock stamp)
     {
         if (IsOutlivedByCrdtRow(key, stamp))
             return new() { SparedKeys = [key] };
-        return HoldsPrepares ? WithOpenBatches(new(), new() { Kind = MutationKind.Delete, Key = key }) : DeleteScope.NoneOpen;
+        if (!HoldsPrepares && _carriedPreparesUpTo is null)
+            return DeleteScope.NoneOpen;
+        return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, new() { Kind = MutationKind.Delete, Key = key });
     }
 
     /// <summary>
@@ -66,7 +71,7 @@ internal sealed partial class BPlusLeafGrain
             low = deleted[0];
         if (high is not null && string.CompareOrdinal(deleted[^1], high) >= 0)
             high = deleted[^1] + "\0";
-        var scope = new DeleteScope { LowKeyInclusive = low, HighKeyExclusive = high };
+        var scope = new DeleteScope { LowKeyInclusive = low, HighKeyExclusive = high, CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() };
         if (HoldsPrepares)
         {
             scope = WithOpenBatches(scope, new()
@@ -120,6 +125,17 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
+        // Of a batch still open on the leaf the key came from, only the marker is here. What it
+        // prepared arrives with its commit, after this delete.
+        foreach (var (key, open) in _shadowedSagas ?? [])
+        {
+            if (!scope.Covers(delete, key))
+                continue;
+            (batches ??= []).UnionWith(open);
+            if (!HasLiveRow(key))
+                (spared ??= []).Add(key);
+        }
+
         return scope with { OpenBatches = batches?.ToArray(), SparedKeys = delete.Kind == MutationKind.Delete ? null : spared?.ToArray() };
 
         bool HasLiveRow(string key) => Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && !row.IsExpired(now);
@@ -148,10 +164,11 @@ internal sealed partial class BPlusLeafGrain
     /// <remarks>
     /// The stamps say that a prepare came first only if this leaf stamped it itself, since the
     /// leaf's clock stood at the delete's stamp when it gave that out. One that came in with its
-    /// stamp, from another shard or cluster, can lie below the delete and still have arrived after it.
+    /// stamp, from another leaf, shard or cluster, can lie below the delete and still have arrived
+    /// after it. Of those the delete recorded which it had found.
     /// </remarks>
     private bool WasSettledBefore(in LatticeMutation delete, Guid batch, string key, in LwwValue<byte[]> prepared) =>
-        prepared.Timestamp < delete.Timestamp && !prepared.IsMigrated && IsPrepareStampOriginal(batch, key)
+        prepared.Timestamp < delete.Timestamp && ((!prepared.IsMigrated && IsPrepareStampOriginal(batch, key)) || WasTakenInBefore(delete, batch, key))
         && delete.DeleteScope!.Covers(delete, key) && DeclaresKey(key)
         && (!IsOtherShards(delete) || IsPrepareOfOtherShards(batch, key))
         && !(IsCrdtChange(batch, key) && delete.DeleteScope.OpenBatches?.AsSpan().Contains(batch) == true);

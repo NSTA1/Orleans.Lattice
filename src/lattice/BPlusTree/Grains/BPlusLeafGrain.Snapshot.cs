@@ -1989,6 +1989,7 @@ internal sealed partial class BPlusLeafGrain
             var deletesUnderRows = CaptureDeletesUnderRows();
             var rowsOfOtherShards = CaptureRowsOfOtherShards();
             var copiesUnderRows = CaptureCopiesUnderRows();
+            var carriedPreparesUpTo = CaptureCarriedPreparesUpTo();
             var deletesUnknownUpTo = _deletesUnknownUpTo;
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
             var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);
@@ -2159,6 +2160,7 @@ internal sealed partial class BPlusLeafGrain
                 DeletesUnknownUpTo = deletesUnknownUpTo,
                 RowsOfOtherShards = rowsOfOtherShards,
                 CopiesUnderRows = copiesUnderRows,
+                CarriedPreparesUpTo = carriedPreparesUpTo,
             };
 
             // Record what the store KEPT, never what this capture offered it
@@ -4755,6 +4757,8 @@ internal sealed partial class BPlusLeafGrain
         AdoptDeletesUnderRows(blob);
         _copiesUnderRows = blob.CopiesUnderRows is { Count: > 0 } copies ? new(copies) : null;
         _rowsOfOtherShards = blob.RowsOfOtherShards is { } others ? [.. others] : null;
+        for (var p = 0; p < (blob.CarriedPreparesUpTo?.Length ?? 0); p++)
+            RaiseCarriedPreparesUpTo(p, blob.CarriedPreparesUpTo![p]);
 
         // Drop the cached XxHash128 hasher so the next contribution
         // allocates a fresh instance. Mirrors the rebuild seam in

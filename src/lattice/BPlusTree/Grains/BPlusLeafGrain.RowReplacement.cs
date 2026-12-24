@@ -54,6 +54,8 @@ internal sealed partial class BPlusLeafGrain
         _pendingTxOffsets = null;
         _repeatedPrepares = null;
         _prepareRecords = null;
+        _carriedPrepares = null;
+        _carriedPreparesUpTo = null;
         _unmarkedPrepares = null;
         _preparesOfOtherShards = null;
         _rowsOfOtherShards = null;
