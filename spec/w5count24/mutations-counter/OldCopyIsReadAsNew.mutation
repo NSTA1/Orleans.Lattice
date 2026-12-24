@@ -1,0 +1,14 @@
+# Pairs with OpeningBringsNothingBack. This is the second form of #7036.
+MODULE: OldCopyIsReadAsNew
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf that reads a copy does not check whether its row contains a newer one
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0
+
+--- FIND
+    ELSE IF IsOld(l, c.sent) THEN l
+
+--- REPLACE
+    ELSE IF FALSE THEN l
+
+--- END
