@@ -246,13 +246,14 @@ internal sealed partial class BPlusLeafGrain
         else
         {
             var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
+            var emptyClock = ClockBelowWritesInFlight(clock);
             var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
                 partitionCount, partitionsWithLiveData, treeId);
             for (var partition = 0; partition < partitionCount; partition++)
             {
                 var consumerId = BuildConsumerId(idBase, partition, partitionCount);
                 var (frontier, offset) = ResolveDurablePinForPartition(
-                    partition, clock, partitionsWithLiveData, partitionsWithEmptyWal);
+                    partition, clock, emptyClock, partitionsWithLiveData, partitionsWithEmptyWal);
                 reporter.NoteDurableMaterialiserFrontier(
                     treeId, consumerId, frontier, offset);
             }
@@ -451,6 +452,7 @@ internal sealed partial class BPlusLeafGrain
         await PersistKeptSnapshotCoverageMarkerAsync();
 
         var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
+        var emptyClock = ClockBelowWritesInFlight(clock);
         if (neverWritten && !HasNeverWrittenScannedThroughPartition(partitionCount, partitionsWithLiveData))
         {
             return 0;
@@ -464,7 +466,7 @@ internal sealed partial class BPlusLeafGrain
         {
             var consumerId = BuildConsumerId(idBase, partition, partitionCount);
             var (frontier, offset) = ResolveDurablePinForPartition(
-                partition, clock, partitionsWithLiveData, partitionsWithEmptyWal,
+                partition, clock, emptyClock, partitionsWithLiveData, partitionsWithEmptyWal,
                 releaseNeverWrittenScannedThrough: true);
             reports[partition] = new MaterialiserPinReport(consumerId, frontier, offset);
 
@@ -842,13 +844,14 @@ internal sealed partial class BPlusLeafGrain
         var options = await GetOptionsAsync();
         var partitionCount = Math.Max(1, options.WalPartitions);
         var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
+        var emptyClock = ClockBelowWritesInFlight(clock);
         var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
             partitionCount, partitionsWithLiveData, treeId);
         for (var partition = 0; partition < partitionCount; partition++)
         {
             var consumerId = BuildConsumerId(idBase, partition, partitionCount);
             var (frontier, offset) = ResolveDurablePinForPartition(
-                partition, clock, partitionsWithLiveData, partitionsWithEmptyWal);
+                partition, clock, emptyClock, partitionsWithLiveData, partitionsWithEmptyWal);
             reporter.NoteDurableMaterialiserFrontier(
                 treeId, consumerId, frontier, offset);
         }
@@ -1541,7 +1544,7 @@ internal sealed partial class BPlusLeafGrain
     /// </para>
     /// </summary>
     private (HybridLogicalClock Frontier, long Offset) ResolveDurablePinForPartition(
-        int partition, HybridLogicalClock clock, bool[] partitionsWithLiveData,
+        int partition, HybridLogicalClock clock, HybridLogicalClock emptyClock, bool[] partitionsWithLiveData,
         bool[]? partitionsWithEmptyWal = null,
         bool releaseNeverWrittenScannedThrough = false)
     {
@@ -1559,6 +1562,8 @@ internal sealed partial class BPlusLeafGrain
                 && partitionsWithEmptyWal[partition],
             releaseNeverWrittenScannedThrough && clock <= HybridLogicalClock.Zero);
 
-        return (decision.HasZeroFrontier ? HybridLogicalClock.Zero : clock, decision.Offset);
+        // A release without an offset promises that whatever the leaf writes here is
+        // stamped above it, so it carries the clock from before the writes in flight.
+        return (decision.HasZeroFrontier ? HybridLogicalClock.Zero : decision.Offset < 0 ? emptyClock : clock, decision.Offset);
     }
 }

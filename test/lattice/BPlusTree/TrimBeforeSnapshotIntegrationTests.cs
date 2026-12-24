@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Hosting;
@@ -24,11 +25,26 @@ public sealed class TrimBeforeSnapshotIntegrationTests
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
     private static HeldSnapshotStorage s_storage = new();
     private static InMemoryWalStorageProvider s_wal = new();
+    private static int s_heldPartition = -1;
+    private static TaskCompletionSource s_append = new();
+    private static TaskCompletionSource s_appendHeld = new();
 
     [Test]
-    public async Task Acknowledged_write_survives_a_trim_and_a_crash_before_its_first_snapshot([Values] bool saveFails)
+    public Task Acknowledged_write_survives_a_trim_and_a_crash_before_its_first_snapshot([Values] bool saveFails) =>
+        TrimAndCrashAsync(saveFails, reportsDuringAppend: false);
+
+    /// <summary>
+    /// The write has its stamp, and its append is under way, when the leaf reports that it holds nothing
+    /// there. The failing saves stand for a snapshot that is not due yet.
+    /// </summary>
+    [Test]
+    public Task Acknowledged_write_survives_when_the_leaf_reported_empty_during_its_append() =>
+        TrimAndCrashAsync(saveFails: true, reportsDuringAppend: true);
+
+    private static async Task TrimAndCrashAsync(bool saveFails, bool reportsDuringAppend)
     {
         (s_storage, s_wal) = (new() { Fails = saveFails }, new());
+        (s_heldPartition, s_append, s_appendHeld) = (-1, new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously));
         var treeId = $"trim-before-snapshot-{Guid.NewGuid():N}";
         string own;
         await using (var first = await DeployAsync())
@@ -54,7 +70,25 @@ public sealed class TrimBeforeSnapshotIntegrationTests
 
             s_storage.HoldsBack = leafId;
             own = Keys(1, 1, "own")[0];
-            await tree.SetAsync(own, "acknowledged"u8.ToArray());
+            s_heldPartition = reportsDuringAppend ? 1 : -1;
+            var write = tree.SetAsync(own, "acknowledged"u8.ToArray());
+            if (reportsDuringAppend)
+            {
+                await s_appendHeld.Task.WaitAsync(Limit);
+                var later = Keys(1, 0, "a")[1];
+                await tree.SetAsync(later, "a"u8.ToArray());
+                var laterStamp = HybridLogicalClock.Zero;
+                await foreach (var entry in s_wal.ReadAsync(treeId, 0, -1, 1000, CancellationToken.None))
+                    laterStamp = entry.Mutation.Key == later ? entry.Mutation.Timestamp : laterStamp;
+                await UntilAsync(async () => await ClockAsync(leafId) >= laterStamp, "the leaf reported a clock above the write under way");
+
+                // The report to the pin store is not awaited by the leaf.
+                await Task.Delay(TimeSpan.FromSeconds(1));
+                s_heldPartition = -1;
+                s_append.SetResult();
+            }
+
+            await write;
             var (offset, stamp) = (-1L, HybridLogicalClock.Zero);
             await foreach (var entry in s_wal.ReadAsync(treeId, 1, -1, 1000, CancellationToken.None))
             {
@@ -102,6 +136,10 @@ public sealed class TrimBeforeSnapshotIntegrationTests
         var (elsewhere, here) = (KeyIn(1, 0), KeyIn(0, 1));
         var services = ((InProcessSiloHandle)cluster.Primary!).SiloHost.Services;
 
+        await tree.SetAsync(elsewhere, "e"u8.ToArray());
+        var leafId = (await cluster.Client.GetGrain<IShardRootGrain>($"{treeId}/1").GetLeftmostLeafIdAsync())!.Value.Key.ToString()!;
+        await UntilAsync(async () => await EmptyPinAsync(services, treeId, leafId), "its pin says that it holds nothing in partition 1");
+
         for (var round = 0; round < 3; round++)
         {
             await tree.SetAsync(here, "h"u8.ToArray());
@@ -121,8 +159,6 @@ public sealed class TrimBeforeSnapshotIntegrationTests
                 $"round {round}: the log is trimmed past record {newest}");
         }
 
-        var leafId = (await cluster.Client.GetGrain<IShardRootGrain>($"{treeId}/1").GetLeftmostLeafIdAsync())!.Value.Key.ToString()!;
-        Assert.That(await EmptyPinAsync(services, treeId, leafId), Is.True, "precondition: the open leaf held nothing in the partition");
         await cluster.StopAllSilosAsync();
     }
 
@@ -175,7 +211,7 @@ public sealed class TrimBeforeSnapshotIntegrationTests
         public void Configure(ISiloBuilder siloBuilder)
         {
             siloBuilder.AddLattice((silo, name) => silo.Services.AddKeyedSingleton<IGrainStorage>(name, (_, _) => s_storage));
-            siloBuilder.AddWalStorage(_ => s_wal);
+            siloBuilder.AddWalStorage(_ => DispatchProxy.Create<IWalStorageProvider, HeldAppends>());
             siloBuilder.AddWalCursorRegistry();
             siloBuilder.AddLatticeWalGc();
             siloBuilder.ConfigureLattice(o =>
@@ -184,6 +220,24 @@ public sealed class TrimBeforeSnapshotIntegrationTests
                 o.LeafSnapshotMaxCoverageLagSeconds = 2;
             });
             siloBuilder.UseInMemoryReminderService();
+        }
+    }
+
+    /// <summary>The shared log, with the appends to one partition held.</summary>
+    internal class HeldAppends : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            return method!.Name.StartsWith("Append", StringComparison.Ordinal) && args![1] is int partition && partition == s_heldPartition
+                ? AfterHoldAsync()
+                : method.Invoke(s_wal, args);
+
+            async Task AfterHoldAsync()
+            {
+                s_appendHeld.TrySetResult();
+                await s_append.Task;
+                await (Task)method.Invoke(s_wal, args)!;
+            }
         }
     }
 

@@ -2834,6 +2834,7 @@ internal sealed partial class BPlusLeafGrain
             // same condition. Every such key is stamped above its row below.
             var backstopMode = ResolveMergeMode();
             var joinCrdtState = backstopMode != LatticeMergeMode.LwwRegister;
+            using var writing = BeginWrite();
             var baseClock = state.State.Clock;
             foreach (var kvp in missingKeys)
             {

@@ -352,7 +352,9 @@ A leaf reports its clock before it saves the snapshot that holds its latest writ
 If it held nothing in a partition until then, its pin there has a frontier and the
 offset `-1`, and the records of its first writes in that partition are their only
 durable copy until the save succeeds. The GC therefore trims the partition no further
-than that frontier, however far the leaf's in-memory cursor is (issue #7051). A leaf
+than that frontier, however far the leaf's in-memory cursor is (issue #7051). The
+frontier is below the stamp of every write that was still under way when the leaf
+published it, because the leaf does not hold that write's row yet. A leaf
 that still holds nothing there moves its frontier on with every report, so it does not
 keep the log. While the snapshot saves of a leaf that does hold something fail, the
 partition's log grows.

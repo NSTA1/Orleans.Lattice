@@ -81,7 +81,65 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _mutationsInCurrentEpoch++;
-        return new MutationScope(this, _mutationEpoch, ++_mutationsAdmitted);
+        return new MutationScope(this, _mutationEpoch, ++_mutationsAdmitted, BeginWrite());
+    }
+
+    /// <summary>
+    /// Writes in flight in two groups, by the time they began (issue #7051), each with the leaf's
+    /// clock before the first of them. Two are enough: the recent group becomes the older one once
+    /// that is empty, so the clock follows a leaf that is never idle.
+    /// </summary>
+    private int _olderWrites, _recentWrites;
+
+    private HybridLogicalClock _clockBeforeOlderWrites, _clockBeforeRecentWrites;
+
+    private long _writeGroup;
+
+    /// <summary>
+    /// Begins a write that is no mutation in the sense of <see cref="EnterMutationScope"/>: a saga
+    /// terminal, which nothing may refuse or wait for. Every mutation begins one itself.
+    /// </summary>
+    private WriteInFlight BeginWrite()
+    {
+        if (_recentWrites++ == 0)
+        {
+            _clockBeforeRecentWrites = state.State.Clock;
+        }
+
+        return new WriteInFlight(this, _writeGroup);
+    }
+
+    /// <summary>A write from before it has its stamp until its row is in the cache.</summary>
+    private readonly struct WriteInFlight(BPlusLeafGrain grain, long group) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (group == grain._writeGroup)
+            {
+                grain._recentWrites--;
+            }
+            else
+            {
+                grain._olderWrites--;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="clock"/>, or an earlier clock that is below the stamp of every write still
+    /// in flight. Such a write has its stamp, and may have its record in the log, before its row
+    /// is in the cache (issue #7051).
+    /// </summary>
+    private HybridLogicalClock ClockBelowWritesInFlight(HybridLogicalClock clock)
+    {
+        if (_olderWrites == 0 && _recentWrites > 0)
+        {
+            (_olderWrites, _recentWrites) = (_recentWrites, 0);
+            _clockBeforeOlderWrites = _clockBeforeRecentWrites;
+            _writeGroup++;
+        }
+
+        return _olderWrites > 0 && _clockBeforeOlderWrites < clock ? _clockBeforeOlderWrites : clock;
     }
 
     /// <summary>
@@ -89,7 +147,7 @@ internal sealed partial class BPlusLeafGrain
     /// <see cref="IDisposable.Dispose"/>, so the count falls on every exit
     /// path of the mutation body including an exceptional one.
     /// </summary>
-    private readonly struct MutationScope(BPlusLeafGrain grain, long epoch, long number) : IDisposable
+    private readonly struct MutationScope(BPlusLeafGrain grain, long epoch, long number, WriteInFlight write) : IDisposable
     {
         /// <summary>Which of the activation's mutations this is, in the order they were admitted.</summary>
         internal long Number => number;
@@ -99,6 +157,7 @@ internal sealed partial class BPlusLeafGrain
             grain._mutationsInFlight--;
             grain.EndMutationInEpoch(epoch);
             grain.EndMutationUnderDeletes(number);
+            write.Dispose();
         }
     }
 
