@@ -13,6 +13,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <remarks>
 /// This is not noted as a delete under the row: the leaf's own change can be stamped below a copy that
 /// lands beside it, and must not be taken for deleted. The stamp here is compared with copies only.
+/// A tree that declares its kind of value needs none: it refuses a caller's delete, so a newer copy
+/// holds all that an older one does.
 /// </remarks>
 internal sealed partial class BPlusLeafGrain
 {

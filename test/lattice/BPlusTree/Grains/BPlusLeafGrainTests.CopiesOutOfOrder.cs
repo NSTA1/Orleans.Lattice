@@ -284,6 +284,55 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A tree that declares its kind of value refuses a caller's delete, so there a newer copy holds all
+    /// that an older one does. Copies are joined in every order, and each amount counts once.
+    /// </summary>
+    [Test]
+    public async Task Copies_in_a_declared_tree_count_once_in_any_order(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values("older, newer", "newer, older", "newer, increase, older", "both under way, older first", "both under way, newer first")] string order,
+        [Values] bool increasedAtTheEnd, [ValueSource(nameof(WaysToReadItAgain))] string how)
+    {
+        var old = new DeletedBatchLeaf(mode, range: false, 0, 1);
+        await old.OpenAsync();
+        await old.WriteAsync(old.Key, 2);
+        var older = await old.Leaf.Grain.GetRawEntryAsync(old.Key);
+        await old.WriteAsync(old.Key, 4);
+        var newer = await old.Leaf.Grain.GetRawEntryAsync(old.Key);
+        var it = new DeletedBatchLeaf(mode, range: false, 0, 1);
+        await it.OpenAsync();
+        Task CopyAsync(LwwValue<byte[]> row) => it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row }, isCrossShardMigration: true);
+        var rows = new Dictionary<string, LwwValue<byte[]>> { ["older"] = older!.Value.ToLwwValue(), ["newer"] = newer!.Value.ToLwwValue() };
+        if (order.StartsWith("both"))
+        {
+            var answers = new[] { new TaskCompletionSource(), new TaskCompletionSource() };
+            it.Leaf.Writer!.HoldReplies = answers[0];
+            var first = CopyAsync(older.Value.ToLwwValue());
+            it.Leaf.Writer!.HoldReplies = answers[1];
+            var second = CopyAsync(newer.Value.ToLwwValue());
+            it.Leaf.Writer!.HoldReplies = null;
+            var olderFirst = order.EndsWith("older first");
+            answers[olderFirst ? 0 : 1].SetResult();
+            await (olderFirst ? first : second);
+            await it.WriteAsync(it.Key, 8);
+            answers[olderFirst ? 1 : 0].SetResult();
+            await Task.WhenAll(first, second);
+        }
+        else
+        {
+            foreach (var step in order.Split(", "))
+                await (step == "increase" ? it.WriteAsync(it.Key, 8) : CopyAsync(rows[step]));
+        }
+
+        if (increasedAtTheEnd)
+            await it.WriteAsync(it.Key, 16);
+        var expected = 6 + (order.Contains("increase") || order.StartsWith("both") ? 8 : 0) + (increasedAtTheEnd ? 16 : 0);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(expected), how);
+    }
+
+    /// <summary>
     /// The counter left and came back. What the leaf remembers of the first time refuses no copy of the
     /// second: it was deleted here, or its row is gone, and the new copies count.
     /// </summary>
