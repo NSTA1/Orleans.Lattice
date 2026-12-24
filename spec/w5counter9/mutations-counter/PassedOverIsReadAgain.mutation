@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack. The order of #7079: the key was away when the leaf opened.
+MODULE: PassedOverIsReadAgain
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf reads once more what an opening had passed over while the key was another shard's
+BOUNDS: MaxMoves = 2, MaxCopies = 4
+
+--- FIND
+Reads(l) == l.from..(Len(wal) + 1)
+--- REPLACE
+Reads(l) == 1..(Len(wal) + 1)
+--- END
