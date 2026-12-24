@@ -1,0 +1,14 @@
+# Pairs with OpeningLosesNothing. This is #7080 for what a merge gives back.
+MODULE: GivenBackRowIsNotJoined
+TARGET: OpeningLosesNothing
+CLASS: Invariant
+SUMMARY: a leaf reads a copy with the stamp of its row, and the larger bytes win instead of both being joined
+BOUNDS: MaxCalls = 4, MaxCopies = 1, MaxOpens = 0, MaxSnapshots = 1, Ranges = 1, OnlyMerges = TRUE
+
+--- FIND
+             joins == Live(k.row) /\ (c.joined \/ k.row.known)
+
+--- REPLACE
+             joins == Live(k.row) /\ (c.joined \/ (k.row.known /\ c.ts # k.row.ts))
+
+--- END

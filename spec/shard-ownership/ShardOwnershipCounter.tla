@@ -10,7 +10,7 @@ EXTENDS Integers, Naturals, FiniteSets, Sequences
 \* of, those of the other shard among them. This module checks the rules that tell a deleted amount
 \* from one that counts:
 \*   Below.     A leaf keeps the newest delete under a live counter. A change or copy it reads that
-\*              is older, and does not name that delete, is ignored.
+\*              is older, and does not name that delete, is ignored. Each names the one it is put on.
 \*   Replaced.  A copy that replaces an older one counts as a delete of what only the older held.
 \*   Foreign.   A change that another shard logged loses to a newer live row.
 \*
@@ -22,7 +22,7 @@ CONSTANTS
     MaxCopies,       \* copy passes of all moves
     MaxOpens,        \* times a leaf opens and goes on from there
     MaxSnapshots,    \* snapshots that are stored and get old
-    MaxMoves,        \* 1, or 2 with the way back
+    MaxMoves,        \* 1, 2 with the way back, or 3 with the same way once more
     Ranges,          \* range deletes among them
     GivenUp,         \* a copy pass can be given up: 0 never, 1 while its copy is being logged, 2 before that as well
     Overlap,         \* TRUE: other steps run between an increase's stamp, its record and its landing
@@ -30,7 +30,9 @@ CONSTANTS
                      \* only when it "arrives" or only when it "lands" (#7050, #7038)
     SealedRows,      \* a row this shard still holds sealed is "joined" with a copy, "replaced" by
                      \* it, or replaced and "noted" as deleted (#7049)
-    Lagging          \* TRUE: clocks lag, so a new stamp can be just one step above another shard's
+    Lagging,         \* TRUE: clocks lag, so a new stamp can be just one step above another shard's
+    OnlyMerges       \* TRUE: the first move is a merge, and a snapshot is stored only of a row that is deleted on
+                     \* the shard the key goes to
 
 Shards == {1, 2}
 Calls == 1..MaxCalls
@@ -43,19 +45,21 @@ Seen(f, s, t) == [f EXCEPT ![s] = Max(@, t)]
 None == [ts |-> 0, dead |-> FALSE, shows |-> {}, mig |-> FALSE, known |-> FALSE, own |-> TRUE]
 Live(r) == r.ts # 0 /\ ~r.dead
 Tomb(t, mig) == [ts |-> t, dead |-> TRUE, shows |-> {}, mig |-> mig, known |-> FALSE, own |-> TRUE]
-\* The newer of two rows; of two with one stamp, the tombstone, then the one a move brought.
+\* The newer of two rows; of two with one stamp, the tombstone. Of two that hold different amounts the
+\* larger bytes win. That can be either, and here it is the one that is there. Of two that hold the
+\* same, the one a move brought.
 Put(r, v) == IF \/ v.ts > r.ts
                 \/ v.ts = r.ts /\ v.dead /\ ~r.dead
-                \/ v.ts = r.ts /\ v.dead = r.dead /\ v.mig /\ ~r.mig THEN v ELSE r
+                \/ v.ts = r.ts /\ v.dead = r.dead /\ v.shows = r.shows /\ v.mig /\ ~r.mig THEN v ELSE r
 
 VARIABLES
     n,       \* calls begun
     call,    \* per call: kind, shard, phase, stamp, the delete it names; for a range delete the
              \* shards it has still to visit and those it has visited
     last,    \* per shard: its clock, the newest stamp it has given or taken over
-    leaf,    \* per shard: the row, the newest delete below it, whether no change has named that
-             \* yet, the newest range delete the leaf remembers, and the newest copy the row
-             \* contains, as it was sent
+    leaf,    \* per shard: the row, the newest delete below it, the newest range delete the leaf
+             \* remembers, the newest copy the row contains, as it was sent, and when an
+             \* opening passed over records of the key, or 0
     wal,     \* the log both shards write to
     merge,   \* the first move is a merge: shard 2 was in the map before
     phase,   \* the move under way: "none", "window", "frozen", "moved"
@@ -77,7 +81,7 @@ vars == <<n, call, last, leaf, wal, merge, phase, moves, owner, carry, passed, c
 NoCall == [kind |-> "none", sh |-> 1, phase |-> "new", ts |-> 0, on |-> 0, left |-> {}, seen |-> {}]
 NoCarry == [step |-> "none", at |-> 0, to |-> 1, r |-> None, v |-> None, found |-> 0]
 Passes == {1, 2}
-NewLeaf == [row |-> None, below |-> 0, unnamed |-> FALSE, recent |-> 0, newest |-> 0]
+NewLeaf == [row |-> None, below |-> 0, recent |-> 0, newest |-> 0, over |-> 0]
 NoSnapshot == [sh |-> 0, l |-> NewLeaf, from |-> 1]
 Other(s) == 3 - s
 
@@ -85,14 +89,14 @@ Other(s) == 3 - s
 Source == IF phase = "moved" THEN Other(owner) ELSE owner
 Target == Other(Source)
 \* The shard refuses calls for the key, and holds an old row of it.
-Sealed(s) == s # owner /\ (moves = 2 \/ (moves = 1 /\ phase \in {"none", "moved"} /\ s = 1))
+Sealed(s) == s # owner /\ (moves >= 2 \/ (moves = 1 /\ phase \in {"none", "moved"} /\ s = 1))
 
 InMap == IF owner = 2 THEN IF merge THEN {2} ELSE {1, 2}
          ELSE IF (merge /\ moves < 2) \/ (moves = 2 /\ phase \in {"window", "frozen"}) THEN {1, 2} ELSE {1}
 
 ---------------------------------------------------------------------------
 \* What a leaf knows of deletes.
-NoteBelow(l, t) == IF l.below >= t THEN l ELSE [l EXCEPT !.below = t, !.unnamed = TRUE]
+NoteBelow(l, t) == [l EXCEPT !.below = Max(@, t)]
 \* The newest copy a counter's row contains. It counts once the leaf knows the key as a counter: from
 \* the first change of its own on, which was made on the copy in the row. A delete does not end it.
 Contains(l) == IF Live(l.row) /\ ~l.row.known THEN l.row.ts ELSE l.newest
@@ -101,9 +105,6 @@ IsOld(l, sent) == Live(l.row) /\ l.row.known /\ sent # 0 /\ sent < l.newest
 \* is no row. One older than that does not stand on it: the delete may come here once more.
 Meet(l, t) == IF l.row.dead THEN NoteBelow(l, l.row.ts)
               ELSE IF l.row.ts = 0 /\ l.recent # 0 /\ t > l.recent THEN NoteBelow(l, l.recent) ELSE l
-\* The delete that a change stamped t has to name after that.
-Names(l, t) == IF l.below # 0 /\ (t < l.below \/ l.unnamed) THEN l.below ELSE 0
-Named(l, on) == IF on # 0 /\ on = l.below THEN [l EXCEPT !.unnamed = FALSE] ELSE l
 
 ---------------------------------------------------------------------------
 \* A copy r arrives on a leaf l. The result: whether it is taken, what is logged and stored.
@@ -116,14 +117,14 @@ Arrive(l, r, sealed, t) ==
         noted == IF replaces /\ sealed THEN NoteBelow(l, l.row.ts + 1) ELSE l
         silent == ~Live(r) \/ (l.row.dead /\ r.ts < l.row.ts)
         met == IF silent THEN noted ELSE Meet(noted, r.ts)
-        on == IF silent THEN 0 ELSE Names(met, r.ts)
+        on == IF silent THEN 0 ELSE met.below
         skipped == Live(r) /\ (\/ OldCopies \in {"skipped", "arrives"} /\ Live(l.row) /\ r.ts < l.below
                               \/ IsOld(l, r.ts))
         joins == CanJoin(l, r) /\ ~(SealedRows # "joined" /\ sealed)
         refused == ~joins /\ l.row.ts # 0 /\ ~l.row.mig /\ ~sealed
         v == IF joins THEN Joined(l, r, t) ELSE [r EXCEPT !.mig = TRUE, !.known = FALSE, !.own = TRUE]
     IN  [taken |-> ~skipped /\ ~refused, joins |-> joins, on |-> on, v |-> v,
-         leaf |-> IF skipped THEN l ELSE IF refused THEN met ELSE Named(met, on)]
+         leaf |-> IF skipped THEN l ELSE met]
 
 \* It names the stamp it was sent with, unless it was joined.
 CopyRecord(s, a, sent) == [kind |-> "copy", sh |-> s, sent |-> IF a.joins THEN 0 ELSE sent, ts |-> a.v.ts,
@@ -155,18 +156,18 @@ ReadIncrease(s, was, c) ==
     IF WasDeletedSince(s, l, c) THEN [l EXCEPT !.row.own = Whose(s, l, c)]
     ELSE IF c.ts < l.recent THEN [l EXCEPT !.row = Put(@, Tomb(l.recent, FALSE))]
     ELSE LET k == DropBelow(l, c)
-             m == Named(IF Live(k.row) THEN k ELSE Meet(k, c.ts), c.on)
+             m == IF Live(k.row) THEN k ELSE Meet(k, c.ts)
              shows == k.row.shows \cup c.shows
          IN  [m EXCEPT !.newest = Contains(k),
                        !.row = Store(s, l, c, @, [ts |-> Rise(k.row, c, shows), dead |-> FALSE,
                                                   shows |-> shows, mig |-> FALSE, known |-> TRUE, own |-> TRUE])]
-\* The other shard joined this copy. That shard had the counter from here, and what it held then may
-\* have been deleted since (part of the fix of #7049).
-JoinedElsewhere(s, c) == SealedRows = "noted" /\ c.joined /\ c.sh # s
+\* A copy that was logged as joined says itself that the key is a counter, also if the leaf only has
+\* a plain copy of it. What it held may have been deleted since, on either shard.
+IsCounter(l, c) == c.joined \/ l.row.known
 ReadCopy(s, was, c) ==
     LET l == OwnRecord(s, was, c) IN
     IF c.dead THEN [l EXCEPT !.row = Store(s, l, c, @, Tomb(c.ts, c.mig))]
-    ELSE IF Live(l.row) /\ (l.row.known \/ JoinedElsewhere(s, c)) /\ WasDeletedSince(s, l, c) THEN l
+    ELSE IF Live(l.row) /\ IsCounter(l, c) /\ WasDeletedSince(s, l, c) THEN l
     ELSE IF IsOld(l, c.sent) THEN l
     ELSE LET k == DropBelow(l, c)
              joins == Live(k.row) /\ (c.joined \/ k.row.known)
@@ -183,7 +184,10 @@ ReadRange(s, l, c) ==
                       THEN Store(s, l, c, @, Tomb(c.ts, c.sh # s /\ l.row.mig)) ELSE @,
               !.recent = IF c.sh = s THEN Max(@, c.ts) ELSE @]
 
-Applies(s, c) == c.kind = "range" \/ s = owner \/ c.sh = s
+\* A leaf that opens keeps what its shard has logged of a key that the map gives to another shard only if
+\* its shard is in no map yet, or if a merge into it has noted itself, which it does before the freeze.
+KeepsItsOwn(s) == s \notin InMap \/ (s = Target /\ phase = "frozen")
+Applies(s, c) == c.kind = "range" \/ s = owner \/ (c.sh = s /\ KeepsItsOwn(s))
 RECURSIVE ReadFrom(_, _, _, _, _)
 \* ranges: "with" the other records, "without" them, or "only" them.
 ReadFrom(s, l, i, ranges, w) ==
@@ -201,13 +205,17 @@ Read(s, l, i) ==
     IF inPlace THEN ReadFrom(s, l, i, "with", wal)
     ELSE ReadFrom(s, ReadFrom(s, l, i, "without", wal), i, "only", wal)
 \* It opens from a snapshot of what it holds now that claims the records before i. It remembers no
-\* range delete, and takes the delete below the row for one that no change has named.
-\* Nor does it keep the newest copy of a counter that is deleted.
+\* range delete, and does not keep the newest copy of a counter that is deleted.
 Without(l) == [l EXCEPT !.newest = IF Live(l.row) /\ l.row.known THEN @ ELSE 0]
-Stored(l) == [Without(l) EXCEPT !.recent = 0, !.unnamed = l.below # 0,
+Stored(l) == [Without(l) EXCEPT !.recent = 0,
                        !.below = IF Live(l.row) THEN @ ELSE 0]
 OpenedFrom(s, i) == Read(s, Stored(leaf[s]), i)
 OpenedFromLog(s) == Read(s, NewLeaf, 1)
+\* An opening passes over the leaf's own old records while the key is another shard's. It may read
+\* them again after the key has come back (#7079). It takes a stamp then: what it logged before is
+\* older, and what it logs from then on is newer.
+StampOfPassing(s) == NewStamp(s, last[s])
+PassesOver(s) == s # owner /\ ~KeepsItsOwn(s)
 
 ---------------------------------------------------------------------------
 \* The properties.
@@ -218,14 +226,15 @@ Removers == {i \in Calls : call[i].kind \in {"delete", "range"}}
 \* what a later delete then did not find, and has still to get to the copy of it.
 OnItsWay == \E d \in Removers : call[d].phase = "walking"
 NothingDeleted(shows) == OnItsWay \/ \A i \in shows, d \in Removers \cap Answered : <<i, d>> \notin ended
-\* One that no delete can have come after counts, unless it has still to be copied.
-ToCopy(i) == phase = "moved" /\ ~final /\ i \in leaf[Source].row.shows
+Shown == leaf[owner].row.shows
+\* One that no delete can have come after counts, unless it has still to be copied. What
+\* the new shard shows has been, and shows after an opening as well.
+ToCopy(i) == phase = "moved" /\ ~final /\ i \in leaf[Source].row.shows /\ i \notin Shown
 NothingLost(shows) ==
     \A i \in Increases \ shows : ~ToCopy(i) =>
         /\ \E d \in Removers : <<d, i>> \notin ended
         /\ (\A j \in shows : <<j, i>> \notin ended) \/ OnItsWay
 
-Shown == leaf[owner].row.shows
 DeletedStaysDeleted == NothingDeleted(Shown)
 IncreasesCount == NothingLost(Shown)
 Openings == {OpenedFrom(owner, i).row.shows : i \in 1..(Len(wal) + 1)}
@@ -242,6 +251,7 @@ TypeOK ==
                         /\ call[i].phase \in {"new", "stamped", "logged", "landed", "passing", "walking", "done"}
     /\ \A s \in Shards : leaf[s].row.shows \subseteq 1..n /\ leaf[s].row.ts \in Nat
                          /\ (leaf[s].row.dead => leaf[s].row.shows = {}) /\ leaf[s].below \in Nat /\ last[s] \in Nat
+                         /\ leaf[s].over \in 0..last[s]
     /\ phase \in {"none", "window", "frozen", "moved"}
     /\ moves \in 0..MaxMoves
     /\ copies \in 0..MaxCopies
@@ -257,7 +267,7 @@ Init ==
     /\ last = [s \in Shards |-> 0]
     /\ leaf = [s \in Shards |-> NewLeaf]
     /\ wal = <<>>
-    /\ merge \in (IF MaxMoves = 2 THEN {FALSE} ELSE BOOLEAN)
+    /\ merge \in (IF OnlyMerges THEN {TRUE} ELSE IF MaxMoves >= 2 THEN {FALSE} ELSE BOOLEAN)
     /\ phase = "none"
     /\ moves = 0
     /\ owner = 1
@@ -272,6 +282,15 @@ Init ==
 
 move == <<merge, phase, moves, owner, carry, passed, copies, final, inPlace, opens, kept>>
 
+\* The first copy of a key that an opening had passed over counts as a delete of what is older: it holds
+\* what of that still counts. The leaf notes that as the copy arrives. An increase that is being logged
+\* then can be older than the copy, and is newer than the passing. So if the leaf is busy with a change,
+\* of this key or another, it goes by the older of the two.
+FirstAfterPassing(l, v) == l.over # 0 /\ l.row.ts = 0 /\ Live(v)
+BusyWithIt(s) == \E i \in Calls : call[i].kind = "increase" /\ call[i].sh = s /\ call[i].phase \in {"stamped", "logged"}
+AfterPassing(was, r, l, busy) ==
+    IF FirstAfterPassing(was, r) THEN NoteBelow(l, IF busy /\ was.over < r.ts THEN was.over ELSE r.ts) ELSE l
+
 \* A copy c is stored. If the row has changed while the copy was being logged, they are joined once more,
 \* unless the row contains a newer copy, or stands on a newer delete.
 Landing(l, c, s) ==
@@ -283,7 +302,7 @@ Landing(l, c, s) ==
         joined == again \/ (Live(v) /\ v.known)
     IN  [again |-> again,
          leaf |-> [l EXCEPT !.newest = IF joined THEN Max(Contains(l), c.r.ts) ELSE @,
-                            !.row = IF again THEN Joined(l, v, NewStamp(s, last[s])) ELSE Put(@, v)]]
+                            !.row = IF again THEN Joined(l, v, NewStamp(s, Max(last[s], v.ts))) ELSE Put(@, v)]]
 
 ---------------------------------------------------------------------------
 \* Client calls. They go to the owner, which refuses them while the key is frozen.
@@ -306,7 +325,7 @@ BeginIncrease ==
     /\ LET t == NewStamp(owner, last[owner])
            l == Meet(leaf[owner], t)
        IN  /\ Begin([NoCall EXCEPT !.kind = "increase", !.sh = owner, !.phase = "stamped", !.ts = t,
-                                   !.on = Names(l, t)])
+                                   !.on = l.below])
            /\ leaf' = [leaf EXCEPT ![owner] = l]
            /\ last' = Seen(last, owner, t)
     /\ UNCHANGED <<wal, move>>
@@ -323,7 +342,7 @@ LandIncrease(i) ==
     /\ ~Awaited(call[i].sh)
     /\ LET c == call[i]
            l == leaf[c.sh]
-           m == Named(IF Live(l.row) THEN l ELSE Meet(l, c.ts), c.on)
+           m == IF Live(l.row) THEN l ELSE Meet(l, c.ts)
            t == IF l.row.ts < c.ts THEN c.ts ELSE NewStamp(c.sh, last[c.sh])
        IN  /\ IF l.row.dead /\ l.row.ts > c.ts THEN UNCHANGED <<leaf, last>>
               ELSE IF c.ts < l.recent
@@ -340,11 +359,12 @@ LandIncrease(i) ==
 Forward(i) ==
     /\ call[i].phase = "landed" /\ passed.step = "none"
     /\ LET r == leaf[Source].row
-           t == NewStamp(Target, last[Target])
+           t == NewStamp(Target, Max(last[Target], r.ts))
            a == Arrive(leaf[Target], r, Sealed(Target), t)
            logs == r.ts # 0 /\ a.taken
        IN  /\ JoinsNow(Target, logs /\ a.joins)
-           /\ leaf' = [leaf EXCEPT ![Target] = IF r.ts = 0 THEN @ ELSE a.leaf]
+           /\ \E busy \in {BusyWithIt(Target), TRUE} :
+                  leaf' = [leaf EXCEPT ![Target] = IF r.ts = 0 THEN @ ELSE AfterPassing(@, r, a.leaf, busy)]
            /\ wal' = IF logs THEN Append(wal, CopyRecord(Target, a, r.ts)) ELSE wal
            /\ last' = IF logs /\ a.joins THEN Seen(last, Target, t) ELSE last
            /\ passed' = IF logs THEN [NoCarry EXCEPT !.step = "logged", !.at = Len(wal) + 1, !.r = r, !.v = a.v,
@@ -364,7 +384,8 @@ LandForward(i) ==
     /\ UNCHANGED <<n, wal, merge, phase, moves, owner, carry, copies, final, inPlace, opens, kept, ended>>
 
 \* A delete of the key goes to the owner. During a merge it also reaches the copy on the other shard
-\* before it returns, during a split it does not.
+\* before it returns, during a split it does not. The leaf remembers it only for a row it knows as a
+\* counter.
 DeletedRow(t, s, mig) == [kind |-> "copy", sh |-> s, sent |-> 0, ts |-> t, on |-> 0, shows |-> {}, dead |-> TRUE,
                           mig |-> mig, joined |-> FALSE]
 Mirrors == Target \in InMap /\ phase = "window"
@@ -377,7 +398,7 @@ Delete ==
        IN  /\ Begin([NoCall EXCEPT !.kind = "delete", !.sh = owner, !.phase = "done", !.ts = t])
            /\ IF ~found THEN UNCHANGED <<leaf, wal, last>>
               ELSE /\ last' = IF Mirrors THEN Seen(Seen(last, owner, t), Target, t) ELSE Seen(last, owner, t)
-                   /\ leaf' = [leaf EXCEPT ![owner] = [@ EXCEPT !.row = Tomb(t, FALSE), !.recent = Max(@, t)],
+                   /\ leaf' = [leaf EXCEPT ![owner] = [@ EXCEPT !.row = Tomb(t, FALSE), !.recent = IF leaf[owner].row.known THEN Max(@, t) ELSE @],
                                            ![Other(owner)] = IF Mirrors /\ a.taken
                                                THEN [a.leaf EXCEPT !.row = Put(@, a.v)] ELSE @]
                    /\ wal' = Append(wal, DeletedRow(t, owner, FALSE))
@@ -393,18 +414,24 @@ BeginRange ==
                               !.ts = NewStamp(0, Max(last[1], last[2]))])
     /\ UNCHANGED <<last, leaf, wal, move>>
 
-Visit(i, s) ==
+\* A leaf that finds nothing at all to delete logs nothing and does not remember the delete. Nor does
+\* it move its clock, so what is written there later can have an older stamp, and be lost with the next
+\* opening once it has moved. That is a known issue (#7057), and the model leaves it out.
+ClockAfterNothing(s, t) == Seen(last, s, t)
+Visit(i, s, silent) ==
     /\ Alone
     /\ call[i].kind = "range" /\ call[i].phase = "walking" /\ s \in call[i].left
+    /\ silent => ~Live(leaf[s].row)
     /\ LET t == call[i].ts
            l == leaf[s]
-       IN  /\ leaf' = [leaf EXCEPT ![s] = [l EXCEPT !.row = IF Live(@) /\ @.ts < t THEN Tomb(t, FALSE) ELSE @,
-                                                    !.recent = Max(@, t)]]
-           /\ wal' = Append(wal, [kind |-> "range", sh |-> s, sent |-> 0, ts |-> t, on |-> 0, shows |-> {}, dead |-> TRUE,
-                                  mig |-> FALSE, joined |-> FALSE])
+       IN  /\ IF silent THEN last' = ClockAfterNothing(s, t) /\ UNCHANGED <<leaf, wal>>
+              ELSE /\ leaf' = [leaf EXCEPT ![s] = [l EXCEPT !.row = IF Live(@) /\ @.ts < t THEN Tomb(t, FALSE) ELSE @,
+                                                            !.recent = Max(@, t)]]
+                   /\ wal' = Append(wal, [kind |-> "range", sh |-> s, sent |-> 0, ts |-> t, on |-> 0, shows |-> {},
+                                          dead |-> TRUE, mig |-> FALSE, joined |-> FALSE])
+                   /\ last' = Seen(last, s, t)
            /\ call' = [call EXCEPT ![i].left = @ \ {s},
                                    ![i].seen = IF phase = "frozen" /\ s = owner THEN @ ELSE @ \cup {s}]
-    /\ last' = Seen(last, s, call[i].ts)
     /\ UNCHANGED <<n, move, ended>>
 
 EndRange(i) ==
@@ -438,19 +465,21 @@ Freeze ==
 \* then refuses every later one. Before the map changes, the merge gives it back what was added on the
 \* old shard since (#6976).
 Merges == Target \in InMap
+\* It is a copy to the leaf, and names the delete it is put on (#7080).
 Repaired == LET l == leaf[Target]
                 r == leaf[Source].row
-                met == Meet(l, r.ts)
-                on == Names(met, r.ts)
-            IN  [needed |-> Merges /\ l.row.dead /\ ~l.row.mig /\ Live(r) /\ r.ts > l.row.ts, on |-> on,
-                 leaf |-> [Named(met, on) EXCEPT !.row = [r EXCEPT !.mig = TRUE, !.known = FALSE, !.own = TRUE]]]
+                met == IF Live(r) THEN Meet(l, r.ts) ELSE l
+            IN  [needed |-> Merges /\ l.row.dead /\ ~l.row.mig /\ r.ts > l.row.ts,
+                 on |-> IF Live(r) THEN met.below ELSE 0,
+                 leaf |-> [met EXCEPT !.row = [r EXCEPT !.mig = TRUE, !.known = FALSE, !.own = TRUE]]]
 ChangeMap ==
     /\ phase = "frozen" /\ final /\ carry[1].step = "none"
     /\ IF Repaired.needed
        THEN /\ leaf' = [leaf EXCEPT ![Target] = Repaired.leaf]
             /\ wal' = Append(wal, [kind |-> "copy", sh |-> Target, sent |-> Repaired.leaf.row.ts,
                                    ts |-> Repaired.leaf.row.ts, on |-> Repaired.on,
-                                   shows |-> Repaired.leaf.row.shows, dead |-> FALSE, mig |-> TRUE, joined |-> FALSE])
+                                   shows |-> Repaired.leaf.row.shows, dead |-> Repaired.leaf.row.dead,
+                                   mig |-> TRUE, joined |-> FALSE])
        ELSE UNCHANGED <<leaf, wal>>
     /\ last' = IF Repaired.needed THEN Seen(last, Target, Repaired.leaf.row.ts) ELSE last
     /\ phase' = "moved"
@@ -478,10 +507,10 @@ LogCopy(c) ==
     /\ Alone
     /\ carry[c].step = "read"
     /\ LET k == carry[c]
-           t == NewStamp(k.to, last[k.to])
+           t == NewStamp(k.to, Max(last[k.to], k.r.ts))
            a == Arrive(leaf[k.to], k.r, Sealed(k.to), t)
        IN  /\ JoinsNow(k.to, a.taken /\ a.joins)
-           /\ leaf' = [leaf EXCEPT ![k.to] = a.leaf]
+           /\ \E busy \in {BusyWithIt(k.to), TRUE} : leaf' = [leaf EXCEPT ![k.to] = AfterPassing(@, k.r, a.leaf, busy)]
            /\ IF ~a.taken
               THEN /\ carry' = [carry EXCEPT ![c] = NoCarry]
                    /\ final' = (final \/ c = 1)
@@ -518,11 +547,13 @@ Open(s, i) ==
     /\ opens < MaxOpens
     /\ opens' = opens + 1
     /\ ~InFlightOn(s) /\ (s = Target => passed.step = "none")
-    /\ LET l == IF i = 0 THEN OpenedFromLog(s) ELSE OpenedFrom(s, i)
+    /\ LET o == IF i = 0 THEN OpenedFromLog(s) ELSE OpenedFrom(s, i)
+           l == IF PassesOver(s) THEN [o EXCEPT !.over = StampOfPassing(s)] ELSE o
        IN  /\ l # leaf[s]
            /\ leaf' = [leaf EXCEPT ![s] = l]
+           /\ last' = IF PassesOver(s) THEN Seen(last, s, l.over) ELSE last
     /\ carry' = [c \in Passes |-> IF carry[c].to = s THEN NoCarry ELSE carry[c]]
-    /\ UNCHANGED <<n, call, last, wal, merge, phase, moves, owner, copies, final, inPlace, kept, passed, ended>>
+    /\ UNCHANGED <<n, call, wal, merge, phase, moves, owner, copies, final, inPlace, kept, passed, ended>>
 
 \* A snapshot is stored. It claims the log up to the first record of this shard that has not landed.
 Unsettled(s) == {k \in 1..Len(wal) : /\ wal[k].sh = s /\ wal[k].kind = "increase"
@@ -531,6 +562,7 @@ Unsettled(s) == {k \in 1..Len(wal) : /\ wal[k].sh = s /\ wal[k].kind = "increase
                 \cup (IF passed.step = "logged" /\ s = Target THEN {passed.at} ELSE {})
 StoreSnapshot(s) ==
     /\ MaxSnapshots > 0 /\ kept.sh = 0 /\ leaf[s].row.ts # 0
+    /\ OnlyMerges => s = 2 /\ leaf[s].row.dead
     /\ kept' = [sh |-> s, l |-> Stored(leaf[s]),
                 from |-> CHOOSE k \in 1..(Len(wal) + 1) : /\ \A x \in Unsettled(s) : k <= x
                                                           /\ k = Len(wal) + 1 \/ k \in Unsettled(s)]
@@ -548,7 +580,7 @@ Next ==
     \/ \E i \in Calls : LandForward(i)
     \/ Delete
     \/ BeginRange
-    \/ \E i \in Calls, s \in Shards : Visit(i, s)
+    \/ \E i \in Calls, s \in Shards, silent \in BOOLEAN : Visit(i, s, silent)
     \/ \E i \in Calls : EndRange(i)
     \/ BeginMove
     \/ Freeze

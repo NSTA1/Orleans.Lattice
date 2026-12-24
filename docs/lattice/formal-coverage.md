@@ -64,7 +64,7 @@ once, either here or in the
 |------|---------|-----------|----------------|----------------|------|
 | Single-cluster atomic commit | 1 | 21 | 17 | 42 | [Verified Atomic-Commit](verified-atomic-commit.md) |
 | WAL durability lifecycle | 18 | 621 | 494 | 677 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
-| Shard ownership | 9 | 249 | 220 | 304 | [Verified Shard Ownership](verified-shard-ownership.md) |
+| Shard ownership | 9 | 255 | 220 | 308 | [Verified Shard Ownership](verified-shard-ownership.md) |
 | Cross-cluster atomic visibility | 1 | 66 | 43 | 150 | [Verified Atomic-Commit: the replicated half](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | 5 | 100 | 82 | 218 | [Replication: formal verification](../lattice.replication/architecture.md#formal-verification) |
 | Backup and restore | 7 | 123 | 122 | 229 | [Verified backup and restore](../lattice.backup/verified-backup.md) |
@@ -919,7 +919,7 @@ area's list is the authoritative one. The separately listed interrupted-shadow d
 | Area | Defects | Full list |
 |------|---------|-----------|
 | WAL durability lifecycle | #4450, #4451, #4456, #4467, #4523, #4525, #4621, #4622, #4634, #4641, #4654, #4669, #4699, #4700, #5358, #5416, #5417, #5458, #5459, #5610, #5614, #5634, #5642, #5643, #5654, #5656, #5657, #5662, #5663, #5664, #5668, #5705, #5706, #5708, #5709, #5716, #5752, #5755, #5756, #5760, #5766, #5810, #5825, #5841, #6961, #6964, #6979, #6999, #7000, #7003, #7004, #7005, #7006, #7009, #7016, #7017, #7021, #7022, #7027, #7036, #7051 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
-| Shard ownership | #4452, #4453, #4454, #4455, #4473, #4474, #4475, #4503, #4522, #4545, #4564, #4611, #4613, #4618, #4619, #4689, #6974, #6976, #6978, #6981, #6984, #6987, #6990, #6991, #7001, #7032, #7036, #7038, #7049, #7050, #7052, #7053, #7061, #7065, #7067, #7069, #7071 | [`spec/shard-ownership/`](../../spec/shard-ownership/README.md#defects-this-area-found) |
+| Shard ownership | #4452, #4453, #4454, #4455, #4473, #4474, #4475, #4503, #4522, #4545, #4564, #4611, #4613, #4618, #4619, #4689, #6974, #6976, #6978, #6981, #6984, #6987, #6990, #6991, #7001, #7032, #7036, #7038, #7049, #7050, #7052, #7053, #7061, #7065, #7067, #7069, #7071, #7077, #7079, #7080 | [`spec/shard-ownership/`](../../spec/shard-ownership/README.md#defects-this-area-found) |
 | Cross-cluster atomic visibility | #4480, #4481, #4482, #4508, #4511, #4526, #4533, #4534, #4591, #4627, #4664, #4683, #4684, #4685 | [Verified Atomic-Commit](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | #4463, #4464, #4465, #4504, #4537, #4549, #4585, #4586, #4587, #4603, #4604, #4614, #4615, #4673, #4707, #5689 | [`spec/replication/`](../../spec/replication/README.md#production-defects-this-module-found) |
 | Backup and restore | #4485, #4490, #4589, #4593, #4686, #5357, #5412, #5418, #5449, #5529, #5531, #5532, #5627, #5628, #5629, #5631, #5632, #5637, #5639 | [`spec/backup/`](../../spec/backup/README.md#defects-the-modules-found) |

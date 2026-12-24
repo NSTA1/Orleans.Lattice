@@ -8,9 +8,9 @@
     "invariants": 7,
     "properties": 0,
     "actions": 20,
-    "mutations": 32,
+    "mutations": 38,
     "behaviourRows": 25,
-    "distinctStates": 81913
+    "distinctStates": 116183
   },
   "variants": {
     "Overlap": {
@@ -20,16 +20,22 @@
       "distinctStates": 98757
     },
     "Snapshot": {
-      "distinctStates": 285417
+      "distinctStates": 270416
     },
     "Range": {
-      "distinctStates": 857540
+      "distinctStates": 1457490
     },
     "RangeLagging": {
-      "distinctStates": 852680
+      "distinctStates": 1448050
     },
     "WayBack": {
-      "distinctStates": 222360
+      "distinctStates": 276215
+    },
+    "ThereAgain": {
+      "distinctStates": 506998
+    },
+    "GivenBack": {
+      "distinctStates": 526664
     }
   }
 }

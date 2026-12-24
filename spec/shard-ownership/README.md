@@ -82,6 +82,8 @@ no copy and no opening may bring a deleted amount back (see
 | [`ShardOwnershipCounter.Snapshot.cfg`](ShardOwnershipCounter.Snapshot.cfg) | A variant: four calls, and a stored snapshot that gets old. |
 | [`ShardOwnershipCounter.Range.cfg`](ShardOwnershipCounter.Range.cfg), [`ShardOwnershipCounter.RangeLagging.cfg`](ShardOwnershipCounter.RangeLagging.cfg) | Variants: with a range delete, and with clocks that lag as well. |
 | [`ShardOwnershipCounter.WayBack.cfg`](ShardOwnershipCounter.WayBack.cfg) | A variant: a merge brings the counter back. |
+| [`ShardOwnershipCounter.ThereAgain.cfg`](ShardOwnershipCounter.ThereAgain.cfg) | A variant: it then leaves once more, as a plain copy. |
+| [`ShardOwnershipCounter.GivenBack.cfg`](ShardOwnershipCounter.GivenBack.cfg) | A variant: a merge gives back a row that a range delete had removed, beside an old snapshot. |
 | [`ShardOwnershipCounter.manifest.json`](ShardOwnershipCounter.manifest.json) | Its manifest. |
 | [`mutations-counter/`](mutations-counter/) | Its mutation catalogue. |
 | [`RefinementCounter.md`](RefinementCounter.md) | Its refinement note. |
@@ -401,6 +403,9 @@ old, it has four calls, two copy passes and no opening that goes on. A run with 
 pass and an old snapshot was made once, in CI: 1,179,003 distinct states, clean. A larger one, with
 a range delete as well, reached the time limit without a violation and proves nothing. Where other
 steps run while an increase is being logged (`Overlap`), it has three calls and two copy passes.
+Where the counter leaves once more after it has come back (`ThereAgain`), it has four calls, five
+copies and no opening that goes on. What a merge gives back after a range delete (`GivenBack`) has
+four calls, one copy pass and an old snapshot.
 
 ## Defects this area found
 
@@ -444,6 +449,9 @@ standing mutation. The refinement notes record which are fixed.
 | #7038 | A deleted amount came back when a copy of it was still being logged (found by the counter module in the first fix of #7038; fixed) | `LateCopyIsJoined` |
 | #7049 | A counter that was deleted after a split comes back when a merge returns it to the shard that still holds its old row (found by a test run; open, the module checks a fix) | `SealedRowIsJoined` |
 | #7050 | A counter that was deleted on its new shard before the last copy arrived came back (found by a test run; fixed) | `OldCopyIsJoined` |
+| #7077 | A deleted amount came back on a leaf that had the counter only as a plain copy and read an older record that had been logged as joined (found by a rig; the counter module had the check only as part of the assumed fix of #7049; fixed) | `JoinedCopyOfTheOldShardIsNotChecked`, `JoinedCopyOfItsOwnIsNotChecked` |
+| #7079 | A deleted amount came back after a split and a merge back, if the leaf had opened in between and had to read its log again later (found by the counter module; fixed) | `PassedOverIsNotNoted`, `PassingTakesNoStamp` |
+| #7080 | A merge gives the new shard a row back that a range delete had removed there. A leaf that had read the last increase from the log kept the row with the larger bytes of the two, and the other amounts were gone until the merge's last copy (found by the counter module; the fault in a leaf division is in [`spec/bplustree/`](../bplustree/README.md#defects-this-specification-found); fixed) | `GivenBackRowIsNotJoined` |
 | #7053 | A range delete is undone by a copy that is joined shortly before the delete arrives (found by the counter module; open, the module leaves it out) | `RangeDeleteUnderAJoinedCopy` |
 | #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
 | #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
@@ -482,6 +490,8 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounte
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Range.cfg ShardOwnershipCounter.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.RangeLagging.cfg ShardOwnershipCounter.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.WayBack.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.ThereAgain.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.GivenBack.cfg ShardOwnershipCounter.tla
 ```
 
 `-lncheck final` defers the liveness check to the end of the search, which is
@@ -527,5 +537,5 @@ TLC's own state counts.
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
 | `ShardOwnershipRangeDelete` | 6 | 1 | 22 | 33 | 27 | 1,348,031 |
-| `ShardOwnershipCounter` | 7 | 0 | 20 | 32 | 25 | 81,913 |
+| `ShardOwnershipCounter` | 7 | 0 | 20 | 38 | 25 | 116,183 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
