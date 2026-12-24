@@ -1984,6 +1984,7 @@ internal sealed partial class BPlusLeafGrain
             // The recorded replay work these rows do and do not hold, read in this same
             // turn for the same reason (issue #6964).
             HoldClaimBelowUnstoredReplayWork(perPartitionOffsets);
+            HoldClaimBelowDeletesOverWrites(perPartitionOffsets);
             var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
             var deletesUnderRows = CaptureDeletesUnderRows();
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();

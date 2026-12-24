@@ -19,6 +19,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>While set, an append lands and its reply waits.</summary>
         internal TaskCompletionSource? HoldReplies { get; set; }
 
+        /// <summary>While set, an append waits before it lands.</summary>
+        internal TaskCompletionSource? HoldAppends { get; set; }
+
         /// <summary>The leaf runs on a silo that predates <see cref="DeleteScope"/>.</summary>
         internal bool DropsDeleteScope { get; set; }
 
@@ -37,6 +40,8 @@ public partial class BPlusLeafGrainTests
 
         public async Task<IReadOnlyList<long>> AppendManyAsync(IReadOnlyList<WalRecord> entries, CancellationToken cancellationToken = default)
         {
+            if (HoldAppends is { } wait)
+                await wait.Task;
             var offsets = new long[entries.Count];
             for (var i = 0; i < offsets.Length; i++)
                 offsets[i] = Append(entries[i]);

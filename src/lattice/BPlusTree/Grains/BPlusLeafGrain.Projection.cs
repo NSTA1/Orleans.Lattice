@@ -1762,7 +1762,11 @@ internal sealed partial class BPlusLeafGrain
         CancelPreparesSettledBefore(mutation, tombstone);
         // Only this shard's: another's stamp is from a clock that this leaf's writes do not follow.
         if (mutation.DeleteScope is not null && matchedKeys is null && mutation.ShardIndex == (state.State.ShardIndex ?? 0))
+        {
             RememberDelete(mutation, tombstone);
+            if (LatticeApplyOffsetContext.Current is { } offset)
+                HoldClaimBelowDelete(LatticeApplyOffsetContext.CurrentPartition ?? 0, offset);
+        }
 
         AdvanceProjectionClock(mutation.Timestamp);
     }

@@ -2721,6 +2721,11 @@ internal sealed partial class BPlusLeafGrain(
                 DeleteScope = scope,
             };
             RememberDelete(delete, tombstone);
+            if (rangeEntry is { } logged)
+            {
+                HoldClaimBelowDelete(OverrideHoldPartitionOf(logged, Math.Max(1, _options?.WalPartitions ?? 1)), rangeOffset, _mutationScope.Number);
+            }
+
             foreach (var key in beingLogged.Landed ?? [])
             {
                 if (scope.Covers(delete, key) && Cache.TryPeekRow(key, out var row, out _)

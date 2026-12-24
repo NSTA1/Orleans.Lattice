@@ -288,6 +288,65 @@ public partial class BPlusLeafGrainTests
             Arg.Is<Dictionary<string, LwwValue<byte[]>>>(moved => moved.Count == 1 && moved[it.Key].IsTombstone), false);
     }
 
+    /// <summary>A key's first write waits for the log while a range delete passes over it, and the leaf reads its log on.</summary>
+    private static async Task<(TaskCompletionSource Landing, Task Write)> DeleteUnderAWriteAsync(DeletedBatchLeaf it)
+    {
+        await it.OpenAsync();
+        var landing = it.Leaf.Writer!.HoldAppends = new TaskCompletionSource();
+        var write = it.WriteAsync(it.Key, 7);
+        it.Leaf.Writer!.HoldAppends = null;
+        await it.DeleteAsync();
+        await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+        return (landing, write);
+    }
+
+    /// <summary>
+    /// The write is deleted when it lands (#7027), and must not come back when the leaf opens from a
+    /// snapshot stored before that, which does not know why it was deleted.
+    /// </summary>
+    [Test]
+    public async Task A_write_the_range_delete_reached_stays_deleted_when_a_snapshot_was_stored_before_it_landed(
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values(0, 1)] int rangeIn, [Values] bool inBatches)
+    {
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, 1) { WritesInBatches = inBatches };
+        var (landing, write) = await DeleteUnderAWriteAsync(it);
+        await it.Leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(it.Leaf.Stored, Is.Not.Null, "precondition: a snapshot is stored");
+
+        landing.SetResult();
+        await write;
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "the open leaf");
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "after it opened again");
+    }
+
+    /// <summary>
+    /// A snapshot claims a range delete once the writes that were under way have ended, failed ones
+    /// included. One that never ends holds the claim, and so the trim of the log, for two minutes.
+    /// </summary>
+    [Test]
+    public async Task A_snapshot_claims_a_range_delete_once_no_older_write_can_land(
+        [Values("waits", "landed", "failed", "never answered")] string write)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 0, 1);
+        var (landing, call) = await DeleteUnderAWriteAsync(it);
+        var delete = it.Leaf.Wal[0].NewestOffset;
+        if (write == "landed")
+            landing.SetResult();
+        if (write == "failed")
+            landing.SetException(new TimeoutException("no answer from the log"));
+        if (write is "landed" or "failed")
+            await Task.WhenAny(call);
+        if (write == "never answered")
+            it.Leaf.Grain.AgeDeletesOverWritesForTest(TimeSpan.FromMinutes(3));
+
+        await it.Leaf.Grain.CaptureSnapshotAsync();
+
+        Assert.That(it.Leaf.Stored!.SnapshotOffsetsByPartition![0], write == "waits" ? Is.LessThan(delete) : Is.EqualTo(delete));
+    }
+
     /// <summary>
     /// Two changes of a CRDT value are logged at the same time (#7036). Both count, whether or not
     /// the leaf had the value in memory, and the one a delete came after goes with it.
