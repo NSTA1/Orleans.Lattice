@@ -1,0 +1,12 @@
+# Pairs with NoRowIsLost.
+MODULE: HandsOverNothing
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: the bulk append removes its row without storing it
+PERTURBS: HandOver
+
+--- FIND
+    /\ rows' = [rows EXCEPT ![Bulk][3] = rows[Leaf][3], ![Leaf][3] = 0]
+--- REPLACE
+    /\ rows' = [rows EXCEPT ![Leaf][3] = 0] \* MUTATION
+--- END
