@@ -7,6 +7,7 @@
 //                    the keys written just before it began (#6979)
 //   /tmp/silo-started-<name>  its replacement is up: read every key whose contents are known (#6985)
 //   /tmp/full-load   end the write rate that UPGRADE_FIRST_PACE sets
+//   /tmp/resize      resize the first tree once more, to the leaf keys the file names
 //   /tmp/races       start the writes that meet a range delete, where they were held back
 //   /tmp/stop        stop the workload and run the checks
 //   /tmp/continue-<n>  every silo has been restarted for the n-th time, of UPGRADE_RESTARTS
@@ -109,6 +110,14 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
         structural = StructuralAsync();
         resizing = WatchResizeAsync(structural);
         resharding = ReshardBackAndForthAsync();
+    }
+
+    if (structural.IsCompleted && File.Exists("/tmp/resize"))
+    {
+        var leafKeys = int.Parse(File.ReadAllText("/tmp/resize"));
+        File.Delete("/tmp/resize");
+        structural = ResizeAgainAsync(leafKeys);
+        resizing = WatchResizeAsync(structural);
     }
 
     if (pace is not null && File.Exists("/tmp/full-load"))
@@ -321,6 +330,27 @@ async Task WatchResizeAsync(Task structuralEnded)
 
         await Task.Delay(200);
     }
+}
+
+// One more resize of the first tree. A silo is killed in it, so a call that fails says nothing about
+// whether the resize goes on: once it is accepted, only its own answer ends the wait.
+async Task ResizeAgainAsync(int leafKeys)
+{
+    await UntilAcceptedAsync($"resize-to-{leafKeys}-started", () => first.ResizeAsync(leafKeys, 64));
+    for (var complete = false; !complete;)
+    {
+        await Task.Delay(500);
+        try
+        {
+            complete = await first.IsResizeCompleteAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[oracle] resize at={DateTime.UtcNow:HH:mm:ss.fff} completion unknown: {ex.GetType().Name}");
+        }
+    }
+
+    Console.WriteLine($"[oracle] resize-to-{leafKeys} complete at={DateTime.UtcNow:HH:mm:ss.fff}");
 }
 
 async Task MeasureWritesAsync(CancellationToken ended)

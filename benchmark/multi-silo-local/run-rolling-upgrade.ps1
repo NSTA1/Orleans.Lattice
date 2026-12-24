@@ -67,6 +67,9 @@ param(
 	# Hold those writers back until the last silo runs the last build of the sequence. They then use
 	# keys that no earlier build ever wrote.
 	[switch] $RacesAfterUpgrade,
+	# After the last step, resize the first tree again and kill the silo that runs the resize while it
+	# switches from the old copy to the new one. A miss is tried again, with a resize back.
+	[switch] $KillDuringSwitch,
 	# A smaller value loads the single-threaded WAL Azurite less; leaves divide at the same key count.
 	[ValidateRange(64, 32768)] [int] $ValueBytes = 2048,
 	[ValidateRange(0, 200)] [int] $StorageLatencyMs = 2,
@@ -189,6 +192,85 @@ function Select-Slot([string] $tag) {
 	if ($host_.Count -gt 0) { $host_[0] } else { $candidates[0] }
 }
 
+# The calls that got no answer in time between two moments, from the logs of all silos.
+function Measure-Unanswered([datetime] $from, [datetime] $to) {
+	$all = 0; $batches = 0
+	foreach ($file in Get-ChildItem $logDir -Filter '*-s*-g*.log' | Where-Object Name -notmatch '\.err\.log$') {
+		$reader = [IO.StreamReader]::new([IO.FileStream]::new($file.FullName, 'Open', 'Read', 'ReadWrite'))
+		try {
+			while ($null -ne ($line = $reader.ReadLine())) {
+				if (-not $line.Contains('did not arrive on time') -or $line.Length -lt 27) { continue }
+				$at = [datetime]::MinValue
+				if (-not [datetime]::TryParse($line.Substring(0, 27) + 'Z', [cultureinfo]::InvariantCulture, 'AdjustToUniversal', [ref] $at) -or $at -lt $from -or $at -gt $to) { continue }
+				$all++
+				if ($line -match '->\[\S+ shardroot/upgrade-a\S*\] \S+\.SetManyAsync\(') { $batches++ }
+			}
+		}
+		finally { $reader.Dispose() }
+	}
+	"$all calls had no answer in time, $batches of them batch writes to shards of the first tree"
+}
+
+# What the oracle has said since a moment about the resize it was asked for. A resize from before,
+# which the oracle finishes first, is left out.
+function Read-Resize([string] $since) {
+	$ours = $false
+	foreach ($line in @(docker logs --since $since "$run-oracle" 2>&1)) {
+		if ($line -match '^\[oracle\] structural resize-to-\d+-started done') { $ours = $true }
+		elseif ($ours -and $line -match '^\[oracle\] (resize at=\S+ step=|resize-to-\d+ complete)') { "$line" }
+	}
+}
+
+function Invoke-KillDuringSwitch {
+	$hit = $false
+	# 64 is what the resize before left, 128 the size the tree was created with.
+	foreach ($leafKeys in 128, 64, 128, 64) {
+		if ($hit) { break }
+		$since = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+		Invoke-Docker exec "$run-oracle" sh -c "echo $leafKeys > /tmp/resize.new && mv /tmp/resize.new /tmp/resize" | Out-Null
+		$deadline = (Get-Date).AddMinutes(20)
+		$victim = $null
+		while ($null -eq $victim) {
+			Assert-OracleRunning
+			if ((Get-Date) -gt $deadline) { throw 'The resize that was to be interrupted did not reach its switch within 20 minutes.' }
+			$seen = Read-Resize $since
+			$name = [regex]::Match("$($seen | Select-Object -Last 1)", 'step=Swap silo=(\S+)').Groups[1].Value
+			if ($name) {
+				$victim = $silos.Keys | Where-Object { $silos[$_].Name -eq $name } | Select-Object -First 1
+				if ($null -eq $victim) { throw "The resize runs on $name, which is not a silo of this run." }
+			}
+			elseif ($seen -match 'step=(Reject|Cleanup)|complete at=') { break }
+		}
+		if ($null -ne $victim) {
+			Invoke-Docker kill $silos[$victim].Container | Out-Null
+			$killed = (Get-Date).ToUniversalTime()
+			Write-Step "killed $($silos[$victim].Name), which ran the switch of the resize to $leafKeys"
+			$dead = $silos[$victim].Name
+			Start-Silo $victim $silos[$victim].Tag
+		}
+		while (-not ((Read-Resize $since) -match 'complete at=')) {
+			Assert-OracleRunning
+			if ((Get-Date) -gt $deadline.AddMinutes(10)) { throw "The resize to $leafKeys did not finish within 10 minutes." }
+			Start-Sleep -Seconds 1
+		}
+		if ($null -ne $victim) {
+			$ended = (Get-Date).ToUniversalTime()
+			# The step is saved, so where the next silo takes it up says whether the switch was cut short.
+			$last = -1
+			$lines = @(Read-Resize $since)
+			for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "step=\S+ silo=$([regex]::Escape($dead)) ") { $last = $i } }
+			$next = "$($lines | Select-Object -Skip ($last + 1) | Where-Object { $_ -match 'step=' -and $_ -notmatch 'silo= ' } | Select-Object -First 1)"
+			$hit = $next -match 'step=Swap '
+			# A call is given up 30 seconds after it was sent.
+			Start-Sleep -Seconds 35
+			$counted = Measure-Unanswered $killed $ended.AddSeconds(30)
+			Write-Step "$(if ($hit) { 'HIT' } else { 'MISSED' }): the next silo found the resize to $leafKeys at [$($next -replace '^\[oracle\] resize ')], and it ended $([int]($ended - $killed).TotalSeconds)s after the kill; $counted"
+		}
+		else { Write-Step "MISSED: the switch of the resize to $leafKeys was over before a silo could be killed" }
+	}
+	if (-not $hit) { Write-Step 'NOT TESTED: no silo was killed during the switch of a resize' }
+}
+
 $steps = @($Sequence | ForEach-Object { $tag, $count = $_ -split ':'; [pscustomobject]@{ Tag = $tag; Count = $(if ($count) { [int]$count } else { $SiloCount }) } })
 if ($steps[0].Count -ne $SiloCount) { throw 'The first step of -Sequence starts every silo, so it takes no count.' }
 foreach ($step in $steps) { if ($step.Count -lt 1 -or $step.Count -gt $SiloCount) { throw "-Sequence asks for $($step.Count) silos of $($step.Tag); the cluster has $SiloCount." } }
@@ -292,6 +374,8 @@ try {
 		}
 		Start-Sleep -Seconds $HoldSec
 	}
+
+	if ($KillDuringSwitch) { Invoke-KillDuringSwitch }
 
 	Invoke-Docker exec "$run-oracle" touch /tmp/stop | Out-Null
 	Write-Step 'workload stopping; checking'

@@ -283,6 +283,13 @@ Which run has these writes:
 | Starts with v10.6.0 | `-RacesAfterUpgrade` | when the last silo runs the last build. The keys are new, so no v10.6.0 silo ever wrote them, and every wrong answer counts |
 | Compared with a run from before these writes | `-RacingWriters 0` | never |
 
+`-KillDuringSwitch` resizes the first tree once more after the last step, and kills the silo that
+runs the resize while it switches from the old copy to the new one. That takes about two seconds, so
+a silo stopped at some other moment hardly ever meets it (#7018). The runner prints `HIT` if the
+next silo took the resize up in the switch, with the time until it ended and the number of calls that
+got no answer in between. Otherwise it prints `MISSED` and tries again, up to four times in all, then
+`NOT TESTED`. The run fails if the resize does not finish.
+
 After the last step the workload stops, and each of these prints
 `check=<name> result=pass|FAIL`:
 
