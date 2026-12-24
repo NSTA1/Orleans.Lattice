@@ -59,6 +59,7 @@ public class WalGcBlockedCensusBenchmarks
         public Task<IReadOnlyCollection<string>> GetOverrideHoldsAsync() =>
             Task.FromResult<IReadOnlyCollection<string>>(Array.Empty<string>());
         public Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync() => _offsets;
+        public Task<IReadOnlyList<MaterialiserPinReport>> GetPinsBelowAsync(int partition, long offset) => throw new NotSupportedException();
         public Task ReportAsync(string consumerId, HybridLogicalClock frontier) => throw new NotSupportedException();
         public Task ReportManyAsync(IReadOnlyList<MaterialiserPinReport> reports) => throw new NotSupportedException();
         public Task SeedManyAsync(IReadOnlyList<MaterialiserPinReport> reports) => throw new NotSupportedException();
