@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: DivisionLogsNoRow
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the row is handed over and not logged
+PERTURBS: Divide
+
+--- FIND
+    /\ wal' = Append(wal, Transfer)
+--- REPLACE
+    /\ wal' = wal
+--- END
