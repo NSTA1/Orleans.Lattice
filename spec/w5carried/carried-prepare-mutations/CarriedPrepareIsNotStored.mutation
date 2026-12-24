@@ -1,0 +1,17 @@
+# Pairs with OpeningAgrees.
+MODULE: CarriedPrepareIsNotStored
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: the leaf takes a prepare in whose record was never stored
+
+--- FIND
+    /\ wal' = [wal EXCEPT ![shape[b].part] = Append(@, [kind |-> "new", b |-> b])]
+--- REPLACE
+    /\ wal' = wal
+--- END
+
+--- FIND
+Max(@, OffsetOf(b))]
+--- REPLACE
+Max(@, 0)]
+--- END

@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. A later prepare in the same partition is taken in first.
+MODULE: PrepareBeingLoggedIsNotNamed
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a delete does not name a batch whose prepare is still being logged
+
+--- FIND
+shape[b].way = "passed" /\ batch[b] \in {"sent", "stored"}
+--- REPLACE
+FALSE
+--- END

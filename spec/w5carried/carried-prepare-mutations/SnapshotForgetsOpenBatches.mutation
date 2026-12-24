@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. This is #7043, also as it was before the offsets.
+MODULE: SnapshotForgetsOpenBatches
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a snapshot does not name the batches of which the leaf has only a marker
+
+--- FIND
+    /\ names' = names \cup marker
+--- REPLACE
+    /\ names' = names
+--- END

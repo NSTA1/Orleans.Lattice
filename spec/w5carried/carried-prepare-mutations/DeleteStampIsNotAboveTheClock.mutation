@@ -1,0 +1,11 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: DeleteStampIsNotAboveTheClock
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a range delete takes a stamp the leaf has given out before
+
+--- FIND
+ts |-> Tick(clock), part
+--- REPLACE
+ts |-> clock, part
+--- END

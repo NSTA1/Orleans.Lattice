@@ -1,0 +1,17 @@
+# Pairs with DeletedStaysDeleted. A delete can begin while the value is being logged.
+MODULE: HandOverWaitsOnlyAtTheStart
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a change that is handed on waits for a delete before it is logged, not when it is added
+
+--- FIND
+    /\ shape[b].counter => ~Deleting
+--- REPLACE
+    /\ shape[b].counter /\ shape[b].way = "passed" => ~Deleting
+--- END
+
+--- FIND
+    /\ shape[b].way = "handed" => b \in decided
+--- REPLACE
+    /\ shape[b].way = "handed" => b \in decided /\ (shape[b].counter => ~Deleting)
+--- END

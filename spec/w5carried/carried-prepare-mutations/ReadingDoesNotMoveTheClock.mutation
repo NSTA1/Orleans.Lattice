@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. A delete then gets a stamp below a prepare the leaf holds.
+MODULE: ReadingDoesNotMoveTheClock
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a leaf that opens does not raise its clock to what it reads
+
+--- FIND
+           /\ clock' = Max(clock, Max(ReadStamp(1, s), ReadStamp(2, s)))
+--- REPLACE
+           /\ clock' = clock
+--- END

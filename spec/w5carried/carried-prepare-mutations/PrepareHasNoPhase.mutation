@@ -1,0 +1,11 @@
+# Pairs with TypeOK.
+MODULE: PrepareHasNoPhase
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a prepare that is taken in is in no phase the module knows
+
+--- FIND
+    /\ batch' = [batch EXCEPT ![b] = "held"]
+--- REPLACE
+    /\ batch' = [batch EXCEPT ![b] = "taken"]
+--- END

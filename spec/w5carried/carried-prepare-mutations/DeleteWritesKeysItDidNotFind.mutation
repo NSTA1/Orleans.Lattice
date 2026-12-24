@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. A plain value that comes later has a lower stamp.
+MODULE: DeleteWritesKeysItDidNotFind
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a range delete leaves a tombstone where it found no value
+
+--- FIND
+IF b \in del[d].hits THEN
+--- REPLACE
+IF TRUE THEN
+--- END
