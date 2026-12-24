@@ -1,0 +1,11 @@
+# Pairs with ArrivalIsRight.
+MODULE: ArrivingRowReplaces
+TARGET: ArrivalIsRight
+CLASS: Invariant
+SUMMARY: the row that arrives replaces an older one, which has the late increase
+
+--- FIND
+OverARow(s) == ReadTransfer(s)
+--- REPLACE
+OverARow(s) == [s EXCEPT !.row = Merge(@, sent), !.below = Max(@, named)]
+--- END

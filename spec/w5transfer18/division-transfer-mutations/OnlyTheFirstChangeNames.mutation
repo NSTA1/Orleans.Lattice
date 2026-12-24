@@ -1,0 +1,12 @@
+# Pairs with NothingComesBack.
+MODULE: OnlyTheFirstChangeNames
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: only the first change after a delete names it
+BOUNDS: MaxCalls = 5
+
+--- FIND
+Names == Max(DeleteUnder(row, recent, under), below)
+--- REPLACE
+Names == DeleteUnder(row, recent, under)
+--- END

@@ -1,0 +1,11 @@
+# Pairs with NothingComesBack.
+MODULE: ArrivalNotesNoDelete
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: a new leaf without a row of its own stores the one that arrives and does not note the delete under it
+
+--- FIND
+[s EXCEPT !.row = sent, !.below = Max(@, named)]
+--- REPLACE
+[s EXCEPT !.row = sent]
+--- END

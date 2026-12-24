@@ -1,0 +1,11 @@
+# Pairs with NothingComesBack.
+MODULE: DeletedRecordIsJoined
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: the record of the division is joined also if what it holds was deleted since
+
+--- FIND
+Dropped(s) == Outdated(s, [ts |-> sent.ts, on |-> named])
+--- REPLACE
+Dropped(s) == FALSE
+--- END
