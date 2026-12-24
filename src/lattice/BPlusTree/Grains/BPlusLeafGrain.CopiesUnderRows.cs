@@ -1,0 +1,63 @@
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// Copies of a counter, or another CRDT value, that a shard split, a merge or a resize sends (issue
+/// #7036). A leaf in an undeclared tree learns only from a change of its own that a copied row holds
+/// such a value. Until then a newer copy replaces an older one, and what the newer one lacks was
+/// deleted where both come from. From then on a copy is joined with the row. One that is older than
+/// the copy the row stands on would bring back what was deleted, and is left out.
+/// </summary>
+/// <remarks>
+/// This is not noted as a delete under the row: the leaf's own change can be stamped below a copy that
+/// lands beside it, and must not be taken for deleted. The stamp here is compared with copies only.
+/// </remarks>
+internal sealed partial class BPlusLeafGrain
+{
+    /// <summary>
+    /// The stamp, as it was sent, of the newest copy each CRDT row contains that came as a copy. Stored
+    /// with the snapshot (<see cref="LeafSnapshotBlob.CopiesUnderRows"/>).
+    /// </summary>
+    private Dictionary<string, HybridLogicalClock>? _copiesUnderRows;
+
+    /// <summary>
+    /// Call before a CRDT change is added to the row of <paramref name="key"/>, on the open leaf and when
+    /// the log is read. A live row of a kind the leaf does not know is a copy, whatever stood there before.
+    /// </summary>
+    private void NoteCopyUnder(string key)
+    {
+        if (Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && !IsCrdtRow(key))
+            (_copiesUnderRows ??= [])[key] = row.Timestamp;
+    }
+
+    /// <summary>The copy sent with <paramref name="stamp"/> is in the CRDT row of <paramref name="key"/> now.</summary>
+    private void NoteCopyUnder(string key, HybridLogicalClock stamp)
+    {
+        if (!IsCrdtTree && (_copiesUnderRows?.TryGetValue(key, out var held) != true || held < stamp))
+            (_copiesUnderRows ??= [])[key] = stamp;
+    }
+
+    /// <summary>Whether a copy sent with <paramref name="stamp"/> is older than the one the row stands on.</summary>
+    private bool IsOlderThanCopyUnder(string key, HybridLogicalClock stamp) =>
+        _copiesUnderRows?.TryGetValue(key, out var newest) == true && stamp < newest
+        && IsCrdtRow(key) && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone;
+
+    /// <summary>The same for a copy that is read. One that was joined when it came has a stamp of this leaf.</summary>
+    private bool IsOlderThanCopyUnder(in LatticeMutation copy) =>
+        copy.JoinedAs is LatticeMergeMode.LwwRegister && IsOlderThanCopyUnder(copy.Key, copy.Timestamp);
+
+    private Dictionary<string, HybridLogicalClock>? CaptureCopiesUnderRows()
+    {
+        if (_copiesUnderRows is not { Count: > 0 } held)
+            return null;
+
+        // Older copies lose to a delete or an ordinary value by their stamp.
+        foreach (var key in held.Keys.Where(key => !DeclaresKey(key)
+            || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || !IsCrdtRow(key)).ToArray())
+            held.Remove(key);
+
+        return held.Count > 0 ? new(held) : null;
+    }
+}

@@ -956,7 +956,8 @@ internal sealed class LeafSnapshotStorageGrain(
             SnapshotOffsetsByPartition = mergedOffsets,
             UnappliedReplayRecords = MergeUnappliedReplayRecords(existing, incoming),
             // An entry too many changes nothing, so both sides' are kept.
-            DeletesUnderRows = MergeDeletesUnderRows(existing.DeletesUnderRows, incoming.DeletesUnderRows),
+            DeletesUnderRows = NewestStamps(existing.DeletesUnderRows, incoming.DeletesUnderRows),
+            CopiesUnderRows = NewestStamps(existing.CopiesUnderRows, incoming.CopiesUnderRows),
             DeletesUnknownUpTo = existing.DeletesUnknownUpTo is { } stored && incoming.DeletesUnknownUpTo is { } offered
                 ? HybridLogicalClock.Merge(stored, offered)
                 : null,
@@ -967,15 +968,15 @@ internal sealed class LeafSnapshotStorageGrain(
         };
     }
 
-    private static Dictionary<string, HybridLogicalClock>? MergeDeletesUnderRows(
+    private static Dictionary<string, HybridLogicalClock>? NewestStamps(
         Dictionary<string, HybridLogicalClock>? stored, Dictionary<string, HybridLogicalClock>? offered)
     {
         if (stored is null || offered is null)
             return stored ?? offered;
 
         var merged = new Dictionary<string, HybridLogicalClock>(stored);
-        foreach (var (key, delete) in offered)
-            merged[key] = merged.TryGetValue(key, out var other) && other > delete ? other : delete;
+        foreach (var (key, stamp) in offered)
+            merged[key] = merged.TryGetValue(key, out var other) && other > stamp ? other : stamp;
         return merged;
     }
 

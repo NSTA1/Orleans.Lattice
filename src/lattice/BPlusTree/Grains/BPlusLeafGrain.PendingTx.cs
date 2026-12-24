@@ -1133,6 +1133,7 @@ internal sealed partial class BPlusLeafGrain
         // still reading back cleanly.
         var typedDelta = shape.DeserializeDelta(StripDeltaForFold(delta));
         object typedState;
+        NoteCopyUnder(key);
         if (Cache.TryGetRow(key, out var existing)
             && !existing.IsTombstone
             && existing.Value is { Length: > 0 } existingBytes)
@@ -1181,6 +1182,7 @@ internal sealed partial class BPlusLeafGrain
                 + "(closed-shape modes resolve through the global fallback).",
                 treeId);
 
+        NoteCopyUnder(key);
         var joined = Cache.TryGetRow(key, out var existing)
             && !existing.IsTombstone
             && existing.Value is { Length: > 0 } existingBytes

@@ -1557,7 +1557,7 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        if (mutation.JoinedAs is not null && IsCrdtRow(mutation.Key) && WasDeletedSince(mutation))
+        if (mutation.JoinedAs is not null && IsCrdtRow(mutation.Key) && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
         {
             AdvanceProjectionClock(mutation.Timestamp);
             if (mutation.IsBackstop)
@@ -1585,6 +1585,8 @@ internal sealed partial class BPlusLeafGrain
         {
             // A copy the leaf had joined with its row, which may have held less then (issue #7038).
             var joined = JoinCrdtStateIntoRow(mutation.Key, joinedAs, mutation.Value!);
+            if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
+                NoteCopyUnder(mutation.Key, mutation.Timestamp);
             incoming = incoming with
             {
                 Value = joined,

@@ -129,6 +129,32 @@ internal sealed class SnapshotProjectionFolder(
     private HybridLogicalClock _deletesUnknownUpTo;
     private int? _seededFromShard;
 
+    // The newest copy each CRDT row contains, as on the live leaf (issue #7036).
+    private readonly Dictionary<string, HybridLogicalClock> _copiesUnderRows = new(StringComparer.Ordinal);
+
+    /// <summary>The copies the seeded rows contain.</summary>
+    public void SeedCopies(Dictionary<string, HybridLogicalClock>? copies)
+    {
+        foreach (var (key, stamp) in copies ?? [])
+            NoteCopyUnder(key, stamp);
+    }
+
+    private void NoteCopyUnder(string key)
+    {
+        if (GetMode(key) is null && _entries.TryGetValue(key, out var row) && !row.IsTombstone)
+            _copiesUnderRows[key] = row.Timestamp;
+    }
+
+    private void NoteCopyUnder(string key, HybridLogicalClock stamp)
+    {
+        if (!_copiesUnderRows.TryGetValue(key, out var held) || held < stamp)
+            _copiesUnderRows[key] = stamp;
+    }
+
+    private bool IsOlderThanCopyUnder(in LatticeMutation copy) =>
+        copy.JoinedAs is LatticeMergeMode.LwwRegister && _copiesUnderRows.TryGetValue(copy.Key, out var newest) && copy.Timestamp < newest
+        && GetMode(copy.Key) is not null && _entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone;
+
     /// <summary>The seeded rows the leaf had only from another shard's records.</summary>
     public void SeedRowsOfOtherShards(string[]? keys) => _rowsOfOtherShards.UnionWith(keys ?? []);
 
@@ -193,7 +219,7 @@ internal sealed class SnapshotProjectionFolder(
                 if (mutation.IsPrepared)
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode, mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if ((mutation.Delta is not null && mutation.Mode != LatticeMergeMode.LwwRegister
-                    || mutation.JoinedAs is not null && GetMode(mutation.Key) is not null) && WasDeletedSince(mutation))
+                    || mutation.JoinedAs is not null && GetMode(mutation.Key) is not null) && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
                 {
                 }
                 else if (mutation.Mode != LatticeMergeMode.LwwRegister && mutation.Delta is not null)
@@ -339,6 +365,9 @@ internal sealed class SnapshotProjectionFolder(
     private LwwValue<byte[]> BuildJoined(in LatticeMutation mutation, LatticeMergeMode mode)
     {
         var copied = BuildLww(mutation, isTombstone: false);
+        NoteCopyUnder(mutation.Key);
+        if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
+            NoteCopyUnder(mutation.Key, mutation.Timestamp);
         if (!_entries.TryGetValue(mutation.Key, out var row) || row is not { IsTombstone: false, Value: { } held })
             return copied;
 
@@ -559,6 +588,7 @@ internal sealed class SnapshotProjectionFolder(
         // Sharing the expression makes that asymmetry non-expressible here.
         var typedDelta = shape.DeserializeDelta(StripForFold(delta));
         object typedState;
+        NoteCopyUnder(key);
         if (_entries.TryGetValue(key, out var existing)
             && !existing.IsTombstone
             && existing.Value is { Length: > 0 } existingBytes)

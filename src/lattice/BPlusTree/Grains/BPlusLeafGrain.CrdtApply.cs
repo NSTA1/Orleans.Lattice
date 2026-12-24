@@ -495,6 +495,7 @@ internal sealed partial class BPlusLeafGrain
             // evicts any prior typed shadow for the key, so we re-store the
             // freshly merged typed instance immediately afterwards to keep
             // the shadow consistent with the row.
+            NoteCopyUnder(key);
             if (batch is null && IsDeletedWhileLogged(key, postMergeEntry))
             {
                 deletedMeanwhile = true;
@@ -565,6 +566,7 @@ internal sealed partial class BPlusLeafGrain
                 return await ForwardAppendedCrdtDeltaAsync(movedTo, key, mode, deltaBytes, expiresAtTicks, routing, crdtRecord, crdtOffset);
             }
 
+            NoteCopyUnder(key);
             var isDeleted = batch is null && IsDeletedWhileLogged(key, postMergeEntry);
             if (batch is null && !isDeleted)
             {

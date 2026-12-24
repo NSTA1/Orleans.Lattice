@@ -1988,6 +1988,7 @@ internal sealed partial class BPlusLeafGrain
             var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
             var deletesUnderRows = CaptureDeletesUnderRows();
             var rowsOfOtherShards = CaptureRowsOfOtherShards();
+            var copiesUnderRows = CaptureCopiesUnderRows();
             var deletesUnknownUpTo = _deletesUnknownUpTo;
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
             var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);
@@ -2157,6 +2158,7 @@ internal sealed partial class BPlusLeafGrain
                 DeletesUnderRows = deletesUnderRows,
                 DeletesUnknownUpTo = deletesUnknownUpTo,
                 RowsOfOtherShards = rowsOfOtherShards,
+                CopiesUnderRows = copiesUnderRows,
             };
 
             // Record what the store KEPT, never what this capture offered it
@@ -4751,6 +4753,7 @@ internal sealed partial class BPlusLeafGrain
         state.State.ProjectionHash = null;
         AdoptUnappliedReplayRecords(blob);
         AdoptDeletesUnderRows(blob);
+        _copiesUnderRows = blob.CopiesUnderRows is { Count: > 0 } copies ? new(copies) : null;
         _rowsOfOtherShards = blob.RowsOfOtherShards is { } others ? [.. others] : null;
 
         // Drop the cached XxHash128 hasher so the next contribution

@@ -155,6 +155,169 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadInThisWayAsync(it, "again"), Is.EqualTo(increasedLater ? 12 : 7), "again");
     }
 
+    /// <summary>
+    /// The new shard's clock is behind, so its own increase is stamped above the copy it found, but below
+    /// two others that are being logged. What replaces the older copy must not remove the increase.
+    /// </summary>
+    [Test]
+    public async Task An_increase_stamped_below_two_copies_under_way_counts(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool olderLoggedFirst,
+        [Values("increase, newer, older", "newer, increase, older", "newer, older, increase", "older, newer, increase", "older, newer arrives, increase")] string lands,
+        [Values] bool increasedAgain, [Values] bool snapshotBeforeIncreaseLands, [ValueSource(nameof(WaysToReadItAgain))] string how)
+    {
+        if (snapshotBeforeIncreaseLands && how != "opens from the log")
+            Assert.Ignore("it opens from that snapshot");
+        var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await it.OpenAsync();
+        var stamp = await NextStampAsync(it, lagging: true);
+        var source = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await source.OpenAsync();
+        async Task<LwwValue<byte[]>> RowAsync(int amount, int steps)
+        {
+            await source.WriteAsync(source.Key, amount);
+            return source.Leaf.Grain.EntriesForTest[source.Key] with { Timestamp = Steps(stamp, steps) };
+        }
+
+        Task CopyAsync(LwwValue<byte[]> row) => it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row }, isCrossShardMigration: true);
+        await CopyAsync(await RowAsync(1, 0));
+        var rows = new Dictionary<string, LwwValue<byte[]>> { ["older"] = await RowAsync(2, 10), ["newer"] = await RowAsync(8, 20) };
+        var under = new Dictionary<string, (TaskCompletionSource Answer, Task Call)>();
+        void Begin(string what, Func<Task> call)
+        {
+            var answer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+            under[what] = (answer, call());
+            it.Leaf.Writer!.HoldReplies = null;
+        }
+
+        var newerArrivesLater = lands.Contains("arrives");
+        foreach (var copy in newerArrivesLater ? ["older"] : olderLoggedFirst ? new[] { "older", "newer" } : ["newer", "older"])
+            Begin(copy, () => CopyAsync(rows[copy]));
+        using (LatticeHlcOverrideContext.With(Steps(stamp, 1)))
+            Begin("increase", () => it.WriteAsync(it.Key, 4));
+        foreach (var step in lands.Split(", "))
+        {
+            if (step == "newer arrives")
+            {
+                await CopyAsync(rows["newer"]);
+                continue;
+            }
+
+            if (step == "increase" && snapshotBeforeIncreaseLands)
+                await StoreSnapshotAsync(it);
+            under[step].Answer.SetResult();
+            await under[step].Call;
+        }
+
+        if (increasedAgain)
+            await it.WriteAsync(it.Key, 16);
+        var expected = mode == LatticeMergeMode.GCounter ? increasedAgain ? 31 : 15 : await it.ReadAsync(it.Key);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(expected), how);
+    }
+
+    /// <summary>
+    /// The older copy comes only after the counter was increased here (#7061), also when the leaf has
+    /// opened again in between, from its log or a snapshot.
+    /// </summary>
+    [Test]
+    public async Task An_older_copy_that_arrives_after_an_increase_adds_nothing(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("no", "from the log", "from a snapshot")] string opensBetween,
+        [Values] bool lagging, [Values] bool newerJoined, [ValueSource(nameof(WaysToReadItAgain))] string how)
+    {
+        var old = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await old.OpenAsync();
+        await old.WriteAsync(old.Key, 2);
+        var older = old.Leaf.Grain.EntriesForTest[old.Key];
+        await old.DeleteAsync();
+        await old.WriteAsync(old.Key, 7);
+        var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await it.OpenAsync();
+        var stamp = await NextStampAsync(it, lagging);
+        Task CopyAsync(LwwValue<byte[]> row, int steps) =>
+            it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row with { Timestamp = Steps(stamp, steps) } }, isCrossShardMigration: true);
+        await CopyAsync(old.Leaf.Grain.EntriesForTest[old.Key], 5);
+        await it.WriteAsync(it.Key, 9);
+        if (newerJoined)
+            await CopyAsync(old.Leaf.Grain.EntriesForTest[old.Key], 7);
+        if (opensBetween != "no")
+        {
+            if (opensBetween == "from a snapshot")
+                await StoreSnapshotAsync(it);
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
+        await CopyAsync(older, 0);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(16), "the open leaf");
+        Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(16), how);
+    }
+
+    /// <summary>
+    /// A snapshot of v10.6.0 does not say which copy a row contains. The leaf finds it if it still reads
+    /// the copy's record. Otherwise an older copy that comes later is joined, as it was there. What was
+    /// confirmed here is not lost by it.
+    /// </summary>
+    [Test]
+    public async Task A_snapshot_that_names_no_copies_loses_no_increase([Values] bool coversTheLog, [Values] bool increasedAgain)
+    {
+        const LatticeMergeMode mode = LatticeMergeMode.GCounter;
+        var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await it.OpenAsync();
+        var stamp = await NextStampAsync(it, lagging: true);
+        await CopyAtAsync(it, mode, 8, Steps(stamp, 5));
+        await it.WriteAsync(it.Key, 4);
+        await StoreSnapshotAsync(it);
+        Assert.That(it.Leaf.Stored!.CopiesUnderRows, Contains.Key(it.Key).WithValue(Steps(stamp, 5)));
+        it.Leaf.Stored.CopiesUnderRows = null;
+        if (coversTheLog)
+            it.Leaf.Stored.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset)])[0];
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        if (increasedAgain)
+            await it.WriteAsync(it.Key, 16);
+
+        await CopyAtAsync(it, mode, 2, stamp);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo((increasedAgain ? 28 : 12) + (coversTheLog ? 2 : 0)));
+    }
+
+    /// <summary>
+    /// The counter left and came back. What the leaf remembers of the first time refuses no copy of the
+    /// second: it was deleted here, or its row is gone, and the new copies count.
+    /// </summary>
+    [Test]
+    public async Task A_copy_of_a_later_move_is_not_refused(
+        [Values("deleted here", "deleted there", "moved on")] string story, [Values] bool changedAgain, [ValueSource(nameof(WaysToReadItAgain))] string how)
+    {
+        const LatticeMergeMode mode = LatticeMergeMode.GCounter;
+        var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await it.OpenAsync();
+        var stamp = await NextStampAsync(it, lagging: true);
+        await CopyAtAsync(it, mode, 2, stamp);
+        await it.WriteAsync(it.Key, 4);
+        var expected = 32;
+        if (story == "deleted here")
+            await it.DeleteAsync();
+        int[] slot = [ShardMap.GetVirtualSlot(it.Key, 16)];
+        await it.Leaf.Grain.MarkSlotsMovedAwayAsync(slot, 16);
+        if (story == "deleted there")
+            await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Tombstone(Steps(stamp, 10)) }, isCrossShardMigration: true);
+        else if (story == "moved on")
+            expected += 6;
+        await CopyAtAsync(it, mode, 32, Steps(stamp, 20));
+        await it.Leaf.Grain.UnmarkSlotsMovedAwayAsync(slot, 16);
+        if (changedAgain)
+        {
+            await it.WriteAsync(it.Key, 64);
+            expected += 64;
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(expected), how);
+    }
+
     /// <summary>A pass that is repeated brings the same copy, which is no delete.</summary>
     [Test]
     public async Task A_copy_that_comes_twice_counts_once([Values] bool increasedBetween, [Values] bool bothUnderWay, [ValueSource(nameof(WaysToReadItAgain))] string how)

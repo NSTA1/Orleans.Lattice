@@ -383,6 +383,13 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(14)] public string[]? RowsOfOtherShards { get; set; }
 
     /// <summary>
+    /// The stamp of the newest copy each CRDT row contains that a shard split, a merge or a resize sent
+    /// (issue #7036), or <see langword="null"/> for none. An older copy that is read later, or arrives
+    /// late, is not joined with the row.
+    /// </summary>
+    [Id(15)] public Dictionary<string, HybridLogicalClock>? CopiesUnderRows { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

@@ -133,6 +133,7 @@ internal sealed partial class BPlusLeafGrain
             DeletesUnderRows = CaptureDeletesUnderRows(),
             DeletesUnknownUpTo = _deletesUnknownUpTo,
             RowsOfOtherShards = CaptureRowsOfOtherShards(),
+            CopiesUnderRows = CaptureCopiesUnderRows(),
             RecentlyTerminal = _recentlyTerminal is { Count: > 0 } terminal
                 ? [.. terminal]
                 : Array.Empty<Guid>(),
@@ -225,6 +226,7 @@ internal sealed partial class BPlusLeafGrain
         }
         folder.SeedDeletes(freeze.DeletesUnderRows, freeze.DeletesUnknownUpTo, LogsAsShard);
         folder.SeedRowsOfOtherShards(freeze.RowsOfOtherShards);
+        folder.SeedCopies(freeze.CopiesUnderRows);
         foreach (var p in freeze.Pending)
         {
             folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere);

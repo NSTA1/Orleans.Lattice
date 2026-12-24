@@ -65,4 +65,7 @@ internal sealed class LeafBaselineFreeze
 
     /// <summary>As <see cref="LeafSnapshotBlob.RowsOfOtherShards"/>.</summary>
     [Id(6)] public string[]? RowsOfOtherShards { get; set; }
+
+    /// <summary>As <see cref="LeafSnapshotBlob.CopiesUnderRows"/>.</summary>
+    [Id(7)] public Dictionary<string, HybridLogicalClock>? CopiesUnderRows { get; set; }
 }

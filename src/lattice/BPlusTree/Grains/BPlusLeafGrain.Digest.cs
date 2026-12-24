@@ -177,6 +177,7 @@ internal sealed partial class BPlusLeafGrain
     private bool RemoveEntry(string key)
     {
         _rowsOfOtherShards?.Remove(key);
+        _copiesUnderRows?.Remove(key);
         if (!Cache.TryGetRow(key, out var existing))
         {
             return false;
