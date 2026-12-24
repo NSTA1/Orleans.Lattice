@@ -21,11 +21,12 @@ EXTENDS Naturals
 \*               finished, because the finish sends every row again (#6974).
 \*   Restart.    A survivor's leaf that restarts before the map moves keeps the rows it
 \*               was given, once the fold has noted itself on the map (#6978).
-\*   Shared log. The shards log to the same partitions, so a leaf of the receiving shard
-\*               that opens again applies the source's record of the delete to the copy it
-\*               holds. What it leaves is still a copy (#7032).
+\*   Shared log. The shards log to the same partitions, so a leaf also reads another shard's
+\*               record of the delete. It removes with it only what it knows from another
+\*               shard's records alone, never what its own shard has logged, a copy included.
 \*
-\* One key, one range delete, and stamps from one counter: the model assumes clocks agree.
+\* One key and one range delete. Stamps come from one counter, but for one write that may come
+\* after the delete and still get a stamp below it, from a silo whose clock is behind.
 CONSTANTS MaxStamp \* how many writes and deletes there are, the first write included
 
 Shards == 1..3
@@ -37,12 +38,14 @@ VARIABLES
     veil,     \* a fold was given up, and shard 2 holds the slot sealed
     owner,    \* the shard the map gives the slot to
     row,      \* each shard's row of the key
+    said,     \* the newest record of the key each shard has logged, but for the range delete
+    foreign,  \* the shards whose leaf knows its row only from another shard's records
+    logged,   \* the shards that have logged the range delete
     last,     \* the newest stamp issued
     latest,   \* the newest client write: its stamp, whether it is a value, and when it came
     del,      \* the range delete: "idle", "walking", "done" or "failed"
     stamp,    \* its one stamp
     began,    \* ghost: the migrations' state when the delete began, if none was running;
-              \*        <<"opened">> once a receiving leaf has read the delete from the log
     view,     \* the owner by the map it walks by
     walk,     \* the shards this pass has still to visit
     sealedBy, \* the shards that found the key in a slot they had frozen
@@ -52,8 +55,9 @@ VARIABLES
     total     \* the number of keys the delete reports
 
 migration == <<fold, phase, veil, owner>>
+records == <<said, foreign, logged>>
 deletion == <<del, stamp, began, view, walk, sealedBy, pass, apart, carried, total>>
-vars == <<migration, row, last, latest, deletion>>
+vars == <<migration, row, records, last, latest, deletion>>
 
 \* A copy is a row that a migration brought.
 None == [at |-> 0, live |-> FALSE, copy |-> FALSE]
@@ -84,9 +88,17 @@ Shown == {s \in InMap(owner) : ~Sealed(s) /\ row[s].live}
 \* What shard s holds after a migration has sent it row r. A row that s wrote itself is
 \* newer than anything the source can send, so s keeps it whatever the stamps say.
 Import(s, r) ==
-    IF r.at = 0 \/ (row[s].at # 0 /\ ~row[s].copy /\ ~Sealed(s)) \/ r.at <= row[s].at
-    THEN row[s]
-    ELSE [r EXCEPT !.copy = TRUE]
+    LET mine == IF s \in foreign /\ ~row[s].live THEN None ELSE row[s]
+    IN  IF r.at = 0 \/ (mine.at # 0 /\ ~mine.copy /\ ~Sealed(s)) \/ r.at <= mine.at
+        THEN row[s]
+        ELSE [r EXCEPT !.copy = TRUE]
+
+\* A shard logs every row it stores. The row is its own from then on.
+Changed == {s \in Shards : row'[s] # row[s] /\ row'[s].at # 0}
+Logs ==
+    /\ said' = [s \in Shards |-> IF s \in Changed THEN row'[s] ELSE said[s]]
+    /\ foreign' = foreign \ Changed
+    /\ UNCHANGED logged
 
 TypeOK ==
     /\ fold \in BOOLEAN
@@ -94,11 +106,14 @@ TypeOK ==
     /\ veil \in BOOLEAN
     /\ owner \in Shards
     /\ row \in [Shards -> Rows]
+    /\ said \in [Shards -> Rows]
+    /\ foreign \subseteq Shards
+    /\ logged \subseteq Shards
     /\ last \in 0..MaxStamp
     /\ latest \in [at : 0..MaxStamp, live : BOOLEAN, when : {"before", "during", "after"}]
     /\ del \in {"idle", "walking", "done", "failed"}
     /\ stamp \in 0..MaxStamp
-    /\ began \in {<<>>, <<"opened">>} \cup ([Migrations -> {"none", "done"}] \X BOOLEAN)
+    /\ began \in {<<>>} \cup ([Migrations -> {"none", "done"}] \X BOOLEAN)
     /\ view \in Shards
     /\ walk \subseteq Shards
     /\ sealedBy \subseteq Shards
@@ -127,11 +142,8 @@ DeletedKeyGone ==
 
 \* A key that nobody else wrote or deleted meanwhile is counted once, if it was there.
 \* That holds if no migration touched the slot while the delete ran, or only a split that
-\* has not finished, and no leaf of the new shard has read the delete from the log before the
-\* walk came to it. Otherwise the count may be wrong for the keys that move (#6984).
-Undisturbed ==
-    /\ began # <<"opened">>
-    /\ began = <<phase, veil>> \/ (~fold /\ phase[1] # "done" /\ phase[2] = "none")
+\* has not finished. Otherwise the count may be wrong for the keys that move (#6984).
+Undisturbed == began = <<phase, veil>> \/ (~fold /\ phase[1] # "done" /\ phase[2] = "none")
 CountedOnce ==
     del = "done" /\ latest.when = "before" /\ Undisturbed =>
         total = IF latest.live THEN 1 ELSE 0
@@ -145,6 +157,9 @@ Init ==
     /\ veil = FALSE
     /\ owner = 1
     /\ row = [s \in Shards |-> IF s = 1 THEN [at |-> 1, live |-> TRUE, copy |-> FALSE] ELSE None]
+    /\ said = row
+    /\ foreign = {}
+    /\ logged = {}
     /\ last = 1
     /\ latest = [at |-> 1, live |-> TRUE, when |-> "before"]
     /\ del = "idle"
@@ -170,12 +185,13 @@ Step(m, from, to) ==
 Begin(m) ==
     /\ owner = m
     /\ Step(m, "none", "shadow")
-    /\ UNCHANGED <<veil, owner, row, last, latest, deletion>>
+    /\ UNCHANGED <<records, veil, owner, row, last, latest, deletion>>
 
 \* A drain, or the forwarding of one write, copies the row while the source still serves.
 Copy(m) ==
     /\ phase[m] = "shadow"
     /\ row' = [row EXCEPT ![m + 1] = Import(m + 1, row[m])]
+    /\ Logs
     /\ UNCHANGED <<migration, last, latest, deletion>>
 
 \* A fold backs out before its freeze. It leaves its copies, and may start again.
@@ -183,16 +199,17 @@ GiveUp ==
     /\ fold
     /\ Step(1, "shadow", "none")
     /\ veil' = TRUE
-    /\ UNCHANGED <<owner, row, last, latest, deletion>>
+    /\ UNCHANGED <<records, owner, row, last, latest, deletion>>
 
 Freeze(m) ==
     /\ Step(m, "shadow", "frozen")
-    /\ UNCHANGED <<veil, owner, row, last, latest, deletion>>
+    /\ UNCHANGED <<records, veil, owner, row, last, latest, deletion>>
 
 \* Nothing by key can change the row on the source now. A range delete still can.
 LastCopy(m) ==
     /\ Step(m, "frozen", "copied")
     /\ row' = [row EXCEPT ![m + 1] = Import(m + 1, row[m])]
+    /\ Logs
     /\ UNCHANGED <<veil, owner, last, latest, deletion>>
 
 \* The survivor may serve the slot now. A row it held behind the seal is removed first if
@@ -204,6 +221,7 @@ Reclaim ==
     /\ row' = IF veil /\ row[2].live /\ row[1].at = 0
               THEN [row EXCEPT ![2] = [@ EXCEPT !.live = FALSE, !.copy = TRUE]]
               ELSE row
+    /\ Logs
     /\ UNCHANGED <<owner, last, latest, deletion>>
 
 \* The fold compares the survivor's own tombstone with the donor's row, by stamp.
@@ -213,13 +231,14 @@ Repair ==
     /\ row' = IF row[2].at # 0 /\ ~row[2].live /\ ~row[2].copy /\ row[1].live /\ row[1].at > row[2].at
               THEN [row EXCEPT ![2] = [row[1] EXCEPT !.copy = TRUE]]
               ELSE row
+    /\ Logs
     /\ UNCHANGED <<veil, owner, last, latest, deletion>>
 
 \* The map gives the slot to the new owner.
 Move(m) ==
     /\ Step(m, IF m = 1 /\ fold THEN "repaired" ELSE "copied", "moved")
     /\ owner' = m + 1
-    /\ UNCHANGED <<veil, row, last, latest, deletion>>
+    /\ UNCHANGED <<records, veil, row, last, latest, deletion>>
 
 \* The source sends every row once more. A receiver that is giving the slot away itself,
 \* or has done so, passes a tombstone on and nothing else. A fold's donor is then cleared.
@@ -231,6 +250,7 @@ Finish(m) ==
                 [] s = 3 /\ passedOn -> Import(3, row[1])
                 [] s = 1 /\ m = 1 /\ fold -> None
                 [] OTHER -> row[s]]
+    /\ Logs
     /\ UNCHANGED <<veil, owner, last, latest, deletion>>
 
 \* A leaf of the survivor restarts. Its log gives it the rows the map assigns to its
@@ -240,20 +260,29 @@ SurvivorRestarts ==
     /\ fold
     /\ owner = 1
     /\ row' = [row EXCEPT ![2] = IF phase[1] \in {"none", "shadow"} THEN None ELSE @]
-    /\ UNCHANGED <<migration, last, latest, deletion>>
+    /\ UNCHANGED <<records, migration, last, latest, deletion>>
 
-\* A leaf of the receiving shard opens again once the source has logged the range delete. It
-\* applies that record to the row it was given, as if the tombstone had been copied to it.
-ReceiverOpens(m) ==
-    /\ phase[m] \notin {"none", "done"}
-    /\ del # "idle"
-    /\ m \notin walk
-    /\ LET s == m + 1
-       IN /\ row[s].at # 0
-          /\ row[s].at < stamp
-          /\ row' = [row EXCEPT ![s] = [at |-> stamp, live |-> FALSE, copy |-> row[s].copy]]
-    /\ began' = IF del = "walking" THEN <<"opened">> ELSE began
-    /\ UNCHANGED <<migration, last, latest, del, stamp, view, walk, sealedBy, pass, apart, carried, total>>
+\* A leaf that serves the slot reads the log, when it opens or while it runs. If its shard has
+\* logged nothing for the key, it knows it from the other shards' records alone.
+Newest(rs) == CHOOSE r \in rs : \A x \in rs : x.at <= r.at
+ReadsOldRecords(s) ==
+    /\ s = owner
+    /\ row[s].at = 0 /\ said[s].at = 0
+    /\ \E x \in Shards : said[x].at # 0
+    /\ LET r == Newest({said[x] : x \in Shards})
+       IN  row' = [row EXCEPT ![s] = IF logged \ {s} # {} /\ r.at < stamp
+                                     THEN [at |-> stamp, live |-> FALSE, copy |-> r.copy] ELSE r]
+    /\ foreign' = foreign \cup {s}
+    /\ UNCHANGED <<migration, said, logged, last, latest, deletion>>
+
+\* A leaf that runs reads another shard's record of the range delete.
+ReadsTheDelete(s) ==
+    /\ logged \ {s} # {}
+    /\ row[s].at # 0
+    /\ row[s].at < stamp
+    /\ s \in foreign
+    /\ row' = [row EXCEPT ![s] = [at |-> stamp, live |-> FALSE, copy |-> row[s].copy]]
+    /\ UNCHANGED <<migration, records, last, latest, deletion>>
 
 ---------------------------------------------------------------------------
 \* Clients and compaction.
@@ -262,25 +291,30 @@ ReceiverOpens(m) ==
 \* sends the row to the new shard. It may fail to get there, and the last copy brings it. A
 \* fold's delete is acknowledged only once it has, because scans read the survivor. A
 \* split's new shard is not in the map, and no scan reads it. The write comes after the range
-\* delete if that has ended, or if the client could already see that it had removed the key.
-Write(v, sent) ==
+\* delete if that has ended, or if the client could already see that it had removed the key. It may
+\* get the stamp just below the delete, if the leaf has seen neither that nor anything newer.
+Behind == {stamp - 1 : x \in {y \in {1} : del # "idle" /\ latest.at < stamp - 1
+                                         /\ \A s \in Shards : row[s].at < stamp - 1}}
+Write(v, sent, at) ==
     /\ Serving
-    /\ last < MaxStamp
-    /\ last' = last + 1
-    /\ LET new == [at |-> last + 1, live |-> v, copy |-> FALSE]
+    /\ at \in Behind \cup {last + 1}
+    /\ at <= MaxStamp
+    /\ last' = Max2(last, at)
+    /\ LET new == [at |-> at, live |-> v, copy |-> FALSE]
            copying == owner \in Migrations /\ phase[owner] = "shadow"
            mirrored == copying /\ (sent \/ (~v /\ fold /\ owner = 1))
        IN row' = [s \in Shards |->
               CASE s = owner -> new
                 [] s = owner + 1 /\ mirrored -> Import(s, new)
                 [] OTHER -> row[s]]
-    /\ latest' = [at |-> last + 1, live |-> v, when |->
+    /\ latest' = [at |-> at, live |-> v, when |->
            IF del = "idle" THEN "before"
            ELSE IF \/ del # "walking"
                    \/ latest.when = "after"
                    \/ latest.live /\ ~Visible(owner)
                 THEN "after"
                 ELSE "during"]
+    /\ Logs
     /\ UNCHANGED <<migration, deletion>>
 
 \* The migration into shard s has begun its last copy and not finished.
@@ -296,23 +330,23 @@ Compact ==
     /\ owner \in Migrations => phase[owner] = "none"
     /\ del # "walking"
     /\ row' = [row EXCEPT ![owner] = None]
-    /\ UNCHANGED <<migration, last, latest, deletion>>
+    /\ UNCHANGED <<records, migration, last, latest, deletion>>
 
 ---------------------------------------------------------------------------
 \* The range delete.
 
-\* It checks the map and stamps itself above everything written so far. The slot may move
-\* before the first walk.
+\* It checks the map and stamps itself above everything written so far, with one stamp left free
+\* below it. The slot may move before the first walk.
 DeleteStarts ==
     /\ del = "idle"
-    /\ last < MaxStamp
-    /\ last' = last + 1
-    /\ stamp' = last + 1
+    /\ last + 1 < MaxStamp
+    /\ last' = last + 2
+    /\ stamp' = last + 2
     /\ began' = IF \A m \in Migrations : phase[m] \in {"none", "done"} THEN <<phase, veil>> ELSE <<>>
     /\ del' = "walking"
     /\ view' = owner
     /\ walk' = InMap(view')
-    /\ UNCHANGED <<migration, row, latest, sealedBy, pass, apart, carried, total>>
+    /\ UNCHANGED <<migration, row, records, latest, sealedBy, pass, apart, carried, total>>
 
 \* One shard deletes what it holds, frozen or not, and leaves a row newer than the stamp.
 \* A fold's donor then sends the tombstone it holds to the survivor, in a second step. If that
@@ -332,6 +366,9 @@ Walk(s, sent) ==
           /\ pass' = IF hit /\ ~Sealed(s) THEN pass + 1 ELSE pass
           /\ apart' = IF hit /\ Frozen(s) /\ s = view THEN apart + 1 ELSE apart
     /\ sealedBy' = IF Frozen(s) /\ row[s].at # 0 THEN sealedBy \cup {s} ELSE sealedBy
+    /\ logged' = logged \cup {s}
+    /\ foreign' = foreign \ Changed
+    /\ said' = [said EXCEPT ![2] = IF s = 1 /\ row'[2] # row[2] THEN row'[2] ELSE @]
     /\ UNCHANGED <<migration, last, latest, del, stamp, began, view, carried, total>>
 
 \* Every shard of the pass has been walked. The delete waits while a slot that was reported
@@ -349,7 +386,7 @@ PassEnds ==
     /\ IF owner # view
        THEN view' = owner /\ walk' = {owner} /\ UNCHANGED <<del, stamp>>
        ELSE del' = "done" /\ UNCHANGED <<view, walk, stamp>>
-    /\ UNCHANGED <<migration, row, last, latest, began>>
+    /\ UNCHANGED <<migration, row, records, last, latest, began>>
 
 \* The slots kept moving for too long: the delete fails, and says so.
 DeleteFails ==
@@ -357,7 +394,7 @@ DeleteFails ==
     /\ walk = {}
     /\ owner \in sealedBy \/ owner # view
     /\ del' = "failed"
-    /\ UNCHANGED <<migration, row, last, latest, stamp, began, view, walk, sealedBy, pass, apart, carried, total>>
+    /\ UNCHANGED <<migration, row, records, last, latest, stamp, began, view, walk, sealedBy, pass, apart, carried, total>>
 
 Stutter == UNCHANGED vars
 
@@ -372,8 +409,9 @@ Next ==
     \/ \E m \in Migrations : Move(m)
     \/ \E m \in Migrations : Finish(m)
     \/ SurvivorRestarts
-    \/ \E m \in Migrations : ReceiverOpens(m)
-    \/ \E v, sent \in BOOLEAN : Write(v, sent)
+    \/ \E s \in Shards : ReadsOldRecords(s)
+    \/ \E s \in Shards : ReadsTheDelete(s)
+    \/ \E v, sent \in BOOLEAN, at \in 1..MaxStamp : Write(v, sent, at)
     \/ Compact
     \/ DeleteStarts
     \/ \E s \in Shards, sent \in BOOLEAN : Walk(s, sent)

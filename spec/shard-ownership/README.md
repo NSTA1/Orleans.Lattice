@@ -66,7 +66,7 @@ slot has moved on (see [`RefinementAdmission.md`](RefinementAdmission.md)).
 | [`ShardOwnershipReuse.manifest.json`](ShardOwnershipReuse.manifest.json) | Its manifest. |
 | [`mutations-reuse/`](mutations-reuse/) | Its mutation catalogue. |
 | [`RefinementReuse.md`](RefinementReuse.md) | Its refinement note. |
-| [`ShardOwnershipRangeDelete.tla`](ShardOwnershipRangeDelete.tla) | Range delete: one key whose slot a split or a fold moves and a split then moves on, with one range delete, client writes and deletes, compaction, a restart of the fold's survivor, a leaf of the receiving shard that opens again, and a fold that is given up. |
+| [`ShardOwnershipRangeDelete.tla`](ShardOwnershipRangeDelete.tla) | Range delete: one key whose slot a split or a fold moves and a split then moves on, with one range delete, client writes and deletes, compaction, a restart of the fold's survivor, leaves that read another shard's records, a write whose stamp sorts below a delete that came before it, and a fold that is given up. |
 | [`ShardOwnershipRangeDelete.cfg`](ShardOwnershipRangeDelete.cfg) | Its TLC model. |
 | [`ShardOwnershipRangeDelete.manifest.json`](ShardOwnershipRangeDelete.manifest.json) | Its manifest. |
 | [`mutations-range-delete/`](mutations-range-delete/) | Its mutation catalogue. |
@@ -379,7 +379,7 @@ same two shards and keys, every routing map over them, and three registrations
 or lineage moves: enough for a purge and a re-creation followed by a second one
 or a lineage move. The range-delete module fixes one key, three shards, two
 migrations, one range delete and four client writes or deletes, the first of
-which made the key.
+which made the key, with room for one more whose stamp sorts just below the delete's.
 
 ## Defects this area found
 
@@ -412,7 +412,8 @@ standing mutation. The refinement notes record which are fixed.
 | #6974 | The new owner compacted a tombstone before the source's finish sent its old row again, and the deleted key came back (found while designing the range-delete module; fixed) | `CompactionBeforeTheFinish` |
 | #6976 | In a fold, a range delete's tombstone on the survivor refused every later import, so a key written again was lost (found while designing the range-delete module; fixed) | `SurvivorKeepsItsTombstone` |
 | #6978 | A fold's survivor that restarted before the map moved dropped the rows it had been given (found while designing the range-delete module; fixed) | `RestartDropsTheCopies` |
-| #7032 | A leaf of a split's new shard that opened again applied the source's range delete as its own, and refused every later copy of a key written again (found by the upgrade test; the module had no such opening; fixed) | `ReplayedDeleteIsNoCopy` |
+| #7032 | A leaf of a split's new shard that opened again applied the source's range delete as its own, and refused every later copy of a key written again (found by the upgrade test; the module had no such opening; fixed) | `AnotherShardsDeleteRemovesOwnRows` |
+| #7052 | A leaf applied another shard's range delete to rows its own shard had logged, and so removed a write acknowledged after the delete whose stamp was lower (found by a test run; the module had one clock; fixed) | `AnotherShardsDeleteRemovesOwnRows` |
 | #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
 | #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
 | #6990 | A key that an atomic batch deleted came back as an empty row when its leaf had lost the prepare (found by reading, outside this area, whose batches then only set keys; fixed) | `NoKeyLostFoldFallbackForgetsDelete`, `AtomicOnOwnerFoldSweepForgetsDeletes` |
@@ -486,5 +487,5 @@ TLC's own state counts.
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
-| `ShardOwnershipRangeDelete` | 6 | 1 | 18 | 25 | 23 | 620,472 |
+| `ShardOwnershipRangeDelete` | 6 | 1 | 19 | 26 | 24 | 1,351,027 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |

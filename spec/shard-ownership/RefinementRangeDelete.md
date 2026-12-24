@@ -10,7 +10,7 @@ has finished. Beside that run one range delete, client writes and deletes of the
 tombstone compaction. A range delete is unlike every other call here. No shard refuses it,
 so a map that is out of date is never corrected for it, and it writes on shards that do not
 own the key. Nor does a scan ask who owns a key: it merges the rows of every shard in the map
-by stamp, and in a fold that includes the survivor. Seven faults came from that, all fixed.
+by stamp, and in a fold that includes the survivor. Eight faults came from that, all fixed.
 Each is a mutation that fails, and so is one repair that must not be built:
 
 - `MapNotCheckedAfterTheWalk` (#6962): a slot moved during the walk, and the delete was
@@ -23,10 +23,15 @@ Each is a mutation that fails, and so is one repair that must not be built:
   finish sent the source's old row again.
 - `RestartDropsTheCopies` (#6978): a survivor's leaf restarted before the map moved, and
   its replay skipped the rows it had been given.
-- `ReplayedDeleteIsNoCopy` (#7032): a leaf of a split's new shard opened again, found the
-  source's range delete in the log they share, and left a tombstone of its own. It refused
-  every later copy, so a key written again was lost once the map moved. The module missed it
-  until then, because it had given every shard a log of its own.
+- `AnotherShardsDeleteRemovesOwnRows` (#7052): the shards log to the same partitions, so a
+  leaf reads another shard's record of the range delete too. It applied that to rows its own
+  shard had logged. A write acknowledged after the delete was removed if its stamp was the
+  lower one, because its silo's clock was behind. The same rule had caused #7032: a leaf of a
+  split's new shard opened again, removed the copy it held, and refused every later copy, so
+  a key written again was lost once the map moved. A leaf now removes with such a record only
+  what it knows from another shard's records alone.
+- `AnotherShardsDeleteIsIgnored` is the simpler rule that must not be built: a leaf that has
+  an old value only from another shard's record would keep it.
 - `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored` and
   `GivenUpCopiesStayOpen` (#6981): a delete reached only the donor, during a fold or after
   one that was given up, and a scan still showed the survivor's copy.
@@ -42,7 +47,10 @@ Each is a mutation that fails, and so is one repair that must not be built:
 | `veil` | The survivor holds the slot sealed since a fold was given up | The survivor's `ShardRootState.MovedAwaySlots` and its leaves' seals. |
 | `owner` | The shard the map gives the slot to | The tree's `ShardMap` in the registry. |
 | `row` | Each shard's row of the key; `copy` marks one a migration brought | The leaf's `LwwValue`, and its `IsMigrated` flag. |
-| `last` | The newest stamp issued | The hybrid logical clocks, taken as one counter (see the gaps). |
+| `said` | The newest record of the key each shard has logged, the range delete left out | The `Set` and `Delete` records of the key in the log partition, by their `LatticeMutation.ShardIndex`. |
+| `foreign` | The shards whose leaf knows its row from another shard's records alone | The keys that `BPlusLeafGrain.NoteWhoseRecord` and `BPlusLeafGrain.NoteWhoseRow` keep, and `LeafSnapshotBlob.RowsOfOtherShards` in a snapshot. |
+| `logged` | The shards that have logged the range delete | The `DeleteRange` records in the log partition. |
+| `last` | The newest stamp issued | The hybrid logical clocks, taken as one counter but for one late write (see the gaps). |
 | `latest` | The newest client write, and whether it came before, during or after the delete | A modelling device: what an observer of the acknowledged calls knows. |
 | `del`, `stamp`, `view`, `walk` | The range delete: its state, its one stamp, the map it walks by, and the shards left in this pass | The loop in `LatticeGrain` over `routing`, `stamp` and `shards`. |
 | `began` | The migrations' state when the delete began, if none was running then | A modelling device, for `CountedOnce`. |
@@ -63,8 +71,9 @@ Each is a mutation that fails, and so is one repair that must not be built:
 | `Move(m)` | The map gives the slot to the new owner | `LatticeRegistryGrain.ReassignSlotsAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_reclaims_on_the_survivor_after_the_final_drain_and_before_the_flip`. |
 | `Finish(m)` | The source sends every row again; a receiver that has given the slot away passes a tombstone on; a fold's donor is cleared | `TreeShardConsolidationGrain.FinaliseAsync` and `TreeShardSplitGrain.FinaliseAsync` under `LatticeFinaliseDrainContext`, and `ShardRootGrain.ForwardLateTombstonesAsync`. | Yes: `RangeDeleteDuringMigrationIntegrationTests.A_tombstone_carried_across_late_follows_a_slot_its_new_owner_has_handed_on`. |
 | `SurvivorRestarts` | A survivor's leaf restarts and keeps the copies once the fold has noted itself | `TreeShardConsolidationGrain.NoteFoldAsync`, read by `BPlusLeafGrain.ShouldApplyDuringReplay` through `ShardMap.IsFoldingInto`. | Yes: `MigrationTargetReactivationIntegrationTests.Acknowledged_keys_survive_a_reactivation_of_their_new_owner_before_the_flip`. |
-| `ReceiverOpens(m)` | A leaf of the receiving shard opens again and applies the source's record of the range delete to the copy it holds; what it leaves is still a copy | `BPlusLeafGrain.ApplyDeleteRange` with `BPlusLeafGrain.MarkedAsItsRow`, for a record whose `LatticeMutation.ShardIndex` names another shard. **Over-approximation:** the model opens the leaf whenever the source has been walked, also if that logged nothing for this key. | Yes: `SplitRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_split_survives_an_opening_of_the_new_leaf` and `BPlusLeafGrainTests.Copy_that_follows_a_replayed_range_delete_is_taken_by_its_stamp_if_another_shard_deleted`. |
-| `Write(v, sent)` | A client writes or deletes the key at its owner, and the row goes to the new shard as well while a migration copies | `ShardRootGrain.SetAsync` and `ShardRootGrain.DeleteAsync`, refused for a frozen slot by `ShardRootGrain.ThrowIfRejectedForKey`, and mirrored by `ShardRootGrain.ForwardLocalWriteToShadowIfNeededAsync` and `ShardRootGrain.ForwardLocalDeleteToShadowIfNeededAsync`. | Yes: `CancelledFoldLeftoverIntegrationTests.A_key_deleted_while_a_fold_is_running_stays_deleted`, `ShardRootGrainSplitShadowForwardTests.DeleteAsync_outside_prepared_context_forwards_the_tombstone_with_its_own_stamp_and_origin` and `RangeDeleteStaleMapIntegrationTests.A_later_pass_keeps_a_write_made_after_the_delete_took_effect`. |
+| `ReadsOldRecords(s)` | A leaf that serves the slot and has no record of its own reads what the other shards logged for the key, the range delete included | `BPlusLeafGrain.ShouldApplyDuringReplay` lets the record through, and `BPlusLeafGrain.NoteWhoseRecord` keeps in mind that the row is not the shard's own. | Yes: `BPlusLeafGrainTests.What_the_old_shard_deleted_stays_deleted_when_the_leaf_reads_its_records`. |
+| `ReadsTheDelete(s)` | A leaf, opening or running, reads another shard's record of the range delete. It removes only a row it knows from other shards alone, and what it leaves is still a copy if that was one | `BPlusLeafGrain.ApplyDeleteRange` with `BPlusLeafGrain.IsOutOfReach`, for a record whose `LatticeMutation.ShardIndex` names another shard. **Over-approximation:** the model reads the record whenever that shard has been walked, also if the delete logged nothing for this key. | Yes: `RangeDeleteOfAnotherShardIntegrationTests.A_write_acknowledged_after_a_range_delete_stays`, `BPlusLeafGrainTests.What_this_shard_acknowledged_stays_under_a_range_delete_that_another_shard_logged`, `BPlusLeafGrainTests.A_copy_that_is_read_after_another_shards_delete_is_there` and `SplitRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_split_survives_an_opening_of_the_new_leaf`. |
+| `Write(v, sent, at)` | A client writes or deletes the key at its owner, and the row goes to the new shard as well while a migration copies. The stamp is the next one, or just below the range delete's if the leaf has seen nothing as new | `ShardRootGrain.SetAsync` and `ShardRootGrain.DeleteAsync`, refused for a frozen slot by `ShardRootGrain.ThrowIfRejectedForKey`, and mirrored by `ShardRootGrain.ForwardLocalWriteToShadowIfNeededAsync` and `ShardRootGrain.ForwardLocalDeleteToShadowIfNeededAsync`. | Yes: `CancelledFoldLeftoverIntegrationTests.A_key_deleted_while_a_fold_is_running_stays_deleted`, `ShardRootGrainSplitShadowForwardTests.DeleteAsync_outside_prepared_context_forwards_the_tombstone_with_its_own_stamp_and_origin` and `RangeDeleteStaleMapIntegrationTests.A_later_pass_keeps_a_write_made_after_the_delete_took_effect`. |
 | `Compact` | A tombstone past its grace period is removed, on a shard that is not receiving | `TombstoneCompactionGrain`, held off by `MigrationCompactionHold.TakeAsync`. | Yes: `RangeDeleteDuringMigrationIntegrationTests.A_live_row_carried_across_again_never_returns_to_an_owner_that_deleted_and_compacted_it` and `TombstoneCompactionGrainTests.A_shard_that_receives_a_migration_is_skipped_until_its_source_migrates_elsewhere_or_not_at_all`. |
 | `DeleteStarts` | The delete takes its one stamp above every row in its range | `LatticeGrain.IssueRangeDeleteStampAsync`. The map may be out of date by the first walk, because the slot can move in between. | Yes: `RangeDeleteStaleMapIntegrationTests.A_stale_router_deletes_an_older_row_dated_ahead_on_the_shard_it_did_not_know`. |
 | `Walk(s, sent)` | One shard deletes what it holds, and reports a frozen slot apart. A fold's donor then sends its tombstones to the survivor, and the walk is repeated if that fails | `BPlusLeafGrain.DeleteRangeCoreAsync`, and `ShardRootGrain.MirrorRangeDeleteToFoldSurvivorAsync`. | Yes: `CancelledFoldLeftoverIntegrationTests.A_range_delete_that_walks_the_survivor_before_the_fold_copies_a_key_hides_it_from_scans`, `RangeDeleteStaleMapIntegrationTests.A_delete_through_a_router_that_missed_a_split_reaches_the_moved_keys` and `RangeDeleteDuringMigrationIntegrationTests.A_delete_after_a_split_counts_only_the_keys_that_were_live`. |
@@ -91,13 +100,14 @@ Each is a mutation that fails, and so is one repair that must not be built:
 
 ## Deliberate abstraction gaps
 
-- **Clocks agree.** Stamps come from one counter, so a later call always has the higher
-  stamp. Production's clocks are per shard and per silo. The range delete probes the clock
-  of every shard it covers before it takes its stamp
-  (`LatticeGrain.IssueRangeDeleteStampAsync`), which is what makes the first half of the
-  assumption hold. The other half can fail in one narrow case, which `consistency.md`
-  documents: inside a fold, a write on a silo whose clock is behind can sort below the
-  range delete that preceded it.
+- **Clocks agree, but for one write.** Stamps come from one counter. The range delete probes
+  the clock of every shard it covers before it takes its stamp
+  (`LatticeGrain.IssueRangeDeleteStampAsync`), so it is always above what was written before
+  it. The other way round, one write may come after the delete and get the stamp just below
+  it, which stands for a silo whose clock is behind. More such writes are not modelled. A
+  leaf that has the range delete itself, or a newer row, stamps above it. Not modelled is the
+  narrow case that `consistency.md` documents, in which a leaf inside a fold has not seen
+  the delete and a record of its own shard's range delete follows.
   Production symbols: `LatticeGrain.IssueRangeDeleteStampAsync`.
 - **Compaction on a shard that gives the slot away.** The model keeps compaction off the
   source of a running migration as well. Production holds only the receiver
@@ -108,15 +118,23 @@ Each is a mutation that fails, and so is one repair that must not be built:
 - **The survivor never held the slot.** A fold back onto the shard an earlier split took
   the slot from finds its old rows sealed there. `ShardOwnershipFold` models that.
   No production symbol: the other module's note maps it.
-- **Prepares without their stamp.** Silos before v10.0.0 forwarded a batch's prepare without
-  its original stamp, and such a prepare is stored over any copied row. While one is open on
-  the key, the replayed tombstone is therefore not marked as a copy, and #7032 can still
-  happen (`BPlusLeafGrain.MarkedAsItsRow`).
-  Production symbols: `BPlusLeafGrain.MarkedAsItsRow`.
+- **A copied counter.** One row that the shard has logged itself is still removed by another
+  shard's range delete: a counter that was copied here and not changed here since
+  (`BPlusLeafGrain.IsOutOfReach`). The key here is a plain value; `ShardOwnershipCounter`
+  models the counter.
+  Production symbols: `BPlusLeafGrain.IsOutOfReach`.
+- **A snapshot of older builds.** A snapshot names the rows that the leaf knows from other
+  shards alone (`LeafSnapshotBlob.RowsOfOtherShards`). One written by v10.6.0 or earlier does
+  not, and all its rows count as the shard's own, so a value that only another shard's range
+  delete removes can stay. The model's leaf never forgets.
+  Production symbols: `LeafSnapshotBlob.RowsOfOtherShards`.
 - **Atomic writes.** A tombstone that a committed atomic write left on the survivor is not
   repaired (`TreeShardConsolidationGrain.ForgetTombstonesOfACommittedSagaAsync`), and
-  the model has no such write.
-  Production symbols: `TreeShardConsolidationGrain.ForgetTombstonesOfACommittedSagaAsync`.
+  the model has no such write. #7052 was found with one: its prepares had stamps below a range
+  delete that only another shard had logged. The rule for prepares is the same as for rows
+  (`BPlusLeafGrain.WasSettledBefore`), and only tests cover it.
+  Production symbols: `TreeShardConsolidationGrain.ForgetTombstonesOfACommittedSagaAsync`,
+  `BPlusLeafGrain.WasSettledBefore`.
 - **One leaf per shard, one page per walk.** A walk of a shard is one step. In production
   it takes one call for each page of leaves, and rows can move between leaves meanwhile.
   The B+ tree modules cover how rows move under it. One known limit follows: rows that a
@@ -133,11 +151,8 @@ Each is a mutation that fails, and so is one repair that must not be built:
   on neither. And if a slot moves twice under one delete, `LatticeGrain.DeleteRangeAsyncCore`
   adds the first owner's report in the second pass and the last owner's row in the third. A
   survivor still sealed from a fold that was given up deletes its copy and reports nothing.
-  And if a leaf of the new shard opens during the delete and reads the source's record from the
-  log first, the walk finds no live row there.
   `CountedOnce` therefore claims the exact count only if no migration touched the slot while
-  the delete ran, or only a split that has not finished
-  and whose new leaf did not open meanwhile; that case is what
+  the delete ran, or only a split that has not finished; that case is what
   `LatticeGrain.FrozenDeletes` is for.
   Production symbols: `BPlusLeafGrain.DeleteRangeCoreAsync`, `LatticeGrain.FrozenDeletes`,
   `LatticeGrain.DeleteRangeAsyncCore`.

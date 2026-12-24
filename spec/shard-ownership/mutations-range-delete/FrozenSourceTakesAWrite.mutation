@@ -6,9 +6,9 @@ SUMMARY: a frozen source accepts a write
 PERTURBS: Write
 
 --- FIND
-Write(v, sent) ==
+Write(v, sent, at) ==
     /\ Serving
 --- REPLACE
-Write(v, sent) ==
+Write(v, sent, at) ==
     /\ TRUE
 --- END

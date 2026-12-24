@@ -6,7 +6,7 @@ SUMMARY: the delete takes a stamp no newer than the last write
 PERTURBS: DeleteStarts
 
 --- FIND
-    /\ stamp' = last + 1
+    /\ stamp' = last + 2
 
 --- REPLACE
     /\ stamp' = last
