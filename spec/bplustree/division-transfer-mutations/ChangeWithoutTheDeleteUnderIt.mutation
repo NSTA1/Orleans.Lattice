@@ -1,0 +1,14 @@
+# Pairs with NothingComesBack.
+MODULE: ChangeWithoutTheDeleteUnderIt
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: a change does not name any delete
+PERTURBS: BeginChange
+
+--- FIND
+    /\ LET on == Names
+
+--- REPLACE
+    /\ LET on == 0
+
+--- END

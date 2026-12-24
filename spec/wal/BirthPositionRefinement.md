@@ -115,6 +115,11 @@ that were tried or shipped before are mutations that fail:
   of -1. Pinned by `BPlusLeafGrainTests.Division_stores_no_birth_position_while_a_moved_key_has_an_undecided_batch`
   and `BPlusLeafGrainTests.Record_of_another_author_that_the_donor_never_read_is_still_found_by_the_born_leaf`.
   Production symbols: `BPlusLeafGrain.HoldsUndecidedWorkFrom`, `BPlusLeafGrain.ProvenReadPositions`.
+- **A row is the set of its records.** Reading a record never takes another away here. In production a
+  newer or equal stamp decides which row stays, and the record of a division that a new leaf reads
+  has the stamp of the last change. For a counter that lost amounts (#7080), which this module
+  cannot show; [`DivisionTransfer`](../bplustree/DivisionTransferRefinement.md) does.
+  Production symbols: `LwwValue.Merge`.
 - **One partition, and no deferred work.** A leaf reads several partitions and keeps records it
   cannot apply yet; [`DeferredReplayWork`](DeferredReplayWorkRefinement.md) has both. b is kept
   for each partition on its own.

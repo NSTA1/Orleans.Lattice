@@ -90,6 +90,7 @@ be quiet about one.
 | [`bplustree/`](bplustree/README.md) | `DivisionTurns` | Leaf divisions the shard root drives against its serial turns: offers, capped runs that yield and park, the leaf's watchdog, and a topology turn's batch-write drain. |
 | [`bplustree/`](bplustree/README.md) | `SecondDivision` | A leaf that divides twice and opens from a snapshot older than both: no division moves a row above the leaf's range, such rows go soon after the opening, and no row is lost that an unfinished bulk append still has to move. |
 | [`bplustree/`](bplustree/README.md) | `RebuildDivision` | A projection rebuild beside a division of the same leaf: the lock both take, the emptied activation, a drive that puts rows back, and lost silos. |
+| [`bplustree/`](bplustree/README.md) | `DivisionTransfer` | A counter that a leaf division hands over: its whole row, logged with the old stamp behind increases the new leaf may have read already, beside deletes and an increase that is stored late. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantFootprint` | Sampled local and converged quota admission, delayed usage publication and receiver-side accounting without a hard global reservation. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantTreeCount` | Concurrent authoritative tree-count checks and registrations, including the intentional in-flight overshoot window. |
 | [`tenant-quotas/`](tenant-quotas/README.md) | `TenantQuotaEvaluation` | Footprint dimension evaluation and burst ceilings over bounded usage and quota configurations. |

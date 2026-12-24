@@ -1,0 +1,12 @@
+# Pairs with NothingComesBack.
+MODULE: DeleteIsNotLogged
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: a delete lands and is in no record
+PERTURBS: BeginDelete
+
+--- FIND
+!.phase = "stamped", !.ts = Next8(clock)])
+--- REPLACE
+!.phase = "logged", !.ts = Next8(clock)])
+--- END

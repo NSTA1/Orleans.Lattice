@@ -20,6 +20,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`DivisionTurns.tla`](DivisionTurns.tla) | Leaf divisions the shard root drives, against its serial turns: offers and their cap, runs that yield, park and resume, the leaf's watchdog, and the batch-write drain of a topology turn. |
 | [`SecondDivision.tla`](SecondDivision.tla) | A leaf that divides twice and opens from a snapshot older than both: which rows a division may move, when rows above the leaf's range go, an unfinished bulk append that still owns one, and a leaf that takes over its neighbour. |
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
+| [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
 
 ## Counts
 
@@ -35,6 +36,7 @@ refinement note mapping each construct to production and to detector tests.
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
 | `SecondDivision` | 4 | 1 | 10 | 11 | 13 | 26060 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
+| `DivisionTransfer` | 5 | 0 | 9 | 19 | 12 | 32487 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -76,6 +78,10 @@ for the module's cfg.
 | [`RebuildDivision.cfg`](RebuildDivision.cfg) / [`RebuildDivision.manifest.json`](RebuildDivision.manifest.json) | The instance with one leaf, one division and one rebuild, and its verified gate counts. |
 | [`rebuild-division-mutations/`](rebuild-division-mutations/) | Controlled defects for every behavior in `RebuildDivision`. |
 | [`RebuildDivisionRefinement.md`](RebuildDivisionRefinement.md) | The rebuild and division model mapped to production and detector tests. |
+| [`DivisionTransfer.cfg`](DivisionTransfer.cfg) / [`DivisionTransfer.manifest.json`](DivisionTransfer.manifest.json) | The instance with one counter, one division and four calls, and its verified gate counts. |
+| [`DivisionTransfer.FiveCalls.cfg`](DivisionTransfer.FiveCalls.cfg) | The same with five calls. |
+| [`division-transfer-mutations/`](division-transfer-mutations/) | Controlled defects for every behavior in `DivisionTransfer`. |
+| [`DivisionTransferRefinement.md`](DivisionTransferRefinement.md) | The model of a counter handed over mapped to production and detector tests. |
 
 ## Properties checked
 
@@ -144,6 +150,10 @@ for the module's cfg.
 | `DivisionEnds` | Liveness | A division that has begun is finished. |
 | `LeafReturns` | Liveness | A leaf that a rebuild has emptied comes back. |
 | `QuietLeafComesBackUnder` | Liveness | Once writes stop, a leaf with a request outstanding comes back within its capacity. |
+| `NothingIsLost` | Invariant | A new leaf that opens again shows every amount the counter had. |
+| `NothingComesBack` | Invariant | It shows nothing that was deleted. |
+| `LateIncreaseCounts` | Invariant | An increase that was still being logged when the old leaf opened again counts once it is read. |
+| `ArrivalIsRight` | Invariant | With the row that arrives, an open new leaf shows what the old one had. |
 
 ## Defects this specification found
 
@@ -158,6 +168,7 @@ for the module's cfg.
 | #6994 | A projection rebuild emptied a leaf in the middle of its division. The division found no rows to move and narrowed the leaf, and they were in neither leaf (found by reading; the model came with the fix). Fixed: the rebuild waits for the division, and an emptied leaf does not divide. | `RebuildDoesNotWait`, `EmptiedLeafStartsDivision`, `EmptiedLeafResumesDivision` |
 | #7040 | A leaf that was interrupted in its second division opened from a snapshot older than its first. It held rows it had given away and sent them on, and deleted keys came back (found by a rig; the model came after the fix). Fixed: a division moves only rows of the leaf's own range, and a leaf drops the rows above it. | `MovesRowsAboveTheRange`, `NothingIsDropped` |
 | #7041 | A batch was settled while its leaf divided. The leaf had looked before its log write whether it declares the key, so the value stayed on the old leaf, where no read found it (shown by a cluster test; the model came after the fix). Fixed: the leaf looks again and sends the value on. | `SettledValueStaysAtTheDonor` |
+| #7080 | A new leaf read the last increase of a counter from the log and then the whole row that the division had logged with the same stamp. The larger bytes won, and the other amounts could be lost (found by a search with failing snapshot saves). The model showed that joining equal stamps is not enough. Fixed: the record says that it is a counter and names the delete under it, the two are joined whatever their stamps, and every increase names the delete under its row. | `LargerBytesWin`, `OnlyEqualStampsAreJoined`, `OnlyTheFirstChangeNames` |
 
 ## What the assurance covers, and what it does not
 
@@ -180,7 +191,9 @@ measurement, not by the model. `DivisionTurns`
 checks how long serial turns wait for the divisions the shard root drives, and that
 every division taken off a write completes. `RebuildDivision` checks that a projection
 rebuild beside a division loses no row. `SecondDivision` checks that a leaf which
-divides twice hands on no row it had given away before (#7040). The models do not
+divides twice hands on no row it had given away before (#7040). `DivisionTransfer`
+checks that a counter keeps its amounts, and gets back none that was deleted, when a
+division hands it over (#7080). The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`
 models cover range ownership through adaptive shard split, online reshard and
 resize. See the refinement notes for bounded claims and abstraction gaps.

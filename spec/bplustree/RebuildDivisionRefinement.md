@@ -89,6 +89,11 @@ there are three writes and two lost silos.
   tell the two kinds apart. [`DivisionTurns.tla`](DivisionTurns.tla) models when a root-driven
   division runs.
   No production symbol: the gap is which caller starts a division, not a mechanism.
+- **A row is the set of its records.** Reading a record never takes another away here. In production a
+  newer or equal stamp decides which row stays, and the record of a division that a new leaf reads
+  has the stamp of the last change. For a counter that lost amounts (#7080), which this module
+  cannot show; [`DivisionTransfer`](DivisionTransferRefinement.md) does.
+  Production symbols: `LwwValue.Merge`.
 - **Writes while rows are moved.** The model holds back a write to a key that moves. In
   production one that was admitted before may still land, and the division moves it in a last
   sweep. [`DivisionReads.tla`](DivisionReads.tla) models that.

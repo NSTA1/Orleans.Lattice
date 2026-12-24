@@ -1,0 +1,14 @@
+# Pairs with NothingIsLost.
+MODULE: RecordGetsLost
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the new leaf does not store a record
+PERTURBS: StoreRecord
+
+--- FIND
+    /\ wal' = Append(wal, i)
+
+--- REPLACE
+    /\ wal' = IF divided = -1 THEN Append(wal, i) ELSE wal
+
+--- END

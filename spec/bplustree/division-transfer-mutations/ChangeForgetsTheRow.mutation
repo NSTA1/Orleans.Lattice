@@ -1,0 +1,12 @@
+# Pairs with NothingComesBack.
+MODULE: ChangeForgetsTheRow
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: a change lands instead of the row and not on it
+PERTURBS: LandChange
+
+--- FIND
+ELSE row' = [ts |-> t, deleted |-> FALSE, shows |-> base \cup {i}]
+--- REPLACE
+ELSE row' = [ts |-> t, deleted |-> FALSE, shows |-> {i}]
+--- END
