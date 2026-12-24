@@ -1,0 +1,12 @@
+# Pairs with SomeOrderExplains.
+MODULE: PutGetsNoStamp
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a write gets a stamp that is older than what it finds
+PERTURBS: BeginPut
+
+--- FIND
+    /\ Begin([NoCall EXCEPT !.kind = "put", !.phase = "stamped", !.ts = Next8(clock)])
+--- REPLACE
+    /\ Begin([NoCall EXCEPT !.kind = "put", !.phase = "stamped", !.ts = 1]) \* MUTATION
+--- END

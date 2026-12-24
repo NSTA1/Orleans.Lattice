@@ -19,6 +19,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalHandOffFence.tla`](WalHandOffFence.tla) | The hand-off fence of the fenced live checkpoint advance (epic #5605): a foreign author's writes to a range the owner leaf owns - opened under the owner's durable marker, stamped at admission, and closed by a fence that re-claims the initiator's generation and records the allocator head - with point and batch writes, another shard's range-delete walk and rule 3's re-stamp, a WAL shard restart, and a hand-off in flight across the fence gate's opening. The second module promoted from the design draft. See [below](#walhandofffence). |
 | [`WalRangeDeleteWindow.tla`](WalRangeDeleteWindow.tla) | One range-delete token for a burst of deletes (#6941): the shard's marker and the fence's own row read together, a shard that joins while the window is open, coalesced closes, a take-over of the fence by an older build that does not know the window, and `WalHandOffFence`'s bound over the view of both rows. See [below](#walrangedeletewindow). |
 | [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, and the checkpoint, the snapshot and a division that all stay below the gap. See [below](#walreopenpastgap). |
+| [`WalDeleteOrder.tla`](WalDeleteOrder.tla) | Counter changes, plain writes, single and range deletes and a batch that overlap on one leaf (#7006, #7021, #7022, #7027, #7036), which is stopped at any moment and opens from its log. See [below](#waldeleteorder). |
 | [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
@@ -63,6 +64,7 @@ and its mutations as the record each module took its own from.
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
 | `WalRangeDeleteWindow` | 5 | 0 | 24 | 26 | 27 | 53,317 |
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
+| `WalDeleteOrder` | 4 | 0 | 16 | 29 | 18 | 221,468 |
 | `WalBirthPosition` | 7 | 0 | 20 | 36 | 25 | 6,029,680 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
@@ -95,6 +97,8 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`FreeReforward`), 1,993,821 (`FreeChainEvict`), 3,045,174 (`FreeOrphanEvict`), 1,032,584
 (`FreeForwardIn`), 712,124 (`FreeEpochOnly`), 1,159,405 (`FreeSplitView`), 1,056,232
 (`FreeOtherLinkRaise`), 8,791 (`FreeKeyFilter`) and 24,397 (`FreeReportFetch`).
+`WalDeleteOrder`'s variants find 1,270,068 (`Batches`), 69,873 (`Copies`), 351,617 (`OldSnapshot`) and
+2,470,470 (`RouterStamp`) distinct states.
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
 `WalLiveAdvanceComposite`'s actions are non-behavioural interface steps, which the five
@@ -195,6 +199,10 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalReopenPastGap.tla` / `.cfg` / `.manifest.json` | The reopening module, its TLC model and its manifest. |
 | [`reopen-past-gap-mutations/`](reopen-past-gap-mutations/) | One or more deliberate defects per property and per action of `WalReopenPastGap`. |
 | [`ReopenPastGapRefinement.md`](ReopenPastGapRefinement.md) | `WalReopenPastGap` mapped to production. |
+| `WalDeleteOrder.tla` / `.cfg` / `.manifest.json` | The delete order module, its TLC model and its manifest. |
+| `WalDeleteOrder.Batches.cfg` / `.Copies.cfg` / `.OldSnapshot.cfg` / `.RouterStamp.cfg` | The same with batches, with a prepare that a shard split logs a second time, with a snapshot of an older build, and with deletes that bring an older stamp along. |
+| [`delete-order-mutations/`](delete-order-mutations/) | One or more deliberate defects per property and per action of `WalDeleteOrder`. |
+| [`DeleteOrderRefinement.md`](DeleteOrderRefinement.md) | `WalDeleteOrder` mapped to production. |
 | `WalBirthPosition.tla` / `.cfg` / `.manifest.json` | The birth position module, its TLC model and its manifest. |
 | [`birth-position-mutations/`](birth-position-mutations/) | One or more deliberate defects per property and per action of `WalBirthPosition`. |
 | [`BirthPositionRefinement.md`](BirthPositionRefinement.md) | `WalBirthPosition` mapped to production. |
@@ -683,6 +691,45 @@ purges, or a shard's row restored from an older copy; the refinement note lists 
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalRangeDeleteWindow.cfg WalRangeDeleteWindow.tla
+```
+
+## WalDeleteOrder
+
+A leaf stamps a call, waits for its log record, and changes the row afterwards; an opening applies
+the same records in another order. `WalDeleteOrder` lets up to four calls of any kind overlap on a
+counter and a plain key, and stops the leaf at any moment. It opens from its log or from a snapshot
+that claims less than its rows hold, and a running leaf may read records again.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `OpeningAgrees` | Invariant | A leaf that opens again shows what it showed before it stopped. |
+| `NothingComesBack` | Invariant | It shows nothing it had not shown, also from a snapshot of an older build. |
+| `SomeOrderExplains` | Invariant | What a key shows is the result of some order of the calls in which no call comes before one that had ended when it began. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7006 | A delete and a batch over the same keys left another result after an opening. **Fixed**: the delete records what it left alone, and the undecided batches it met. | `SettledPrepareComesBack`, `DeleteNamesNoBatch`, `DeleteSparesNoKey`, `OutlivedCounterIsNotSpared` |
+| #7006 | After that fix, a leaf that read a second prepare of the same batch, logged by a shard split, took it for its own, and the deleted value came back. **Fixed** before release: the record of the leaf's own shard decides. | `CopyReplacesTheOwnPrepare` |
+| #7021 | A counter written again after a range delete got the deleted amount back at the next opening. **Fixed**: a change names the delete it is made on. | `ChangeDoesNotNameTheDelete`, `CommitLeavesNoWordOfTheDelete` |
+| #7021 | Found by this module: the same through a change that was still being logged when the range delete passed over its key. **Fixed** before release. | `ChangeOnNoRowNamesNoDelete` |
+| #7022 | A counter changed while its delete was being logged kept the deleted amount. **Fixed**: the change waits. | `ChangeDoesNotWaitForADelete`, `CommitDoesNotWaitForADelete` |
+| #7027 | A new key written while a range delete was being logged was gone after an opening. **Fixed**: the leaf deletes it when it lands. | `WriteLandsBesideTheDelete`, `DeleteMissesWhatLanded` |
+| #7027 | Found by this module: after that fix, a leaf that opened from a snapshot stored in between showed the write again. **Fixed** before release: the snapshot does not claim the delete yet. | `SnapshotClaimsADeleteOverWrites` |
+| #7036 | Of two changes logged at the same time one was lost. **Fixed**: a change is added to what the row holds when it lands. | `ChangeIsAddedToWhatItRead`, `OlderChangeLosesInTheLog` |
+| #7036 | After that fix, a change that had been deleted since came back when the leaf read it again. **Fixed** before release: the leaf keeps the newest delete under each row, also in its snapshot. | `DeletedChangeIsReadAgain`, `SnapshotDoesNotSayWhatWasDeleted`, `OldSnapshotIsTrusted` |
+
+### What it covers, and what it does not
+
+It covers one leaf and one log partition. Batches are checked without a snapshot, because together
+they show a known issue (#7044). A delete that is older than a change being logged is left out: there
+the leaf and an opening can differ, a known issue as well (#7033). It does NOT cover rows from a
+split, a merge or another cluster; the refinement note says more.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalDeleteOrder.cfg WalDeleteOrder.tla
 ```
 
 ## WalBirthPosition

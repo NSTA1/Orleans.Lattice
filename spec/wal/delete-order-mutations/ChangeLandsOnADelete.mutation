@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees.
+MODULE: ChangeLandsOnADelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a change that was stamped before a delete and lands after it is added all the same
+
+--- FIND
+       IN  /\ IF was.deleted /\ was.ts > c.ts THEN UNCHANGED <<row, clock>>
+              ELSE IF Hits(recent, "count", c.ts) # {}
+--- REPLACE
+       IN  /\ IF FALSE THEN UNCHANGED <<row, clock>> \* MUTATION
+              ELSE IF FALSE
+--- END

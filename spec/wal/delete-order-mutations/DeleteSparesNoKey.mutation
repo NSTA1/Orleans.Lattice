@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: DeleteSparesNoKey
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a range delete does not say that it left a key to an undecided batch
+BOUNDS: Batches = TRUE, MaxCalls = 4, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+           spared == IF Undecided # {} /\ ~Live(row["plain"]) THEN {"plain"} ELSE {}
+--- REPLACE
+           spared == {} \* MUTATION
+--- END

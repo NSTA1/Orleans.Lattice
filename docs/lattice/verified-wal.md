@@ -230,6 +230,10 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
 - `WalBirthPosition.tla`, when a leaf whose log was trimmed past what it holds may open, and where
   it starts to read (#7003, #7009): never with rows missing, and never closed for good when nothing
   is missing or an operator's rebuild has accepted the loss;
+- `WalDeleteOrder.tla`, writes, deletes and a batch that overlap on one leaf (#7006, #7021, #7022,
+  #7027, #7036): what a key shows is the result of some order of the calls, and the leaf shows the
+  same when it opens again, also from a snapshot that claims less than its rows hold, and when it
+  reads its log again while it runs;
 - `WalReopenPastGap.tla`, a leaf that opens while an earlier append of its log partition is
   still open (#6979): it serves every acknowledged write above that append without waiting
   for it, and counts none of what it read there as read;

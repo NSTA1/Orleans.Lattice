@@ -1,0 +1,14 @@
+# Pairs with OpeningAgrees. The opening deletes it, because its stamp is older.
+MODULE: WriteLandsBesideTheDelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces production before #7027 was fixed: a new key that is written while a range delete is being logged stays on the leaf
+PERTURBS: LandPut
+
+--- FIND
+                  Merge(@, Settled(recent, "plain", [ts |-> call[i].ts, deleted |-> FALSE, shows |-> {i}]))]
+    /\ call' = [Noticed("plain", call[i].ts) EXCEPT ![i].phase = "done"]
+--- REPLACE
+                  Merge(@, [ts |-> call[i].ts, deleted |-> FALSE, shows |-> {i}])] \* MUTATION
+    /\ call' = [Noticed("plain", call[i].ts) EXCEPT ![i].phase = "done"]
+--- END

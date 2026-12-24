@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. An older change lands under that delete, and an opening brings it back.
+MODULE: ChangeOnNoRowNamesNoDelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a change of a counter that has no row does not name the delete that passed over it
+BOUNDS: Batches = TRUE, MaxCalls = 4, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+        ELSE IF r.ts = 0 /\ over # {} THEN Newest(over)
+--- REPLACE
+        \* MUTATION
+--- END

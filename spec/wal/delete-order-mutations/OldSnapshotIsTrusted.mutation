@@ -1,0 +1,12 @@
+# Pairs with NothingComesBack.
+MODULE: OldSnapshotIsTrusted
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: a change that an old snapshot cannot judge is added to a newer row
+BOUNDS: OldSnapshots = TRUE
+
+--- FIND
+    \/ s.below = 0 /\ c.ts <= s.unsure /\ Live(s.row["count"]) /\ c.ts < s.row["count"].ts
+--- REPLACE
+    \/ FALSE \* MUTATION
+--- END

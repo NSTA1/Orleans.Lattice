@@ -1,0 +1,12 @@
+# Pairs with SomeOrderExplains. Of two that overlap, the one that lands last overwrites the other.
+MODULE: ChangeIsAddedToWhatItRead
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: reproduces production before #7036 was fixed: a change is added to what the row held before its log write
+PERTURBS: LandChange
+
+--- FIND
+           base == IF Live(was) THEN was.shows ELSE c.read
+--- REPLACE
+           base == c.read \* MUTATION
+--- END

@@ -1,0 +1,13 @@
+# Pairs with SomeOrderExplains.
+MODULE: PrepareGetsNoStamp
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a prepare gets a stamp that is older than what it finds
+BOUNDS: Batches = TRUE, MaxCalls = 4, MaxSnapshots = 0, MaxRereads = 0
+PERTURBS: BeginBatch
+
+--- FIND
+    /\ Begin([NoCall EXCEPT !.kind = "batch", !.phase = "stamped", !.ts = Next8(clock)])
+--- REPLACE
+    /\ Begin([NoCall EXCEPT !.kind = "batch", !.phase = "stamped", !.ts = 1]) \* MUTATION
+--- END

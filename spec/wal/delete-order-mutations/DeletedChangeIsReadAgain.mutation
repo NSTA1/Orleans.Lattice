@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees.
+MODULE: DeletedChangeIsReadAgain
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: an opening adds a change again that a delete has removed since
+
+--- FIND
+    \/ c.ts < s.below /\ c.on < s.below
+--- REPLACE
+    \/ FALSE \* MUTATION
+--- END

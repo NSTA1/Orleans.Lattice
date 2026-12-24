@@ -1,0 +1,14 @@
+# Pairs with OpeningAgrees.
+MODULE: CommitDoesNotWaitForADelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a batch adds its change while a delete of the counter is being logged
+BOUNDS: Batches = TRUE, MaxCalls = 4, MaxSnapshots = 0, MaxRereads = 0
+PERTURBS: Commit
+
+--- FIND
+    /\ call[i].kind = "batch" /\ call[i].phase = "prepared"
+    /\ BeingLogged("count") = {}
+--- REPLACE
+    /\ call[i].kind = "batch" /\ call[i].phase = "prepared" \* MUTATION
+--- END

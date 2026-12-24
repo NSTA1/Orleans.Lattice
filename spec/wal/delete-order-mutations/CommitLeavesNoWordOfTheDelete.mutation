@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. The commit has no record of its own that could name it.
+MODULE: CommitLeavesNoWordOfTheDelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a batch commits on a deleted counter, and the next change does not learn of the delete
+BOUNDS: Batches = TRUE, MaxCalls = 4, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+           /\ under' = DeleteUnder(was, recent, under)
+--- REPLACE
+           /\ under' = under \* MUTATION
+--- END
