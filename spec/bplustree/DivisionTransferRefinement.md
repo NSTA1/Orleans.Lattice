@@ -76,11 +76,29 @@ opened now, from every position it can start at.
   increase on the old leaf, and so can a division that was cut short. `BPlusLeafGrainTests` covers it
   with `Row_that_changed_while_the_division_ran_ends_as_the_old_leaf_had_it`.
   Production symbols: `BPlusLeafGrain.CompleteSplitAsync`.
+- **One division.** A new leaf that divides in its turn passes on that a row is a counter, also if it
+  never changed it. Pinned by
+  `BPlusLeafGrainTests.Counter_that_was_handed_over_is_known_as_one_in_the_next_division`.
+  Production symbols: `BPlusLeafGrain.HandOverAsync`.
 - **One clock.** What was stamped before a delete is older than it here. A late increase stamped by a
   silo whose clock is ahead can lie above a delete that comes during the division. If the new leaf
   reads it between two hand-overs, a deleted amount can come back. Found by reading, a known limit
   (#7080). No acknowledged increase is lost. By reading, v10.6.0 can lose one in the same order.
   Production symbols: `BPlusLeafGrain.StoreHandedOver`.
+- **A plain value over a counter.** Every row here is a counter. In a tree that declares no kind of
+  value, an atomic batch can store a plain value over a counter that was increased and deleted. An open
+  new leaf that read the old increase would add it to that value. So the leaf remembers that the value
+  replaced a counter, also in its snapshot, and the value names its own stamp as the delete when it is
+  handed over. A late increase that is older than the value is dropped with that. Found by a test, not by
+  the model. Pinned by `BPlusLeafGrainTests.Plain_value_over_a_deleted_counter_names_its_own_stamp`,
+  `BPlusLeafGrainTests.Plain_value_over_a_deleted_counter_stays_when_the_old_leaf_opened_again_before_it_divides`
+  and `BPlusLeafGrainTests.Plain_value_that_replaced_no_counter_names_nothing`.
+  Production symbols: `BPlusLeafGrain.HandOverAsync`, `LeafSnapshotBlob.DeletesUnderRows`.
+- **Bytes that are no counter.** A tree can be declared for counters after a plain value was written.
+  Such a row is not handed over as a counter, and if the bytes of the row or of the record are none, the
+  newer of the two is kept. Pinned by
+  `BPlusLeafGrainTests.Plain_value_in_a_tree_declared_later_is_handed_over_and_read`.
+  Production symbols: `BPlusLeafGrain.HandOverAsync`, `BPlusLeafGrain.StoreHandedOver`.
 - **What the old leaf does not know.** Its limit is handed on, but not written to the record. A new
   leaf that opens without a snapshot does not learn it, and a delete the old leaf did not know can
   then be undone. That needs an old leaf that came from an older build or an older snapshot.
