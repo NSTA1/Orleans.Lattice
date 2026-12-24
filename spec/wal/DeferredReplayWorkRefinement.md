@@ -123,7 +123,8 @@ other. An effect is named after the record that caused it.
   is read again from the log. Pinned by
   `BPlusLeafGrainTests.Leaf_opens_over_a_batch_that_was_retried_many_times` and
   `BPlusLeafGrainTests.Only_a_prepare_a_later_one_repeats_leaves_the_row`.
-  Production symbols: `BPlusLeafGrain.ReplaceRepeatedPrepare`, `BPlusLeafGrain.DropRepeatedPrepares`.
+  Production symbols: `BPlusLeafGrain.ReplaceRepeatedPrepare`, `BPlusLeafGrain.DropRepeatedPrepares`,
+  `BPlusLeafGrain.IsUnresolvedReplayWorkRecorded`.
 - **An attempt loads its snapshot in one step.** In production a leaf loads its snapshot over several
   awaits, and log trimming can drive it meanwhile. #6985 was a fault in that window: the
   drive replayed into the still empty cache, the leaf kept those rows in place of the
