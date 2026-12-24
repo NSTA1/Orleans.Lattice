@@ -245,7 +245,8 @@ internal sealed class SnapshotProjectionFolder(
                 if (mutation.IsPrepared)
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode, mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if ((mutation.Delta is not null && mutation.Mode != LatticeMergeMode.LwwRegister
-                    || mutation.JoinedAs is not null && GetMode(mutation.Key) is not null) && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
+                    || mutation.JoinedAs is { } loggedAs && (loggedAs != LatticeMergeMode.LwwRegister || GetMode(mutation.Key) is not null))
+                    && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
                 {
                 }
                 else if (mutation.Mode != LatticeMergeMode.LwwRegister && mutation.Delta is not null)

@@ -60,8 +60,9 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Call as the delete is stamped. Dispose once it is applied, and on every way out.</summary>
     private DeleteBeingLogged? BeginLoggingDelete(string start, string? endExclusive, HybridLogicalClock stamp)
     {
-        // Only a CRDT change looks at a single delete; a plain write settles against its row.
-        if (endExclusive is null && !IsCrdtRow(start))
+        // Only a CRDT change looks at a single delete; a plain write settles against its row. A live row
+        // of no known kind can be a copied counter, and the change that tells may come while this is logged.
+        if (endExclusive is null && !IsCrdtRow(start) && !(Cache.TryPeekRow(start, out var row, out _) && !row.IsTombstone))
             return null;
 
         var delete = new DeleteBeingLogged(this, start, endExclusive, stamp);

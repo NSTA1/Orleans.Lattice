@@ -1558,7 +1558,10 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        if (mutation.JoinedAs is not null && IsCrdtRow(mutation.Key) && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
+        // A record that was logged as joined says itself that the key is a counter. The row may not know it
+        // yet: a copy does not tell, and the amounts it lacks were deleted where it comes from.
+        if (mutation.JoinedAs is { } loggedAs && (loggedAs != LatticeMergeMode.LwwRegister || IsCrdtRow(mutation.Key))
+            && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
         {
             AdvanceProjectionClock(mutation.Timestamp);
             if (mutation.IsBackstop)

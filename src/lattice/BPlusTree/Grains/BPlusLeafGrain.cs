@@ -2427,6 +2427,7 @@ internal sealed partial class BPlusLeafGrain(
             stamp = AdvanceClockOrOverride();
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
         using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null, stamp);
+        var deletesCrdt = deleteBeingLogged is not null && IsCrdtRow(key);
         var scope = isPrepared ? null : ScopeOfDelete(key, stamp);
         // Prepared deletes route to the pending-tx map and skip the
         // Version publication for the same reason as CommitSetAsync (see
@@ -2508,7 +2509,8 @@ internal sealed partial class BPlusLeafGrain(
             StoreAdmittedEntry(key, tombstone, ref stranded);
             if (deleteBeingLogged is not null)
             {
-                RememberDelete(new() { Kind = MutationKind.Delete, Key = key, Timestamp = stamp, DeleteScope = scope }, tombstone);
+                if (deletesCrdt)
+                    RememberDelete(new() { Kind = MutationKind.Delete, Key = key, Timestamp = stamp, DeleteScope = scope }, tombstone);
                 deleteBeingLogged.Dispose();
             }
 
@@ -5488,7 +5490,12 @@ internal sealed partial class BPlusLeafGrain(
                 NoteLiveAppendOffsets(walEntries!, walCount, mergeOffsets);
                 appended = true;
                 for (var i = 0; joinCrdt && i < walCount; i++)
-                    NoteDeleteNamed(walEntries![i].Key, walEntries[i].BuildsOnDelete);
+                {
+                    // A row that a resize or a snapshot copies has no mark. Until the leaf knows it as a counter,
+                    // its delete counts as not named, or a stored snapshot would leave it out.
+                    if (isCrossShardMigration || walEntries![i].JoinedAs is not LatticeMergeMode.LwwRegister)
+                        NoteDeleteNamed(walEntries![i].Key, walEntries[i].BuildsOnDelete);
+                }
             }
             finally
             {
