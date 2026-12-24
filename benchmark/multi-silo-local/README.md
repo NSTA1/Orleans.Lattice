@@ -290,7 +290,7 @@ Which run has these writes:
 division and its stored snapshot is older than its first. The leaf then opens with rows it gave away
 long ago. The silo holds the write that would end such a division until it is killed, so that the
 moment is not missed. With `-ProductDefaults` a leaf often reaches it, because it then stores a
-snapshot every five minutes; with the rig's 20 s it is rare. After the checks, `rows-outside-their-leaf` must be 0, and no deleted key may
+snapshot every five minutes; with the rig's 20 s it is rare. It waits `-DivisionWaitMin` (10) for that. After the checks, `rows-outside-their-leaf` must be 0, and no deleted key may
 be back.
 
 `-KillDuringSwitch` resizes the first tree once more after the last step, and kills the silo that

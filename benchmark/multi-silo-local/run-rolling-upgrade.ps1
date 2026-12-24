@@ -73,6 +73,8 @@ param(
 	# Before the first step, kill every silo once while a leaf is in its second division and its stored
 	# snapshot is older than the first.
 	[switch] $KillDuringDivision,
+	# How long a silo is waited for that no leaf brings to a second division. The load goes on meanwhile.
+	[ValidateRange(1, 60)] [int] $DivisionWaitMin = 10,
 	# Leave the library's options at their defaults, except how often the WAL is trimmed: once an hour
 	# would be never in a run. The resizes then keep the default of 128 children, too.
 	[switch] $ProductDefaults,
@@ -200,7 +202,7 @@ function Select-Slot([string] $tag) {
 
 function Invoke-KillDuringDivision {
 	$waiting = [Collections.Generic.List[int]]::new([int[]](1..$SiloCount))
-	$deadline = (Get-Date).AddMinutes(10)
+	$deadline = (Get-Date).AddMinutes($DivisionWaitMin)
 	foreach ($slot in $waiting) { Invoke-Docker exec $silos[$slot].Container touch /tmp/hold-division | Out-Null }
 	while ($waiting.Count -gt 0 -and (Get-Date) -lt $deadline) {
 		Assert-OracleRunning
@@ -217,7 +219,7 @@ function Invoke-KillDuringDivision {
 	}
 	foreach ($slot in $waiting) {
 		Invoke-Docker exec $silos[$slot].Container rm -f /tmp/hold-division | Out-Null
-		Write-Step "NOT TESTED: no leaf on $($silos[$slot].Name) came to a second division with an old snapshot within 10 minutes"
+		Write-Step "NOT TESTED: no leaf on $($silos[$slot].Name) came to a second division with an old snapshot within $DivisionWaitMin minutes"
 	}
 }
 
