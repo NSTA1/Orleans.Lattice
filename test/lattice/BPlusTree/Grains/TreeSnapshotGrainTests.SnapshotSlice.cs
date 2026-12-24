@@ -63,7 +63,7 @@ public partial class TreeSnapshotGrainTests
             for (var i = 0; i < leavesPerShard; i++)
             {
                 leafIds[i] = GrainId.Create("leaf", $"slice-src-{shard}-leaf-{i}");
-                entries[$"s{shard}-entry-{i:D3}"] = [(byte)i];
+                entries[$"{SnapshotLeafResumeKey(i)}-s{shard}"] = [(byte)i];
             }
 
             SetupShardForSnapshot(factory, SourceTreeId, shard, entries, leafIds);
