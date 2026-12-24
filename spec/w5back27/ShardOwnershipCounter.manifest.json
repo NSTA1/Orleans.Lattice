@@ -1,0 +1,20 @@
+{
+  "mutations": "mutations-counter",
+  "refinement": "RefinementCounter.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 7,
+    "properties": 0,
+    "actions": 20,
+    "mutations": 3,
+    "behaviourRows": 25,
+    "distinctStates": 1
+  },
+  "variants": {
+    "ThereAgain": {
+      "distinctStates": 2
+    }
+  }
+}
