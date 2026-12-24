@@ -1,0 +1,47 @@
+{
+  "mutations": "division-transfer-mutations",
+  "refinement": "DivisionTransferRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 4,
+    "properties": 0,
+    "actions": 9,
+    "mutations": 1,
+    "behaviourRows": 11,
+    "distinctStates": 1
+  },
+  "variants": {
+    "Tie": {
+      "distinctStates": 1
+    },
+    "TieNamed": {
+      "distinctStates": 1
+    },
+    "Join": {
+      "distinctStates": 1
+    },
+    "JoinNamed": {
+      "distinctStates": 1
+    },
+    "BOne": {
+      "distinctStates": 1
+    },
+    "BOneNamed": {
+      "distinctStates": 1
+    },
+    "BTwo": {
+      "distinctStates": 1
+    },
+    "BTwoTie": {
+      "distinctStates": 1
+    },
+    "BTwoNamed": {
+      "distinctStates": 1
+    },
+    "BTwoTieNamed": {
+      "distinctStates": 1
+    }
+  }
+}
