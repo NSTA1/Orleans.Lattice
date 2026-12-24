@@ -38,7 +38,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// The delete that a change of <paramref name="key"/> stamped <paramref name="stamp"/> has to name;
     /// <paramref name="row"/> is what the key holds. One stamped below the delete, as a replicated one
-    /// can be, always names it: a reader would take it for deleted otherwise.
+    /// can be, always names it: a reader would take it for deleted otherwise. A batch's change, which
+    /// has no stamp of its own yet, passes <see langword="default"/>.
     /// </summary>
     private HybridLogicalClock? DeleteUnder(string key, in LwwValue<byte[]> row, HybridLogicalClock stamp)
     {
@@ -48,9 +49,11 @@ internal sealed partial class BPlusLeafGrain
         {
             // The key has no row, so a range delete that passed over it left no tombstone. An older
             // change may still be on its way, land under that delete, and come back at an opening.
+            // A copy that is older than the delete does not stand on it. The delete may visit this
+            // shard once more under the same stamp, and then removes the copy.
             foreach (var (passed, tombstone) in _recentDeletes ?? [])
             {
-                if (passed.DeleteScope!.Covers(passed, key))
+                if ((stamp == default || stamp > tombstone.Timestamp) && passed.DeleteScope!.Covers(passed, key))
                     NoteDeleteUnder(key, tombstone.Timestamp);
             }
         }
@@ -147,6 +150,14 @@ internal sealed partial class BPlusLeafGrain
             return;
 
         // It stays marked as copied, or a later copy of the key would be refused (issue #7032).
-        MergeIntoProjection(change.Key, LwwValue<byte[]>.Tombstone(delete) with { IsMigrated = row.IsMigrated });
+        MergeIntoProjection(change.Key, LwwValue<byte[]>.Tombstone(StampToDropAt(change, delete, row)) with { IsMigrated = row.IsMigrated });
     }
+
+    /// <summary>
+    /// The stamp at which <paramref name="row"/> is dropped before <paramref name="change"/> is added.
+    /// A change can carry the stamp of the delete it names, as a copy does that follows the one it
+    /// replaces by a single step. A tombstone wins a tie, so it is stored at the row's own stamp then.
+    /// </summary>
+    internal static HybridLogicalClock StampToDropAt(in LatticeMutation change, HybridLogicalClock delete, in LwwValue<byte[]> row) =>
+        change.Timestamp > delete ? delete : row.Timestamp;
 }

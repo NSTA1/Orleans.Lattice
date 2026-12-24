@@ -166,6 +166,79 @@ public sealed partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A range delete visits the new shard once before the copy of a counter gets there, and once more
+    /// after the map has changed, under the same stamp. What the copy brought in between stays deleted.
+    /// What was added on the old shard after the delete had been there counts.
+    /// </summary>
+    [Test]
+    public async Task A_change_copied_between_two_visits_of_a_range_delete_stays_deleted(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values(0, 1)] int rangeIn,
+        [Values("deleted", "one visit, tombstone copied", "increased there", "increased there, copied again at the end")] string story,
+        [Values] bool deleteIsAhead, [Values("again", "opening", "opening behind", "online snapshot")] string reads)
+    {
+        var old = new DeletedBatchLeaf(mode, range: true, rangeIn, 1) { Undeclared = true };
+        await old.OpenAsync();
+        await old.WriteAsync(old.Key, 2);
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, 1) { Undeclared = true };
+        await it.OpenAsync();
+        var stamp = HybridLogicalClock.Tick(HybridLogicalClock.Merge(await it.Leaf.Grain.GetClockAsync(), old.Leaf.Grain.EntriesForTest[old.Key].Timestamp));
+        if (deleteIsAhead)
+            stamp = stamp with { WallClockTicks = stamp.WallClockTicks + TimeSpan.FromSeconds(20).Ticks };
+        async Task VisitAsync(DeletedBatchLeaf leaf)
+        {
+            using var issued = LatticeHlcOverrideContext.With(stamp);
+            await leaf.DeleteAsync();
+        }
+
+        Task CopyAsync() => it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = old.Leaf.Grain.EntriesForTest[old.Key] }, isCrossShardMigration: true);
+        await VisitAsync(it);
+        await CopyAsync();
+        if (story != "deleted")
+            await VisitAsync(old);
+        if (story.StartsWith("increased"))
+            await old.WriteAsync(old.Key, 7);
+        if (story != "deleted")
+            await CopyAsync();
+        if (!story.StartsWith("one visit"))
+            await VisitAsync(it);
+        if (story.EndsWith("at the end"))
+            await CopyAsync();
+        await it.WriteAsync(it.Key, 9);
+        var expected = story.StartsWith("increased") ? 16 : 9;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+
+        if (reads == "again")
+        {
+            foreach (var partition in new[] { 1, 0 })
+            {
+                foreach (var mutation in await LogOfAsync(it, partition))
+                    ((ILeafProjection)it.Leaf.Grain).Apply(mutation);
+            }
+        }
+        else if (reads == "online snapshot")
+        {
+            var frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
+            frozen.FrontierPerPartition = [-1, -1];
+            var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
+            Assert.That(rows.Single(row => row.Key == it.Key).Value.Value, Is.EqualTo(await it.Leaf.Grain.GetAsync(it.Key)));
+        }
+        else
+        {
+            if (reads == "opening behind")
+            {
+                await StoreSnapshotAsync(it);
+                it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+            }
+
+            it.Leaf.Crash();
+            it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+            await it.Leaf.ActivateAsync();
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), reads);
+    }
+
+    /// <summary>
     /// A shard split copies a counter, the old shard changes it, and the split copies it again. The new
     /// shard learns of a delete only if its tombstone was copied too, and that the key is a counter
     /// only when it is increased there. It then reads its first copy again. What was deleted stays

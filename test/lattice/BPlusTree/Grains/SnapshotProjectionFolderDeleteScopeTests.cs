@@ -152,6 +152,29 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
         Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(expected));
     }
 
+    /// <summary>A change can carry the stamp of the delete it names, and must not lose to it (#7036).</summary>
+    [TestCase(0, 1)]
+    [TestCase(1, 1)]
+    [TestCase(1, 2)]
+    [TestCase(2, 1)]
+    public void A_change_just_above_a_delete_counts(int named, int stamped)
+    {
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(TreeId, CrdtShape.ForGCounter());
+        var folder = new SnapshotProjectionFolder(TreeId, shapes);
+        LatticeMutation Change(long amount, HybridLogicalClock stamp, HybridLogicalClock? delete) => new()
+        {
+            TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Delta = Delta(amount, $"r{amount}"), Mode = LatticeMergeMode.GCounter, Timestamp = stamp, BuildsOnDelete = delete,
+        };
+
+        folder.Apply(Change(2, Hlc(10), null));
+        folder.Apply(Change(3, Hlc(20) with { Counter = stamped }, Hlc(20) with { Counter = named }));
+
+        var row = folder.Entries["k"];
+        Assert.That(row.IsTombstone, Is.False);
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(row.Value!)).Value, Is.EqualTo(3));
+    }
+
     /// <summary>A batch's counter that came without a prepare is joined with the row and ends its expiry, as on the open leaf.</summary>
     [Test]
     public void A_counter_a_batch_brings_is_joined_and_ends_the_expiry()

@@ -311,7 +311,7 @@ internal sealed class SnapshotProjectionFolder(
         if (change.BuildsOnDelete is { } delete)
         {
             if (hasRow && row.Timestamp < delete)
-                MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(delete) with { IsMigrated = row.IsMigrated });
+                MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(BPlusLeafGrain.StampToDropAt(change, delete, row)) with { IsMigrated = row.IsMigrated });
         }
         else if (row.IsTombstone)
             delete = row.Timestamp;
