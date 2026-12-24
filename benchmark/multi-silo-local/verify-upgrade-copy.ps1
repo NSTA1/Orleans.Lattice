@@ -13,6 +13,9 @@
 
 .EXAMPLE
 	./verify-upgrade-copy.ps1 -Run upg1222184217-s1 -Copy crash -ImageTag cand
+
+.EXAMPLE
+	./verify-upgrade-copy.ps1 -Run upg1222184217-s1 -Copy stopped -ImageTag v10.6.0 -ReadPatienceSec 1800 -OpenParallel 8 -LogSuffix _v106
 #>
 [CmdletBinding()]
 param(
@@ -23,6 +26,14 @@ param(
 	[int] $TimeoutSec = 1200,
 	# Then rebuild every leaf from its snapshot and the WAL, and check again.
 	[switch] $Rebuild,
+	# Give the cluster this long to open every leaf first, and print how far it is; 0 does not wait.
+	[ValidateRange(0, 7200)] [int] $ReadPatienceSec = 0,
+	# How many groups of keys are asked for at once meanwhile. A shard answers its calls one after another.
+	[ValidateRange(1, 64)] [int] $OpenParallel = 64,
+	# Extra NAME=value variables for every silo.
+	[string[]] $ExtraSiloEnv = @(),
+	# Ends the names of the logs, so that two versions on the same copy keep theirs apart.
+	[ValidatePattern('^[a-z0-9_.-]{0,30}$')] [string] $LogSuffix = '',
 	[switch] $KeepContainers,
 	[string] $OutRoot = (Join-Path $PSScriptRoot '..\.run\msl')
 )
@@ -60,10 +71,10 @@ try {
 	# new cluster would otherwise wait for them to be declared dead.
 	$shared = @("UPGRADE_CLUSTER_ID=$name", "UPGRADE_STATE_CONN=$(Get-AzuriteConn "$name-state")")
 	foreach ($slot in 1..$SiloCount) {
-		$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$name-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$name-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$ImageTag-s$slot-g1" | ForEach-Object { '-e'; $_ })
+		$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$name-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$name-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$ImageTag-s$slot-g1" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
 		Invoke-Docker run -d --name "$name-s$slot" --network "$Run-net" --label $label --cpus 2 --memory 3g @envArgs "lattice-upgrade-silo:$ImageTag" | Out-Null
 	}
-	$envArgs = @($shared + 'UPGRADE_MODEL=/run-record/oracle-model.json' + 'UPGRADE_STAGE=-of-copy' + "UPGRADE_REBUILD=$([int][bool]$Rebuild)" | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + 'UPGRADE_MODEL=/run-record/oracle-model.json' + 'UPGRADE_STAGE=-of-copy' + "UPGRADE_REBUILD=$([int][bool]$Rebuild)" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_OPEN_PARALLEL=$OpenParallel" | ForEach-Object { '-e'; $_ })
 	Start-Sleep -Seconds 15
 	Invoke-Docker run -d --name "$name-oracle" --network "$Run-net" --label $label -v "${outDir}:/run-record:ro" @envArgs lattice-upgrade-oracle:local | Out-Null
 	$deadline = (Get-Date).AddSeconds($TimeoutSec)
@@ -74,7 +85,7 @@ try {
 	$exit = [int](docker inspect -f '{{.State.ExitCode}}' "$name-oracle")
 }
 finally {
-	foreach ($part in @('oracle') + @(1..$SiloCount | ForEach-Object { "s$_" })) { docker logs "$name-$part" *> (Join-Path $outDir "copy-$Copy-$part.log") }
+	foreach ($part in @('oracle') + @(1..$SiloCount | ForEach-Object { "s$_" })) { docker logs "$name-$part" *> (Join-Path $outDir "copy-$Copy$LogSuffix-$part.log") }
 	if (-not $KeepContainers) {
 		$ids = @(docker ps -aq --filter "label=$label")
 		if ($ids.Count -gt 0) { docker rm -f -v @ids *> $null }
@@ -82,5 +93,5 @@ finally {
 	}
 }
 
-Get-Content (Join-Path $outDir "copy-$Copy-oracle.log") | Where-Object { $_ -match '^\[oracle\] (check=|verdict=|  )' }
+Get-Content (Join-Path $outDir "copy-$Copy$LogSuffix-oracle.log") | Where-Object { $_ -match '^\[oracle\] (check=|verdict=|  )' }
 exit $exit

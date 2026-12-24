@@ -62,6 +62,7 @@ if (stateWrites is not null)
 }
 
 var holdDivision = Environment.GetEnvironmentVariable("UPGRADE_HOLD_DIVISION") is "1";
+var refuseFirstSnapshots = Environment.GetEnvironmentVariable("UPGRADE_REFUSE_FIRST_SNAPSHOTS") is "1";
 var productDefaults = Environment.GetEnvironmentVariable("UPGRADE_PRODUCT_DEFAULTS") is "1";
 var autoStructure = Environment.GetEnvironmentVariable("UPGRADE_AUTO_STRUCTURE") is not "0";
 var printed = 0;
@@ -79,10 +80,12 @@ builder.UseOrleans(silo =>
         s.AddAzureTableGrainStorage(name, (AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection, stateOptions));
         if (holdDivision)
         {
-            var storage = s.Services.Last(d => d.ServiceType == typeof(IGrainStorage) && d.IsKeyedService && Equals(d.ServiceKey, name));
-            s.Services.Remove(storage);
-            s.Services.AddKeyedSingleton<IGrainStorage>(name, (services, key) =>
-                new DivisionHold((IGrainStorage)storage.KeyedImplementationFactory!(services, key), new TableServiceClient(stateConnection)));
+            Wrap(s, name, inner => new DivisionHold(inner, new TableServiceClient(stateConnection)));
+        }
+
+        if (refuseFirstSnapshots)
+        {
+            Wrap(s, name, static inner => new FirstSnapshotRefusal(inner));
         }
     });
     silo.AddAzureTableWalStorage(o => { o.ConnectionString = walConnection; o.ConfigureClientOptions = walOptions; });
@@ -152,3 +155,10 @@ while (!autoStructure && !ending.IsCancellationRequested)
 }
 
 await host.WaitForShutdownAsync();
+
+static void Wrap(ISiloBuilder silo, string name, Func<IGrainStorage, IGrainStorage> wrap)
+{
+    var storage = silo.Services.Last(d => d.ServiceType == typeof(IGrainStorage) && d.IsKeyedService && Equals(d.ServiceKey, name));
+    silo.Services.Remove(storage);
+    silo.Services.AddKeyedSingleton<IGrainStorage>(name, (services, key) => wrap((IGrainStorage)storage.KeyedImplementationFactory!(services, key)));
+}

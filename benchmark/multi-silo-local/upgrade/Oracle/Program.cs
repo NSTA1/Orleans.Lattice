@@ -9,13 +9,16 @@
 //   /tmp/silo-started-<name>  its replacement is up: read every key whose contents are known (#6985)
 //   /tmp/full-load   end the write rate that UPGRADE_FIRST_PACE sets
 //   /tmp/resize      resize the first tree once more, to the leaf keys the file names
+//   /tmp/kill-after-division  "newer" or "oldest": after the next division onto that version from the other
+//                    one, say which silo holds the new leaf, and wait for /tmp/division-killed (#7080)
 //   /tmp/races       start the writes that meet a range delete, where they were held back
 //   /tmp/stop        stop the workload and run the checks
 //   /tmp/continue-<n>  every silo has been restarted for the n-th time, of UPGRADE_RESTARTS
 // It saves what the trees must hold to /tmp/oracle-model.json. With UPGRADE_MODEL naming such a file
 // it runs no workload and changes nothing: it checks the cluster against the file, and with
 // UPGRADE_REBUILD=1 then rebuilds every leaf and checks again. UPGRADE_READ_PATIENCE_SEC first gives
-// the cluster that long to open every leaf, and prints how far it is. With
+// the cluster that long to open every leaf, and prints how far it is; UPGRADE_OPEN_PARALLEL is how many
+// groups of keys it asks for at once. A shard answers its calls one after another. With
 // UPGRADE_COPY_FROM and UPGRADE_COPY_TO it only copies one storage account to another.
 // It exits 0 when every check passed and 1 when one failed.
 
@@ -102,7 +105,10 @@ using var stopRecording = new CancellationTokenSource();
 var headsOnly = ReadInt("UPGRADE_LOG_HEADS_ONLY", 0) == 1;
 var firstLog = new OracleLogRecorder(grains, trees.First, "/tmp/wal.tsv", headsOnly);
 var secondLog = new OracleLogRecorder(grains, trees.Second, "/tmp/wal-second.tsv", headsOnly);
-var recording = Task.WhenAll(firstLog.RunAsync(stopRecording.Token), secondLog.RunAsync(stopRecording.Token));
+var recording = Task.WhenAll(
+    firstLog.RunAsync(stopRecording.Token),
+    secondLog.RunAsync(stopRecording.Token),
+    new OracleLogRecorder(grains, "upgrade-divide", "/tmp/wal-divide.tsv", headsOnly).RunAsync(stopRecording.Token));
 var recordingLeaves = new OracleLeafRecorder(grains, "/tmp/leaves.tsv").RunAsync(stopRecording.Token);
 var resizeChildren = ReadInt("UPGRADE_RESIZE_CHILDREN", 64);
 var structural = Task.CompletedTask;
@@ -187,6 +193,19 @@ foreach (var slow in writes.Slowdowns())
 }
 
 Console.WriteLine($"[oracle] placement fenceTakeoversByOldest={observer.FenceTakeoversByOldest} splitsAcrossVersions={observer.SplitsAcrossVersions}");
+Console.WriteLine($"[oracle] divisions seen={divisions.Divisions} toNewer={divisions.ToNewer} toOldest={divisions.ToOldest} unproven={divisions.Unproven}");
+if (ReadInt("UPGRADE_DIVIDE_ONLY", 0) == 1)
+{
+    var right = OracleChecks.Report("divided-both-ways", divisions.ToNewer == 0 || divisions.ToOldest == 0 ? ["not shown: no division was seen in one of the two directions"] : [], $"toNewer={divisions.ToNewer} toOldest={divisions.ToOldest}");
+    right &= await divisions.CheckAsync("");
+    for (var number = 1; number <= ReadInt("UPGRADE_RESTARTS", 0); number++)
+    {
+        await ContinueAsync(number);
+        right &= await divisions.CheckAsync($"-after-restart-{number}");
+    }
+
+    return await EndAsync(right);
+}
 
 // A run that never reached the states it exists to test proves nothing, so that fails too.
 var splitsLater = ReadInt("UPGRADE_STRUCTURAL_LATER", 0) == 1;
@@ -213,18 +232,30 @@ if (ReadInt("UPGRADE_STRICT_READS", 0) == 0 && ReadInt("UPGRADE_RACES_LATER", 0)
 }
 
 passed &= OracleChecks.Report("wrong-answers", [.. counters.Format("live:").Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => !tolerated.Contains(t.Split('=')[0]))], $"tolerated={tolerated.Sum(t => counters["live:" + t])}");
+var dividedStays = true;
 passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).RunAsync(
     workload.Groups,
     TimeSpan.FromSeconds(ReadInt("UPGRADE_FLOOR_BUDGET_SEC", 600)),
     ReadInt("UPGRADE_RESTARTS", 0),
-    RestartAsync);
-var missing = await divisions.MissingAsync();
-passed &= OracleChecks.Report("contents-divided", missing, $"tree=upgrade-divide keys={divisions.Acknowledged}");
-stopRecording.Cancel();
-await Task.WhenAll(recording, recordingLeaves);
-Console.WriteLine($"[oracle] verdict={(passed ? "pass" : "FAIL")}");
-await host.StopAsync();
-return passed ? 0 : 1;
+    async number =>
+    {
+        await ContinueAsync(number);
+        var patience = TimeSpan.FromSeconds(ReadInt("UPGRADE_READ_PATIENCE_SEC", 240));
+        await OpenAsync(trees.First, trees.FirstModel, patience);
+        await OpenAsync(trees.Second, trees.SecondModel, patience);
+        dividedStays &= await divisions.CheckAsync($"-after-restart-{number}");
+    });
+passed &= dividedStays & await divisions.CheckAsync("");
+return await EndAsync(passed);
+
+async Task<int> EndAsync(bool allPassed)
+{
+    stopRecording.Cancel();
+    await Task.WhenAll(recording, recordingLeaves);
+    Console.WriteLine($"[oracle] verdict={(allPassed ? "pass" : "FAIL")}");
+    await host.StopAsync();
+    return allPassed ? 0 : 1;
+}
 
 // Reads every key once in small groups, and says every 15 s how many were answered: how long a cluster
 // that has just started needs until everything can be read.
@@ -249,7 +280,7 @@ async Task OpenAsync(string tree, OracleModel model, TimeSpan patience)
                 throw;
             }
         },
-        parallel: 64,
+        parallel: ReadInt("UPGRADE_OPEN_PARALLEL", 64),
         patience,
         pause: TimeSpan.FromSeconds(2));
     while (await Task.WhenAny(reading, Task.Delay(TimeSpan.FromSeconds(15))) != reading)
@@ -260,7 +291,7 @@ async Task OpenAsync(string tree, OracleModel model, TimeSpan patience)
     Console.WriteLine($"[oracle] opened tree={tree} sec={(DateTime.UtcNow - from).TotalSeconds:0} answered={answered} unanswered={(await reading).Count} failedCalls={failed}");
 }
 
-static async Task RestartAsync(int number)
+static async Task ContinueAsync(int number)
 {
     Console.WriteLine($"[oracle] waiting for restart {number}");
     while (!File.Exists($"/tmp/continue-{number}"))

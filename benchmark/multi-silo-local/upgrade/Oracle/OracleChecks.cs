@@ -14,7 +14,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
     private const int ProbedKeys = 40;
     private static readonly TimeSpan TransientBudget = TimeSpan.FromSeconds(Math.Max(300, int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_READ_PATIENCE_SEC"), out var patience) ? patience : 0));
     private static readonly TimeSpan FirstLookBudget = TimeSpan.FromMinutes(4);
-    private static readonly TimeSpan SettleBudget = TimeSpan.FromMinutes(12);
+    private static readonly TimeSpan SettleBudget = TimeSpan.FromSeconds(int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_SETTLE_SEC"), out var settling) ? settling : 720);
     private static readonly TimeSpan Quiet = TimeSpan.FromMinutes(1);
     private bool _settle = settle;
     private readonly Dictionary<string, Dictionary<string, int>> _lastContents = new(StringComparer.Ordinal);
@@ -104,6 +104,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
             passed &= await ContentsAsync($"contents-before-restart-{number}", groups).ConfigureAwait(false);
             await restart(number).ConfigureAwait(false);
             passed &= await VerifyAsync($"-after-restart-{number}", groups).ConfigureAwait(false);
+            passed &= await DigestsAsync($"-after-restart-{number}").ConfigureAwait(false);
         }
 
         passed &= await RebuildAsync(groups).ConfigureAwait(false);
@@ -342,7 +343,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
     /// Each shard's served digest against a fold over its leaves. A shard that differs is named with its
     /// counters that were increased after a delete: v10.6.0 leaves its hash wrong for those (#7036).
     /// </summary>
-    private async Task<bool> DigestsAsync()
+    private async Task<bool> DigestsAsync(string stage = "")
     {
         var wrong = new List<string>();
         foreach (var (tree, model) in new[] { (trees.First, trees.FirstModel), (trees.Second, trees.SecondModel) })
@@ -378,7 +379,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
             }
         }
 
-        return Report("digests", wrong, "");
+        return Report("digests" + stage, wrong, "");
     }
 
     private static bool IsIncreasedAfterADelete(string history)
@@ -504,7 +505,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
     }
 
     /// <summary>Repeats a call that throws until <see cref="TransientBudget"/> is spent, then lets it throw.</summary>
-    private static async Task<T> RetryAsync<T>(Func<Task<T>> call)
+    internal static async Task<T> RetryAsync<T>(Func<Task<T>> call)
     {
         for (var deadline = DateTime.UtcNow + TransientBudget; ;)
         {

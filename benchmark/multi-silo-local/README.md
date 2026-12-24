@@ -198,7 +198,7 @@ $expect = @{ 'v10.6.0' = '10.6.0' }
 ./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand, v10.6.0, cand
 ```
 
-`-Kill` kills each silo instead of stopping it. `-WarmUpSec`, `-SoakSec` and
+`-Kill` kills each silo instead of stopping it, and `-KillFromStep 3` only from the third step after the start on. `-WarmUpSec`, `-SoakSec` and
 `-HoldSec` set how long the workload runs before the first replacement, after each
 one, and after each step. `-ValueBytes` sets the size of a value (2,048), and
 `-ExtraSiloEnv` passes variables to every silo. `-WalAccounts` (4) is the number of Azurites
@@ -218,7 +218,10 @@ batch can be told from one that the stopped silo no longer served either.
 
 `-MinLog` waits for a log length of the first tree as well. A tag with a count, such as `cand:2`,
 replaces only so many silos. `-ReadPatienceSec` (240) is how long every key is read after a
-replacement; `tookSec` then says when all of them were answered. `-StructuralWaitSec` (600) ends
+replacement; `tookSec` then says when all of them were answered. Every key is
+read once in the same time after each restart of the whole cluster, before the checks go on. `-OpenParallel` (64) is how many groups of
+keys are then asked for at once: a shard answers its calls one after another, so with a long log 8 is faster.
+`-SettleSec` (720) is how long wrong keys are read again after the first comparison. `-StructuralWaitSec` (600) ends
 the wait for a reshard that a leaf holds up, so that the checks run all the same.
 
 ### Both arms run one host
@@ -265,7 +268,8 @@ counts, scans, and atomic batches on one and two trees, some of which must abort
 adaptive split is requested just before the second silo is stopped, so that it is under way
 meanwhile, and an online resize follows it. Before that, two versions serve the original tree for
 `-StructuralDelaySec` (90), then until a WAL was trimmed or `-TrimWaitSec` (600) is over, and one soak. A small tree of its own, `upgrade-divide`, has its leaves
-divided for as long as two versions are up. `-BatchWriters` (2) writers send nothing but batches of new keys, so
+divided for as long as two versions are up. Sixteen new counters lie between the keys of each batch there; each is
+increased at least twice before the leaf divides and twice while it does, and half of them are deleted in between. `-BatchWriters` (2) writers send nothing but batches of new keys, so
 that leaves go on dividing while the others wait for leaves on the silo just replaced.
 From the same moment the second tree is resharded to 2 shards and back to 4, over and over,
 while `-RefillWriters` (2) writers range-delete windows of its keys and write them again. A
@@ -304,6 +308,14 @@ moment is not missed. With `-ProductDefaults` a leaf often reaches it, because i
 snapshot every five minutes; with the rig's 20 s it is rare. It waits `-DivisionWaitMin` (10) for that. After the checks, `rows-outside-their-leaf` must be 0, and no deleted key may
 be back.
 
+`-DivisionKills 1` kills a silo right after a leaf was born on it by a division from the other version, once for
+each version, while two versions are up (#7080). The host then refuses the first snapshot of every leaf, so that
+the new leaf has nothing but the log to open from. The same follows once more with first snapshots stored as
+usual. The runner prints what the leaf's counters held once it was open again. The refusal is in the host, not
+in the library, and only while the runner asks for it.
+
+`-DivideOnly` leaves out all other load and all other checks, for a run of a few minutes on `upgrade-divide`.
+
 `-KillDuringSwitch` resizes the first tree once more after the last step, and kills the silo that
 runs the resize while it switches from the old copy to the new one. That takes about two seconds, so
 a silo stopped at some other moment hardly ever meets it (#7018). The runner prints `HIT` if the
@@ -319,7 +331,10 @@ After the last step the workload stops, and each of these prints
 | `trimmed-while-mixed` | No WAL floor moved during a period with two versions up. |
 | `splits-across-versions` | No split was seen with its new leaf on a newer silo and its donor, or its shard root, on the oldest version. `seen` counts those of the workload; `skippedSamples` are the times the cluster did not answer, when one may have been missed. `probeSeen` counts those of `upgrade-divide`, and only when the same silos were up before and after. |
 | `split-during-replacement` | The adaptive split never answered that it was in progress while a silo was being stopped. |
-| `contents-divided` | An acknowledged key of `upgrade-divide` is missing, after everything below. |
+| `contents-divided` | An acknowledged key of `upgrade-divide` is missing, after everything below and after each restart. |
+| `divided-counters` | A counter there that was never deleted misses an acknowledged amount or holds one it was never given. `movedAcross` counts those that a division moved to a leaf on the other version. |
+| `divided-counters-deleted` | The same for counters that were deleted and increased again. v10.6.0 has known faults there, so it does not fail the run; explain each by hand. |
+| `divided-both-ways` | Only with `-DivideOnly`: no division was seen from the oldest version to a newer one, or none the other way. |
 | `fence-takeover` | The sequence rolls back, and the oldest version never took over the range-delete fence from a newer silo that had a range open. |
 | `wrong-answers` | A call returned a wrong value, count or scan while the workload ran. v10.6.0 is known to answer some wrongly for a while: an acknowledged key as absent (#6951, #6975), a count or scan beside a leaf division (#6966), what a leaf answers after its silo stopped (#6979), and what a write that met a range delete left behind (not with `-RacesAfterUpgrade`). Those are counted beside it as `tolerated`, and fail it only with `-StrictReads`, which is for sequences whose every build has the fixes. |
 | `first-look` | A key read as soon as the workload stops has a wrong value. Keys that could not be read within four minutes are counted as `unread`, and do not fail it. A group of 16 keys that gets no answer is asked for again key by key, so `unread` keys are on a shard with a leaf that does not open. |
@@ -327,7 +342,7 @@ After the last step the workload stops, and each of these prints
 | `contents-scan`, `contents-get` | A full scan, or a batch read of every key, differs from what the oracle expects in presence or in value. |
 | `contents-get-alone` | A key read alone differs from the same key read in a batch. A batch is answered by the leaf caches, a single read by the leaves. |
 | `contents-atomic` | The keys of one atomic batch have different versions. |
-| `digests` | A shard's digest differs from one folded from its leaves. |
+| `digests` | A shard's digest differs from one folded from its leaves, after the load or after a restart. |
 | `orphaned-leaves` | The orphaned-leaf audit finds one, or could not decide. |
 | `durable` | A live key is in neither its leaf's snapshot nor the WAL that is left, so the next rebuild of the leaf would lose it. |
 | `contents-after-rebuild-*` | The contents differ after every leaf was rebuilt from its snapshot and the WAL. |
@@ -384,7 +399,7 @@ rebuild, so a key that a restart loses is told apart from one that a rebuild los
 `-Restarts 0` leaves out the second and third. Each content check also prints `*-unchanged`:
 the keys whose version changed since the check before, while nothing was writing. `-KeepContainers` keeps the cluster and
 both copies of its storage (`crash`, and `stopped`, taken after the graceful stop), and
-`verify-upgrade-copy.ps1` can then check either again, with any image. It works on a
+`verify-upgrade-copy.ps1` can then check either again, with any image. With `-ReadPatienceSec` it first waits until every key can be read, and `-LogSuffix` keeps the logs of two images apart. It works on a
 copy of the copy. Every Azurite is in memory, so removing the containers removes them.
 
 One WAL Azurite serves the whole cluster and is the first thing to saturate: leaf replays

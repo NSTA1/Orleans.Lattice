@@ -31,6 +31,14 @@ public class UpgradeOracleOverlapTests
     public void A_division_crosses_versions_only_when_every_silo_that_proves_it_is_known(string? born, string? donor, string? root, bool expected) =>
         Assert.That(OracleDivisionProbe.IsAcrossVersions(born, donor, root, "old"), Is.EqualTo(expected));
 
+    [TestCase("new-s1-g4", "old-s2-g2", "newer")]
+    [TestCase("old-s2-g2", "new-s1-g4", "oldest")]
+    [TestCase("new-s1-g4", "new-s3-g5", null)]
+    [TestCase("old-s2-g2", "old-s3-g3", null)]
+    [TestCase(null, "old-s2-g2", null)]
+    [TestCase("new-s1-g4", null, null)]
+    public void A_division_has_a_direction_only_when_both_leaves_are_known_and_differ(string? born, string? donor, string? expected) =>
+        Assert.That(OracleDivisionProbe.Direction(born, donor, "old"), Is.EqualTo(expected));
     [Test]
     public void A_new_leaf_is_paired_with_the_leaf_to_its_left()
     {
