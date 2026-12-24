@@ -31,6 +31,14 @@ internal sealed partial class TreeShardConsolidationGrain
     /// </param>
     private readonly record struct SurvivorRow(string Key, HybridLogicalClock Timestamp, bool RefusesImports, bool MayBeReaped);
 
+    /// <summary>A row of the survivor that may have kept it from taking the donor's row for the key.</summary>
+    /// <param name="Timestamp">The row's stamp.</param>
+    /// <param name="IsCopy">
+    /// Whether the row is a copy that is older than the donor's row, rather than a tombstone of the
+    /// survivor's own. The survivor takes an import over it.
+    /// </param>
+    private readonly record struct RefusedImport(HybridLogicalClock Timestamp, bool IsCopy);
+
     /// <summary>
     /// Compares the survivor's rows for the folding slots with the frozen donor's while the final
     /// drain copies them, and has every live row whose key the donor does not hold tombstoned.
@@ -44,7 +52,7 @@ internal sealed partial class TreeShardConsolidationGrain
     /// Both leaf chains are in key order, so the comparison follows the drain range by range and
     /// keeps about one batch of donor rows and one survivor leaf in memory. It reads a range only
     /// after the drain has copied it: a tombstone of a range delete that lands on the survivor in
-    /// between then either is recorded in <see cref="OwnTombstones"/>, because it refused the
+    /// between then either is recorded in <see cref="RefusedImports"/>, because it refused the
     /// copied row, or lost to that row by its stamp.
     /// </para>
     /// <para>
@@ -74,10 +82,11 @@ internal sealed partial class TreeShardConsolidationGrain
         private string? _resumeFrom;
 
         /// <summary>
-        /// The stamp of every tombstone the survivor holds for a folding slot that no import
-        /// brought: see <see cref="RestoreRowsWrittenAfterARangeDeleteAsync"/>.
+        /// Every tombstone the survivor holds for a folding slot that no import brought, and every
+        /// copy it holds that is older than the row just copied from the donor: see
+        /// <see cref="RestoreRowsWrittenAfterARangeDeleteAsync"/>.
         /// </summary>
-        public Dictionary<string, HybridLogicalClock> OwnTombstones { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, RefusedImport> RefusedImports { get; } = new(StringComparer.Ordinal);
 
         /// <summary>The number of survivor leaves read.</summary>
         public int LeavesVisited { get; private set; }
@@ -88,7 +97,7 @@ internal sealed partial class TreeShardConsolidationGrain
             _copied.Clear();
             _copiedRows = 0;
             _candidates.Clear();
-            OwnTombstones.Clear();
+            RefusedImports.Clear();
             _started = false;
             _survivorLeaf = null;
             _resumeFrom = null;
@@ -162,13 +171,22 @@ internal sealed partial class TreeShardConsolidationGrain
 
         private void Examine(StateDelta leaf, string key, in LwwValue<byte[]> row, int vsc)
         {
-            if (row.IsTombstone)
+            if (IsOwnTombstone(leaf, key, row, vsc))
             {
-                if (IsOwnTombstone(leaf, key, row, vsc)) OwnTombstones[key] = row.Timestamp;
+                RefusedImports[key] = new RefusedImport(row.Timestamp, IsCopy: false);
                 return;
             }
 
+            // The import would have replaced this copy, so it found something else: a tombstone of
+            // the survivor's own, which a batch's commit has replaced since (issue #7071).
             var isSealed = IsSealed(leaf, key, vsc);
+            if (row.IsMigrated && !isSealed && IsOlderThanCopiedRow(key, row))
+            {
+                RefusedImports[key] = new RefusedImport(row.Timestamp, IsCopy: true);
+                return;
+            }
+
+            if (row.IsTombstone) return;
             if (!isSealed && !includeUnsealed) return;
 
             var candidate = new SurvivorRow(
@@ -188,6 +206,16 @@ internal sealed partial class TreeShardConsolidationGrain
             }
 
             _candidates.Add(candidate);
+        }
+
+        private bool IsOlderThanCopiedRow(string key, in LwwValue<byte[]> row)
+        {
+            foreach (var page in _copied)
+            {
+                if (page.Delta.Entries.TryGetValue(key, out var copied)) return copied.Timestamp > row.Timestamp;
+            }
+
+            return false;
         }
 
         private async Task TombstoneCandidatesAsync()

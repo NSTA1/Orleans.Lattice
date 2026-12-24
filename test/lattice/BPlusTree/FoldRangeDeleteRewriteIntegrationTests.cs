@@ -42,6 +42,9 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
         /// <summary>After the last background drain, before the donor is frozen.</summary>
         Freeze,
 
+        /// <summary>After the last copy, before the survivor's rows are read and compared.</summary>
+        Compare,
+
         /// <summary>Behind the freeze, before the survivor may serve the slots.</summary>
         Reclaim,
 
@@ -63,6 +66,7 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
     {
         FoldHold.Disarm();
         DonorWalkHold.Release();
+        BatchHold.Release();
     }
 
     [TestCase(HeldAt.Drain, false)]
@@ -90,6 +94,66 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
             Assert.That(keys.Select(key => WriteLog.Count(id, key, "v2")), Is.All.EqualTo(1), "observers see the client's write only");
         }
 
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>
+    /// A batch prepared before the later write commits on the survivor after the last copy, which
+    /// its own tombstone refused, and before the comparison reads it. Its value, or its delete,
+    /// then hides that tombstone (issue #7071).
+    /// </summary>
+    [Test]
+    public async Task A_key_written_again_after_a_range_delete_survives_a_batch_that_commits_behind_the_last_copy([Values] bool batchDeletes)
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, id, keys) = await CreateAsync(cluster);
+        Task? batch = null;
+        var committed = false;
+        string[] served = [];
+        FoldHold.Arm(HeldAt.Freeze, async () =>
+        {
+            await DeleteCopiedRowsAsync(cluster, tree, id, keys);
+            batch = await PrepareBatchAsync(tree, keys, batchDeletes);
+            await WriteAsync(tree, keys, atomic: false);
+            FoldHold.Arm(HeldAt.Compare, async () =>
+            {
+                var leafId = await cluster.Client.GetGrain<IShardRootGrain>($"{id}/{Survivor}").GetLeftmostLeafIdAsync();
+                var leaf = cluster.Client.GetGrain<IBPlusLeafGrain>(leafId!.Value);
+                var refused = await StampsAsync();
+                Assert.That((await leaf.GetRawEntryAsync(keys[0]))?.IsTombstone, Is.True, "precondition: the last copy was refused");
+                BatchHold.Release();
+                for (var tries = 0; tries < 200 && !committed; tries++)
+                {
+                    await Task.Delay(25);
+                    committed = (await StampsAsync()).Zip(refused).All(stamps => stamps.First > stamps.Second);
+                }
+
+                // The fold copies once more after the map change, which hides the fault from a later read.
+                FoldHold.Arm(HeldAt.Flipped, async () =>
+                {
+                    await tree.GetRoutingAsync(forceRefresh: true);
+                    served = await ReadAsync(tree, keys);
+                });
+
+                async Task<List<HybridLogicalClock>> StampsAsync()
+                {
+                    var stamps = new List<HybridLogicalClock>();
+                    foreach (var key in keys)
+                    {
+                        stamps.Add((await leaf.GetRawEntryAsync(key))!.Value.Timestamp);
+                    }
+
+                    return stamps;
+                }
+            });
+        });
+
+        await FoldAsync(cluster, id);
+        await batch!.WaitAsync(Limit);
+
+        Assert.That(committed, Is.True, "precondition: the batch replaced the survivor's tombstones before the comparison");
+        Assert.That(served, Is.EqualTo(keys.Select(_ => "v2")), "acknowledged after the batch was prepared, then not served once the map had flipped");
+        Assert.That(await ReadAsync(tree, keys), Is.All.EqualTo("v2"), "once the fold has finished");
         await cluster.StopAllSilosAsync();
     }
 
@@ -315,6 +379,19 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
         }
     }
 
+    /// <summary>Starts a batch over the keys that is prepared on every shard and stays open until <see cref="BatchHold.Release"/>.</summary>
+    private static async Task<Task> PrepareBatchAsync(ILattice tree, string[] keys, bool deletes)
+    {
+        BatchHold.Arm();
+        var batch = tree.SetManyAtomicAsync(
+            deletes ? [] : [.. keys.Select(key => KeyValuePair.Create(key, "batch"u8.ToArray()))],
+            deletes ? keys : [],
+            $"batch-{Guid.NewGuid():N}");
+        await (await Task.WhenAny(BatchHold.Prepared, batch)).WaitAsync(Limit);
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the batch is open");
+        return batch;
+    }
+
     private static async Task<string[]> ReadAsync(ILattice tree, string[] keys)
     {
         var values = new List<string>();
@@ -380,6 +457,7 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddOutgoingGrainCallFilter<FoldHold>();
             siloBuilder.AddOutgoingGrainCallFilter<DonorWalkHold>();
+            siloBuilder.AddOutgoingGrainCallFilter<BatchHold>();
             siloBuilder.Services.AddSingleton<IMutationObserver, WriteLog>();
         }
     }
@@ -443,6 +521,40 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
         }
     }
 
+    /// <summary>Holds an atomic batch before its commit is recorded, when every shard has prepared it.</summary>
+    private sealed class BatchHold : IOutgoingGrainCallFilter
+    {
+        private static bool _armed;
+        private static TaskCompletionSource _released = new();
+        private static TaskCompletionSource _prepared = new();
+
+        public static Task Prepared => _prepared.Task;
+
+        public static void Arm()
+        {
+            _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _prepared = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _armed, true);
+        }
+
+        public static void Release()
+        {
+            Volatile.Write(ref _armed, false);
+            _released.TrySetResult();
+        }
+
+        public async Task Invoke(IOutgoingGrainCallContext context)
+        {
+            if (Volatile.Read(ref _armed) && context.MethodName == nameof(ITxRegistryGrain.MarkCommittedAsync))
+            {
+                _prepared.TrySetResult();
+                await _released.Task.WaitAsync(Limit);
+            }
+
+            await context.Invoke();
+        }
+    }
+
     /// <summary>
     /// Runs an action once inside a fold, before the coordinator's next call of the step it is
     /// armed for. Static because the silos run in this process.
@@ -464,6 +576,7 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
         {
             HeldAt.Drain => nameof(IShardRootGrain.MergeManyAsync),
             HeldAt.Freeze => nameof(IShardRootGrain.SealMovedSlotsAndEnterRejectAsync),
+            HeldAt.Compare => nameof(IShardRootGrain.GetLeftmostLeafIdAsync),
             HeldAt.Reclaim => nameof(IShardRootGrain.ReclaimSlotsAsync),
             HeldAt.Flip => nameof(ILatticeRegistry.ReassignSlotsAsync),
             _ => nameof(IShardRootGrain.EnterRejectPhaseAsync),
@@ -473,6 +586,7 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
         {
             if (context.SourceContext?.GrainInstance is TreeShardConsolidationGrain
                 && context.MethodName == Step(_at)
+                && (_at != HeldAt.Compare || context.TargetId.Key.ToString()!.EndsWith($"/{Survivor}", StringComparison.Ordinal))
                 && Interlocked.Exchange(ref _action, null) is { } action)
             {
                 Task run;

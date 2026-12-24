@@ -45,6 +45,61 @@ public partial class TreeShardConsolidationGrainTests
         });
     }
 
+    /// <summary>
+    /// A batch commits on the survivor between the last copy and the comparison, so its value, or
+    /// its delete, stands where the survivor's own tombstone was (issue #7071). It is marked as a
+    /// copy. A row without that mark is the survivor's own, and stays whatever its stamp.
+    /// </summary>
+    [Test]
+    public async Task Swap_imports_again_only_rows_newer_than_a_copy_the_survivor_holds([Values] bool batchDeletes)
+    {
+        var (written, newer, own) = (KeyInDonorSlot(0), KeyInDonorSlot(1), KeyInDonorSlot(2));
+        var row = LwwValue<byte[]>.Create([1], Written);
+        var h = CreateGrain(
+            existingState: InFlightState(ShardConsolidationPhase.Swap),
+            leafEntries: [new() { [written] = row, [newer] = row, [own] = row }]);
+        WireSurvivorTombstones(h, new()
+        {
+            [written] = Copy(1_999),
+            [newer] = Copy(2_001),
+            [own] = Copy(1_999) with { IsMigrated = false, Value = [2], IsTombstone = false },
+        });
+        var restored = CaptureRestored(h);
+        var imported = CaptureImportedAfterTheReclaim(h);
+
+        await h.Grain.SwapAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(imported, Is.EqualTo(new[] { KeyValuePair.Create(written, row with { IsMigrated = true }) }));
+            Assert.That(restored, Is.Empty);
+        });
+
+        LwwValue<byte[]> Copy(long ticks) => (batchDeletes
+            ? Tombstone(ticks)
+            : LwwValue<byte[]>.Create([2], new HybridLogicalClock { WallClockTicks = ticks })) with { IsMigrated = true };
+    }
+
+    /// <summary>
+    /// A swap whose map change was made, but not its own note of that, runs again. The survivor
+    /// has owned the slots since, and its rows are its own.
+    /// </summary>
+    [Test]
+    public async Task Swap_that_is_repeated_after_the_map_change_gives_nothing_back()
+    {
+        var key = KeyInDonorSlot(0);
+        var h = CreateGrain(
+            existingState: InFlightState(ShardConsolidationPhase.Swap),
+            leafEntries: [new() { [key] = LwwValue<byte[]>.Create([1], Written) }]);
+        WireSurvivorTombstones(h, new() { [key] = Tombstone(1_999) });
+        h.PersistedMap = new ShardMap { Slots = new int[VirtualShardCount], Version = 2 };
+        var restored = CaptureRestored(h);
+
+        await h.Grain.SwapAsync();
+
+        Assert.That(restored, Is.Empty);
+    }
+
     [TestCase(true, false, false, false)]
     [TestCase(false, false, false, true)]
     [TestCase(true, true, false, true)]
@@ -93,6 +148,22 @@ public partial class TreeShardConsolidationGrainTests
             return Task.CompletedTask;
         });
         return restored;
+    }
+
+    /// <summary>The rows imported into the survivor once it may serve the slots, copied at the call.</summary>
+    private static List<KeyValuePair<string, LwwValue<byte[]>>> CaptureImportedAfterTheReclaim(Harness h)
+    {
+        var imported = new List<KeyValuePair<string, LwwValue<byte[]>>>();
+        h.Survivor.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), true).Returns(call =>
+        {
+            if (h.Log.IndexOf("survivor.ReclaimSlots") >= 0)
+            {
+                imported.AddRange(call.Arg<Dictionary<string, LwwValue<byte[]>>>());
+            }
+
+            return Task.CompletedTask;
+        });
+        return imported;
     }
 
     private static IBPlusLeafGrain WireSurvivorTombstones(Harness h, Dictionary<string, LwwValue<byte[]>> rows)

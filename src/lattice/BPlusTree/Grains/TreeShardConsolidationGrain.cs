@@ -1013,7 +1013,7 @@ internal sealed partial class TreeShardConsolidationGrain(
         // Lift the survivor's seal only now that its copy is authoritative.
         var survivor = await GetSurvivorAsync();
         await survivor.ReclaimSlotsAsync(slots, vsc);
-        await RestoreRowsWrittenAfterARangeDeleteAsync(comparison.OwnTombstones);
+        await RestoreRowsWrittenAfterARangeDeleteAsync(comparison.RefusedImports);
 
         // Apply this fold's slot diff inside a single registry call so
         // concurrent topology changes compose: ReassignSlotsAsync re-reads the
@@ -1073,10 +1073,20 @@ internal sealed partial class TreeShardConsolidationGrain(
     /// merge or after it. The tombstones were read inside the freeze: one that arrives later
     /// belongs to a delete no write on the donor can have followed. Idempotent.
     /// </para>
+    /// <para>
+    /// An atomic batch can commit on the survivor after the last copy, and its value, or its
+    /// delete, then stands where the tombstone was (issue #7071). Such a row is marked as a copy,
+    /// so the donor's newer row is simply imported again.
+    /// </para>
+    /// <para>
+    /// A swap that is repeated after its map change gives nothing back: the first one did, and
+    /// the survivor has taken writes of its own since, which can be stamped below a delete that
+    /// has reached the donor.
+    /// </para>
     /// </summary>
-    private async Task RestoreRowsWrittenAfterARangeDeleteAsync(Dictionary<string, HybridLogicalClock> tombstones)
+    private async Task RestoreRowsWrittenAfterARangeDeleteAsync(Dictionary<string, RefusedImport> refused)
     {
-        if (tombstones.Count == 0) return;
+        if (refused.Count == 0 || await HasMapChangedAsync()) return;
 
         var slots = DonorSlots;
         var vsc = VirtualShardCount;
@@ -1086,23 +1096,26 @@ internal sealed partial class TreeShardConsolidationGrain(
         {
             var donor = await GetDonorAsync();
             var survivor = await GetSurvivorAsync();
-            leavesVisited += await ForgetTombstonesOfACommittedSagaAsync(donor, survivor, tombstones);
+            leavesVisited += await ForgetRowsOfACommittedSagaAsync(donor, survivor, refused);
 
             var batchSize = Options.ConsolidationDrainBatchSize;
             if (batchSize <= 0) batchSize = LatticeOptions.DefaultConsolidationDrainBatchSize;
-            var batch = new Dictionary<string, LwwValue<byte[]>>(Math.Min(batchSize, tombstones.Count), StringComparer.Ordinal);
+            var overTombstones = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
+            var overCopies = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
             var restored = 0;
             leavesVisited += await WalkSlotRowsAsync(donor, slots, vsc, async page =>
             {
                 foreach (var (key, row) in page.Delta.Entries)
                 {
-                    if (row.IsTombstone || !tombstones.TryGetValue(key, out var deleted) || row.Timestamp <= deleted)
+                    if (row.IsTombstone || !refused.TryGetValue(key, out var held) || row.Timestamp <= held.Timestamp)
                         continue;
+                    var batch = held.IsCopy ? overCopies : overTombstones;
                     batch[key] = row with { IsMigrated = true };
-                    if (batch.Count >= batchSize) await FlushAsync();
+                    if (batch.Count >= batchSize) await FlushAsync(batch);
                 }
             });
-            await FlushAsync();
+            await FlushAsync(overTombstones);
+            await FlushAsync(overCopies);
 
             if (restored > 0)
             {
@@ -1111,12 +1124,12 @@ internal sealed partial class TreeShardConsolidationGrain(
                     state.State.OperationId, TreeId, restored, state.State.SurvivorShardIndex, state.State.DonorShardIndex);
             }
 
-            async Task FlushAsync()
+            async Task FlushAsync(Dictionary<string, LwwValue<byte[]>> batch)
             {
                 if (batch.Count == 0) return;
                 using (LatticeMaintenanceContext.BeginScope())
                 {
-                    await survivor.MergeManyAsync(batch, isCrossShardMigration: false);
+                    await survivor.MergeManyAsync(batch, isCrossShardMigration: batch == overCopies);
                 }
 
                 restored += batch.Count;
@@ -1130,23 +1143,30 @@ internal sealed partial class TreeShardConsolidationGrain(
         }
     }
 
+    /// <summary>Whether the map no longer gives the folding slots to the donor.</summary>
+    private async Task<bool> HasMapChangedAsync()
+    {
+        var map = await grainFactory.GetLatticeRegistry().GetShardMapAsync(TreeId);
+        return map is not null && Array.Exists(DonorSlots, slot => map.Slots[slot] != state.State.DonorShardIndex);
+    }
+
     /// <summary>
-    /// Takes out of <paramref name="tombstones"/> each key a committed saga deleted on the
+    /// Takes out of <paramref name="refused"/> each key a committed saga wrote or deleted on the
     /// survivor while its terminal has not reached the donor yet, and returns the number of
     /// leaves visited. The donor's row for such a key is the value from before the saga, and its
     /// stamp says nothing: the terminal was stamped by the survivor's clock. A prepare the
     /// survivor still holds has had no terminal there, and one the donor's row supersedes no
     /// longer decides the key.
     /// </summary>
-    private async Task<int> ForgetTombstonesOfACommittedSagaAsync(
-        IShardRootGrain donor, IShardRootGrain survivor, Dictionary<string, HybridLogicalClock> tombstones)
+    private async Task<int> ForgetRowsOfACommittedSagaAsync(
+        IShardRootGrain donor, IShardRootGrain survivor, Dictionary<string, RefusedImport> refused)
     {
         var slots = DonorSlots;
         var vsc = VirtualShardCount;
         var undelivered = new HashSet<(string Key, Guid Saga)>();
         var visited = await WalkPreparesAsync(donor, slots, vsc, prepare =>
         {
-            if (!prepare.SupersededByRow && tombstones.ContainsKey(prepare.Key))
+            if (!prepare.SupersededByRow && refused.ContainsKey(prepare.Key))
                 undelivered.Add((prepare.Key, prepare.TransactionId));
         });
         if (undelivered.Count == 0) return visited;
@@ -1159,7 +1179,7 @@ internal sealed partial class TreeShardConsolidationGrain(
             grainFactory, await GetPhysicalTreeIdAsync(), [.. undelivered.Select(static entry => entry.Saga).Distinct()]);
         foreach (var (key, saga) in undelivered)
         {
-            if (outcomes.GetValueOrDefault(saga) == TxStatus.Committed) tombstones.Remove(key);
+            if (outcomes.GetValueOrDefault(saga) == TxStatus.Committed) refused.Remove(key);
         }
 
         return visited;
