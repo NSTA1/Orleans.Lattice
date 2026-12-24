@@ -26,7 +26,7 @@ internal sealed partial class OracleWorkload
     }
 
     /// <summary>
-    /// Increases counters, deletes a range of them and increases them again. Every increase has a replica of
+    /// Increases counters, deletes them, by range or one by one, and increases them again. Every increase has a replica of
     /// its own, so what it adds does not depend on what was read before, and an amount that a delete removed
     /// and that comes back is seen.
     /// </summary>
@@ -70,6 +70,15 @@ internal sealed partial class OracleWorkload
             }
 
             foreach (var key in usable) watch.Touch(tree, key);
+            if (round % 3 == 1)
+            {
+                // One by one: a single delete goes only to the shard that owns the key, a range delete to every shard.
+                await Task.WhenAll(usable.Select(async key => Book(key, OracleModel.Absent, await TryAsync("count-delete", () => lattice.DeleteAsync(key)).ConfigureAwait(false)))).ConfigureAwait(false);
+                await Task.WhenAll(usable.Where(key => !model.IsRetired(key)).ToArray().Select(AddAsync)).ConfigureAwait(false);
+                await PauseAsync(stop).ConfigureAwait(false);
+                continue;
+            }
+
             var deleting = TryAsync("count-delete", () => lattice.DeleteRangeAsync(Key(from), Key(from + CountersPerWindow)));
             if (round % 3 == 2)
             {

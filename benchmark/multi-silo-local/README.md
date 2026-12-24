@@ -269,7 +269,8 @@ while `-RefillWriters` (2) writers range-delete windows of its keys and write th
 silo is then always replaced while keys are moving between shards.
 
 `-RacingWriters` (1) adds writes that meet a range delete, on both trees. One writer increases
-counters, range-deletes them and increases them again, some while the delete still runs. Another
+counters, deletes them by range or one by one, and increases them again, some while a range delete
+still runs. Another
 writes keys with a batch or an atomic batch, also one across both trees, while a range delete runs
 over them. Of a write and a delete at the same time either may win; the first read says which, and
 that must not change any more. v10.6.0 can go wrong there for good (#7006, #7021, #7022).
