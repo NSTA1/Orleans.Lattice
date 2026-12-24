@@ -1,0 +1,11 @@
+# Pairs with NothingIsLost.
+MODULE: NewLeafForgetsTheLimit
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the new leaf takes every row it got for one under which there may be a delete it does not know
+
+--- FIND
+LimitOfNewLeaf == unsure
+--- REPLACE
+LimitOfNewLeaf == row.ts
+--- END
