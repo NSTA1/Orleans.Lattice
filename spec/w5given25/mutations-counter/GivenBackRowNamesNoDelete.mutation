@@ -1,0 +1,15 @@
+# Pairs with OpeningBringsNothingBack.
+MODULE: GivenBackRowNamesNoDelete
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: what a merge gives back does not name the delete it is put on
+PERTURBS: ChangeMap
+BOUNDS: MaxCalls = 4, MaxCopies = 1, MaxOpens = 0, MaxSnapshots = 1, Ranges = 1, OnlyMerges = TRUE
+
+--- FIND
+                 on |-> IF Live(r) THEN met.below ELSE 0,
+
+--- REPLACE
+                 on |-> 0,
+
+--- END
