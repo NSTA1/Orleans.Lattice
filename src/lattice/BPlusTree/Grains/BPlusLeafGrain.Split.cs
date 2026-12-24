@@ -1656,6 +1656,10 @@ internal sealed partial class BPlusLeafGrain
         // being persisted, in which a key existed on both leaves - so batching
         // changes how many such windows occur, not what state they leave
         // behind.
+        // Only the rows of the leaf's own range (issue #7040): the new sibling's range ends where
+        // this one's did, and nothing would drop a row above it there.
+        await DropRowsAboveRangeAsync();
+        var transferEnd = oldNextId is not null ? donorPreSplitHigh : null;
         var transferOptions = await GetOptionsAsync();
         var batchBoundaries = Cache.GetTransferBatchBoundariesWithoutHydrating(
             splitKey, transferOptions.LeafHydrationResidentBytes);
@@ -1663,9 +1667,9 @@ internal sealed partial class BPlusLeafGrain
         var batchStart = splitKey;
         for (var boundary = 0; boundary <= batchBoundaries.Count; boundary++)
         {
-            var batchEndExclusive = boundary < batchBoundaries.Count
-                ? batchBoundaries[boundary]
-                : null;
+            var isLastBatch = boundary == batchBoundaries.Count
+                || (transferEnd is not null && string.CompareOrdinal(batchBoundaries[boundary], transferEnd) >= 0);
+            var batchEndExclusive = isLastBatch ? transferEnd : batchBoundaries[boundary];
 
             // Materialised into a dictionary before any mutation: EnumerateRange
             // hands back a live view over the backing dictionary, and RemoveEntry
@@ -1744,12 +1748,12 @@ internal sealed partial class BPlusLeafGrain
                 BumpLocalRevision();
             }
 
-            if (batchEndExclusive is null)
+            if (isLastBatch)
             {
                 break;
             }
 
-            batchStart = batchEndExclusive;
+            batchStart = batchEndExclusive!;
         }
 
         // Per-partition projection-checkpoint hints on the sibling, applied
@@ -1778,7 +1782,7 @@ internal sealed partial class BPlusLeafGrain
         while (true)
         {
             Dictionary<string, LwwValue<byte[]>>? stragglers = null;
-            foreach (var (key, lww) in Cache.EnumerateRange(splitKey, null))
+            foreach (var (key, lww) in Cache.EnumerateRange(splitKey, transferEnd))
             {
                 (stragglers ??= new Dictionary<string, LwwValue<byte[]>>())[key] = lww;
             }

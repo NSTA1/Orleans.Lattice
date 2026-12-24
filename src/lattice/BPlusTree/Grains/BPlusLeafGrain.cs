@@ -5044,6 +5044,7 @@ internal sealed partial class BPlusLeafGrain(
     internal async Task<List<LwwEntry>> GetLiveRawEntriesAsync()
     {
         await AwaitReplayBarrierAsync();
+        await TryDropRowsAboveRangeAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;

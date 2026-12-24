@@ -1238,7 +1238,7 @@ internal sealed partial class TreeSnapshotGrain(
             // The entries and the leaf's chain link come back from one leaf
             // turn, so advancing past the leaf costs no further grain call.
             var page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
-            var liveRaw = page.Entries;
+            var liveRaw = await KeepRowsInRangeAsync(page, sourceShard);
             if (sourceMap is null)
             {
                 entries.AddRange(liveRaw);
@@ -1294,6 +1294,33 @@ internal sealed partial class TreeSnapshotGrain(
         }
 
         return (walk.Completed, walk.ResumeFromInclusive);
+    }
+
+    /// <summary>
+    /// The rows of <paramref name="page"/> without those at or above the leaf's upper bound, when
+    /// the chain names the leaf that owns them (issue #7040). They are old copies of rows a
+    /// division moved away, and a delete of theirs is not on the page. An unfinished bulk append
+    /// leaves rows there on purpose, so the shard is asked before any is left out. A current
+    /// leaf drops them itself before it answers; one on an older silo does not.
+    /// </summary>
+    private async Task<List<LwwEntry>> KeepRowsInRangeAsync(LeafLiveRawEntriesPage page, IShardRootGrain sourceShard)
+    {
+        if (page.KeyRange.HighKeyExclusive is not { } high || page.NextSibling is null)
+            return page.Entries;
+
+        var above = 0;
+        foreach (var entry in page.Entries)
+        {
+            if (string.CompareOrdinal(entry.Key, high) >= 0) above++;
+        }
+
+        if (above == 0 || (await sourceShard.GetSamplingStatusAsync()).HasPendingBulkOperation)
+            return page.Entries;
+
+        Logger.LogInformation(
+            "Snapshot of tree {TreeId}: left out {Count} rows of a leaf that lie at or above its upper bound '{High}' (issue #7040).",
+            SourceTreeId, above, high);
+        return page.Entries.FindAll(entry => string.CompareOrdinal(entry.Key, high) < 0);
     }
 
     /// <summary>

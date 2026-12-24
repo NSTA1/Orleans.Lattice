@@ -742,6 +742,10 @@ internal sealed partial class BPlusLeafGrain
                     || string.CompareOrdinal(absorbHighKeyExclusive, prevHigh) > 0);
             if (widens && HasWidenBlockingState()) return LeafUnlinkOutcome.DeclinedWidenSealed;
 
+            // Issue #7040: a row above the old bound would be readable under the new one. The
+            // successor owned its key and holds no live row, so whatever is left here is old.
+            if (widens && !await DropRowsAboveRangeAsync()) return LeafUnlinkOutcome.DeclinedReclaimPending;
+
             var prevNext = state.State.NextSibling;
             var prevSplitKey = state.State.SplitKey;
             var prevSplitSiblingId = state.State.SplitSiblingId;
