@@ -1,0 +1,11 @@
+# Pairs with NothingIsLost. The fault of #7080.
+MODULE: LargerBytesWin
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: at the same stamp the row that was read first stays, as it does when its bytes are larger
+
+--- FIND
+SameStamp(r, v) == v
+--- REPLACE
+SameStamp(r, v) == r
+--- END
