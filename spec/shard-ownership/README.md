@@ -76,7 +76,7 @@ no copy and no opening may bring a deleted amount back (see
 | [`RefinementRangeDelete.md`](RefinementRangeDelete.md) | Its refinement note. |
 | [`ShardOwnershipCounter.tla`](ShardOwnershipCounter.tla) | Counter: one counter that a split or a merge moves, and a merge may bring back, with increases, deletes of the key and range deletes, repeated copies, and what a leaf holds after an opening from any snapshot or from the whole log. |
 | [`ShardOwnershipCounter.cfg`](ShardOwnershipCounter.cfg) | Its TLC model. |
-| [`ShardOwnershipCounter.Lagging.cfg`](ShardOwnershipCounter.Lagging.cfg) | A variant: clocks lag, so a new stamp is one step above the newest. |
+| [`ShardOwnershipCounter.Overlap.cfg`](ShardOwnershipCounter.Overlap.cfg) | A variant: other steps run while an increase is being logged. |
 | [`ShardOwnershipCounter.GivenUp.cfg`](ShardOwnershipCounter.GivenUp.cfg) | A variant: four calls, and a copy pass that is given up, so that its copy arrives at any time. |
 | [`ShardOwnershipCounter.Snapshot.cfg`](ShardOwnershipCounter.Snapshot.cfg) | A variant: four calls, and a stored snapshot that gets old. |
 | [`ShardOwnershipCounter.Range.cfg`](ShardOwnershipCounter.Range.cfg), [`ShardOwnershipCounter.RangeLagging.cfg`](ShardOwnershipCounter.RangeLagging.cfg) | Variants: with a range delete, and with clocks that lag as well. |
@@ -396,9 +396,9 @@ which made the key, with room for one more whose stamp sorts just below the dele
 counter, two shards, three calls, one opening that goes on and three copies, or four for
 the way there and back. With a range delete, a pass that is given up or a snapshot that gets
 old, it has four calls, two copy passes and no opening that goes on. A run with both a given-up
-pass and an old snapshot was made once, in CI: 1,179,003 distinct states, clean. Two larger ones
-reached the time limit without a violation and prove nothing: all three together, and other steps
-while an increase is being logged (`Overlap`).
+pass and an old snapshot was made once, in CI: 1,179,003 distinct states, clean. A larger one, with
+a range delete as well, reached the time limit without a violation and proves nothing. Where other
+steps run while an increase is being logged (`Overlap`), it has three calls and two copy passes.
 
 ## Defects this area found
 
@@ -469,7 +469,7 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config Shard
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.ThreeMoves.cfg ShardOwnershipAdmission.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.WithoutStamps.cfg ShardOwnershipAdmission.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.cfg ShardOwnershipCounter.tla
-java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Lagging.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Overlap.cfg ShardOwnershipCounter.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.GivenUp.cfg ShardOwnershipCounter.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Snapshot.cfg ShardOwnershipCounter.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Range.cfg ShardOwnershipCounter.tla

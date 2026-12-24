@@ -13,8 +13,8 @@
     "distinctStates": 81913
   },
   "variants": {
-    "Lagging": {
-      "distinctStates": 81913
+    "Overlap": {
+      "distinctStates": 1329525
     },
     "GivenUp": {
       "distinctStates": 98757

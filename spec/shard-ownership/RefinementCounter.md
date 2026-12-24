@@ -125,7 +125,8 @@ whole log.
   No production symbol: the gap bounds the checked instance.
 - **The clocks.** Each shard has its own, and it is never behind what has landed there. Two kinds
   are checked: one where a new stamp is well above the newest, and one that lags, where it can be
-  exactly one step above. A change that arrives after a range delete and has a stamp from before
+  exactly one step above. That only matters beside a range delete: without one, both give the same
+  states. A change that arrives after a range delete and has a stamp from before
   it is not modelled. The leaf that has applied the delete gives its own changes a higher stamp
   (`BPlusLeafGrain.AboveDeletes`), but a copy from the old shard keeps its stamp. The open leaf
   shows it, and an opening applies the delete by stamp and removes it (#7057).
@@ -141,9 +142,10 @@ whole log.
   range delete that a third shard logged also removes a copied counter that has not been
   changed here since (`BPlusLeafGrain.IsOutOfReach`). The model has no third shard.
   Production symbols: `BPlusLeafGrain.IsOutOfReach`.
-- **Increases that overlap.** In every checked configuration one increase ends before the next
-  step of another call begins. The module can let them overlap (`Overlap`), but that run did not
-  end within the time limit.
+- **Increases that overlap.** One configuration (`Overlap`) lets other steps run while an increase
+  is being logged, with three calls and two copy passes. In all others an increase ends before the
+  next step of another call begins, so range deletes, snapshots and a pass that was given up are
+  not checked beside such an increase.
   No production symbol: the gap bounds the checked instance.
 - **Copies that change places in the log.** The model decides what to do with a copy and logs it
   in one step. In production two copies can be decided in one order and logged in the other. If
