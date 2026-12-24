@@ -5508,9 +5508,11 @@ internal sealed partial class BPlusLeafGrain(
                 {
                     // A change may have landed while the copy was being logged (issue #7038). It is
                     // not in the joined value, so the copy is joined with what the row holds now. A
-                    // delete still being logged has to stay above the row, and then removes both.
+                    // delete still being logged has to stay above the row, and then removes both. One
+                    // that has landed since removed the copy too, whatever came after it.
                     var (key, value) = accepted[i];
                     if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp != joinedWith![i]
+                        && !IsBelowDeleteUnder(key, value.Timestamp)
                         && DeleteBeingLoggedOver(key) is null
                         && Cache.TryGetRow(key, out row)
                         && TryJoinMigratedCrdtRow(key, row, value, out var again, out var againAs))

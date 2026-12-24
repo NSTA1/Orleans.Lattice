@@ -71,6 +71,10 @@ internal sealed partial class BPlusLeafGrain
             NoteDeleteUnder(key, replaced.Timestamp with { Counter = replaced.Timestamp.Counter + 1 });
     }
 
+    /// <summary>Whether the CRDT row of <paramref name="key"/> lives on a delete that is newer than <paramref name="stamp"/>.</summary>
+    private bool IsBelowDeleteUnder(string key, HybridLogicalClock stamp) =>
+        _deletesUnderRows?.TryGetValue(key, out var delete) == true && stamp < delete;
+
     private void NoteDeleteUnder(string key, HybridLogicalClock delete)
     {
         if (_deletesUnderRows?.TryGetValue(key, out var held) == true && held >= delete)
