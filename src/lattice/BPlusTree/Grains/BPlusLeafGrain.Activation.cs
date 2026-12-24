@@ -3271,8 +3271,10 @@ internal sealed partial class BPlusLeafGrain
 
             // #6913: storage the drive would touch is shedding, so it yields as it does to
             // queued replays (#5851, BH3), before the cut or the replay takes a permit or
-            // reads; the finally re-arms an owed catch-up (N1).
-            if (!TryAdmitCoverageLagDrive(partitionCount, arm, out shedding))
+            // reads; the finally re-arms an owed catch-up (N1). Not where the leaf may lack an
+            // acknowledged write (#6979): it would answer without it for as long as it yields.
+            if (!string.Equals(arm, OwedReadArm, StringComparison.Ordinal)
+                && !TryAdmitCoverageLagDrive(partitionCount, arm, out shedding))
             {
                 YieldCoverageLagDriveToShedding(arm);
                 await LinkDivisionDespiteSheddingAsync();

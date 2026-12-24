@@ -66,7 +66,7 @@ may happen, each a stop of the leaf or an append that is given up.
 | `TakeCut` | It takes the readable end and the highest stored offset in one step. | `BPlusLeafGrain.ProbeReplayHeadAsync`, answered by `WalShardGrain.GetSplitCutAsync`. | Yes: `BPlusLeafGrainTests.Opening_leaf_holds_what_is_stored_above_an_open_append_and_does_not_count_it_as_read`. |
 | `ReplayBelowGap` | It replays to the readable end. | `BPlusLeafGrain.ReplayPartitionAsync`. | Yes: `BPlusLeafGrainTests.Opening_leaf_holds_what_is_stored_above_an_open_append_and_does_not_count_it_as_read`. |
 | `ReadPastGap` | It applies its settled records up to the highest stored offset, without the appends that are unsettled now. Its read position stays. | `BPlusLeafGrain.ReplaySettledAboveGapAsync` over `WalShardGrain.ReadSettledAsync`. | Yes: `BPlusLeafGrainTests.Opening_leaf_holds_what_is_stored_above_an_open_append_and_does_not_count_it_as_read` and `WalShardGrainTests.ReadSettledAsync_returns_every_acknowledged_record_and_none_of_an_open_append`. |
-| `Drive` | An open leaf reads on to the readable end, over a stretch it may have read already. | A drive through `BPlusLeafGrain.ReplayPartitionAsync`, started by `BPlusLeafGrain.TryDriveReadOwedAboveGapAsync` where nothing else would start one. | Yes: `BPlusLeafGrainTests.Timer_reads_an_append_that_landed_after_the_leaf_opened_where_the_leaf_has_no_row_and_no_checkpoint`. |
+| `Drive` | An open leaf reads on to the readable end, over a stretch it may have read already. | A drive through `BPlusLeafGrain.ReplayPartitionAsync`, started by `BPlusLeafGrain.TryDriveReadOwedAboveGapAsync` where nothing else would start one. | Yes: `BPlusLeafGrainTests.Timer_reads_an_append_that_landed_after_the_leaf_opened_where_the_leaf_has_no_row_and_no_checkpoint` and `BPlusLeafGrainTests.Timer_reads_an_append_that_landed_after_the_leaf_opened_also_while_the_storage_sheds_load`. |
 | `PersistCheckpoint` | The leaf stores its read position. | The write of the leaf's row, `BPlusLeafGrain.PersistAsync`. | Yes: `BPlusLeafGrainTests.Opening_leaf_holds_what_is_stored_above_an_open_append_and_does_not_count_it_as_read`. |
 | `Capture` | The leaf stores a snapshot that claims its read position. It may hold records above it. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.Acknowledged_records_survive_what_a_leaf_does_while_an_earlier_append_is_in_flight`. |
 | `Divide` | The leaf divides. The sibling takes its rows and starts to read at its position. | `BPlusLeafGrain.SplitAsync`. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.Acknowledged_records_survive_what_a_leaf_does_while_an_earlier_append_is_in_flight`. |
@@ -116,6 +116,7 @@ may happen, each a stop of the leaf or an append that is given up.
 - **What starts a drive.** The model's drive is fair. In production a timer starts it, and
   none runs if `LatticeOptions.LeafSnapshotMaxCoverageLagSeconds` is 0. A record that lands
   after the leaf has opened is then applied by the next drive or restart, whatever starts it.
+  Load shedding defers the timer's other drives, not this one.
   Production symbols: `BPlusLeafGrain.TryDriveReadOwedAboveGapAsync`,
   `LatticeOptions.LeafSnapshotMaxCoverageLagSeconds`.
 - **An older silo.** A log shard or replay coordinator of an earlier build does not give the

@@ -237,7 +237,7 @@ internal sealed partial class BPlusLeafGrain
             if (head - 1 > GetCurrentCheckpointForPartition(p))
             {
                 ObserveDriverDecline(LatticeMetrics.DriverDeclineRecheckCheckpointStalled);
-                await DispatchTimerDriveAsync(Math.Max(1, options.WalPartitions), StalledDriveArm, cutFirst: true);
+                await DispatchTimerDriveAsync(Math.Max(1, options.WalPartitions), OwedReadArm, cutFirst: true);
                 return true;
             }
         }

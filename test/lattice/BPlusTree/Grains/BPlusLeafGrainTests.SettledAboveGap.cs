@@ -70,6 +70,35 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// Load shedding, which one slow or failed append starts, defers the timer's other reads. It
+    /// must not defer this one: until then the leaf answers without an acknowledged write.
+    /// </summary>
+    [Test]
+    public async Task Timer_reads_an_append_that_landed_after_the_leaf_opened_also_while_the_storage_sheds_load()
+    {
+        var key = DeferredWorkKey(0);
+        var leaf = new DeferredWorkLeaf();
+        var log = leaf.Wal[0];
+        log.HoldOpen(0);
+        log.GrowTo(0);
+        await leaf.ActivateAsync();
+        var shedding = new SheddingGate();
+        leaf.Grain.UseEstateLoadSheddingForTest(shedding);
+        log.Land(0, BuildCommittedSet(key, DeferredWorkValue("late")));
+
+        await leaf.Grain.OnCoverageLagTimerFireAsync(CancellationToken.None);
+
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("late")));
+        Assert.That(shedding.Asks, Is.Empty);
+
+        log.GrowTo(1, _ => BuildCommittedSet(key, DeferredWorkValue("later"), hlcPhysical: 900));
+        await leaf.Grain.DispatchTimerDriveAsync(leaf.Wal.Length, BPlusLeafGrain.StalledDriveArm, cutFirst: true);
+
+        Assert.That(shedding.Asks, Has.Count.EqualTo(1), "a leaf that owes no such read asks");
+        Assert.That(leaf.Grain.GetCurrentCheckpointForPartition(0), Is.Zero, "and waits");
+    }
+
+    /// <summary>
     /// The append is stored after the leaf has opened, and is the only record the leaf owns in
     /// that partition. Its caller may still be told that it succeeded, so the timer reads it.
     /// </summary>
