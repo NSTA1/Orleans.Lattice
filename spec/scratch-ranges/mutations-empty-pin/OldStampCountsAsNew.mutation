@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsKept.
+MODULE: OldStampCountsAsNew
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: a write that brings an old stamp is taken for one with a new stamp
+PERTURBS: Stamp
+
+--- FIND
+ts |-> t, old |-> TRUE]]
+--- REPLACE
+ts |-> t, old |-> FALSE]]
+--- END

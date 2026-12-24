@@ -1,0 +1,12 @@
+# Pairs with OpenLeafShowsIt.
+MODULE: LandReplacesTheRows
+TARGET: OpenLeafShowsIt
+CLASS: Invariant
+SUMMARY: a write that lands drops the rows before it
+PERTURBS: Land
+
+--- FIND
+rows' = rows \cup {w}
+--- REPLACE
+rows' = {w}
+--- END

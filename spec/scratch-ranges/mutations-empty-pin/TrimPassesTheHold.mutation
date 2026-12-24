@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsKept.
+MODULE: TrimPassesTheHold
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: the trim does not look at the hold
+PERTURBS: Trim
+
+--- FIND
+ELSE ~pin.held /\ write
+--- REPLACE
+ELSE write
+--- END

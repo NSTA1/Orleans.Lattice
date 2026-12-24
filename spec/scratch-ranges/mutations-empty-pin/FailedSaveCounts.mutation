@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsKept.
+MODULE: FailedSaveCounts
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: a snapshot that was not stored moves the pin
+PERTURBS: SaveEnds
+
+--- FIND
+pin' = IF stored /\ saving.upTo > pin.upTo
+--- REPLACE
+pin' = IF saving.upTo > pin.upTo
+--- END
