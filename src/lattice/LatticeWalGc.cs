@@ -729,8 +729,12 @@ public sealed class LatticeWalGc(
         // retaining q's head on its account retains WAL no consumer needs.
         //
         // Unattributable pins fail closed - see ApplyDurableMaterialiserFloorAsync.
+        //
+        // The minimum is also capped per partition at the pins of the open leaves
+        // that hold nothing durable there (issue #7051). An open leaf reports its
+        // clock before the snapshot that holds its latest writes is stored.
         HybridLogicalClock? PartitionCursor(int partition) =>
-            floorResult.IsPartitionHeldByBlockPin(partition) ? null : floorResult.Floor;
+            floorResult.IsPartitionHeldByBlockPin(partition) ? null : floorResult.CursorFor(partition);
 
         // The retention ceiling a given WAL partition trims against: none where a
         // block pin, or any leaf pin the durable offset floor does not cover,
@@ -789,7 +793,7 @@ public sealed class LatticeWalGc(
             => PartitionOffsetFloor(partition) is { } floor
                 && floorResult.UncoveredCursorComputed
                 && !floorResult.IsPartitionHeldByBlockPin(partition)
-                    ? new WalGcOffsetAdmission(floor, floorResult.UncoveredCursor)
+                    ? new WalGcOffsetAdmission(floor, floorResult.CapAtOpenLeafPins(partition, floorResult.UncoveredCursor))
                     : null;
 
         var anyPartitionHasCursorPredicate = false;
@@ -1453,6 +1457,7 @@ public sealed class LatticeWalGc(
         bool[]? blockedPartitions = null;
         bool[]? zeroPinPartitions = null;
         HybridLogicalClock?[]? uncoveredPinFloors = null;
+        HybridLogicalClock?[]? openLeafPinFloors = null;
         var blockedCount = 0;
         string? blockingConsumerId = null;
         List<string>? blockingConsumerIds = null;
@@ -1489,18 +1494,7 @@ public sealed class LatticeWalGc(
             if (pin > HybridLogicalClock.Zero
                 && (coveredConsumerIds is null || !coveredConsumerIds.Contains(consumerId)))
             {
-                uncoveredPinFloors ??= new HybridLogicalClock?[Math.Max(1, partitions)];
-                if (TryResolvePinPartition(consumerId, partitions) is { } uncoveredPartition)
-                {
-                    LowerUncoveredPinFloor(uncoveredPinFloors, uncoveredPartition, pin);
-                }
-                else
-                {
-                    for (var p = 0; p < uncoveredPinFloors.Length; p++)
-                    {
-                        LowerUncoveredPinFloor(uncoveredPinFloors, p, pin);
-                    }
-                }
+                LowerUncoveredPinFloor(ref uncoveredPinFloors, consumerId, partitions, pin);
             }
 
             // A standing block pin holds its partition against every admitting arm,
@@ -1532,6 +1526,16 @@ public sealed class LatticeWalGc(
             // below it.
             if (present.Contains(consumerId) && !held)
             {
+                // Except where the pin says that the leaf holds nothing durable
+                // in the partition (issue #7051). The registry cursor is what the
+                // leaf has applied, and it reports that before it stores the
+                // snapshot. What it wrote above the pin is in the log only, and a
+                // crash before that snapshot would lose it.
+                if (pin > HybridLogicalClock.Zero && abstainedConsumerIds?.Contains(consumerId) == true)
+                {
+                    LowerUncoveredPinFloor(ref openLeafPinFloors, consumerId, partitions, pin);
+                }
+
                 continue;
             }
 
@@ -1739,7 +1743,7 @@ public sealed class LatticeWalGc(
         WalGcBlockedConsumerCensus.Record(treeName, blockingPopulation);
         if (populationGap is { } gap)
         {
-            return gap with { ZeroPinPartitions = zeroPinPartitions, UncoveredPinFloors = uncoveredPinFloors };
+            return gap with { ZeroPinPartitions = zeroPinPartitions, UncoveredPinFloors = uncoveredPinFloors, OpenLeafPinFloors = openLeafPinFloors };
         }
         if (blockedCount >= partitions
             && reportablePins >= MaxReportedBlockingConsumers)
@@ -1748,7 +1752,8 @@ public sealed class LatticeWalGc(
             return new DurableMaterialiserFloor(
                 null, blockedPartitions, true, blockingConsumerId, blockingConsumerIds, null, false,
                 ZeroPinPartitions: zeroPinPartitions,
-                UncoveredPinFloors: uncoveredPinFloors);
+                UncoveredPinFloors: uncoveredPinFloors,
+                OpenLeafPinFloors: openLeafPinFloors);
         }
         return new DurableMaterialiserFloor(
             floor,
@@ -1759,7 +1764,8 @@ public sealed class LatticeWalGc(
             uncovered,
             true,
             ZeroPinPartitions: zeroPinPartitions,
-            UncoveredPinFloors: uncoveredPinFloors);
+            UncoveredPinFloors: uncoveredPinFloors,
+            OpenLeafPinFloors: openLeafPinFloors);
     }
 
     /// <summary>
@@ -1849,14 +1855,21 @@ public sealed class LatticeWalGc(
     }
 
     /// <summary>
-    /// Lowers <paramref name="floors"/>[<paramref name="partition"/>] to <paramref name="pin"/>
-    /// when it is unset or higher (issue #4622).
+    /// Lowers <paramref name="floors"/> to <paramref name="pin"/> in the partition
+    /// <paramref name="consumerId"/> names, or in every partition when it names none
+    /// (issue #4622).
     /// </summary>
-    private static void LowerUncoveredPinFloor(HybridLogicalClock?[] floors, int partition, HybridLogicalClock pin)
+    private static void LowerUncoveredPinFloor(
+        ref HybridLogicalClock?[]? floors, string consumerId, int partitions, HybridLogicalClock pin)
     {
-        if ((uint)partition < (uint)floors.Length && (floors[partition] is not { } current || pin < current))
+        floors ??= new HybridLogicalClock?[Math.Max(1, partitions)];
+        var named = TryResolvePinPartition(consumerId, partitions);
+        for (var p = named ?? 0; p <= (named ?? floors.Length - 1); p++)
         {
-            floors[partition] = pin;
+            if (floors[p] is not { } current || pin < current)
+            {
+                floors[p] = pin;
+            }
         }
     }
 
@@ -1984,6 +1997,10 @@ public sealed class LatticeWalGc(
     /// Diagnostic only; it names the plane in the skipped-pass log.
     /// </param>
     /// <param name="UncoveredPinFloors">The lowest uncovered durable pin timestamp in each partition.</param>
+    /// <param name="OpenLeafPinFloors">
+    /// In each partition, the lowest pin timestamp of the open leaves whose pin says that they hold
+    /// nothing durable there (issue #7051).
+    /// </param>
     /// <param name="ZeroPinPartitions">The partitions with durable pins that have not advanced beyond zero.</param>
     private readonly record struct DurableMaterialiserFloor(
         HybridLogicalClock? Floor,
@@ -1996,7 +2013,8 @@ public sealed class LatticeWalGc(
         bool CensusUnavailable = false,
         bool PinCensusUnreadable = false,
         bool[]? ZeroPinPartitions = null,
-        HybridLogicalClock?[]? UncoveredPinFloors = null)
+        HybridLogicalClock?[]? UncoveredPinFloors = null,
+        HybridLogicalClock?[]? OpenLeafPinFloors = null)
     {
         /// <summary>
         /// The fail-closed floor for a pass on which the durable pin census
@@ -2071,6 +2089,25 @@ public sealed class LatticeWalGc(
                     ? cap
                     : ceiling;
         }
+
+        /// <summary>
+        /// The tree-wide floor, capped by <see cref="CapAtOpenLeafPins"/>. It stays
+        /// <see langword="null"/> without a floor: a cap never grants a trim.
+        /// </summary>
+        public HybridLogicalClock? CursorFor(int partition)
+            => Floor is null ? null : CapAtOpenLeafPins(partition, Floor);
+
+        /// <summary>
+        /// <paramref name="cursor"/>, or the lowest <see cref="OpenLeafPinFloors"/> frontier in
+        /// <paramref name="partition"/> where that is lower or there is no cursor.
+        /// </summary>
+        public HybridLogicalClock? CapAtOpenLeafPins(int partition, HybridLogicalClock? cursor)
+            => OpenLeafPinFloors is { } floors
+                && (uint)partition < (uint)floors.Length
+                && floors[partition] is { } cap
+                && (cursor is not { } c || cap < c)
+                    ? cap
+                    : cursor;
 
         /// <summary>
         /// Whether the retention ceiling of <paramref name="partition"/> is held below

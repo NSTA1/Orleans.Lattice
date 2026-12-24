@@ -330,7 +330,8 @@ write per write - and because a too-low durable pin only ever retains
 pass the GC consults the durable pins and lowers its HLC trim floor for any
 materialiser consumer that is **missing** from the in-memory registry
 (a consumer that is present has a fresher in-memory cursor already
-folded into that floor; one
+folded into that floor, except in a partition where its pin says that it holds
+nothing durable, see [below](#an-open-leaf-with-unsaved-writes); one
 registered only with a `Zero` block-pin-only cursor contributed nothing
 to it, so it is treated as missing). The checkpoint offsets the pins
 record are used for every leaf, present or not: they form the durable
@@ -344,6 +345,17 @@ shape most exposed to this hazard, `AddAzureTableWalStorage` and
 `AddFileWalStorage` automatically wire the cursor registry and WAL GC
 seams (both idempotent) so durable storage never ships without the
 durable floor.
+
+#### An open leaf with unsaved writes
+
+A leaf reports its clock before it saves the snapshot that holds its latest writes.
+If it held nothing in a partition until then, its pin there has a frontier and the
+offset `-1`, and the records of its first writes in that partition are their only
+durable copy until the save succeeds. The GC therefore trims the partition no further
+than that frontier, however far the leaf's in-memory cursor is (issue #7051). A leaf
+that still holds nothing there moves its frontier on with every report, so it does not
+keep the log. While the snapshot saves of a leaf that does hold something fail, the
+partition's log grows.
 
 Two cold-path **retention barriers** turn the durable pin from a
 best-effort mirror into an authoritative trim floor, so a write-once
