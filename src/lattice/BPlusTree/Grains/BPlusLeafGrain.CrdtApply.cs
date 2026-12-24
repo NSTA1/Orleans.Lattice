@@ -301,7 +301,8 @@ internal sealed partial class BPlusLeafGrain
                 nameof(mode));
         }
 
-        var treeId = LogicalTreeId(RequireBoundTreeId(key, mode, "the typed CRDT delta apply"));
+        var boundTreeId = RequireBoundTreeId(key, mode, "the typed CRDT delta apply");
+        var treeId = LogicalTreeId(boundTreeId);
         WalRecord? crdtRecord = null;
         long crdtOffset = -1;
         var registry = ResolveCrdtShapeRegistry();
@@ -448,7 +449,7 @@ internal sealed partial class BPlusLeafGrain
             if (writer is not null)
             {
                 var record = WalRecordBuilder.ForCrdtDelta(
-                    treeId,
+                    boundTreeId,
                     state.State.ShardIndex ?? 0,
                     key,
                     mode,
@@ -510,7 +511,7 @@ internal sealed partial class BPlusLeafGrain
             if (writer is not null)
             {
                 var record = WalRecordBuilder.ForCrdtDelta(
-                    treeId,
+                    boundTreeId,
                     state.State.ShardIndex ?? 0,
                     key,
                     mode,
