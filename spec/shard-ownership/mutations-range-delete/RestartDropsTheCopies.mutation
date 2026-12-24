@@ -6,7 +6,7 @@ SUMMARY: a restarted survivor drops the rows it was given
 PERTURBS: SurvivorRestarts
 
 --- FIND
-![2] = IF phase[1] \in {"none", "shadow"} THEN None ELSE @]
+LET forgets == phase[1] \in {"none", "shadow"}
 --- REPLACE
-![2] = None]
+LET forgets == TRUE
 --- END

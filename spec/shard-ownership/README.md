@@ -69,8 +69,9 @@ no copy and no opening may bring a deleted amount back (see
 | [`ShardOwnershipReuse.manifest.json`](ShardOwnershipReuse.manifest.json) | Its manifest. |
 | [`mutations-reuse/`](mutations-reuse/) | Its mutation catalogue. |
 | [`RefinementReuse.md`](RefinementReuse.md) | Its refinement note. |
-| [`ShardOwnershipRangeDelete.tla`](ShardOwnershipRangeDelete.tla) | Range delete: one key whose slot a split or a fold moves and a split then moves on, with one range delete, client writes and deletes, compaction, a restart of the fold's survivor, leaves that read another shard's records, a write whose stamp sorts below a delete that came before it, and a fold that is given up. |
+| [`ShardOwnershipRangeDelete.tla`](ShardOwnershipRangeDelete.tla) | Range delete: one key whose slot a split or a fold moves and a split then moves on, with one range delete, client writes and deletes, compaction, a restart of the fold's survivor, leaves that read another shard's records, a write whose stamp sorts below a delete that came before it, an atomic batch of another cluster, and a fold that is given up. |
 | [`ShardOwnershipRangeDelete.cfg`](ShardOwnershipRangeDelete.cfg) | Its TLC model. |
+| [`ShardOwnershipRangeDelete.Batch.cfg`](ShardOwnershipRangeDelete.Batch.cfg) | A variant: one of the writes is an atomic batch that another cluster has sent. |
 | [`ShardOwnershipRangeDelete.manifest.json`](ShardOwnershipRangeDelete.manifest.json) | Its manifest. |
 | [`mutations-range-delete/`](mutations-range-delete/) | Its mutation catalogue. |
 | [`RefinementRangeDelete.md`](RefinementRangeDelete.md) | Its refinement note. |
@@ -337,9 +338,9 @@ them with their issues.
 | `MigrationCompletes` | liveness | fold | A split or a fold that opened its window finishes. |
 | `SeededInMap` | invariant | reuse | No shard outside the registration's map holds a root: a routed call a re-created tree's shard refuses seeds nothing (#6903). |
 | `NoOldValue` | invariant | range delete | What the owner shows is the newest client write, never an older value. |
-| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. The fold module allows two exceptions, both for a deleted key: a row that an older build left on a shard that does not own it, and a value that a commit sent to the survivor while a fold is copying (#7002). |
+| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. The fold module allows two exceptions, both for a deleted key: a row that an older build left on a shard that does not own it, and a value that a commit sent to the survivor while a fold is copying (#7002). The range-delete module leaves out what a batch shows while a fold runs (#7069). |
 | `WriteKept` | invariant | range delete | An acknowledged write is there, unless the range delete may have come after it. |
-| `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan. |
+| `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan, but for what a batch shows in a scan while a fold runs (#7069). |
 | `CountedOnce` | invariant | range delete | A key nobody else touched is counted once, if no migration but an unfinished split touches its slot meanwhile (#6984). |
 | `DeleteSettles` | liveness | range delete | The range delete ends, however the slot moves. |
 | `RunningFoldAccepts` | invariant | admission | A running fold never refuses a prepare that its donor forwards by name, or that its first copy brings. |
@@ -392,7 +393,8 @@ same two shards and keys, every routing map over them, and three registrations
 or lineage moves: enough for a purge and a re-creation followed by a second one
 or a lineage move. The range-delete module fixes one key, three shards, two
 migrations, one range delete and four client writes or deletes, the first of
-which made the key, with room for one more whose stamp sorts just below the delete's. The counter module fixes one
+which made the key, with room for one more whose stamp sorts just below the delete's. With a batch
+among them it has three. The counter module fixes one
 counter, two shards, three calls, one opening that goes on and three copies, or four for
 the way there and back. With a range delete, a pass that is given up or a snapshot that gets
 old, it has four calls, two copy passes and no opening that goes on. A run with both a given-up
@@ -435,6 +437,10 @@ standing mutation. The refinement notes record which are fixed.
 | #7052 | A leaf applied another shard's range delete to rows its own shard had logged, and so removed a write acknowledged after the delete whose stamp was lower (found by a test run; the module had one clock; fixed) | `AnotherShardsDeleteRemovesOwnRows` |
 | #7036 | A deleted amount of a counter came back when a leaf that a shard split or merge had moved it to read its log again. Two ways in were found by the counter module, a copy between two visits of one range delete and a copy that a newer one overtakes; the others by tests, before the module (fixed) | `DeleteUnderTheRowIsForgotten`, `OtherShardsChangeIsJoined`, `OldCopyIsReadAsNew`, `CopyBetweenTwoVisitsCounts`, `OvertakenCopyIsJoined` |
 | #7061 | A deleted amount came back when an old copy arrived late, after the counter had been increased on its new shard (found by the counter module; fixed) | `ArrivedCopyIsNotChecked` |
+| #7065 | A key came back after a range delete: a batch of another cluster, passed on during a split, counted as the new shard's own write and refused the delete's tombstone (found by reading; fixed) | `PassedOnBatchCountsAsOwn` |
+| #7067 | A late tombstone passed on across two overlapping splits removes a write that came after the range delete with a lower stamp (known, not fixed) | none; the model leaves the order out |
+| #7069 | A key deleted during a merge came back for good if a batch on it committed after the merge: the survivor had refused the delete over the range delete's own tombstone, and the repair gave back only values (found by the range-delete module; fixed). Until the repair a scan can still show it (known, not fixed) | `NewerDeleteIsNotGivenBack` |
+| #7071 | After a merge's map change a key showed an older value than the one acknowledged last, until the merge copied once more: a batch had put its value over the survivor's tombstone before the repair looked for it (found by the range-delete module; fixed) | `BatchHidesTheTombstone` |
 | #7038 | A deleted amount came back when a copy of it was still being logged (found by the counter module in the first fix of #7038; fixed) | `LateCopyIsJoined` |
 | #7049 | A counter that was deleted after a split comes back when a merge returns it to the shard that still holds its old row (found by a test run; open, the module checks a fix) | `SealedRowIsJoined` |
 | #7050 | A counter that was deleted on its new shard before the last copy arrived came back (found by a test run; fixed) | `OldCopyIsJoined` |
@@ -465,6 +471,7 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config Shard
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipFold.cfg ShardOwnershipFold.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipReuse.cfg ShardOwnershipReuse.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.cfg ShardOwnershipRangeDelete.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.Batch.cfg ShardOwnershipRangeDelete.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipAdmission.cfg ShardOwnershipAdmission.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.ThreeMoves.cfg ShardOwnershipAdmission.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.WithoutStamps.cfg ShardOwnershipAdmission.tla
@@ -519,6 +526,6 @@ TLC's own state counts.
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
-| `ShardOwnershipRangeDelete` | 6 | 1 | 19 | 26 | 24 | 1,351,027 |
+| `ShardOwnershipRangeDelete` | 6 | 1 | 22 | 33 | 27 | 1,348,031 |
 | `ShardOwnershipCounter` | 7 | 0 | 20 | 32 | 25 | 81,913 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |

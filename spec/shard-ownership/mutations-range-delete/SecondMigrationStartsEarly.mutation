@@ -7,8 +7,6 @@ PERTURBS: Begin
 
 --- FIND
     /\ owner = m
-    /\ Step(m, "none"
 --- REPLACE
     /\ TRUE
-    /\ Step(m, "none"
 --- END

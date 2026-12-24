@@ -7,7 +7,7 @@ SUMMARY: the survivor keeps the range delete's tombstone over a newer row
 PERTURBS: Repair
 
 --- FIND
-THEN [row EXCEPT ![2] = [row[1] EXCEPT !.copy = TRUE]]
+    /\ row' = GivenBack(row)
 --- REPLACE
-THEN row
+    /\ UNCHANGED row
 --- END
