@@ -87,8 +87,13 @@ internal sealed partial class BPlusLeafGrain
             if (p >= claims.Length)
                 continue;
 
+            // The leaf refuses only for a partition it knows to have held something: the snapshot or
+            // an earlier one says so, or an earlier rebuild left a position (or NeedsLogFromStart).
+            if (claims[p] < 0 && !WasEverCovered(p) && !(state.State.BirthReadPositionsRebuilt && positions[p] != -1))
+                continue;
+
             var oldest = await ReadTailAsync(treeId, p, CancellationToken.None);
-            if (oldest <= Math.Max(claims[p], positions[p]) + 1 || (claims[p] < 0 && !WasEverCovered(p)))
+            if (oldest <= Math.Max(claims[p], positions[p]) + 1)
                 continue;
 
             ResolveLogger()?.LogWarning(

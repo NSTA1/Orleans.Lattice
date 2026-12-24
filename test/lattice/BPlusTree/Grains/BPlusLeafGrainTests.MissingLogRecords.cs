@@ -152,6 +152,34 @@ public partial class BPlusLeafGrainTests
         await AssertRefusesToOpenAsync(leaf, "the rebuild accepted the first trim, not this one");
     }
 
+    /// <summary>
+    /// A rebuilt leaf stored a snapshot half way that claims nothing here yet, and more of the log
+    /// was trimmed. It refuses, and a second rebuild has to open it.
+    /// </summary>
+    [Test]
+    public async Task Second_rebuild_opens_a_leaf_whose_snapshot_claims_nothing_yet([Values] bool trimmedBeforeTheFirst)
+    {
+        var leaf = await CoveredLeafAsync();
+        AppendUnsaved(leaf, 0, 4);
+        if (trimmedBeforeTheFirst)
+            leaf.Wal[0].TrimThrough(leaf.Wal[0].NewestOffset - 4);
+        var halfWay = leaf.Stored!;
+        halfWay.SnapshotOffsetsByPartition![0] = -1;
+        leaf.Stored = null;
+        await leaf.Grain.RebuildProjectionFromWalAsync();
+
+        leaf.Stored = halfWay;
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        leaf.Wal[0].TrimThrough(leaf.Wal[0].NewestOffset - 2);
+        await AssertRefusesToOpenAsync(leaf, "the first rebuild did not accept this trim");
+
+        await leaf.Grain.RebuildProjectionFromWalAsync();
+        leaf.Crash();
+        await leaf.ActivateAsync();
+        Assert.That(await leaf.Grain.GetAsync(DeferredWorkKey(0, 3)), Is.EqualTo(DeferredWorkValue("new")));
+        Assert.That(await leaf.Grain.GetAsync(DeferredWorkKey(1, 0)), Is.EqualTo(DeferredWorkValue("old")), "the snapshot still serves the other partition");
+    }
+
     [Test]
     public async Task Leaf_rebuilt_from_an_untrimmed_log_refuses_once_it_is_trimmed()
     {
