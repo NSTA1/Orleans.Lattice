@@ -6,7 +6,7 @@ SUMMARY: an opening does not read the log
 PERTURBS: Crash
 
 --- FIND
-    /\ rows' = [rows EXCEPT ![Leaf] = [k \in Keys |-> Opened(k)]]
+    /\ rows' = [rows EXCEPT ![Leaf] = [k \in Keys |-> Opened(k, split # 0)]]
 --- REPLACE
     /\ rows' = [rows EXCEPT ![Leaf] = [k \in Keys |-> snap[k]]] \* MUTATION
 --- END

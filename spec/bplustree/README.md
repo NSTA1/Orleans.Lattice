@@ -18,7 +18,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`SplitGateCycles.tla`](SplitGateCycles.tla) | The cross-grain wait-for graph of two adjacent leaves' split gates: foreground, capture and nested-capture splits, the sibling setter, consolidation, the root's link gate with its defer-and-drain path, a parent overflow and cascade, and deactivation. |
 | [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, a batch that is settled meanwhile, and a crash of the donor. |
 | [`DivisionTurns.tla`](DivisionTurns.tla) | Leaf divisions the shard root drives, against its serial turns: offers and their cap, runs that yield, park and resume, the leaf's watchdog, and the batch-write drain of a topology turn. |
-| [`SecondDivision.tla`](SecondDivision.tla) | A leaf that divides twice and opens from a snapshot older than both: which rows a division may move, when rows above the leaf's range go, an unfinished bulk append that still owns one, and a leaf that takes over its neighbour. |
+| [`SecondDivision.tla`](SecondDivision.tla) | A leaf that divides twice and opens from a snapshot older than both: which rows a division may move, when rows above the leaf's range go, an unfinished bulk append that still owns one, a leaf that takes over its neighbour, and what the parent makes of the new leaves when two calls or two activations divide the leaf. |
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
 | [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
 
@@ -34,7 +34,7 @@ refinement note mapping each construct to production and to detector tests.
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
 | `DivisionReads` | 5 | 1 | 28 | 36 | 32 | 604398 |
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
-| `SecondDivision` | 4 | 1 | 10 | 11 | 13 | 26060 |
+| `SecondDivision` | 6 | 1 | 14 | 18 | 19 | 66710 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
 | `DivisionTransfer` | 5 | 0 | 9 | 19 | 12 | 32487 |
 
@@ -72,7 +72,7 @@ for the module's cfg.
 | [`DivisionTurns.TwoLeaves.cfg`](DivisionTurns.TwoLeaves.cfg) / [`DivisionTurns.TwoRuns.cfg`](DivisionTurns.TwoRuns.cfg) | Two leaves competing for one run, and two runs at once. Safety only. |
 | [`division-turns-mutations/`](division-turns-mutations/) | Controlled defects for every behavior in `DivisionTurns`. |
 | [`DivisionTurnsRefinement.md`](DivisionTurnsRefinement.md) | The root-driven division model mapped to production and detector tests. |
-| [`SecondDivision.cfg`](SecondDivision.cfg) / [`SecondDivision.manifest.json`](SecondDivision.manifest.json) | The instance with one leaf, three keys and two divisions, and its verified gate counts. |
+| [`SecondDivision.cfg`](SecondDivision.cfg) / [`SecondDivision.manifest.json`](SecondDivision.manifest.json) | The instance with one leaf, its parent, three keys and two divisions, and its verified gate counts. |
 | [`second-division-mutations/`](second-division-mutations/) | Controlled defects for every behavior in `SecondDivision`. |
 | [`SecondDivisionRefinement.md`](SecondDivisionRefinement.md) | The model of a second division mapped to production and detector tests. |
 | [`RebuildDivision.cfg`](RebuildDivision.cfg) / [`RebuildDivision.manifest.json`](RebuildDivision.manifest.json) | The instance with one leaf, one division and one rebuild, and its verified gate counts. |
@@ -150,6 +150,8 @@ for the module's cfg.
 | `DivisionEnds` | Liveness | A division that has begun is finished. |
 | `LeafReturns` | Liveness | A leaf that a rebuild has emptied comes back. |
 | `QuietLeafComesBackUnder` | Liveness | Once writes stop, a leaf with a request outstanding comes back within its capacity. |
+| `ParentLeadsToTheOwner` | Invariant | A call for any key gets to the leaf that owns it. |
+| `NoTwoLeavesStartAtOneKey` | Invariant | No two leaves in use start at one key. |
 | `NothingIsLost` | Invariant | A new leaf that opens again shows every amount the counter had. |
 | `NothingComesBack` | Invariant | It shows nothing that was deleted. |
 | `LateIncreaseCounts` | Invariant | An increase that was still being logged when the old leaf opened again counts once it is read. |
@@ -167,6 +169,7 @@ for the module's cfg.
 | #4919 | A leaf split holding its split gate called a neighbour's `SetNextSiblingAsync` / `SetPrevSiblingAsync` while that neighbour was running a non-interleaving capture turn that was itself waiting, through the shard root, on the first leaf's gate; the setters queued behind the turn and the cycle never broke. Fixed: both setters are `[AlwaysInterleave]`, so they wait only on the neighbour's gate holder. | `SiblingSetterQueuedBehindCapture` |
 | #6994 | A projection rebuild emptied a leaf in the middle of its division. The division found no rows to move and narrowed the leaf, and they were in neither leaf (found by reading; the model came with the fix). Fixed: the rebuild waits for the division, and an emptied leaf does not divide. | `RebuildDoesNotWait`, `EmptiedLeafStartsDivision`, `EmptiedLeafResumesDivision` |
 | #7040 | A leaf that was interrupted in its second division opened from a snapshot older than its first. It held rows it had given away and sent them on, and deleted keys came back (found by a rig; the model came after the fix). Fixed: a division moves only rows of the leaf's own range, and a leaf drops the rows above it. | `MovesRowsAboveTheRange`, `NothingIsDropped` |
+| #7085 | In v10.6.0 a counter write divided a leaf without the leaf's gate. Beside another division it could divide the leaf a second time at the same key. The parent then sent every read of the first new leaf's keys to the second one, which was empty (found by a rig; the model came after the fix). Fixed with #6965: every division takes the gate. | `SecondCallTakesNoGate`, `SecondKeyAboveTheFirst` |
 | #7041 | A batch was settled while its leaf divided. The leaf had looked before its log write whether it declares the key, so the value stayed on the old leaf, where no read found it (shown by a cluster test; the model came after the fix). Fixed: the leaf looks again and sends the value on. | `SettledValueStaysAtTheDonor` |
 | #7080 | A new leaf read the last increase of a counter from the log and then the whole row that the division had logged with the same stamp. The larger bytes won, and the other amounts could be lost (found by a search with failing snapshot saves). The model showed that joining equal stamps is not enough. Fixed: the record says that it is a counter and names the delete under it, the two are joined whatever their stamps, and every increase names the delete under its row. | `LargerBytesWin`, `OnlyEqualStampsAreJoined`, `OnlyTheFirstChangeNames` |
 
@@ -191,7 +194,8 @@ measurement, not by the model. `DivisionTurns`
 checks how long serial turns wait for the divisions the shard root drives, and that
 every division taken off a write completes. `RebuildDivision` checks that a projection
 rebuild beside a division loses no row. `SecondDivision` checks that a leaf which
-divides twice hands on no row it had given away before (#7040). `DivisionTransfer`
+divides twice hands on no row it had given away before (#7040), and that its parent
+still leads to the owner of every key when two calls or two activations divide it. `DivisionTransfer`
 checks that a counter keeps its amounts, and gets back none that was deleted, when a
 division hands it over (#7080). The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`

@@ -146,6 +146,11 @@ arrive without end.
 - **A write that hands a division back takes the gate in one step.** Production waits
   for the gate there, as every write that recovers a division does.
   Production symbols: `BPlusLeafGrain.CompleteRecoverySplitHoldingGateAsync`.
+- **Every writer takes the split gate.** That is a rule of the code, and the model takes it for given. It
+  holds since #6965: `BPlusLeafGrain.SplitAsync` has one caller, which holds the gate. In v10.6.0 a
+  counter write divided the leaf without it. The model has no keys, so it cannot show what follows;
+  [`SecondDivision`](SecondDivisionRefinement.md) does.
+  Production symbols: `BPlusLeafGrain.SplitAsync`.
 - **Point writes and transaction resolutions are not modelled.** Every serial turn, a
   read too, waits for them; `ShardRootTurnExclusion` covers that.
   Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`.

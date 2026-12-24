@@ -1,0 +1,13 @@
+# Pairs with ParentLeadsToTheOwner. This is what a counter write did in v10.6.0.
+MODULE: SecondCallTakesNoGate
+TARGET: ParentLeadsToTheOwner
+CLASS: Invariant
+SUMMARY: a second call chooses its key beside a division that has not been stored yet
+PERTURBS: Choose
+
+--- FIND
+    /\ GateIsFree
+    /\ s \in Mine \ {1}
+--- REPLACE
+    /\ s \in Mine \ {1} \* MUTATION
+--- END

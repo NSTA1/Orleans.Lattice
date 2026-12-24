@@ -6,7 +6,7 @@ SUMMARY: a division begins at a key that does not exist
 PERTURBS: Begin
 
 --- FIND
-    /\ split' = s
+    /\ split' = Head(chosen)
 --- REPLACE
     /\ split' = 4 \* MUTATION
 --- END

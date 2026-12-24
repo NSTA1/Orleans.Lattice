@@ -1,0 +1,11 @@
+# Pairs with NoTwoLeavesStartAtOneKey. The gate is one per activation, so it does not help here.
+MODULE: OldActivationIsNotRefused
+TARGET: NoTwoLeavesStartAtOneKey
+CLASS: Invariant
+SUMMARY: the storage takes the division of an activation that has been replaced, although more has been stored since
+
+--- FIND
+RefusesTheOldOne == old' = 0
+--- REPLACE
+RefusesTheOldOne == old' = old \* MUTATION
+--- END
