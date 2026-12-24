@@ -40,7 +40,8 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool HoldsUndecidedWorkFrom(string splitKey)
     {
-        return _pendingTx?.Values.Any(bucket => bucket.Keys.Any(Moves)) == true || _shadowedSagas?.Keys.Any(Moves) == true;
+        return _pendingTx?.Values.Any(bucket => bucket.Keys.Any(Moves)) == true || _shadowedSagas?.Keys.Any(Moves) == true
+            || _openElsewhere?.Keys.Any(Moves) == true;
 
         bool Moves(string key) => string.CompareOrdinal(key, splitKey) >= 0;
     }

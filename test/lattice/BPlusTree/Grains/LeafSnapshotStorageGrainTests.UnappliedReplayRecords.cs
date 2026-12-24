@@ -68,6 +68,23 @@ public sealed partial class LeafSnapshotStorageGrainTests
         Assert.That((await grain.LoadAsync(CancellationToken.None))!.CarriedPreparesUpTo, Is.EqualTo(olderSideNamesNone ? new long[] { 30, 35 } : [90, 35]));
     }
 
+    /// <summary>A key whose batch was open elsewhere is kept if either side names it (issue #7043).</summary>
+    [Test]
+    public async Task Merged_capture_keeps_the_batches_open_elsewhere_of_both_sides([Values] bool offeredNamesNone)
+    {
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        var (stored, offered) = (UnappliedBlob(100, 50), UnappliedBlob(200, 40));
+        stored.BatchesOpenElsewhere = new() { ["k"] = [first] };
+        offered.BatchesOpenElsewhere = offeredNamesNone ? null : new() { ["k"] = [first, second], ["m"] = [second] };
+        var (grain, _) = CreateGrain();
+        await grain.SaveAsync(stored, CancellationToken.None);
+        await grain.SaveAsync(offered, CancellationToken.None);
+
+        var merged = (await grain.LoadAsync(CancellationToken.None))!.BatchesOpenElsewhere!;
+        Assert.That(merged["k"], Is.EquivalentTo(offeredNamesNone ? new[] { first } : [first, second]));
+        Assert.That(merged.ContainsKey("m"), Is.EqualTo(!offeredNamesNone));
+    }
+
     [Test]
     public async Task Loaded_snapshot_says_that_the_store_keeps_the_records()
     {

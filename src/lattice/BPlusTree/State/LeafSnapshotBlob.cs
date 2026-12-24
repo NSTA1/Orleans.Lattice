@@ -397,6 +397,14 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(16)] public long[]? CarriedPreparesUpTo { get; set; }
 
     /// <summary>
+    /// The atomic batches that were open on another leaf when their keys moved here, and had not ended
+    /// here yet (issue #7043), or <see langword="null"/> for none, as in nearly every snapshot. A range
+    /// delete logged after an opening from it leaves such a key alone if it has no value, so that what
+    /// the batch brings later stays.
+    /// </summary>
+    [Id(17)] public Dictionary<string, Guid[]>? BatchesOpenElsewhere { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

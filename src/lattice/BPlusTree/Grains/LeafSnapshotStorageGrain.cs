@@ -959,6 +959,12 @@ internal sealed class LeafSnapshotStorageGrain(
             DeletesUnderRows = NewestStamps(existing.DeletesUnderRows, incoming.DeletesUnderRows),
             CopiesUnderRows = NewestStamps(existing.CopiesUnderRows, incoming.CopiesUnderRows),
             CarriedPreparesUpTo = HighestOffsets(existing.CarriedPreparesUpTo, incoming.CarriedPreparesUpTo),
+            // Both sides': an entry too many changes nothing, one that is missing can lose a value.
+            BatchesOpenElsewhere = (existing.BatchesOpenElsewhere ?? []).Concat(incoming.BatchesOpenElsewhere ?? [])
+                .GroupBy(static open => open.Key, static open => open.Value)
+                .ToDictionary(static open => open.Key, static open => open.SelectMany(static batches => batches).Distinct().ToArray()) is { Count: > 0 } open
+                    ? open
+                    : null,
             DeletesUnknownUpTo = existing.DeletesUnknownUpTo is { } stored && incoming.DeletesUnknownUpTo is { } offered
                 ? HybridLogicalClock.Merge(stored, offered)
                 : null,

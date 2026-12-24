@@ -78,7 +78,10 @@ public sealed class CarriedPrepareRecordTests
         Assert.Multiple(() =>
         {
             Assert.That(records.Deserialize(records.SerializeToArray(record)).DeleteScope!.CarriedPreparesUpTo, Is.EqualTo(new long[] { -1, 7 }));
-            Assert.That(blobs.Deserialize(blobs.SerializeToArray(new() { CarriedPreparesUpTo = [-1, 7] }))!.CarriedPreparesUpTo, Is.EqualTo(new long[] { -1, 7 }));
+            var batch = Guid.NewGuid();
+            var blob = blobs.Deserialize(blobs.SerializeToArray(new() { CarriedPreparesUpTo = [-1, 7], BatchesOpenElsewhere = new() { ["k"] = [batch] } }))!;
+            Assert.That(blob.CarriedPreparesUpTo, Is.EqualTo(new long[] { -1, 7 }));
+            Assert.That(blob.BatchesOpenElsewhere!["k"], Is.EqualTo(new[] { batch }));
         });
     }
 
@@ -100,7 +103,7 @@ public sealed class CarriedPrepareRecordTests
 
         var older = olderRecords.Deserialize(records.SerializeToArray(record));
         var fromOlder = records.Deserialize(olderRecords.SerializeToArray(new() { Op = MutationKind.DeleteRange, Key = "k", Timestamp = stamp, ShardIndex = 2 }));
-        var olderBlob = olderBlobs.Deserialize(blobs.SerializeToArray(new() { SnapshotOffset = 5, CarriedPreparesUpTo = [-1, 7] }));
+        var olderBlob = olderBlobs.Deserialize(blobs.SerializeToArray(new() { SnapshotOffset = 5, CarriedPreparesUpTo = [-1, 7], BatchesOpenElsewhere = new() { ["k"] = [Guid.NewGuid()] } }));
         var fromOlderBlob = blobs.Deserialize(olderBlobs.SerializeToArray(new() { SnapshotOffset = 5 }));
 
         Assert.Multiple(() =>
@@ -109,6 +112,7 @@ public sealed class CarriedPrepareRecordTests
             Assert.That((fromOlder.Key, fromOlder.Timestamp, fromOlder.DeleteScope), Is.EqualTo(("k", stamp, (DeleteScope?)null)));
             Assert.That(olderBlob!.SnapshotOffset, Is.EqualTo(5));
             Assert.That((fromOlderBlob!.SnapshotOffset, fromOlderBlob.CarriedPreparesUpTo), Is.EqualTo(((long?)5, (long[]?)null)));
+            Assert.That(fromOlderBlob.BatchesOpenElsewhere, Is.Null);
         });
     }
 

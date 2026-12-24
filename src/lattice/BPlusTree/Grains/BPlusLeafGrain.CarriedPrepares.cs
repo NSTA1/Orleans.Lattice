@@ -75,6 +75,68 @@ internal sealed partial class BPlusLeafGrain
 
     private long[]? CaptureCarriedPreparesUpTo() => _carriedPreparesUpTo?.AsSpan().ToArray();
 
+    /// <summary>
+    /// The batches that were open elsewhere on keys that had moved here, as far as the loaded snapshot or
+    /// the leaf this one divided from knew them without a marker (issue #7043). A range delete leaves such a key alone if it has no value, as it does with
+    /// a marker. Nothing else is done with them: a marker also holds reads back, and must not outlive
+    /// what the leaf knows of the batch's end.
+    /// </summary>
+    /// <remarks>
+    /// An entry too many brings nothing back, since the delete had no value of that key to remove. An
+    /// entry goes when its batch ends here, committed, handed on or aborted, and when the key moves on.
+    /// One whose batch never ends here stays, but entries only come with a key that moves here, one
+    /// for each batch open on it then, so they do not add up while the leaf lives.
+    /// </remarks>
+    private Dictionary<string, HashSet<Guid>>? _openElsewhere;
+
+    private Dictionary<string, Guid[]>? CaptureBatchesOpenElsewhere()
+    {
+        Dictionary<string, Guid[]>? captured = null;
+        foreach (var known in new[] { _openElsewhere, _shadowedSagas })
+        {
+            foreach (var (key, batches) in known ?? [])
+            {
+                if (!DeclaresKey(key) || batches.Where(batch => !IsTerminalWitnessed(batch, key)).ToArray() is not { Length: > 0 } open)
+                    continue;
+                captured ??= [];
+                captured[key] = captured.TryGetValue(key, out var others) ? [.. others.Union(open)] : open;
+            }
+        }
+
+        return captured;
+    }
+
+    /// <summary>
+    /// What a division at <paramref name="splitKey"/> passes on at the new leaf's birth. The markers go
+    /// their own way; these must not become markers there, or they would hold reads back.
+    /// </summary>
+    private Dictionary<string, Guid[]>? BatchesOpenElsewhereFrom(string splitKey) =>
+        _openElsewhere?.Where(open => string.CompareOrdinal(open.Key, splitKey) >= 0)
+            .ToDictionary(static open => open.Key, static open => open.Value.ToArray()) is { Count: > 0 } moved
+                ? moved
+                : null;
+
+    private void AdoptBatchesOpenElsewhere(Dictionary<string, Guid[]>? batches)
+    {
+        foreach (var (key, open) in batches ?? [])
+        {
+            _openElsewhere ??= [];
+            if (_openElsewhere.TryGetValue(key, out var known))
+                known.UnionWith(open);
+            else
+                _openElsewhere[key] = [.. open];
+        }
+    }
+
+    private void ForgetBatchOpenElsewhere(Guid batch)
+    {
+        foreach (var (key, batches) in _openElsewhere ?? [])
+        {
+            if (batches.Remove(batch) && batches.Count == 0)
+                _openElsewhere!.Remove(key);
+        }
+    }
+
     private void ForgetCarriedPreparesOf(Guid batch)
     {
         if (_carriedPrepares is not { Count: > 0 } carried)

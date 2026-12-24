@@ -1,4 +1,6 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -13,6 +15,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task What_a_batch_open_during_a_division_commits_stays_under_an_earlier_range_delete_of_the_new_leaf(
         [Values("as a value", "as a prepare")] string arrives, [Values] bool ofAnotherCluster, [Values] bool tookInAnotherOne,
+        [Values] bool openedFromSnapshotInBetween,
         [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
@@ -25,6 +28,13 @@ public partial class BPlusLeafGrainTests
             Timestamp = prepared, PrepareStampOriginal = !ofAnotherCluster, OriginClusterId = ofAnotherCluster ? "cluster-a" : null,
         });
         await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
+        if (openedFromSnapshotInBetween)
+        {
+            await StoreSnapshotOfAllReadAsync(it);
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
         if (tookInAnotherOne)
         {
             var other = Guid.NewGuid();
@@ -56,6 +66,9 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3), "precondition: the open leaf");
         await it.PadAsync();
+        // As when the snapshot is discarded: the log alone has to say it, the old leaf's prepare included.
+        if (openedFromSnapshotInBetween)
+            it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
 
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(3));
     }
@@ -206,7 +219,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public async Task A_batch_open_when_a_counter_moved_here_still_counts_after_a_delete(
-        [Values] bool openedInBetween, [Values] bool range, [ValueSource(nameof(WaysToReadTheLog))] string how,
+        [Values("not opened", "opened from the log", "opened from a snapshot")] string inBetween, [Values] bool range, [ValueSource(nameof(WaysToReadTheLog))] string how,
         [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
     {
         var old = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range, rangeIn, readLast);
@@ -222,8 +235,10 @@ public partial class BPlusLeafGrainTests
         });
         await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
         await it.Leaf.Grain.MergeEntriesAsync(new() { [it.Key] = old.Leaf.Grain.EntriesForTest[old.Key] });
-        if (openedInBetween)
+        if (inBetween != "not opened")
         {
+            if (inBetween.EndsWith("snapshot"))
+                await StoreSnapshotOfAllReadAsync(it);
             it.Leaf.Crash();
             await it.Leaf.ActivateAsync();
         }
@@ -237,7 +252,164 @@ public partial class BPlusLeafGrainTests
         it.LogCommit(batch);
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3), "precondition: the open leaf");
         await it.PadAsync();
+        if (inBetween.EndsWith("snapshot"))
+            it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
 
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(3));
+    }
+
+    /// <summary>A snapshot that says that everything logged so far is in its rows.</summary>
+    private static async Task StoreSnapshotOfAllReadAsync(DeletedBatchLeaf it)
+    {
+        await StoreSnapshotAsync(it);
+        it.Leaf.Stored!.SnapshotOffsetsByPartition = [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset)];
+        it.Leaf.Stored.SnapshotOffset = it.Leaf.Stored.SnapshotOffsetsByPartition[0];
+    }
+
+    /// <summary>The snapshot names a batch as open elsewhere that has ended here: what a delete removes stays deleted all the same.</summary>
+    [Test]
+    public async Task A_batch_named_as_open_elsewhere_after_its_end_brings_nothing_back(
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values] bool range,
+        [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
+    {
+        var it = new DeletedBatchLeaf(mode, range, rangeIn, readLast);
+        await it.OpenAsync();
+        var batch = await HandOnAsync(it, 3, HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()));
+        await StoreSnapshotOfAllReadAsync(it);
+        Assert.That(it.Leaf.Stored!.BatchesOpenElsewhere, Is.Null, "precondition: the leaf itself does not name it");
+        it.Leaf.Stored.BatchesOpenElsewhere = new() { [it.Key] = [batch] };
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3), "precondition: held by the snapshot");
+        await it.DeleteAsync();
+        await it.PadAsync();
+        it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.Null);
+    }
+
+    /// <summary>What a snapshot names goes when the batch ends here, however it ends.</summary>
+    [Test]
+    public async Task A_snapshot_names_a_batch_as_open_elsewhere_until_it_ends_here(
+        [Values("open", "committed", "aborted", "handed on")] string end, [Values] bool openedInBetween)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 0, 1);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var prepared = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
+        if (openedInBetween)
+        {
+            await StoreSnapshotOfAllReadAsync(it);
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
+        switch (end)
+        {
+            case "committed":
+                await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = [3] });
+                break;
+            case "aborted":
+                await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: false);
+                break;
+            case "handed on":
+                await it.Leaf.Grain.ApplyPreparedReplayCommitAsync(batch, [new() { TransactionId = batch, Key = it.Key, Value = [3], Timestamp = prepared, StampIsOriginal = true }], prepared);
+                break;
+        }
+
+        await StoreSnapshotAsync(it);
+
+        Assert.That(it.Leaf.Stored!.BatchesOpenElsewhere?.ContainsKey(it.Key) == true, Is.EqualTo(end == "open"));
+    }
+
+    /// <summary>The leaf opened from a snapshot, so it has no marker any more, and then divides: the new leaf's delete still leaves the key alone.</summary>
+    [Test]
+    public async Task A_division_passes_on_which_batches_are_open_elsewhere([Values] bool bornLeafOpensAgain)
+    {
+        var pair = new DividingPair();
+        await pair.WriteAsync();
+        await pair.Donor.Grain.MarkSagaShadowAsync(Guid.NewGuid(), ["m06x"]);
+        await pair.Donor.Grain.SetAsync("m05", DeferredWorkValue("more"));
+        await pair.Donor.Grain.CaptureSnapshotAsync();
+        Assert.That(pair.Donor.Stored?.BatchesOpenElsewhere?.Keys, Is.EqualTo(new[] { "m06x" }), "precondition: in the snapshot");
+        pair.Donor.Crash();
+        await pair.Donor.ActivateAsync();
+        await pair.DivideAsync();
+        Assert.That(string.CompareOrdinal("m06x", pair.Born.Row.LowKeyInclusive), Is.GreaterThanOrEqualTo(0), "precondition: the key moved");
+        Assert.That(pair.Births[0].ReadPositionsAtBirth, Is.Null, "the new leaf has to find the batch's prepare in the log");
+        if (bornLeafOpensAgain)
+        {
+            pair.Born.OnSave = _ => LeafSnapshotSaveOutcome.Kept;
+            await pair.Born.Grain.CaptureSnapshotAsync();
+            Assert.That(pair.Born.Stored?.BatchesOpenElsewhere?.ContainsKey("m06x"), Is.True, "precondition: in the new leaf's snapshot");
+            pair.Born.Crash();
+            await pair.Born.ActivateAsync();
+        }
+
+        await pair.Born.Grain.DeleteRangeAsync("m00", "n");
+
+        var deletes = new List<LatticeMutation>();
+        foreach (var wal in pair.Born.Wal)
+        {
+            wal.MaxRecordsPerSlice = 10_000;
+            deletes.AddRange((await wal.Coordinator.ReadSliceAsync(-1, wal.NewestOffset, 10_000)).Select(static entry => entry.Mutation).Where(static record => record.Kind == MutationKind.DeleteRange));
+        }
+
+        Assert.That(deletes.Single().DeleteScope!.SparedKeys, Does.Contain("m06x"));
+    }
+
+    /// <summary>
+    /// The leaf had opened from a snapshot while the batch was open elsewhere. Its next opening, from the
+    /// log, is cut short at each of its reads in turn, and the one after it goes on from there.
+    /// </summary>
+    [Test]
+    public async Task What_a_batch_open_elsewhere_brought_is_right_after_an_opening_that_was_cut_short_at_any_read(
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values] bool deletedAfterwards,
+        [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
+    {
+        for (var cut = 1; ; cut++)
+        {
+            var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
+            await it.OpenAsync();
+            var batch = Guid.NewGuid();
+            var prepared = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+            PendingMutationSnapshot change = new()
+            {
+                TransactionId = batch, Key = it.Key, Timestamp = prepared, StampIsOriginal = true, Mode = mode,
+                Value = it.IsPlain ? [3] : "staged"u8.ToArray(), Delta = it.IsPlain ? null : GCounterDeltaBytes("r3", 3),
+            };
+            Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, change.Value!) with
+            {
+                Timestamp = prepared, PrepareStampOriginal = true, IsMigrated = true, Mode = mode, Delta = change.Delta,
+            });
+            await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
+            await StoreSnapshotOfAllReadAsync(it);
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+            var other = Guid.NewGuid();
+            using (LatticeOriginalPrepareStampContext.With(new() { [it.Neighbour] = HybridLogicalClock.Tick(prepared) }))
+                await it.PrepareAsync(other, 4, it.Neighbour);
+            await it.CommitAsync(other);
+            await it.DeleteAsync();
+            await it.Leaf.Grain.ApplyPreparedReplayCommitAsync(batch, [change], prepared);
+            it.LogCommit(batch);
+            if (deletedAfterwards)
+                await it.DeleteAsync();
+            int? expected = deletedAfterwards ? null : 3;
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "precondition: the open leaf");
+            await it.PadAsync();
+            it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+            it.Leaf.Crash();
+
+            var wasCut = await it.OpenCutShortAsync(cut);
+
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"cut at read {cut}");
+            if (!wasCut)
+            {
+                Assert.That(cut, Is.GreaterThan(2), "precondition: some openings were cut short");
+                return;
+            }
+        }
     }
 }

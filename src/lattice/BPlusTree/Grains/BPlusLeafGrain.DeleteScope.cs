@@ -39,7 +39,8 @@ internal sealed partial class BPlusLeafGrain
         return prepare;
     }
 
-    private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || _shadowedSagas is { Count: > 0 };
+    private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || _shadowedSagas is { Count: > 0 }
+        || _openElsewhere is { Count: > 0 };
 
     /// <summary>What the delete of one key has to record. Call as it is stamped, with no await between.</summary>
     private DeleteScope ScopeOfDelete(string key, HybridLogicalClock stamp)
@@ -133,6 +134,14 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             (batches ??= []).UnionWith(open);
             if (!HasLiveRow(key))
+                (spared ??= []).Add(key);
+        }
+
+        // Not by batch: one that has ended here since would bring back what it added to a counter.
+        // A change that arrives later needs no name, since its record is read again and added then.
+        foreach (var key in _openElsewhere?.Keys ?? Enumerable.Empty<string>())
+        {
+            if (scope.Covers(delete, key) && !HasLiveRow(key))
                 (spared ??= []).Add(key);
         }
 

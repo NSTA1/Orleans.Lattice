@@ -1561,6 +1561,7 @@ internal sealed partial class BPlusLeafGrain
             // sibling, so a delayed marker for a saga whose terminal the donor
             // already applied to one of those keys is recognised there too.
             TerminalWitnesses = CollectTerminalWitnessesForSibling(splitKey),
+            BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
         };
 
         // Epic #5605, member 2: the split's hand-off marker opens on the sibling

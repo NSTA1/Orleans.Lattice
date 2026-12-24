@@ -195,4 +195,11 @@ internal readonly record struct SiblingInitialization
     /// <see langword="null"/> when the donor does not know it.
     /// </summary>
     [Id(17)] public long[]? LogEndsAtBirth { get; init; }
+
+    /// <summary>
+    /// The atomic batches that are open on another leaf on moved keys, as far as the donor holds no marker
+    /// for them (issue #7043), or <see langword="null"/> for none. The new leaf's range deletes leave such
+    /// a key alone if it has no value. An older silo skips the member.
+    /// </summary>
+    [Id(18)] public Dictionary<string, Guid[]>? BatchesOpenElsewhere { get; init; }
 }

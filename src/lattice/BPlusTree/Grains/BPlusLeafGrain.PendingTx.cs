@@ -2071,6 +2071,7 @@ internal sealed partial class BPlusLeafGrain
         ResolveUnresolvedReplayWorkForTransaction(transactionId, committed);
         _prepareRecords?.Remove(transactionId);
         ForgetCarriedPreparesOf(transactionId);
+        ForgetBatchOpenElsewhere(transactionId);
         ResumeDivisionThatAwaitedPrepares();
 
         if (_pendingTxOffsets is null || _pendingTxOffsets.Count == 0)
@@ -3210,6 +3211,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void ClearSagaShadow(Guid transactionId)
     {
+        ForgetBatchOpenElsewhere(transactionId);
         if (_shadowMarkerStamps is not null)
         {
             List<string>? emptyStampKeys = null;
