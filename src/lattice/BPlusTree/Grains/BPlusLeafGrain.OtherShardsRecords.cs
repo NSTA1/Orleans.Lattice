@@ -24,8 +24,13 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Another shard's record is being applied, so a row it creates is that shard's.</summary>
     private bool _appliesOtherShardsRecord;
 
-    private bool IsOtherShards(in LatticeMutation record) =>
-        state.State.ShardIndex is { } shard && record.ShardIndex != shard;
+    /// <summary>
+    /// The shard this leaf's records name. A leaf from before v4.0.0 has no index, nor has one that
+    /// divided from it, and logs as shard 0: what shard 0 itself logged cannot be told from its own.
+    /// </summary>
+    private int LogsAsShard => state.State.ShardIndex ?? 0;
+
+    private bool IsOtherShards(in LatticeMutation record) => record.ShardIndex != LogsAsShard;
 
     /// <summary>
     /// Call before a record that is read is applied. One of this shard ends what was known only from

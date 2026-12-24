@@ -214,7 +214,7 @@ internal sealed partial class BPlusLeafGrain
                 "FoldTailOntoFrozenAsync was called on a leaf whose tree id is unset; the shard root "
                 + "must only fold baseline tails for leaves it has already attached.");
 
-        var folder = new SnapshotProjectionFolder(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, LocalOrigin) { Shard = state.State.ShardIndex };
+        var folder = new SnapshotProjectionFolder(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, LocalOrigin) { Shard = LogsAsShard };
 
         // Seed the frozen committed cache and prepared sagas before the tail
         // fold so a terminal in the tail resolves against the real prepared
@@ -223,7 +223,7 @@ internal sealed partial class BPlusLeafGrain
         {
             folder.SeedRow(row.Key, row.Value, row.MergeMode);
         }
-        folder.SeedDeletes(freeze.DeletesUnderRows, freeze.DeletesUnknownUpTo, state.State.ShardIndex);
+        folder.SeedDeletes(freeze.DeletesUnderRows, freeze.DeletesUnknownUpTo, LogsAsShard);
         folder.SeedRowsOfOtherShards(freeze.RowsOfOtherShards);
         foreach (var p in freeze.Pending)
         {

@@ -1791,7 +1791,7 @@ internal sealed partial class BPlusLeafGrain
 
         CancelPreparesSettledBefore(mutation, tombstone);
         // Only this shard's: another's stamp is from a clock that this leaf's writes do not follow.
-        if (mutation.DeleteScope is not null && matchedKeys is null && mutation.ShardIndex == (state.State.ShardIndex ?? 0))
+        if (mutation.DeleteScope is not null && matchedKeys is null && !IsOtherShards(mutation))
         {
             RememberDelete(mutation, tombstone);
             if (LatticeApplyOffsetContext.Current is { } offset)
@@ -1814,7 +1814,7 @@ internal sealed partial class BPlusLeafGrain
     /// </para>
     /// </summary>
     private LwwValue<byte[]> MarkedAsItsRow(string key, in LatticeMutation rangeDelete, in LwwValue<byte[]> tombstone) =>
-        state.State.ShardIndex is { } shard && rangeDelete.ShardIndex != shard
+        IsOtherShards(rangeDelete)
         && (Cache.TryGetRow(key, out var row) ? row.IsMigrated || _rowsOfOtherShards?.Contains(key) == true : _appliesOtherShardsRecord)
         && _unmarkedPrepares?.Values.Any(keys => keys.Contains(key)) != true
             ? tombstone with { IsMigrated = true }

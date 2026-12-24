@@ -101,7 +101,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool WasDeletedSince(in LatticeMutation change)
     {
-        if (state.State.ShardIndex is { } shard && change.ShardIndex != shard)
+        if (IsOtherShards(change))
             return Cache.TryPeekRow(change.Key, out var copied, out _) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
 
         if (_deletesUnderRows?.TryGetValue(change.Key, out var delete) == true)

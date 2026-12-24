@@ -163,6 +163,28 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(3));
     }
 
+    /// <summary>
+    /// A leaf from before v4.0.0 has no shard index, nor has a leaf that divided from one. It logs as
+    /// shard 0, so what shard 0 logged counts as its own, and what any other shard logged does not.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_without_a_shard_index_keeps_what_it_wrote_under_another_shards_range_delete(
+        [Values] bool ownDelete, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values] bool scoped)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, 1);
+        await it.OpenAsync();
+        it.Leaf.EditRow(static row => row.ShardIndex = null);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        await it.WriteAsync(it.Key, 3);
+        if (ownDelete)
+            await it.DeleteAsync();
+        await LogDeleteOfAnotherShardAsync(it, rangeIn, scoped);
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(ownDelete ? null : (int?)3));
+    }
+
     /// <summary>A snapshot stored between the old shard's write and its delete still knows whose row it is.</summary>
     [Test]
     public async Task A_snapshot_remembers_which_rows_came_from_another_shard([Values(0, 1)] int rangeIn, [Values] bool scoped)
