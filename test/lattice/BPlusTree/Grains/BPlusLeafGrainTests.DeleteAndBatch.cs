@@ -1,6 +1,7 @@
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -185,6 +186,12 @@ public partial class BPlusLeafGrainTests
         "prepared, committed while the delete is being logged",
         "prepared while the delete is being logged, committed",
         "written, prepared while the delete is being logged, committed",
+        "written, prepared, committed while the delete is being logged",
+        "written, written while the delete is being logged",
+        "deleted while a write is being logged, the write is answered first",
+        "deleted while a write is being logged, the delete is answered first",
+        "written, deleted while a write is being logged, the write is answered first",
+        "written, deleted while a write is being logged, the delete is answered first",
         "prepared, deleted, aborted",
         "written, prepared, deleted, aborted",
     ];
@@ -209,16 +216,89 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A write that runs beside a delete ends up on one side of it: deleted with the range when it
+    /// was stamped first, and otherwise kept, without what the delete removed.
+    /// </summary>
+    [Test]
+    public async Task A_write_beside_a_delete_is_before_it_or_after_it(
+        [Values("written, written while the delete is being logged",
+            "deleted while a write is being logged, the write is answered first",
+            "deleted while a write is being logged, the delete is answered first",
+            "written, deleted while a write is being logged, the write is answered first",
+            "written, deleted while a write is being logged, the delete is answered first")] string story,
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values] bool range, [Values(0, 1)] int rangeIn, [Values] bool inBatches, [Values] bool undeclared, [Values] bool wholeValues)
+    {
+        var it = new DeletedBatchLeaf(mode, range, rangeIn, 1 - rangeIn) { WritesInBatches = inBatches, Undeclared = undeclared, WritesWholeValues = wholeValues };
+        await LiveAsync(it, story);
+        int? expected = story.EndsWith("while the delete is being logged") ? 7 : null;
+        // A single delete finds nothing to delete yet. A batch of CRDT changes is in the rows before it is logged.
+        if (!range && story.StartsWith("deleted") && !(inBatches && mode != LatticeMergeMode.LwwRegister))
+            expected = 7;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
+    }
+
+    /// <summary>Only a CRDT change of a key the delete reaches waits, and the wait ends also when the delete fails.</summary>
+    [Test]
+    public async Task A_change_waits_only_for_a_delete_of_its_key_and_not_beyond_its_failure([Values] bool range, [Values] bool undeclared)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range, 1, 1) { Undeclared = undeclared };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
+        var held = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+        var delete = it.DeleteAsync();
+        it.Leaf.Writer!.HoldReplies = null;
+
+        await it.WriteAsync("zz-not-in-the-range", 1);
+        var write = it.WriteAsync(it.Key, 7);
+        Assert.That(write.IsCompleted, Is.False);
+        held.SetException(new TimeoutException("no answer from the log"));
+
+        Assert.That(async () => await delete, Throws.InstanceOf<TimeoutException>());
+        await write;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(9), "the delete was never acknowledged");
+    }
+
+    /// <summary>
+    /// The key moves to a new leaf while its write is being logged. The range delete was applied
+    /// here before that, so the new leaf gets the delete and not the value.
+    /// </summary>
+    [Test]
+    public async Task A_write_the_range_delete_reached_is_deleted_also_when_its_key_moves_meanwhile([Values] bool inBatches)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 1, 1) { WritesInBatches = inBatches };
+        await it.OpenAsync();
+        var held = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+        var write = it.WriteAsync(it.Key, 7);
+        it.Leaf.Writer!.HoldReplies = null;
+        await it.DeleteAsync();
+        it.Leaf.State.State.HighKeyExclusive = it.Key;
+        it.Leaf.State.State.NextSibling = GrainId.Create("leaf", "sibling");
+
+        held.SetResult();
+        await write;
+
+        await it.Leaf.Sibling.Received(1).MergeManyAsync(
+            Arg.Is<Dictionary<string, LwwValue<byte[]>>>(moved => moved.Count == 1 && moved[it.Key].IsTombstone), false);
+    }
+
+    /// <summary>
     /// Two changes of a CRDT value are logged at the same time (#7036). Both count, whether or not
-    /// the leaf had the value in memory.
+    /// the leaf had the value in memory, and the one a delete came after goes with it.
     /// </summary>
     [Test]
     public async Task Two_changes_that_are_logged_at_the_same_time_both_count(
-        [Values("a new key", "the first ones after an opening", "in memory")] string how,
+        [Values("a new key", "the first ones after an opening", "in memory", "the key deleted between them", "its range deleted between them", "deleted while both wait", "deleted while both wait, answered last")] string how,
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
         [Values] bool secondAnsweredFirst, [Values] bool undeclared, [Values] bool wholeValues)
     {
-        var it = new DeletedBatchLeaf(mode, false, 1, 1) { Undeclared = undeclared, WritesWholeValues = wholeValues };
+        var it = new DeletedBatchLeaf(mode, how.Contains("range"), 1, 1) { Undeclared = undeclared, WritesWholeValues = wholeValues };
         await it.OpenAsync();
         if (how != "a new key")
             await it.WriteAsync(it.Key, 2);
@@ -237,15 +317,32 @@ public partial class BPlusLeafGrainTests
         }
 
         var first = Begin(3);
+        if (how.EndsWith("deleted between them"))
+            await it.DeleteAsync();
         var second = Begin(7);
+        var deleteAnswer = new TaskCompletionSource();
+        if (how.EndsWith("answered last"))
+            it.Leaf.Writer!.HoldReplies = deleteAnswer;
+        var delete = how.StartsWith("deleted while both wait") ? it.DeleteAsync() : Task.CompletedTask;
+        it.Leaf.Writer!.HoldReplies = null;
+        if (!how.EndsWith("answered last"))
+            await delete;
         foreach (var (answer, change) in secondAnsweredFirst ? [second, first] : new[] { first, second })
         {
             answer.SetResult();
             await change;
         }
 
+        deleteAnswer.SetResult();
+        await delete;
         AssertDigestMatchesRows(it.Leaf);
-        var expected = how == "a new key" ? 10 : 12;
+        int? expected = how switch
+        {
+            "a new key" => 10,
+            "the first ones after an opening" or "in memory" => 12,
+            "deleted while both wait" or "deleted while both wait, answered last" => null,
+            _ => 7,
+        };
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         await it.PadAsync();
         it.Leaf.Crash();
@@ -289,15 +386,15 @@ public partial class BPlusLeafGrainTests
     /// Both count, and reading them again changes nothing.
     /// </summary>
     [Test]
-    public async Task Two_changes_count_in_either_order_in_the_log()
+    public async Task Two_changes_count_in_either_order_in_the_log([Values] bool onADeletedRow)
     {
         var leaf = new DeferredWorkLeaf();
-        LatticeMutation Change(int amount, long at) => new()
+        LatticeMutation Change(int amount, long at, HybridLogicalClock? on = null) => new()
         {
             TreeId = MaterialiserTreeId, Kind = MutationKind.Set, Key = DeferredWorkKey(1), Mode = LatticeMergeMode.GCounter,
-            Delta = GCounterDeltaBytes($"r{amount}", amount), Timestamp = new() { WallClockTicks = at },
+            Delta = GCounterDeltaBytes($"r{amount}", amount), Timestamp = new() { WallClockTicks = at }, BuildsOnDelete = on,
         };
-        LatticeMutation[] log = [Change(2, 100), Change(7, 300), Change(3, 200)];
+        LatticeMutation[] log = [Change(2, 100), Change(7, 300, onADeletedRow ? new() { WallClockTicks = 250 } : null), Change(3, 200)];
         leaf.Wal[1].GrowTo(log.Length, o => log[(int)o - 1]);
 
         await leaf.ActivateAsync();
@@ -305,7 +402,7 @@ public partial class BPlusLeafGrainTests
         await leaf.ActivateAsync();
 
         var held = (GCounter)CrdtShape.ForGCounter().DeserializeState((await leaf.Grain.GetAsync(DeferredWorkKey(1)))!);
-        Assert.That(held.Value, Is.EqualTo(12));
+        Assert.That(held.Value, Is.EqualTo(onADeletedRow ? 7 : 12), "the delete came after the 2 and the 3");
     }
 
     /// <summary>The leaf keeps its digest up to date row by row; a new one from all rows has to be the same.</summary>
@@ -316,6 +413,51 @@ public partial class BPlusLeafGrainTests
         leaf.State.State.ProjectionHash = null;
         leaf.Grain.GetProjectionDigestAsync().GetAwaiter().GetResult();
         Assert.That(kept, Is.EqualTo(leaf.Grain.PersistedProjectionHash), "the leaf's digest");
+    }
+
+    /// <summary>A write sent after the range delete has answered stays, wherever the clock was moved to.</summary>
+    [Test]
+    public async Task A_write_after_a_range_delete_stays(
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values] bool deleteFromTheFuture)
+    {
+        var it = new DeletedBatchLeaf(mode, range: true, 1, 1);
+        await it.OpenAsync();
+        var clock = await it.Leaf.Grain.GetClockAsync();
+        using (deleteFromTheFuture ? LatticeHlcOverrideContext.With(clock with { WallClockTicks = clock.WallClockTicks + TimeSpan.TicksPerHour }) : null)
+            await it.DeleteAsync();
+        await it.WriteAsync(it.Key, 7);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7));
+        await it.PadAsync();
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7));
+    }
+
+    /// <summary>
+    /// A value that brings a stamp older than the range delete is deleted by it, as by a single
+    /// delete. A CRDT change is new to the leaf whatever its stamp, and is kept.
+    /// </summary>
+    [Test]
+    public async Task A_write_that_comes_after_a_range_delete_with_an_older_stamp_opens_as_it_was(
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode,
+        [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
+    {
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
+        await it.OpenAsync();
+        var older = await it.Leaf.Grain.GetClockAsync();
+        await it.DeleteAsync();
+        using (LatticeHlcOverrideContext.With(older))
+            await it.WriteAsync(it.Key, 7);
+        int? expected = mode == LatticeMergeMode.LwwRegister ? null : 7;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected));
+        await it.PadAsync();
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected));
     }
 
     /// <summary>
@@ -598,6 +740,30 @@ public partial class BPlusLeafGrainTests
                 await it.WriteAsync(it.Key, 7);
                 using (LatticeHlcOverrideContext.With(stamp))
                     await it.DeleteAsync();
+                break;
+            }
+            case "written while the delete is being logged":
+            {
+                var held = Hold();
+                var delete = it.DeleteAsync();
+                it.Leaf.Writer!.HoldReplies = null;
+                var write = it.WriteAsync(it.Key, 7);
+                Assert.That(write.IsCompleted, Is.EqualTo(it.IsPlain), "only a CRDT change waits for the delete");
+                await LandAsync(held, delete);
+                await write;
+                break;
+            }
+            case "deleted while a write is being logged, the write is answered first":
+            case "deleted while a write is being logged, the delete is answered first":
+            {
+                var heldWrite = Hold();
+                var write = it.WriteAsync(it.Key, 7);
+                var heldDelete = Hold();
+                var delete = it.DeleteAsync();
+                it.Leaf.Writer!.HoldReplies = null;
+                (TaskCompletionSource, Task)[] answers = [(heldWrite, write), (heldDelete, delete)];
+                foreach (var (held, append) in story.EndsWith("the write is answered first") ? answers : answers.Reverse())
+                    await LandAsync(held, append);
                 break;
             }
             case "deleted, compacted":

@@ -2409,6 +2409,8 @@ internal sealed partial class BPlusLeafGrain
 
         if (transactionId == Guid.Empty)
             return;
+        if (committed)
+            await AwaitDeletesUnderCommitAsync(transactionId, committedValues);
 
 #if LATTICE_DIAG
         // DIAG terminal-leaf-apply: fires at the very entry of the

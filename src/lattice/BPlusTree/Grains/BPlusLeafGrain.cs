@@ -2412,6 +2412,7 @@ internal sealed partial class BPlusLeafGrain(
         else
             stamp = AdvanceClockOrOverride();
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
+        using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null, stamp);
         var scope = isPrepared ? null : ScopeOfDelete(key, stamp);
         // Prepared deletes route to the pending-tx map and skip the
         // Version publication for the same reason as CommitSetAsync (see
@@ -2491,6 +2492,12 @@ internal sealed partial class BPlusLeafGrain(
             // declares the key under its original stamp.
             Dictionary<string, LwwValue<byte[]>>? stranded = null;
             StoreAdmittedEntry(key, tombstone, ref stranded);
+            if (deleteBeingLogged is not null)
+            {
+                RememberDelete(new() { Kind = MutationKind.Delete, Key = key, Timestamp = stamp, DeleteScope = scope }, tombstone);
+                deleteBeingLogged.Dispose();
+            }
+
             if (stranded is not null)
             {
                 relocatedSplit = await RelocateStrandedAsync(
@@ -2656,6 +2663,7 @@ internal sealed partial class BPlusLeafGrain(
         // delivers every fresh tombstone (see CommitSetAsync for the
         // full invariant).
         var stamp = AdvanceClockOrOverride();
+        using var beingLogged = BeginLoggingDelete(startInclusive, endExclusive, stamp)!;
         var scope = ScopeOfRangeDelete(startInclusive, endExclusive, keysToDelete, predicate is not null, someOutlive, stamp);
         PublishVersionAdvance(stamp);
         var tombstone = LwwValue<byte[]>.Tombstone(stamp)
@@ -2701,6 +2709,28 @@ internal sealed partial class BPlusLeafGrain(
         // (issue #3523). See the single-key delete for the full argument.
         var applyStartTicks = Stopwatch.GetTimestamp();
         Dictionary<string, LwwValue<byte[]>>? stranded = null;
+        if (predicate is null)
+        {
+            var delete = new LatticeMutation
+            {
+                TreeId = state.State.TreeId ?? string.Empty,
+                Kind = MutationKind.DeleteRange,
+                Key = startInclusive,
+                EndExclusiveKey = endExclusive,
+                Timestamp = stamp,
+                DeleteScope = scope,
+            };
+            RememberDelete(delete, tombstone);
+            foreach (var key in beingLogged.Landed ?? [])
+            {
+                if (scope.Covers(delete, key) && Cache.TryPeekRow(key, out var row, out _)
+                    && !row.IsTombstone && row.Timestamp < stamp && !keysToDelete.Contains(key))
+                {
+                    keysToDelete.Add(key);
+                }
+            }
+        }
+
         foreach (var key in keysToDelete)
         {
             StoreAdmittedEntry(key, tombstone, ref stranded);
@@ -2710,6 +2740,7 @@ internal sealed partial class BPlusLeafGrain(
             // side-channel map.
         }
 
+        beingLogged.Dispose();
         SplitResult? relocatedSplit = null;
         if (stranded is not null)
         {
@@ -5446,7 +5477,7 @@ internal sealed partial class BPlusLeafGrain(
             {
                 for (var i = 0; i < accepted.Count; i++)
                 {
-                    StoreAdmittedEntry(accepted[i].Key, accepted[i].Value, ref stranded);
+                    StoreAdmittedEntry(accepted[i].Key, accepted[i].Value, ref stranded, isMerge: true);
                     appliedAny = true;
                 }
 
@@ -5463,7 +5494,7 @@ internal sealed partial class BPlusLeafGrain(
         {
             foreach (var (key, incoming) in entries)
             {
-                StoreAdmittedEntry(key, incoming, ref stranded);
+                StoreAdmittedEntry(key, incoming, ref stranded, isMerge: true);
                 appliedAny = true;
             }
         }

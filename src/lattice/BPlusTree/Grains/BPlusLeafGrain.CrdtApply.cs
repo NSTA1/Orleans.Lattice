@@ -240,18 +240,32 @@ internal sealed partial class BPlusLeafGrain
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(deltaBytes);
         SplitResult? recovered = null;
-        if (MayBeDecidedElsewhere(key))
+        while (true)
         {
+            if (DeleteBeingLoggedOver(key) is { } delete)
+            {
+                await delete;
+                continue;
+            }
+
+            if (!MayBeDecidedElsewhere(key))
+                break;
+
             // The delta must be folded into the key's full state, so it goes to the leaf
             // that holds it (issue #6965). Folded here, once a division has moved the row,
             // it would start an empty state.
             EnsureInternalOrigin(LatticeOperation.CrdtApply);
-            (recovered, var decider) = await ResolveConditionalWriteLeafAsync(key);
+            var (finished, decider) = await ResolveConditionalWriteLeafAsync(key);
+            recovered = SplitResult.Combine(recovered, finished);
             if (decider is { } target)
             {
                 var forwarded = await ForwardCrdtDeltaAsync(target, key, mode, deltaBytes, expiresAtTicks, routing);
                 return forwarded with { Split = SplitResult.Combine(recovered, forwarded.Split) };
             }
+
+            // A delete that began meanwhile is waited for; the key's leaf is then asked for again.
+            if (DeleteBeingLoggedOver(key) is null)
+                break;
         }
 
         try
@@ -394,7 +408,7 @@ internal sealed partial class BPlusLeafGrain
         // step 2 (stamp) - advance the leaf HLC and publish the
         // Version[ReplicaId] advance for the cache filter, same shape
         // as CommitSetAsync.
-        var stamp = AdvanceClockOrOverride();
+        var stamp = AboveDeletes(key, AdvanceClockOrOverride());
         if (hasRow && existing.Timestamp >= stamp)
         {
             // The stamp is a peer's, an idempotency key's, or this leaf's clock runs behind
@@ -430,6 +444,7 @@ internal sealed partial class BPlusLeafGrain
             && (!hasExistingRow || existing.Timestamp.CompareTo(stamp) < 0);
 
         LwwValue<byte[]> postMergeEntry;
+        var deletedMeanwhile = false;
         if (!canDefer)
         {
             shape.MergeDelta(typedState, typedDelta);
@@ -481,20 +496,27 @@ internal sealed partial class BPlusLeafGrain
             // evicts any prior typed shadow for the key, so we re-store the
             // freshly merged typed instance immediately afterwards to keep
             // the shadow consistent with the row.
-            if (batch is null && TakeWhatLandedMeanwhile(
-                key, shape, ref existing, ref existingDeferred, ref hasExistingRow, ref typedState, ref postMergeEntry))
+            if (batch is null && IsDeletedWhileLogged(key, postMergeEntry))
             {
-                shape.MergeDelta(typedState, typedDelta);
-                postMergeEntry = postMergeEntry with { Value = shape.SerializeState(typedState) };
+                deletedMeanwhile = true;
             }
+            else
+            {
+                if (batch is null && TakeWhatLandedMeanwhile(
+                    key, shape, ref existing, ref existingDeferred, ref hasExistingRow, ref typedState, ref postMergeEntry))
+                {
+                    shape.MergeDelta(typedState, typedDelta);
+                    postMergeEntry = postMergeEntry with { Value = shape.SerializeState(typedState) };
+                }
 
-            StoreEntry(key, postMergeEntry);
+                StoreEntry(key, postMergeEntry);
 
-            // StoreEntry LWW-merges by HLC, and the stamp above is always newer than
-            // the row's, so the merged row is this one with its resolved expiry. This
-            // only guards that the max-absolute-ticks join stays intact.
-            ForceEntryExpiry(key, postMergeEntry.ExpiresAtTicks);
-            Cache.StoreTyped(key, typedState);
+                // StoreEntry LWW-merges by HLC, and the stamp above is always newer than
+                // the row's, so the merged row is this one with its resolved expiry. This
+                // only guards that the max-absolute-ticks join stays intact.
+                ForceEntryExpiry(key, postMergeEntry.ExpiresAtTicks);
+                Cache.StoreTyped(key, typedState);
+            }
         }
         else
         {
@@ -544,61 +566,69 @@ internal sealed partial class BPlusLeafGrain
                 return await ForwardAppendedCrdtDeltaAsync(movedTo, key, mode, deltaBytes, expiresAtTicks, routing, crdtRecord, crdtOffset);
             }
 
-            if (batch is null)
+            var isDeleted = batch is null && IsDeletedWhileLogged(key, postMergeEntry);
+            if (batch is null && !isDeleted)
             {
                 TakeWhatLandedMeanwhile(
                     key, shape, ref existing, ref existingDeferred, ref hasExistingRow, ref typedState, ref postMergeEntry);
             }
 
-            var buffer = _crdtSerializeBuffer ??= new System.Buffers.ArrayBufferWriter<byte>();
-            var serializeInto = shape.SerializeStateInto!;
-
-            if (_maintainProjectionDigest)
+            if (isDeleted)
             {
-                // Fold out what the row holds now, before the change is added to the shadow.
-                // A division that is moving this key may have taken the row while the change
-                // was being logged; its contribution is then out already, and the state read
-                // before is stored again for the division's last sweep to carry over.
-                EnsureProjectionHashInitialized();
-                Span<byte> oldContribution = stackalloc byte[ProjectionHashSize];
-                var hasOld = Cache.TryPeekRow(key, out var replaced, out var replacedDeferred);
-                if (hasOld && replacedDeferred)
-                {
-                    // The shadow is the row's content; stream it.
-                    buffer.ResetWrittenCount();
-                    serializeInto(typedState, buffer);
-                    ComputeEntryContribution(key, in replaced, buffer.WrittenSpan, hasValue: true, oldContribution);
-                }
-                else if (hasOld)
-                {
-                    ComputeEntryContribution(key, in replaced, oldContribution);
-                }
-
-                shape.MergeDelta(typedState, typedDelta);
-
-                buffer.ResetWrittenCount();
-                serializeInto(typedState, buffer);
-                var serializedLength = buffer.WrittenSpan.Length;
-                Span<byte> newContribution = stackalloc byte[ProjectionHashSize];
-                ComputeEntryContribution(key, in postMergeEntry, buffer.WrittenSpan, hasValue: true, newContribution);
-                XorFoldContributionDelta(oldContribution, hasOld, newContribution, hasNew: true);
-
-                StoreDeferredCrdtRow(key, in postMergeEntry, shape, typedState, serializedLength);
+                deletedMeanwhile = true;
             }
             else
             {
-                // Digest maintenance disabled: no fold, but still record the
-                // serialised length for byte-accurate StateBytes accounting.
-                shape.MergeDelta(typedState, typedDelta);
-                buffer.ResetWrittenCount();
-                serializeInto(typedState, buffer);
-                StoreDeferredCrdtRow(key, in postMergeEntry, shape, typedState, buffer.WrittenSpan.Length);
-            }
+                var buffer = _crdtSerializeBuffer ??= new System.Buffers.ArrayBufferWriter<byte>();
+                var serializeInto = shape.SerializeStateInto!;
 
-            // Mirror StoreEntry's per-key delivery-sequence advance so the
-            // delivery cursor and replication ship path observe the apply.
-            BumpDeliverySequenceFor(key);
-            Cache.StoreTyped(key, typedState);
+                if (_maintainProjectionDigest)
+                {
+                    // Fold out what the row holds now, before the change is added to the shadow.
+                    // A division that is moving this key may have taken the row while the change
+                    // was being logged; its contribution is then out already, and the state read
+                    // before is stored again for the division's last sweep to carry over.
+                    EnsureProjectionHashInitialized();
+                    Span<byte> oldContribution = stackalloc byte[ProjectionHashSize];
+                    var hasOld = Cache.TryPeekRow(key, out var replaced, out var replacedDeferred);
+                    if (hasOld && replacedDeferred)
+                    {
+                        // The shadow is the row's content; stream it.
+                        buffer.ResetWrittenCount();
+                        serializeInto(typedState, buffer);
+                        ComputeEntryContribution(key, in replaced, buffer.WrittenSpan, hasValue: true, oldContribution);
+                    }
+                    else if (hasOld)
+                    {
+                        ComputeEntryContribution(key, in replaced, oldContribution);
+                    }
+
+                    shape.MergeDelta(typedState, typedDelta);
+
+                    buffer.ResetWrittenCount();
+                    serializeInto(typedState, buffer);
+                    var serializedLength = buffer.WrittenSpan.Length;
+                    Span<byte> newContribution = stackalloc byte[ProjectionHashSize];
+                    ComputeEntryContribution(key, in postMergeEntry, buffer.WrittenSpan, hasValue: true, newContribution);
+                    XorFoldContributionDelta(oldContribution, hasOld, newContribution, hasNew: true);
+
+                    StoreDeferredCrdtRow(key, in postMergeEntry, shape, typedState, serializedLength);
+                }
+                else
+                {
+                    // Digest maintenance disabled: no fold, but still record the
+                    // serialised length for byte-accurate StateBytes accounting.
+                    shape.MergeDelta(typedState, typedDelta);
+                    buffer.ResetWrittenCount();
+                    serializeInto(typedState, buffer);
+                    StoreDeferredCrdtRow(key, in postMergeEntry, shape, typedState, buffer.WrittenSpan.Length);
+                }
+
+                // Mirror StoreEntry's per-key delivery-sequence advance so the
+                // delivery cursor and replication ship path observe the apply.
+                BumpDeliverySequenceFor(key);
+                Cache.StoreTyped(key, typedState);
+            }
         }
 
         // The single-key append is applied on both paths (issue #5572).
@@ -611,7 +641,8 @@ internal sealed partial class BPlusLeafGrain
         // committed cache labels the key with its true CRDT mode rather than the
         // coarse declared tree mode. Set after both StoreEntry/StoreTyped paths
         // because StoreEntry's byte-row write evicts any prior recorded mode.
-        Cache.SetMergeMode(key, mode);
+        if (!deletedMeanwhile)
+            Cache.SetMergeMode(key, mode);
 
         // step 4c (post-merge observer) - consult the registered merge observer
         // with the decoded inputs / result and the record's declared CRDT mode.
@@ -624,7 +655,7 @@ internal sealed partial class BPlusLeafGrain
         // materialised on the default null-observer path. Cache.TryGetRow
         // materialises a deferred row on demand so the observer sees canonical
         // merged bytes.
-        if (MergeObserverActive)
+        if (MergeObserverActive && !deletedMeanwhile)
         {
             var mergedBytes = Cache.TryGetRow(key, out var mergedRow) && mergedRow.Value is not null
                 ? mergedRow.Value
@@ -736,8 +767,10 @@ internal sealed partial class BPlusLeafGrain
                 }
             }
 
-            // A division can begin while the batch is being applied. The deltas of keys it
-            // may move are handed back and go round again.
+            await AwaitDeletesUnderAsync(pending);
+
+            // A division or a delete can begin while the batch is being applied. The deltas of
+            // the keys it reaches are handed back and go round again.
             var (split, deferred) = await ApplyCrdtDeltaManyLocalAsync(pending, mode, routing);
             splits = WithRecovered(splits, split);
             if (deferred is null)
@@ -869,7 +902,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Applies the deltas this leaf covers. Returns the split it made, and the deltas it did
-    /// not apply because a division began meanwhile, or <see langword="null"/>.
+    /// not apply because a division or a delete began meanwhile, or <see langword="null"/>.
     /// </summary>
     private async Task<(SplitResult? Split, List<KeyValuePair<string, byte[]>>? Deferred)> ApplyCrdtDeltaManyLocalAsync(
         List<KeyValuePair<string, byte[]>> deltas, LatticeMergeMode mode, WalRoutingStamp routing)
@@ -894,7 +927,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var delta in deltas)
         {
             // No await separates this check from the row lookup it protects.
-            if (HasInterruptedSplit || HasMovedRight(delta.Key, out _))
+            if (HasInterruptedSplit || HasMovedRight(delta.Key, out _) || DeleteBeingLoggedOver(delta.Key) is not null)
             {
                 (deferred ??= []).Add(delta);
                 continue;
@@ -982,9 +1015,14 @@ internal sealed partial class BPlusLeafGrain
         var stamp = change.Timestamp;
         if (row.Timestamp >= stamp)
         {
-            // A cache that holds the row asks for newer ones only.
-            stamp = state.State.Clock = HybridLogicalClock.Tick(HybridLogicalClock.Merge(state.State.Clock, row.Timestamp));
-            PublishVersionAdvance(stamp);
+            // A cache that holds the row asks for newer ones only. A delete still being logged
+            // has to stay above it, though, and then removes both changes.
+            stamp = row.Timestamp;
+            if (DeleteBeingLoggedOver(key) is null)
+            {
+                stamp = state.State.Clock = HybridLogicalClock.Tick(HybridLogicalClock.Merge(state.State.Clock, stamp));
+                PublishVersionAdvance(stamp);
+            }
         }
 
         change = change with { Timestamp = stamp, ExpiresAtTicks = Math.Max(change.ExpiresAtTicks, row.ExpiresAtTicks) };

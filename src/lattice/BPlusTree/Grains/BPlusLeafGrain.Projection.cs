@@ -1459,6 +1459,13 @@ internal sealed partial class BPlusLeafGrain
             // (or an empty primitive when the key is absent / tombstoned),
             // applies MergeDelta, and re-serialises the post-fold bytes -
             // exactly the reconstruction this replay path needs.
+            if (SettledAgainstDeletes(mutation.Key, new() { Timestamp = mutation.Timestamp }) is { IsTombstone: true } deleted)
+            {
+                MergeIntoProjection(mutation.Key, deleted);
+                AdvanceProjectionClock(mutation.Timestamp);
+                return;
+            }
+
             DropWhatWasDeletedUnder(mutation);
             var foldedBytes = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta, mutation.Mode);
             NoteDeleteNamed(mutation.Key, mutation.BuildsOnDelete);
@@ -1533,7 +1540,7 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = mutation.IsMigrated,
         };
-        MergeIntoProjection(mutation.Key, incoming);
+        MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
         AdvanceProjectionClock(mutation.Timestamp);
         // A replayed terminal backstop settled its key here (issue #4545). The
         // record does not say whether it carried a prepare stamp, so it is
@@ -1718,6 +1725,9 @@ internal sealed partial class BPlusLeafGrain
         }
 
         CancelPreparesSettledBefore(mutation, tombstone);
+        // Only this shard's: another's stamp is from a clock that this leaf's writes do not follow.
+        if (mutation.DeleteScope is not null && matchedKeys is null && mutation.ShardIndex == (state.State.ShardIndex ?? 0))
+            RememberDelete(mutation, tombstone);
 
         AdvanceProjectionClock(mutation.Timestamp);
     }

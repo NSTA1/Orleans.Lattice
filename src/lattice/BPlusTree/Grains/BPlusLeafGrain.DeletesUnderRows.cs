@@ -47,8 +47,12 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Drops what a replayed change was not added to, before it is added.</summary>
     private void DropWhatWasDeletedUnder(in LatticeMutation change)
     {
-        if (change.BuildsOnDelete is not { } delete
-            || !Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp >= delete)
+        if (change.BuildsOnDelete is not { } delete)
+            return;
+
+        // A change logged beside this one can stand behind it in the log. The delete removed that one.
+        RememberDelete(new() { Kind = MutationKind.Delete, Key = change.Key, Timestamp = delete, DeleteScope = DeleteScope.NoneOpen }, LwwValue<byte[]>.Tombstone(delete));
+        if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp >= delete)
             return;
 
         MergeIntoProjection(change.Key, LwwValue<byte[]>.Tombstone(delete));

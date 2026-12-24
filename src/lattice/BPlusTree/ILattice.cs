@@ -149,6 +149,11 @@ public interface ILattice : IGrainWithStringKey
     /// through the registry's global fallback without per-tree registration.
     /// <see cref="LatticeMergeMode.LwwRegister"/> is rejected with
     /// <see cref="ArgumentException"/>.
+    /// <para>
+    /// A delta that arrives while a delete of the same key is being written to the log waits for
+    /// that write, normally some milliseconds and at most until it times out
+    /// (<see cref="LatticeOptions.WalFlushTimeout"/>, <see cref="LatticeOptions.WalAppendDispatchTimeout"/>).
+    /// </para>
     /// </summary>
     /// <param name="key">The key to apply the delta against.</param>
     /// <param name="mode">The CRDT merge mode declaring the delta's typed shape.</param>
@@ -504,6 +509,9 @@ public interface ILattice : IGrainWithStringKey
     /// Returns the total number of keys that were tombstoned across all shards.
     /// While a shard split or merge is moving keys, the number can be wrong for the keys it moves:
     /// some may be counted twice or not at all.
+    /// <para>
+    /// A value written at the same time as the delete either stays or is deleted with the range.
+    /// </para>
     /// </summary>
     /// <exception cref="TimeoutException">
     /// The tree's shards were still being split or merged after the delete's budget for that
