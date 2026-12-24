@@ -1,0 +1,13 @@
+# Pairs with NothingComesBack.
+MODULE: OpeningForgetsTheRow
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: the old leaf opens without the rows it had
+PERTURBS: Reopen
+
+--- FIND
+    /\ UNCHANGED <<n, clock, row, below, unsure, wal, division, found>>
+--- REPLACE
+    /\ row' = [row EXCEPT !.shows = {}, !.ts = 0, !.deleted = FALSE]
+    /\ UNCHANGED <<n, clock, below, unsure, wal, division, found>>
+--- END

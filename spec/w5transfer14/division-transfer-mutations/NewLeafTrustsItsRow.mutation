@@ -1,0 +1,11 @@
+# Pairs with NothingComesBack.
+MODULE: NewLeafTrustsItsRow
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: the new leaf takes it for certain that nothing was deleted below the row it got
+
+--- FIND
+    /\ unsure' = row.ts
+--- REPLACE
+    /\ unsure' = 0
+--- END

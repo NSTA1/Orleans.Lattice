@@ -1,0 +1,13 @@
+# Pairs with NothingIsLost.
+MODULE: TransferReplacesTheRow
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the record of the division replaces the row, and it lacks the late increase
+
+--- FIND
+Joined(r, v) == IF r.shows \subseteq v.shows /\ r.ts <= v.ts THEN v
+                ELSE [ts |-> IF v.shows \subseteq r.shows /\ r.ts > v.ts THEN r.ts ELSE Max(r.ts, v.ts) + 1,
+                      deleted |-> FALSE, shows |-> r.shows \cup v.shows]
+--- REPLACE
+Joined(r, v) == v
+--- END

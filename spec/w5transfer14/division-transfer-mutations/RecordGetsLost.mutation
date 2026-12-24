@@ -1,0 +1,14 @@
+# Pairs with NothingIsLost.
+MODULE: RecordGetsLost
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: a record is not stored
+PERTURBS: StoreRecord
+
+--- FIND
+    /\ wal' = Append(wal, i)
+
+--- REPLACE
+    /\ wal' = wal
+
+--- END
