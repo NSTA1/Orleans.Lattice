@@ -745,9 +745,9 @@ internal sealed partial class BPlusLeafGrain
             // verbatim. Advance state.State.Clock to the max of the
             // bucket's Timestamps so subsequent local reads observe a
             // monotonic clock. The bucket value carries IsMigrated=false
-            // (prepared mutations are never migration imports), so the
-            // merge in StoreEntry clears any stale migration marker
-            // when this value wins.
+            // unless another shard passed the prepare on (issue #7065), so
+            // the merge in StoreEntry clears any stale migration marker
+            // when a value routed here wins.
             foreach (var kvp in bucket)
             {
                 var toStore = kvp.Value;

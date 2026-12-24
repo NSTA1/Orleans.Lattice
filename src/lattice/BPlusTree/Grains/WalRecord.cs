@@ -483,7 +483,8 @@ public readonly record struct WalRecord
     /// The migration provenance (<c>LwwValue.IsMigrated</c>) of the value this
     /// record stores: set on a cross-shard migration import, and on a saga value
     /// stored at an original prepare stamp carried from another shard - its
-    /// prepare, its drain and its committed-values backstop (issue #4564). Mirrors
+    /// prepare, its drain and its committed-values backstop (issue #4564) - and on
+    /// the prepare of a replicated batch that another shard passed on (issue #7065). Mirrors
     /// <see cref="LatticeMutation.IsMigrated"/>, so the activation-time replay
     /// restores the flag the foreground write stored and a later migration import
     /// is admitted or dropped exactly as it would have been before the leaf
