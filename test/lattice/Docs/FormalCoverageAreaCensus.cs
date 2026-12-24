@@ -88,7 +88,7 @@ internal static class FormalCoverageAreaCensus
             ["Backup and restore"] =
                 ["BackupCapture", "BackupCutover", "BackupIdClaim", "BackupIncremental", "BackupProvenance", "BackupRestore", "BackupRetention"],
             ["B+ tree topology"] =
-                ["BPlusCascade", "BPlusReclaimRecovery", "BPlusTopology", "DivisionReads", "DivisionTurns", "RebuildDivision", "SplitGateCycles", "SplitLink", "SplitLinkTurns"],
+                ["BPlusCascade", "BPlusReclaimRecovery", "BPlusTopology", "DivisionReads", "DivisionTurns", "RebuildDivision", "SecondDivision", "SplitGateCycles", "SplitLink", "SplitLinkTurns"],
             ["Materialised-view tail and lifecycle"] = ["MaterialisedViewTail"],
             ["Tree lifecycle composition"] = ["TreeLifecycle", "TreeLifecycleAdmission"],
             ["Anti-entropy remediation"] = ["AntiEntropy"],

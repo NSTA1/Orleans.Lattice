@@ -1,0 +1,12 @@
+# Pairs with NoRowIsLost.
+MODULE: WriteIsNotStored
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: a write is acknowledged and not stored
+PERTURBS: Write
+
+--- FIND
+    /\ rows' = [rows EXCEPT ![own[k]][k] = 2]
+--- REPLACE
+    /\ rows' = rows \* MUTATION
+--- END

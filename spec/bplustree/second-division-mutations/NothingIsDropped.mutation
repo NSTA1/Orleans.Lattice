@@ -1,0 +1,13 @@
+# Pairs with RowsAboveTheRangeGo.
+MODULE: NothingIsDropped
+TARGET: RowsAboveTheRangeGo
+CLASS: Temporal
+SUMMARY: the leaf keeps the rows above its range that it has opened with
+
+--- FIND
+    /\ Above # {}
+    /\ ~owed
+--- REPLACE
+    /\ Above # {}
+    /\ FALSE \* MUTATION
+--- END
