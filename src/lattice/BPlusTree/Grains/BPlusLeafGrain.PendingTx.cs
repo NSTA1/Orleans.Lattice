@@ -2958,11 +2958,13 @@ internal sealed partial class BPlusLeafGrain
                     VectorClock = vc,
                     IsMigrated = migrated,
                 };
-                StoreAdmittedEntry(kvp.Key, value, ref passedOn);
+                // Not measured against range deletes: the value has its prepare's stamp, but the caller
+                // may have been told of the commit after the delete.
+                StoreAdmittedEntry(kvp.Key, value, ref passedOn, isMerge: true);
                 if (passedOn?.TryGetValue(kvp.Key, out var leaving) == true)
                 {
                     // Its owner joins the batch's own value; what this leaf's row held went there with the division.
-                    if (joins && !leaving.IsTombstone)
+                    if (joins)
                         passedOn[kvp.Key] = leaving with { Value = kvp.Value };
                 }
                 else if (joins)

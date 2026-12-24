@@ -532,6 +532,26 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
     }
 
+    /// <summary>
+    /// A range delete ends, and then a batch commits a key this leaf has no prepare for. The caller was
+    /// told of the commit after the delete, so the value can be read, though its prepare is older.
+    /// </summary>
+    [Test]
+    public async Task A_value_a_batch_brings_after_a_range_delete_can_be_read([Values(0, 1)] int rangeIn)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, 1);
+        await it.OpenAsync();
+        var prepared = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await it.DeleteAsync();
+        var batch = Guid.NewGuid();
+        it.LogCommit(batch);
+
+        using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = prepared }))
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = [7] });
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7));
+    }
+
     /// <summary>Such a value ends the row's expiry, also after an opening: a batch's value can be read once it is confirmed.</summary>
     [Test]
     public async Task A_counter_a_batch_brings_ends_the_expiry([Values] bool expired)
