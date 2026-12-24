@@ -123,6 +123,10 @@ acknowledged value.
 - **Values that merge.** A row is replaced by a newer one. Trees whose values merge are
   `ShardOwnershipCrdt`'s subject, without the admission.
   No production symbol: the gap is the size of the model, not a production mechanism.
+- **When a tombstone goes.** The module removes one only between migrations and once the batch is
+  over, for the reason that [`RefinementFold.md`](RefinementFold.md) gives: production keeps a
+  tombstone for the grace period.
+  Production symbols: `LatticeOptions.TombstoneGracePeriod`.
 - **How often a value is passed on.** A commit's value is passed on until no shard names a
   new one. Production stops after five rounds and retries the delivery. If a shard on an
   older build cannot name a target, the whole batch is sent as before.

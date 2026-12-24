@@ -94,9 +94,8 @@ Write(k, del) ==
     /\ rows' = [rows EXCEPT ![own[k]][k] = 2]
     /\ UNCHANGED <<own, snap, made, split, moved, owed, crashes>>
 
-\* A snapshot is stored now and then, and never while rows are on the move.
+\* A snapshot is stored now and then, also while rows are on the move.
 Snapshot ==
-    /\ ~moved
     /\ snap # rows[Leaf]
     /\ snap' = rows[Leaf]
     /\ UNCHANGED <<own, rows, ver, gone, made, split, moved, owed, crashes>>

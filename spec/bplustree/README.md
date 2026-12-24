@@ -33,7 +33,7 @@ refinement note mapping each construct to production and to detector tests.
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
 | `DivisionReads` | 5 | 1 | 28 | 36 | 32 | 604398 |
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
-| `SecondDivision` | 4 | 1 | 10 | 11 | 13 | 23115 |
+| `SecondDivision` | 4 | 1 | 10 | 11 | 13 | 26060 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.

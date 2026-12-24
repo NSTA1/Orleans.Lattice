@@ -105,7 +105,9 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
   `BPlusLeafGrainTests.Value_of_a_copied_prepare_stays_a_copy_when_the_log_also_holds_the_old_shards_prepare`.
   Production symbols: `BPlusLeafGrain.AddPreparedMutation`, `BPlusLeafGrain.WasSettledBefore`.
 - **Rows from elsewhere.** The model has no split, merge, shard copy or replication, whose rows and
-  prepares bring stamps of another clock, and no batch that is aborted. A leaf born by a division gets
+  prepares bring stamps of another clock, and no batch that is aborted. Its leaf always knows that
+  a key holds a counter. One that has it as a plain copy does not, which `ShardOwnershipCounter`
+  models (#7077). A leaf born by a division gets
   rows without the deletes below them, and treats them like those of an old snapshot. Pinned by
   `BPlusLeafGrainTests.A_change_that_reaches_the_new_leaf_after_its_row_counts`. In a new shard, an
   older change that the old shard logged loses to a newer live row. Pinned by

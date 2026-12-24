@@ -132,6 +132,12 @@ Each is a mutation that fails, and so is one repair that must not be built:
 - **The survivor never held the slot.** A fold back onto the shard an earlier split took
   the slot from finds its old rows sealed there. `ShardOwnershipFold` models that.
   No production symbol: the other module's note maps it.
+- **The old shard's leaf opens again.** The module lets only a leaf that serves the slot open. A leaf
+  of the shard that has given the slot away skips its own records of the key when it opens
+  (`BPlusLeafGrain.ShouldApplyDuringReplay`), and then holds nothing of it. Nobody reads the key
+  there any more. A run with such openings was made once, in CI: the base configuration was clean
+  (7,361,843 states), and the one with batches reached the time limit and proves nothing.
+  Production symbols: `BPlusLeafGrain.ShouldApplyDuringReplay`.
 - **A copied counter.** One row that the shard has logged itself is still removed by another
   shard's range delete: a counter that was copied here and not changed here since
   (`BPlusLeafGrain.IsOutOfReach`). The key here is a plain value; `ShardOwnershipCounter`
