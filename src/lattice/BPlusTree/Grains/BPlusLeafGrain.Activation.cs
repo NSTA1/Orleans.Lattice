@@ -3275,6 +3275,7 @@ internal sealed partial class BPlusLeafGrain
             if (!TryAdmitCoverageLagDrive(partitionCount, arm, out shedding))
             {
                 YieldCoverageLagDriveToShedding(arm);
+                await LinkDivisionDespiteSheddingAsync();
                 if (armCensus is not null)
                 {
                     AwaitDiagnostics.Count(string.Concat(armCensus, ".shed-deferred"));

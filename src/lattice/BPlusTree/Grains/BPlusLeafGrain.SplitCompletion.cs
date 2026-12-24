@@ -47,8 +47,9 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// after a back-off while the leaf still has work - the division declined to start,
 /// the shard root lost it, or its link did not land - so a division completes with
 /// no further write. An activation that finds an unfinished or unlinked division
-/// arms the watchdog too. This is the <c>SplitCompletesWithoutWrite</c> property
-/// of <c>spec/bplustree/SplitLink.tla</c>.
+/// arms the watchdog too, and so does a division a write ran itself: the write can
+/// still fail and lose its report (<see cref="WatchUnlinkedDivision"/>). This is the
+/// <c>SplitCompletesWithoutWrite</c> property of <c>spec/bplustree/SplitLink.tla</c>.
 /// </para>
 /// </remarks>
 internal sealed partial class BPlusLeafGrain
@@ -237,6 +238,20 @@ internal sealed partial class BPlusLeafGrain
         if ((NeedsSplitRecovery || HoldsRowsAboveRange) && _divisionWatchdog is null)
         {
             TryArmDivisionWatchdog(TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>
+    /// Arms the watchdog for a division this call completed and has yet to report. The
+    /// report travels in the write's result, so it is lost when the write then fails, for
+    /// example because its own append does, and a repeated batch write does not make it
+    /// again (issue #7072). The watchdog finds nothing to do once the link is acknowledged.
+    /// </summary>
+    private void WatchUnlinkedDivision()
+    {
+        if (HasUnlinkedSplit && _divisionWatchdog is null)
+        {
+            TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
         }
     }
 

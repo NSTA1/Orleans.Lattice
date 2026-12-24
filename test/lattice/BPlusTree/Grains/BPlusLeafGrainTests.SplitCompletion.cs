@@ -385,7 +385,8 @@ public partial class BPlusLeafGrainTests
                 "the link obligation is recorded as for any inline division");
             Assert.That(rig.Grain.DivisionRequestedForTest, Is.False, "no request is left outstanding");
         });
-        rig.Timers.Single().Timer.Received(1).Dispose();
+        Assert.That(rig.Timers.Count(t => t.Timer.ReceivedCalls().Any()), Is.EqualTo(1), "the request's watchdog is retired");
+        Assert.That(rig.LiveWatchdog().Timer.ReceivedCalls(), Is.Empty, "the link has its own");
     }
 
     [Test]
@@ -396,11 +397,13 @@ public partial class BPlusLeafGrainTests
 
         var result = await rig.Grain.SetAsync(SplitCompletionKey(3), SplitCompletionValue(3));
 
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+
         Assert.Multiple(() =>
         {
             Assert.That(result, Is.Not.Null, "AsyncLeafSplitCompletion=false keeps the inline division");
-            Assert.That(rig.Requests, Is.Empty);
-            Assert.That(rig.Timers, Is.Empty);
+            Assert.That(rig.Requests, Is.Empty, "its link is left to the leaf's next write or snapshot capture");
+            Assert.That(rig.Timers, Has.Count.EqualTo(1), "the watchdog is not armed again");
         });
     }
 
@@ -419,7 +422,8 @@ public partial class BPlusLeafGrainTests
             Assert.That(result, Is.Not.Null, "an older shard root cannot drive the division, so the write divides inline");
             Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
         });
-        rig.Timers.Single().Timer.Received(1).Dispose();
+        Assert.That(rig.Timers.Count(t => t.Timer.ReceivedCalls().Any()), Is.EqualTo(1), "the request's watchdog is retired");
+        Assert.That(rig.LiveWatchdog().Timer.ReceivedCalls(), Is.Empty, "the link has its own");
     }
 
     private static List<KeyValuePair<string, byte[]>> SplitCompletionBatch(int from, int to)
@@ -664,6 +668,32 @@ public partial class BPlusLeafGrainTests
             Assert.That(refused?.NewSiblingId, Is.EqualTo(division!.NewSiblingId), "nothing else is delivering the link");
             Assert.That(driven, Is.Null, "once taken, the link is the shard root's again");
         });
+    }
+
+    /// <summary>
+    /// A batch write divides its leaf and then fails, so the division it reports is lost with
+    /// its result (issue #7072). The leaf has it linked with no further write.
+    /// </summary>
+    [Test]
+    public async Task A_division_whose_report_is_lost_with_its_write_is_linked_with_no_further_write()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false);
+        var lost = await rig.Grain.SetManyAsync(SplitCompletionBatch(0, 4));
+        Assert.That(lost, Is.Not.Null, "precondition: the write divided the leaf itself");
+
+        var watchdog = rig.LiveWatchdog();
+        await watchdog.Turn(CancellationToken.None);
+        var division = await rig.Grain.CompleteRequestedDivisionAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(watchdog.Options.DueTime, Is.EqualTo(BPlusLeafGrain.DivisionWatchdogInitialDelay));
+            Assert.That(rig.RequestsByWrite, Is.EqualTo(new[] { false }));
+            Assert.That(division?.NewSiblingId, Is.EqualTo(lost!.NewSiblingId), "THE ASSERTION. The shard root is handed the division to link.");
+        });
+        await rig.Grain.AcknowledgeSplitLinkRecordedAsync(lost!.NewSiblingId);
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(rig.Requests, Has.Count.EqualTo(1), "a linked division is not requested again");
     }
 
     /// <summary>

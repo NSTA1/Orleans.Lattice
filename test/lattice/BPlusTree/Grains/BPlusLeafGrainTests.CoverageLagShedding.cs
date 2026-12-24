@@ -143,6 +143,27 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    /// <summary>
+    /// The snapshot capture a drive ends in links a division whose report was lost. The failed
+    /// appends that lose a report also make the storage shed (issue #7072).
+    /// </summary>
+    [Test]
+    public async Task A_shed_drive_still_links_a_division_whose_report_was_lost()
+    {
+        var (grain, state, _, _) = CreateLeafForCoverageRepair(
+            persistedCheckpoint: 0, treeId: UniqueCoverageRepairTreeId("shed-link"));
+        await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
+        state.State.UnlinkedSplitSiblingId = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+        state.State.UnlinkedSplitKey = "m";
+        var shedding = new SheddingGate();
+        grain.UseEstateLoadSheddingForTest(shedding);
+
+        await grain.DispatchTimerDriveAsync(1, BPlusLeafGrain.StalledDriveArm);
+
+        Assert.That(shedding.Asks, Has.Count.EqualTo(1), "precondition: the drive was offered, and deferred");
+        Assert.That(state.State.UnlinkedSplitSiblingId, Is.Null, "the shard root has linked the division");
+    }
+
     [Test]
     [NonParallelizable]
     public async Task A_shed_starved_drive_reads_nothing_and_runs_once_shedding_ends()

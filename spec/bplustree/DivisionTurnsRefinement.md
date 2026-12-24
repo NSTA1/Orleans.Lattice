@@ -112,11 +112,14 @@ arrive without end.
   waits for them (#5706). `size` saturates just above twice the capacity.
   Production symbols: `BPlusLeafGrain.SplitIfNeededUnderGateAsync`,
   `BPlusLeafGrain.IsLeafAtTwiceCapacity`.
-- **A lost link with no request outstanding waits for the leaf.** The leaf's next
+- **A lost link with no request outstanding waits for the leaf.** The leaf's watchdog
+  makes a request for it a second after the division (#7072), and the leaf's next
   write, snapshot capture or activation surfaces the division again. Until then turns
   that are not reads can run beside it. With a request outstanding the watchdog
-  repeats the link, which is what `DivisionEventuallyCompletes` states.
-  Production symbols: `BPlusLeafGrain.RecoverSplitForWriteAsync`,
+  repeats the link, which is what `DivisionEventuallyCompletes` states. With
+  asynchronous completion off the watchdog makes no request.
+  Production symbols: `BPlusLeafGrain.WatchUnlinkedDivision`,
+  `BPlusLeafGrain.RecoverSplitForWriteAsync`,
   `BPlusLeafGrain.RequestDivisionOnActivation`.
 - **The watchdog gives up on a division that keeps failing.** The model's watchdog
   repeats for ever. Production stops after a fixed number of requests and leaves the
