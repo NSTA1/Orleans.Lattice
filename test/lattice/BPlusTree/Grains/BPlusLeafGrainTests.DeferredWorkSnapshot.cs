@@ -228,6 +228,8 @@ public partial class BPlusLeafGrainTests
             }
             services.AddSingleton(Reporter);
             services.AddSingleton<ILoggerFactory>(Logs);
+            // The process-wide one would keep every leaf that crashes, with all this harness gave it, until the run ends.
+            services.AddSingleton(new LeafResidentWorkingSet(1L << 30));
             Cuts?.Register(services);
             if (WritesLog)
                 services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister));

@@ -37,9 +37,18 @@ public sealed class LeafSnapshotHydrationAmplificationTests
 {
     private const int FrameBytes = 2 * 1024 * 1024;
 
-    // Roughly how long one peak-heap sampling pass may take, however large the
-    // process heap is. See SamplePeakLiveBytes.
+    // Roughly how long one peak-heap sampling pass may take while a collection takes
+    // less than a quarter of it, however large the process heap is. See SamplePeakLiveBytes.
     private static readonly TimeSpan SamplingBudget = TimeSpan.FromSeconds(10);
+
+    // The most of the read that passes between two samples, however long a collection takes.
+    private const double MaxShareBetweenSamples = 0.25;
+
+    // Passes that saw the read, and all passes. One in which the read was over before the
+    // second sample says nothing, so another takes its place. No pass begins after the limit.
+    private const int MaxObservedPasses = 3;
+    private const int MaxPasses = 8;
+    private static readonly TimeSpan MeasurementLimit = TimeSpan.FromMinutes(4);
 
     private ServiceProvider provider = null!;
     private IGrainStorageSerializer json = null!;
@@ -180,28 +189,51 @@ public sealed class LeafSnapshotHydrationAmplificationTests
     {
         Warm(stored);
 
-        // The unhindered read time, which paces the sampler below.
-        var clock = Stopwatch.StartNew();
-        Warm(stored);
-        var readTime = clock.Elapsed;
+        // The unhindered read time, which paces the sampler below. A collection that falls
+        // into a warm read makes it many times longer, so the shortest of a few counts.
+        var readTime = TimeSpan.MaxValue;
+        for (var read = 0; read < 5; read++)
+        {
+            var clock = Stopwatch.StartNew();
+            Warm(stored);
+            var elapsed = clock.Elapsed;
+            if (elapsed < readTime)
+            {
+                readTime = elapsed;
+            }
+        }
 
         // A sampler can only miss a peak, never invent one, so repeating and
         // keeping the largest reading only ever tightens the lower bound - and a
         // lower bound that already clears the factor needs no further attempts.
-        long best = 0;
-        for (var attempt = 0; attempt < 3; attempt++)
+        long? best = null;
+        var observed = 0;
+        var passes = 0;
+        var measuring = Stopwatch.StartNew();
+        while (observed < MaxObservedPasses && passes < MaxPasses && measuring.Elapsed < MeasurementLimit)
         {
-            best = Math.Max(best, SamplePeakLiveBytes(stored, readTime));
+            passes++;
+            if (SamplePeakLiveBytes(stored, readTime) is not { } peak)
+            {
+                continue;
+            }
+
+            observed++;
+            best = Math.Max(best ?? 0, peak);
             if (best > (long)FrameBytes * LeafSnapshotHydrationAdmission.HydrationHeapAmplification)
             {
                 break;
             }
         }
 
-        return (double)best / FrameBytes;
+        TestContext.Out.WriteLine(
+            $"legacy JSON read: {observed} of {passes} passes saw it, in {measuring.Elapsed.TotalSeconds:F1} s; an unhindered read takes {readTime.TotalMilliseconds:F1} ms");
+        Assert.That(best, Is.Not.Null, $"sanity: the sampler must have observed the read in flight, and missed it in all {passes} passes");
+        return (double)best!.Value / FrameBytes;
     }
 
-    private long SamplePeakLiveBytes(byte[] stored, TimeSpan readTime)
+    /// <summary>The peak live heap one read was seen to cost, or <see langword="null"/> if it was over before the second sample.</summary>
+    private long? SamplePeakLiveBytes(byte[] stored, TimeSpan readTime)
     {
         var column = new BinaryData(stored.AsSpan().ToArray());
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -234,8 +266,12 @@ public sealed class LeafSnapshotHydrationAmplificationTests
                 // was lost. Letting the read advance by readTime * (this
                 // collection's cost / budget) caps the measurement at about
                 // SamplingBudget at any heap size. On a small heap the pause
-                // rounds to nothing and the sampler stays as dense as ever.
-                var resume = clock.Elapsed + readTime * ((clock.Elapsed - started) / SamplingBudget);
+                // rounds to nothing and the sampler stays as dense as ever. On a very
+                // large one the share is capped, or the read would be over before the
+                // next sample. A pass then costs a few collections instead of the
+                // budget, and MeasurementLimit bounds the passes.
+                var share = Math.Min((clock.Elapsed - started) / SamplingBudget, MaxShareBetweenSamples);
+                var resume = clock.Elapsed + readTime * share;
                 while (clock.Elapsed < resume && Volatile.Read(ref done) == 0)
                 {
                     Thread.Yield();
@@ -250,12 +286,12 @@ public sealed class LeafSnapshotHydrationAmplificationTests
         sampler.Join();
 
         AssertRoundTripped(blob);
-        Assert.That(samples, Is.GreaterThan(1), "sanity: the sampler must have observed the read in flight");
 
         // The column was live at the baseline, so it is added back: it is part
         // of what the hydration costs, exactly as in the total-allocation arm.
+        // The first sample is taken before the read begins, so alone it saw nothing.
         GC.KeepAlive(column);
-        return peak - baseline + stored.Length;
+        return samples > 1 ? peak - baseline + stored.Length : null;
     }
 
     private void Warm(byte[] stored)
