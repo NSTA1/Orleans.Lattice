@@ -87,23 +87,32 @@ public sealed class TrimDuringShardSplitIntegrationTests
             storedMeanwhile = (await PinsAsync(treeId)).Where(p => !known.ContainsKey(p.Key)).ToList();
         }
         while (storedMeanwhile.All(p => p.Value >= 0));
+
+        // A leaf may store a position before the pass asks, and the pass may then trim up to
+        // it. Positions only rise, so those at the moment of the trim are the ones to compare.
+        var passed = new List<string>();
+        s_log.BeforeTrim = async (partition, through) =>
+        {
+            var now = await PinsAsync(treeId);
+            foreach (var consumer in storedMeanwhile.Select(p => p.Key).Where(c => Partition(c) == partition))
+            {
+                // A pin that is gone from the list has been released and holds nothing.
+                if (now.TryGetValue(consumer, out var position) && position < through)
+                {
+                    passed.Add($"partition {partition} was trimmed to {through}, past a stored pin at {position}");
+                }
+            }
+        };
         s_log.Release();
         var report = await pass.WaitAsync(Limit);
+        s_log.BeforeTrim = null;
         TestContext.Out.WriteLine($"trimmed {report.EntriesTrimmed}; new pins: {string.Join(", ", storedMeanwhile.Select(p => $"{Partition(p.Key)}@{p.Value}"))}");
 
-        for (var partition = 0; partition < Partitions; partition++)
-        {
-            var mark = await ((IWalStorageProvider)s_log).GetTrimWatermarkAsync(treeId, partition, CancellationToken.None) ?? -1;
-            foreach (var (_, position) in storedMeanwhile.Where(p => Partition(p.Key) == partition))
-            {
-                Assert.That(mark, Is.LessThanOrEqualTo(position), $"partition {partition} was trimmed past a stored pin");
-            }
-        }
-
+        Assert.That(passed, Is.Empty);
         await splitting.WaitAsync(Limit);
         Assert.That(await split.IsIdleAsync(), Is.True, "precondition: the shard is split");
         await UntilTrimmableAsync(treeId);
-        Assert.That((await gc.RunOnceAsync(treeId)).EntriesTrimmed, Is.GreaterThan(0), "a later pass gets through");
+        Assert.That(report.EntriesTrimmed + (await gc.RunOnceAsync(treeId)).EntriesTrimmed, Is.GreaterThan(0), "a later pass gets through");
         await ReopenAsync();
         if (withBatch)
         {
@@ -210,6 +219,9 @@ public sealed class TrimDuringShardSplitIntegrationTests
 
         public Task Reached => _reached.Task;
 
+        /// <summary>Called with the partition and the offset of every trim, before it happens.</summary>
+        public Func<int, long, Task>? BeforeTrim { get; set; }
+
         public void Arm(string tree) => Volatile.Write(ref _tree, tree);
 
         public void Release() => _release.TrySetResult();
@@ -240,8 +252,15 @@ public sealed class TrimDuringShardSplitIntegrationTests
         public Task<long> GetLowestOffsetAsync(string treeId, int shardIndex, CancellationToken cancellationToken) =>
             _inner.GetLowestOffsetAsync(treeId, shardIndex, cancellationToken);
 
-        public Task TrimAsync(string treeId, int shardIndex, long throughOffsetInclusive, CancellationToken cancellationToken) =>
-            _inner.TrimAsync(treeId, shardIndex, throughOffsetInclusive, cancellationToken);
+        public async Task TrimAsync(string treeId, int shardIndex, long throughOffsetInclusive, CancellationToken cancellationToken)
+        {
+            if (BeforeTrim is { } look)
+            {
+                await look(shardIndex, throughOffsetInclusive);
+            }
+
+            await _inner.TrimAsync(treeId, shardIndex, throughOffsetInclusive, cancellationToken);
+        }
 
         public Task<long?> GetTrimWatermarkAsync(string treeId, int shardIndex, CancellationToken cancellationToken) =>
             _inner.GetTrimWatermarkAsync(treeId, shardIndex, cancellationToken);
