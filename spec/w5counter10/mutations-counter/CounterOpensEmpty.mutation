@@ -1,0 +1,12 @@
+# Pairs with IncreasesCount.
+MODULE: CounterOpensEmpty
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: a leaf without a snapshot opens empty and does not read its log
+PERTURBS: Open
+
+--- FIND
+    /\ LET o == IF i = 0 THEN OpenedFromLog(s) ELSE OpenedFrom(s, i)
+--- REPLACE
+    /\ LET o == IF i = 0 THEN NewLeaf ELSE OpenedFrom(s, i)
+--- END

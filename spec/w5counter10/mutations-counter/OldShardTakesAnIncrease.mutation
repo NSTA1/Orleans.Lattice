@@ -1,0 +1,12 @@
+# Pairs with IncreasesCount.
+MODULE: OldShardTakesAnIncrease
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: an increase goes to the shard the key came from, and is not refused
+PERTURBS: BeginIncrease
+
+--- FIND
+!.kind = "increase", !.sh = owner,
+--- REPLACE
+!.kind = "increase", !.sh = 1,
+--- END
