@@ -5,7 +5,7 @@ CLASS: Invariant
 SUMMARY: a rebuild without a snapshot marks the birth position but does not raise it
 
 --- FIND
-RaisedB == IF row.b >= 0 THEN Max(row.b, tail - 1) ELSE row.b
+RaisedB == IF row.b < 0 /\ tail = 0 THEN WholeLog ELSE Max(row.b, tail - 1)
 --- REPLACE
 RaisedB == row.b \* MUTATION
 --- END

@@ -1,14 +1,12 @@
 # Pairs with TypeOK. It shows that b is checked against its domain.
-MODULE: OlderSiloLeavesTheMark
+MODULE: OlderSiloLeavesAWrongPosition
 TARGET: TypeOK
 CLASS: Invariant
 SUMMARY: an older silo leaves a position that no log has
 PERTURBS: OlderSiloDropsB
 
 --- FIND
-    /\ row' = [row EXCEPT !.b = -1, !.marked = FALSE]
-
+    /\ row' = [row EXCEPT !.b = -1, !.ends = NoMark]
 --- REPLACE
-    /\ row' = [row EXCEPT !.b = MaxOff, !.marked = FALSE] \* MUTATION
-
+    /\ row' = [row EXCEPT !.b = MaxOff, !.ends = NoMark] \* MUTATION
 --- END

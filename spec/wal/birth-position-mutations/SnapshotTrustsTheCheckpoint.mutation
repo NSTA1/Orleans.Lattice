@@ -1,0 +1,11 @@
+# Pairs with BirthLeafOpens. The snapshot claims what this opening has read, and that is less.
+MODULE: SnapshotTrustsTheCheckpoint
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: a leaf that has a checkpoint and no snapshot asks for the checkpoint before it stores a first snapshot
+
+--- FIND
+Claim == IF FirstBelowTheLog(rp) THEN -1 ELSE rp
+--- REPLACE
+Claim == IF FirstBelowTheLog(Reached) THEN -1 ELSE rp \* MUTATION
+--- END

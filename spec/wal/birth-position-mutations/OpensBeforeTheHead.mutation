@@ -7,8 +7,6 @@ PERTURBS: OpeningEnds
 
 --- FIND
     /\ rp + 1 >= head
-
 --- REPLACE
     \* MUTATION: it does not wait
-
 --- END

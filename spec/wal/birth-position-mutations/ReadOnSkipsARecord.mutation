@@ -6,11 +6,9 @@ SUMMARY: an open leaf reads past the end of the log
 PERTURBS: ReadOn
 
 --- FIND
+    /\ tail <= rp + 1
     /\ rp' = rp + 1
-    /\ cache' = cache \cup ({rp + 1} \cap mine)
-
 --- REPLACE
+    /\ tail <= rp + 1
     /\ rp' = MaxOff \* MUTATION
-    /\ cache' = cache
-
 --- END

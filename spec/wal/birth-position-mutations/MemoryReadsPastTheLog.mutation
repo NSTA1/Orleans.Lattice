@@ -1,0 +1,14 @@
+# Pairs with TypeOK. It shows that the read position is checked against its domain.
+MODULE: MemoryReadsPastTheLog
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a read from memory leaves a position that no log has
+PERTURBS: ReadFromMemory
+
+--- FIND
+    /\ rp + 1 < tail
+    /\ rp' = rp + 1
+--- REPLACE
+    /\ rp + 1 < tail
+    /\ rp' = MaxOff \* MUTATION
+--- END

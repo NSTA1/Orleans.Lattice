@@ -1,15 +1,11 @@
-# Pairs with RefusesNoMoreThanBefore. A trim that began before the division passes it, and nothing
-# is missing (#7008).
+# Pairs with UntouchedLeafOpens. A trim that began before the division passes it, and nothing is missing (#7008).
 MODULE: BirthPositionCountsAsMarked
-TARGET: RefusesNoMoreThanBefore
+TARGET: UntouchedLeafOpens
 CLASS: Invariant
 SUMMARY: an opening refuses whenever the log is trimmed past the birth position, whoever set it
-PERTURBS: Open
 
 --- FIND
-    /\ IF Refuses
-
+    \/ ByB /\ row.marked /\ Missing(row.b)
 --- REPLACE
-    /\ IF Refuses \/ (row.b > OldStart /\ Trimmed(row.b)) \* MUTATION
-
+    \/ ByB /\ Missing(row.b) \* MUTATION
 --- END

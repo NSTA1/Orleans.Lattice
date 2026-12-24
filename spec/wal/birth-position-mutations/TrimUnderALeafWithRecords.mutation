@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: TrimUnderALeafWithRecords
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a leaf that has records says that it holds nothing
+PERTURBS: TrimUnderAnEmptyLeaf
+
+--- FIND
+    /\ pin = -1 /\ mine = {}
+--- REPLACE
+    /\ pin = -1 \* MUTATION
+--- END

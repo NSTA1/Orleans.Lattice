@@ -1,14 +1,12 @@
-# Pairs with OpenLeafIsWhole.
+# Pairs with BirthLeafOpens. The log above the snapshot is trimmed, and the leaf refuses.
 MODULE: PinIgnoresTheSnapshot
-TARGET: OpenLeafIsWhole
+TARGET: BirthLeafOpens
 CLASS: Invariant
 SUMMARY: the pin follows the checkpoint alone
 PERTURBS: PublishPin
 
 --- FIND
     /\ pin' = Max(pin, Min(cov, Reached))
-
 --- REPLACE
     /\ pin' = Max(pin, Reached) \* MUTATION
-
 --- END

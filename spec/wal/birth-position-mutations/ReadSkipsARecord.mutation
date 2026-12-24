@@ -6,9 +6,7 @@ SUMMARY: an opening passes a record without applying it
 PERTURBS: Read
 
 --- FIND
-    /\ cache' = cache \cup ({Next1} \cap mine \cap (tail..(MaxOff - 1)))
-
+    /\ cache' = cache \cup ({NextLeft} \cap mine \cap (tail..(MaxOff - 1)))
 --- REPLACE
     /\ cache' = cache \* MUTATION
-
 --- END

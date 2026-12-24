@@ -7,12 +7,6 @@ PERTURBS: Write
 
 --- FIND
     /\ cache' = cache \cup {head}
-    /\ rp' = IF rp = head - 1 THEN head ELSE rp
-    /\ old' = NoOld
-
 --- REPLACE
     /\ cache' = cache \* MUTATION
-    /\ rp' = IF rp = head - 1 THEN head ELSE rp
-    /\ old' = NoOld
-
 --- END

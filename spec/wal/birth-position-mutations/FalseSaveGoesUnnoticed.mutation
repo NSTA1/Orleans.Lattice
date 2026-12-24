@@ -1,4 +1,4 @@
-# Pairs with BirthLeafOpens. It is #6999 again, and the leaf refuses or opens with rows missing.
+# Pairs with BirthLeafOpens. It is #6999 again.
 MODULE: FalseSaveGoesUnnoticed
 TARGET: BirthLeafOpens
 CLASS: Invariant
@@ -7,8 +7,8 @@ PERTURBS: FalseSave
 
 --- FIND
     /\ spoiled' = TRUE
-    /\ UNCHANGED <<log, stored, up, cache, rp, slice, from, atB, old, odd, rebuiltAt, known>>
+    /\ rebuiltAt' = -1
 --- REPLACE
     /\ spoiled' = spoiled \* MUTATION
-    /\ UNCHANGED <<log, stored, up, cache, rp, slice, from, atB, old, odd, rebuiltAt, known>>
+    /\ rebuiltAt' = -1
 --- END

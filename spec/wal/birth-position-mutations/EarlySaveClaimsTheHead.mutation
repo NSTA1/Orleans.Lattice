@@ -1,0 +1,12 @@
+# Pairs with ClaimIsWhole.
+MODULE: EarlySaveClaimsTheHead
+TARGET: ClaimIsWhole
+CLASS: Invariant
+SUMMARY: a snapshot stored for another partition claims this one too
+PERTURBS: SaveForAnotherPartition
+
+--- FIND
+    /\ snap' = [exists |-> TRUE, claim |-> -1, rows |-> {}]
+--- REPLACE
+    /\ snap' = [exists |-> TRUE, claim |-> head - 1, rows |-> {}] \* MUTATION
+--- END

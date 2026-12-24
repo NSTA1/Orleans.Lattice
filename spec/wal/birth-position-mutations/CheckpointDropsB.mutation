@@ -1,0 +1,12 @@
+# Pairs with BirthLeafOpens. A cold opening then compares its checkpoint with a log that was trimmed to the birth pin.
+MODULE: CheckpointDropsB
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: storing the checkpoint drops the birth position
+PERTURBS: PersistCheckpoint
+
+--- FIND
+    /\ row' = [row EXCEPT !.cp = Reached]
+--- REPLACE
+    /\ row' = [row EXCEPT !.cp = 0, !.b = -1] \* MUTATION
+--- END

@@ -7,8 +7,6 @@ PERTURBS: OtherLeafWrites
 
 --- FIND
     /\ rp' = IF up = "open" /\ rp = head - 1 THEN head ELSE rp
-    /\ UNCHANGED <<tail, pin, late, mine, waived, stored, up, cache,
 --- REPLACE
     /\ rp' = IF up \in {"open", "reading"} THEN head ELSE rp \* MUTATION
-    /\ UNCHANGED <<tail, pin, late, mine, waived, stored, up, cache,
 --- END

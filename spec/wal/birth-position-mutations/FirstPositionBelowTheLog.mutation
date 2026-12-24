@@ -1,0 +1,11 @@
+# Pairs with BirthLeafOpens. Interrupted there, it refuses at the next opening, although nothing is missing.
+MODULE: FirstPositionBelowTheLog
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: a leaf that holds nothing stores a first position from records that are trimmed already
+
+--- FIND
+FirstBelowTheLog(p) == StoredSoFar = -1 /\ ~HeldSomething(-1) /\ Trimmed(p)
+--- REPLACE
+FirstBelowTheLog(p) == FALSE \* MUTATION
+--- END

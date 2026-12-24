@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: NoQuestionAfterTheLastRead
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: reproduces production before #7009 was fixed: the log is trimmed while the leaf reads, and it opens without the records
+PERTURBS: OpeningEnds
+
+--- FIND
+    /\ up' = IF Missing(StoredSoFar) THEN "refused" ELSE "open"
+--- REPLACE
+    /\ up' = "open" \* MUTATION
+--- END

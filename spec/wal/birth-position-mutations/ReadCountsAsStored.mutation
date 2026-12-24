@@ -1,0 +1,11 @@
+# Pairs with ClaimIsWhole. It then finds nothing wrong at the new position, and the snapshot claims the gap.
+MODULE: ReadCountsAsStored
+TARGET: ClaimIsWhole
+CLASS: Invariant
+SUMMARY: the question is asked for the position the leaf has read to
+
+--- FIND
+StoredSoFar == Max(IF cp > cpFrom THEN cp ELSE from, cov)
+--- REPLACE
+StoredSoFar == Max(rp, cov) \* MUTATION
+--- END

@@ -7,8 +7,6 @@ PERTURBS: LateTrim
 
 --- FIND
     /\ tail' = Max(tail, t)
-
 --- REPLACE
     /\ tail' = head \* MUTATION
-
 --- END

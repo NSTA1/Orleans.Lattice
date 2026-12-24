@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: OpeningForgetsTheSnapshot
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: an opening starts at the snapshot's claim without its rows
+PERTURBS: Open
+
+--- FIND
+            /\ cache' = IF snap.exists THEN snap.rows ELSE {}
+--- REPLACE
+            /\ cache' = {} \* MUTATION
+--- END

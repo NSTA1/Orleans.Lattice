@@ -1,0 +1,11 @@
+# Pairs with OlderRecordsAreNotMissed.
+MODULE: RebuiltLeafIgnoresTheMark
+TARGET: OlderRecordsAreNotMissed
+CLASS: Invariant
+SUMMARY: a rebuilt leaf refuses for older records too
+
+--- FIND
+    \/ ByB /\ row.marked /\ Missing(row.b)
+--- REPLACE
+    \/ ByB /\ row.marked /\ Gone(row.b) \* MUTATION
+--- END

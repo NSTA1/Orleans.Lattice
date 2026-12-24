@@ -1,18 +1,11 @@
-# Pairs with NeverQuieterThanBefore. A rebuild leaves the pin high while the log still
-# holds records below it.
+# Pairs with OpenLeafIsWhole. A rebuild leaves the pin high while the log still holds records below it.
 MODULE: StartsAtThePin
-TARGET: NeverQuieterThanBefore
+TARGET: OpenLeafIsWhole
 CLASS: Invariant
-SUMMARY: an opening starts at the leaf's pin in place of the birth position
+SUMMARY: an opening starts at the leaf's pin, if that is higher
 
 --- FIND
-UsesB == row.b > OldStart /\ ~Trimmed(row.b)
+StartAt == IF Start2 >= 0 THEN StartAbove(Start2) ELSE Start2
 --- REPLACE
-UsesB == pin > OldStart /\ ~Trimmed(pin)
---- END
-
---- FIND
-StartAt == IF UsesB THEN row.b ELSE OldStart
---- REPLACE
-StartAt == IF UsesB THEN pin ELSE OldStart \* MUTATION
+StartAt == Max(pin, IF Start2 >= 0 THEN StartAbove(Start2) ELSE Start2) \* MUTATION
 --- END

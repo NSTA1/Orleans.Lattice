@@ -1,0 +1,11 @@
+# Pairs with ClaimIsWhole.
+MODULE: StoresWithoutAsking
+TARGET: ClaimIsWhole
+CLASS: Invariant
+SUMMARY: an opening stores what it has read without asking whether the log was trimmed
+
+--- FIND
+ReadsAreWhole(p) == up = "open" \/ p <= StoredSoFar \/ ~Missing(StoredSoFar)
+--- REPLACE
+ReadsAreWhole(p) == TRUE \* MUTATION
+--- END

@@ -1,0 +1,11 @@
+# Pairs with OpenLeafIsWhole. It has an empty cache, and reads again what lies below.
+MODULE: CheckpointCountsAsStored
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a leaf that starts below its checkpoint asks for the checkpoint
+
+--- FIND
+StoredSoFar == Max(IF cp > cpFrom THEN cp ELSE from, cov)
+--- REPLACE
+StoredSoFar == Max(Max(cp, from), cov) \* MUTATION
+--- END

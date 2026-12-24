@@ -19,7 +19,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalHandOffFence.tla`](WalHandOffFence.tla) | The hand-off fence of the fenced live checkpoint advance (epic #5605): a foreign author's writes to a range the owner leaf owns - opened under the owner's durable marker, stamped at admission, and closed by a fence that re-claims the initiator's generation and records the allocator head - with point and batch writes, another shard's range-delete walk and rule 3's re-stamp, a WAL shard restart, and a hand-off in flight across the fence gate's opening. The second module promoted from the design draft. See [below](#walhandofffence). |
 | [`WalRangeDeleteWindow.tla`](WalRangeDeleteWindow.tla) | One range-delete token for a burst of deletes (#6941): the shard's marker and the fence's own row read together, a shard that joins while the window is open, coalesced closes, a take-over of the fence by an older build that does not know the window, and `WalHandOffFence`'s bound over the view of both rows. See [below](#walrangedeletewindow). |
 | [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, and the checkpoint, the snapshot and a division that all stay below the gap. See [below](#walreopenpastgap). |
-| [`WalBirthPosition.tla`](WalBirthPosition.tla) | Where a leaf that a division has created starts to read the log when it opens again (#7003): its birth position, half-saved snapshots, trims up to its pin and past it, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
+| [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
 | [`WalLiveAdvanceCore.tla`](WalLiveAdvanceCore.tla) | The core of the same live advance: when a leaf's activation is armed to advance its read position over its own applied appends without reading the WAL - its raised claim, its replay to the claim head and to the last close's heads, no open or uninitialised marker, every reported unstamped append read, every own append applied - and the shared snapshot and GC trim that follow, with the other promoted modules' guarantees as environment constraints. The sink of their assume-guarantee graph. See [below](#walliveadvancecore). |
@@ -63,7 +63,7 @@ and its mutations as the record each module took its own from.
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
 | `WalRangeDeleteWindow` | 5 | 0 | 24 | 26 | 27 | 53,317 |
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
-| `WalBirthPosition` | 7 | 0 | 19 | 25 | 24 | 1,582,734 |
+| `WalBirthPosition` | 7 | 0 | 20 | 36 | 25 | 6,029,680 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
@@ -687,20 +687,19 @@ java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalRangeDeleteWind
 
 ## WalBirthPosition
 
-A leaf that a division has created holds nothing below its birth position, and the log may be
-trimmed up to it. `WalBirthPosition` checks that such a leaf opens again whatever snapshot saves
-failed, and that the rule which starts it there is never worse than the one it replaced: both
-open from the same stored state.
+A leaf's log can be trimmed past what the leaf holds. `WalBirthPosition` checks the rule that says
+when it may then open and where it reads from: it never opens with rows missing, and never refuses
+for good when nothing is missing or an operator has accepted the loss.
 
 | Property | Kind | Meaning |
 |----------|------|---------|
 | `TypeOK` | Invariant | State stays well-typed. |
+| `OpenLeafIsWhole` | Invariant | An open leaf holds every record it has acknowledged, but for what a rebuild has accepted as lost. |
+| `ClaimIsWhole` | Invariant | A stored snapshot holds every record it claims. |
 | `BirthLeafOpens` | Invariant | A leaf born by a division refuses only when a stored snapshot is gone. |
-| `OpenLeafIsWhole` | Invariant | An open leaf holds every record it has acknowledged. |
-| `NeverQuieterThanBefore` | Invariant | It never opens with rows missing where the old rule refuses or serves everything. |
-| `RefusesNoMoreThanBefore` | Invariant | It refuses where the old rule serves everything only behind a position that a rebuild has marked. |
-| `RebuildRepairs` | Invariant | A rebuilt leaf does not refuse again until the log is trimmed further. |
-| `MarkedPositionHolds` | Invariant | Behind a marked position no row goes missing without a refusal, unless a stored claim has taken its place. |
+| `OlderRecordsAreNotMissed` | Invariant | A leaf that knows where the log ended at the birth of its shard's first leaf does not refuse while only older records are gone. |
+| `UntouchedLeafOpens` | Invariant | A leaf that has stored nothing since its birth opens, whatever was trimmed. |
+| `RebuildRepairs` | Invariant | After an operator's rebuild a leaf opens, unless the log is trimmed again or the snapshot is lost. |
 
 ### Defects on this path
 
@@ -708,13 +707,16 @@ open from the same stored state.
 |-------|--------|-----------|
 | #7003 | A leaf born by a division whose first snapshot saves failed read the log from its start, saved a snapshot below its own pin, and refused every call once the log was trimmed to that pin. **Fixed**: it stores its birth position and starts there. | `ReadsFromTheStart` |
 | #7003 | Found by this module's rule before it was built: a leaf with a checkpoint and no snapshot would still have read from the start. **Fixed** before release. | `ComparesWithTheCheckpoint` |
-| #7009 | A log trimmed while a leaf reads it is passed over in silence. Older than this rule, which leaves it as it was except behind a marked position. | none: `OpenLeafIsWhole` leaves these leaves out |
+| #7009 | A log trimmed while a leaf reads it, or a snapshot that has lost its claim, was passed over in silence. **Fixed**: the leaf asks before it stores anything and after its last read. | `NoQuestionAfterTheLastRead`, `StoresWithoutAsking`, `LostClaimIsNotAsked` |
+| #7009 | A leaf that a trim passed before its birth refused, although only records from before its shard were gone. **Fixed**: it knows where the log ended then. | `MarkIsIgnored` |
+| #7009 | A leaf that holds nothing was given records that were trimmed already, stored a position among them, was interrupted, and refused. **Fixed** before release: it claims no first position below the oldest record. | `FirstPositionBelowTheLog`, `SnapshotTrustsTheCheckpoint` |
+| #7009 | Found while this module was extended: a second rebuild did not open a leaf whose snapshot claimed nothing yet. **Fixed** before release. | `SecondRebuildSkipsAMarkedPosition` |
 
 ### What it covers, and what it does not
 
-It covers one leaf, one partition of four offsets, and two faults. It does NOT cover several
-partitions, deferred records, or a division that cannot tell the birth position; the refinement
-note says what happens there.
+It covers one leaf, one partition of four offsets, and two faults, three for a second rebuild. It
+does NOT cover several partitions, deferred records, or a gap that a silo of v10.6.0 passes over;
+the refinement note says what happens there.
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBirthPosition.cfg WalBirthPosition.tla
