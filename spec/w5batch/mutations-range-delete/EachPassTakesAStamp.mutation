@@ -1,0 +1,12 @@
+# Pairs with WriteKept. A client saw the key gone and wrote it again before the later pass.
+MODULE: EachPassTakesAStamp
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: a later pass takes a stamp of its own
+PERTURBS: PassEnds
+
+--- FIND
+THEN view' = owner /\ walk' = {owner} /\ UNCHANGED <<del, stamp>>
+--- REPLACE
+THEN view' = owner /\ walk' = {owner} /\ stamp' = MaxStamp /\ UNCHANGED del
+--- END

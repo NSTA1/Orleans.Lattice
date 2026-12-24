@@ -1,0 +1,12 @@
+# Pairs with NoOldValue. This is the lasting form of #7069.
+MODULE: NewerDeleteIsNotGivenBack
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: the repair gives newer values back and no newer deletes
+BOUNDS: MaxStamp = 5, Batches = 1
+
+--- FIND
+/\ r[2].live = r[2].copy /\ r[1].at > r[2].at
+--- REPLACE
+/\ r[2].live = r[2].copy /\ r[1].live /\ r[1].at > r[2].at
+--- END

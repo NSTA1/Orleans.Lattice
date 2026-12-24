@@ -1,0 +1,12 @@
+# Pairs with NoOldValue. The source's row is older than anything written after the move.
+MODULE: FinishOverwrites
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: the finish overwrites what the new owner holds
+PERTURBS: Finish
+
+--- FIND
+CASE s = m + 1 -> Import(s, row[m])
+--- REPLACE
+CASE s = m + 1 -> row[m]
+--- END

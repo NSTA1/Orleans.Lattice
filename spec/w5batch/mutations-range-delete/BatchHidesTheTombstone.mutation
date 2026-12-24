@@ -1,0 +1,12 @@
+# Pairs with WriteKept or NoOldValue. This is #7071.
+MODULE: BatchHidesTheTombstone
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: the repair looks only at tombstones of the survivor, and a batch has replaced one
+BOUNDS: MaxStamp = 5, Batches = 1
+
+--- FIND
+/\ r[2].live = r[2].copy /\ r[1].at > r[2].at
+--- REPLACE
+/\ ~r[2].live /\ ~r[2].copy /\ r[1].at > r[2].at
+--- END

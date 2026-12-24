@@ -1,0 +1,13 @@
+# Pairs with NoOldValue. The survivor has taken writes since the first one.
+MODULE: SecondRepairGoesByNoStamp
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: a repeated repair puts the donor's row over whatever the survivor holds
+PERTURBS: RepairAgain
+BOUNDS: MaxStamp = 5, Batches = 0
+
+--- FIND
+GivenBack([row EXCEPT ![2] = Import(2, row[1])])
+--- REPLACE
+[row EXCEPT ![2] = [row[1] EXCEPT !.copy = TRUE]]
+--- END

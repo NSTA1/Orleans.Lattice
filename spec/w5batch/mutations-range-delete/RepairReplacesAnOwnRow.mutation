@@ -1,0 +1,12 @@
+# Pairs with WriteKept. The clock of the survivor can be behind.
+MODULE: RepairReplacesAnOwnRow
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: the repair also replaces a live row that the survivor has written itself
+BOUNDS: MaxStamp = 5, Batches = 1
+
+--- FIND
+/\ r[2].live = r[2].copy /\ r[1].at > r[2].at
+--- REPLACE
+/\ r[1].at > r[2].at
+--- END

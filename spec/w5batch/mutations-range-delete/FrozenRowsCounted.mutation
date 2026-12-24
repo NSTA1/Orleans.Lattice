@@ -1,0 +1,12 @@
+# Pairs with CountedOnce. The new owner finds the same key live and counts it as well.
+MODULE: FrozenRowsCounted
+TARGET: CountedOnce
+CLASS: Invariant
+SUMMARY: a frozen slot's rows are counted where they are found
+PERTURBS: Walk
+
+--- FIND
+pass' = IF hit /\ ~Sealed(s) THEN
+--- REPLACE
+pass' = IF hit THEN
+--- END
