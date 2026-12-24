@@ -1,0 +1,15 @@
+{
+  "mutations": "mutations-empty-pin",
+  "refinement": "EmptyPinRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 3,
+    "properties": 0,
+    "actions": 11,
+    "mutations": 12,
+    "behaviourRows": 12,
+    "distinctStates": 8371479
+  }
+}

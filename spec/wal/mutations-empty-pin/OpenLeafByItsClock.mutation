@@ -1,0 +1,11 @@
+# Pairs with AcknowledgedIsKept. This is v10.6.0 (#7051).
+MODULE: OpenLeafByItsClock
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: the trim takes from an open leaf's partition up to the clock it last reported
+
+--- FIND
+Limit == pin.f
+--- REPLACE
+Limit == IF open THEN Max(said, pin.f) ELSE pin.f
+--- END

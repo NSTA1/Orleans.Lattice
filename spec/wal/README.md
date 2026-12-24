@@ -21,6 +21,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, and the checkpoint, the snapshot and a division that all stay below the gap. See [below](#walreopenpastgap). |
 | [`WalDeleteOrder.tla`](WalDeleteOrder.tla) | Counter changes, plain writes, single and range deletes and a batch that overlap on one leaf (#7006, #7021, #7022, #7027, #7036), which is stopped at any moment and opens from its log. See [below](#waldeleteorder). |
 | [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
+| [`WalEmptyPin.tla`](WalEmptyPin.tla) | What the trim may take where a leaf holds nothing durable (#7051): the clock in the leaf's empty pin, writes with a new or an old stamp that are under way when it reports, snapshot saves that fail, and hard stops. See [below](#walemptypin). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
 | [`WalLiveAdvanceCore.tla`](WalLiveAdvanceCore.tla) | The core of the same live advance: when a leaf's activation is armed to advance its read position over its own applied appends without reading the WAL - its raised claim, its replay to the claim head and to the last close's heads, no open or uninitialised marker, every reported unstamped append read, every own append applied - and the shared snapshot and GC trim that follow, with the other promoted modules' guarantees as environment constraints. The sink of their assume-guarantee graph. See [below](#walliveadvancecore). |
@@ -66,6 +67,7 @@ and its mutations as the record each module took its own from.
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
 | `WalDeleteOrder` | 4 | 0 | 16 | 29 | 18 | 221,468 |
 | `WalBirthPosition` | 7 | 0 | 20 | 36 | 25 | 6,029,680 |
+| `WalEmptyPin` | 3 | 0 | 11 | 12 | 12 | 8,371,479 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
@@ -206,6 +208,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalBirthPosition.tla` / `.cfg` / `.manifest.json` | The birth position module, its TLC model and its manifest. |
 | [`birth-position-mutations/`](birth-position-mutations/) | One or more deliberate defects per property and per action of `WalBirthPosition`. |
 | [`BirthPositionRefinement.md`](BirthPositionRefinement.md) | `WalBirthPosition` mapped to production. |
+| `WalEmptyPin.tla` / `.cfg` / `.manifest.json` | The empty-pin module, its TLC model and its manifest. |
+| [`mutations-empty-pin/`](mutations-empty-pin/) | One or more deliberate defects per property and per action of `WalEmptyPin`. |
+| [`EmptyPinRefinement.md`](EmptyPinRefinement.md) | `WalEmptyPin` mapped to production. |
 | `WalRoutingFloor.tla` / `.cfg` / `.manifest.json` | The routing-floor module, its TLC model and its manifest. |
 | `WalRoutingFloor.WideGenerations.cfg` | The routing-floor module with the purged incarnation's generations up to 3, checked against every invariant and the action property. |
 | [`routing-floor-mutations/`](routing-floor-mutations/) | One or more deliberate defects per property and per action of `WalRoutingFloor`. |
@@ -767,6 +772,36 @@ the refinement note says what happens there.
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBirthPosition.cfg WalBirthPosition.tla
+```
+
+## WalEmptyPin
+
+A leaf says of a log partition in which it holds nothing: "nothing here up to clock F". The trim may
+take every record up to F. `WalEmptyPin` checks that no write the leaf acknowledges there later is
+taken before a snapshot has it.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `AcknowledgedIsKept` | Invariant | An acknowledged write is in the log or in a stored snapshot. |
+| `OpenLeafShowsIt` | Invariant | An open leaf shows every acknowledged write, also after a hard stop. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7051 | The trim took from an open leaf's partition up to the clock the leaf had last reported, although no snapshot held those writes. A hard stop lost them. **Fixed**: it stops at the empty pin. | `OpenLeafByItsClock` |
+| #7051 | A report while a write was being logged found no row, and named a clock above that write. **Fixed**: the clock stays below the writes under way. | `WritesInFlightIgnored` |
+| #4641 | A record that brings an old stamp along was trimmed. **Fixed** earlier: the partition is held first. | `OldStampWithoutHold` |
+
+### What it covers, and what it does not
+
+It covers one leaf, one partition, three writes and one hard stop. A run with a longer clock and two
+hard stops was made once, in CI: 45,795,500 distinct states, clean. It does NOT cover other leaves,
+open batches or silos of an older build; the refinement note says more.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalEmptyPin.cfg WalEmptyPin.tla
 ```
 
 ## WalReopenPastGap

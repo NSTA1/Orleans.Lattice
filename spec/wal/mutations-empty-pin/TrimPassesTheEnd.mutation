@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: TrimPassesTheEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the trim takes more records than the log has
+PERTURBS: Trim
+
+--- FIND
+    /\ trimmed' = trimmed + 1
+--- REPLACE
+    /\ trimmed' = Len(log) + 1
+--- END
