@@ -73,6 +73,12 @@ public partial class BPlusLeafGrainTests
         /// </summary>
         public required ConcurrentBag<SplitCompletionTimer> Timers { get; init; }
 
+        /// <summary>A fault for the next transfer of rows to the new leaf, if any.</summary>
+        public Exception? TransferFault { get; set; }
+
+        /// <summary>A fault for the leaf's next batch append, if any.</summary>
+        public Exception? AppendFault { get; set; }
+
         /// <summary>A fault for the next <c>RequestLeafDivisionAsync</c> call, if any.</summary>
         public Exception? RequestFault { get; set; }
 
@@ -95,8 +101,11 @@ public partial class BPlusLeafGrainTests
         bool asyncCompletion = true,
         bool asyncBatchCompletion = true,
         bool activatable = false,
-        long maxLeafBytes = LatticeOptions.DefaultMaxLeafBytes)
+        long maxLeafBytes = LatticeOptions.DefaultMaxLeafBytes,
+        bool logsWrites = false)
     {
+        SplitCompletionRig? made = null;
+        static Task<T> FaultOr<T>(Exception? fault, T result) => fault is null ? Task.FromResult(result) : Task.FromException<T>(fault);
         var state = new FakePersistentState<LeafNodeState>();
         state.State.TreeId = SplitCompletionTreeId;
         state.State.ShardIndex = 0;
@@ -106,7 +115,12 @@ public partial class BPlusLeafGrainTests
         siblingContext.GrainId.Returns(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
         ((IGrainBase)sibling).GrainContext.Returns(siblingContext);
         sibling.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
-            .Returns(Task.FromResult<SplitResult?>(null));
+            .Returns(_ =>
+            {
+                var fault = made?.TransferFault;
+                if (fault is not null) made!.TransferFault = null;
+                return FaultOr<SplitResult?>(fault, null);
+            });
 
         var shardRoot = Substitute.For<IShardRootGrain>();
         var grainFactory = Substitute.For<IGrainFactory>();
@@ -133,6 +147,18 @@ public partial class BPlusLeafGrainTests
 
         var services = new ServiceCollection();
         services.AddSingleton(registry);
+        if (logsWrites)
+        {
+            var writer = Substitute.For<ICommitLogWriter>();
+            writer.AppendManyAsync(Arg.Any<IReadOnlyList<WalRecord>>(), Arg.Any<CancellationToken>()).Returns(ci =>
+            {
+                var fault = made?.AppendFault;
+                if (fault is not null) made!.AppendFault = null;
+                return FaultOr<IReadOnlyList<long>>(fault, new long[ci.ArgAt<IReadOnlyList<WalRecord>>(0).Count]);
+            });
+            services.AddSingleton(writer);
+        }
+
         if (activatable)
         {
             // The replay dependencies an activation resolves, stubbed as the
@@ -173,7 +199,7 @@ public partial class BPlusLeafGrainTests
             TestMutationObservers.NoObservers(),
             TestOriginClusterIdResolver.Default());
 
-        var rig = new SplitCompletionRig { Grain = grain, State = state, ShardRoot = shardRoot, Timers = timers };
+        var rig = made = new SplitCompletionRig { Grain = grain, State = state, ShardRoot = shardRoot, Timers = timers };
 
         shardRoot.RequestLeafDivisionAsync(Arg.Any<GrainId>(), Arg.Any<bool>())
             .Returns(ci =>
@@ -385,8 +411,7 @@ public partial class BPlusLeafGrainTests
                 "the link obligation is recorded as for any inline division");
             Assert.That(rig.Grain.DivisionRequestedForTest, Is.False, "no request is left outstanding");
         });
-        Assert.That(rig.Timers.Count(t => t.Timer.ReceivedCalls().Any()), Is.EqualTo(1), "the request's watchdog is retired");
-        Assert.That(rig.LiveWatchdog().Timer.ReceivedCalls(), Is.Empty, "the link has its own");
+        rig.Timers.Single().Timer.Received(1).Dispose();
     }
 
     [Test]
@@ -397,13 +422,11 @@ public partial class BPlusLeafGrainTests
 
         var result = await rig.Grain.SetAsync(SplitCompletionKey(3), SplitCompletionValue(3));
 
-        await rig.LiveWatchdog().Turn(CancellationToken.None);
-
         Assert.Multiple(() =>
         {
             Assert.That(result, Is.Not.Null, "AsyncLeafSplitCompletion=false keeps the inline division");
-            Assert.That(rig.Requests, Is.Empty, "its link is left to the leaf's next write or snapshot capture");
-            Assert.That(rig.Timers, Has.Count.EqualTo(1), "the watchdog is not armed again");
+            Assert.That(rig.Requests, Is.Empty);
+            Assert.That(rig.Timers, Is.Empty);
         });
     }
 
@@ -422,8 +445,7 @@ public partial class BPlusLeafGrainTests
             Assert.That(result, Is.Not.Null, "an older shard root cannot drive the division, so the write divides inline");
             Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
         });
-        Assert.That(rig.Timers.Count(t => t.Timer.ReceivedCalls().Any()), Is.EqualTo(1), "the request's watchdog is retired");
-        Assert.That(rig.LiveWatchdog().Timer.ReceivedCalls(), Is.Empty, "the link has its own");
+        rig.Timers.Single().Timer.Received(1).Dispose();
     }
 
     private static List<KeyValuePair<string, byte[]>> SplitCompletionBatch(int from, int to)
@@ -677,9 +699,9 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_division_whose_report_is_lost_with_its_write_is_linked_with_no_further_write()
     {
-        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false);
-        var lost = await rig.Grain.SetManyAsync(SplitCompletionBatch(0, 4));
-        Assert.That(lost, Is.Not.Null, "precondition: the write divided the leaf itself");
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false, logsWrites: true);
+        await LoseADivisionReportAsync(rig);
+        var lost = rig.State.State.UnlinkedSplitSiblingId!.Value;
 
         var watchdog = rig.LiveWatchdog();
         await watchdog.Turn(CancellationToken.None);
@@ -689,11 +711,47 @@ public partial class BPlusLeafGrainTests
         {
             Assert.That(watchdog.Options.DueTime, Is.EqualTo(BPlusLeafGrain.DivisionWatchdogInitialDelay));
             Assert.That(rig.RequestsByWrite, Is.EqualTo(new[] { false }));
-            Assert.That(division?.NewSiblingId, Is.EqualTo(lost!.NewSiblingId), "THE ASSERTION. The shard root is handed the division to link.");
+            Assert.That(division?.NewSiblingId, Is.EqualTo(lost), "THE ASSERTION. The shard root is handed the division to link.");
         });
-        await rig.Grain.AcknowledgeSplitLinkRecordedAsync(lost!.NewSiblingId);
+        await rig.Grain.AcknowledgeSplitLinkRecordedAsync(lost);
         await rig.LiveWatchdog().Turn(CancellationToken.None);
         Assert.That(rig.Requests, Has.Count.EqualTo(1), "a linked division is not requested again");
+    }
+
+    /// <summary>
+    /// The shard root counts a request, and serial reads there wait for it. A division that a write
+    /// reports, or is running now, needs none, however long its link takes (issues #6951, #6958).
+    /// </summary>
+    [Test]
+    public async Task A_division_that_a_batch_reports_or_is_running_is_not_requested_of_the_shard_root()
+    {
+        var reported = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false, logsWrites: true);
+        Assert.That(await reported.Grain.SetManyAsync(SplitCompletionBatch(0, 4)), Is.Not.Null, "precondition: the write divided the leaf itself");
+        Assert.That(reported.State.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: not linked yet");
+        reported.AppendFault = new TimeoutException("the append failed");
+        await Assert.ThatAsync(() => reported.Grain.SetManyAsync(SplitCompletionBatch(0, 1)), Throws.TypeOf<TimeoutException>());
+        Assert.That(reported.Timers, Is.Empty, "nor when another batch fails before it is linked");
+
+        var running = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false, logsWrites: true);
+        await LoseADivisionReportAsync(running);
+        var gate = LeafSplitGate(running.Grain);
+        Assert.That(gate.Wait(0), Is.True, "gate should start free");
+        await running.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(running.Requests, Is.Empty, "another turn is dividing the leaf");
+        gate.Release();
+        await running.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(running.Requests, Has.Count.EqualTo(1), "the watchdog has stayed armed");
+    }
+
+    /// <summary>A batch is cut off while it divides the leaf; the next completes the division, then its own append fails.</summary>
+    private static async Task LoseADivisionReportAsync(SplitCompletionRig rig)
+    {
+        rig.TransferFault = new TimeoutException("the new leaf did not answer");
+        await Assert.ThatAsync(() => rig.Grain.SetManyAsync(SplitCompletionBatch(0, 4)), Throws.TypeOf<TimeoutException>());
+        Assert.That(rig.State.State.SplitInFlight, Is.True, "precondition: the division is unfinished");
+        rig.AppendFault = new TimeoutException("the append failed");
+        await Assert.ThatAsync(() => rig.Grain.SetManyAsync(SplitCompletionBatch(0, 1)), Throws.TypeOf<TimeoutException>());
+        Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: divided, and not reported");
     }
 
     /// <summary>

@@ -1634,28 +1634,42 @@ internal sealed partial class BPlusLeafGrain(
         // prove. The observer flag is cached and the span scan is skipped on a
         // leaf with no declared bounds, so the fast path below is unchanged on
         // the common shape. See BPlusLeafGrain.SpanAdmission.cs.
+        Task<SplitResult?> write;
+        var unlinkedBefore = state.State.UnlinkedSplitSiblingId;
         if (HasInterruptedSplit || MergeObserverActive || ContainsOutOfSpanKey(entries))
         {
             // (#3348) A foreground batch keeps its batched shape through a
             // split or a span straddle: one WAL append for the in-span entries
             // plus one forwarded SetMany per sibling, instead of a full serial
             // WAL round trip per key. See SetManyAdmittingSpanAsync.
-            if (!MergeObserverActive && !LatticePreparedContext.Current && LatticeAtomicBatchContext.Current is null)
+            if (MergeObserverActive || LatticePreparedContext.Current || LatticeAtomicBatchContext.Current is not null)
             {
-                return await SetManyAdmittingSpanAsync(entries, routing);
+                // Every split is kept, not just the last: each one names a
+                // distinct new leaf the shard root must link (issue #3523).
+                SplitResult? splits = null;
+                foreach (var entry in entries)
+                {
+                    splits = SplitResult.Combine(splits, await SetRoutedAsync(entry.Key, entry.Value, routing));
+                }
+                return splits;
             }
 
-            // Every split is kept, not just the last: each one names a
-            // distinct new leaf the shard root must link (issue #3523).
-            SplitResult? splits = null;
-            foreach (var entry in entries)
-            {
-                splits = SplitResult.Combine(splits, await SetRoutedAsync(entry.Key, entry.Value, routing));
-            }
-            return splits;
+            write = SetManyAdmittingSpanAsync(entries, routing);
+        }
+        else
+        {
+            write = CommitSetManyAsync(entries, routing);
         }
 
-        return await CommitSetManyAsync(entries, routing);
+        try
+        {
+            return await write;
+        }
+        catch
+        {
+            WatchUnreportedDivision(unlinkedBefore);
+            throw;
+        }
     }
 
     /// <summary>

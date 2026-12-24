@@ -47,8 +47,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// after a back-off while the leaf still has work - the division declined to start,
 /// the shard root lost it, or its link did not land - so a division completes with
 /// no further write. An activation that finds an unfinished or unlinked division
-/// arms the watchdog too, and so does a division a write ran itself: the write can
-/// still fail and lose its report (<see cref="WatchUnlinkedDivision"/>). This is the
+/// arms the watchdog too, and so does a batch write that fails with a division it has
+/// yet to report (<see cref="WatchUnreportedDivision"/>). This is the
 /// <c>SplitCompletesWithoutWrite</c> property of <c>spec/bplustree/SplitLink.tla</c>.
 /// </para>
 /// </remarks>
@@ -242,14 +242,15 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Arms the watchdog for a division this call completed and has yet to report. The
-    /// report travels in the write's result, so it is lost when the write then fails, for
-    /// example because its own append does, and a repeated batch write does not make it
-    /// again (issue #7072). The watchdog finds nothing to do once the link is acknowledged.
+    /// A batch write has failed. Arms the watchdog if a division completed meanwhile and is not
+    /// linked: its report travels in a write's result and is lost with it, and a repeated batch
+    /// write does not make it again (issue #7072). Not for any other division: the shard root
+    /// counts what the watchdog requests, so serial reads would wait for a merely slow link.
     /// </summary>
-    private void WatchUnlinkedDivision()
+    /// <param name="unlinkedBefore">The new leaf that was not linked when the write began, if any.</param>
+    private void WatchUnreportedDivision(GrainId? unlinkedBefore)
     {
-        if (HasUnlinkedSplit && _divisionWatchdog is null)
+        if (HasUnlinkedSplit && state.State.UnlinkedSplitSiblingId != unlinkedBefore && _divisionWatchdog is null)
         {
             TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
         }
@@ -295,6 +296,14 @@ internal sealed partial class BPlusLeafGrain
             {
                 // Done, or left to the next write, which requests it afresh.
                 ClearDivisionRequest();
+                return;
+            }
+
+            if (!_divisionRequested && _splitGate.CurrentCount == 0)
+            {
+                // A write is dividing the leaf and reports the division itself. The shard root
+                // counts a request, so serial turns there would wait for it as well.
+                rearm = true;
                 return;
             }
 
