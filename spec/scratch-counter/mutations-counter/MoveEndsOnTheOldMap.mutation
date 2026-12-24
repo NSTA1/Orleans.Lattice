@@ -1,0 +1,15 @@
+# Pairs with IncreasesCount.
+MODULE: MoveEndsOnTheOldMap
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: the end of the move gives the key back to the shard it came from
+PERTURBS: EndMove
+
+--- FIND
+    /\ phase' = "none"
+    /\ UNCHANGED <<n, call, last, leaf, wal, merge, moves, owner, carry, copies, final, inPlace, opens, passed, ended>>
+--- REPLACE
+    /\ phase' = "none"
+    /\ owner' = Other(owner)
+    /\ UNCHANGED <<n, call, last, leaf, wal, merge, moves, carry, copies, final, inPlace, opens, passed, ended>>
+--- END

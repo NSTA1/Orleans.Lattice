@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack. This is the second form of #7036.
+MODULE: ReplacedCopyIsForgotten
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a copy replaces an older copy and does not note that what only that one held is gone
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0
+
+--- FIND
+noted == IF replaces THEN
+--- REPLACE
+noted == IF FALSE THEN
+--- END

@@ -1,0 +1,12 @@
+# Pairs with DeletedStaysDeleted. This is #7053, which is open.
+MODULE: RangeDeleteUnderAJoinedCopy
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy is joined, and so gets a new stamp, on a shard that an older range delete has still to visit
+BOUNDS: Ranges = 1, MaxCopies = 2, MaxOpens = 0
+
+--- FIND
+JoinsNow(joins) == joins => ~Awaited(Target)
+--- REPLACE
+JoinsNow(joins) == TRUE
+--- END

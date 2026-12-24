@@ -1,0 +1,15 @@
+# Pairs with IncreasesCount. This is #6976 for a counter.
+MODULE: DeletedCopyIsNotRepaired
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: a merge changes the map and leaves the new shard's own tombstone, although more was added on the old shard since
+PERTURBS: ChangeMap
+BOUNDS: Ranges = 1, MaxCopies = 1, MaxOpens = 0
+
+--- FIND
+    /\ IF Repaired.needed
+
+--- REPLACE
+    /\ IF FALSE
+
+--- END

@@ -1,0 +1,12 @@
+# Pairs with OpeningLosesNothing. This is the second form of #7036 as it was first fixed.
+MODULE: NamedDeleteTies
+TARGET: OpeningLosesNothing
+CLASS: Invariant
+SUMMARY: the row that a named delete drops gets a tombstone with the delete's stamp, also if the record has the same stamp
+BOUNDS: Lagging = TRUE
+
+--- FIND
+Tomb(IF c.ts > c.on THEN c.on ELSE l.row.ts, l.row.mig)
+--- REPLACE
+Tomb(c.on, l.row.mig)
+--- END

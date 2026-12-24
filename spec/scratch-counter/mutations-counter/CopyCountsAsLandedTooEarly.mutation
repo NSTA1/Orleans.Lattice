@@ -1,0 +1,16 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: CopyCountsAsLandedTooEarly
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy that lands is dropped, and counts as the last one all the same
+PERTURBS: LandCopy
+
+--- FIND
+           /\ leaf' = [leaf EXCEPT ![Target] = d.leaf]
+           /\ last' = IF d.again THEN NewStamp(last) ELSE last
+    /\ carry' = NoCarry
+--- REPLACE
+           /\ UNCHANGED leaf
+           /\ last' = IF d.again THEN NewStamp(last) ELSE last
+    /\ carry' = NoCarry
+--- END

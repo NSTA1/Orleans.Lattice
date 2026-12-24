@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack. This module found it (#7036).
+MODULE: OvertakenCopyIsForgotten
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a copy that a newer one has overtaken is logged, and what only it holds is not noted as deleted
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0
+
+--- FIND
+        k == IF beside /\ v.ts < l.row.ts THEN
+--- REPLACE
+        k == IF FALSE THEN
+--- END

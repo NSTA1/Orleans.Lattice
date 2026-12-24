@@ -1,0 +1,13 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: RangeDeleteNotAboveTheRow
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a range delete gets a stamp that is not above the rows it finds
+PERTURBS: BeginRange
+BOUNDS: Ranges = 1, MaxCopies = 1, MaxOpens = 0
+
+--- FIND
+!.phase = "walking", !.ts = NewStamp(last), !.left = InMap]
+--- REPLACE
+!.phase = "walking", !.ts = last, !.left = InMap]
+--- END

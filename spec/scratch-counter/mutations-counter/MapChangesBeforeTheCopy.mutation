@@ -1,0 +1,12 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: MapChangesBeforeTheCopy
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: the map changes before a copy was made behind the freeze
+PERTURBS: ChangeMap
+
+--- FIND
+    /\ phase = "frozen" /\ final /\ carry.step = "none"
+--- REPLACE
+    /\ phase = "frozen" /\ carry.step = "none"
+--- END
