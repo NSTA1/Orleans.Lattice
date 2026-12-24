@@ -12,7 +12,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
 {
     private const int Shown = 40;
     private const int ProbedKeys = 40;
-    private static readonly TimeSpan TransientBudget = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan TransientBudget = TimeSpan.FromSeconds(Math.Max(300, int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_READ_PATIENCE_SEC"), out var patience) ? patience : 0));
     private static readonly TimeSpan FirstLookBudget = TimeSpan.FromMinutes(4);
     private static readonly TimeSpan SettleBudget = TimeSpan.FromMinutes(12);
     private static readonly TimeSpan Quiet = TimeSpan.FromMinutes(1);

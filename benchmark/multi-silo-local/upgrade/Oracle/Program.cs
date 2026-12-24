@@ -13,7 +13,8 @@
 //   /tmp/continue-<n>  every silo has been restarted for the n-th time, of UPGRADE_RESTARTS
 // It saves what the trees must hold to /tmp/oracle-model.json. With UPGRADE_MODEL naming such a file
 // it runs no workload and changes nothing: it checks the cluster against the file, and with
-// UPGRADE_REBUILD=1 then rebuilds every leaf and checks again. With
+// UPGRADE_REBUILD=1 then rebuilds every leaf and checks again. UPGRADE_READ_PATIENCE_SEC first gives
+// the cluster that long to open every leaf, and prints how far it is. With
 // UPGRADE_COPY_FROM and UPGRADE_COPY_TO it only copies one storage account to another.
 // It exits 0 when every check passed and 1 when one failed.
 
@@ -55,6 +56,12 @@ var trees = new OracleTrees("upgrade-a", "upgrade-b", "upgrade-deleted");
 if (Environment.GetEnvironmentVariable("UPGRADE_MODEL") is { Length: > 0 } saved)
 {
     var groups = OracleRecord.Load(saved, trees);
+    if (ReadInt("UPGRADE_READ_PATIENCE_SEC", 0) is var seconds and > 0)
+    {
+        await OpenAsync(trees.First, trees.FirstModel, TimeSpan.FromSeconds(seconds));
+        await OpenAsync(trees.Second, trees.SecondModel, TimeSpan.FromSeconds(seconds));
+    }
+
     var checks = new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID"), settle: false);
     var verified = await checks.VerifyAsync(Environment.GetEnvironmentVariable("UPGRADE_STAGE") ?? "", groups);
     if (ReadInt("UPGRADE_REBUILD", 0) == 1)
@@ -210,6 +217,40 @@ await Task.WhenAll(recording, recordingLeaves);
 Console.WriteLine($"[oracle] verdict={(passed ? "pass" : "FAIL")}");
 await host.StopAsync();
 return passed ? 0 : 1;
+
+// Reads every key once in small groups, and says every 15 s how many were answered: how long a cluster
+// that has just started needs until everything can be read.
+async Task OpenAsync(string tree, OracleModel model, TimeSpan patience)
+{
+    var lattice = grains.GetGrain<ILattice>(tree);
+    var from = DateTime.UtcNow;
+    var answered = 0;
+    var failed = 0;
+    var reading = OracleGroupReader.ReadAsync(
+        model.Keys.Order(StringComparer.Ordinal),
+        async keys =>
+        {
+            try
+            {
+                await lattice.GetManyAsync([.. keys]);
+                Interlocked.Add(ref answered, keys.Length);
+            }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref failed);
+                throw;
+            }
+        },
+        parallel: 64,
+        patience,
+        pause: TimeSpan.FromSeconds(2));
+    while (await Task.WhenAny(reading, Task.Delay(TimeSpan.FromSeconds(15))) != reading)
+    {
+        Console.WriteLine($"[oracle] opening tree={tree} sec={(DateTime.UtcNow - from).TotalSeconds:0} answered={answered} of {model.Keys.Count} failedCalls={failed}");
+    }
+
+    Console.WriteLine($"[oracle] opened tree={tree} sec={(DateTime.UtcNow - from).TotalSeconds:0} answered={answered} unanswered={(await reading).Count} failedCalls={failed}");
+}
 
 static async Task RestartAsync(int number)
 {
