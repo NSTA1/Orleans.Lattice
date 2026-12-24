@@ -13,6 +13,7 @@ using Orleans.Hosting;
 using Orleans.Lattice;
 using Orleans.Lattice.Benchmark.UpgradeSilo;
 using Orleans.Lattice.Storage.AzureTable;
+using Orleans.Storage;
 
 static string Require(string name) =>
     Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException($"{name} is not set.");
@@ -59,6 +60,9 @@ if (stateWrites is not null)
     stateOptions.AddPolicy(stateWrites, HttpPipelinePosition.PerRetry);
 }
 
+var holdDivision = Environment.GetEnvironmentVariable("UPGRADE_HOLD_DIVISION") is "1";
+var productDefaults = Environment.GetEnvironmentVariable("UPGRADE_PRODUCT_DEFAULTS") is "1";
+var printed = 0;
 builder.UseOrleans(silo =>
 {
     silo.Configure<ClusterOptions>(static o => { o.ClusterId = Require("UPGRADE_CLUSTER_ID"); o.ServiceId = "upgrade"; });
@@ -68,7 +72,17 @@ builder.UseOrleans(silo =>
     silo.ConfigureEndpoints(
         Dns.GetHostAddresses(Dns.GetHostName()).First(static a => a.AddressFamily == AddressFamily.InterNetwork), 11111, 30000, listenOnAnyHostAddress: true);
     silo.AddAzureTableGrainStorageAsDefault((AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection, stateOptions));
-    silo.AddLattice((s, name) => s.AddAzureTableGrainStorage(name, (AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection, stateOptions)));
+    silo.AddLattice((s, name) =>
+    {
+        s.AddAzureTableGrainStorage(name, (AzureTableStorageOptions o) => o.TableServiceClient = new TableServiceClient(stateConnection, stateOptions));
+        if (holdDivision)
+        {
+            var storage = s.Services.Last(d => d.ServiceType == typeof(IGrainStorage) && d.IsKeyedService && Equals(d.ServiceKey, name));
+            s.Services.Remove(storage);
+            s.Services.AddKeyedSingleton<IGrainStorage>(name, (services, key) =>
+                new DivisionHold((IGrainStorage)storage.KeyedImplementationFactory!(services, key), new TableServiceClient(stateConnection)));
+        }
+    });
     silo.AddAzureTableWalStorage(o => { o.ConnectionString = walConnection; o.ConfigureClientOptions = walOptions; });
 
     // The only options that differ from their defaults; the README gives the reason for each.
@@ -91,10 +105,18 @@ builder.UseOrleans(silo =>
             o.LeafSnapshotSegmentBytes = segmentBytes;
         }
 
-        o.WalGcInterval = TimeSpan.FromSeconds(20);
-        o.WalGcMinInterval = TimeSpan.FromSeconds(10);
-        o.WalGcStartupDelay = TimeSpan.FromSeconds(5);
-        o.LeafSnapshotMaxCoverageLagSeconds = 20;
+        o.WalGcInterval = productDefaults ? o.WalGcMinInterval : TimeSpan.FromSeconds(20);
+        if (!productDefaults)
+        {
+            o.WalGcMinInterval = TimeSpan.FromSeconds(10);
+            o.WalGcStartupDelay = TimeSpan.FromSeconds(5);
+            o.LeafSnapshotMaxCoverageLagSeconds = 20;
+        }
+
+        if (Interlocked.Exchange(ref printed, 1) == 0)
+        {
+            Console.WriteLine($"[silo] settings snapshotIntervalSec={o.LeafSnapshotMaxCoverageLagSeconds} walGcSec={o.WalGcInterval.TotalSeconds:0} walGcMinSec={o.WalGcMinInterval.TotalSeconds:0} walGcDelaySec={o.WalGcStartupDelay.TotalSeconds:0} snapshotSegmentBytes={o.LeafSnapshotSegmentBytes} tombstoneGraceSec={o.TombstoneGracePeriod.TotalSeconds:0} walPartitions={o.WalPartitions}");
+        }
     });
 });
 

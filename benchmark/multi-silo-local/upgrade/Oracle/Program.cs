@@ -96,6 +96,7 @@ var firstLog = new OracleLogRecorder(grains, trees.First, "/tmp/wal.tsv", headsO
 var secondLog = new OracleLogRecorder(grains, trees.Second, "/tmp/wal-second.tsv", headsOnly);
 var recording = Task.WhenAll(firstLog.RunAsync(stopRecording.Token), secondLog.RunAsync(stopRecording.Token));
 var recordingLeaves = new OracleLeafRecorder(grains, "/tmp/leaves.tsv").RunAsync(stopRecording.Token);
+var resizeChildren = ReadInt("UPGRADE_RESIZE_CHILDREN", 64);
 var structural = Task.CompletedTask;
 var resharding = Task.CompletedTask;
 var resizing = Task.CompletedTask;
@@ -290,7 +291,7 @@ async Task StructuralAsync()
     // The resize is refused until the split has finished, so the poll ends with it.
     await UntilAcceptedAsync("resize", async () =>
     {
-        await first.ResizeAsync(64, 64);
+        await first.ResizeAsync(64, resizeChildren);
         splitEnded.Cancel();
         while (!await first.IsResizeCompleteAsync())
         {
@@ -336,7 +337,7 @@ async Task WatchResizeAsync(Task structuralEnded)
 // whether the resize goes on: once it is accepted, only its own answer ends the wait.
 async Task ResizeAgainAsync(int leafKeys)
 {
-    await UntilAcceptedAsync($"resize-to-{leafKeys}-started", () => first.ResizeAsync(leafKeys, 64));
+    await UntilAcceptedAsync($"resize-to-{leafKeys}-started", () => first.ResizeAsync(leafKeys, resizeChildren));
     for (var complete = false; !complete;)
     {
         await Task.Delay(500);

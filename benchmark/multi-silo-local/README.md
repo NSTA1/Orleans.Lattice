@@ -232,6 +232,8 @@ tested version has. Its settings are the defaults, except:
 | `WalGcStartupDelay` | 5 s (default 30 s) | A silo that has just been replaced starts trimming within its soak. |
 | `LeafSnapshotMaxCoverageLagSeconds` | 20 s (default 300 s) | A leaf holds back trimming until a snapshot covers its writes. |
 
+`-ProductDefaults` leaves all of these at their defaults, except `WalGcInterval`, which becomes the
+default of `WalGcMinInterval` (30 s). The settings in use are printed at the start of every run.
 `-ExtraSiloEnv UPGRADE_TOMBSTONE_GRACE_SEC=<n>` also shortens `TombstoneGracePeriod` (24 h).
 Only then are tombstones compacted while a shard split or merge is still finishing, which
 is what #6974 needs. Keep it to a run of its own.
@@ -282,6 +284,13 @@ Which run has these writes:
 | Every build has the fixes | the default | the start |
 | Starts with v10.6.0 | `-RacesAfterUpgrade` | when the last silo runs the last build. The keys are new, so no v10.6.0 silo ever wrote them, and every wrong answer counts |
 | Compared with a run from before these writes | `-RacingWriters 0` | never |
+
+`-KillDuringDivision` kills every silo once, before the first step, while a leaf is in its second
+division and its stored snapshot is older than its first. The leaf then opens with rows it gave away
+long ago. The silo holds the write that would end such a division until it is killed, so that the
+moment is not missed. With `-ProductDefaults` a leaf often reaches it, because it then stores a
+snapshot every five minutes; with the rig's 20 s it is rare. After the checks, `rows-outside-their-leaf` must be 0, and no deleted key may
+be back.
 
 `-KillDuringSwitch` resizes the first tree once more after the last step, and kills the silo that
 runs the resize while it switches from the old copy to the new one. That takes about two seconds, so

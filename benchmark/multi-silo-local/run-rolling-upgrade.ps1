@@ -70,6 +70,12 @@ param(
 	# After the last step, resize the first tree again and kill the silo that runs the resize while it
 	# switches from the old copy to the new one. A miss is tried again, with a resize back.
 	[switch] $KillDuringSwitch,
+	# Before the first step, kill every silo once while a leaf is in its second division and its stored
+	# snapshot is older than the first.
+	[switch] $KillDuringDivision,
+	# Leave the library's options at their defaults, except how often the WAL is trimmed: once an hour
+	# would be never in a run. The resizes then keep the default of 128 children, too.
+	[switch] $ProductDefaults,
 	# A smaller value loads the single-threaded WAL Azurite less; leaves divide at the same key count.
 	[ValidateRange(64, 32768)] [int] $ValueBytes = 2048,
 	[ValidateRange(0, 200)] [int] $StorageLatencyMs = 2,
@@ -136,7 +142,7 @@ function Start-Silo([int] $slot, [string] $tag) {
 	$script:generation++
 	# The oracle reads the version of a silo from its name, up to '-s'.
 	$name = "$tag-s$slot-g$script:generation"
-	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$run-azurite-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$name" + "UPGRADE_RECORD_WRITES=$(if ($RecordWrites) { '/tmp/writes' })" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_WAL_CONN=$(Get-AzuriteConn "$run-azurite-wal")" + "UPGRADE_WAL_EXTRA_CONNS=$(@($storageRoles | Where-Object { $_ -match '^wal\d$' } | ForEach-Object { Get-AzuriteConn "$run-azurite-$_" }) -join '|')" + "UPGRADE_SILO_NAME=$name" + "UPGRADE_RECORD_WRITES=$(if ($RecordWrites) { '/tmp/writes' })" + "UPGRADE_HOLD_DIVISION=$([int][bool]$KillDuringDivision)" + "UPGRADE_PRODUCT_DEFAULTS=$([int][bool]$ProductDefaults)" + $ExtraSiloEnv | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-$name" --network $network --label $label --cpus $SiloCpus --memory $SiloMemory @envArgs "lattice-upgrade-silo:$tag" | Out-Null
 	# Followed from the start: Docker rotates a busy silo's log away within minutes.
 	$script:followers += Start-Process docker -ArgumentList 'logs', '-f', '-t', "$run-$name" -WindowStyle Hidden -PassThru `
@@ -190,6 +196,29 @@ function Select-Slot([string] $tag) {
 	$fence = [regex]::Match([string]((docker logs --tail 200 "$run-oracle" 2>&1) -match '^\[oracle\] fence silo=' | Select-Object -Last 1), 'silo=(\S+)').Groups[1].Value
 	$host_ = @($candidates | Where-Object { $silos[$_].Name -eq $fence })
 	if ($host_.Count -gt 0) { $host_[0] } else { $candidates[0] }
+}
+
+function Invoke-KillDuringDivision {
+	$waiting = [Collections.Generic.List[int]]::new([int[]](1..$SiloCount))
+	$deadline = (Get-Date).AddMinutes(10)
+	foreach ($slot in $waiting) { Invoke-Docker exec $silos[$slot].Container touch /tmp/hold-division | Out-Null }
+	while ($waiting.Count -gt 0 -and (Get-Date) -lt $deadline) {
+		Assert-OracleRunning
+		foreach ($slot in @($waiting)) {
+			$silo = $silos[$slot]
+			$held = [string](@(docker logs $silo.Container 2>&1) -match '^\[silo\] holds the end of a second division' | Select-Object -First 1)
+			if (-not $held) { continue }
+			Invoke-Docker kill $silo.Container | Out-Null
+			Write-Step "killed $($silo.Name) in a second division: $($held -replace '^\[silo\] holds the end of a second division: ', '')"
+			Start-Silo $slot $silo.Tag
+			$waiting.Remove($slot) | Out-Null
+		}
+		Start-Sleep -Milliseconds 500
+	}
+	foreach ($slot in $waiting) {
+		Invoke-Docker exec $silos[$slot].Container rm -f /tmp/hold-division | Out-Null
+		Write-Step "NOT TESTED: no leaf on $($silos[$slot].Name) came to a second division with an old snapshot within 10 minutes"
+	}
 }
 
 # The calls that got no answer in time between two moments, from the logs of all silos.
@@ -300,7 +329,7 @@ try {
 	foreach ($role in $storageRoles) { Wait-Azurite "$run-azurite-$role" }
 	foreach ($slot in 1..$SiloCount) { Start-Silo $slot $oldest }
 
-	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_RACING_WRITERS=$RacingWriters" + "UPGRADE_RACES_LATER=$([int][bool]$RacesAfterUpgrade)" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" + "UPGRADE_LOG_HEADS_ONLY=$([int][bool]$RecordWrites)" | ForEach-Object { '-e'; $_ })
+	$envArgs = @($shared + "UPGRADE_OLDEST_TAG=$oldest" + "UPGRADE_ROLLS_BACK=$([int]$rollsBack)" + "UPGRADE_REPLACEMENTS=$replacements" + "UPGRADE_FIRST_PACE=$FirstPace" + "UPGRADE_READ_PATIENCE_SEC=$ReadPatienceSec" + "UPGRADE_STRUCTURAL_WAIT_SEC=$StructuralWaitSec" + "UPGRADE_WRITERS=$Writers" + "UPGRADE_BATCH_WRITERS=$BatchWriters" + "UPGRADE_REFILL_WRITERS=$RefillWriters" + "UPGRADE_SAGA_WRITERS=$SagaWriters" + "UPGRADE_RACING_WRITERS=$RacingWriters" + "UPGRADE_RACES_LATER=$([int][bool]$RacesAfterUpgrade)" + "UPGRADE_VALUE_BYTES=$ValueBytes" + "UPGRADE_RESIZE_CHILDREN=$(if ($ProductDefaults) { 128 } else { 64 })" + "UPGRADE_RESTARTS=$Restarts" + "UPGRADE_STRICT_READS=$([int][bool]$StrictReads)" + "UPGRADE_FLOOR_BUDGET_SEC=$FloorBudgetSec" + "UPGRADE_LOG_HEADS_ONLY=$([int][bool]$RecordWrites)" | ForEach-Object { '-e'; $_ })
 	Invoke-Docker run -d --name "$run-oracle" --network $network --label $label --cpus 2 @envArgs lattice-upgrade-oracle:local | Out-Null
 	$deadline = (Get-Date).AddSeconds($ReadyTimeoutSec)
 	while (-not ((docker logs "$run-oracle" 2>&1) -match '^\[oracle\] running')) {
@@ -308,7 +337,9 @@ try {
 		if ((Get-Date) -gt $deadline) { throw 'The oracle did not start its workload in time.' }
 		Start-Sleep -Seconds 1
 	}
+	Write-Step "$(@(docker logs $silos[1].Container 2>&1) -match '^\[silo\] settings' | Select-Object -First 1)"
 	Write-Step 'workload running'
+	if ($KillDuringDivision) { Invoke-KillDuringDivision }
 	Start-Sleep -Seconds $WarmUpSec
 
 	$structural = 'waiting'
