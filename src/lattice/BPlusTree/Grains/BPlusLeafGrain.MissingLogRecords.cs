@@ -27,6 +27,19 @@ internal sealed partial class BPlusLeafGrain
 
     private bool[]? _trimBelowBirthLogged;
 
+    /// <summary>
+    /// The partitions this activation reads from the log's start and no snapshot ever covered. The
+    /// replay coordinator keeps pages in memory and does not know when the log is trimmed, so what such
+    /// a read returns may be gone already.
+    /// </summary>
+    private bool[]? _readFromLogStart;
+
+    /// <summary>
+    /// Of those, the ones that stood below the oldest record when it was last asked for: neither the row
+    /// nor a snapshot may name a position there.
+    /// </summary>
+    private bool[]? _belowOldestRecord;
+
     private bool WasEverCovered(int partition) =>
         state.State.SnapshotCoveredPartitions is { } flags && partition < flags.Length && flags[partition];
 
@@ -40,6 +53,13 @@ internal sealed partial class BPlusLeafGrain
             _replayStarts = new (long, long)?[partitionCount];
 
         _replayStarts[partition] = (start, GetPersistedCheckpointForPartition(partition));
+        if (start < 0 && !WasEverCovered(partition) && !NeedsWholeLog(partition))
+        {
+            if (_readFromLogStart is null || _readFromLogStart.Length != partitionCount)
+                (_readFromLogStart, _belowOldestRecord) = (new bool[partitionCount], new bool[partitionCount]);
+
+            _readFromLogStart[partition] = true;
+        }
     }
 
     /// <summary>
@@ -55,19 +75,92 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether what a running replay has read so far may be stored. When records are missing the
-    /// caller stores nothing, and the replay refuses once it has read everything.
+    /// caller stores nothing, and the replay refuses once it has read everything. Also finds the
+    /// partitions whose position is too low to be stored (<see cref="NoteBelowOldestRecordAsync"/>).
     /// </summary>
     private async Task<bool> MayStoreReplayProgressAsync()
     {
         try
         {
             await ThrowIfTrimmedDuringReplayAsync(everyPartition: false, CancellationToken.None);
-            return true;
         }
         catch (LeafProjectionStaleException)
         {
             return false;
         }
+
+        if (_readFromLogStart is { } readFromStart && _belowOldestRecord is { } below)
+            await NoteBelowOldestRecordAsync(readFromStart, below);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Finds the partitions where the position this leaf is about to store, in its row or as a
+    /// snapshot's claim, lies below the oldest record. Stored, it would say that the leaf needs the
+    /// records above it. They are gone, so its next opening would refuse, although it has lost nothing.
+    /// Such a partition is left out and the rest is stored; the next opening reads it from the start.
+    /// Asked only of a partition read from the log's start, until its row has a position and the read
+    /// has passed it.
+    /// </summary>
+    private async Task NoteBelowOldestRecordAsync(bool[] readFromStart, bool[] below)
+    {
+        if (_projectionDiscarded || state.State.TreeId is not { } treeId)
+        {
+            Array.Clear(below);
+            return;
+        }
+
+        for (var partition = 0; partition < readFromStart.Length; partition++)
+        {
+            if (!readFromStart[partition])
+                continue;
+
+            below[partition] = false;
+            var persisted = GetPersistedCheckpointForPartition(partition);
+            if (WasEverCovered(partition) || (!_cacheUnanchored && persisted >= 0))
+            {
+                readFromStart[partition] = false;
+                continue;
+            }
+
+            // Until a cold read has passed the row's position, a snapshot claims what was read so far.
+            // The row's own position is stored already.
+            var position = _cacheUnanchored ? UnanchoredCoverageFor(partition) : GetCurrentCheckpointForPartition(partition);
+            if (position < 0 || position == persisted)
+                continue;
+
+            try
+            {
+                below[partition] = await ReadTailAsync(treeId, partition, CancellationToken.None) > position + 1;
+            }
+            catch (Exception fault)
+            {
+                ResolveLogger()?.LogDebug(
+                    fault,
+                    "Leaf {Leaf} of tree '{TreeId}' stores no position in log partition {Partition} yet: it could not read the oldest record there.",
+                    context.GrainId, treeId, partition);
+                below[partition] = true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sets the claim of every partition below the oldest record to -1. Returns whether a claim is left:
+    /// a snapshot without one can never be read back.
+    /// </summary>
+    private bool WithdrawClaimsBelowOldestRecord(long[] claims)
+    {
+        if (_belowOldestRecord is not { } below || !below.Contains(true))
+            return true;
+
+        for (var partition = 0; partition < Math.Min(below.Length, claims.Length); partition++)
+        {
+            if (below[partition] && DurableSnapshotCoverageForPartition(partition) < 0)
+                claims[partition] = -1;
+        }
+
+        return claims.Any(claim => claim >= 0);
     }
 
     private async Task ThrowIfTrimmedDuringReplayAsync(bool everyPartition, CancellationToken cancellationToken)

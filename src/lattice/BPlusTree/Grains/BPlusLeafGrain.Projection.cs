@@ -488,16 +488,24 @@ internal sealed partial class BPlusLeafGrain
     /// uncovered and returns them, or <see langword="null"/> when there are none; partitions now
     /// covered leave the hinted set. The caller persists the rest and restores the held advances
     /// as pending (<see cref="RestoreHeldHints"/>), so a hint is never persisted above coverage
-    /// (H2, H3).
+    /// (H2, H3). An advance below the log's oldest record is held in the same way (#7009).
     /// </summary>
     private Dictionary<int, long>? HoldBackUncoveredHints(Dictionary<int, long> pending)
     {
-        if (_hintedUncoveredPartitions is not { Count: > 0 } marked)
+        Dictionary<int, long>? held = null;
+        for (var partition = 0; partition < _belowOldestRecord?.Length; partition++)
         {
-            return null;
+            if (_belowOldestRecord[partition] && pending.Remove(partition, out var low))
+            {
+                (held ??= new Dictionary<int, long>())[partition] = low;
+            }
         }
 
-        Dictionary<int, long>? held = null;
+        if (_hintedUncoveredPartitions is not { Count: > 0 } marked)
+        {
+            return held;
+        }
+
         marked.RemoveWhere(partition => DurableSnapshotCoverageForPartition(partition) >= 0);
         foreach (var partition in marked)
         {

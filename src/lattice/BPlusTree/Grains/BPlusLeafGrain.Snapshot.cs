@@ -1975,6 +1975,12 @@ internal sealed partial class BPlusLeafGrain
                 ?? (_cacheUnanchored
                     ? BuildUnanchoredCoverage(partitionCount)
                     : BuildCheckpointCoverage(partitionCount, checkpoint));
+            if (!WithdrawClaimsBelowOldestRecord(perPartitionOffsets))
+            {
+                ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
+                return;
+            }
+
             // The recorded replay work these rows do and do not hold, read in this same
             // turn for the same reason (issue #6964).
             HoldClaimBelowUnstoredReplayWork(perPartitionOffsets);

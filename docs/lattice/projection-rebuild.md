@@ -1264,6 +1264,13 @@ belonged to the shard. The leaf opens from the oldest record left and logs
 a warning with its position, the oldest record and the end at its birth. A
 leaf created by v10.6.0 or earlier has no such mark and refuses.
 
+**A leaf without a snapshot** reads the log from the start. The silo keeps log
+pages in memory, so the leaf can be given records that a trim has already
+removed. While it stands below the oldest record of a log partition, neither its
+row nor its snapshot names a position there; the other partitions are stored as
+usual. A read that is interrupted there starts again, and does not make the leaf
+refuse later.
+
 ### A lost leaf state row
 
 A leaf's own state row holds its tree binding, key range, projection

@@ -538,4 +538,154 @@ public partial class BPlusLeafGrainTests
 
         await AssertServesAsync(leaf, partition: 0, count: 4, "new");
     }
+
+    /// <summary>
+    /// The replay coordinator keeps pages in memory and does not know when the log is trimmed. A leaf
+    /// that has stored nothing reads from the start, so it can be given records that are gone. When its
+    /// read is interrupted there, it must not have stored a position below the oldest record: the
+    /// records between would be missing at the next opening, although the leaf never needed them.
+    /// </summary>
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    [TestCase(false, true)]
+    public async Task Leaf_that_was_given_trimmed_records_opens_after_an_interrupted_read(bool storesOnTheWay, bool closedCleanly)
+    {
+        var leaf = new DeferredWorkLeaf
+        {
+            WritesLog = true,
+            DetectsTrim = true,
+            PersistInterval = storesOnTheWay ? TimeSpan.Zero : TimeSpan.FromHours(1),
+        };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        var wal = leaf.Wal[0];
+        wal.GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        AppendUnsaved(leaf, 0, 4);
+        wal.MaxRecordsPerSlice = 4;
+        wal.TrimWatermark = 15; // The records stay readable, as pages in memory do.
+        var reads = 0;
+        wal.OnRead = () => ++reads == 3 ? throw new TimeoutException("the log did not answer") : Task.CompletedTask;
+
+        await Assert.ThatAsync(leaf.ActivateAsync, Throws.InstanceOf<TimeoutException>(), "precondition: the read is interrupted");
+        if (closedCleanly)
+        {
+            await ((IGrainBase)leaf.Grain).OnDeactivateAsync(
+                new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+        }
+
+        wal.OnRead = null;
+        wal.TrimThrough(15);
+
+        for (var restart = 0; restart < 2; restart++)
+            await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+    }
+
+    /// <summary>
+    /// The row has a position, but no snapshot was ever stored, so the leaf reads from the start again. A
+    /// snapshot taken on the way claims what was read so far, not the row's position.
+    /// </summary>
+    [Test]
+    public async Task Leaf_with_a_position_stores_no_snapshot_that_claims_trimmed_records()
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true };
+        var wal = leaf.Wal[0];
+        wal.GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        AppendUnsaved(leaf, 0, 4);
+        leaf.EditRow(row =>
+        {
+            row.ProjectionCheckpointOffset = 20;
+            row.ProjectionCheckpointOffsetAssigned = true;
+            row.ProjectionCheckpointOffsetsByPartition = [20, -1];
+        });
+        wal.MaxRecordsPerSlice = 4;
+        wal.TrimWatermark = 15; // The records stay readable, as pages in memory do.
+        var reads = 0;
+        wal.OnRead = () => ++reads == 3 ? throw new TimeoutException("the log did not answer") : Task.CompletedTask;
+        await Assert.ThatAsync(leaf.ActivateAsync, Throws.InstanceOf<TimeoutException>(), "precondition: the read is interrupted");
+        await ((IGrainBase)leaf.Grain).OnDeactivateAsync(
+            new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+        TestContext.Out.WriteLine($"COUNT stored claim {leaf.Stored?.SnapshotOffsetsByPartition?[0].ToString() ?? "none"}");
+        wal.OnRead = null;
+        wal.TrimThrough(15);
+
+        for (var restart = 0; restart < 2; restart++)
+            await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+    }
+
+    /// <summary>
+    /// The leaf is open and owns nothing in partition 0, so the log is trimmed there past its position,
+    /// which it has not stored yet. What it owns in partition 1 must be stored all the same.
+    /// </summary>
+    [Test]
+    public async Task Leaf_below_the_oldest_record_of_one_partition_still_stores_the_others([Values] bool snapshotKept)
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true, PersistInterval = TimeSpan.FromHours(1) };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        LatticeMutation Other(long o) => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100);
+        leaf.Wal[0].GrowTo(10, Other);
+        leaf.Wal[1].GrowTo(3, Other);
+        await leaf.ActivateAsync();
+        await leaf.Grain.GetAsync(DeferredWorkKey(1));
+        Assert.That(leaf.Row.ProjectionCheckpointOffsetsByPartition ?? [-1, -1], Has.All.EqualTo(-1L), "precondition: no position is stored");
+        if (snapshotKept)
+            leaf.OnSave = null;
+        leaf.Wal[0].GrowTo(60, Other);
+        leaf.Wal[0].TrimThrough(50);
+        for (var n = 0; n < 4; n++)
+            await leaf.Grain.SetAsync(DeferredWorkKey(1, n), DeferredWorkValue("own"));
+
+        await ((IGrainBase)leaf.Grain).OnDeactivateAsync(
+            new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+
+        TestContext.Out.WriteLine($"COUNT row {string.Join(",", leaf.Row.ProjectionCheckpointOffsetsByPartition ?? [])} claims {string.Join(",", leaf.Stored?.SnapshotOffsetsByPartition ?? [])} covered {string.Join(",", leaf.Row.SnapshotCoveredPartitions ?? [])}");
+        Assert.That(leaf.Row.ProjectionCheckpointOffsetsByPartition?[1], Is.GreaterThanOrEqualTo(0L), "the row has the other partition's position");
+        Assert.That(leaf.Row.ProjectionCheckpointOffsetsByPartition![0], Is.EqualTo(-1L));
+        if (snapshotKept)
+            Assert.That(leaf.Stored?.SnapshotOffsetsByPartition, Is.Not.Null.And.ItemAt(0).EqualTo(-1L).And.ItemAt(1).GreaterThanOrEqualTo(0L));
+        for (var restart = 0; restart < 2; restart++)
+            await AssertServesAsync(leaf, partition: 1, count: 4, "own");
+    }
+
+    /// <summary>A trim between two reads of a leaf that has stored nothing takes nothing from it.</summary>
+    [Test]
+    public async Task Leaf_that_holds_nothing_opens_when_the_log_is_trimmed_while_it_reads()
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true, PersistInterval = TimeSpan.FromHours(1) };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        var wal = leaf.Wal[0];
+        wal.GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        AppendUnsaved(leaf, 0, 4);
+        wal.MaxRecordsPerSlice = 4;
+        var reads = 0;
+        wal.OnRead = () =>
+        {
+            if (++reads == 2)
+                wal.TrimThrough(15);
+            return Task.CompletedTask;
+        };
+
+        await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+        wal.OnRead = null;
+        await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+    }
+
+    /// <summary>The question for the oldest record costs a read of the log's store, so a birth must not ask it.</summary>
+    [Test]
+    public async Task Only_a_leaf_that_read_from_the_start_asks_before_it_stores_its_first_position([Values] bool born)
+    {
+        var leaf = new DeferredWorkLeaf { Unborn = born, HasNoRow = born, WritesLog = true };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        foreach (var wal in leaf.Wal)
+            wal.GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        await leaf.ActivateAsync();
+        if (born)
+            await leaf.CreateAsync();
+
+        await leaf.Grain.SetAsync(DeferredWorkKey(0), DeferredWorkValue("own"));
+        await leaf.Grain.GetAsync(DeferredWorkKey(0));
+
+        var questions = leaf.Wal.Sum(w => w.Coordinator.ReceivedCalls()
+            .Count(c => c.GetMethodInfo().Name == nameof(ILeafReplayCoordinatorGrain.GetTailOffsetAsync)));
+        TestContext.Out.WriteLine($"COUNT born {born}: {questions} questions, row at {string.Join(",", leaf.Row.ProjectionCheckpointOffsetsByPartition ?? [])}");
+        Assert.That(questions, born ? Is.Zero : Is.GreaterThan(0));
+    }
 }
