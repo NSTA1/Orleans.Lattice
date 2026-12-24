@@ -3061,6 +3061,7 @@ internal sealed partial class BPlusLeafGrain(
 
         // See SetNextSiblingAsync above for the gate rationale.
         var treeIdJustSet = false;
+        var isNew = false;
         await _splitGate.WaitAsync().ConfigureAwait(true);
         try
         {
@@ -3077,6 +3078,7 @@ internal sealed partial class BPlusLeafGrain(
                 _metricTreeId = await optionsResolver.ResolveMetricTreeIdAsync(treeId);
                 var prevTreeId = state.State.TreeId;
                 state.State.TreeId = treeId;
+                isNew = !state.RecordExists;
                 try
                 {
                     await PersistAsync();
@@ -3109,6 +3111,10 @@ internal sealed partial class BPlusLeafGrain(
         if (treeIdJustSet)
         {
             await SeedDurableMaterialiserBlockPinAsync();
+            // After the pin: a trim decided before it can then end no higher than this. A repeated
+            // birth, or a leaf that only lost its tree id, may have records of its own already.
+            if (isNew)
+                await NoteLogEndsAtBirthAsync(treeId);
             // Activation ran before birth supplied the tree id. Arm progress
             // now, without waiting for the checkpoint the timer must earn.
             await EnsureCoverageLagTimerAsync();
@@ -3638,6 +3644,7 @@ internal sealed partial class BPlusLeafGrain(
             var prevParent = state.State.ParentId;
             var prevParentAwaitsLink = _birthParentAwaitsLink;
             var prevReadPositions = state.State.BirthReadPositions;
+            var prevLogEnds = state.State.LogEndsAtBirth;
 
             // #5837, P1: this call performs the birth only if it seeds the unseeded range.
             bornHere = state.State.LowKeyInclusive is null && init.LowKeyInclusive is not null;
@@ -3673,6 +3680,12 @@ internal sealed partial class BPlusLeafGrain(
             if (bornHere && init is { SplitBirth: true, ReadPositionsAtBirth: { } readFrom })
             {
                 state.State.BirthReadPositions = [.. readFrom];
+                changed = true;
+            }
+
+            if (bornHere && init.LogEndsAtBirth is { } logEnds)
+            {
+                state.State.LogEndsAtBirth = [.. logEnds];
                 changed = true;
             }
 
@@ -3780,6 +3793,7 @@ internal sealed partial class BPlusLeafGrain(
                     state.State.ParentId = prevParent;
                     _birthParentAwaitsLink = prevParentAwaitsLink;
                     state.State.BirthReadPositions = prevReadPositions;
+                    state.State.LogEndsAtBirth = prevLogEnds;
                     throw;
                 }
                 finally

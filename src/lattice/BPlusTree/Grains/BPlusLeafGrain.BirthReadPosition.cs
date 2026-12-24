@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
@@ -61,36 +62,49 @@ internal sealed partial class BPlusLeafGrain
     private async Task<long> StartAtBirthPositionAsync(string treeId, int partition, long born, long checkpoint, CancellationToken cancellationToken)
     {
         if (state.State.BirthReadPositionsRebuilt)
-        {
-            await ThrowIfTrimmedPastAsync(treeId, partition, born, cancellationToken);
-            return born;
-        }
+            return await ThrowIfRecordsAreMissingAsync(treeId, partition, born, cancellationToken);
 
         return WalFallOffCore.IsPrefixLost(born, await ReadTailAsync(treeId, partition, cancellationToken)) ? checkpoint : born;
     }
 
     /// <summary>
-    /// Whether a replay that started at <paramref name="start"/> asks after every slice it read
-    /// whether the log was trimmed past where the slice began. The pin of a rebuilt leaf may stand
-    /// far above what the leaf holds, so a trim during its replay can take records it has not read,
-    /// and the replay would then store a claim past them.
+    /// For an operator rebuild of a leaf whose snapshot is readable but ends below the oldest record
+    /// left in the log (#7009). The records between are gone. The rebuild accepts that: the leaf keeps
+    /// the snapshot and starts at the oldest record. Without this it would refuse again, however
+    /// often it is rebuilt. The rebuild's own state write makes it durable.
     /// </summary>
-    private bool LooksForTrimWhileReading(int partition, long start) =>
-        state.State is { BirthReadPositionsRebuilt: true, BirthReadPositions: { } positions }
-            && partition < positions.Length && positions[partition] == start && start >= 0;
-
-    /// <summary>Refuses to go on when records above <paramref name="readThrough"/> are no longer in the log of a rebuilt leaf.</summary>
-    private async Task ThrowIfTrimmedPastAsync(string treeId, int partition, long readThrough, CancellationToken cancellationToken)
+    private async Task AcceptGapAboveSnapshotAsync(string treeId, LeafSnapshotBlob snapshot)
     {
-        var tail = await ReadTailAsync(treeId, partition, cancellationToken);
-        if (!WalFallOffCore.IsPrefixLost(readThrough, tail))
+        if (snapshot.SnapshotOffsetsByPartition is not { } claims)
             return;
 
-        _lastStaleReplayPartition = partition;
-        throw new LeafProjectionStaleException(
-            $"Leaf projection for tree '{treeId}' partition {partition} cannot be rebuilt from the WAL: since its last "
-            + $"projection rebuild the leaf has stored no checkpoint there and needs every record above offset {readThrough}, "
-            + $"but the oldest readable offset is {tail}. Operator-driven projection rebuild is required.");
+        var known = state.State.BirthReadPositions ?? [];
+        var positions = new long[Math.Max(claims.Length, known.Length)];
+        var accepted = false;
+        for (var p = 0; p < positions.Length; p++)
+        {
+            positions[p] = p < known.Length ? known[p] : -1;
+            if (p >= claims.Length)
+                continue;
+
+            var oldest = await ReadTailAsync(treeId, p, CancellationToken.None);
+            if (oldest <= Math.Max(claims[p], positions[p]) + 1 || (claims[p] < 0 && !WasEverCovered(p)))
+                continue;
+
+            ResolveLogger()?.LogWarning(
+                "Leaf {Leaf} of tree '{TreeId}': the projection rebuild ACCEPTS that log partition {Partition} no longer holds offsets "
+                + "{From} to {To}, which lie above the leaf's snapshot. Any acknowledged write among them is lost. Restore the tree "
+                + "from a backup or a peer if that is not acceptable.",
+                context.GrainId, treeId, p, claims[p] + 1, oldest - 1);
+            positions[p] = oldest - 1;
+            accepted = true;
+        }
+
+        if (accepted)
+        {
+            state.State.BirthReadPositions = positions;
+            state.State.BirthReadPositionsRebuilt = true;
+        }
     }
 
     private Task<long> ReadTailAsync(string treeId, int partition, CancellationToken cancellationToken) =>
@@ -101,21 +115,31 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// For an operator rebuild that found no usable snapshot, and so accepts what the log no longer
     /// holds: raises each known birth position to just below the oldest readable offset, or the
-    /// rebuilt leaf would refuse to open. Never lowers one, and leaves an unknown one: a leaf that
-    /// starts below its birth pin can be trimmed past again. The rebuild's own state write makes it
-    /// durable.
+    /// rebuilt leaf would refuse to open. A partition a snapshot once covered gets that position too
+    /// (#7009): its pin stays high, so the log can be trimmed again before the leaf has stored
+    /// anything. Never lowers one, and leaves any other unknown one: a leaf that starts below its
+    /// birth pin can be trimmed past again. Called before the coverage record is dropped; the
+    /// rebuild's own state write makes it durable.
     /// </summary>
     private async Task RaiseBirthReadPositionsToTailAsync(string treeId)
     {
-        if (state.State.BirthReadPositions is not { } positions)
+        var positions = state.State.BirthReadPositions ?? [];
+        var covered = state.State.SnapshotCoveredPartitions ?? [];
+        if (positions.Length == 0 && !covered.Contains(true))
             return;
 
-        var raised = new long[positions.Length];
+        var raised = new long[Math.Max(positions.Length, covered.Length)];
         for (var p = 0; p < raised.Length; p++)
         {
-            raised[p] = positions[p] < 0 ? -1 : Math.Max(
-                positions[p],
-                await ReadTailAsync(treeId, p, CancellationToken.None) - 1);
+            var known = p < positions.Length ? positions[p] : -1;
+            if (known == -1 && !(p < covered.Length && covered[p]))
+            {
+                raised[p] = -1;
+                continue;
+            }
+
+            var oldest = await ReadTailAsync(treeId, p, CancellationToken.None);
+            raised[p] = known < 0 && oldest <= 0 ? NeedsLogFromStart : Math.Max(known, oldest - 1);
         }
 
         state.State.BirthReadPositions = raised;

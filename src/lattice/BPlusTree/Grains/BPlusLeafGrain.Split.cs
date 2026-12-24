@@ -1554,6 +1554,7 @@ internal sealed partial class BPlusLeafGrain
             WalHeadsAtBirth = resolvedHeads,
             AwaitsBirthHint = resolvedHeads is not null,
             ReadPositionsAtBirth = HoldsUndecidedWorkFrom(splitKey) ? null : readFrom,
+            LogEndsAtBirth = state.State.LogEndsAtBirth,
 
             // The donor's applied-terminal witnesses for the moved keys (issue
             // #4545), adopted before any migrated row or shadow marker reaches the

@@ -1624,6 +1624,11 @@ internal sealed partial class BPlusLeafGrain
             ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoTreeId);
             return;
         }
+        if (!await MayStoreReplayProgressAsync())
+        {
+            ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
+            return;
+        }
 
         // The "nothing applied" sentinel (-1) means the leaf has not
         // yet absorbed any WAL entry into its projection; capturing

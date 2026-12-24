@@ -57,7 +57,7 @@ mutation that fails:
 | `Open` | The leaf loads its snapshot and chooses its start: b if it lies above the old start and is not trimmed past; the old start if b is trimmed past; a refusal if a rebuild has marked that b. | `BPlusLeafGrain.StartAtBirthPositionAsync`, after `BPlusLeafGrain.TryRehydrateFromSnapshotAsync`. | Yes: `BPlusLeafGrainTests.Leaf_whose_first_saves_failed_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows`, `BPlusLeafGrainTests.Leaf_with_a_checkpoint_but_no_snapshot_starts_at_its_birth_position`, `BPlusLeafGrainTests.Birth_position_the_log_is_trimmed_past_is_ignored_and_never_claimed` and `BPlusLeafGrainTests.Rebuilt_leaf_serves_what_the_log_holds_and_refuses_once_more_of_it_is_trimmed`. |
 | `Read` | The replay reads the next record. A trimmed stretch is passed over. | `BPlusLeafGrain.ReplayPartitionAsync`. | Yes: `BPlusLeafGrainTests.Leaf_whose_first_saves_failed_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows`. |
 | `ReadSlice` | The same behind a marked b; the record does not count yet. | `BPlusLeafGrain.ReplayPartitionAsync`. | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_refuses_when_the_log_is_trimmed_while_it_reads`. |
-| `Look` | The slice counts if it was still there when it was read. Otherwise the leaf refuses. | `BPlusLeafGrain.ThrowIfTrimmedPastAsync`. | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_refuses_when_the_log_is_trimmed_while_it_reads`. |
+| `Look` | The slice counts if it was still there when it was read. Otherwise the leaf refuses. | `BPlusLeafGrain.MayStoreReplayProgressAsync` before anything is stored, and `BPlusLeafGrain.FinishReplayReadsAsync` after the last read. Until then nothing that was read counts. | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_refuses_when_the_log_is_trimmed_while_it_reads`. |
 | `OpeningEnds` | The replay has reached the head, and the leaf opens. | The end of `BPlusLeafGrain.ExecuteActivationReplayAsync`. | Yes: `BPlusLeafGrainTests.Leaf_whose_first_saves_failed_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows`. |
 | `LoseSnapshot` | The stored snapshot is lost. | Lost storage. **Environment action.** | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_serves_what_the_log_holds_and_refuses_once_more_of_it_is_trimmed`. |
 | `Rebuild` | An operator rebuilds the leaf. Without a snapshot the covered flag goes, and b rises to just below the oldest record and is marked. | `BPlusLeafGrain.RebuildProjectionFromWalAsync` with `BPlusLeafGrain.ForgetKeptSnapshotCoverage` and `BPlusLeafGrain.RaiseBirthReadPositionsToTailAsync`. | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_serves_what_the_log_holds_and_refuses_once_more_of_it_is_trimmed`, `BPlusLeafGrainTests.Rebuild_never_lowers_a_birth_position` and `BPlusLeafGrainTests.Rebuild_leaves_an_unknown_birth_position_unknown`. |
@@ -83,13 +83,14 @@ mutation that fails:
 
 ## Deliberate abstraction gaps
 
-- **Quiet openings that are older than this rule.** A known limit of production (#7009). A log
-  that is trimmed while a leaf reads it is passed over in silence, unless a rebuild has marked
-  b. It needs a pin above the read position: one raised from an unsaved snapshot by v10.6.0
-  (#6999), or the old pin after a rebuild without a snapshot. A leaf whose stored claim has
-  reached b opens by the old rule and does not look again. `OpenLeafIsWhole` leaves these leaves
-  out.
-  No production symbol: the gap is a behaviour that the rule leaves as it was.
+- **Quiet openings that are older than this rule.** In the model a log that is trimmed while a
+  leaf reads it is passed over in silence, unless a rebuild has marked b, and `OpenLeafIsWhole`
+  leaves these leaves out. Production is stricter since #7009: every leaf looks, and one whose
+  snapshot once covered a partition refuses when the stored one claims nothing there. It is also
+  milder in one place: it opens although its position was trimmed past, when only records from
+  before the birth of the shard's first leaf are gone. The model has none of the three yet, so
+  `RefusesNoMoreThanBefore` speaks for the rule of #7003 only.
+  Production symbols: `BPlusLeafGrain.ThrowIfRecordsAreMissingAsync`, `BPlusLeafGrain.NoteLogEndsAtBirthAsync`.
 - **Over a longer life the new rule can meet an old fault that the old rule escaped.** The two
   comparing properties start both rules from the same stored state. A leaf that the old rule had
   shut for good can live on, and later run into the quiet opening above.

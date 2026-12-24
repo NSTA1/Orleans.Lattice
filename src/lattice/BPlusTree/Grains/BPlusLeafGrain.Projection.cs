@@ -859,6 +859,8 @@ internal sealed partial class BPlusLeafGrain
     private async Task FlushPendingCheckpointOnDeactivateAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!await MayStoreReplayProgressAsync())
+            return;
 
         // #5877, H2: capture a hinted partition no snapshot covers before persisting it.
         await CaptureUncoveredHintsBeforePersistAsync(cancellationToken, deactivating: true);
@@ -923,6 +925,9 @@ internal sealed partial class BPlusLeafGrain
     /// </param>
     private async Task FlushPendingCheckpointAsync(bool persistEvenWithoutPendingAdvance)
     {
+        if (!await MayStoreReplayProgressAsync())
+            return;
+
         // Retire applied-terminal witnesses the registry has forgotten (issue
         // #4545) ahead of the write that persists the witness. Throttled and
         // best-effort: it never fails the flush.
@@ -1738,15 +1743,9 @@ internal sealed partial class BPlusLeafGrain
 
     private void MergeIntoProjection(string key, LwwValue<byte[]> incoming)
     {
-        // Replay-path projection writes are non-migration: they
-        // mirror the foreground commit / drain / backstop semantics
-        // (cross-shard migrations are persisted via PersistAsync, not
-        // through the WAL, so they never re-emerge here at replay
-        // time). The incoming value carries IsMigrated=false by default
-        // (every WAL-authored LwwValue is non-migration), so when it
-        // wins the merge inside StoreEntry it naturally clears any
-        // stale migration marker, keeping replay's post-state bit-
-        // identical to foreground's.
+        // Rows a merge or a migration brought come back here too: the leaf logs each of them again
+        // as its own (WalRecord.IsMerge, and IsMigrated where they came from another shard). The
+        // record carries the migration marker, so the row ends up as the foreground stored it.
         StoreEntry(key, incoming);
         // Rebuild the delta watermark with the committed row, not a fresh HLC
         // tick. Prepared rows never enter this seam before their terminal.

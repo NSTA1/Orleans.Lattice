@@ -564,4 +564,15 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// from a birth can lie below the oldest readable offset with nothing lost (#7008).
     /// </summary>
     [Id(35)] public bool BirthReadPositionsRebuilt { get; set; }
+
+    /// <summary>
+    /// Per WAL partition, the last offset the log had assigned when the first leaf of the shard was
+    /// born (#7009). That leaf logs every row it is given again, so all it needs lies above, and a log
+    /// whose oldest record is at most one above has lost none of it. A leaf born by a division takes
+    /// over its donor's value: it cannot need what its donor does not. That is lower than where the
+    /// log ended at its own birth, because rows and undecided batches it takes over can lie between.
+    /// <see langword="null"/> when it is not known: on a leaf born by a build that does not store it,
+    /// or written by one.
+    /// </summary>
+    [Id(36)] public long[]? LogEndsAtBirth { get; set; }
 }

@@ -3973,7 +3973,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// The permit-guarded body of <see cref="DriveStarvedCheckpointAsync(StarvationDriveOrigin)"/>,
+    /// The permit-guarded body of <see cref="DriveStarvedCheckpointAsync(StarvationDriveOrigin, ReplayReadCap)"/>,
     /// split out so the permit can be owned by the caller's frame (issue #3065).
     /// </summary>
     /// <remarks>
@@ -6116,26 +6116,19 @@ internal sealed partial class BPlusLeafGrain
             // could not settle at tail == checkpoint + 1; now it can (the offset
             // floor trims the already-applied checkpoint entry once covered), so
             // the detector was aligned to tail > checkpoint + 1 to match this guard.
-            if (checkpointOverride is { } coldReplayStart
-                && coldReplayStart < persistedCheckpoint
-                && persistedCheckpoint >= 0)
+            // #7009: a leaf that starts from nothing asks as well, if a snapshot once covered
+            // the partition.
+            var coldOverCheckpoint = checkpointOverride < persistedCheckpoint && persistedCheckpoint >= 0;
+            if (coldOverCheckpoint || checkpoint < 0)
             {
-                var trimCoordinator = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(
-                    $"{treeId}/{partition}");
-                var tail = await ReplaySliceReader.AwaitProviderReadAsync(
-                    trimCoordinator.GetTailOffsetAsync(cancellationToken), cancellationToken);
-                if (WalFallOffCore.IsPrefixLost(persistedCheckpoint, tail))
-                {
-                    _lastStaleReplayPartition = partition;
-                    throw new LeafProjectionStaleException(
-                        $"Leaf projection for tree '{treeId}' partition {partition} cannot be rebuilt " +
-                        $"from the WAL: the durable projection checkpoint (offset {persistedCheckpoint}) " +
-                        $"has fallen off the log (oldest readable offset {tail}) and no covering snapshot " +
-                        "is available, so a cold replay would silently rebuild the leaf over the lost " +
-                        "prefix and advance the materialiser pin past unrecoverable data. " +
-                        "Operator-driven projection rebuild is required.");
-                }
+                var held = NeedsWholeLog(partition) ? checkpoint : Math.Max(checkpoint, persistedCheckpoint);
+                var readFrom = await ThrowIfRecordsAreMissingAsync(treeId, partition, held, cancellationToken);
+                if (readFrom > held)
+                    perPartitionMaxScanned[partition] = checkpoint = readFrom;
+            }
 
+            if (coldOverCheckpoint)
+            {
                 // Residual liveness signal (#1542). Reaching here means this
                 // partition is a genuine cold rebuild over a pre-existing durable
                 // checkpoint (persistedCheckpoint >= 0) whose full prefix still
@@ -6276,6 +6269,13 @@ internal sealed partial class BPlusLeafGrain
                     case FallOffLogDecision.FullRebuildFromWal:
                     case FallOffLogDecision.Fail:
                     default:
+                        var readFrom = await ThrowIfRecordsAreMissingAsync(treeId, partition, checkpoint, cancellationToken);
+                        if (readFrom > checkpoint)
+                        {
+                            perPartitionMaxScanned[partition] = checkpoint = readFrom;
+                            break;
+                        }
+
                         _lastStaleReplayPartition = partition;
                         throw new LeafProjectionStaleException(
                             $"Leaf projection for tree '{treeId}' partition {partition} cannot be recovered " +
@@ -6305,6 +6305,9 @@ internal sealed partial class BPlusLeafGrain
                     ProbeReplayHeadAsync(treeId, partition, atActivation: true, cancellationToken), cancellationToken);
                 partitionHead = replayCut.Head;
             }
+
+            if (!windowEmpty)
+                NoteReplayStart(partition, partitionCount, checkpoint);
 
             var partitionCallStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
             var (advanced, maxScanned) = await ReplayPartitionAsync(treeId, partition, checkpoint, projection, deferredTerminals, deferredOffsets, partitionsAbsorbed == partitionCount - 1, replayOwnership ?? default, resolvedOptions.WalReplayMaxRecordsPerTurn,             resolvedOptions.MaxDurableUnresolvedReplayWork, partitionHead, resolvedOptions.MaxLeafReplayEntries, readCap, cancellationToken);
@@ -6350,6 +6353,7 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
+        await FinishReplayReadsAsync(cancellationToken);
         census?.Lap(ActivationReplayCensus.Phase.Partitions);
 
         // Pass 2: drain every deferred saga terminal (and DeleteRange
@@ -9030,7 +9034,6 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
-        var looksForTrim = LooksForTrimWhileReading(partition, checkpoint);
         var fromExclusive = checkpoint;
 
         // This is the highest offset scanned, not applied. It advances for
@@ -9204,9 +9207,6 @@ internal sealed partial class BPlusLeafGrain
                     maxScanned);
                 throw;
             }
-
-            if (looksForTrim)
-                await ThrowIfTrimmedPastAsync(treeId, partition, fromExclusive, cancellationToken);
 
             if (slice.Count == 0)
                 break;

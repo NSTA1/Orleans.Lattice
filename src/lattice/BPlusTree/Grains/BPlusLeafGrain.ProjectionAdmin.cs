@@ -284,18 +284,19 @@ internal sealed partial class BPlusLeafGrain
             return;
 
         var snapshotGrain = grainFactory.GetGrain<ILeafSnapshotStorageGrain>(leafKey);
+        LeafSnapshotBlob? blob;
         string? unreadable;
         try
         {
-            var blob = await snapshotGrain.LoadAsync(CancellationToken.None);
+            blob = await snapshotGrain.LoadAsync(CancellationToken.None);
             if (blob is null)
             {
                 // The snapshot is already gone. The rebuild accepts what it held,
                 // so the record that it existed goes too (issue #4634); otherwise
                 // the rebuilt leaf would fail every cold start closed. Step 2's
                 // persist makes it durable.
-                ForgetKeptSnapshotCoverage();
                 await RaiseBirthReadPositionsToTailAsync(treeId);
+                ForgetKeptSnapshotCoverage();
                 return;
             }
 
@@ -311,7 +312,10 @@ internal sealed partial class BPlusLeafGrain
         }
 
         if (unreadable is null)
+        {
+            await AcceptGapAboveSnapshotAsync(treeId, blob);
             return;
+        }
 
         ResolveLogger()?.LogWarning(
             "Leaf {GrainId} of tree {TreeId}: projection rebuild is DISCARDING its unreadable snapshot ({Reason}), "
@@ -326,8 +330,8 @@ internal sealed partial class BPlusLeafGrain
 
         // The loss is accepted, so the record of the discarded snapshot goes with
         // it (issue #4634); step 2's persist makes that durable.
-        ForgetKeptSnapshotCoverage();
         await RaiseBirthReadPositionsToTailAsync(treeId);
+        ForgetKeptSnapshotCoverage();
     }
 
     /// <summary>

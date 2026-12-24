@@ -1,0 +1,486 @@
+using NSubstitute;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// Issue #7009: a leaf whose log was trimmed past what it holds must not open with rows missing. It
+/// may open when all that is gone was written before it was born.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    /// <summary>A leaf with rows in both partitions, and a snapshot that covers them.</summary>
+    private static async Task<DeferredWorkLeaf> CoveredLeafAsync(TimeSpan persistInterval = default)
+    {
+        var leaf = new DeferredWorkLeaf
+        {
+            WritesLog = true,
+            DetectsTrim = true,
+            PersistInterval = persistInterval,
+        };
+        await leaf.ActivateAsync();
+        for (var n = 0; n < 4; n++)
+        {
+            await leaf.Grain.SetAsync(DeferredWorkKey(0, n), DeferredWorkValue("old"));
+            await leaf.Grain.SetAsync(DeferredWorkKey(1, n), DeferredWorkValue("old"));
+        }
+
+        await leaf.RestartAsync(cleanly: true);
+        await leaf.RestartAsync(cleanly: true);
+        Assert.That(leaf.Row.SnapshotCoveredPartitions, Is.EqualTo(new[] { true, true }), "precondition: a snapshot covered both");
+        Assert.That(leaf.Stored!.SnapshotOffsetsByPartition, Has.All.GreaterThan(1L), "precondition");
+        return leaf;
+    }
+
+    private static Task AssertRefusesToOpenAsync(DeferredWorkLeaf leaf, string because) =>
+        Assert.ThatAsync(
+            async () =>
+            {
+                leaf.Crash();
+                await leaf.ActivateAsync();
+                await leaf.Grain.GetAsync(DeferredWorkKey(0));
+            },
+            Throws.InstanceOf<LeafProjectionStaleException>(), because);
+
+    private static async Task AssertServesAsync(DeferredWorkLeaf leaf, int partition, int count, string value)
+    {
+        leaf.Crash();
+        await leaf.ActivateAsync();
+        for (var n = 0; n < count; n++)
+            Assert.That(await leaf.Grain.GetAsync(DeferredWorkKey(partition, n)), Is.EqualTo(DeferredWorkValue(value)), $"row {n} of partition {partition}");
+    }
+
+    /// <summary>Rows the leaf wrote after its last snapshot, so only the log holds them.</summary>
+    private static void AppendUnsaved(DeferredWorkLeaf leaf, int partition, int count)
+    {
+        var first = leaf.Wal[partition].NewestOffset + 1;
+        leaf.Wal[partition].GrowTo(first + count - 1, o => BuildCommittedSet(
+            DeferredWorkKey(partition, (int)(o - first)), DeferredWorkValue("new"), hlcPhysical: DateTimeOffset.UtcNow.AddMinutes(1).Ticks + o));
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(4)]
+    public async Task Leaf_refuses_when_its_log_is_trimmed_past_it_while_it_opens(int reads)
+    {
+        var leaf = await CoveredLeafAsync();
+        AppendUnsaved(leaf, 0, 12);
+        var wal = leaf.Wal[0];
+        wal.MaxRecordsPerSlice = 1;
+        var trimmed = wal.NewestOffset - 1;
+        wal.OnRead = () =>
+        {
+            if (--reads == 0)
+                wal.TrimThrough(trimmed);
+            return Task.CompletedTask;
+        };
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            await AssertRefusesToOpenAsync(leaf, $"attempt {attempt}");
+            Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![0], Is.LessThan(trimmed), "no snapshot claims what was not read");
+            Assert.That(leaf.Row.ProjectionCheckpointOffsetsByPartition![0], Is.LessThan(trimmed), "nor does the row");
+        }
+    }
+
+    [Test]
+    public async Task Leaf_refuses_when_a_snapshot_once_covered_what_the_stored_one_does_not_claim()
+    {
+        var leaf = await CoveredLeafAsync();
+        leaf.Wal[0].TrimThrough(leaf.Stored!.SnapshotOffsetsByPartition![0]);
+        ForgetPartition(leaf, 0);
+
+        await AssertRefusesToOpenAsync(leaf, "a snapshot once held the rows, and nothing does now");
+    }
+
+    /// <summary>
+    /// The row still names a position P, and the log is trimmed to exactly P + 1. Compared with P
+    /// nothing is missing, but the snapshot, which covers the other partition, does not hold what lies
+    /// below it. Loading it sets the row's position down to its claim, so the check compares with that.
+    /// </summary>
+    [Test]
+    public async Task Leaf_refuses_when_its_row_names_a_position_that_no_snapshot_claims([Values] bool recordsAbove)
+    {
+        var leaf = await CoveredLeafAsync();
+        var position = leaf.Row.ProjectionCheckpointOffsetsByPartition![0];
+        Assert.That(position, Is.EqualTo(leaf.Wal[0].NewestOffset), "precondition: the row is at the end of the log");
+        if (recordsAbove)
+            AppendUnsaved(leaf, 0, 4);
+        leaf.Wal[0].TrimThrough(position);
+        leaf.Stored!.SnapshotOffsetsByPartition![0] = -1;
+
+        for (var attempt = 0; attempt < 2; attempt++)
+            await AssertRefusesToOpenAsync(leaf, $"attempt {attempt}: the rows below the position are nowhere");
+    }
+
+    [Test]
+    public async Task Leaf_whose_snapshot_claims_nothing_opens_while_the_log_holds_everything()
+    {
+        var leaf = await CoveredLeafAsync();
+        ForgetPartition(leaf, 0);
+
+        await AssertServesAsync(leaf, partition: 0, count: 4, "old");
+    }
+
+    /// <summary>What #6999 left on v10.6.0: the pin and the row say a snapshot covers the partition, the stored one does not.</summary>
+    private static void ForgetPartition(DeferredWorkLeaf leaf, int partition)
+    {
+        leaf.Stored!.SnapshotOffsetsByPartition![partition] = -1;
+        leaf.EditRow(row =>
+        {
+            row.ProjectionCheckpointOffsetsByPartition![partition] = -1;
+            row.ProjectionCheckpointOffset = -1;
+            row.ProjectionCheckpointOffsetAssigned = false;
+        });
+    }
+
+    [Test]
+    public async Task Rebuilt_leaf_that_had_a_snapshot_refuses_once_more_of_its_log_is_trimmed()
+    {
+        var leaf = await CoveredLeafAsync();
+        AppendUnsaved(leaf, 0, 4);
+        leaf.Wal[0].TrimThrough(leaf.Wal[0].NewestOffset - 4);
+        leaf.Stored = null;
+
+        await leaf.Grain.RebuildProjectionFromWalAsync();
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+
+        leaf.Wal[0].TrimThrough(leaf.Wal[0].NewestOffset);
+        await AssertRefusesToOpenAsync(leaf, "the rebuild accepted the first trim, not this one");
+    }
+
+    [Test]
+    public async Task Leaf_rebuilt_from_an_untrimmed_log_refuses_once_it_is_trimmed()
+    {
+        var leaf = await CoveredLeafAsync();
+        leaf.Stored = null;
+        await leaf.Grain.RebuildProjectionFromWalAsync();
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        await AssertServesAsync(leaf, partition: 0, count: 4, "old");
+
+        leaf.Wal[0].TrimThrough(leaf.Wal[0].NewestOffset - 1);
+        await AssertRefusesToOpenAsync(leaf, "the rebuilt leaf needs the whole log");
+    }
+
+    /// <summary>
+    /// The first opening after the rebuild stored a position, but no snapshot. The next one has an
+    /// empty cache, so that position proves nothing about the records it has yet to read.
+    /// </summary>
+    [Test]
+    public async Task Rebuilt_leaf_with_a_position_but_no_snapshot_refuses_when_the_log_is_trimmed_while_it_reads()
+    {
+        var leaf = await CoveredLeafAsync();
+        leaf.Stored = null;
+        await leaf.Grain.RebuildProjectionFromWalAsync();
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        await AssertServesAsync(leaf, partition: 0, count: 4, "old");
+        var position = leaf.Row.ProjectionCheckpointOffsetsByPartition![0];
+        Assert.That(position, Is.EqualTo(leaf.Wal[0].NewestOffset), "precondition: the opening stored a position");
+
+        var wal = leaf.Wal[0];
+        wal.MaxRecordsPerSlice = 1;
+        var reads = 2;
+        wal.OnRead = () =>
+        {
+            if (--reads == 0)
+                wal.TrimThrough(position - 1);
+            return Task.CompletedTask;
+        };
+
+        await AssertRefusesToOpenAsync(leaf, "records it had not read yet are gone");
+    }
+
+    [TestCase(1)]
+    [TestCase(3)]
+    public async Task Leaf_whose_opening_was_interrupted_before_the_trim_was_noticed_still_refuses(int reads)
+    {
+        var leaf = await CoveredLeafAsync();
+        AppendUnsaved(leaf, 0, 12);
+        var wal = leaf.Wal[0];
+        wal.MaxRecordsPerSlice = 1;
+        var trimmed = wal.NewestOffset - 1;
+        wal.OnRead = () =>
+        {
+            if (--reads > 0)
+                return Task.CompletedTask;
+            wal.OnRead = null;
+            wal.TrimThrough(trimmed);
+            throw new IOException("the storage account is gone");
+        };
+        leaf.Crash();
+        try
+        {
+            await leaf.ActivateAsync();
+            await leaf.Grain.GetAsync(DeferredWorkKey(0));
+        }
+        catch (Exception)
+        {
+            // Whatever the opening reports: it must not have stored anything it did not read.
+        }
+
+        await AssertRefusesToOpenAsync(leaf, "the interrupted opening claimed nothing");
+        Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![0], Is.LessThan(trimmed));
+    }
+
+    [Test]
+    public async Task Long_opening_asks_for_the_oldest_record_only_when_it_stores_something([Values] bool storesOnTheWay)
+    {
+        var leaf = await CoveredLeafAsync(storesOnTheWay ? TimeSpan.Zero : TimeSpan.FromHours(1));
+        AppendUnsaved(leaf, 0, 1);
+        leaf.Wal[0].GrowTo(leaf.Wal[0].NewestOffset + 9_999, _ => BuildCommittedSet(DeferredWorkKey(1), DeferredWorkValue("other"), hlcPhysical: 100));
+        leaf.Wal[0].Coordinator.ClearReceivedCalls();
+
+        await AssertServesAsync(leaf, partition: 0, count: 1, "new");
+
+        var calls = leaf.Wal[0].Coordinator.ReceivedCalls().ToLookup(c => c.GetMethodInfo().Name);
+        var pages = calls[nameof(ILeafReplayCoordinatorGrain.ReadSliceAsync)].Count();
+        var questions = calls[nameof(ILeafReplayCoordinatorGrain.GetTailOffsetAsync)].Count();
+        TestContext.Out.WriteLine($"COUNT stores on the way {storesOnTheWay}: {pages} pages, {questions} questions");
+        Assert.That(pages, Is.GreaterThan(30), "precondition: a long opening");
+        if (!storesOnTheWay)
+            Assert.That(questions, Is.EqualTo(2), "the detector's before the read, and one after it");
+    }
+    /// <summary>
+    /// #7008: a trim that had read the pins before the leaf was born ends above the position the leaf
+    /// stored. Its own rows were appended later, so they lie above the trim.
+    /// </summary>
+    private static DeferredWorkLeaf LeafBornInsideATrimStep()
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true };
+        leaf.Wal[0].GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        leaf.EditRow(row =>
+        {
+            row.ProjectionCheckpointOffset = 10;
+            row.ProjectionCheckpointOffsetAssigned = true;
+            row.ProjectionCheckpointOffsetsByPartition = [10, -1];
+            row.LogEndsAtBirth = [20, -1];
+        });
+        AppendUnsaved(leaf, 0, 4);
+        leaf.Wal[0].TrimThrough(15);
+        return leaf;
+    }
+
+    [Test]
+    public async Task Leaf_born_inside_a_trim_step_opens_and_says_so()
+    {
+        var leaf = LeafBornInsideATrimStep();
+
+        for (var restart = 0; restart < 3; restart++)
+            await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+
+        Assert.That(
+            leaf.Logs.Warnings,
+            Has.Some.Matches<string>(m => m.Contains("partition 0") && m.Contains("10") && m.Contains("16") && m.Contains("20")));
+    }
+
+    /// <summary>
+    /// The same leaf stays open: its position stands before the gap, and it stores its first snapshot
+    /// when it closes. That snapshot must not claim less than the log can give back.
+    /// </summary>
+    [Test]
+    public async Task Leaf_that_a_trim_passed_before_its_first_snapshot_opens_again()
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        LatticeMutation Other(long o) => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100);
+        leaf.Wal[0].GrowTo(3, Other);
+        await leaf.ActivateAsync();
+        await leaf.Grain.GetAsync(DeferredWorkKey(0));
+        leaf.EditRow(row => row.LogEndsAtBirth = [22, -1]);
+        leaf.State.State.LogEndsAtBirth = [22, -1];
+        leaf.Wal[0].GrowTo(22, Other);
+        leaf.Wal[0].TrimThrough(20);
+        for (var n = 0; n < 4; n++)
+            await leaf.Grain.SetAsync(DeferredWorkKey(0, n), DeferredWorkValue("new"));
+
+        leaf.OnSave = null;
+        await leaf.RestartAsync(cleanly: true);
+        Assert.That(leaf.Stored, Is.Not.Null, "precondition: it stored its first snapshot when it closed");
+
+        for (var restart = 0; restart < 3; restart++)
+            await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+    }
+
+    [TestCase("the trim reached its own records")]
+    [TestCase("nobody knows where they begin")]
+    public async Task Leaf_whose_log_is_trimmed_past_its_position_still_refuses_when(string why)
+    {
+        var leaf = LeafBornInsideATrimStep();
+        leaf.EditRow(row => row.LogEndsAtBirth = why == "nobody knows where they begin" ? null : [14, -1]);
+
+        await AssertRefusesToOpenAsync(leaf, why);
+    }
+
+    [Test]
+    public async Task First_leaf_of_a_shard_stores_where_the_log_ended_at_its_birth_without_a_write_of_its_own()
+    {
+        var leaf = new DeferredWorkLeaf { Unborn = true, HasNoRow = true, WritesLog = true };
+        leaf.Wal[0].GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        await leaf.ActivateAsync();
+        var writes = 0;
+        leaf.OnRowWrite = () => writes++;
+
+        await leaf.CreateAsync();
+        await leaf.Grain.SetAsync(DeferredWorkKey(0), DeferredWorkValue("own"));
+
+        Assert.That(leaf.Row.LogEndsAtBirth, Is.EqualTo(new long[] { 20, -1 }));
+        Assert.That(writes, Is.EqualTo(2), "the tree id and the shard index, as before");
+    }
+
+    /// <summary>
+    /// The first leaf of a shard is given rows in every way there is, and stops before its first
+    /// snapshot. The log is trimmed up to the leaf's birth. All of it must be there again.
+    /// </summary>
+    [TestCase(LatticeMergeMode.LwwRegister)]
+    [TestCase(LatticeMergeMode.GCounter)]
+    public async Task First_leaf_of_a_shard_holds_every_row_after_a_trim_up_to_its_birth(LatticeMergeMode mode)
+    {
+        var counters = mode == LatticeMergeMode.GCounter;
+        var leaf = new DeferredWorkLeaf { Unborn = true, HasNoRow = true, WritesLog = true, DetectsTrim = true, MergeMode = counters ? mode : null };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        for (var p = 0; p < DeferredWorkPartitions; p++)
+            leaf.Wal[p].GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        await leaf.ActivateAsync();
+        await leaf.CreateAsync();
+        var (grain, saga) = (leaf.Grain, Guid.NewGuid());
+        static Dictionary<string, Orleans.Lattice.Primitives.LwwValue<byte[]>> Rows(string name, byte[] value) => Enumerable.Range(0, 4)
+            .ToDictionary(n => $"{name}{n}", _ => Orleans.Lattice.Primitives.LwwValue<byte[]>.Create(value, new HybridLogicalClock { WallClockTicks = 50 }));
+
+        if (counters)
+        {
+            await grain.MergeManyAsync(Rows("copied", JsonLatticeSerializer<GCounter>.Default.Serialize(new GCounter())), isCrossShardMigration: true);
+            for (var n = 0; n < 4; n++)
+            {
+                await grain.ApplyCrdtDeltaAsync($"copied{n}", mode, OlderStampDelta("a", 5));
+                await grain.ApplyCrdtDeltaAsync($"own{n}", mode, OlderStampDelta("a", 3));
+            }
+        }
+        else
+        {
+            await grain.MergeManyAsync(Rows("copied", DeferredWorkValue("copied")), isCrossShardMigration: true);
+            await grain.MergeEntriesAsync(Rows("moved", DeferredWorkValue("moved")));
+            for (var n = 0; n < 4; n++)
+            {
+                await grain.SetAsync($"own{n}", DeferredWorkValue("own"));
+                await PrepareAsync(grain, saga, $"batch{n}");
+            }
+
+            await grain.DeleteAsync("copied0");
+            await grain.DeleteRangeAsync("moved0", "moved2");
+            // The shard logs the commit before it tells the leaf.
+            leaf.Wal[0].GrowTo(leaf.Wal[0].NewestOffset + 1, _ => BuildTerminal(saga, committed: true));
+            await grain.ApplyTxTerminalAsync(saga, committed: true);
+        }
+
+        string[] names = ["copied", "moved", "own", "batch"];
+        var keys = names.SelectMany(name => Enumerable.Range(0, 4).Select(n => $"{name}{n}")).ToList();
+        var before = new Dictionary<string, byte[]?>();
+        foreach (var key in keys)
+            before[key] = await grain.GetAsync(key);
+        Assert.That(before.Values.Count(v => v is not null), Is.EqualTo(counters ? 8 : 13), "precondition");
+
+        // The worst position a leaf can have stored: it had read three records when the trim came.
+        void StoreLowPosition() => leaf.EditRow(row =>
+        {
+            row.ProjectionCheckpointOffset = 3;
+            row.ProjectionCheckpointOffsetAssigned = true;
+            row.ProjectionCheckpointOffsetsByPartition = [3, 3];
+        });
+        StoreLowPosition();
+        for (var p = 0; p < DeferredWorkPartitions; p++)
+            leaf.Wal[p].TrimThrough(20);
+
+        for (var restart = 0; restart < 2; restart++)
+        {
+            leaf.Crash();
+            await leaf.ActivateAsync();
+            foreach (var key in keys)
+                Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(before[key]), key);
+        }
+
+        StoreLowPosition();
+        leaf.Wal[0].TrimThrough(21);
+        await AssertRefusesToOpenAsync(leaf, "one of its own records is gone");
+    }
+
+    [Test]
+    public async Task Leaf_that_only_lost_its_tree_id_is_not_taken_for_a_new_one()
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true };
+        leaf.Wal[0].GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        leaf.EditRow(row => row.TreeId = null);
+        await leaf.ActivateAsync();
+
+        await leaf.Grain.SetBindingAsync(MaterialiserTreeId, 0);
+
+        Assert.That((leaf.Row.TreeId, leaf.Row.LogEndsAtBirth), Is.EqualTo((MaterialiserTreeId, (long[]?)null)));
+    }
+
+    /// <summary>
+    /// The donor stood below a gap when it divided, so the born leaf's birth position lies below it
+    /// too. Neither needs what is gone. The end of the log at the division itself would claim too much.
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Leaf_born_by_a_division_takes_over_what_its_donor_knows(bool donorKnows)
+    {
+        var pair = new DividingPair();
+        long[]? ends = donorKnows ? [1, 1] : null;
+        await pair.WriteAsync();
+        pair.Donor.State.State.LogEndsAtBirth = ends;
+        await pair.DivideAsync();
+        Assert.That(pair.Born.Row.LogEndsAtBirth, Is.EqualTo(ends));
+        Assert.That(pair.BirthPins, Has.All.GreaterThan(1L), "precondition: the log had grown since the donor's birth");
+
+        // As it was found: a low position stored, the next record gone, no usable birth position.
+        pair.Born.EditRow(row =>
+        {
+            row.BirthReadPositions = null;
+            row.ProjectionCheckpointOffset = 0;
+            row.ProjectionCheckpointOffsetAssigned = true;
+            row.ProjectionCheckpointOffsetsByPartition = [0, 0];
+        });
+        pair.TrimTo([1, 1]);
+
+        if (donorKnows)
+        {
+            await pair.ReopenBornAsync();
+            await pair.AssertServesMovedRowsAsync();
+            pair.Born.EditRow(row => row.ProjectionCheckpointOffsetsByPartition = [0, 0]);
+            pair.TrimTo([2, 2]);
+        }
+
+        await pair.AssertRefusesAsync();
+    }
+
+    /// <summary>A row as v10.6.0 stores it: no birth position. The log is trimmed as far as its snapshot covers it.</summary>
+    [Test]
+    public async Task Healthy_leaf_of_an_older_build_opens_after_the_trim_its_snapshot_allows()
+    {
+        var leaf = await CoveredLeafAsync();
+        Assert.That(leaf.Row.BirthReadPositions, Is.Null, "precondition: as v10.6.0 leaves it");
+        AppendUnsaved(leaf, 0, 3);
+        for (var p = 0; p < DeferredWorkPartitions; p++)
+            leaf.Wal[p].TrimThrough(leaf.Stored!.SnapshotOffsetsByPartition![p]);
+
+        for (var restart = 0; restart < 3; restart++)
+        {
+            await AssertServesAsync(leaf, partition: 0, count: 3, "new");
+            await AssertServesAsync(leaf, partition: 1, count: 4, "old");
+        }
+    }
+
+    [Test]
+    public async Task New_leaf_on_a_trimmed_log_opens()
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true };
+        leaf.Wal[0].GrowTo(20, o => BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100));
+        leaf.Wal[0].TrimThrough(18);
+        AppendUnsaved(leaf, 0, 4);
+
+        await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+    }
+}

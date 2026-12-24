@@ -188,4 +188,11 @@ internal readonly record struct SiblingInitialization
     /// load, and a build that does not send it.
     /// </summary>
     [Id(16)] public long[]? ReadPositionsAtBirth { get; init; }
+
+    /// <summary>
+    /// The donor's <see cref="State.LeafNodeState.LogEndsAtBirth"/> (#7009). The donor needs nothing the
+    /// log holds at or below it, so neither does a leaf that takes over some of its keys.
+    /// <see langword="null"/> when the donor does not know it.
+    /// </summary>
+    [Id(17)] public long[]? LogEndsAtBirth { get; init; }
 }

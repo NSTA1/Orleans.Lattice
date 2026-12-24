@@ -90,6 +90,15 @@ public partial class BPlusLeafGrainTests
         /// <summary>The leaf has no row yet: a division bears it.</summary>
         internal bool Unborn { init => _row = value ? new() : _row; }
 
+        /// <summary>The leaf's store holds no row yet, so only a call that creates the leaf may write one.</summary>
+        internal bool HasNoRow { get; set; }
+
+        /// <summary>Binds the leaf as a shard does that creates its first one.</summary>
+        internal async Task CreateAsync()
+        {
+            using var createIntent = LatticeNewLeafIntentContext.BeginScope(GrainId.Create("leaf", _key.ToString("N")));
+            await Grain.SetBindingAsync(MaterialiserTreeId, 0);
+        }
         /// <summary>An opening asks the real detector whether the log was trimmed past what it needs.</summary>
         internal bool DetectsTrim { get; init; }
 
@@ -153,11 +162,14 @@ public partial class BPlusLeafGrainTests
             State = new FakePersistentState<LeafNodeState>
             {
                 State = Copy(_row),
+                RecordExistsValue = !HasNoRow,
                 OnWriteState = row =>
                 {
                     ThrowIfGone(activation);
                     OnRowWrite?.Invoke();
                     WriteRow(row);
+                    HasNoRow = false;
+                    State.RecordExistsValue = true;
                 },
             };
 

@@ -207,20 +207,14 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// The failing arm of that proof: once the replay has read its window, the
     /// oldest readable offset sits past the first offset the window needed, so a
-    /// trim may have removed records the leaf never saw, and the cache must not
-    /// be certified.
+    /// trim may have removed records the leaf never saw, and the leaf must not
+    /// open (#7009).
     /// </summary>
     [Test]
-    public async Task Filtered_warm_replay_is_not_proven_when_a_trim_overtook_its_window()
-    {
-        var (grain, _) = await ActivateWarmBoundedLeafAsync(oldestReadableOffset: 3);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(WarmRescueField("_warmCacheReplayFailed").GetValue(grain), Is.True);
-            Assert.That(WarmRescueField("_warmCacheProvenOffsets").GetValue(grain), Is.Null);
-        });
-    }
+    public async Task Filtered_warm_replay_refuses_when_a_trim_overtook_its_window() =>
+        await Assert.ThatAsync(
+            () => ActivateWarmBoundedLeafAsync(oldestReadableOffset: 3),
+            Throws.InstanceOf<LeafProjectionStaleException>());
 
     /// <summary>
     /// Activates a warm leaf owning <c>[null, k2)</c> over a partition holding
