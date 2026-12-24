@@ -1,0 +1,20 @@
+{
+  "mutations": "carried-prepare-mutations",
+  "refinement": "CarriedPreparesRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 4,
+    "properties": 0,
+    "actions": 11,
+    "mutations": 16,
+    "behaviourRows": 13,
+    "distinctStates": 1
+  },
+  "variants": {
+    "Two": {
+      "distinctStates": 3
+    }
+  }
+}

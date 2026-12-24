@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. The same for a value that is handed on, once the marker is gone.
+MODULE: HandedOnCopyIsNotNamed
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a delete does not name a batch whose value is being handed on
+
+--- FIND
+shape[b].way = "handed" /\ batch[b] \in {"sent", "stored"}
+--- REPLACE
+FALSE
+--- END

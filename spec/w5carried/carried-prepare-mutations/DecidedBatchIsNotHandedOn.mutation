@@ -1,0 +1,14 @@
+# Pairs with CommittedStays.
+MODULE: DecidedBatchIsNotHandedOn
+TARGET: CommittedStays
+CLASS: Invariant
+SUMMARY: the neighbour commits a batch and does not hand its value on
+
+--- FIND
+    /\ owed' = Owes(b)
+    /\ UNCHANGED <<shape, batch, marker,
+--- REPLACE
+    /\ owed' = Owes(b)
+    /\ batch' = [batch EXCEPT ![b] = "done"]
+    /\ UNCHANGED <<shape, marker,
+--- END
