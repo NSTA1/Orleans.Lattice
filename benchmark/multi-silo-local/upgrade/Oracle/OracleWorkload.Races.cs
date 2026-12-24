@@ -19,10 +19,10 @@ internal sealed partial class OracleWorkload
     private async Task RaceAsync(int worker, Task mayStart, CancellationToken stop)
     {
         await mayStart.ConfigureAwait(false);
-        await Task.WhenAll(
+        await AllOrFirstFaultAsync([
             CountersAsync(worker, trees.First, trees.FirstModel, stop),
             CountersAsync(worker, trees.Second, trees.SecondModel, stop),
-            RacesAsync(worker, stop)).ConfigureAwait(false);
+            RacesAsync(worker, stop)]).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -33,7 +33,7 @@ internal sealed partial class OracleWorkload
     private async Task CountersAsync(int worker, string tree, OracleModel model, CancellationToken stop)
     {
         var lattice = grains.GetGrain<ILattice>(tree);
-        var amounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var amounts = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
         var random = new Random(0x100 + worker);
         string Key(int index) => string.Create(CultureInfo.InvariantCulture, $"c{worker:x2}/{index:x8}");
 

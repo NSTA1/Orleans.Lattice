@@ -27,11 +27,23 @@ internal sealed partial class OracleWorkload(IGrainFactory grains, OracleTrees t
 
     /// <summary>Runs until <paramref name="stop"/>, then waits for the calls in flight.</summary>
     public Task RunAsync(int writers, int batchWriters, int refillWriters, int sagaWriters, int racingWriters, Task racesMayStart, CancellationToken stop) =>
-        Task.WhenAll(Enumerable.Range(0, writers).Select(w => new Writer(this, w, trees.First, trees.FirstModel).RunAsync(stop))
+        AllOrFirstFaultAsync(Enumerable.Range(0, writers).Select(w => new Writer(this, w, trees.First, trees.FirstModel).RunAsync(stop))
             .Concat(Enumerable.Range(FirstBatchWriter, batchWriters).Select(w => new Writer(this, w, trees.First, trees.FirstModel).RunBatchesAsync(stop)))
             .Concat(Enumerable.Range(FirstRefillWriter, refillWriters).Select(w => new Writer(this, w, trees.Second, trees.SecondModel).RunRefillsAsync(stop)))
             .Concat(Enumerable.Range(0, sagaWriters).Select(w => SagasAsync(w, stop)))
             .Concat(Enumerable.Range(0, racingWriters).Select(w => RaceAsync(w, racesMayStart, stop))));
+
+    /// <summary>
+    /// Waits for all of <paramref name="tasks"/>, or fails with the first that fails. They run until the
+    /// load stops, so one that ended early would otherwise leave its part of the load out unseen.
+    /// </summary>
+    private static async Task AllOrFirstFaultAsync(IEnumerable<Task> tasks)
+    {
+        await foreach (var task in Task.WhenEach(tasks).ConfigureAwait(false))
+        {
+            await task.ConfigureAwait(false);
+        }
+    }
 
     /// <summary>Makes one call, counts it, and says when it ran and whether it was acknowledged.</summary>
     private async Task<OracleCall> TryAsync(string operation, Func<Task> call)
