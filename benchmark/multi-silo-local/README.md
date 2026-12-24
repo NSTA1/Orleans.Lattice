@@ -269,7 +269,9 @@ adaptive split is requested just before the second silo is stopped, so that it i
 meanwhile, and an online resize follows it. Before that, two versions serve the original tree for
 `-StructuralDelaySec` (90), then until a WAL was trimmed or `-TrimWaitSec` (600) is over, and one soak. A small tree of its own, `upgrade-divide`, has its leaves
 divided for as long as two versions are up. Sixteen new counters lie between the keys of each batch there; each is
-increased at least twice before the leaf divides and twice while it does, and half of them are deleted in between. `-BatchWriters` (2) writers send nothing but batches of new keys, so
+increased at least twice before the leaf divides and twice while it does, and half of them are deleted in between.
+Orleans would place every new leaf on the silo that was just started, so the calls carry a placement hint for a
+silo of the other version, and divisions go both ways. `-BatchWriters` (2) writers send nothing but batches of new keys, so
 that leaves go on dividing while the others wait for leaves on the silo just replaced.
 From the same moment the second tree is resharded to 2 shards and back to 4, over and over,
 while `-RefillWriters` (2) writers range-delete windows of its keys and write them again. A
@@ -344,6 +346,7 @@ After the last step the workload stops, and each of these prints
 | `contents-atomic` | The keys of one atomic batch have different versions. |
 | `digests` | A shard's digest differs from one folded from its leaves, after the load or after a restart. |
 | `orphaned-leaves` | The orphaned-leaf audit finds one, or could not decide. |
+| `leaf-ranges`, `leaf-ranges-divided` | A leaf covers no key, or two leaves of a shard begin at the same key. Reads can then go to a leaf without the rows (#7085). |
 | `durable` | A live key is in neither its leaf's snapshot nor the WAL that is left, so the next rebuild of the leaf would lose it. |
 | `contents-after-rebuild-*` | The contents differ after every leaf was rebuilt from its snapshot and the WAL. |
 | `open-hand-offs` | A shard still has a hand-off open nine minutes into the check. A range-delete window closes within seven and a half. |

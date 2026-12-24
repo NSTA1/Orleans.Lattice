@@ -95,7 +95,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
         var passed = await FirstLookAsync(groups).ConfigureAwait(false);
         passed &= await VerifyAsync("", groups).ConfigureAwait(false);
         passed &= await UndecidedAsync(groups).ConfigureAwait(false);
-        await RowsOutsideAsync().ConfigureAwait(false);
+        passed &= await LeavesAsync().ConfigureAwait(false);
         passed &= await DigestsAsync().ConfigureAwait(false);
         passed &= await OrphansAsync().ConfigureAwait(false);
         for (var number = 1; number <= restarts; number++)
@@ -309,13 +309,16 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
     /// Names the leaves that hold live rows outside their own range. Reads never show such a row, but a
     /// resize copies it, and with it a value that was deleted since. Printed only, because whether it did harm is
     /// what the comparison of the contents shows.
+    /// Fails for a leaf with an empty range and for two leaves with one low key: reads are then sent to a leaf without the rows (#7085).
     /// </summary>
-    private async Task RowsOutsideAsync()
+    private async Task<bool> LeavesAsync()
     {
+        var passed = true;
         foreach (var tree in new[] { trees.First, trees.Second })
         {
             var routing = await RoutingAsync(tree).ConfigureAwait(false);
             int leaves = 0, rows = 0;
+            var ranges = new List<(string Shard, string Leaf, LeafKeyRange Range)>();
             foreach (var shard in routing.Map.GetPhysicalShardIndices())
             {
                 for (var next = await RetryAsync(() => grains.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shard}").GetLeftmostLeafIdAsync()).ConfigureAwait(false); next is { } id;)
@@ -326,6 +329,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
                         .Select(static entry => entry.Key).Where(key => !IsInRange(link.KeyRange, key)).Order(StringComparer.Ordinal).ToList();
                     leaves++;
                     rows += outside.Count;
+                    ranges.Add(($"{routing.PhysicalTreeId}/{shard}", id.ToString(), link.KeyRange));
                     if (outside.Count > 0)
                     {
                         Console.WriteLine($"[oracle]   {routing.PhysicalTreeId}/{shard} {id} range=[{link.KeyRange.LowKeyInclusive},{link.KeyRange.HighKeyExclusive}) holds {outside.Count} rows outside, {outside[0]} to {outside[^1]}");
@@ -336,8 +340,18 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
             }
 
             Console.WriteLine($"[oracle] rows-outside-their-leaf tree={tree} leaves={leaves} rows={rows}");
+            passed &= Report("leaf-ranges", RangeFaults(ranges), $"tree={tree} leaves={leaves}");
         }
+
+        return passed;
     }
+
+    /// <summary>The leaves that cover no key, and those that begin at the same key as another leaf of their shard.</summary>
+    internal static List<string> RangeFaults(IReadOnlyCollection<(string Shard, string Leaf, LeafKeyRange Range)> leaves) =>
+    [
+        .. leaves.Where(static l => l.Range.LowKeyInclusive is { } low && low == l.Range.HighKeyExclusive).Select(static l => $"{l.Shard} {l.Leaf}: empty range at {l.Range.LowKeyInclusive}"),
+        .. leaves.GroupBy(static l => (l.Shard, Low: l.Range.LowKeyInclusive ?? "")).Where(static same => same.Count() > 1).Select(static same => $"{same.Key.Shard}: {string.Join(" and ", same.Select(static l => l.Leaf))} both begin at {(same.Key.Low.Length == 0 ? "the start" : same.Key.Low)}"),
+    ];
 
     /// <summary>
     /// Each shard's served digest against a fold over its leaves. A shard that differs is named with its

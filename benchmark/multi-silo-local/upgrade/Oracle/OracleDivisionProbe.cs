@@ -3,6 +3,7 @@ using System.Text;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
+using Orleans.Runtime.Placement;
 
 namespace Orleans.Lattice.Benchmark.UpgradeOracle;
 
@@ -78,6 +79,13 @@ internal sealed class OracleDivisionProbe(IGrainFactory grains, string tree, str
         }
 
         var passed = OracleChecks.Report("contents-divided" + stage, missing, $"tree={tree} keys={_acknowledged.Count}");
+        var ranges = new List<(string Shard, string Leaf, LeafKeyRange Range)>();
+        foreach (var leaf in await OracleChecks.RetryAsync(() => WalkAsync(grains.GetGrain<IShardRootGrain>($"{tree}/0"))).ConfigureAwait(false))
+        {
+            ranges.Add(($"{tree}/0", leaf.ToString(), (await OracleChecks.RetryAsync(() => grains.GetGrain<IBPlusLeafGrain>(leaf).GetKeyRangeAndNextSiblingAsync()).ConfigureAwait(false)).KeyRange));
+        }
+
+        passed &= OracleChecks.Report("leaf-ranges-divided" + stage, OracleChecks.RangeFaults(ranges), $"tree={tree} leaves={ranges.Count}");
         var wrong = await WrongAsync(_counters.Keys).ConfigureAwait(false);
         var kept = _counters.Count(static entry => !entry.Value.WasDeleted);
         passed &= OracleChecks.Report("divided-counters" + stage, [.. wrong.Where(entry => !_counters[entry.Key].WasDeleted).Select(static entry => entry.Fault)], $"tree={tree} counters={kept} movedAcross={_moved.Count(key => !_counters[key].WasDeleted)}");
@@ -95,7 +103,8 @@ internal sealed class OracleDivisionProbe(IGrainFactory grains, string tree, str
         }
 
         var root = grains.GetGrain<IShardRootGrain>($"{tree}/0");
-        var known = (await WalkAsync(root).ConfigureAwait(false)).ToHashSet();
+        var chain = await WalkAsync(root).ConfigureAwait(false);
+        var known = chain.ToHashSet();
         var from = _next;
         _next += BatchSize;
         var keys = Enumerable.Range(from, BatchSize).Select(static i => i.ToString("d8", CultureInfo.InvariantCulture)).ToList();
@@ -108,6 +117,12 @@ internal sealed class OracleDivisionProbe(IGrainFactory grains, string tree, str
             _counters.Add(key, counter);
         }
 
+        // The last leaf divides. Orleans places its new leaf on the silo with the least to do, which is always one that was
+        // just started. The hint asks for a silo of the other version instead, and travels with the calls.
+        var last = chain.Count == 0 ? null : await PlaceAsync(grains.GetGrain<IBPlusLeafGrain>(chain[^1])).ConfigureAwait(false);
+        var others = before.Where(silo => (OracleObserver.VersionOf(silo.Value) == oldestVersion) != (last is not null && OracleObserver.VersionOf(last) == oldestVersion)).Select(static silo => silo.Key).ToList();
+        RequestContext.Set(IPlacementDirector.PlacementHintKey, others[Random.Shared.Next(others.Count)]);
+
         await Task.WhenAll(counters.Select(c => BeforeAsync(c.Index, c.Key, c.Counter))).ConfigureAwait(false);
         var during = Task.WhenAll(counters.Select(c => DuringAsync(c.Index, c.Key, c.Counter)));
         try
@@ -118,6 +133,7 @@ internal sealed class OracleDivisionProbe(IGrainFactory grains, string tree, str
         finally
         {
             await during.ConfigureAwait(false);
+            RequestContext.Remove(IPlacementDirector.PlacementHintKey);
         }
 
         var leaves = await WalkAsync(root).ConfigureAwait(false);
@@ -200,7 +216,7 @@ internal sealed class OracleDivisionProbe(IGrainFactory grains, string tree, str
     }
 
     private async Task DeleteAsync(string key, OracleDividedCounter counter, bool byRange) =>
-        counter.Deleted(await TryAsync(() => byRange ? grains.GetGrain<ILattice>(tree).DeleteRangeAsync(key, key + "\0") : grains.GetGrain<ILattice>(tree).DeleteAsync(key)).ConfigureAwait(false));
+        counter.Deleted(await TryAsync(() => byRange ? grains.GetGrain<ILattice>(tree).DeleteRangeAsync(key, key + "\0") : grains.GetGrain<ILattice>(tree).DeleteAsync(key)).ConfigureAwait(false), byRange ? " by range" : " alone");
 
     private static async Task<bool> TryAsync(Func<Task> call)
     {
@@ -235,12 +251,25 @@ internal sealed class OracleDivisionProbe(IGrainFactory grains, string tree, str
 
         File.Delete(Killed);
         var from = DateTime.UtcNow;
+
+        // On the version it was killed on if a silo of that is left, so that each version is seen to open such a leaf.
+        var management = grains.GetGrain<IManagementGrain>(0);
+        var version = OracleObserver.VersionOf(silo);
+        var left = (await OracleChecks.RetryAsync(() => SilosAsync(management)).ConfigureAwait(false)).Where(other => other.Value != silo && OracleObserver.VersionOf(other.Value) == version).Select(static other => other.Key).ToList();
+        if (left.Count > 0)
+        {
+            RequestContext.Set(IPlacementDirector.PlacementHintKey, left[0]);
+        }
+
         var stored = await OracleChecks.RetryAsync(() => grains.GetGrain<ILeafSnapshotStorageGrain>(born.GetGuidKey()).LoadAsync(CancellationToken.None)).ConfigureAwait(false);
         var wrong = await SayWrongAsync(moved, "after the leaf opened again").ConfigureAwait(false);
-        Console.WriteLine($"[oracle] reopened new={born} sec={(DateTime.UtcNow - from).TotalSeconds:0.0} firstSnapshot={(stored is null ? "none" : "stored")} counters={moved.Count} wrong={wrong}");
+        RequestContext.Remove(IPlacementDirector.PlacementHintKey);
+        var place = await OracleChecks.RetryAsync(async () => await management.GetActivationAddress(grains.GetGrain<IBPlusLeafGrain>(born)).ConfigureAwait(false) is { } address
+            ? (await SilosAsync(management).ConfigureAwait(false)).GetValueOrDefault(address) : null).ConfigureAwait(false);
+        Console.WriteLine($"[oracle] reopened new={born} on={place ?? "unknown"} sec={(DateTime.UtcNow - from).TotalSeconds:0.0} firstSnapshot={(stored is null ? "none" : "stored")} counters={moved.Count} wrong={wrong.Count} missing={wrong.Count(static entry => !entry.Fault.Contains("missing []", StringComparison.Ordinal))} back={wrong.Count(static entry => !entry.Fault.Contains("back []", StringComparison.Ordinal))}");
     }
 
-    private async Task<int> SayWrongAsync(IEnumerable<string> keys, string when)
+    private async Task<List<(string Key, string Fault)>> SayWrongAsync(IEnumerable<string> keys, string when)
     {
         var wrong = await WrongAsync(keys).ConfigureAwait(false);
         foreach (var (key, fault) in wrong)
@@ -251,7 +280,7 @@ internal sealed class OracleDivisionProbe(IGrainFactory grains, string tree, str
             }
         }
 
-        return wrong.Count;
+        return wrong;
     }
 
     private async Task<List<(string Key, string Fault)>> WrongAsync(IEnumerable<string> keys)

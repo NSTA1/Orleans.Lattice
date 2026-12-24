@@ -1,3 +1,4 @@
+using Orleans.Lattice;
 using Orleans.Lattice.Benchmark.UpgradeOracle;
 using Orleans.Runtime;
 
@@ -39,6 +40,15 @@ public class UpgradeOracleOverlapTests
     [TestCase("new-s1-g4", null, null)]
     public void A_division_has_a_direction_only_when_both_leaves_are_known_and_differ(string? born, string? donor, string? expected) =>
         Assert.That(OracleDivisionProbe.Direction(born, donor, "old"), Is.EqualTo(expected));
+    [Test]
+    public void A_leaf_without_keys_and_two_leaves_with_one_start_are_faults()
+    {
+        static LeafKeyRange Range(string? low, string? high) => new() { LowKeyInclusive = low, HighKeyExclusive = high };
+
+        Assert.That(OracleChecks.RangeFaults([("t/0", "a", Range(null, "k")), ("t/0", "b", Range("k", null)), ("t/1", "c", Range(null, null))]), Is.Empty);
+        Assert.That(OracleChecks.RangeFaults([("t/0", "a", Range(null, "k")), ("t/0", "b", Range("k", "k")), ("t/0", "c", Range("k", null))]),
+            Is.EqualTo(new[] { "t/0 b: empty range at k", "t/0: b and c both begin at k" }));
+    }
     [Test]
     public void A_new_leaf_is_paired_with_the_leaf_to_its_left()
     {

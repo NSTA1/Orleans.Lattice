@@ -61,7 +61,7 @@ internal sealed class OracleDividedCounter(TimeProvider clock)
     }
 
     /// <summary>A delete got its answer, or got none and may still arrive. Nothing may be increased while it runs.</summary>
-    public void Deleted(bool acknowledged)
+    public void Deleted(bool acknowledged, string how = "")
     {
         lock (_lock)
         {
@@ -73,7 +73,7 @@ internal sealed class OracleDividedCounter(TimeProvider clock)
             }
 
             _kept = 0;
-            Note("deleted", acknowledged);
+            Note("deleted" + how, acknowledged);
         }
     }
 
