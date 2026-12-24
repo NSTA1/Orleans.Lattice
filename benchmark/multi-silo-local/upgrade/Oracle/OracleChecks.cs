@@ -436,11 +436,14 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
         return Report("orphaned-leaves", findings, $"leaves={walked}");
     }
 
-    /// <summary>Every shard's hand-offs must close within two minutes of the last operation.</summary>
+    /// <summary>
+    /// Every shard's hand-offs must close within nine minutes. A range-delete window stays open for five
+    /// minutes after its last delete, and up to seven and a half after a delete nobody answered.
+    /// </summary>
     private async Task<bool> HandOffsAsync()
     {
         var open = new List<string>();
-        var deadline = DateTime.UtcNow.AddMinutes(2);
+        var deadline = DateTime.UtcNow.AddMinutes(9);
         do
         {
             await Task.Delay(2000).ConfigureAwait(false);

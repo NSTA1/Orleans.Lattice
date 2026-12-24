@@ -331,7 +331,7 @@ After the last step the workload stops, and each of these prints
 | `orphaned-leaves` | The orphaned-leaf audit finds one, or could not decide. |
 | `durable` | A live key is in neither its leaf's snapshot nor the WAL that is left, so the next rebuild of the leaf would lose it. |
 | `contents-after-rebuild-*` | The contents differ after every leaf was rebuilt from its snapshot and the WAL. |
-| `open-hand-offs` | A shard still has a hand-off open two minutes after the last operation. |
+| `open-hand-offs` | A shard still has a hand-off open nine minutes into the check. A range-delete window closes within seven and a half. |
 | `wal-floors` | A WAL partition has not been trimmed past its old head within `-FloorBudgetSec` (600 s). |
 
 The first three make a run fail when it never reached the states it exists to test.
