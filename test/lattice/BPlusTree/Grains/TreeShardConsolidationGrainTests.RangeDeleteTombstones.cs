@@ -81,6 +81,36 @@ public partial class TreeShardConsolidationGrainTests
     }
 
     /// <summary>
+    /// The donor's delete is newer than what the survivor holds, so a batch still open between the
+    /// two must not find the older one (issue #7069).
+    /// </summary>
+    [Test]
+    public async Task Swap_gives_the_survivor_back_a_delete_newer_than_its_own_tombstone_or_copy()
+    {
+        var (deletedAgain, copied, same) = (KeyInDonorSlot(0), KeyInDonorSlot(1), KeyInDonorSlot(2));
+        var delete = LwwValue<byte[]>.Tombstone(Written);
+        var h = CreateGrain(
+            existingState: InFlightState(ShardConsolidationPhase.Swap),
+            leafEntries: [new() { [deletedAgain] = delete, [copied] = delete, [same] = delete }]);
+        WireSurvivorTombstones(h, new()
+        {
+            [deletedAgain] = Tombstone(1_999),
+            [copied] = LwwValue<byte[]>.Create([2], new HybridLogicalClock { WallClockTicks = 1_999 }) with { IsMigrated = true },
+            [same] = delete,
+        });
+        var restored = CaptureRestored(h);
+        var imported = CaptureImportedAfterTheReclaim(h);
+
+        await h.Grain.SwapAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(restored, Is.EqualTo(new[] { KeyValuePair.Create(deletedAgain, delete with { IsMigrated = true }) }));
+            Assert.That(imported, Is.EqualTo(new[] { KeyValuePair.Create(copied, delete with { IsMigrated = true }) }));
+        });
+    }
+
+    /// <summary>
     /// A swap whose map change was made, but not its own note of that, runs again. The survivor
     /// has owned the slots since, and its rows are its own.
     /// </summary>

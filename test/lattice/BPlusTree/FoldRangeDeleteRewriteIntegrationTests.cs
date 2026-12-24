@@ -158,6 +158,85 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
     }
 
     /// <summary>
+    /// The keys are written again and deleted by key, while a batch prepared in between is open. The
+    /// survivor's own tombstone refuses that delete, so the batch must not find the older one when
+    /// it commits, at the latest after the whole fold, when no copy follows (issue #7069).
+    /// </summary>
+    [Test]
+    public async Task A_key_deleted_after_a_batch_was_prepared_stays_deleted_when_the_batch_commits_late(
+        [Values(HeldAt.Compare, HeldAt.Flipped, null)] HeldAt? commits)
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, id, keys) = await CreateAsync(cluster);
+        Task? batch = null;
+        FoldHold.Arm(HeldAt.Freeze, async () =>
+        {
+            await DeleteCopiedRowsAsync(cluster, tree, id, keys);
+            await WriteAsync(tree, keys, atomic: false);
+            batch = await PrepareBatchAsync(tree, keys, deletes: false);
+            foreach (var key in keys)
+            {
+                Assert.That(await tree.DeleteAsync(key), Is.True, "precondition: there is a value to delete");
+            }
+
+            if (commits is { } at)
+            {
+                FoldHold.Arm(at, () =>
+                {
+                    BatchHold.Release();
+                    return Task.CompletedTask;
+                });
+            }
+        });
+
+        await FoldAsync(cluster, id);
+        BatchHold.Release();
+        await batch!.WaitAsync(Limit);
+
+        Assert.That(await ReadAsync(tree, keys), Is.All.EqualTo("absent"), "deleted after the batch was prepared");
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>
+    /// The batch is prepared after the later delete. The donor's delete is then given back to the
+    /// survivor as well, and must not take the batch's value.
+    /// </summary>
+    [Test]
+    public async Task A_batch_prepared_after_a_delete_keeps_its_value_when_it_commits_late(
+        [Values(HeldAt.Compare, HeldAt.Flipped, null)] HeldAt? commits)
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, id, keys) = await CreateAsync(cluster);
+        Task? batch = null;
+        FoldHold.Arm(HeldAt.Freeze, async () =>
+        {
+            await DeleteCopiedRowsAsync(cluster, tree, id, keys);
+            await WriteAsync(tree, keys, atomic: false);
+            foreach (var key in keys)
+            {
+                await tree.DeleteAsync(key);
+            }
+
+            batch = await PrepareBatchAsync(tree, keys, deletes: false);
+            if (commits is { } at)
+            {
+                FoldHold.Arm(at, () =>
+                {
+                    BatchHold.Release();
+                    return Task.CompletedTask;
+                });
+            }
+        });
+
+        await FoldAsync(cluster, id);
+        BatchHold.Release();
+        await batch!.WaitAsync(Limit);
+
+        Assert.That(await ReadAsync(tree, keys), Is.All.EqualTo("batch"));
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>
     /// A write that is only allowed while the key is absent must not replace the acknowledged
     /// value once the fold is over, or that value is lost for good (issue #7007).
     /// </summary>
@@ -294,6 +373,63 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
     }
 
     /// <summary>
+    /// The keys are counters, and are deleted by key after the range delete. What the fold gives
+    /// back must not bring a deleted amount back, nor count one twice, although the swap fails
+    /// before the map change and runs again. A batch open across the delete counts as it does in
+    /// a tree that is not folded.
+    /// </summary>
+    [Test]
+    public async Task A_counter_deleted_inside_a_fold_holds_only_what_was_added_since([Values] bool increasedAfter, [Values] bool openBatch)
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, id, _) = await CreateAsync(cluster);
+        var (unfolded, unfoldedId, _) = await CreateAsync(cluster);
+        var map = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
+        var keys = Enumerable.Range(0, 24).Select(i => $"c-{i:D3}").Where(key => map.Resolve(key) == Donor).Take(4).ToArray();
+        var expectedBatch = await ChangeCountersAsync(cluster, unfolded, unfoldedId, keys, increasedAfter, openBatch);
+        BatchHold.Release();
+        await expectedBatch.WaitAsync(Limit);
+        var expected = await ReadCountersAsync(unfolded, keys);
+        Task? batch = null;
+        var failed = false;
+        FoldHold.Arm(HeldAt.Freeze, async () =>
+        {
+            batch = await ChangeCountersAsync(cluster, tree, id, keys, increasedAfter, openBatch);
+            FoldHold.Arm(HeldAt.Compare, async () =>
+            {
+                BatchHold.Release();
+                await Task.Delay(500);
+                FoldHold.Arm(HeldAt.Flip, () =>
+                {
+                    failed = true;
+                    throw new TimeoutException("injected");
+                });
+            });
+        });
+
+        await cluster.Client.GetGrain<ITreeShardConsolidationGrain>($"{id}/{Donor}").StartAsync(Survivor);
+        try
+        {
+            await DriveAsync(cluster, id);
+        }
+        catch (TimeoutException)
+        {
+        }
+
+        await DriveAsync(cluster, id);
+        await batch!.WaitAsync(Limit);
+
+        Assert.That(failed, Is.True, "precondition: the first swap failed after it had given the rows back");
+        if (!openBatch)
+        {
+            Assert.That(expected, Is.All.EqualTo(increasedAfter ? 3 : 0), "without a fold");
+        }
+
+        Assert.That(await ReadCountersAsync(tree, keys), Is.EqualTo(expected));
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>
     /// The survivor is lost after the delete. It replays only the slots the map gives it, so it
     /// comes back with neither the copied rows nor their tombstones, and the last drain must
     /// bring the later write across.
@@ -390,6 +526,63 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
         await (await Task.WhenAny(BatchHold.Prepared, batch)).WaitAsync(Limit);
         Assert.That(batch.IsCompleted, Is.False, "precondition: the batch is open");
         return batch;
+    }
+
+    /// <summary>
+    /// Adds to counters, deletes them with a range, adds again, deletes them by key, and may add
+    /// once more. Returns a batch that was prepared before the second delete, or a finished task.
+    /// </summary>
+    private static async Task<Task> ChangeCountersAsync(
+        TestCluster cluster, ILattice tree, string id, string[] keys, bool increasedAfter, bool openBatch)
+    {
+        await AddAsync(100);
+        await tree.DeleteRangeAsync("c-000", "c-999");
+        await AddAsync(7);
+        Task batch = Task.CompletedTask;
+        if (openBatch)
+        {
+            BatchHold.Arm();
+            var legs = cluster.GrainFactory.BeginAtomicWrite($"batch-{Guid.NewGuid():N}").ForTree(id);
+            foreach (var key in keys)
+            {
+                legs.Set(await tree.GCounter(key).StageIncrementAsync("batch", 1000));
+            }
+
+            batch = legs.CommitAsync();
+            await (await Task.WhenAny(BatchHold.Prepared, batch)).WaitAsync(Limit);
+            Assert.That(batch.IsCompleted, Is.False, "precondition: the batch is open");
+        }
+
+        foreach (var key in keys)
+        {
+            await tree.DeleteAsync(key);
+        }
+
+        if (increasedAfter)
+        {
+            await AddAsync(3);
+        }
+
+        return batch;
+
+        async Task AddAsync(long amount)
+        {
+            foreach (var key in keys)
+            {
+                await tree.GCounter(key).IncrementAsync("r1", amount);
+            }
+        }
+    }
+
+    private static async Task<long[]> ReadCountersAsync(ILattice tree, string[] keys)
+    {
+        var amounts = new List<long>();
+        foreach (var key in keys)
+        {
+            amounts.Add(await tree.GCounter(key).ValueAsync());
+        }
+
+        return [.. amounts];
     }
 
     private static async Task<string[]> ReadAsync(ILattice tree, string[] keys)

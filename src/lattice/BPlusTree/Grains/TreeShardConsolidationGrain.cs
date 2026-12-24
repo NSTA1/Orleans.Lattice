@@ -1066,12 +1066,17 @@ internal sealed partial class TreeShardConsolidationGrain(
     /// acknowledged, would read as deleted once the map flips and be gone with the donor.
     /// </para>
     /// <para>
-    /// The frozen donor is the authority for the folding slots, so each of its live rows that is
+    /// The frozen donor is the authority for the folding slots, so each of its rows that is
     /// newer than the survivor's tombstone is merged once more, by last-writer-wins and as
     /// maintenance, because the write itself has been published. A range delete issued after
     /// such a write is stamped above it, so its tombstone wins whether it arrives before this
     /// merge or after it. The tombstones were read inside the freeze: one that arrives later
     /// belongs to a delete no write on the donor can have followed. Idempotent.
+    /// </para>
+    /// <para>
+    /// The donor's newer tombstones are given back like its values (issue #7069). The key reads as
+    /// deleted without that, but an atomic batch prepared between the two deletes and still open
+    /// would commit over the older one, and bring the key back.
     /// </para>
     /// <para>
     /// An atomic batch can commit on the survivor after the last copy, and its value, or its
@@ -1107,7 +1112,7 @@ internal sealed partial class TreeShardConsolidationGrain(
             {
                 foreach (var (key, row) in page.Delta.Entries)
                 {
-                    if (row.IsTombstone || !refused.TryGetValue(key, out var held) || row.Timestamp <= held.Timestamp)
+                    if (!refused.TryGetValue(key, out var held) || row.Timestamp <= held.Timestamp)
                         continue;
                     var batch = held.IsCopy ? overCopies : overTombstones;
                     batch[key] = row with { IsMigrated = true };
@@ -1120,7 +1125,7 @@ internal sealed partial class TreeShardConsolidationGrain(
             if (restored > 0)
             {
                 Logger.LogInformation(
-                    "Consolidation {OperationId} on tree {TreeId} restored {Count} key(s) on shard {Survivor} that were written on shard {Donor} after a range delete.",
+                    "Consolidation {OperationId} on tree {TreeId} restored {Count} key(s) on shard {Survivor} that were written or deleted on shard {Donor} after a range delete.",
                     state.State.OperationId, TreeId, restored, state.State.SurvivorShardIndex, state.State.DonorShardIndex);
             }
 
