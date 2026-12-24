@@ -19,14 +19,14 @@ PERTURBS: Narrow
 
 --- FIND
     /\ UNCHANGED <<durable, run, born, chained, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* The narrow is persisted
 --- REPLACE
     /\ drow' = 0
     /\ UNCHANGED <<log, srow, copied>>
     /\ UNCHANGED <<durable, run, born, chained, chainDur, linked>>
-    /\ UNCHANGED <<clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* The narrow is persisted
 --- END

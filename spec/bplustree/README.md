@@ -16,7 +16,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`BPlusReclaimRecovery.tla`](BPlusReclaimRecovery.tla) | The durable retirement, unlink, route removal, successor back-link repair, clear, and recovery ordering for a reclaimed leaf. |
 | [`SplitLinkTurns.tla`](SplitLinkTurns.tla) | The grain turns of a split linked from inside the donor's capture turn: the seeding callbacks a parent overflow sends back to the donor, the leaf's persist-write gate, and the clear latch. |
 | [`SplitGateCycles.tla`](SplitGateCycles.tla) | The cross-grain wait-for graph of two adjacent leaves' split gates: foreground, capture and nested-capture splits, the sibling setter, consolidation, the root's link gate with its defer-and-drain path, a parent overflow and cascade, and deactivation. |
-| [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, and a crash of the donor. |
+| [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, a batch that is settled meanwhile, and a crash of the donor. |
 | [`DivisionTurns.tla`](DivisionTurns.tla) | Leaf divisions the shard root drives, against its serial turns: offers and their cap, runs that yield, park and resume, the leaf's watchdog, and the batch-write drain of a topology turn. |
 | [`SecondDivision.tla`](SecondDivision.tla) | A leaf that divides twice and opens from a snapshot older than both: which rows a division may move, when rows above the leaf's range go, an unfinished bulk append that still owns one, and a leaf that takes over its neighbour. |
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
@@ -31,7 +31,7 @@ refinement note mapping each construct to production and to detector tests.
 | `BPlusReclaimRecovery` | 6 | 1 | 9 | 9 | 15 | 24 |
 | `SplitLinkTurns` | 7 | 1 | 14 | 15 | 21 | 33 |
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
-| `DivisionReads` | 5 | 1 | 24 | 32 | 28 | 101547 |
+| `DivisionReads` | 5 | 1 | 28 | 36 | 32 | 604398 |
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
 | `SecondDivision` | 4 | 1 | 10 | 11 | 13 | 23115 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
@@ -157,6 +157,7 @@ for the module's cfg.
 | #4919 | A leaf split holding its split gate called a neighbour's `SetNextSiblingAsync` / `SetPrevSiblingAsync` while that neighbour was running a non-interleaving capture turn that was itself waiting, through the shard root, on the first leaf's gate; the setters queued behind the turn and the cycle never broke. Fixed: both setters are `[AlwaysInterleave]`, so they wait only on the neighbour's gate holder. | `SiblingSetterQueuedBehindCapture` |
 | #6994 | A projection rebuild emptied a leaf in the middle of its division. The division found no rows to move and narrowed the leaf, and they were in neither leaf (found by reading; the model came with the fix). Fixed: the rebuild waits for the division, and an emptied leaf does not divide. | `RebuildDoesNotWait`, `EmptiedLeafStartsDivision`, `EmptiedLeafResumesDivision` |
 | #7040 | A leaf that was interrupted in its second division opened from a snapshot older than its first. It held rows it had given away and sent them on, and deleted keys came back (found by a rig; the model came after the fix). Fixed: a division moves only rows of the leaf's own range, and a leaf drops the rows above it. | `MovesRowsAboveTheRange`, `NothingIsDropped` |
+| #7041 | A batch was settled while its leaf divided. The leaf had looked before its log write whether it declares the key, so the value stayed on the old leaf, where no read found it (shown by a cluster test; the model came after the fix). Fixed: the leaf looks again and sends the value on. | `SettledValueStaysAtTheDonor` |
 
 ## What the assurance covers, and what it does not
 
@@ -174,7 +175,7 @@ and that admitting the seeding callbacks into the busy leaf neither overlaps
 two writes on its row nor lets a write land after a clear. `SplitGateCycles` checks the wait-for graph across two leaves, the root's link gate and the parents, with every turn that holds or waits on a split gate, and that every link still lands. `DivisionReads`
 checks that a read beside a division never loses an acknowledged key or returns an
 older version, and that a conditional write is decided by the leaf that commits it,
-with a crash of the donor at any point; the defect it reproduces (#6951) was found by
+with a crash of the donor at any point and a batch that is settled meanwhile (#7041); the defect it reproduces (#6951) was found by
 measurement, not by the model. `DivisionTurns`
 checks how long serial turns wait for the divisions the shard root drives, and that
 every division taken off a write completes. `RebuildDivision` checks that a projection

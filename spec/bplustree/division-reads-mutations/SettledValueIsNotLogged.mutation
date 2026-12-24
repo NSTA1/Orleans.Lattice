@@ -1,0 +1,16 @@
+# Pairs with ReadNotOlderThanAcknowledged. A donor that is lost does not find it again.
+MODULE: SettledValueIsNotLogged
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: a batch value is acknowledged without a record
+PERTURBS: SettleLogs
+
+--- FIND
+    /\ log' = last + 1
+    /\ bver' = last + 1
+
+--- REPLACE
+    /\ log' = log \* MUTATION
+    /\ bver' = last + 1
+
+--- END

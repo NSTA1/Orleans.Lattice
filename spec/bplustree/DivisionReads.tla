@@ -16,14 +16,18 @@ EXTENDS Naturals
 \* crashes declares the key again, but the write-ahead log is shared: it replays
 \* every record of a key it declares, whichever leaf appended it.
 \*
+\* A batch that is settled hands the leaf the key's value. No division waits for that: the leaf
+\* looks whether it declares the key, waits for the log, and stores the value. If a division has
+\* ended meanwhile, the value goes to the key's new leaf (#7041).
+\*
 \* A division of the inner node above has the same gap one level up (#6977). Until its
 \* link lands, a key past the donor's range is routed to the donor, which passes the
 \* read on to the right. The cache in front of it must pass that miss on too, although
 \* the donor itself may never have divided.
 \*
 \* One donor, one sibling, a leaf to the right of both, one key that moves, one that
-\* stays and one past the donor's range, one division, a leaf cache in front of the
-\* donor, and donor crashes.
+\* stays and one past the donor's range, one division, one batch, a leaf cache in front
+\* of the donor, and donor crashes.
 CONSTANTS MaxVersion, MaxCrashes
 
 Versions == 0..MaxVersion \* 0 is no row
@@ -51,6 +55,9 @@ VARIABLES
     cst,      \* a conditional writer: "idle", its next step, or "orphan"
     cseen,    \* the version it decided on
     cfloor,   \* what was acknowledged when it started
+    bst,      \* the batch: "idle", "checked" or "logged" at the donor, "forward" to the
+              \* sibling, or "done"
+    bver,     \* the version the log has given its value, or 0
     crashes,
     absent,   \* ghost: a read returned absent for an acknowledged key
     older,    \* ghost: a read returned less than was acknowledged
@@ -62,8 +69,9 @@ rows == <<drow, log, srow, copied>>
 clock == <<last, acked, tombs>>
 reader == <<rst, rkey, rfloor>>
 cond == <<cst, cseen, cfloor>>
+batch == <<bst, bver>>
 ghosts == <<absent, older, blind, unborn>>
-vars == <<division, rows, clock, wst, reader, cond, crashes, ghosts>>
+vars == <<division, rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 Max2(x, y) == IF x >= y THEN x ELSE y
 Live(v) == v # 0 /\ v \notin tombs
@@ -90,6 +98,8 @@ TypeOK ==
     /\ cst \in {"idle", "donor", "commit", "sibling", "orphan"}
     /\ cseen \in Versions
     /\ cfloor \in Versions
+    /\ bst \in {"idle", "checked", "logged", "forward", "done"}
+    /\ bver \in Versions
     /\ crashes \in 0..MaxCrashes
     /\ absent \in BOOLEAN
     /\ older \in BOOLEAN
@@ -135,6 +145,8 @@ Init ==
     /\ cst = "idle"
     /\ cseen = 0
     /\ cfloor = 0
+    /\ bst = "idle"
+    /\ bver = 0
     /\ crashes = 0
     /\ absent = FALSE
     /\ older = FALSE
@@ -151,7 +163,7 @@ Begin ==
     /\ durable' = "intent"
     /\ run' = TRUE
     /\ UNCHANGED <<born, chained, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* A division a crash interrupted is resumed from its durable intent.
 Resume ==
@@ -159,7 +171,7 @@ Resume ==
     /\ ~run
     /\ run' = TRUE
     /\ UNCHANGED <<phase, durable, born, chained, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 Birth ==
     /\ run
@@ -167,7 +179,7 @@ Birth ==
     /\ ~born
     /\ born' = TRUE
     /\ UNCHANGED <<phase, durable, run, chained, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* The chain pointer names the sibling only after its birth.
 Chain ==
@@ -177,7 +189,7 @@ Chain ==
     /\ ~chained
     /\ chained' = TRUE
     /\ UNCHANGED <<phase, durable, run, born, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 ChainPersisted ==
     /\ run
@@ -185,7 +197,7 @@ ChainPersisted ==
     /\ ~chainDur
     /\ chainDur' = TRUE
     /\ UNCHANGED <<phase, durable, run, born, chained, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* The transfer, or the sweep for rows that landed during it, copies the moved
 \* row to the sibling, which merges it by version.
@@ -198,7 +210,7 @@ Copy ==
     /\ srow' = Max2(srow, drow)
     /\ copied' = drow
     /\ UNCHANGED <<drow, log>>
-    /\ UNCHANGED <<division, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<division, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* Only then is it removed from the donor, unless a newer one has landed there.
 Remove ==
@@ -207,7 +219,7 @@ Remove ==
     /\ drow' = IF drow = copied THEN 0 ELSE drow
     /\ copied' = 0
     /\ UNCHANGED <<log, srow>>
-    /\ UNCHANGED <<division, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<division, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* Nothing is left to move: the donor stops declaring the moved range, in memory.
 Narrow ==
@@ -218,7 +230,7 @@ Narrow ==
     /\ drow = 0
     /\ phase' = "narrowed"
     /\ UNCHANGED <<durable, run, born, chained, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* The narrow is persisted, and the division releases the split gate.
 NarrowPersisted ==
@@ -227,14 +239,14 @@ NarrowPersisted ==
     /\ durable' = "narrowed"
     /\ run' = FALSE
     /\ UNCHANGED <<phase, born, chained, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 Link ==
     /\ durable = "narrowed"
     /\ ~linked
     /\ linked' = TRUE
     /\ UNCHANGED <<phase, durable, run, born, chained, chainDur>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 ---------------------------------------------------------------------------
 \* Writes.
@@ -247,7 +259,7 @@ WriteArrives ==
     /\ \/ linked /\ wst' = "forward"
        \/ ~linked /\ phase = "idle" /\ wst' = "admitted"
        \/ ~linked /\ phase = "narrowed" /\ wst' = "forward"
-    /\ UNCHANGED <<division, rows, clock, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<division, rows, clock, reader, cond, batch, crashes, ghosts>>
 
 \* A new version is stored, a value or a delete, and acknowledged. The donor
 \* checks its span again: a row that no longer belongs to it goes to the sibling.
@@ -275,7 +287,7 @@ WriteLands(del) ==
     /\ last < MaxVersion
     /\ StoreAtDonor(del)
     /\ wst' = "idle"
-    /\ UNCHANGED <<division, reader, cond, crashes, ghosts>>
+    /\ UNCHANGED <<division, reader, cond, batch, crashes, ghosts>>
 
 WriteForwarded(del) ==
     /\ wst \in {"forward", "orphan"}
@@ -283,7 +295,53 @@ WriteForwarded(del) ==
     /\ StoreAtSibling(del, wst = "forward")
     /\ wst' = "idle"
     /\ unborn' = (unborn \/ ~born)
-    /\ UNCHANGED <<division, reader, cond, crashes, absent, older, blind>>
+    /\ UNCHANGED <<division, reader, cond, batch, crashes, absent, older, blind>>
+
+---------------------------------------------------------------------------
+\* A batch is settled.
+
+SettleArrives ==
+    /\ bst = "idle"
+    /\ last < MaxVersion
+    /\ bst' = IF linked \/ phase = "narrowed" THEN "forward" ELSE "checked"
+    /\ UNCHANGED bver
+    /\ UNCHANGED <<division, rows, clock, wst, reader, cond, crashes, ghosts>>
+
+\* The donor logs the value.
+SettleLogs ==
+    /\ bst = "checked"
+    /\ last < MaxVersion
+    /\ last' = last + 1
+    /\ log' = last + 1
+    /\ bver' = last + 1
+    /\ bst' = "logged"
+    /\ UNCHANGED <<drow, srow, copied, acked, tombs>>
+    /\ UNCHANGED <<division, wst, reader, cond, crashes, ghosts>>
+
+\* It looks again whether it declares the key. A value older than the row that has just moved is not
+\* stored here in this model: a read could then find it until the division ends (#7047).
+SettleLands ==
+    /\ bst = "logged"
+    /\ phase = "narrowed" \/ drow # 0 \/ srow <= bver
+    /\ IF phase = "narrowed"
+       THEN bst' = "forward" /\ UNCHANGED <<drow, acked>>
+       ELSE /\ drow' = Max2(drow, bver)
+            /\ acked' = Max2(acked, bver)
+            /\ bst' = "done"
+    /\ UNCHANGED <<bver, log, srow, copied, last, tombs>>
+    /\ UNCHANGED <<division, wst, reader, cond, crashes, ghosts>>
+
+\* The sibling stores it, at the version the log has given it if there is one.
+SettleForwarded ==
+    /\ bst = "forward"
+    /\ IF bver = 0
+       THEN last < MaxVersion /\ StoreAtSibling(FALSE, TRUE)
+       ELSE /\ srow' = Max2(srow, bver)
+            /\ acked' = Max2(acked, bver)
+            /\ UNCHANGED <<drow, log, copied, last, tombs>>
+    /\ bst' = "done"
+    /\ unborn' = (unborn \/ ~born)
+    /\ UNCHANGED <<bver, division, wst, reader, cond, crashes, absent, older, blind>>
 
 ---------------------------------------------------------------------------
 \* Reads.
@@ -297,7 +355,7 @@ ReadStarts(k) ==
     /\ rkey' = k
     /\ rfloor' = IF k = "moved" THEN acked ELSE 1
     /\ IF k = "moved" /\ linked THEN rst' = "sibling" ELSE rst' \in {"cache", "donor"}
-    /\ UNCHANGED <<division, rows, clock, wst, cond, crashes, ghosts>>
+    /\ UNCHANGED <<division, rows, clock, wst, cond, batch, crashes, ghosts>>
 
 \* The read returns version v of the row it found, 0 for none.
 Answer(v) ==
@@ -316,7 +374,7 @@ ReadAtCache ==
        THEN rst' = "donor" /\ UNCHANGED <<rkey, rfloor, absent, older, blind>>
        ELSE Answer(IF rkey = "moved" THEN drow ELSE 1)
     /\ UNCHANGED unborn
-    /\ UNCHANGED <<division, rows, clock, wst, cond, crashes>>
+    /\ UNCHANGED <<division, rows, clock, wst, cond, batch, crashes>>
 
 \* The donor answers from its own row, a tombstone included. A miss goes to the
 \* sibling once the chain names it; before that no row has moved. A key past its range
@@ -332,7 +390,7 @@ ReadAtDonor ==
        THEN rst' = "sibling" /\ UNCHANGED <<rkey, rfloor, absent, older, blind>>
        ELSE Answer(IF rkey = "moved" THEN drow ELSE 1)
     /\ UNCHANGED unborn
-    /\ UNCHANGED <<division, rows, clock, wst, cond, crashes>>
+    /\ UNCHANGED <<division, rows, clock, wst, cond, batch, crashes>>
 
 ReadAtSibling ==
     /\ rst = "sibling"
@@ -340,14 +398,14 @@ ReadAtSibling ==
     /\ IF rkey = "past"
        THEN rst' = "right" /\ UNCHANGED <<rkey, rfloor, absent, older, blind>>
        ELSE Answer(IF rkey = "moved" THEN srow ELSE 0)
-    /\ UNCHANGED <<division, rows, clock, wst, cond, crashes>>
+    /\ UNCHANGED <<division, rows, clock, wst, cond, batch, crashes>>
 
 \* The leaf to the right holds the key past the donor's range throughout.
 ReadAtRight ==
     /\ rst = "right"
     /\ Answer(IF rkey = "past" THEN 1 ELSE 0)
     /\ UNCHANGED unborn
-    /\ UNCHANGED <<division, rows, clock, wst, cond, crashes>>
+    /\ UNCHANGED <<division, rows, clock, wst, cond, batch, crashes>>
 
 ---------------------------------------------------------------------------
 \* Conditional writes: they write only if they find no live row.
@@ -358,7 +416,7 @@ ConditionalStarts ==
     /\ cst' = IF linked THEN "sibling" ELSE "donor"
     /\ cfloor' = acked
     /\ UNCHANGED cseen
-    /\ UNCHANGED <<division, rows, clock, wst, reader, crashes, ghosts>>
+    /\ UNCHANGED <<division, rows, clock, wst, reader, batch, crashes, ghosts>>
 
 \* A live row the donor still holds is an answer, division or not: it is the newest
 \* one, and nothing is written. Otherwise the donor waits for a division. It then
@@ -372,7 +430,7 @@ ConditionalAtDonor ==
        ELSE IF Live(drow)
             THEN cst' = "idle" /\ cseen' = 0 /\ cfloor' = 0
             ELSE cst' = "commit" /\ cseen' = drow /\ UNCHANGED cfloor
-    /\ UNCHANGED <<division, rows, clock, wst, reader, crashes, ghosts>>
+    /\ UNCHANGED <<division, rows, clock, wst, reader, batch, crashes, ghosts>>
 
 \* The version it decided on is older than one acknowledged before it started.
 Blind(v) == v < cfloor
@@ -385,7 +443,7 @@ ConditionalCommits ==
     /\ cst' = "idle"
     /\ cseen' = 0
     /\ cfloor' = 0
-    /\ UNCHANGED <<division, wst, reader, crashes, absent, older, unborn>>
+    /\ UNCHANGED <<division, wst, reader, batch, crashes, absent, older, unborn>>
 
 ConditionalAtSibling ==
     /\ cst \in {"sibling", "orphan"}
@@ -397,7 +455,7 @@ ConditionalAtSibling ==
     /\ cst' = "idle"
     /\ cseen' = 0
     /\ cfloor' = 0
-    /\ UNCHANGED <<division, wst, reader, crashes, absent, older>>
+    /\ UNCHANGED <<division, wst, reader, batch, crashes, absent, older>>
 
 ---------------------------------------------------------------------------
 \* The donor's activation is lost. It comes back with its durable division and its
@@ -423,6 +481,8 @@ Crash(replayed) ==
                 [] OTHER -> cst
     /\ cseen' = 0
     /\ cfloor' = IF cst \in {"donor", "commit"} THEN 0 ELSE cfloor
+    /\ bst' = IF bst \in {"checked", "logged"} \/ (bst = "forward" /\ durable # "narrowed") THEN "done" ELSE bst
+    /\ UNCHANGED bver
     /\ UNCHANGED <<durable, born, chainDur, linked, log, srow>>
     /\ UNCHANGED <<clock, reader, ghosts>>
 
@@ -442,6 +502,10 @@ Next ==
     \/ WriteArrives
     \/ \E del \in BOOLEAN : WriteLands(del)
     \/ \E del \in BOOLEAN : WriteForwarded(del)
+    \/ SettleArrives
+    \/ SettleLogs
+    \/ SettleLands
+    \/ SettleForwarded
     \/ \E k \in {"moved", "stays", "past"} : ReadStarts(k)
     \/ ReadAtCache
     \/ ReadAtDonor

@@ -1,0 +1,12 @@
+# Pairs with SiblingNeverReadBeforeBirth.
+MODULE: SettledBeforeBirth
+TARGET: SiblingNeverReadBeforeBirth
+CLASS: Invariant
+SUMMARY: a batch value is sent to the sibling whatever the division has done
+PERTURBS: SettleArrives
+
+--- FIND
+    /\ bst' = IF linked \/ phase = "narrowed" THEN "forward" ELSE "checked"
+--- REPLACE
+    /\ bst' = IF phase # "idle" THEN "forward" ELSE "checked" \* MUTATION
+--- END

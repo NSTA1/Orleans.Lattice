@@ -19,6 +19,10 @@ overwrote them. The model specifies the rules that fix it:
   call is forwarded once the donor has narrowed.
 - The leaf cache passes on a miss for a key it dropped when the division started.
 
+A batch that is settled hands the leaf its value, and no division waits for that. A division can end
+while the value waits for its log record. The leaf then has to look again whether it still
+declares the key, and sends the value to the key's new leaf (#7041).
+
 Issue #6977 found the same gap one level up. While a division of an inner node waits for
 its link, a key of the node's upper half reaches the last leaf the node kept. That leaf
 may never have divided, so its cache took the miss as final. The third rule therefore
@@ -46,6 +50,7 @@ is shared and replay looks at the key and never at who appended the record.
 | `wst` | One writer | A set or delete between its admission and its reply. `"orphan"` is a forward whose donor was lost. |
 | `rst`, `rkey`, `rfloor` | One reader: where it reads next, its key, and what was acknowledged when it started | A `GetAsync`, `ExistsAsync`, `GetManyAsync` or `GetWithVersionAsync` call, or one of the raw reads. |
 | `cst`, `cseen`, `cfloor` | One conditional writer: its next step, the version it decided on, and what was acknowledged when it started | A `GetOrSet` call, or a create-only `SetIfVersion` call. |
+| `bst`, `bver` | One batch that is settled: its next step, and the version the log has given its value | A terminal in `BPlusLeafGrain.ApplyTxTerminalAsync` whose key has no prepare here. |
 | `crashes` | Environment budget | A modelling device only. |
 | `absent`, `older`, `blind`, `unborn` | Ghosts that latch a violation | Modelling devices only. |
 
@@ -76,6 +81,10 @@ is shared and replay looks at the key and never at who appended the record.
 | `ConditionalCommits` | The donor stores the value it decided to write | `BPlusLeafGrain.GetOrSetWriteAsync` and `BPlusLeafGrain.SetIfVersionWriteAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
 | `ConditionalAtSibling` | The sibling decides a forwarded call on its own row, and commits it | The same methods on the sibling, called as conditional writes and never as a plain set. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
 | `Crash(replayed)` | The donor's activation is lost, and comes back with its persisted range, its persisted chain pointer and the newest logged row of every key it declares | Activation replay under `BPlusLeafGrain.ShouldApplyDuringReplay`, or a snapshot from `BPlusLeafGrain.CaptureSnapshotCoreAsync`. | Yes: `BPlusLeafGrainTests.Donor_that_lost_its_narrow_replays_the_write_it_forwarded_to_the_sibling`, `BPlusLeafGrainTests.Donor_that_lost_its_narrow_replays_the_delete_it_forwarded_to_the_sibling` and `BPlusLeafGrainTests.Capture_during_a_cold_rebuild_never_claims_coverage_its_rows_lack`. |
+| `SettleArrives` | A batch is settled, and its value goes to the leaf that declares the key | `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
+| `SettleLogs` | The value is logged there | The append in `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
+| `SettleLands` | The leaf looks again whether it declares the key, and stores the value or sets it aside | `BPlusLeafGrain.StoreAdmittedEntry`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
+| `SettleForwarded` | The new leaf stores the value, unless its row is newer | The same call on the new leaf. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_is_taken_once`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock | Not applicable: a modelling device with no production step. | Not applicable |
 
 ## Property mapping
@@ -164,6 +173,10 @@ is shared and replay looks at the key and never at who appended the record.
   (`BPlusLeafGrain.HasMovedRight`). `ShardOwnershipCrdt` models how copies of such a
   row are joined.
   Production symbols: `BPlusLeafGrain.HasMovedRight`.
+- **A batch's value that is older than the row that has just moved.** It lands on the old leaf while
+  the division still moves rows, and a read finds it there until the last sweep takes it along. That
+  is a known issue (#7047) which this model has found. It leaves the value waiting at that moment.
+  Production symbols: `BPlusLeafGrain.StoreAdmittedEntry`.
 - **Reads of more than one key.** Scans, counts and reads under a predicate are not
   modelled. They do not go through the by-key path. The gap on reads, scans and topology
   operations in the `SplitLink` note says how they stay right beside a division.
@@ -174,6 +187,6 @@ is shared and replay looks at the key and never at who appended the record.
   No production symbol: the other modules' notes map these markers.
 - **One division, one sibling, one crash of the donor.** A crash of the sibling, a
   further division of the sibling while the first is unlinked, and row expiry are not
-  modelled. The sibling recovers its rows from the same log.
+  modelled. [`SecondDivision`](SecondDivisionRefinement.md) has a leaf that divides twice. The sibling recovers its rows from the same log.
   No production symbol: the gap bounds the checked instance; it is not a production
   mechanism.
