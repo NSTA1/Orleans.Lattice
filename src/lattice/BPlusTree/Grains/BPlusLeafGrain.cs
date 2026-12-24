@@ -5383,8 +5383,10 @@ internal sealed partial class BPlusLeafGrain(
             LatticeMergeMode? joinedAs = joinCrdt && !incoming.IsTombstone ? LatticeMergeMode.LwwRegister : null;
             // One that is older than the delete it finds is refused below, and names nothing.
             Cache.TryPeekRow(key, out var under, out _);
-            if (joinedAs is not null && (!isCrossShardMigration || under.IsMigrated || IsKeyMovedAway(key)))
-                NoteReplacedCopy(key, under, incoming);
+            if (joinedAs is not null && IsOlderThanCopyUnder(key, under, incoming))
+                continue;
+            if (joinedAs is not null)
+                NoteReplacedCopy(key, under, incoming, isCrossShardMigration);
             var buildsOnDelete = joinedAs is null || (under.IsTombstone && incoming.Timestamp < under.Timestamp)
                 ? null
                 : DeleteUnder(key, under, incoming.Timestamp);
@@ -5467,6 +5469,8 @@ internal sealed partial class BPlusLeafGrain(
         if (walCount > 0)
         {
             var walStartTicks = Stopwatch.GetTimestamp();
+            if (joinCrdt)
+                (_copiesBeingLogged ??= []).Add(entries);
             try
             {
                 var mergeOffsets = await AppendManyRoutedAsync(writer!, new ArraySegment<WalRecord>(walEntries!, 0, walCount), routing);
@@ -5477,6 +5481,8 @@ internal sealed partial class BPlusLeafGrain(
             }
             finally
             {
+                // What was accepted lands below, with no await in between.
+                _copiesBeingLogged?.Remove(entries);
                 var elapsedMs = (Stopwatch.GetTimestamp() - walStartTicks) * 1000.0 / Stopwatch.Frequency;
                 LatticeMetrics.LeafWriteDuration.Record(elapsedMs,
                     new KeyValuePair<string, object?>(LatticeMetrics.TagTree, MetricTreeId),
@@ -5514,6 +5520,7 @@ internal sealed partial class BPlusLeafGrain(
                     // delete still being logged has to stay above the row, and then removes both. One
                     // that has landed since removed the copy too, whatever came after it.
                     var (key, value) = accepted[i];
+                    NoteCopiesBehind(key, entries[key], joinedWith![i], isCrossShardMigration);
                     if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp != joinedWith![i]
                         && !IsBelowDeleteUnder(key, value.Timestamp)
                         && DeleteBeingLoggedOver(key) is null

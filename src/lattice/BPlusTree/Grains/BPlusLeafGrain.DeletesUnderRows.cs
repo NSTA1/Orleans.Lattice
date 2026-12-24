@@ -67,11 +67,49 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// A newer copy replaces an older one unless the leaf knows the key as a CRDT value and joins them.
     /// What the old one held and the new one lacks was deleted where they come from, and no copy says so.
+    /// A row that a shard split or merge finds is only an older copy if it is marked as one, or if the
+    /// key has moved away from here before.
     /// </summary>
-    private void NoteReplacedCopy(string key, in LwwValue<byte[]> replaced, in LwwValue<byte[]> copy)
+    private void NoteReplacedCopy(string key, in LwwValue<byte[]> replaced, in LwwValue<byte[]> copy, bool isCrossShardMigration)
     {
+        if (isCrossShardMigration && !replaced.IsMigrated && !IsKeyMovedAway(key))
+            return;
         if (replaced.Timestamp != default && !replaced.IsTombstone && replaced.Timestamp < copy.Timestamp && !IsCrdtRow(key))
             NoteDeleteUnder(key, replaced.Timestamp with { Counter = replaced.Timestamp.Counter + 1 });
+    }
+
+    /// <summary>The batches of copies that are being logged, each with the stamps the copies came with.</summary>
+    private List<Dictionary<string, LwwValue<byte[]>>>? _copiesBeingLogged;
+
+    /// <summary>
+    /// Whether <paramref name="copy"/> is older than the live row it finds, which the leaf does not know
+    /// as a CRDT value. It would change nothing, but once a change has made the kind known, a reader of
+    /// the log would join it with the row. So it is not logged.
+    /// </summary>
+    private bool IsOlderThanCopyUnder(string key, in LwwValue<byte[]> row, in LwwValue<byte[]> copy) =>
+        !row.IsTombstone && copy.Timestamp < row.Timestamp && !IsCrdtRow(key) && DeclaresKey(key);
+
+    /// <summary>
+    /// Call when <paramref name="copy"/> lands. It replaces every older copy of the key, also one that
+    /// landed while this one was being logged, and one that is still being logged and will land, or
+    /// stands in the log, behind it. What only such a copy held was deleted where it came from.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <param name="copy">The copy as it was sent.</param>
+    /// <param name="found">The stamp of the row the copy found before it was logged.</param>
+    /// <param name="isCrossShardMigration">Whether a shard split or merge sent it.</param>
+    private void NoteCopiesBehind(string key, in LwwValue<byte[]> copy, HybridLogicalClock found, bool isCrossShardMigration)
+    {
+        if (copy.IsTombstone)
+            return;
+
+        if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp != found)
+            NoteReplacedCopy(key, row, copy, isCrossShardMigration);
+        foreach (var others in _copiesBeingLogged ?? [])
+        {
+            if (others.TryGetValue(key, out var older) && !older.IsTombstone && older.Timestamp < copy.Timestamp)
+                NoteDeleteUnder(key, older.Timestamp with { Counter = older.Timestamp.Counter + 1 });
+        }
     }
 
     /// <summary>Whether the CRDT row of <paramref name="key"/> lives on a delete that is newer than <paramref name="stamp"/>.</summary>

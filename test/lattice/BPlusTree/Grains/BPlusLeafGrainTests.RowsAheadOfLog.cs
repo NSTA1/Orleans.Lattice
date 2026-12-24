@@ -166,6 +166,60 @@ public sealed partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A copy pass of a shard split, or of a resize, reads a counter. Before it gets to the new shard, the counter is deleted on the old
+    /// one and increased, and that increase is passed on first. The older copy then changes nothing,
+    /// also when the leaf reads it again.
+    /// </summary>
+    [Test]
+    public async Task A_deleted_change_in_a_copy_that_a_newer_one_overtakes_stays_deleted(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values("arrives last", "logged first, lands last", "logged first, lands first", "logged last, lands last", "logged last, lands first")] string olderCopy, [Values] bool copiedOnceMore, [Values] bool resize,
+        [ValueSource(nameof(WaysToReadItAgain))] string how)
+    {
+        var old = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await old.OpenAsync();
+        await old.WriteAsync(old.Key, 2);
+        var overtaken = old.Leaf.Grain.EntriesForTest[old.Key];
+        await old.DeleteAsync();
+        await old.WriteAsync(old.Key, 7);
+        var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await it.OpenAsync();
+        async Task CopyAsync(LwwValue<byte[]> row)
+        {
+            using (resize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+                await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row }, isCrossShardMigration: !resize);
+        }
+
+        if (olderCopy == "arrives last")
+        {
+            await CopyAsync(old.Leaf.Grain.EntriesForTest[old.Key]);
+            await CopyAsync(overtaken);
+        }
+        else
+        {
+            var newer = old.Leaf.Grain.EntriesForTest[old.Key];
+            var olderFirst = olderCopy.StartsWith("logged first");
+            var answerFirst = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+            var first = CopyAsync(olderFirst ? overtaken : newer);
+            var answerSecond = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+            var second = CopyAsync(olderFirst ? newer : overtaken);
+            it.Leaf.Writer!.HoldReplies = null;
+            var firstLandsFirst = olderFirst == olderCopy.EndsWith("lands first");
+            (firstLandsFirst ? answerFirst : answerSecond).SetResult();
+            await (firstLandsFirst ? first : second);
+            (firstLandsFirst ? answerSecond : answerFirst).SetResult();
+            await Task.WhenAll(first, second);
+        }
+
+        if (copiedOnceMore)
+            await CopyAsync(old.Leaf.Grain.EntriesForTest[old.Key]);
+        await it.WriteAsync(it.Key, 9);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(16), "the open leaf");
+
+        Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(16), how);
+    }
+
+    /// <summary>
     /// A range delete visits the new shard once before the copy of a counter gets there, and once more
     /// after the map has changed, under the same stamp. What the copy brought in between stays deleted.
     /// What was added on the old shard after the delete had been there counts.
