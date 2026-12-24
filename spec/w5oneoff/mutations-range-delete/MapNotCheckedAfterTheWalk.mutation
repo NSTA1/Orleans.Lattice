@@ -1,0 +1,16 @@
+# Pairs with DeletedKeyGone. This is #6962: a split that moves the slot during the walk leaves
+# the key alive on a shard the delete never visited.
+MODULE: MapNotCheckedAfterTheWalk
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: the delete ends without looking at the map again
+PERTURBS: PassEnds
+
+--- FIND
+    /\ IF owner # view
+
+--- REPLACE
+\* MUTATION: the map is not read again.
+    /\ IF FALSE
+
+--- END
