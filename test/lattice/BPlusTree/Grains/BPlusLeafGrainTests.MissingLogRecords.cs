@@ -153,6 +153,33 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// Issue #7013: a leaf that v10.6.0 left closed. Its snapshot ends below the oldest record of the
+    /// log, its row says nothing of where it was born, and the records between are not its own.
+    /// </summary>
+    [Test]
+    public async Task Rebuild_opens_a_leaf_that_an_older_build_left_closed_with_every_row()
+    {
+        var leaf = await CoveredLeafAsync();
+        var claim = leaf.Stored!.SnapshotOffsetsByPartition![0];
+        var wal = leaf.Wal[0];
+        wal.GrowTo(claim + 3, o => BuildCommittedSet(DeferredWorkKey(0, 90 + (int)(o - claim)), DeferredWorkValue("another leaf's")));
+        AppendUnsaved(leaf, 0, 2);
+        wal.TrimThrough(claim + 3);
+        leaf.EditRow(row => (row.LogEndsAtBirth, row.BirthReadPositions, row.BirthReadPositionsRebuilt) = (null, null, false));
+        await AssertRefusesToOpenAsync(leaf, "nothing says that the missing records were not its own");
+
+        await leaf.Grain.RebuildProjectionFromWalAsync();
+        leaf.Crash();
+        await leaf.ActivateAsync();
+
+        for (var n = 0; n < 4; n++)
+        {
+            Assert.That(await leaf.Grain.GetAsync(DeferredWorkKey(0, n)), Is.EqualTo(DeferredWorkValue(n < 2 ? "new" : "old")), $"row {n} of partition 0");
+            Assert.That(await leaf.Grain.GetAsync(DeferredWorkKey(1, n)), Is.EqualTo(DeferredWorkValue("old")), $"row {n} of partition 1");
+        }
+    }
+
+    /// <summary>
     /// A rebuilt leaf stored a snapshot half way that claims nothing here yet, and more of the log
     /// was trimmed. It refuses, and a second rebuild has to open it.
     /// </summary>
