@@ -481,9 +481,12 @@ the first is fatal:
    the log position it was born at, and starts there until a checkpoint or
    snapshot says more. Its rows are appended again above that position, so
    the log may be trimmed up to it. After a projection rebuild that finds
-   no usable snapshot, such a leaf also refuses to open if the log is
+   no usable snapshot, a leaf also refuses to open if the log is
    trimmed past the point the rebuild could still read, before the leaf has
    stored a new checkpoint. Rebuild it again to accept what is gone.
+   The classifier runs before the replay reads anything. Two later checks
+   and one exception are described under
+   [Records missing from the log](#records-missing-from-the-log).
 2. **Replay budget.** The gap `walHead[p] - checkpoint[p]`
    exceeds `LatticeOptions.MaxLeafReplayEntries` (default `10 000`).
    This is a **cost** signal, not a loss signal, and the gap is not the
@@ -1227,6 +1230,39 @@ shard to accept the loss. The rebuild drops the record along with the
 snapshot it describes, so the next activation rebuilds from the WAL
 that survives. Clearing a leaf (tree deletion, a merge) drops the
 record with the rest of its row.
+
+### Records missing from the log
+
+A leaf that needs log records which have been trimmed refuses to open
+with `LeafProjectionStaleException`, and stores nothing it read
+([#7009](https://github.com/NSTA1/Orleans.Lattice/issues/7009)). The
+message names the leaf, the partition and the missing offsets. Besides
+the check at the start of an activation, two cases are found later:
+
+- **The log was trimmed while the leaf was reading it.** The leaf checks
+  again before it stores a checkpoint or snapshot, and after its last read.
+- **The snapshot lost its claim on a partition.** The leaf's row records
+  that a snapshot once covered the partition, but the stored snapshot says
+  it covers nothing there, and the start of the log is gone.
+
+Up to and including v10.6.0 such a leaf could open without an error and
+report the missing rows as absent. A leaf already in this state refuses
+after an upgrade. Nothing lists these leaves before they are opened: the
+first call that reaches one fails.
+
+**What to do.** Restore the tree from a backup or a peer to get the
+records back. Or call `ILattice.RebuildLeafProjectionAsync` for the
+leaf's shard to accept the loss: the leaf then opens with what its
+snapshot and the log still hold. The rebuild cannot bring the missing
+records back. It logs a warning with the offsets it accepted when a
+readable snapshot ends below the oldest record.
+
+**A trim that lost nothing.** The first leaf of a new shard stores where
+each log partition ended when it was born, and leaves divided off it take
+that over. If only records from before that point are gone, none of them
+belonged to the shard. The leaf opens from the oldest record left and logs
+a warning with its position, the oldest record and the end at its birth. A
+leaf created by v10.6.0 or earlier has no such mark and refuses.
 
 ### A lost leaf state row
 
