@@ -155,13 +155,15 @@ public partial class BPlusLeafGrainTests
         internal async Task<int?> ReadAsync(string key)
         {
             var value = await Leaf.Grain.GetAsync(key);
-            return value is null ? null : mode switch
-            {
-                LatticeMergeMode.LwwRegister => value[0],
-                LatticeMergeMode.GCounter => (int)((GCounter)CrdtShape.ForGCounter().DeserializeState(value)).Value,
-                _ => JsonLatticeSerializer<OrSet>.Default.Deserialize(value).Elements().Sum(e => int.Parse(System.Text.Encoding.UTF8.GetString(e))),
-            };
+            return value is null ? null : Decode(value);
         }
+
+        internal int Decode(byte[] value) => mode switch
+        {
+            LatticeMergeMode.LwwRegister => value[0],
+            LatticeMergeMode.GCounter => (int)((GCounter)CrdtShape.ForGCounter().DeserializeState(value)).Value,
+            _ => JsonLatticeSerializer<OrSet>.Default.Deserialize(value).Elements().Sum(e => int.Parse(System.Text.Encoding.UTF8.GetString(e))),
+        };
     }
 
     private static readonly string[] DeletedBatchStories =
@@ -466,7 +468,8 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// A shard split copies a counter, the old shard deletes it with its range and increases it
     /// again, and a later pass of the copy brings the new amount (#7038). The deleted one does not
-    /// come back. This shard learns of the delete from the log, or from the old shard as well.
+    /// come back. The old shard sends its delete along, or this one knows only what it copied. This shard
+    /// increases the counter once the map has changed, which is after that copy and before the last one.
     /// </summary>
     [Test]
     public async Task A_counter_that_is_copied_again_after_its_deletion_holds_only_the_new_amount(
@@ -487,10 +490,11 @@ public partial class BPlusLeafGrainTests
             await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Tombstone(stamp) }, isCrossShardMigration: true);
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();
-        Assert.That(await it.ReadAsync(it.Key), Is.Null, "precondition: deleted");
+        if (forwarded)
+            Assert.That(await it.ReadAsync(it.Key), Is.Null, "precondition: deleted");
+        await CopyAsync(8, "second");
         if (increasedHereToo)
             await it.WriteAsync(it.Key, 5);
-        await CopyAsync(8, "second");
         if (thirdPass)
             await CopyAsync(8, "second");
         var expected = increasedHereToo ? 13 : 8;

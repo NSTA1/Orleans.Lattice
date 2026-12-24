@@ -7,8 +7,8 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
 /// <summary>
 /// The leaf of a shard that a split is filling opens again and finds a range delete of the old shard
-/// in the log they share. It removes the row that was copied here, and a later copy of the key must
-/// still be taken by its stamp (issue #7032).
+/// in the log they share. The row that was copied here is this shard's, so it stays until the old
+/// shard sends its tombstone (issue #7052), and a later copy of the key is taken by its stamp (issue #7032).
 /// </summary>
 public partial class BPlusLeafGrainTests
 {
@@ -47,7 +47,9 @@ public partial class BPlusLeafGrainTests
             Log(leaf, longer, BuildCommittedSet(DeferredWorkKey(longer, 9), DeferredWorkValue("filler"), hlcPhysical: 190) with { ShardIndex = 1 });
         leaf.Crash();
         await leaf.ActivateAsync();
-        Assert.That((await leaf.Grain.GetRawEntryAsync(key))?.IsTombstone, Is.True, "precondition: the opening applied the delete");
+        Assert.That((await leaf.Grain.GetRawEntryAsync(key))?.IsTombstone, Is.EqualTo(ownDelete), "only this shard's delete is applied");
+        if (!ownDelete)
+            await leaf.Grain.MergeManyAsync(new() { [key] = LwwValue<byte[]>.Tombstone(new() { WallClockTicks = 200 }) }, isCrossShardMigration: true);
 
         await leaf.Grain.MergeManyAsync(new() { [key] = CopiedRow(DeferredWorkValue("second"), copyStamp) }, isCrossShardMigration: true);
 
@@ -66,21 +68,20 @@ public partial class BPlusLeafGrainTests
         Log(leaf, 0, BuildDeleteRange(key, key + "\0", hlcPhysical: 200, treeId: MaterialiserTreeId));
         leaf.Crash();
         await leaf.ActivateAsync();
-        Assert.That((await leaf.Grain.GetRawEntryAsync(key))?.IsTombstone, Is.True, "precondition: the opening applied the delete");
 
         await leaf.Grain.MergeManyAsync(new() { [key] = CopiedRow(DeferredWorkValue("copy"), 300) }, isCrossShardMigration: true);
 
-        Assert.That(await leaf.Grain.GetAsync(key), Is.Null);
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("own")));
     }
 
-    /// <summary>A batch prepared below the delete's stamp stays deleted, whichever of the two is applied first.</summary>
+    /// <summary>A batch this shard logged stays under another shard's delete, until that shard sends its tombstone.</summary>
     [Test]
-    public async Task Batch_older_than_another_shards_range_delete_does_not_come_back(
-        [Values(0, 1)] int partition, [Values] bool readLast, [Values] bool originalStamp)
+    public async Task Batch_older_than_another_shards_range_delete_stays_until_that_shard_sends_its_tombstone(
+        [Values(0, 1)] int partition, [Values] bool readLast)
     {
         var (key, saga) = (DeferredWorkKey(1), Guid.NewGuid());
         var leaf = await FilledBySplitAsync(key, DeferredWorkValue("first"));
-        Log(leaf, 1, BuildPreparedSet(saga, key, DeferredWorkValue("batch"), hlcPhysical: 150) with { ShardIndex = 1, PrepareStampOriginal = originalStamp });
+        Log(leaf, 1, BuildPreparedSet(saga, key, DeferredWorkValue("batch"), hlcPhysical: 150) with { ShardIndex = 1, PrepareStampOriginal = true, IsMigrated = true });
         Log(leaf, 0, BuildTerminal(saga, committed: true) with { ShardIndex = 1 });
         Log(leaf, partition, BuildDeleteRange(key, key + "\0", hlcPhysical: 200, treeId: MaterialiserTreeId));
         var longer = readLast ? partition : 1 - partition;
@@ -89,6 +90,8 @@ public partial class BPlusLeafGrainTests
         leaf.Crash();
         await leaf.ActivateAsync();
 
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("batch")));
+        await leaf.Grain.MergeManyAsync(new() { [key] = LwwValue<byte[]>.Tombstone(new() { WallClockTicks = 200 }) }, isCrossShardMigration: true);
         Assert.That(await leaf.Grain.GetAsync(key), Is.Null);
         await leaf.RestartAsync(cleanly: true);
         Assert.That(await leaf.Grain.GetAsync(key), Is.Null, "after another opening");

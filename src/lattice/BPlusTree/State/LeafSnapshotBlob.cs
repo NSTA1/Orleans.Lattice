@@ -377,6 +377,12 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(13)] public HybridLogicalClock? DeletesUnknownUpTo { get; set; }
 
     /// <summary>
+    /// The rows the leaf had only from another shard's records (issue #7052), or <see langword="null"/>
+    /// for none, as in nearly every snapshot. That shard's range deletes, read later, still remove them.
+    /// </summary>
+    [Id(14)] public string[]? RowsOfOtherShards { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

@@ -153,6 +153,7 @@ internal sealed partial class BPlusLeafGrain
     private bool WasSettledBefore(in LatticeMutation delete, Guid batch, string key, in LwwValue<byte[]> prepared) =>
         prepared.Timestamp < delete.Timestamp && !prepared.IsMigrated && IsPrepareStampOriginal(batch, key)
         && delete.DeleteScope!.Covers(delete, key) && DeclaresKey(key)
+        && (!IsOtherShards(delete) || IsPrepareOfOtherShards(batch, key))
         && !(IsCrdtChange(batch, key) && delete.DeleteScope.OpenBatches?.AsSpan().Contains(batch) == true);
 
     private bool IsCrdtChange(Guid batch, string key) =>
@@ -243,6 +244,7 @@ internal sealed partial class BPlusLeafGrain
                 continue;
 
             List<string>? spared = null;
+            _appliesOtherShardsRecord = IsOtherShards(delete);
             var tombstone = LwwValue<byte[]>.Tombstone(delete.Timestamp) with
             {
                 OriginClusterId = RowOrigin(delete.OriginClusterId),
@@ -255,6 +257,8 @@ internal sealed partial class BPlusLeafGrain
                     continue;
 
                 var hasRow = Cache.TryPeekRow(key, out var row, out _);
+                if (_appliesOtherShardsRecord && (hasRow ? IsOutOfReach(delete, key) : !IsPrepareOfOtherShards(batch, key)))
+                    continue;
                 if (WasSettledBefore(delete, batch, key, value))
                     CancelPrepare(batch, key, MarkedAsItsRow(key, delete, tombstone));
                 else if (isChange ? !hasRow || row.Timestamp < delete.Timestamp : hasRow && !row.IsTombstone)
@@ -263,6 +267,7 @@ internal sealed partial class BPlusLeafGrain
                     (spared ??= []).Add(key);
             }
 
+            _appliesOtherShardsRecord = false;
             if (spared is not null)
                 SpareFromHeldDelete(held, i, spared);
         }

@@ -724,6 +724,8 @@ internal sealed partial class BPlusLeafGrain
                 bucket.Remove(key);
         }
 
+        var fromOtherShards = TakePreparesOfOtherShards(transactionId, bucket);
+
         // Branch on the persisted OriginClusterId signal. See the
         // method's XML doc for the full rationale and the replay
         // determinism argument.
@@ -1059,6 +1061,9 @@ internal sealed partial class BPlusLeafGrain
                 AdvanceProjectionClock(terminalStamp);
         }
 
+        if (fromOtherShards is { Length: > 0 })
+            (_rowsOfOtherShards ??= []).UnionWith(fromOtherShards);
+
         RemovePendingTxOffsetsForTransaction(transactionId, committed: true);
         // Durable, per-key record of what this terminal settled here without a
         // marked prepare stamp (issue #4545). A marked last-writer-wins key is
@@ -1209,6 +1214,7 @@ internal sealed partial class BPlusLeafGrain
         // as it discards the pending LWW value.
         _pendingTxDeltas?.Remove(transactionId);
         _pendingTxBatches?.Remove(transactionId);
+        _preparesOfOtherShards?.RemoveWhere(prepare => prepare.Batch == transactionId);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: false);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         // The discarded keys keep (abort) or already carry (a late orphan behind a

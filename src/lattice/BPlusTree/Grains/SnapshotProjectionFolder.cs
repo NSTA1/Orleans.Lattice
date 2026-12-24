@@ -65,6 +65,13 @@ internal sealed class SnapshotProjectionFolder(
     // can be compared with (issue #7006).
     private readonly HashSet<(Guid TxId, string Key)> _stampedHere = [];
 
+    // What is known only from another shard's records, as on the live leaf (issue #7052).
+    private readonly HashSet<string> _rowsOfOtherShards = new(StringComparer.Ordinal);
+    private readonly HashSet<(Guid TxId, string Key)> _preparesOfOtherShards = [];
+
+    /// <summary>The shard of the leaf that is folded, or <see langword="null"/> to take every record for its own.</summary>
+    public int? Shard { get; init; }
+
     // Sagas whose terminal this fold applied (issue #4485): the orphan-guard
     // input when the still-pending buckets are resolved against a capture's
     // decision snapshot.
@@ -122,6 +129,9 @@ internal sealed class SnapshotProjectionFolder(
     private HybridLogicalClock _deletesUnknownUpTo;
     private int? _seededFromShard;
 
+    /// <summary>The seeded rows the leaf had only from another shard's records.</summary>
+    public void SeedRowsOfOtherShards(string[]? keys) => _rowsOfOtherShards.UnionWith(keys ?? []);
+
     /// <summary>
     /// What the leaf, of shard <paramref name="shard"/>, knew of the deletes under the seeded rows. Call after the last
     /// <see cref="SeedRow"/>; <see langword="null"/> from a leaf of an older build, which knew none.
@@ -174,6 +184,9 @@ internal sealed class SnapshotProjectionFolder(
     /// </summary>
     public void Apply(in LatticeMutation mutation)
     {
+        if (mutation.Kind is MutationKind.Set or MutationKind.Delete)
+            NoteWhoseRecord(mutation);
+
         switch (mutation.Kind)
         {
             case MutationKind.Set:
@@ -378,6 +391,30 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
+    private bool IsOtherShards(in LatticeMutation record) => Shard is { } shard && record.ShardIndex != shard;
+
+    private void NoteWhoseRecord(in LatticeMutation record)
+    {
+        var (batch, key) = (record.TransactionId, record.Key);
+        if (IsOtherShards(record))
+        {
+            if (record.IsPrepared && _pendingTx.GetValueOrDefault(batch)?.ContainsKey(key) != true)
+                _preparesOfOtherShards.Add((batch, key));
+            else if (!record.IsPrepared && !_entries.ContainsKey(key))
+                _rowsOfOtherShards.Add(key);
+            return;
+        }
+
+        if (record.IsPrepared)
+            _preparesOfOtherShards.Remove((batch, key));
+        if (_rowsOfOtherShards.Remove(key) && _entries.TryGetValue(key, out var row) && row.IsTombstone)
+            _entries.Remove(key);
+    }
+
+    private bool IsOutOfReach(in LatticeMutation delete, string key) =>
+        IsOtherShards(delete) && !_rowsOfOtherShards.Contains(key)
+        && !(_entries.TryGetValue(key, out var row) && row.IsMigrated && GetMode(key) is not null);
+
     private void ApplyDeleteRange(in LatticeMutation mutation)
     {
         var endExclusive = mutation.EndExclusiveKey;
@@ -414,6 +451,8 @@ internal sealed class SnapshotProjectionFolder(
         }
 
         CancelPreparesSettledBefore(mutation);
+        var delete = mutation;
+        toRewrite?.RemoveAll(key => IsOutOfReach(delete, key));
         if (toRewrite is null)
             return;
 
@@ -449,7 +488,8 @@ internal sealed class SnapshotProjectionFolder(
             foreach (var (key, value) in prepared)
             {
                 if (value.Timestamp >= delete.Timestamp || !_stampedHere.Contains((txId, key)) || !scope.Covers(delete, key)
-                    || (deltas?.ContainsKey(key) == true && scope.OpenBatches?.AsSpan().Contains(txId) == true))
+                    || (deltas?.ContainsKey(key) == true && scope.OpenBatches?.AsSpan().Contains(txId) == true)
+                    || (IsOtherShards(delete) && !_preparesOfOtherShards.Contains((txId, key))))
                     continue;
                 deltas?.Remove(key);
                 MergeIntoEntries(key, BuildLww(delete, isTombstone: true));
@@ -473,6 +513,11 @@ internal sealed class SnapshotProjectionFolder(
             return;
         foreach (var (key, value) in bucket)
         {
+            if (!_preparesOfOtherShards.Remove((txId, key)))
+                _rowsOfOtherShards.Remove(key);
+            else if (!_entries.ContainsKey(key))
+                _rowsOfOtherShards.Add(key);
+
             if (deltaBucket is not null && deltaBucket.TryGetValue(key, out var dm))
             {
                 // The change is added to whatever the row holds now, so the sum has to win over it

@@ -212,6 +212,19 @@ internal sealed partial class BPlusLeafGrain
 
     void ILeafProjection.Apply(in LatticeMutation mutation)
     {
+        NoteWhoseRecord(mutation);
+        try
+        {
+            ApplyRecord(mutation);
+        }
+        finally
+        {
+            _appliesOtherShardsRecord = false;
+        }
+    }
+
+    private void ApplyRecord(in LatticeMutation mutation)
+    {
         switch (mutation.Kind)
         {
             case MutationKind.Set:
@@ -1756,6 +1769,8 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
+        var delete = mutation;
+        toRewrite?.RemoveAll(key => IsOutOfReach(delete, key));
         if (toRewrite is null && mutation.DeleteScope is null)
             return;
 
@@ -1788,8 +1803,8 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The tombstone a replayed range delete leaves in the row of <paramref name="key"/>. One that
-    /// another shard logged removes a copied row as that shard's row, so the tombstone stays marked
-    /// as copied, as it is on a leaf that was open and had it copied in. Without the mark the row
+    /// another shard logged removes only that shard's row (see <see cref="IsOutOfReach"/>), so the
+    /// tombstone is marked as copied, as it is on a leaf that was open and had it copied in. Without the mark the row
     /// counts as this shard's own newer write, and every later copy of the key was refused: a write
     /// acknowledged on the old shard was gone once a split had changed the map (issue #7032).
     /// <para>
@@ -1800,7 +1815,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private LwwValue<byte[]> MarkedAsItsRow(string key, in LatticeMutation rangeDelete, in LwwValue<byte[]> tombstone) =>
         state.State.ShardIndex is { } shard && rangeDelete.ShardIndex != shard
-        && Cache.TryGetRow(key, out var row) && row.IsMigrated
+        && (Cache.TryGetRow(key, out var row) ? row.IsMigrated || _rowsOfOtherShards?.Contains(key) == true : _appliesOtherShardsRecord)
         && _unmarkedPrepares?.Values.Any(keys => keys.Contains(key)) != true
             ? tombstone with { IsMigrated = true }
             : tombstone;

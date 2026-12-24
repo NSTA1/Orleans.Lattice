@@ -1329,15 +1329,11 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task Materialiser_applies_delete_range_regardless_of_shard_index()
+    public async Task Materialiser_applies_a_delete_range_to_its_own_rows_only_if_its_shard_logged_it([Values] bool ownShard)
     {
-        // DeleteRange replay on the receiving leaf iterates that
-        // leaf's own Entries only, so the apply-time filter
-        // unconditionally applies DeleteRange entries regardless of
-        // the originating shard. (A DeleteRange that names keys this
-        // leaf does not own is a no-op by construction.) The filter
-        // would otherwise need to track range overlap, which is more
-        // complex than necessary.
+        // Every leaf reads the range deletes of all shards. Another shard's says nothing
+        // about a row this shard wrote, whatever the two stamps (issue #7052). The leaf
+        // reads past it either way.
         var entry = new CommitLogSliceEntry(
             1,
             new LatticeMutation
@@ -1347,7 +1343,7 @@ public partial class BPlusLeafGrainTests
                 Key = "a",
                 EndExclusiveKey = "z",
                 Timestamp = new HybridLogicalClock { WallClockTicks = 500 },
-                ShardIndex = 99,
+                ShardIndex = ownShard ? 1 : 99,
             });
         // head: 2 for an entry at offset 1 - the head is exclusive (issue #2668).
         var coord = BuildCoordinator(head: 2, entry);
@@ -1365,8 +1361,7 @@ public partial class BPlusLeafGrainTests
 
         await ActivateAsync(grain);
 
-        // Owned entry tombstoned by the cross-shard DeleteRange.
-        Assert.That(await grain.GetAsync("k1"), Is.Null);
+        Assert.That(await grain.GetAsync("k1"), ownShard ? Is.Null : Is.EqualTo("v1"u8.ToArray()));
         Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(1));
     }
 

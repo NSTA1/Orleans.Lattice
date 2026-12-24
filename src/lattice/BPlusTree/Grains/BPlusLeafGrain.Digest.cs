@@ -111,6 +111,8 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private LwwValue<byte[]> StoreEntry(string key, in LwwValue<byte[]> incoming)
     {
+        if (_appliesOtherShardsRecord || _rowsOfOtherShards is not null)
+            NoteWhoseRow(key);
         if (!_maintainProjectionDigest)
         {
             // Maintenance disabled - take the minimum-cost path: LWW merge
@@ -174,6 +176,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool RemoveEntry(string key)
     {
+        _rowsOfOtherShards?.Remove(key);
         if (!Cache.TryGetRow(key, out var existing))
         {
             return false;

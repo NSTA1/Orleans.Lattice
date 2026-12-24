@@ -399,7 +399,10 @@ write newer than the failed call is never removed.
 
 A key **written again after a range delete** keeps that write, also when a
 reshard to fewer shards is folding the key's shard into another one at the time
-([#6976](https://github.com/NSTA1/Orleans.Lattice/issues/6976)). One narrow case
+([#6976](https://github.com/NSTA1/Orleans.Lattice/issues/6976)), and also when the
+silo that takes the write has a clock behind the one that stamped the range delete
+([#7052](https://github.com/NSTA1/Orleans.Lattice/issues/7052)). The same holds for
+an atomic write that commits after the range delete has passed. One narrow case
 remains. During such a fold, a single-key delete is still on its way to the other
 shard when the range delete walks it, and the silo that takes the later write has
 a clock behind the one that stamped the range delete. The later write can then

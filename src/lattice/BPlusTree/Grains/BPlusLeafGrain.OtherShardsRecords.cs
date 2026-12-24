@@ -1,0 +1,79 @@
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// Which rows and prepares the leaf knows only from another shard's records. The log is shared by
+/// all shards, and every leaf reads the range deletes of all of them. Such a delete says nothing
+/// about what this shard wrote: the other shard had nothing of it, and its stamp is from a clock
+/// that this shard's writes do not follow. A write acknowledged after the delete, or a batch
+/// committed after it, can lie below it (issue #7052). So another shard's range delete removes
+/// only what the leaf has read from another shard's records.
+/// </summary>
+/// <remarks>
+/// A running leaf holds nothing but what its own shard logged, copied rows and copied tombstones
+/// among it, so an opening ends up with the same. The records from before a key came here are read
+/// too, once the shard map names this shard for it. The rows they leave are the ones meant here.
+/// </remarks>
+internal sealed partial class BPlusLeafGrain
+{
+    private HashSet<string>? _rowsOfOtherShards;
+
+    private HashSet<(Guid Batch, string Key)>? _preparesOfOtherShards;
+
+    /// <summary>Another shard's record is being applied, so a row it creates is that shard's.</summary>
+    private bool _appliesOtherShardsRecord;
+
+    private bool IsOtherShards(in LatticeMutation record) =>
+        state.State.ShardIndex is { } shard && record.ShardIndex != shard;
+
+    /// <summary>
+    /// Call before a record that is read is applied. One of this shard ends what was known only from
+    /// another, and is applied as if that shard's delete of the key had not been read.
+    /// </summary>
+    private void NoteWhoseRecord(in LatticeMutation record)
+    {
+        _appliesOtherShardsRecord = record.Kind is MutationKind.Set or MutationKind.Delete or MutationKind.DeleteRange && IsOtherShards(record);
+        if (_appliesOtherShardsRecord)
+        {
+            if (record.IsPrepared && _pendingTx?.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) != true)
+                (_preparesOfOtherShards ??= []).Add((record.TransactionId, record.Key));
+            return;
+        }
+
+        if (record.Kind is not (MutationKind.Set or MutationKind.Delete))
+            return;
+        if (record.IsPrepared)
+            _preparesOfOtherShards?.Remove((record.TransactionId, record.Key));
+        if (_rowsOfOtherShards?.Remove(record.Key) == true && Cache.TryPeekRow(record.Key, out var row, out _) && row.IsTombstone)
+            RemoveEntry(record.Key);
+    }
+
+    /// <summary>Call before a row is stored.</summary>
+    private void NoteWhoseRow(string key)
+    {
+        if (!_appliesOtherShardsRecord)
+            _rowsOfOtherShards?.Remove(key);
+        else if (!Cache.ContainsKey(key))
+            (_rowsOfOtherShards ??= []).Add(key);
+    }
+
+    private string[]? CaptureRowsOfOtherShards() => _rowsOfOtherShards is { Count: > 0 } keys ? [.. keys] : null;
+
+    /// <summary>The keys of a batch that is about to be committed whose rows will be another shard's.</summary>
+    private string[]? TakePreparesOfOtherShards(Guid batch, Dictionary<string, LwwValue<byte[]>> prepared) =>
+        _preparesOfOtherShards is not { Count: > 0 } prepares ? null
+            : [.. prepared.Keys.Where(key => prepares.Remove((batch, key))
+                && (!Cache.ContainsKey(key) || _rowsOfOtherShards?.Contains(key) == true))];
+
+    /// <summary>
+    /// Whether the row of <paramref name="key"/> is out of reach for <paramref name="delete"/>, because
+    /// another shard logged it. A counter that was copied here, and not changed here since, is not: a
+    /// split sends no range delete along, and the next copy would be added to the deleted amount.
+    /// </summary>
+    private bool IsOutOfReach(in LatticeMutation delete, string key) =>
+        IsOtherShards(delete) && _rowsOfOtherShards?.Contains(key) != true
+        && !(Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated && IsCrdtRow(key));
+
+    private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
+}

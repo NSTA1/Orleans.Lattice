@@ -62,4 +62,7 @@ internal sealed class LeafBaselineFreeze
 
     /// <summary>As <see cref="LeafSnapshotBlob.DeletesUnknownUpTo"/>.</summary>
     [Id(5)] public HybridLogicalClock? DeletesUnknownUpTo { get; set; }
+
+    /// <summary>As <see cref="LeafSnapshotBlob.RowsOfOtherShards"/>.</summary>
+    [Id(6)] public string[]? RowsOfOtherShards { get; set; }
 }

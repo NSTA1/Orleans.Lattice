@@ -9958,11 +9958,12 @@ internal sealed partial class BPlusLeafGrain
     ///     an expired live entry.
     /// </para>
     /// <para>
-    ///     <see cref="MutationKind.DeleteRange"/> is applied
-    ///     unconditionally. <see cref="Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain"/>'s replay
-    ///     handler iterates this leaf's own entries only, so the call
-    ///     is naturally a no-op on leaves that own no keys in the
-    ///     range. Replay nonetheless consumes a range disjoint from the
+    ///     <see cref="MutationKind.DeleteRange"/> passes the filter
+    ///     whichever shard logged it, and the handler decides per row: one
+    ///     that another shard logged removes only what this leaf knows from
+    ///     another shard's records (issue #7052). The handler iterates this
+    ///     leaf's own entries only, so the call is naturally a no-op on
+    ///     leaves that own no keys in the range. Replay nonetheless consumes a range disjoint from the
     ///     leaf's bounds before it reaches the deferral decision (see
     ///     <see cref="LeafReplayOwnership.IsDisjointRangeDelete"/>, issue
     ///     #3601), so it never occupies a durable unresolved-work slot.

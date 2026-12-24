@@ -54,6 +54,8 @@ internal sealed partial class BPlusLeafGrain
         _repeatedPrepares = null;
         _prepareRecords = null;
         _unmarkedPrepares = null;
+        _preparesOfOtherShards = null;
+        _rowsOfOtherShards = null;
         _unmarkedSupersededByMarkedDrain = null;
         _recentlyTerminal = null;
         _backstoppedTerminals = null;

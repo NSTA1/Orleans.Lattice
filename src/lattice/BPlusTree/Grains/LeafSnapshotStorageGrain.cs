@@ -960,6 +960,10 @@ internal sealed class LeafSnapshotStorageGrain(
             DeletesUnknownUpTo = existing.DeletesUnknownUpTo is { } stored && incoming.DeletesUnknownUpTo is { } offered
                 ? HybridLogicalClock.Merge(stored, offered)
                 : null,
+            // A key only one side names may have become this shard's own since.
+            RowsOfOtherShards = existing.RowsOfOtherShards is { } known && incoming.RowsOfOtherShards is { } named
+                ? [.. known.Intersect(named)]
+                : null,
         };
     }
 
