@@ -1540,6 +1540,30 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = mutation.IsMigrated,
         };
+        DropWhatWasDeletedUnder(mutation);
+        // A copy that found no row to join does not know the kind of value; the row does.
+        var copiedAs = mutation.JoinedAs is LatticeMergeMode.LwwRegister && IsCrdtRow(mutation.Key)
+            ? Cache.GetMergeMode(mutation.Key) ?? ResolveMergeMode()
+            : mutation.JoinedAs;
+        if (copiedAs is { } joinedAs and not LatticeMergeMode.LwwRegister
+            && Cache.TryGetRow(mutation.Key, out var joinedWith) && joinedWith is { IsTombstone: false, Value: { } heldBytes })
+        {
+            // A copy the leaf had joined with its row, which may have held less then (issue #7038).
+            var joined = JoinCrdtStateIntoRow(mutation.Key, joinedAs, mutation.Value!);
+            incoming = incoming with
+            {
+                Value = joined,
+                Timestamp = joinedWith.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(heldBytes)
+                    ? joinedWith.Timestamp with { Counter = joinedWith.Timestamp.Counter + 1 }
+                    : mutation.Timestamp,
+                ExpiresAtTicks = Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
+            };
+            MergeIntoProjection(mutation.Key, incoming);
+            Cache.SetMergeMode(mutation.Key, joinedAs);
+            AdvanceProjectionClock(incoming.Timestamp);
+            return;
+        }
+
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
         AdvanceProjectionClock(mutation.Timestamp);
         // A replayed terminal backstop settled its key here (issue #4545). The

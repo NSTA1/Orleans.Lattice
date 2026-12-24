@@ -166,10 +166,15 @@ internal sealed class SnapshotProjectionFolder(
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode, mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if (mutation.Mode != LatticeMergeMode.LwwRegister && mutation.Delta is not null)
                 {
-                    if (mutation.BuildsOnDelete is { } delete && _entries.TryGetValue(mutation.Key, out var row) && row.Timestamp < delete)
-                        MergeIntoEntries(mutation.Key, LwwValue<byte[]>.Tombstone(delete));
+                    DropWhatWasDeletedUnder(mutation);
                     MergeIntoEntries(mutation.Key, BuildFoldedCrdtSet(mutation));
                     RecordMode(mutation.Key, mutation.Mode);
+                }
+                else if ((mutation.JoinedAs is LatticeMergeMode.LwwRegister ? GetMode(mutation.Key) : mutation.JoinedAs) is { } joinedAs)
+                {
+                    DropWhatWasDeletedUnder(mutation);
+                    MergeIntoEntries(mutation.Key, BuildJoined(mutation, joinedAs));
+                    RecordMode(mutation.Key, joinedAs);
                 }
                 else
                 {
@@ -259,6 +264,40 @@ internal sealed class SnapshotProjectionFolder(
             ExpiresAtTicks = mutation.ExpiresAtTicks,
             OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin),
             VectorClock = mutation.VectorClock,
+        };
+    }
+
+    private byte[] StripForFold(byte[] bytes) =>
+        envelopeCodec is not null and not NullLatticeEnvelopeCodec && envelopeCodec.IsActive(treeId)
+            ? envelopeCodec.StripForFold(bytes)
+            : bytes;
+
+    /// <summary>As on the live leaf (issue #7021): what a change was not added to is gone before it.</summary>
+    private void DropWhatWasDeletedUnder(in LatticeMutation change)
+    {
+        if (change.BuildsOnDelete is { } delete && _entries.TryGetValue(change.Key, out var row) && row.Timestamp < delete)
+            MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(delete) with { IsMigrated = row.IsMigrated });
+    }
+
+    /// <summary>As on the live leaf (issue #7038): the copied value is joined with what the row holds.</summary>
+    private LwwValue<byte[]> BuildJoined(in LatticeMutation mutation, LatticeMergeMode mode)
+    {
+        var copied = BuildLww(mutation, isTombstone: false);
+        if (!_entries.TryGetValue(mutation.Key, out var row) || row is not { IsTombstone: false, Value: { } held })
+            return copied;
+
+        var shape = crdtShapes.TryGet(_shapeTreeId, mode)
+            ?? throw new InvalidOperationException($"No CrdtShape is registered for tree '{_shapeTreeId}' at mode '{mode}'.");
+        var state = shape.DeserializeState(StripForFold(held));
+        shape.MergeStates(state, shape.DeserializeState(StripForFold(mutation.Value!)));
+        var joined = shape.SerializeState(state);
+        return copied with
+        {
+            Value = joined,
+            Timestamp = row.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(held)
+                ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
+                : mutation.Timestamp,
+            ExpiresAtTicks = Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
         };
     }
 
@@ -424,17 +463,12 @@ internal sealed class SnapshotProjectionFolder(
         // upcast to, and this restore-replay fold recovers the same raw body the
         // live leaf's apply folded, so the rebuilt projection is byte-identical.
         //
-        // The delta and the stored state both route through this one local function
+        // The delta and the stored state both route through this one function
         // deliberately. They were previously two expressions and only the delta one
         // stripped, which handed the shape an enveloped state whose 0xFE magic fails
         // a JSON decode at byte zero - a row that still reads back cleanly but can
         // never be written again, because every retry re-decodes the same bytes.
         // Sharing the expression makes that asymmetry non-expressible here.
-        byte[] StripForFold(byte[] bytes) =>
-            envelopeCodec is not null and not NullLatticeEnvelopeCodec && envelopeCodec.IsActive(treeId)
-                ? envelopeCodec.StripForFold(bytes)
-                : bytes;
-
         var typedDelta = shape.DeserializeDelta(StripForFold(delta));
         object typedState;
         if (_entries.TryGetValue(key, out var existing)

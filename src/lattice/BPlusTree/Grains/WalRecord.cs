@@ -563,12 +563,24 @@ public readonly record struct WalRecord
     internal DeleteScope? DeleteScope { get; init; }
 
     /// <summary>
-    /// The stamp of the delete a CRDT change was made on top of (issue #7021): what the row held
+    /// The stamp of the delete a CRDT change, or a copied value, was put on top of (issue #7021): what the row held
     /// below that stamp was gone when the change was added. <see langword="null"/> when the key had
     /// not been deleted since its last logged change, and from an older build. An older decoder skips it.
     /// </summary>
     [Id(34)]
     [Newtonsoft.Json.JsonProperty]
     internal HybridLogicalClock? BuildsOnDelete { get; init; }
+
+    /// <summary>
+    /// Set on a value that a shard split, merge or import copied in: the kind of CRDT value as which
+    /// the leaf joined it with its own row, or <see cref="LatticeMergeMode.LwwRegister"/> if it found
+    /// none to join (issue #7038). A change logged just before the record may be missing in
+    /// <see cref="Value"/>, so an opening joins it with the row again if that is a CRDT value.
+    /// <see langword="null"/> for a value that replaces the row, and from an older build. An older
+    /// decoder skips it.
+    /// </summary>
+    [Id(35)]
+    [Newtonsoft.Json.JsonProperty]
+    internal LatticeMergeMode? JoinedAs { get; init; }
 }
 

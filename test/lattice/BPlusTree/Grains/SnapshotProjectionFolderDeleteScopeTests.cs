@@ -85,6 +85,43 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
         Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(7));
     }
 
+    /// <summary>
+    /// A shard split copied the counter in while an increase was being logged (#7038), and two
+    /// increases stand in the log in the other order (#7036): all of them count.
+    /// </summary>
+    [Test]
+    public void Amounts_that_were_logged_at_the_same_time_all_count([Values] bool sawNoRow)
+    {
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(TreeId, CrdtShape.ForGCounter());
+        var folder = new SnapshotProjectionFolder(TreeId, shapes);
+        LatticeMutation Change(long amount, long at) => new()
+        {
+            TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Delta = Delta(amount, $"r{at}"), Mode = LatticeMergeMode.GCounter, Timestamp = Hlc(at),
+        };
+        var copied = CrdtShape.ForGCounter().CreateEmpty();
+        CrdtShape.ForGCounter().MergeDelta(copied, new GCounterDelta { Increments = new Dictionary<string, long> { ["other"] = 10 } });
+        folder.Apply(Change(5, 25));
+        folder.Apply(Change(2, 20));
+        folder.Apply(new LatticeMutation
+        {
+            TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Value = CrdtShape.ForGCounter().SerializeState(copied), Timestamp = Hlc(30),
+            IsMerge = true, IsMigrated = sawNoRow, JoinedAs = sawNoRow ? LatticeMergeMode.LwwRegister : LatticeMergeMode.GCounter,
+        });
+
+        long Held() => ((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value;
+        Assert.That(Held(), Is.EqualTo(17));
+
+        // Deleted at 40 on the old shard; the range delete itself comes last. A later pass of the copy brings what is there now.
+        folder.Apply(new LatticeMutation
+        {
+            TreeId = TreeId, Kind = MutationKind.Set, Key = "k", Value = CrdtShape.ForGCounter().SerializeState(copied), Timestamp = Hlc(50),
+            IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.LwwRegister, BuildsOnDelete = Hlc(40),
+        });
+        Assert.That(Held(), Is.EqualTo(10));
+        Assert.That(folder.GetMode("k"), Is.EqualTo(LatticeMergeMode.GCounter));
+    }
+
     [Test]
     public void A_counter_change_of_a_batch_is_added_to_a_row_written_after_its_prepare()
     {

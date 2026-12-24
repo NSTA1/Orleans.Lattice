@@ -401,4 +401,9 @@ public readonly record struct LatticeMutation
     [Id(29)]
     [Newtonsoft.Json.JsonProperty]
     internal HybridLogicalClock? BuildsOnDelete { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.JoinedAs"/> (issue #7038).</summary>
+    [Id(30)]
+    [Newtonsoft.Json.JsonProperty]
+    internal LatticeMergeMode? JoinedAs { get; init; }
 }

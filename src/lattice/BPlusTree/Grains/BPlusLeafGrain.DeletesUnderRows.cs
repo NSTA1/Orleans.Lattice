@@ -66,6 +66,7 @@ internal sealed partial class BPlusLeafGrain
         if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp >= delete)
             return;
 
-        MergeIntoProjection(change.Key, LwwValue<byte[]>.Tombstone(delete));
+        // It stays marked as copied, or a later copy of the key would be refused (issue #7032).
+        MergeIntoProjection(change.Key, LwwValue<byte[]>.Tombstone(delete) with { IsMigrated = row.IsMigrated });
     }
 }

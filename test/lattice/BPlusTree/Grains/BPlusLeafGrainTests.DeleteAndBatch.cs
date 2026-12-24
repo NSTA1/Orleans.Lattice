@@ -395,6 +395,99 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(held), "after it opened again");
     }
 
+    /// <summary>The counter as another shard holds it now, for a copy to this one.</summary>
+    private static async Task<LwwValue<byte[]>> RowOfAnotherShardAsync(DeletedBatchLeaf it, int amount, string writer = "other")
+    {
+        var shape = CrdtShape.ForGCounter();
+        var state = shape.CreateEmpty();
+        shape.MergeDelta(state, shape.DeserializeDelta(GCounterDeltaBytes(writer, amount)));
+        return LwwValue<byte[]>.Create(shape.SerializeState(state), HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()));
+    }
+
+    /// <summary>
+    /// A shard split copies a counter, the old shard deletes it with its range and increases it
+    /// again, and a later pass of the copy brings the new amount (#7038). The deleted one does not
+    /// come back. This shard learns of the delete from the log, or from the old shard as well.
+    /// </summary>
+    [Test]
+    public async Task A_counter_that_is_copied_again_after_its_deletion_holds_only_the_new_amount(
+        [Values] bool forwarded, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast, [Values] bool increasedHereToo, [Values] bool thirdPass, [Values] bool undeclared)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, rangeIn, readLast) { Undeclared = undeclared };
+        await it.OpenAsync();
+        async Task CopyAsync(int amount, string writer) => await it.Leaf.Grain.MergeManyAsync(
+            new() { [it.Key] = await RowOfAnotherShardAsync(it, amount, writer) }, isCrossShardMigration: true);
+        await CopyAsync(2, "first");
+        var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var log = it.Leaf.Wal[rangeIn];
+        log.GrowTo(Math.Max(1, log.NewestOffset + 1), _ => BuildDeleteRange(it.RangeStart, it.Key + "\0", stamp.WallClockTicks, treeId: MaterialiserTreeId) with
+        {
+            Timestamp = stamp, ShardIndex = 1, DeleteScope = new(),
+        });
+        if (forwarded)
+            await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Tombstone(stamp) }, isCrossShardMigration: true);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "precondition: deleted");
+        if (increasedHereToo)
+            await it.WriteAsync(it.Key, 5);
+        await CopyAsync(8, "second");
+        if (thirdPass)
+            await CopyAsync(8, "second");
+        var expected = increasedHereToo ? 13 : 8;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
+    }
+
+    /// <summary>
+    /// A shard split copies a counter here while it is being increased (#7038). The copied amount
+    /// and the increase both count, whichever was sent and whichever is answered first.
+    /// </summary>
+    [Test]
+    public async Task A_counter_that_is_increased_while_it_is_copied_keeps_both_amounts(
+        [Values] bool isNewHere, [Values] bool increaseSentFirst, [Values] bool increaseAnsweredFirst, [Values] bool copiedAgain, [Values] bool undeclared)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 1) { Undeclared = undeclared };
+        await it.OpenAsync();
+        if (!isNewHere)
+            await it.WriteAsync(it.Key, 2);
+        var row = await RowOfAnotherShardAsync(it, 10);
+        Task CopyAsync() => it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row }, isCrossShardMigration: true);
+
+        (TaskCompletionSource Answer, Task Call) Begin(Func<Task> call)
+        {
+            var answer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+            var running = call();
+            it.Leaf.Writer!.HoldReplies = null;
+            return (answer, running);
+        }
+
+        (TaskCompletionSource Answer, Task Call) increase = default;
+        if (increaseSentFirst)
+            increase = Begin(() => it.WriteAsync(it.Key, 7));
+        var copy = Begin(CopyAsync);
+        if (!increaseSentFirst)
+            increase = Begin(() => it.WriteAsync(it.Key, 7));
+        foreach (var (answer, call) in increaseAnsweredFirst ? new[] { increase, copy } : [copy, increase])
+        {
+            answer.SetResult();
+            await call;
+        }
+
+        if (copiedAgain)
+            await CopyAsync();
+        var live = await it.ReadAsync(it.Key);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        int? expected = isNewHere ? 17 : 19;
+        Assert.That((live, await it.ReadAsync(it.Key)), Is.EqualTo((expected, expected)), "the open leaf, and after it opened again");
+    }
+
     /// <summary>The same when the other change comes from the batch method or from an atomic batch (#7036).</summary>
     [Test]
     public async Task A_change_that_lands_after_a_batch_of_changes_counts_beside_it([Values] bool atomic, [Values] bool singleFirst)

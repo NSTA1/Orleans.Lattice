@@ -5288,6 +5288,8 @@ internal sealed partial class BPlusLeafGrain(
         var appliedAny = false;
         Dictionary<string, LwwValue<byte[]>>? stranded = null;
         List<(string Key, LatticeMergeMode Mode)>? joinedModes = null;
+        // What each accepted row was joined with, or found: the stamp the row had then.
+        List<HybridLogicalClock>? joinedWith = null;
 
         // step 0 (filter + build) - first pass classifies each incoming
         // entry under the asymmetric migration-vs-foreground rule
@@ -5368,6 +5370,8 @@ internal sealed partial class BPlusLeafGrain(
             // (terminal-FIRST on a fresh leaf, migration-SECOND with
             // an inverted HLC).
             LwwValue<byte[]> toStore;
+            LatticeMergeMode? joinedAs = joinCrdt && !incoming.IsTombstone ? LatticeMergeMode.LwwRegister : null;
+            var buildsOnDelete = joinedAs is null ? null : DeleteUnder(key, Cache.TryPeekRow(key, out var under, out _) ? under : default);
             if (joinCrdt
                 && Cache.TryGetRow(key, out var existing)
                 && TryJoinMigratedCrdtRow(key, existing, incoming, out var joined, out var joinedMode))
@@ -5378,6 +5382,7 @@ internal sealed partial class BPlusLeafGrain(
                 // replaced by it nor kept in its place - each copy can hold a
                 // contribution the other lacks.
                 toStore = joined;
+                joinedAs = joinedMode;
                 (joinedModes ??= []).Add((key, joinedMode));
             }
             else if (isCrossShardMigration
@@ -5406,7 +5411,11 @@ internal sealed partial class BPlusLeafGrain(
 
             if (toStore.Timestamp > maxIncoming)
                 maxIncoming = toStore.Timestamp;
-            accepted?.Add(new KeyValuePair<string, LwwValue<byte[]>>(key, toStore));
+            if (accepted is not null)
+            {
+                accepted.Add(new KeyValuePair<string, LwwValue<byte[]>>(key, toStore));
+                (joinedWith ??= new(entries.Count)).Add(Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero);
+            }
 
             if (walEntries is not null)
             {
@@ -5427,6 +5436,8 @@ internal sealed partial class BPlusLeafGrain(
                     IsMerge = true,
                     ShardIndex = shardIndex,
                     IsMigrated = toStore.IsMigrated,
+                    JoinedAs = joinedAs,
+                    BuildsOnDelete = buildsOnDelete,
                 };
             }
         }
@@ -5442,6 +5453,8 @@ internal sealed partial class BPlusLeafGrain(
                 var mergeOffsets = await AppendManyRoutedAsync(writer!, new ArraySegment<WalRecord>(walEntries!, 0, walCount), routing);
                 NoteLiveAppendOffsets(walEntries!, walCount, mergeOffsets);
                 appended = true;
+                for (var i = 0; joinCrdt && i < walCount; i++)
+                    NoteDeleteNamed(walEntries![i].Key, walEntries[i].BuildsOnDelete);
             }
             finally
             {
@@ -5477,7 +5490,22 @@ internal sealed partial class BPlusLeafGrain(
             {
                 for (var i = 0; i < accepted.Count; i++)
                 {
-                    StoreAdmittedEntry(accepted[i].Key, accepted[i].Value, ref stranded, isMerge: true);
+                    // A change may have landed while the copy was being logged (issue #7038). It is
+                    // not in the joined value, so the copy is joined with what the row holds now. A
+                    // delete still being logged has to stay above the row, and then removes both.
+                    var (key, value) = accepted[i];
+                    if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp != joinedWith![i]
+                        && DeleteBeingLoggedOver(key) is null
+                        && Cache.TryGetRow(key, out row)
+                        && TryJoinMigratedCrdtRow(key, row, value, out var again, out var againAs))
+                    {
+                        value = again;
+                        (joinedModes ??= []).Add((key, againAs));
+                        if (again.Timestamp > maxIncoming)
+                            maxIncoming = again.Timestamp;
+                    }
+
+                    StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
                     appliedAny = true;
                 }
 
