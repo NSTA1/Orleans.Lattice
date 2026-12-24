@@ -1700,13 +1700,32 @@ internal sealed partial class BPlusLeafGrain
 
         foreach (var key in toRewrite ?? [])
         {
-            MergeIntoProjection(key, tombstone);
+            MergeIntoProjection(key, MarkedAsItsRow(key, mutation, tombstone));
         }
 
         CancelPreparesSettledBefore(mutation, tombstone);
 
         AdvanceProjectionClock(mutation.Timestamp);
     }
+
+    /// <summary>
+    /// The tombstone a replayed range delete leaves in the row of <paramref name="key"/>. One that
+    /// another shard logged removes a copied row as that shard's row, so the tombstone stays marked
+    /// as copied, as it is on a leaf that was open and had it copied in. Without the mark the row
+    /// counts as this shard's own newer write, and every later copy of the key was refused: a write
+    /// acknowledged on the old shard was gone once a split had changed the map (issue #7032).
+    /// <para>
+    /// A prepare without its original stamp is stored over any row marked as copied, so over a
+    /// marked tombstone it would bring back what the delete removed. Silos since v10.0.0 send the
+    /// stamp along; while a prepare without it is open on the key, the tombstone stays unmarked.
+    /// </para>
+    /// </summary>
+    private LwwValue<byte[]> MarkedAsItsRow(string key, in LatticeMutation rangeDelete, in LwwValue<byte[]> tombstone) =>
+        state.State.ShardIndex is { } shard && rangeDelete.ShardIndex != shard
+        && Cache.TryGetRow(key, out var row) && row.IsMigrated
+        && _unmarkedPrepares?.Values.Any(keys => keys.Contains(key)) != true
+            ? tombstone with { IsMigrated = true }
+            : tombstone;
 
     private void MergeIntoProjection(string key, LwwValue<byte[]> incoming)
     {

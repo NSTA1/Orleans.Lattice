@@ -130,7 +130,7 @@ internal sealed partial class BPlusLeafGrain
             foreach (var (key, value) in prepared)
             {
                 if (WasSettledBefore(delete, batch, key, value))
-                    CancelPrepare(batch, key, tombstone);
+                    CancelPrepare(batch, key, MarkedAsItsRow(key, delete, tombstone));
             }
         }
     }
@@ -240,9 +240,9 @@ internal sealed partial class BPlusLeafGrain
 
                 var hasRow = Cache.TryPeekRow(key, out var row, out _);
                 if (WasSettledBefore(delete, batch, key, value))
-                    CancelPrepare(batch, key, tombstone);
+                    CancelPrepare(batch, key, MarkedAsItsRow(key, delete, tombstone));
                 else if (isChange ? !hasRow || row.Timestamp < delete.Timestamp : hasRow && !row.IsTombstone)
-                    MergeIntoProjection(key, tombstone);
+                    MergeIntoProjection(key, MarkedAsItsRow(key, delete, tombstone));
                 else if (!isChange)
                     (spared ??= []).Add(key);
             }

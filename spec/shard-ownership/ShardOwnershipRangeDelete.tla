@@ -21,6 +21,9 @@ EXTENDS Naturals
 \*               finished, because the finish sends every row again (#6974).
 \*   Restart.    A survivor's leaf that restarts before the map moves keeps the rows it
 \*               was given, once the fold has noted itself on the map (#6978).
+\*   Shared log. The shards log to the same partitions, so a leaf of the receiving shard
+\*               that opens again applies the source's record of the delete to the copy it
+\*               holds. What it leaves is still a copy (#7032).
 \*
 \* One key, one range delete, and stamps from one counter: the model assumes clocks agree.
 CONSTANTS MaxStamp \* how many writes and deletes there are, the first write included
@@ -38,7 +41,8 @@ VARIABLES
     latest,   \* the newest client write: its stamp, whether it is a value, and when it came
     del,      \* the range delete: "idle", "walking", "done" or "failed"
     stamp,    \* its one stamp
-    began,    \* ghost: the migrations' state when the delete began, if none was running
+    began,    \* ghost: the migrations' state when the delete began, if none was running;
+              \*        <<"opened">> once a receiving leaf has read the delete from the log
     view,     \* the owner by the map it walks by
     walk,     \* the shards this pass has still to visit
     sealedBy, \* the shards that found the key in a slot they had frozen
@@ -94,7 +98,7 @@ TypeOK ==
     /\ latest \in [at : 0..MaxStamp, live : BOOLEAN, when : {"before", "during", "after"}]
     /\ del \in {"idle", "walking", "done", "failed"}
     /\ stamp \in 0..MaxStamp
-    /\ began \in {<<>>} \cup ([Migrations -> {"none", "done"}] \X BOOLEAN)
+    /\ began \in {<<>>, <<"opened">>} \cup ([Migrations -> {"none", "done"}] \X BOOLEAN)
     /\ view \in Shards
     /\ walk \subseteq Shards
     /\ sealedBy \subseteq Shards
@@ -123,8 +127,11 @@ DeletedKeyGone ==
 
 \* A key that nobody else wrote or deleted meanwhile is counted once, if it was there.
 \* That holds if no migration touched the slot while the delete ran, or only a split that
-\* has not finished. Otherwise the count may be wrong for the keys that move (#6984).
-Undisturbed == began = <<phase, veil>> \/ (~fold /\ phase[1] # "done" /\ phase[2] = "none")
+\* has not finished, and no leaf of the new shard has read the delete from the log before the
+\* walk came to it. Otherwise the count may be wrong for the keys that move (#6984).
+Undisturbed ==
+    /\ began # <<"opened">>
+    /\ began = <<phase, veil>> \/ (~fold /\ phase[1] # "done" /\ phase[2] = "none")
 CountedOnce ==
     del = "done" /\ latest.when = "before" /\ Undisturbed =>
         total = IF latest.live THEN 1 ELSE 0
@@ -234,6 +241,19 @@ SurvivorRestarts ==
     /\ owner = 1
     /\ row' = [row EXCEPT ![2] = IF phase[1] \in {"none", "shadow"} THEN None ELSE @]
     /\ UNCHANGED <<migration, last, latest, deletion>>
+
+\* A leaf of the receiving shard opens again once the source has logged the range delete. It
+\* applies that record to the row it was given, as if the tombstone had been copied to it.
+ReceiverOpens(m) ==
+    /\ phase[m] \notin {"none", "done"}
+    /\ del # "idle"
+    /\ m \notin walk
+    /\ LET s == m + 1
+       IN /\ row[s].at # 0
+          /\ row[s].at < stamp
+          /\ row' = [row EXCEPT ![s] = [at |-> stamp, live |-> FALSE, copy |-> row[s].copy]]
+    /\ began' = IF del = "walking" THEN <<"opened">> ELSE began
+    /\ UNCHANGED <<migration, last, latest, del, stamp, view, walk, sealedBy, pass, apart, carried, total>>
 
 ---------------------------------------------------------------------------
 \* Clients and compaction.
@@ -352,6 +372,7 @@ Next ==
     \/ \E m \in Migrations : Move(m)
     \/ \E m \in Migrations : Finish(m)
     \/ SurvivorRestarts
+    \/ \E m \in Migrations : ReceiverOpens(m)
     \/ \E v, sent \in BOOLEAN : Write(v, sent)
     \/ Compact
     \/ DeleteStarts
