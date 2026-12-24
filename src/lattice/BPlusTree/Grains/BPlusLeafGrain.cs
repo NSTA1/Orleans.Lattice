@@ -5383,6 +5383,8 @@ internal sealed partial class BPlusLeafGrain(
             LatticeMergeMode? joinedAs = joinCrdt && !incoming.IsTombstone ? LatticeMergeMode.LwwRegister : null;
             // One that is older than the delete it finds is refused below, and names nothing.
             Cache.TryPeekRow(key, out var under, out _);
+            if (joinedAs is not null && (!isCrossShardMigration || under.IsMigrated || IsKeyMovedAway(key)))
+                NoteReplacedCopy(key, under, incoming);
             var buildsOnDelete = joinedAs is null || (under.IsTombstone && incoming.Timestamp < under.Timestamp)
                 ? null
                 : DeleteUnder(key, under, incoming.Timestamp);

@@ -61,6 +61,16 @@ internal sealed partial class BPlusLeafGrain
                 : null;
     }
 
+    /// <summary>
+    /// A newer copy replaces an older one unless the leaf knows the key as a CRDT value and joins them.
+    /// What the old one held and the new one lacks was deleted where they come from, and no copy says so.
+    /// </summary>
+    private void NoteReplacedCopy(string key, in LwwValue<byte[]> replaced, in LwwValue<byte[]> copy)
+    {
+        if (replaced.Timestamp != default && !replaced.IsTombstone && replaced.Timestamp < copy.Timestamp && !IsCrdtRow(key))
+            NoteDeleteUnder(key, replaced.Timestamp with { Counter = replaced.Timestamp.Counter + 1 });
+    }
+
     private void NoteDeleteUnder(string key, HybridLogicalClock delete)
     {
         if (_deletesUnderRows?.TryGetValue(key, out var held) == true && held >= delete)
@@ -100,10 +110,10 @@ internal sealed partial class BPlusLeafGrain
             return null;
 
         // A key that was deleted again needs no entry: its row is the delete. Plain values lose to
-        // it by their stamp.
+        // it by their stamp, but a copied row may be a counter the leaf does not know as one yet.
         foreach (var key in held.Keys.Where(key => !DeclaresKey(key)
             || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone
-            || (_unnamedDeletes?.Contains(key) != true && !IsCrdtRow(key))).ToArray())
+            || (_unnamedDeletes?.Contains(key) != true && !row.IsMigrated && !IsCrdtRow(key))).ToArray())
         {
             held.Remove(key);
             _unnamedDeletes?.Remove(key);
