@@ -24,6 +24,17 @@ internal sealed partial class BPlusLeafGrain
     {
         if (row.IsTombstone)
             (_deletesUnderRows ??= [])[key] = row.Timestamp;
+        else if (row.Timestamp == default)
+        {
+            // The key has no row, so a range delete that passed over it left no tombstone. An older
+            // change may still be on its way, land under that delete, and come back at an opening.
+            foreach (var (passed, tombstone) in _recentDeletes ?? [])
+            {
+                if (passed.DeleteScope!.Covers(passed, key)
+                    && (_deletesUnderRows?.TryGetValue(key, out var held) != true || held < tombstone.Timestamp))
+                    (_deletesUnderRows ??= [])[key] = tombstone.Timestamp;
+            }
+        }
         return _deletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
     }
 

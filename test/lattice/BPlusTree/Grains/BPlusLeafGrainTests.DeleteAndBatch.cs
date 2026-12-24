@@ -352,6 +352,49 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
     }
 
+    /// <summary>
+    /// The first change of a new counter is being logged when a range delete passes over it. The
+    /// next change finds no row to say so, and the one that is deleted must not come back with it.
+    /// </summary>
+    [Test]
+    public async Task A_change_after_a_range_delete_leaves_out_an_older_one_that_lands_late(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast,
+        [Values] bool olderLandsFirst, [Values] bool undeclared, [Values] bool wholeValues, [Values] bool atomic)
+    {
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast) { Undeclared = undeclared && !atomic, WritesWholeValues = wholeValues };
+        await it.OpenAsync();
+        var answer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+        var older = it.WriteAsync(it.Key, 3);
+        it.Leaf.Writer!.HoldReplies = null;
+        await it.DeleteAsync();
+        if (atomic)
+        {
+            // The batch's commit has no record that could name the delete; the next change does.
+            var batch = Guid.NewGuid();
+            await it.PrepareAsync(batch, 5);
+            await it.CommitAsync(batch);
+        }
+
+        var nextAnswer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+        var next = it.WriteAsync(it.Key, 7);
+        it.Leaf.Writer!.HoldReplies = null;
+        foreach (var (reply, change) in olderLandsFirst ? new[] { (answer, older), (nextAnswer, next) } : [(nextAnswer, next), (answer, older)])
+        {
+            reply.SetResult();
+            await change;
+        }
+
+        var held = await it.ReadAsync(it.Key);
+        Assert.That(held, Is.EqualTo(atomic ? 12 : 7), "the open leaf");
+        await it.PadAsync();
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(held), "after it opened again");
+    }
+
     /// <summary>The same when the other change comes from the batch method or from an atomic batch (#7036).</summary>
     [Test]
     public async Task A_change_that_lands_after_a_batch_of_changes_counts_beside_it([Values] bool atomic, [Values] bool singleFirst)
