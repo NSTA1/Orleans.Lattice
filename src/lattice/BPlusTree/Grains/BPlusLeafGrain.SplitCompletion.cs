@@ -227,13 +227,14 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Arms the watchdog for a division this activation found unfinished or
-    /// unlinked (issue #5847): no write is relied on to re-surface it. The
+    /// unlinked (issue #5847), and for rows above its range (issue #7040): no write is
+    /// relied on to re-surface either. The
     /// watchdog checks the option, so a tree that divides inline is left to its
     /// writes.
     /// </summary>
     private void RequestDivisionOnActivation()
     {
-        if (NeedsSplitRecovery && _divisionWatchdog is null)
+        if ((NeedsSplitRecovery || HoldsRowsAboveRange) && _divisionWatchdog is null)
         {
             TryArmDivisionWatchdog(TimeSpan.Zero);
         }
@@ -270,6 +271,7 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             await AwaitReplayBarrierAsync();
+            await TryDropRowsAboveRangeAsync();
             var options = await GetOptionsAsync();
             if (!options.AsyncLeafSplitCompletion
                 || !HasDivisionWork(options)
