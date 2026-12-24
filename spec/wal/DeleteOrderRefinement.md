@@ -34,7 +34,7 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
 | `row` | The leaf's rows, named by the calls whose effect they show. | The row cache. |
 | `recent` | The deletes the leaf remembers for writes that land late. | What `BPlusLeafGrain.RememberDelete` keeps. |
 | `below` | The newest delete below the counter's live row. | What `BPlusLeafGrain.NoteDeleteUnder` keeps, also in `LeafSnapshotBlob.DeletesUnderRows`. |
-| `under` | The same delete, while no change has named it. | What `BPlusLeafGrain.DeleteUnder` returns until `BPlusLeafGrain.NoteDeleteNamed`. |
+| `under` | The same delete, while no change has named it. In the model only the next change names it. | `_unnamedDeletes` in `BPlusLeafGrain`, until `BPlusLeafGrain.NoteDeleteNamed`. |
 | `unsure` | Up to this stamp the leaf does not know which rows had been deleted. | `LeafSnapshotBlob.DeletesUnknownUpTo`. |
 | `snap` | The stored snapshot, with how far it claims to have read each kind of record. | `LeafSnapshotBlob`. |
 | `wal`, `commits` | The log's records in their order, a prepare's second record included, and the commits of batches. | The WAL shard. |
@@ -108,11 +108,18 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
   prepares bring stamps of another clock, and no batch that is aborted. Its leaf always knows that
   a key holds a counter. One that has it as a plain copy does not, which `ShardOwnershipCounter`
   models (#7077). A leaf born by a division gets
-  rows without the deletes below them, and treats them like those of an old snapshot. Pinned by
+  the deletes below its rows along with them (#7080), which
+  [`DivisionTransfer`](../bplustree/DivisionTransferRefinement.md) models. From an older build it gets
+  none, and treats the rows like those of an old snapshot. Pinned by
   `BPlusLeafGrainTests.A_change_that_reaches_the_new_leaf_after_its_row_counts`. In a new shard, an
   older change that the old shard logged loses to a newer live row. Pinned by
   `BPlusLeafGrainTests.A_change_deleted_on_the_old_shard_stays_deleted_on_the_new_one`.
   Production symbols: `BPlusLeafGrain.WasSettledBefore`, `BPlusLeafGrain.AboveDeletes`.
+- **Every change names the delete.** Here only the first change after a delete does. In production every
+  later one names it as well (#7080), because an opening can start between two of them.
+  [`DivisionTransfer`](../bplustree/DivisionTransferRefinement.md) has that rule, and its
+  `OnlyTheFirstChangeNames` shows why.
+  Production symbols: `BPlusLeafGrain.DeleteUnder`.
 - **A write ends within two minutes.** The model forgets a delete only when no older write is under
   way. Production forgets it after two minutes, and a snapshot then claims it, well past the time an
   append may take.

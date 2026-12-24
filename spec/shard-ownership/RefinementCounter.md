@@ -107,10 +107,24 @@ whole log.
   (`BPlusLeafGrain.TryJoinMigratedCrdtRow`), and `SealedRowIsJoined` shows what follows. To
   replace the row without the note is not enough: an opening then finds the shard's own old
   change in the log and adds it. An opening also has to check every copy that the other shard
-  logged as joined against the newer row, which `BPlusLeafGrain.WasDeletedSince` does today
-  only once the leaf knows the key as a counter.
+  logged as joined against the newer row. `BPlusLeafGrain.WasDeletedSince` does that, also if the
+  leaf has the counter only as a plain copy (#7077).
   Production symbols: `BPlusLeafGrain.TryJoinMigratedCrdtRow`,
   `BPlusLeafGrain.WasDeletedSince`.
+- **Every change names the delete.** In production each change names the delete under its row (#7080).
+  Here only the first one after the delete does. `DivisionTransfer` has the newer rule.
+  Production symbols: `BPlusLeafGrain.DeleteUnder`.
+- **Equal stamps.** Of two rows with one stamp and different amounts, production keeps the one with the
+  larger bytes. Here the one that a move brought wins.
+  Production symbols: `LwwValue.Merge`.
+- **What a merge gives back.** It is an ordinary record here, which names no delete. Read behind an
+  increase with the same stamp, such a record can lose the other amounts until the last copy of the
+  merge (#7080). No configuration has both the older snapshot and the range delete that this takes, so
+  no run of this module says anything about it.
+  Production symbols: `TreeShardConsolidationGrain.RestoreRowsWrittenAfterARangeDeleteAsync`.
+- **A stretch of the log read twice.** A leaf can read a stretch once while the key is another shard's
+  and once after it has come back (#7079). Here an opening always reads its shard's own records.
+  Production symbols: `BPlusLeafGrain.TryDriveReadOwedAboveGapAsync`.
 - **A range delete on its way.** It takes its stamp first and reaches a shard later. What is
   written there in between has a newer stamp and is not removed. For an increase that is
   #7033. For a copy that is joined it is #7053: the joined row gets a new stamp in
