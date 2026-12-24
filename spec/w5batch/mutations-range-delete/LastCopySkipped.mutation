@@ -1,0 +1,14 @@
+# Pairs with WriteKept. A write after the last background copy stays on the source.
+MODULE: LastCopySkipped
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: nothing is copied behind the freeze
+PERTURBS: LastCopy
+
+--- FIND
+    /\ Step(m, "frozen", "copied")
+    /\ row' = [row EXCEPT ![m + 1] = Import(m + 1, row[m])]
+--- REPLACE
+    /\ Step(m, "frozen", "copied")
+    /\ UNCHANGED row
+--- END

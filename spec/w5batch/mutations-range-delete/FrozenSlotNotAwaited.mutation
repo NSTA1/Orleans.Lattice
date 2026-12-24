@@ -1,0 +1,16 @@
+# Pairs with DeletedKeyGone. This is #6963: the frozen source took the delete after its last copy,
+# so the new owner still holds the key when the map moves.
+MODULE: FrozenSlotNotAwaited
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: the delete ends although the slot was frozen under it
+PERTURBS: PassEnds
+
+--- FIND
+    /\ owner \notin sealedBy
+
+--- REPLACE
+\* MUTATION: a frozen slot is not waited for.
+    /\ TRUE
+
+--- END

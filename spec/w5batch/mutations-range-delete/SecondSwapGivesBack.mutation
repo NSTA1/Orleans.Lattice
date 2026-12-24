@@ -1,0 +1,17 @@
+# Pairs with WriteKept. It noted a tombstone, a write with a lagging clock came, and it goes by its note.
+MODULE: SecondSwapGivesBack
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: a swap that starts over after the map change gives back what the survivor had refused
+PERTURBS: SwapAgain
+BOUNDS: MaxStamp = 5, Batches = 0
+
+--- FIND
+    /\ row' = [row EXCEPT ![2] = Import(2, row[1])]
+    /\ Logs
+    /\ UNCHANGED <<migration, last, batch, latest, deletion>>
+--- REPLACE
+    /\ row' = [row EXCEPT ![2] = IF row[1].at > row[2].at THEN [row[1] EXCEPT !.copy = TRUE] ELSE @]
+    /\ Logs
+    /\ UNCHANGED <<migration, last, batch, latest, deletion>>
+--- END

@@ -1,0 +1,12 @@
+# Pairs with DeletedKeyGone. The rule taken too far: nothing else removes such a row.
+MODULE: AnotherShardsDeleteIsIgnored
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: a leaf that knows the key only from another shard's records leaves out that shard's range delete
+PERTURBS: ReadsOldRecords
+
+--- FIND
+IF logged \ {s} # {} /\ r.at < stamp
+--- REPLACE
+IF FALSE \* MUTATION
+--- END

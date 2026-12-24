@@ -1,0 +1,13 @@
+# Pairs with NoOldValue. The key may have been written again before the batch commits.
+MODULE: BatchReplacesANewerRow
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: a batch that commits is stored whatever the row holds
+PERTURBS: Settle
+BOUNDS: MaxStamp = 5, Batches = 1
+
+--- FIND
+       IN  row' = IF row[s].at < batch.at THEN [row EXCEPT ![s] = new] ELSE row
+--- REPLACE
+       IN  row' = [row EXCEPT ![s] = new]
+--- END

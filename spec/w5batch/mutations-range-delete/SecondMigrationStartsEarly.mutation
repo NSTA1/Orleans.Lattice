@@ -1,0 +1,12 @@
+# Pairs with WriteKept. The slot ends at shard 3, and the row at shard 1.
+MODULE: SecondMigrationStartsEarly
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: shard 2 gives the slot away before it owns it
+PERTURBS: Begin
+
+--- FIND
+    /\ owner = m
+--- REPLACE
+    /\ TRUE
+--- END

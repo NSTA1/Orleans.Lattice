@@ -1,0 +1,12 @@
+# Pairs with DeletedKeyGone. The slot had moved to a shard the delete never reached.
+MODULE: FailureReportedAsSuccess
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: a delete that gave up is acknowledged
+PERTURBS: DeleteFails
+
+--- FIND
+del' = "failed"
+--- REPLACE
+del' = "done"
+--- END

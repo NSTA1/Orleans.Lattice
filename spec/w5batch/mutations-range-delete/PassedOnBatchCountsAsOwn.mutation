@@ -1,0 +1,13 @@
+# Pairs with DeletedKeyGone (#7065). The new shard then refuses the tombstone of a range delete.
+MODULE: PassedOnBatchCountsAsOwn
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: a batch that the source passed on counts as the new shard's own write
+PERTURBS: Prepare
+BOUNDS: MaxStamp = 5, Batches = 1
+
+--- FIND
+                [] s = owner + 1 /\ copying -> "copy"
+--- REPLACE
+                [] s = owner + 1 /\ copying -> "own"
+--- END

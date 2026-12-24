@@ -1,0 +1,13 @@
+# Pairs with ScanShowsNoOldValue. This is #6981 during a running fold: the survivor's copy stays
+# live, and a scan shows the key that was deleted.
+MODULE: DeleteNotMirrored
+TARGET: ScanShowsNoOldValue
+CLASS: Invariant
+SUMMARY: a fold does not send a delete by key to its survivor
+PERTURBS: Write
+
+--- FIND
+(sent \/ (~v /\ fold /\ owner = 1))
+--- REPLACE
+v /\ sent
+--- END

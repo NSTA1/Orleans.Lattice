@@ -1,0 +1,12 @@
+# Pairs with WriteKept. What was written since the last background copy is left behind.
+MODULE: FreezeCountsAsTheCopy
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: the freeze is taken for the last copy
+PERTURBS: Freeze
+
+--- FIND
+Step(m, "shadow", "frozen")
+--- REPLACE
+Step(m, "shadow", "copied")
+--- END

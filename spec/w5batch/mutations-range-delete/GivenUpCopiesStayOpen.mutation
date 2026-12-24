@@ -1,0 +1,16 @@
+# Pairs with ScanShowsNoOldValue. This is #6981 after a fold was given up: later deletes reach only
+# the donor, and scans still read the copy.
+MODULE: GivenUpCopiesStayOpen
+TARGET: ScanShowsNoOldValue
+CLASS: Invariant
+SUMMARY: a fold that is given up leaves its copies open
+PERTURBS: GiveUp
+
+--- FIND
+    /\ veil' = TRUE
+
+--- REPLACE
+\* MUTATION: the slot is not sealed on the survivor.
+    /\ veil' = veil
+
+--- END
