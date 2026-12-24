@@ -81,6 +81,9 @@ param(
 	# the library's own shard splits and merges off until then. A v10.6.0 silo floods any other silo
 	# with a write that meets a shard being closed (#7018).
 	[switch] $StructuralAfterUpgrade,
+	# After the first replacement and trim, split one shard of the first tree, wait until that is over, and only
+	# then go on. With -PaceUntilTrimmed the writes are still slow meanwhile, so that few meet the closed shard.
+	[switch] $SplitWhileMixed,
 	# Leave the library's options at their defaults, except how often the WAL is trimmed: once an hour
 	# would be never in a run. The resizes then keep the default of 128 children, too.
 	[switch] $ProductDefaults,
@@ -341,7 +344,7 @@ $rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Co
 
 [ordered]@{
 	run = $run; sequence = $Sequence; siloCount = $SiloCount; kill = [bool]$Kill; strictReads = [bool]$StrictReads
-	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; structuralAfterUpgrade = [bool]$StructuralAfterUpgrade; paceUntilTrimmed = [bool]$PaceUntilTrimmed; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
+	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; structuralAfterUpgrade = [bool]$StructuralAfterUpgrade; paceUntilTrimmed = [bool]$PaceUntilTrimmed; splitWhileMixed = [bool]$SplitWhileMixed; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
 	revisions = [ordered]@{ oracle = (docker image inspect lattice-upgrade-oracle:local --format '{{ index .Config.Labels "lattice.msl.revision" }}') }
 	silos = @($steps.Tag | Select-Object -Unique | ForEach-Object { "$_=$(docker image inspect "lattice-upgrade-silo:$_" --format '{{ index .Config.Labels "lattice.msl.revision" }}')" })
 } | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json')
@@ -432,6 +435,18 @@ try {
 					if (-not $trimmed) { Start-Sleep -Seconds 5 }
 				} while (-not $trimmed -and (Get-Date) -lt $waitUntil)
 				Write-Step $(if ($trimmed) { 'a WAL was trimmed while two versions were up' } else { "no WAL was trimmed within ${TrimWaitSec}s while two versions were up" })
+				if ($SplitWhileMixed) {
+					Write-Step 'one shard split while two versions are up'
+					Invoke-Docker exec "$run-oracle" touch /tmp/split-once | Out-Null
+					$splitUntil = (Get-Date).AddMinutes(3)
+					while (-not (@(docker logs "$run-oracle" 2>&1) -match '^\[oracle\] structural split-while-mixed done')) {
+						Assert-Running
+						if ((Get-Date) -gt $splitUntil) { throw 'The shard split while two versions are up did not end within 3 minutes.' }
+						Start-Sleep -Seconds 1
+					}
+					Write-Step 'the shard split is over'
+					$waitUntil = (Get-Date).AddSeconds($TrimWaitSec)
+				}
 				if ($FirstPace -gt 0 -and $PaceUntilTrimmed) {
 					Invoke-Docker exec "$run-oracle" touch /tmp/full-load | Out-Null
 					Write-Step 'full load'

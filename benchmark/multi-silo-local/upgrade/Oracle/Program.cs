@@ -2,6 +2,7 @@
 //
 // run-rolling-upgrade.ps1 steers it by creating files in the container:
 //   /tmp/structural  start an adaptive split, and then an online resize, of the first tree
+//   /tmp/split-once  split one shard of the first tree, and nothing else
 //   /tmp/before-stop-<name>   a silo is about to be stopped: read every key of an atomic batch
 //   /tmp/silo-stopped-<name>  a silo has just stopped, which took the seconds in the file: follow
 //                    the keys written just before it began (#6979)
@@ -120,6 +121,12 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
         resharding = ReshardBackAndForthAsync();
     }
 
+    if (structural.IsCompleted && File.Exists("/tmp/split-once"))
+    {
+        File.Delete("/tmp/split-once");
+        structural = SplitOnceAsync();
+    }
+
     if (structural.IsCompleted && File.Exists("/tmp/resize"))
     {
         var leafKeys = int.Parse(File.ReadAllText("/tmp/resize"));
@@ -191,7 +198,7 @@ passed &= OracleChecks.Report(
 passed &= OracleChecks.Report(
     "split-during-replacement",
     ReadInt("UPGRADE_REPLACEMENTS", 0) > 1 && !splitsLater && overlap.Overlapped().Count == 0 ? ["not shown: the adaptive split never said it was in progress while a silo was being stopped"] : [],
-    splitsLater ? "not asked for: no shard was split before the last replacement" : $"during={string.Join(',', overlap.Overlapped())}");
+    splitsLater ? "not asked for: no silo was replaced while a shard was being split" : $"during={string.Join(',', overlap.Overlapped())}");
 passed &= OracleChecks.Report("fence-takeover", ReadInt("UPGRADE_ROLLS_BACK", 0) == 1 && observer.FenceTakeoversByOldest == 0 ? ["the oldest version never took over the range-delete fence with a range open"] : [], $"seen={observer.FenceTakeoversByOldest}");
 
 // Everything the workload saw go wrong, except what v10.6.0 is known to answer wrongly for a while:
@@ -287,9 +294,60 @@ static async Task ReshardAsync(ILattice tree, int shards)
 // Both are retried: each is refused while another structural operation runs on the tree.
 async Task StructuralAsync()
 {
+    using var splitEnded = new CancellationTokenSource();
+    var (_, polling) = await StartSplitAsync(splitEnded.Token);
+
+    // The resize is refused until the split has finished, so the poll ends with it.
+    await UntilAcceptedAsync("resize", async () =>
+    {
+        await first.ResizeAsync(64, resizeChildren);
+        splitEnded.Cancel();
+        while (!await first.IsResizeCompleteAsync())
+        {
+            await Task.Delay(1000);
+        }
+    });
+    splitEnded.Cancel();
+    await polling;
+}
+
+// Done only once the shard map has one more shard: an idle coordinator may as well have split nothing.
+async Task SplitOnceAsync()
+{
+    var before = (await first.GetRoutingAsync(forceRefresh: true)).Map.GetPhysicalShardIndices().Count;
+    var management = grains.GetGrain<IManagementGrain>(0);
+    var ranOn = new SortedSet<string>(StringComparer.Ordinal);
+    using var splitEnded = new CancellationTokenSource();
+    var (split, polling) = await StartSplitAsync(splitEnded.Token);
+    await UntilAcceptedAsync("split-while-mixed", async () =>
+    {
+        while (split is not null && !await split.IsIdleAsync())
+        {
+            if (await management.GetActivationAddress(split) is { } address
+                && (await management.GetDetailedHosts(onlyActive: false)).FirstOrDefault(h => h.SiloAddress.Equals(address)) is { } host)
+            {
+                ranOn.Add(host.SiloName);
+            }
+
+            await Task.Delay(500);
+        }
+
+        var after = (await first.GetRoutingAsync(forceRefresh: true)).Map.GetPhysicalShardIndices().Count;
+        if (after <= before)
+        {
+            throw new InvalidOperationException($"the tree still has {after} shards");
+        }
+
+        Console.WriteLine($"[oracle] split at={DateTime.UtcNow:HH:mm:ss.fff} shards={before}->{after} coordinator={string.Join(',', ranOn)}");
+    });
+    splitEnded.Cancel();
+    await polling;
+}
+
+async Task<(ITreeShardSplitGrain? Split, Task Polling)> StartSplitAsync(CancellationToken ended)
+{
     ITreeShardSplitGrain? split = null;
     var splitStartFailed = false;
-    using var splitEnded = new CancellationTokenSource();
     var polling = Task.CompletedTask;
     await UntilAcceptedAsync("adaptive-split", async () =>
     {
@@ -310,7 +368,7 @@ async Task StructuralAsync()
             // Also after a start that timed out: it may have begun the split all the same.
             if (polling.IsCompleted)
             {
-                polling = PollSplitAsync(split, splitEnded.Token);
+                polling = PollSplitAsync(split, ended);
             }
         }
     });
@@ -330,18 +388,7 @@ async Task StructuralAsync()
         });
     }
 
-    // The resize is refused until the split has finished, so the poll ends with it.
-    await UntilAcceptedAsync("resize", async () =>
-    {
-        await first.ResizeAsync(64, resizeChildren);
-        splitEnded.Cancel();
-        while (!await first.IsResizeCompleteAsync())
-        {
-            await Task.Delay(1000);
-        }
-    });
-    splitEnded.Cancel();
-    await polling;
+    return (split, polling);
 }
 
 // Says which step the resize is in and which silo runs it, so that a silo stopped in the short switch
