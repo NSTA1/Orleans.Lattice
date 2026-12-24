@@ -252,7 +252,8 @@ public partial class BPlusLeafGrainTests
     // A caller that gives up on a slow opening lets the next one start another attempt. The tests
     // below let the slow call answer then, so that the first attempt goes on beside the second.
 
-    private static readonly TimeSpan GiveUpBudget = TimeSpan.FromMilliseconds(100);
+    // Long enough for the first attempt to reach the call that is held, also on a busy host.
+    private static readonly TimeSpan GiveUpBudget = TimeSpan.FromMilliseconds(400);
 
     [Test]
     [NonParallelizable]
