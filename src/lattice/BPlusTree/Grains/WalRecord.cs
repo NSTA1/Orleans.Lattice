@@ -565,8 +565,10 @@ public readonly record struct WalRecord
 
     /// <summary>
     /// The stamp of the delete a CRDT change, or a copied value, was put on top of (issue #7021): what the row held
-    /// below that stamp was gone when the change was added. <see langword="null"/> when the key had
-    /// not been deleted since its last logged change, and from an older build. An older decoder skips it.
+    /// below that stamp was gone when the change was added. <see langword="null"/> when the leaf knew of
+    /// no delete under the row, and on a later change of a build that let only the first one after the
+    /// delete name it (issue #7080). A plain value that had replaced a counter names its own stamp when a
+    /// division hands it over, because it replaced all that is older. An older decoder skips it.
     /// </summary>
     [Id(34)]
     [Newtonsoft.Json.JsonProperty]

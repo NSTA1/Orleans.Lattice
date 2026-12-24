@@ -472,7 +472,7 @@ internal sealed partial class LeafEntryCache
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        return _mergeModes is not null && _mergeModes.TryGetValue(key, out var mode)
+        return _mergeModes is not null && _mergeModes.TryGetValue(key, out var mode) && IsRecorded(mode)
             ? mode
             : null;
     }

@@ -1716,7 +1716,7 @@ internal sealed partial class BPlusLeafGrain
                     "leaf.split.merge-batch", context.GrainId, AwaitDiagnostics.Enabled ? splitDiag + " rows=" + batch.Count : null))
                 {
                     await WalFenceSeamRetry.RunAsync(
-                        () => SplitTransferScope.RunAsync(() => newLeaf.MergeEntriesAsync(batch)), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
+                        () => HandOverAsync(newLeaf, batch, transferOptions.LeafHydrationResidentBytes), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
                 }
 
                 // Drop the batch from the donor before reading the next one, so
@@ -1798,7 +1798,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 await TransferShadowMarkersToSiblingAsync(newLeaf, stragglers.Keys);
                 await WalFenceSeamRetry.RunAsync(
-                    () => SplitTransferScope.RunAsync(() => newLeaf.MergeEntriesAsync(stragglers)), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
+                    () => HandOverAsync(newLeaf, stragglers, transferOptions.LeafHydrationResidentBytes), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
             }
             RemoveTransferredRows(stragglers);
             BumpLocalRevision();

@@ -4459,6 +4459,7 @@ internal sealed partial class BPlusLeafGrain(
 
     private async Task MergeEntriesCoreAsync(Dictionary<string, LwwValue<byte[]>> entries, WalRoutingStamp routing)
     {
+        var notes = SplitTransferScope.TakeNotes();
         using var routingMutation = EnterLeafRoutingMutation();
         await AwaitReplayBarrierAsync();
 
@@ -4570,6 +4571,9 @@ internal sealed partial class BPlusLeafGrain(
                     // Mirrors the IsMigrated=true the apply step stores, so replay
                     // restores the provenance a later import is judged by (#4564).
                     IsMigrated = true,
+                    // The new leaf can have read some changes of the row before it (#7080).
+                    JoinedAs = incoming.IsTombstone ? null : notes.KindOf(key),
+                    BuildsOnDelete = notes.DeleteUnder(key),
                 };
             }
         }
@@ -4664,12 +4668,12 @@ internal sealed partial class BPlusLeafGrain(
         // from a sibling-saga drain (drain skips).
         foreach (var (key, incoming) in entries)
         {
-            StoreEntry(key, incoming with { IsMigrated = true });
+            StoreHandedOver(key, incoming with { IsMigrated = true }, notes.KindOf(key), notes.DeleteUnder(key));
         }
 
-        // The old leaf does not send the deletes it knows under these rows.
-        if (SplitTransferScope.IsTransfer && maxIncoming > _deletesUnknownUpTo)
-            _deletesUnknownUpTo = maxIncoming;
+        // The old leaf may not know every delete under these rows.
+        if (SplitTransferScope.IsTransfer && (notes.DeletesUnknownUpTo ?? maxIncoming) is var unknownUpTo && unknownUpTo > _deletesUnknownUpTo)
+            _deletesUnknownUpTo = unknownUpTo;
 
         if (mergeAppended)
         {

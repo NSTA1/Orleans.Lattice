@@ -15,18 +15,22 @@ public partial class BPlusLeafGrainTests
     /// <summary>A leaf that divides, and the leaf it bears, on one log. The born leaf keeps no snapshot yet.</summary>
     private sealed class DividingPair
     {
-        internal DeferredWorkLeaf Donor { get; } = new() { WritesLog = true, MaxLeafBytes = 4096 };
+        internal DeferredWorkLeaf Donor { get; }
         internal DeferredWorkLeaf Born { get; }
         internal List<SiblingInitialization> Births { get; } = [];
 
         /// <summary>While above 0, a transfer of moved rows fails after it was applied.</summary>
         internal int FailedTransfers { get; set; }
 
+        /// <summary>While above 0, the donor stops before the new leaf hears of its birth.</summary>
+        internal int FailedBirths { get; set; }
+
         internal long[] BirthPins => Births[0].WalHeadsAtBirth!;
 
-        internal DividingPair(DeferredWorkLeaf? born = null)
+        internal DividingPair(DeferredWorkLeaf? born = null, LatticeMergeMode? mode = null)
         {
-            Born = born ?? new() { Unborn = true, WritesLog = true, DetectsTrim = true };
+            Donor = new() { WritesLog = true, MaxLeafBytes = 4096, MergeMode = mode };
+            Born = born ?? new() { Unborn = true, WritesLog = true, DetectsTrim = true, MergeMode = mode };
             for (var p = 0; p < DeferredWorkPartitions; p++)
             {
                 Born.Wal[p] = Donor.Wal[p];
@@ -36,6 +40,8 @@ public partial class BPlusLeafGrainTests
             Born.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
             Donor.Sibling.InitializeSiblingAsync(Arg.Any<SiblingInitialization>()).Returns(call =>
             {
+                if (FailedBirths-- > 0)
+                    throw new IOException("the birth never arrived");
                 Births.Add(call.ArgAt<SiblingInitialization>(0));
                 return Born.Grain.InitializeSiblingAsync(Births[^1]);
             });

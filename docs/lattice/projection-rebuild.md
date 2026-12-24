@@ -480,7 +480,9 @@ the first is fatal:
    A leaf born by a division does not replay the whole window: it stores
    the log position it was born at, and starts there until a checkpoint or
    snapshot says more. Its rows are appended again above that position, so
-   the log may be trimmed up to it. After a projection rebuild that finds
+   the log may be trimmed up to it. A row that holds a CRDT value is
+   appended with its kind and the last delete under it, so that the leaf
+   joins it with the changes it has read before it. After a projection rebuild that finds
    no usable snapshot, a leaf also refuses to open if the log is
    trimmed past the point the rebuild could still read, before the leaf has
    stored a new checkpoint. Rebuild it again to accept what is gone.

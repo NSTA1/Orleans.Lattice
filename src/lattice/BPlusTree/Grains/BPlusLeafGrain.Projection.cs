@@ -1584,11 +1584,12 @@ internal sealed partial class BPlusLeafGrain
         var copiedAs = mutation.JoinedAs is LatticeMergeMode.LwwRegister && IsCrdtRow(mutation.Key)
             ? Cache.GetMergeMode(mutation.Key) ?? ResolveMergeMode()
             : mutation.JoinedAs;
+        var meetsValue = Cache.TryPeekRow(mutation.Key, out var met, out _) && !met.IsTombstone;
         if (copiedAs is { } joinedAs and not LatticeMergeMode.LwwRegister
-            && Cache.TryGetRow(mutation.Key, out var joinedWith) && joinedWith is { IsTombstone: false, Value: { } heldBytes })
+            && Cache.TryGetRow(mutation.Key, out var joinedWith) && joinedWith is { IsTombstone: false, Value: { } heldBytes }
+            && TryJoinCrdtStateIntoRow(mutation.Key, joinedAs, mutation.Value!, out var joined))
         {
             // A copy the leaf had joined with its row, which may have held less then (issue #7038).
-            var joined = JoinCrdtStateIntoRow(mutation.Key, joinedAs, mutation.Value!);
             if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
                 NoteCopyUnder(mutation.Key, mutation.Timestamp);
             incoming = incoming with
@@ -1609,6 +1610,9 @@ internal sealed partial class BPlusLeafGrain
         }
 
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
+        if (!meetsValue && mutation is { IsMerge: true, JoinedAs: { } told and not LatticeMergeMode.LwwRegister }
+            && Cache.TryPeekRow(mutation.Key, out var stored, out _) && !stored.IsTombstone)
+            Cache.SetHandedOverMode(mutation.Key, told);
         AdvanceProjectionClock(mutation.Timestamp);
         // A replayed terminal backstop settled its key here (issue #4545). The
         // record does not say whether it carried a prepare stamp, so it is

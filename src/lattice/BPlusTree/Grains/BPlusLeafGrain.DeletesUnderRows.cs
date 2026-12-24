@@ -25,7 +25,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The keys of <see cref="_deletesUnderRows"/> whose delete no logged change has named yet, as
-    /// after a batch's commit, which the leaf does not log. The key's next change names it.
+    /// after a batch's commit, which the leaf does not log. A snapshot keeps those also under a plain value.
     /// </summary>
     private HashSet<string>? _unnamedDeletes;
 
@@ -37,9 +37,9 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The delete that a change of <paramref name="key"/> stamped <paramref name="stamp"/> has to name;
-    /// <paramref name="row"/> is what the key holds. One stamped below the delete, as a replicated one
-    /// can be, always names it: a reader would take it for deleted otherwise. A batch's change, which
-    /// has no stamp of its own yet, passes <see langword="default"/>.
+    /// <paramref name="row"/> is what the key holds. Every change names it, not only the first after it: an
+    /// opening can start between two of them, and read a change there that landed late and that the delete had
+    /// removed (issue #7080). A batch's change, which has no stamp of its own yet, passes <see langword="default"/>.
     /// </summary>
     private HybridLogicalClock? DeleteUnder(string key, in LwwValue<byte[]> row, HybridLogicalClock stamp)
     {
@@ -58,10 +58,7 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
-        return _deletesUnderRows?.TryGetValue(key, out var delete) == true
-            && (stamp < delete || _unnamedDeletes?.Contains(key) == true)
-                ? delete
-                : null;
+        return _deletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
     }
 
     /// <summary>Whether the CRDT row of <paramref name="key"/> lives on a delete that is newer than <paramref name="stamp"/>.</summary>
@@ -76,7 +73,7 @@ internal sealed partial class BPlusLeafGrain
         (_unnamedDeletes ??= []).Add(key);
     }
 
-    /// <summary>The change is in the log and names the delete, so no later one has to.</summary>
+    /// <summary>The change is in the log and names the delete.</summary>
     private void NoteDeleteNamed(string key, HybridLogicalClock? delete)
     {
         if (delete is not null && _deletesUnderRows?.TryGetValue(key, out var held) == true && held == delete)
@@ -103,8 +100,17 @@ internal sealed partial class BPlusLeafGrain
 
     private Dictionary<string, HybridLogicalClock>? CaptureDeletesUnderRows()
     {
+        // A plain value that replaced a counter goes in with its own stamp. A leaf that opens from here does not know
+        // of the counter, and hands the value over in a division as if there had been none (issue #7080).
+        Dictionary<string, HybridLogicalClock>? captured = null;
+        foreach (var key in Cache.ReplacedCrdtRows)
+        {
+            if (DeclaresKey(key) && Cache.TryPeekRow(key, out var plain, out _) && !plain.IsTombstone)
+                (captured ??= [])[key] = plain.Timestamp;
+        }
+
         if (_deletesUnderRows is not { Count: > 0 } held)
-            return null;
+            return captured;
 
         // A key that was deleted again needs no entry: its row is the delete. Plain values lose to
         // it by their stamp, but a copied row may be a counter the leaf does not know as one yet.
@@ -116,7 +122,11 @@ internal sealed partial class BPlusLeafGrain
             _unnamedDeletes?.Remove(key);
         }
 
-        return new(held);
+        if (captured is null)
+            return new(held);
+        foreach (var (key, delete) in held)
+            captured.TryAdd(key, delete);
+        return captured;
     }
 
     private void AdoptDeletesUnderRows(LeafSnapshotBlob blob)
@@ -133,9 +143,12 @@ internal sealed partial class BPlusLeafGrain
         if (change.BuildsOnDelete is not { } delete)
             return;
 
+        // A change logged beside this one can stand behind it in the log. The delete removed that one. Every
+        // later change names the same delete, and one entry is enough.
+        var isNew = !(_deletesUnderRows?.TryGetValue(change.Key, out var known) == true && known >= delete) || _unnamedDeletes?.Contains(change.Key) == true;
         NoteDeleteUnder(change.Key, delete);
-        // A change logged beside this one can stand behind it in the log. The delete removed that one.
-        RememberDelete(new() { Kind = MutationKind.Delete, Key = change.Key, Timestamp = delete, DeleteScope = DeleteScope.NoneOpen }, LwwValue<byte[]>.Tombstone(delete));
+        if (isNew)
+            RememberDelete(new() { Kind = MutationKind.Delete, Key = change.Key, Timestamp = delete, DeleteScope = DeleteScope.NoneOpen }, LwwValue<byte[]>.Tombstone(delete));
         if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp >= delete)
             return;
 

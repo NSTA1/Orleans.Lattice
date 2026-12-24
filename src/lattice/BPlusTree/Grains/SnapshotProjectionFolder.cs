@@ -258,8 +258,12 @@ internal sealed class SnapshotProjectionFolder(
                 else if ((mutation.JoinedAs is LatticeMergeMode.LwwRegister ? GetMode(mutation.Key) : mutation.JoinedAs) is { } joinedAs)
                 {
                     DropWhatWasDeletedUnder(mutation);
-                    MergeIntoEntries(mutation.Key, BuildJoined(mutation, joinedAs));
-                    RecordMode(mutation.Key, joinedAs);
+                    var isJoined = TryBuildJoined(mutation, joinedAs, out var copied);
+                    MergeIntoEntries(mutation.Key, copied);
+                    if (isJoined)
+                        RecordMode(mutation.Key, joinedAs);
+                    else if (ReferenceEquals(_entries[mutation.Key].Value, copied.Value))
+                        _modes.Remove(mutation.Key);
                 }
                 else
                 {
@@ -389,21 +393,31 @@ internal sealed class SnapshotProjectionFolder(
     }
 
     /// <summary>As on the live leaf (issue #7038): the copied value is joined with what the row holds.</summary>
-    private LwwValue<byte[]> BuildJoined(in LatticeMutation mutation, LatticeMergeMode mode)
+    private bool TryBuildJoined(in LatticeMutation mutation, LatticeMergeMode mode, out LwwValue<byte[]> copied)
     {
-        var copied = BuildLww(mutation, isTombstone: false);
+        copied = BuildLww(mutation, isTombstone: false);
         NoteCopyUnder(mutation.Key);
         if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
             NoteCopyUnder(mutation.Key, mutation.Timestamp);
         if (!_entries.TryGetValue(mutation.Key, out var row) || row is not { IsTombstone: false, Value: { } held })
-            return copied;
+            return true;
 
         var shape = crdtShapes.TryGet(_shapeTreeId, mode)
             ?? throw new InvalidOperationException($"No CrdtShape is registered for tree '{_shapeTreeId}' at mode '{mode}'.");
-        var state = shape.DeserializeState(StripForFold(held));
-        shape.MergeStates(state, shape.DeserializeState(StripForFold(mutation.Value!)));
-        var joined = shape.SerializeState(state);
-        return copied with
+        byte[] joined;
+        try
+        {
+            var state = shape.DeserializeState(StripForFold(held));
+            shape.MergeStates(state, shape.DeserializeState(StripForFold(mutation.Value!)));
+            joined = shape.SerializeState(state);
+        }
+        catch (Exception)
+        {
+            // As on the leaf: one of the two is no such CRDT value, and the newer is kept (issue #7080).
+            return false;
+        }
+
+        copied = copied with
         {
             Value = joined,
             Timestamp = row.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(held)
@@ -411,6 +425,7 @@ internal sealed class SnapshotProjectionFolder(
                 : mutation.Timestamp,
             ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
         };
+        return true;
     }
 
     private void MergeIntoEntries(string key, LwwValue<byte[]> incoming)

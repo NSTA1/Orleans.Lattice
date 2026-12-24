@@ -13,20 +13,71 @@ internal static class SplitTransferScope
     /// <summary>The request-context key the mark travels under.</summary>
     internal const string ContextKey = "lattice.split.transfer";
 
+    private const string DeletesKey = "lattice.split.transfer.deletes";
+    private const string DeletesUnknownUpToKey = "lattice.split.transfer.deletes-unknown-up-to";
+    private const string KindsKey = "lattice.split.transfer.kinds";
+    private const string TreeKindKey = "lattice.split.transfer.tree-kind";
+
+    /// <summary>What a donor says about the rows it transfers (issue #7080). One of an earlier build says nothing.</summary>
+    /// <param name="DeletesUnderRows">The newest delete it knows under each row that stands on one.</param>
+    /// <param name="DeletesUnknownUpTo">Rows stamped up to here may stand on a delete it does not know.</param>
+    /// <param name="Kinds">The kind of each row it knows one of, where that is not the whole tree's.</param>
+    /// <param name="TreeKind">The kind the whole tree is declared for, if it is.</param>
+    internal readonly record struct Notes(
+        Dictionary<string, HybridLogicalClock>? DeletesUnderRows,
+        HybridLogicalClock? DeletesUnknownUpTo,
+        Dictionary<string, LatticeMergeMode>? Kinds,
+        LatticeMergeMode? TreeKind = null)
+    {
+        /// <summary>The kind of CRDT value <paramref name="key"/> holds; <see langword="null"/> for a plain value and when the donor did not say.</summary>
+        internal LatticeMergeMode? KindOf(string key) =>
+            (Kinds?.TryGetValue(key, out var own) == true ? own : TreeKind) is { } kind and not LatticeMergeMode.LwwRegister ? kind : null;
+
+        internal HybridLogicalClock? DeleteUnder(string key) => DeletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
+    }
+
+    /// <summary>
+    /// Takes the donor's notes out of the context, so that the calls the sibling makes itself do not carry them.
+    /// They travel as separate values of types that v10.6.0 reads too: a silo that cannot read one fails the call.
+    /// </summary>
+    internal static Notes TakeNotes()
+    {
+        var notes = new Notes(
+            RequestContext.Get(DeletesKey) as Dictionary<string, HybridLogicalClock>,
+            RequestContext.Get(DeletesUnknownUpToKey) as HybridLogicalClock?,
+            RequestContext.Get(KindsKey) as Dictionary<string, LatticeMergeMode>,
+            RequestContext.Get(TreeKindKey) as LatticeMergeMode?);
+        RemoveNotes();
+        return notes;
+    }
+
+    private static void RemoveNotes()
+    {
+        RequestContext.Remove(DeletesKey);
+        RequestContext.Remove(DeletesUnknownUpToKey);
+        RequestContext.Remove(KindsKey);
+        RequestContext.Remove(TreeKindKey);
+    }
+
     /// <summary>Whether the call in flight is a split donor's transfer.</summary>
     internal static bool IsTransfer => RequestContext.Get(ContextKey) is true;
 
     /// <summary>Runs <paramref name="call"/>, a transfer into a split sibling, marked as one.</summary>
-    internal static async Task RunAsync(Func<Task> call)
+    internal static async Task RunAsync(Func<Task> call, Notes notes = default)
     {
         var previous = RequestContext.Get(ContextKey);
         RequestContext.Set(ContextKey, true);
+        if (notes.DeletesUnderRows is { } deletes) RequestContext.Set(DeletesKey, deletes);
+        if (notes.DeletesUnknownUpTo is { } unknownUpTo) RequestContext.Set(DeletesUnknownUpToKey, unknownUpTo);
+        if (notes.Kinds is { } kinds) RequestContext.Set(KindsKey, kinds);
+        if (notes.TreeKind is { } treeKind) RequestContext.Set(TreeKindKey, treeKind);
         try
         {
             await call();
         }
         finally
         {
+            RemoveNotes();
             if (previous is null)
             {
                 RequestContext.Remove(ContextKey);

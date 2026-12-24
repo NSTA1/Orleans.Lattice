@@ -377,8 +377,14 @@ internal sealed partial class LeafEntryCache
         _typedShadows?.Remove(key);
         // A byte-level LWW write supersedes any recorded CRDT mode: the key is
         // now a plain last-writer-wins row, so its snapshot discriminator must
-        // fall back to the declared tree mode.
-        _mergeModes?.Remove(key);
+        // fall back to the declared tree mode. That there was one is kept (issue #7080):
+        // the CRDT paths overwrite the mark with the mode right after this.
+        if (_mergeModes is not null)
+        {
+            ref var mode = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrNullRef(_mergeModes, key);
+            if (!System.Runtime.CompilerServices.Unsafe.IsNullRef(ref mode))
+                mode = ReplacedCrdtRow;
+        }
     }
 
     /// <summary>
@@ -522,6 +528,38 @@ internal sealed partial class LeafEntryCache
         (_mergeModes ??= new Dictionary<string, LatticeMergeMode>(StringComparer.Ordinal))[key] = mode;
     }
 
+    /// <summary>In <see cref="_mergeModes"/>: the key held a CRDT value, and a delete or a plain value has replaced it.</summary>
+    private const LatticeMergeMode ReplacedCrdtRow = (LatticeMergeMode)(-1);
+
+    /// <summary>Added to a mode in <see cref="_mergeModes"/>: a division handed the row over as such a value, and no change was added here yet.</summary>
+    private const int HandedOver = 1 << 16;
+
+    private static bool IsRecorded(LatticeMergeMode mode) => mode != ReplacedCrdtRow && ((int)mode & HandedOver) == 0;
+
+    /// <summary>Whether a delete or a plain value replaced a CRDT value of <paramref name="key"/> while this cache held it.</summary>
+    internal bool HasReplacedCrdtRow(string key) =>
+        _mergeModes is not null && _mergeModes.TryGetValue(key, out var mode) && mode == ReplacedCrdtRow;
+
+    /// <summary>The keys for which <see cref="HasReplacedCrdtRow"/> holds.</summary>
+    internal IEnumerable<string> ReplacedCrdtRows =>
+        _mergeModes is null ? [] : _mergeModes.Where(static m => m.Value == ReplacedCrdtRow).Select(static m => m.Key);
+
+    /// <summary>
+    /// Remembers what a division said of a row, for the next one. <see cref="GetMergeMode"/> does not tell it: a copy from
+    /// another shard would be joined then, and this leaf does not know which copies the row already holds.
+    /// </summary>
+    internal void SetHandedOverMode(string key, LatticeMergeMode mode)
+    {
+        HydrateForKey(key, pin: true);
+        (_mergeModes ??= new Dictionary<string, LatticeMergeMode>(StringComparer.Ordinal))[key] = (LatticeMergeMode)((int)mode | HandedOver);
+    }
+
+    /// <summary>What <see cref="SetHandedOverMode"/> kept, if neither a change nor another value has come since.</summary>
+    internal LatticeMergeMode? GetHandedOverMode(string key) =>
+        _mergeModes is not null && _mergeModes.TryGetValue(key, out var mode) && mode != ReplacedCrdtRow && ((int)mode & HandedOver) != 0
+            ? (LatticeMergeMode)((int)mode & ~HandedOver)
+            : null;
+
     /// <summary>
     /// Returns the recorded per-key <see cref="LatticeMergeMode"/> for
     /// <paramref name="key"/>, or <see langword="null"/> when the key is a plain
@@ -540,7 +578,7 @@ internal sealed partial class LeafEntryCache
     {
         ArgumentNullException.ThrowIfNull(key);
         HydrateForKey(key, pin: false);
-        if (_mergeModes is not null && _mergeModes.TryGetValue(key, out var mode))
+        if (_mergeModes is not null && _mergeModes.TryGetValue(key, out var mode) && IsRecorded(mode))
         {
             return mode;
         }
