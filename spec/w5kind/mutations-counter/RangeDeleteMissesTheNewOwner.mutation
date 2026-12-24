@@ -1,0 +1,13 @@
+# Pairs with DeletedStaysDeleted. This is #6962 and #6963.
+MODULE: RangeDeleteMissesTheNewOwner
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a range delete ends without a visit to the shard that has become the owner
+PERTURBS: EndRange
+BOUNDS: Ranges = 1, MaxCopies = 1, MaxOpens = 0
+
+--- FIND
+IF owner \in @.seen THEN
+--- REPLACE
+IF TRUE THEN
+--- END
