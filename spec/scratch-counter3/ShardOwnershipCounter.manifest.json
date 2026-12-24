@@ -1,0 +1,26 @@
+{
+  "mutations": "mutations-counter",
+  "refinement": "RefinementCounter.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 7,
+    "properties": 0,
+    "actions": 17,
+    "mutations": 1,
+    "behaviourRows": 22,
+    "distinctStates": 1
+  },
+  "variants": {
+    "OverlapRange": {
+      "distinctStates": 1
+    },
+    "WayBackRange": {
+      "distinctStates": 1
+    },
+    "ThreeCopies": {
+      "distinctStates": 1
+    }
+  }
+}
