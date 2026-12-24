@@ -1459,13 +1459,19 @@ internal sealed partial class BPlusLeafGrain
             NoteDeleteNamed(mutation.Key, mutation.BuildsOnDelete);
             // Capture the prior row's expiry before the merge so the expiry
             // can be re-forced to the running max afterwards (see below).
-            var priorExpiry = Cache.TryPeekRow(mutation.Key, out var priorRow, out _)
+            var priorExpiry = Cache.TryGetRow(mutation.Key, out var priorRow)
                 ? priorRow.ExpiresAtTicks
                 : 0L;
+            // Two changes logged at the same time can stand in the log in the other order (issue
+            // #7036). The older one is new to the row all the same, and must not lose to it.
+            var foldedStamp = priorRow is { IsTombstone: false, Value: { } priorBytes }
+                && priorRow.Timestamp >= mutation.Timestamp && !foldedBytes.AsSpan().SequenceEqual(priorBytes)
+                    ? priorRow.Timestamp with { Counter = priorRow.Timestamp.Counter + 1 }
+                    : mutation.Timestamp;
             var folded = new LwwValue<byte[]>
             {
                 Value = foldedBytes,
-                Timestamp = mutation.Timestamp,
+                Timestamp = foldedStamp,
                 IsTombstone = false,
                 ExpiresAtTicks = mutation.ExpiresAtTicks,
                 OriginClusterId = RowOrigin(mutation.OriginClusterId),
@@ -1487,7 +1493,7 @@ internal sealed partial class BPlusLeafGrain
             // after MergeIntoProjection because its StoreRow write evicts any
             // prior recorded mode.
             Cache.SetMergeMode(mutation.Key, mutation.Mode);
-            AdvanceProjectionClock(mutation.Timestamp);
+            AdvanceProjectionClock(foldedStamp);
             return;
         }
 

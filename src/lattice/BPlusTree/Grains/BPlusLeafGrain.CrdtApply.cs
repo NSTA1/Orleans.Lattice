@@ -481,12 +481,19 @@ internal sealed partial class BPlusLeafGrain
             // evicts any prior typed shadow for the key, so we re-store the
             // freshly merged typed instance immediately afterwards to keep
             // the shadow consistent with the row.
+            if (batch is null && TakeWhatLandedMeanwhile(
+                key, shape, ref existing, ref existingDeferred, ref hasExistingRow, ref typedState, ref postMergeEntry))
+            {
+                shape.MergeDelta(typedState, typedDelta);
+                postMergeEntry = postMergeEntry with { Value = shape.SerializeState(typedState) };
+            }
+
             StoreEntry(key, postMergeEntry);
 
             // StoreEntry LWW-merges by HLC, and the stamp above is always newer than
             // the row's, so the merged row is this one with its resolved expiry. This
             // only guards that the max-absolute-ticks join stays intact.
-            ForceEntryExpiry(key, resolvedExpiry);
+            ForceEntryExpiry(key, postMergeEntry.ExpiresAtTicks);
             Cache.StoreTyped(key, typedState);
         }
         else
@@ -537,37 +544,34 @@ internal sealed partial class BPlusLeafGrain
                 return await ForwardAppendedCrdtDeltaAsync(movedTo, key, mode, deltaBytes, expiresAtTicks, routing, crdtRecord, crdtOffset);
             }
 
-            // A division that is moving this key may have taken the row while the append
-            // was awaited. The state read above is still complete and is stored again
-            // below, for the division's last sweep to carry over, but the row's digest
-            // contribution has already been folded out.
-            var rowStillHere = hasExistingRow && Cache.TryPeekRow(key, out _, out _);
+            if (batch is null)
+            {
+                TakeWhatLandedMeanwhile(
+                    key, shape, ref existing, ref existingDeferred, ref hasExistingRow, ref typedState, ref postMergeEntry);
+            }
 
             var buffer = _crdtSerializeBuffer ??= new System.Buffers.ArrayBufferWriter<byte>();
             var serializeInto = shape.SerializeStateInto!;
 
             if (_maintainProjectionDigest)
             {
-                // Fold the prior contribution out before mutating the shadow:
-                // the pre-merge serialised bytes are exactly what the previous
-                // apply folded in for this key.
+                // Fold out what the row holds now, before the change is added to the shadow.
+                // A division that is moving this key may have taken the row while the change
+                // was being logged; its contribution is then out already, and the state read
+                // before is stored again for the division's last sweep to carry over.
                 EnsureProjectionHashInitialized();
                 Span<byte> oldContribution = stackalloc byte[ProjectionHashSize];
-                var hasOld = false;
-                if (rowStillHere)
+                var hasOld = Cache.TryPeekRow(key, out var replaced, out var replacedDeferred);
+                if (hasOld && replacedDeferred)
                 {
-                    if (!existingDeferred && existing.Value is { Length: > 0 })
-                    {
-                        ComputeEntryContribution(key, in existing, existing.Value, hasValue: true, oldContribution);
-                    }
-                    else
-                    {
-                        // typedState is still pre-merge here; re-stream it.
-                        buffer.ResetWrittenCount();
-                        serializeInto(typedState, buffer);
-                        ComputeEntryContribution(key, in existing, buffer.WrittenSpan, hasValue: true, oldContribution);
-                    }
-                    hasOld = true;
+                    // The shadow is the row's content; stream it.
+                    buffer.ResetWrittenCount();
+                    serializeInto(typedState, buffer);
+                    ComputeEntryContribution(key, in replaced, buffer.WrittenSpan, hasValue: true, oldContribution);
+                }
+                else if (hasOld)
+                {
+                    ComputeEntryContribution(key, in replaced, oldContribution);
                 }
 
                 shape.MergeDelta(typedState, typedDelta);
@@ -668,7 +672,7 @@ internal sealed partial class BPlusLeafGrain
             await PublishDigestUpwardAfterWriteAsync(splitResult);
         }
 
-        return new CrdtApplyResult { Version = stamp, Split = splitResult };
+        return new CrdtApplyResult { Version = postMergeEntry.Timestamp, Split = splitResult };
     }
 
     /// <summary>
@@ -949,6 +953,42 @@ internal sealed partial class BPlusLeafGrain
 
         await PublishDigestUpwardAfterWriteAsync(splitResult);
         return (splitResult, deferred);
+    }
+
+    /// <summary>
+    /// Another change of the key may have landed while this one was being logged (issue #7036). Two
+    /// that overlap share one state only if it was in memory before, so this one is added to what
+    /// the row holds now. Call once it is logged, with no await before it is stored.
+    /// </summary>
+    /// <returns>Whether the row had changed.</returns>
+    private bool TakeWhatLandedMeanwhile(
+        string key, CrdtShape shape, ref LwwValue<byte[]> existing, ref bool existingDeferred, ref bool hasExistingRow,
+        ref object typedState, ref LwwValue<byte[]> change)
+    {
+        // Without a live row the key was deleted or a division took it: the state read before stands.
+        if (!Cache.TryPeekRow(key, out var row, out var deferred) || row.IsTombstone
+            || !(deferred || row.Value is { Length: > 0 })
+            || (hasExistingRow && row.Timestamp == existing.Timestamp))
+            return false;
+
+        if (!Cache.TryGetTyped<object>(key, out var current))
+        {
+            Cache.TryGetRow(key, out row);
+            deferred = false;
+            current = shape.DeserializeState(StripStateForFold(row.Value!));
+        }
+
+        (existing, existingDeferred, hasExistingRow, typedState) = (row, deferred, true, current);
+        var stamp = change.Timestamp;
+        if (row.Timestamp >= stamp)
+        {
+            // A cache that holds the row asks for newer ones only.
+            stamp = state.State.Clock = HybridLogicalClock.Tick(HybridLogicalClock.Merge(state.State.Clock, row.Timestamp));
+            PublishVersionAdvance(stamp);
+        }
+
+        change = change with { Timestamp = stamp, ExpiresAtTicks = Math.Max(change.ExpiresAtTicks, row.ExpiresAtTicks) };
+        return true;
     }
 
     /// <summary>

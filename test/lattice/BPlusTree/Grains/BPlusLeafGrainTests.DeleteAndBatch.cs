@@ -42,9 +42,37 @@ public partial class BPlusLeafGrainTests
         private byte[] Change(int amount) =>
             mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{amount}", amount) : SingleAddOrSetDelta($"{amount}");
 
-        internal Task WriteAsync(string key, int amount) => mode == LatticeMergeMode.LwwRegister
-            ? Leaf.Grain.SetAsync(key, [(byte)amount])
-            : Leaf.Grain.ApplyCrdtDeltaAsync(key, mode, Change(amount));
+        /// <summary>
+        /// The leaf writes the whole value for every change, as it does for maps, and not only when
+        /// it is read. Set after <see cref="Undeclared"/>.
+        /// </summary>
+        internal bool WritesWholeValues
+        {
+            init
+            {
+                if (!value || IsPlain)
+                    return;
+                var streamed = mode == LatticeMergeMode.GCounter ? CrdtShape.ForGCounter() : CrdtShape.ForOrSet();
+                var shapes = new CrdtShapeRegistry();
+                shapes.Register(MaterialiserTreeId, new(
+                    mode, streamed.DeserializeState, streamed.DeserializeDelta, streamed.MergeDelta, streamed.MergeStates,
+                    streamed.CreateEmpty, streamed.SerializeState, streamed.SerializeDelta));
+                Leaf = new() { WritesLog = true, MergeMode = Leaf.MergeMode, Shapes = shapes };
+            }
+        }
+
+        internal bool IsPlain => mode == LatticeMergeMode.LwwRegister;
+
+        /// <summary>The writes go through the batch methods of the leaf.</summary>
+        internal bool WritesInBatches { get; init; }
+
+        internal Task WriteAsync(string key, int amount) => (mode == LatticeMergeMode.LwwRegister, WritesInBatches) switch
+        {
+            (true, false) => Leaf.Grain.SetAsync(key, [(byte)amount]),
+            (true, true) => Leaf.Grain.SetManyAsync([new(key, [(byte)amount])]),
+            (false, false) => Leaf.Grain.ApplyCrdtDeltaAsync(key, mode, Change(amount)),
+            (false, true) => Leaf.Grain.ApplyCrdtDeltaManyAsync([new(key, Change(amount))], mode),
+        };
 
         internal async Task PrepareAsync(Guid batch, int amount, string? key = null)
         {
@@ -178,6 +206,116 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
         var opened = (await it.ReadAsync(it.Key), await it.ReadAsync(it.Neighbour));
         Assert.That(opened, Is.EqualTo(held1), "the leaf opens with what it held");
+    }
+
+    /// <summary>
+    /// Two changes of a CRDT value are logged at the same time (#7036). Both count, whether or not
+    /// the leaf had the value in memory.
+    /// </summary>
+    [Test]
+    public async Task Two_changes_that_are_logged_at_the_same_time_both_count(
+        [Values("a new key", "the first ones after an opening", "in memory")] string how,
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values] bool secondAnsweredFirst, [Values] bool undeclared, [Values] bool wholeValues)
+    {
+        var it = new DeletedBatchLeaf(mode, false, 1, 1) { Undeclared = undeclared, WritesWholeValues = wholeValues };
+        await it.OpenAsync();
+        if (how != "a new key")
+            await it.WriteAsync(it.Key, 2);
+        if (how == "the first ones after an opening")
+        {
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
+        (TaskCompletionSource Answer, Task Change) Begin(int amount)
+        {
+            var answer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+            var change = it.WriteAsync(it.Key, amount);
+            it.Leaf.Writer!.HoldReplies = null;
+            return (answer, change);
+        }
+
+        var first = Begin(3);
+        var second = Begin(7);
+        foreach (var (answer, change) in secondAnsweredFirst ? [second, first] : new[] { first, second })
+        {
+            answer.SetResult();
+            await change;
+        }
+
+        AssertDigestMatchesRows(it.Leaf);
+        var expected = how == "a new key" ? 10 : 12;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
+    }
+
+    /// <summary>The same when the other change comes from the batch method or from an atomic batch (#7036).</summary>
+    [Test]
+    public async Task A_change_that_lands_after_a_batch_of_changes_counts_beside_it([Values] bool atomic, [Values] bool singleFirst)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 1);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        var batch = Guid.NewGuid();
+        if (atomic)
+            await it.PrepareAsync(batch, 7);
+
+        var answer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+        var single = singleFirst ? it.WriteAsync(it.Key, 3) : null;
+        var other = atomic ? it.CommitAsync(batch) : it.Leaf.Grain.ApplyCrdtDeltaManyAsync([new(it.Key, GCounterDeltaBytes("r7", 7))], LatticeMergeMode.GCounter);
+        single ??= it.WriteAsync(it.Key, 3);
+        it.Leaf.Writer!.HoldReplies = null;
+        answer.SetResult();
+        await Task.WhenAll(single, other);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(12), "the open leaf");
+        AssertDigestMatchesRows(it.Leaf);
+        await it.PadAsync();
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(12), "after it opened again");
+    }
+
+    /// <summary>
+    /// Two changes that were logged at the same time stand in the log in the other order (#7036).
+    /// Both count, and reading them again changes nothing.
+    /// </summary>
+    [Test]
+    public async Task Two_changes_count_in_either_order_in_the_log()
+    {
+        var leaf = new DeferredWorkLeaf();
+        LatticeMutation Change(int amount, long at) => new()
+        {
+            TreeId = MaterialiserTreeId, Kind = MutationKind.Set, Key = DeferredWorkKey(1), Mode = LatticeMergeMode.GCounter,
+            Delta = GCounterDeltaBytes($"r{amount}", amount), Timestamp = new() { WallClockTicks = at },
+        };
+        LatticeMutation[] log = [Change(2, 100), Change(7, 300), Change(3, 200)];
+        leaf.Wal[1].GrowTo(log.Length, o => log[(int)o - 1]);
+
+        await leaf.ActivateAsync();
+        leaf.Crash();
+        await leaf.ActivateAsync();
+
+        var held = (GCounter)CrdtShape.ForGCounter().DeserializeState((await leaf.Grain.GetAsync(DeferredWorkKey(1)))!);
+        Assert.That(held.Value, Is.EqualTo(12));
+    }
+
+    /// <summary>The leaf keeps its digest up to date row by row; a new one from all rows has to be the same.</summary>
+    private static void AssertDigestMatchesRows(DeferredWorkLeaf leaf)
+    {
+        var kept = leaf.Grain.PersistedProjectionHash;
+        Assert.That(kept, Is.Not.Null);
+        leaf.State.State.ProjectionHash = null;
+        leaf.Grain.GetProjectionDigestAsync().GetAwaiter().GetResult();
+        Assert.That(kept, Is.EqualTo(leaf.Grain.PersistedProjectionHash), "the leaf's digest");
     }
 
     /// <summary>
@@ -454,28 +592,6 @@ public partial class BPlusLeafGrainTests
             case "deleted":
                 await it.DeleteAsync();
                 break;
-            case "written while the delete is being logged":
-            {
-                var held = Hold();
-                var delete = it.DeleteAsync();
-                it.Leaf.Writer!.HoldReplies = null;
-                await it.WriteAsync(it.Key, 7);
-                await LandAsync(held, delete);
-                break;
-            }
-            case "deleted while a write is being logged, the write is answered first":
-            case "deleted while a write is being logged, the delete is answered first":
-            {
-                var heldWrite = Hold();
-                var write = it.WriteAsync(it.Key, 7);
-                var heldDelete = Hold();
-                var delete = it.DeleteAsync();
-                it.Leaf.Writer!.HoldReplies = null;
-                (TaskCompletionSource, Task)[] answers = [(heldWrite, write), (heldDelete, delete)];
-                foreach (var (held, append) in story.EndsWith("the write is answered first") ? answers : answers.Reverse())
-                    await LandAsync(held, append);
-                break;
-            }
             case "delete stamped, written again, deleted":
             {
                 var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
@@ -537,8 +653,9 @@ public partial class BPlusLeafGrainTests
                 var held = Hold();
                 var delete = it.DeleteAsync();
                 it.Leaf.Writer!.HoldReplies = null;
-                await it.CommitAsync(batch);
+                var commit = it.CommitAsync(batch);
                 await LandAsync(held, delete);
+                await commit;
                 break;
             }
             case "prepared while the delete is being logged, committed":

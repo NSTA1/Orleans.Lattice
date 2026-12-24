@@ -244,15 +244,23 @@ internal sealed class SnapshotProjectionFolder(
     /// folded state back out of <see cref="_entries"/> and the caller applies
     /// records in WAL offset order.
     /// </summary>
-    private LwwValue<byte[]> BuildFoldedCrdtSet(in LatticeMutation mutation) => new()
+    private LwwValue<byte[]> BuildFoldedCrdtSet(in LatticeMutation mutation)
     {
-        Value = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta!, mutation.Mode),
-        Timestamp = mutation.Timestamp,
-        IsTombstone = false,
-        ExpiresAtTicks = mutation.ExpiresAtTicks,
-        OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin),
-        VectorClock = mutation.VectorClock,
-    };
+        var folded = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta!, mutation.Mode);
+        return new()
+        {
+            Value = folded,
+            // As on the live leaf (issue #7036): an older change that is new to the row counts.
+            Timestamp = _entries.TryGetValue(mutation.Key, out var row) && row is { IsTombstone: false, Value: { } bytes }
+                && row.Timestamp >= mutation.Timestamp && !folded.AsSpan().SequenceEqual(bytes)
+                    ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
+                    : mutation.Timestamp,
+            IsTombstone = false,
+            ExpiresAtTicks = mutation.ExpiresAtTicks,
+            OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin),
+            VectorClock = mutation.VectorClock,
+        };
+    }
 
     private void MergeIntoEntries(string key, LwwValue<byte[]> incoming)
     {

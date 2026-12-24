@@ -79,6 +79,9 @@ public partial class BPlusLeafGrainTests
         internal DeferredWorkWriter? Writer { get; private set; }
         internal LatticeMergeMode? MergeMode { get; init; }
 
+        /// <summary>When set, how the leaf handles CRDT values.</summary>
+        internal CrdtShapeRegistry? Shapes { get; init; }
+
         /// <summary>When set, takes every timer the leaf arms; without it the leaf cannot arm any.</summary>
         internal ConcurrentBag<SplitCompletionTimer>? Timers { get; init; }
         internal IShardRootGrain ShardRoot { get; } = Substitute.For<IShardRootGrain>();
@@ -210,6 +213,8 @@ public partial class BPlusLeafGrainTests
             Cuts?.Register(services);
             if (WritesLog)
                 services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister));
+            if (Shapes is not null)
+                services.AddSingleton(Shapes);
             if (MergeMode is { } mode)
                 services.AddSingleton<ILatticeMergeModeResolver>(new FixedMergeModeResolver(mode));
             if (Timers is { } timers)
