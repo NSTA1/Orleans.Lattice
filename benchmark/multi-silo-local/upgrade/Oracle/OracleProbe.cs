@@ -119,9 +119,17 @@ internal sealed class OracleProbe : IAsyncDisposable
         for (var next = await _grains.GetGrain<IShardRootGrain>(shard).GetLeftmostLeafIdAsync().ConfigureAwait(false); next is { } id;)
         {
             var leaf = _grains.GetGrain<IBPlusLeafGrain>(id);
-            if (id != except && await leaf.GetRawEntryAsync(key).ConfigureAwait(false) is { } row)
+            if (id != except)
             {
-                found.Add($"{id} {Row(key, row)}");
+                // Asked for a key it does not own, a leaf answers with its neighbour's row, so its own rows are listed.
+                var range = (await leaf.GetKeyRangeAndNextSiblingAsync().ConfigureAwait(false)).KeyRange;
+                var row = OracleChecks.IsInRange(range, key)
+                    ? await leaf.GetRawEntryAsync(key).ConfigureAwait(false)
+                    : (await leaf.GetLiveRawEntriesAndNextSiblingAsync().ConfigureAwait(false)).Entries.Where(e => e.Key == key).Select(static e => (LwwEntry?)e).FirstOrDefault();
+                if (row is { } own)
+                {
+                    found.Add($"{id} range=[{range.LowKeyInclusive},{range.HighKeyExclusive}) {Row(key, own)}");
+                }
             }
 
             next = await leaf.GetNextSiblingAsync().ConfigureAwait(false);

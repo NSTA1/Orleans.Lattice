@@ -94,6 +94,8 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
     {
         var passed = await FirstLookAsync(groups).ConfigureAwait(false);
         passed &= await VerifyAsync("", groups).ConfigureAwait(false);
+        passed &= await UndecidedAsync(groups).ConfigureAwait(false);
+        await RowsOutsideAsync().ConfigureAwait(false);
         passed &= await DigestsAsync().ConfigureAwait(false);
         passed &= await OrphansAsync().ConfigureAwait(false);
         for (var number = 1; number <= restarts; number++)
@@ -169,7 +171,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
     {
         var first = await CompareAsync(name, trees.First, trees.FirstModel).ConfigureAwait(false);
         var second = await CompareAsync(name, trees.Second, trees.SecondModel).ConfigureAwait(false);
-        var torn = groups
+        var torn = groups.Where(g => !IsUndecided(g))
             .Select(g => (Group: g, Versions: g.InFirst.Select(k => first.Content.GetValueOrDefault(k)).Concat(g.InSecond.Select(k => second.Content.GetValueOrDefault(k))).Distinct().Order().ToArray()))
             .Where(static g => g.Versions.Length > 1)
             .Select(static g => $"{g.Group.InFirst[0]}: versions {string.Join(',', g.Versions)}")
@@ -205,7 +207,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
         {
             alone[key] = OracleModel.VersionOf(key, await RetryAsync(() => lattice.GetAsync(key)).ConfigureAwait(false));
         }).ConfigureAwait(false);
-        var apart = alone.Where(entry => entry.Value != read.GetValueOrDefault(entry.Key)).OrderBy(static entry => entry.Key, StringComparer.Ordinal)
+        var apart = alone.Where(entry => !IsUndecided(model, entry.Key) && entry.Value != read.GetValueOrDefault(entry.Key)).OrderBy(static entry => entry.Key, StringComparer.Ordinal)
             .Select(entry => $"{entry.Key}: version {entry.Value} alone and {read.GetValueOrDefault(entry.Key)} in a batch; {model.History(entry.Key)}").ToList();
 
         // Nothing writes any more, so nothing may change from one comparison to the next.
@@ -225,15 +227,131 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
         return (passed, scanned);
     }
 
-    /// <summary>Each shard's served digest against a fold over its leaves.</summary>
+    /// <summary>
+    /// A write that never got an answer may still arrive after the load has stopped. Until
+    /// <see cref="UndecidedAsync"/> has seen it settle, its keys are not compared with each other.
+    /// </summary>
+    private bool _settled;
+
+    private bool IsUndecided(OracleModel model, string key) => !_settled && model.History(key).EndsWith("Exception", StringComparison.Ordinal);
+
+    private bool IsUndecided((string[] InFirst, string[] InSecond) group) =>
+        group.InFirst.Any(key => IsUndecided(trees.FirstModel, key)) || group.InSecond.Any(key => IsUndecided(trees.SecondModel, key));
+
+    /// <summary>
+    /// Waits up to five minutes, without a rebuild, until every batch that never got an answer is there
+    /// as a whole or not at all, read one by one and in a batch.
+    /// </summary>
+    private async Task<bool> UndecidedAsync(IEnumerable<(string[] InFirst, string[] InSecond)> groups)
+    {
+        var all = groups.Where(IsUndecided).ToList();
+        var open = all.ToDictionary(static g => g, static _ => "not read");
+        for (var until = DateTime.UtcNow.AddMinutes(5); open.Count > 0;)
+        {
+            foreach (var group in open.Keys.ToList())
+            {
+                var first = await ReadBothWaysAsync(trees.First, group.InFirst).ConfigureAwait(false);
+                var second = await ReadBothWaysAsync(trees.Second, group.InSecond).ConfigureAwait(false);
+                var versions = first.Concat(second).Select(static read => read.Version).Distinct().Order().ToList();
+                if (versions.Count > 1)
+                {
+                    open[group] = $"versions {string.Join(',', versions)}; {trees.FirstModel.History(group.InFirst[0])}";
+                    continue;
+                }
+
+                open.Remove(group);
+                foreach (var (tree, key, version) in first.Concat(second))
+                {
+                    if (_lastContents.TryGetValue(tree, out var last))
+                    {
+                        last[key] = version;
+                    }
+                }
+            }
+
+            if (open.Count == 0 || DateTime.UtcNow > until)
+            {
+                break;
+            }
+
+            await Task.Delay(5000).ConfigureAwait(false);
+        }
+
+        _settled = true;
+        return Report("undecided-batches", [.. open.Select(static entry => $"{entry.Key.InFirst[0]}: {entry.Value}")], $"batches={all.Count}");
+    }
+
+    private async Task<List<(string Tree, string Key, int Version)>> ReadBothWaysAsync(string tree, string[] keys)
+    {
+        var lattice = grains.GetGrain<ILattice>(tree);
+        var read = new List<(string, string, int)>();
+        if (keys.Length == 0)
+        {
+            return read;
+        }
+
+        var batch = await RetryAsync(() => lattice.GetManyAsync([.. keys])).ConfigureAwait(false);
+        foreach (var key in keys)
+        {
+            read.Add((tree, key, OracleModel.VersionOf(key, batch.GetValueOrDefault(key))));
+            read.Add((tree, key, OracleModel.VersionOf(key, await RetryAsync(() => lattice.GetAsync(key)).ConfigureAwait(false))));
+        }
+
+        return read;
+    }
+
+    internal static bool IsInRange(LeafKeyRange range, string key) =>
+        (range.LowKeyInclusive is null || string.CompareOrdinal(key, range.LowKeyInclusive) >= 0)
+        && (range.HighKeyExclusive is null || string.CompareOrdinal(key, range.HighKeyExclusive) < 0);
+
+    /// <summary>
+    /// Names the leaves that hold live rows outside their own range. Reads never show such a row, but a
+    /// resize copies it, and with it a value that was deleted since. Printed only, because whether it did harm is
+    /// what the comparison of the contents shows.
+    /// </summary>
+    private async Task RowsOutsideAsync()
+    {
+        foreach (var tree in new[] { trees.First, trees.Second })
+        {
+            var routing = await RoutingAsync(tree).ConfigureAwait(false);
+            int leaves = 0, rows = 0;
+            foreach (var shard in routing.Map.GetPhysicalShardIndices())
+            {
+                for (var next = await RetryAsync(() => grains.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shard}").GetLeftmostLeafIdAsync()).ConfigureAwait(false); next is { } id;)
+                {
+                    var leaf = grains.GetGrain<IBPlusLeafGrain>(id);
+                    var link = await RetryAsync(() => leaf.GetKeyRangeAndNextSiblingAsync()).ConfigureAwait(false);
+                    var outside = (await RetryAsync(() => leaf.GetLiveRawEntriesAndNextSiblingAsync()).ConfigureAwait(false)).Entries
+                        .Select(static entry => entry.Key).Where(key => !IsInRange(link.KeyRange, key)).Order(StringComparer.Ordinal).ToList();
+                    leaves++;
+                    rows += outside.Count;
+                    if (outside.Count > 0)
+                    {
+                        Console.WriteLine($"[oracle]   {routing.PhysicalTreeId}/{shard} {id} range=[{link.KeyRange.LowKeyInclusive},{link.KeyRange.HighKeyExclusive}) holds {outside.Count} rows outside, {outside[0]} to {outside[^1]}");
+                    }
+
+                    next = link.NextSibling;
+                }
+            }
+
+            Console.WriteLine($"[oracle] rows-outside-their-leaf tree={tree} leaves={leaves} rows={rows}");
+        }
+    }
+
+    /// <summary>
+    /// Each shard's served digest against a fold over its leaves. A shard that differs is named with its
+    /// counters that were increased after a delete: v10.6.0 leaves its hash wrong for those (#7036).
+    /// </summary>
     private async Task<bool> DigestsAsync()
     {
         var wrong = new List<string>();
-        foreach (var tree in new[] { trees.First, trees.Second })
+        foreach (var (tree, model) in new[] { (trees.First, trees.FirstModel), (trees.Second, trees.SecondModel) })
         {
             var routing = await RoutingAsync(tree).ConfigureAwait(false);
             foreach (var shard in routing.Map.GetPhysicalShardIndices())
             {
+                var counts = "";
+
                 // The two reads are not one, and a background checkpoint between them changes a leaf's hash.
                 var matches = false;
                 for (var attempt = 0; attempt < 20 && !matches; attempt++)
@@ -242,7 +360,8 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
                     {
                         var served = await grains.GetGrain<ILattice>(tree).GetLeafProjectionDigestAsync(shard).ConfigureAwait(false);
                         var folded = await FoldAsync($"{routing.PhysicalTreeId}/{shard}").ConfigureAwait(false);
-                        return served.Hash.AsSpan().SequenceEqual(folded);
+                        counts = $"rows {served.EntryCount} served and {folded.Entries} in the leaves, position {served.CheckpointOffset} and {folded.Checkpoint}";
+                        return served.Hash.AsSpan().SequenceEqual(folded.Hash);
                     }).ConfigureAwait(false);
                     if (!matches)
                     {
@@ -252,7 +371,9 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
 
                 if (!matches)
                 {
-                    wrong.Add($"{routing.PhysicalTreeId}/{shard}");
+                    var again = model.Keys.Where(key => OracleModel.IsCounter(key) && routing.Map.Resolve(key) == shard && IsIncreasedAfterADelete(model.History(key)))
+                        .Order(StringComparer.Ordinal).ToList();
+                    wrong.Add($"{routing.PhysicalTreeId}/{shard}: {counts}; counters increased after a delete: {(again.Count > 0 ? string.Join(' ', again) : "none")}");
                 }
             }
         }
@@ -260,7 +381,13 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
         return Report("digests", wrong, "");
     }
 
-    private async Task<byte[]> FoldAsync(string shardKey)
+    private static bool IsIncreasedAfterADelete(string history)
+    {
+        var delete = history.IndexOf("delete", StringComparison.Ordinal);
+        return delete >= 0 && (history.IndexOf("by count-add", delete, StringComparison.Ordinal) >= 0 || history.Contains("at the same time", StringComparison.Ordinal));
+    }
+
+    private async Task<(byte[] Hash, long Entries, long Checkpoint)> FoldAsync(string shardKey)
     {
         var hash = new byte[16];
         long entries = 0, checkpoint = 0;
@@ -285,7 +412,7 @@ internal sealed class OracleChecks(IGrainFactory grains, OracleTrees trees, stri
         hasher.Append(number);
         BinaryPrimitives.WriteInt64LittleEndian(number, checkpoint);
         hasher.Append(number);
-        return hasher.GetHashAndReset();
+        return (hasher.GetHashAndReset(), entries, checkpoint);
     }
 
     private async Task<bool> OrphansAsync()
