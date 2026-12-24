@@ -5408,6 +5408,8 @@ internal sealed partial class BPlusLeafGrain(
             // The other shard still holds what this one has deleted since.
             if (joinedAs is not null && !under.IsTombstone && IsBelowDeleteUnder(key, incoming.Timestamp))
                 continue;
+            if (isCrossShardMigration && joinedAs is not null && under.Timestamp == default)
+                NoteWhatWasPassedOver(key, incoming.Timestamp);
             if (joinCrdt
                 && Cache.TryGetRow(key, out var existing)
                 && TryJoinMigratedCrdtRow(key, existing, incoming, out var joined, out var joinedMode))

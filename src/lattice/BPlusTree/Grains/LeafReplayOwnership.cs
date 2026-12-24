@@ -33,6 +33,9 @@ internal readonly struct LeafReplayOwnership
     private readonly string? _highKeyExclusive;
     private readonly ShardMap? _shardMap;
 
+    /// <summary>The map the judge resolves the shard axis by, or <see langword="null"/> for the stamped-index fallback.</summary>
+    public ShardMap? Map => _shardMap;
+
     private LeafReplayOwnership(int? shardIndex, string? lowKeyInclusive, string? highKeyExclusive, ShardMap? shardMap)
     {
         _shardIndex = shardIndex;

@@ -20,6 +20,13 @@ public partial class BPlusLeafGrainTests
         {
             init => Leaf = value ? new() { WritesLog = true } : Leaf;
         }
+
+        /// <summary>How many unfinished records the leaf may keep in its row. Set after <see cref="Undeclared"/>.</summary>
+        internal int Cap
+        {
+            init => Leaf = new() { WritesLog = true, MergeMode = Leaf.MergeMode, Cap = value };
+        }
+
         private readonly HashSet<Guid> _committed = [];
 
         /// <summary>The key both touch, in partition 1.</summary>

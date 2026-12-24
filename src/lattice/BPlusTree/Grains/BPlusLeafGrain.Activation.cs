@@ -5916,6 +5916,7 @@ internal sealed partial class BPlusLeafGrain
         // its first touch after a seed - queued twice and made a registry call
         // for a value it never used.
         LeafReplayOwnership? replayOwnership = null;
+        var judgedFrom = HybridLogicalClock.Tick(state.State.Clock);
 
         var anyAdvanced = false;
         // Pass 1: per-partition tail replay, deferring every saga
@@ -6320,6 +6321,7 @@ internal sealed partial class BPlusLeafGrain
                 anyAdvanced = true;
             if (maxScanned > perPartitionMaxScanned[partition])
                 perPartitionMaxScanned[partition] = maxScanned;
+            NotePass(partition, partitionCount, maxScanned, replayOwnership?.Map, judgedFrom);
             census?.AddRead(maxScanned - checkpoint);
 
             // Issue #6979. Inside the sweep, so that the partition absorbed last still finds
@@ -6333,6 +6335,7 @@ internal sealed partial class BPlusLeafGrain
                     replayOwnership ??= LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
                     await ReplaySettledAboveGapAsync(
                         treeId, partition, perPartitionMaxScanned[partition] + 1, replayCut, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken);
+                    NotePass(partition, partitionCount, replayCut.HighestStored.Value, replayOwnership.Value.Map, judgedFrom);
                 }
             }
 
