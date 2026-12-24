@@ -1,0 +1,12 @@
+# Pairs with ParentLeadsToTheOwner.
+MODULE: NewLeafGetsNoEntry
+TARGET: ParentLeadsToTheOwner
+CLASS: Invariant
+SUMMARY: the leaf notes that the parent knows its new leaf, and it does not
+PERTURBS: Link
+
+--- FIND
+       IN  parent' = SubSeq(parent, 1, n) \o <<e>> \o SubSeq(parent, n + 1, Len(parent))
+--- REPLACE
+       IN  parent' = parent \* MUTATION
+--- END

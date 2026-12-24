@@ -1,0 +1,12 @@
+# Pairs with TypeOK. It shows that the snapshot is checked against its domain.
+MODULE: SnapshotLosesTheOwnRow
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a snapshot stores a version that no key has
+PERTURBS: Snapshot
+
+--- FIND
+    /\ snap' = rows[Leaf]
+--- REPLACE
+    /\ snap' = [rows[Leaf] EXCEPT ![1] = 3] \* MUTATION
+--- END

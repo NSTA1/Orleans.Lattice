@@ -1,0 +1,14 @@
+# Pairs with ParentLeadsToTheOwner. The other shape of the same fault: the leaf then claims keys again that it has given away.
+MODULE: SecondKeyAboveTheFirst
+TARGET: ParentLeadsToTheOwner
+CLASS: Invariant
+SUMMARY: a second call without the gate chooses a key above the one of the division under way
+PERTURBS: Choose
+
+--- FIND
+    /\ GateIsFree
+    /\ s \in Mine \ {1}
+--- REPLACE
+    /\ GateIsFree \/ s > Head(chosen) \* MUTATION
+    /\ s \in Mine \ {1}
+--- END
