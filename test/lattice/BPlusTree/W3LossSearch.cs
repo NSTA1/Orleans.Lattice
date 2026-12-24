@@ -63,7 +63,7 @@ public sealed class W3LossSearch
                 Partitions = Of(1, 2, 4, 8);
                 Leaves = Of(12, 24, 64, 4096);
                 Shards = 2;
-                Reshard = Of(0, 1, 2);
+                Reshard = Splits ? Of(1, 2) : Of(0, 1, 2);
             }
             var off = (Environment.GetEnvironmentVariable("W3_OFF") ?? "").Split(',');
             if (off.Contains("retention")) Retention = TimeSpan.FromSeconds(60);
@@ -91,6 +91,8 @@ public sealed class W3LossSearch
     private static Plan s_plan = null!;
     private static SlowStorage s_storage = null!;
     private static volatile bool s_disturb;
+    /// <summary>Per tree, how many splits have made their copy.</summary>
+    private static readonly ConcurrentDictionary<string, int> s_switches = new();
     private static Stopwatch s_clock = new();
     private static readonly ConcurrentQueue<(long At, string Leaf, Func<string[], string> Text)> s_notes = new();
     private static readonly ConcurrentDictionary<(string Tree, int Partition, long Offset), WalEntry> s_log = new();
@@ -363,7 +365,7 @@ public sealed class W3LossSearch
                     Tell($"reshard to {to}");
                     if (Plan.Splits)
                     {
-                        var groups = Enumerable.Range(0, 10).Select(g => Enumerable.Range(0, 8).Select(k => $"x{round}{g:D2}-{k}").ToArray()).ToList();
+                        var groups = Enumerable.Range(0, 30).Select(g => Enumerable.Range(0, 8).Select(k => $"x{round}{g:D2}-{k}").ToArray()).ToList();
                         var first = await TryAsync(() => _tree.SetManyAsync([.. groups.SelectMany(g => g).Select(k => KeyValuePair.Create(k, Bytes("first")))]));
                         if (first) trims.Add(Task.WhenAll(groups.Select(g => RewriteInsideSplitAsync(g))));
                         trims.Add(ReopenNewShardsAsync());
@@ -407,7 +409,16 @@ public sealed class W3LossSearch
 
         private async Task RewriteInsideSplitAsync(string[] keys)
         {
-            await Task.Delay(Next(6000));
+            // Most of them begin when a split has made its copy and is about to switch; the others at any time.
+            var seen = s_switches.GetValueOrDefault(id);
+            if (Next(4) == 0) await Task.Delay(Next(6000));
+            else
+            {
+                for (var end = clock.ElapsedMilliseconds + 12_000; clock.ElapsedMilliseconds < end && s_switches.GetValueOrDefault(id) < seen + 1 + Next(3); ) await Task.Delay(20);
+                await Task.Delay(Next(500));
+                W3Probe.Count("rewrite begun at a switch");
+            }
+
             var from = clock.ElapsedMilliseconds;
             var ok = await TryAsync(async () =>
             {
@@ -428,10 +439,12 @@ public sealed class W3LossSearch
         /// <summary>A split's new shard is not in the map yet, so every shard number is asked for its first leaf.</summary>
         private async Task ReopenNewShardsAsync()
         {
-            var end = clock.ElapsedMilliseconds + 7000;
-            while (clock.ElapsedMilliseconds < end)
+            var end = clock.ElapsedMilliseconds + 14_000;
+            await Task.WhenAll(Enumerable.Range(1, 5).Select(ReopenAsync));
+
+            async Task ReopenAsync(int shard)
             {
-                for (var shard = 1; shard < 8; shard++)
+                while (clock.ElapsedMilliseconds < end)
                 {
                     await TryAsync(async () =>
                     {
@@ -441,9 +454,8 @@ public sealed class W3LossSearch
                         await leaf.CountAsync();
                         W3Probe.Count("leaf of a receiving shard reopened");
                     });
+                    await Task.Delay(Next(80));
                 }
-
-                await Task.Delay(Next(150));
             }
         }
 
@@ -775,6 +787,31 @@ public sealed class W3LossSearch
         }
     }
 
+    /// <summary>A slow network between two shards: what one forwards to the other waits, and so does the switch of a split.</summary>
+    private sealed class SlowSplit : IOutgoingGrainCallFilter
+    {
+        public async Task Invoke(IOutgoingGrainCallContext context)
+        {
+            var wait = !s_disturb ? 0
+                : context.SourceContext?.GrainInstance is ShardRootGrain && context.InterfaceMethod.DeclaringType == typeof(IShardRootGrain) ? Random.Shared.Next(2) * Random.Shared.Next(1200)
+                : context.MethodName == nameof(IShardRootGrain.SealMovedSlotsAndEnterRejectAsync) ? 1000 + Random.Shared.Next(3000)
+                : 0;
+            if (wait > 0 && context.MethodName == nameof(IShardRootGrain.SealMovedSlotsAndEnterRejectAsync))
+            {
+                s_switches.AddOrUpdate(context.TargetId.Key.ToString()!.Split((char)47)[0], 1, (_, n) => n + 1);
+                W3Probe.Count("switch slowed");
+            }
+
+            if (wait > 0)
+            {
+                W3Probe.Count("call between shards slowed");
+                await Task.Delay(wait);
+            }
+
+            await context.Invoke();
+        }
+    }
+
     private sealed class SiloConfigurator : ISiloConfigurator
     {
         public void Configure(ISiloBuilder siloBuilder)
@@ -799,6 +836,7 @@ public sealed class W3LossSearch
             siloBuilder.Services.AddLogging(b => { b.AddProvider(new Notes()); b.SetMinimumLevel(LogLevel.Debug); });
             siloBuilder.Services.AddSingleton<ILatticeMergeModeResolver>(new CounterTrees());
             siloBuilder.AddIncomingGrainCallFilter<Delays>();
+            if (Plan.Splits) siloBuilder.AddOutgoingGrainCallFilter<SlowSplit>();
             siloBuilder.UseInMemoryReminderService();
         }
     }
