@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack. The key has been away and is back as a plain copy.
+MODULE: JoinedCopyOfItsOwnIsNotChecked
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf that has only a plain copy does not check whether what its own shard had joined was deleted since
+BOUNDS: MaxMoves = 3, MaxCalls = 4, MaxCopies = 5, MaxOpens = 0
+
+--- FIND
+IsCounter(l, c) == c.joined \/ l.row.known
+--- REPLACE
+IsCounter(l, c) == (c.joined /\ c.sh # owner) \/ l.row.known
+--- END
