@@ -1133,7 +1133,9 @@ internal sealed partial class TreeShardConsolidationGrain(
             {
                 if (batch.Count == 0) return;
                 using (LatticeMaintenanceContext.BeginScope())
+                using (LatticeCrdtJoinMergeContext.BeginScope())
                 {
+                    // Joined with what the leaf may have read of the donor's changes before (issue #7080).
                     await survivor.MergeManyAsync(batch, isCrossShardMigration: batch == overCopies);
                 }
 

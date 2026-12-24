@@ -173,6 +173,7 @@ public partial class TreeShardConsolidationGrainTests
         h.Survivor.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), false).Returns(call =>
         {
             Assert.That(LatticeMaintenanceContext.Current, Is.EqualTo(MutationCategory.Maintenance));
+            Assert.That(LatticeCrdtJoinMergeContext.Current, Is.True, "a counter is joined with what the leaf read of it before (issue #7080)");
             restored.AddRange(call.Arg<Dictionary<string, LwwValue<byte[]>>>());
             h.Log.Record("survivor.Restore");
             return Task.CompletedTask;
