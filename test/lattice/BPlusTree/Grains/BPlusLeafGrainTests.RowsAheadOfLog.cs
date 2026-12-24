@@ -383,6 +383,68 @@ public sealed partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), reads);
     }
+    /// <summary>
+    /// The last copy of a shard split or merge is made after the map has changed. By then this shard
+    /// has deleted the counter and increased it, and the copy still holds what was deleted (#7050).
+    /// </summary>
+    [Test]
+    public async Task A_change_deleted_before_the_last_copy_stays_deleted(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool range, [Values(0, 1)] int rangeIn,
+        [Values("copied, deleted", "copied, increased, deleted", "copied")] string story, [Values] bool increaseEndsAfterTheCopy,
+        [Values("again", "opening", "opening behind", "online snapshot")] string reads)
+    {
+        var old = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await old.OpenAsync();
+        await old.WriteAsync(old.Key, 2);
+        var it = new DeletedBatchLeaf(mode, range, rangeIn, 1) { Undeclared = true };
+        await it.OpenAsync();
+        Task CopyAsync() => it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = old.Leaf.Grain.EntriesForTest[old.Key] }, isCrossShardMigration: true);
+        await CopyAsync();
+        if (story.Contains("increased"))
+            await it.WriteAsync(it.Key, 5);
+        if (story.EndsWith("deleted"))
+            await it.DeleteAsync();
+        var answer = it.Leaf.Writer!.HoldReplies = increaseEndsAfterTheCopy ? new TaskCompletionSource() : null;
+        var increase = it.WriteAsync(it.Key, 9);
+        it.Leaf.Writer!.HoldReplies = null;
+        await CopyAsync();
+        answer?.SetResult();
+        await increase;
+        await CopyAsync();
+        var expected = story == "copied" ? 11 : 9;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+
+        if (reads == "again")
+        {
+            foreach (var partition in new[] { 1, 0 })
+            {
+                foreach (var mutation in await LogOfAsync(it, partition))
+                    ((ILeafProjection)it.Leaf.Grain).Apply(mutation);
+            }
+        }
+        else if (reads == "online snapshot")
+        {
+            var frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
+            frozen.FrontierPerPartition = [-1, -1];
+            var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
+            Assert.That(rows.Single(row => row.Key == it.Key).Value.Value, Is.EqualTo(await it.Leaf.Grain.GetAsync(it.Key)));
+        }
+        else
+        {
+            if (reads == "opening behind")
+            {
+                await StoreSnapshotAsync(it);
+                it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+            }
+
+            it.Leaf.Crash();
+            it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+            await it.Leaf.ActivateAsync();
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), reads);
+    }
+
     /// <summary>An online snapshot takes the rows as they are and reads the log from where the leaf had read it.</summary>
     [Test]
     public async Task A_deleted_change_stays_deleted_in_an_online_snapshot([Values(0, 1)] int rangeIn, [Values] bool twice)

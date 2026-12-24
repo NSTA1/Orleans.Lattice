@@ -5388,6 +5388,9 @@ internal sealed partial class BPlusLeafGrain(
             var buildsOnDelete = joinedAs is null || (under.IsTombstone && incoming.Timestamp < under.Timestamp)
                 ? null
                 : DeleteUnder(key, under, incoming.Timestamp);
+            // The other shard still holds what this one has deleted since.
+            if (joinedAs is not null && !under.IsTombstone && IsBelowDeleteUnder(key, incoming.Timestamp))
+                continue;
             if (joinCrdt
                 && Cache.TryGetRow(key, out var existing)
                 && TryJoinMigratedCrdtRow(key, existing, incoming, out var joined, out var joinedMode))
