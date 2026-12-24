@@ -101,6 +101,34 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A change from elsewhere, as a replicated one, is older than a range delete that found no row of
+    /// its key but removed another, so the leaf has logged it. The change counts on the open leaf, and
+    /// when it is read again.
+    /// </summary>
+    [Test]
+    public async Task A_change_older_than_a_range_delete_that_found_no_row_counts_when_it_is_read_again(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values(0, 1)] int rangeIn, [Values(0, 1, 10)] int minutesOlder,
+        [Values] bool inBatches, [Values] bool changedAfterwards, [ValueSource(nameof(WaysToReadItAgain))] string how)
+    {
+        if (minutesOlder == 10 && !changedAfterwards)
+            Assert.Ignore("older than what the leaf remembers of its deletes: an opening removes it, as in v10.6.0");
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, 1) { Undeclared = true, WritesInBatches = inBatches };
+        await it.OpenAsync();
+        var delete = await NextStampAsync(it, lagging: false);
+        using (LatticeHlcOverrideContext.With(delete))
+            await it.DeleteAsync();
+        Assert.That(await it.ReadAsync(it.Neighbour), Is.Null, "precondition: another key was deleted");
+        using (LatticeHlcOverrideContext.With(Steps(delete, -1) with { WallClockTicks = delete.WallClockTicks - TimeSpan.FromMinutes(minutesOlder).Ticks }))
+            await it.WriteAsync(it.Key, 2);
+        if (changedAfterwards)
+            await it.WriteAsync(it.Key, 3);
+        var expected = changedAfterwards ? 5 : 2;
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(expected), how);
+    }
+
+    /// <summary>
     /// The old shard had nothing to delete and its clock lags, so an increase acknowledged there after
     /// the delete is stamped below it (issue #7052). Its copy comes after the only visit, and counts.
     /// </summary>
