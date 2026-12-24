@@ -1,0 +1,15 @@
+{
+  "mutations": "division-transfer-mutations",
+  "refinement": "DivisionTransferRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 3,
+    "properties": 0,
+    "actions": 7,
+    "mutations": 1,
+    "behaviourRows": 8,
+    "distinctStates": 1
+  }
+}
