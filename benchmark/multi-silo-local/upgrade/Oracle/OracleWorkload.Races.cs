@@ -81,6 +81,10 @@ internal sealed partial class OracleWorkload
                 foreach (var (key, added) in during.Zip(await Task.WhenAll(adding).ConfigureAwait(false)))
                 {
                     model.RecordOverlap(key, 1, added, deleted);
+                    if (model.IsRetired(key))
+                    {
+                        model.Record(key, amounts.GetValueOrDefault(key) + 1, added);
+                    }
                 }
 
                 foreach (var key in usable.Except(during, StringComparer.Ordinal)) Book(key, OracleModel.Absent, deleted);
@@ -90,7 +94,8 @@ internal sealed partial class OracleWorkload
             {
                 var deleted = await deleting.ConfigureAwait(false);
                 foreach (var key in usable) Book(key, OracleModel.Absent, deleted);
-                await Task.WhenAll(usable.Where((_, i) => i % 2 == 0).ToArray().Select(AddAsync)).ConfigureAwait(false);
+                // Without an answer it is open whether an older amount is still there, or an older increase still to come.
+                await Task.WhenAll(usable.Where((key, i) => i % 2 == 0 && !model.IsRetired(key)).ToArray().Select(AddAsync)).ConfigureAwait(false);
             }
 
             await PauseAsync(stop).ConfigureAwait(false);
