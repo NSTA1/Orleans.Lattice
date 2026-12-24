@@ -1,0 +1,12 @@
+# Pairs with ParentLeadsToTheOwner.
+MODULE: TakenOverLeafKeepsItsEntry
+TARGET: ParentLeadsToTheOwner
+CLASS: Invariant
+SUMMARY: the entry of a leaf that has been taken over stays
+PERTURBS: Forget
+
+--- FIND
+    /\ parent' = SelectSeq(parent, LAMBDA e : e.leaf # retired)
+--- REPLACE
+    /\ parent' = parent \* MUTATION
+--- END

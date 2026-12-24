@@ -1,0 +1,14 @@
+# Pairs with OwnRowsAreCurrent. A key that was deleted there can be read again.
+MODULE: TakesOverWithOldRows
+TARGET: OwnRowsAreCurrent
+CLASS: Invariant
+SUMMARY: the leaf takes over an empty neighbour without looking for old rows
+PERTURBS: TakeOver
+
+--- FIND
+    /\ Above = {}
+    /\ own'
+--- REPLACE
+    \* MUTATION: it does not look
+    /\ own'
+--- END
