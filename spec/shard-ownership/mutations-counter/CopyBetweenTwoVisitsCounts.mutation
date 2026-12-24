@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack. This module found it (#7036).
+MODULE: CopyBetweenTwoVisitsCounts
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a copy older than a range delete that found no row here stands on that delete
+BOUNDS: Ranges = 1, MaxCopies = 1, MaxOpens = 0
+
+--- FIND
+l.recent # 0 /\ t > l.recent THEN
+--- REPLACE
+l.recent # 0 THEN
+--- END

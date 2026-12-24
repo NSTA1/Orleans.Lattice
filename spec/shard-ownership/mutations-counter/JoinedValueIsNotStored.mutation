@@ -1,0 +1,12 @@
+# Pairs with IncreasesCount.
+MODULE: JoinedValueIsNotStored
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: the joined value is logged, but only what the copy held is stored
+PERTURBS: LogCopy
+
+--- FIND
+![c].at = Len(wal) + 1, ![c].v = a.v,
+--- REPLACE
+![c].at = Len(wal) + 1, ![c].v = [k.r EXCEPT !.ts = a.v.ts],
+--- END

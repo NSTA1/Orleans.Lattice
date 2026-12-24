@@ -1,0 +1,35 @@
+{
+  "mutations": "mutations-counter",
+  "refinement": "RefinementCounter.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 7,
+    "properties": 0,
+    "actions": 20,
+    "mutations": 32,
+    "behaviourRows": 25,
+    "distinctStates": 81913
+  },
+  "variants": {
+    "Lagging": {
+      "distinctStates": 81913
+    },
+    "GivenUp": {
+      "distinctStates": 98757
+    },
+    "Snapshot": {
+      "distinctStates": 285417
+    },
+    "Range": {
+      "distinctStates": 857540
+    },
+    "RangeLagging": {
+      "distinctStates": 852680
+    },
+    "WayBack": {
+      "distinctStates": 222360
+    }
+  }
+}
