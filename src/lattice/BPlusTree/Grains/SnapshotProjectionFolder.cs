@@ -118,6 +118,19 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
+    private Dictionary<string, HybridLogicalClock> _deletesUnderRows = [];
+    private HybridLogicalClock _deletesUnknownUpTo;
+
+    /// <summary>
+    /// What the leaf knew of the deletes under the seeded rows. Call after the last
+    /// <see cref="SeedRow"/>; <see langword="null"/> from a leaf of an older build, which knew none.
+    /// </summary>
+    public void SeedDeletes(Dictionary<string, HybridLogicalClock>? underRows, HybridLogicalClock? unknownUpTo)
+    {
+        _deletesUnderRows = underRows is null ? [] : new(underRows);
+        _deletesUnknownUpTo = unknownUpTo ?? _entries.Values.Select(static row => row.Timestamp).DefaultIfEmpty().Max();
+    }
+
     /// <summary>
     /// Returns the folded per-key merge-mode discriminator for
     /// <paramref name="key"/>, or <see langword="null"/> when the key is a plain
@@ -164,6 +177,10 @@ internal sealed class SnapshotProjectionFolder(
             case MutationKind.Set:
                 if (mutation.IsPrepared)
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode, mutation.PrepareStampOriginal && !mutation.IsMigrated);
+                else if ((mutation.Delta is not null && mutation.Mode != LatticeMergeMode.LwwRegister
+                    || mutation.JoinedAs is not null && GetMode(mutation.Key) is not null) && WasDeletedSince(mutation))
+                {
+                }
                 else if (mutation.Mode != LatticeMergeMode.LwwRegister && mutation.Delta is not null)
                 {
                     DropWhatWasDeletedUnder(mutation);
@@ -275,8 +292,29 @@ internal sealed class SnapshotProjectionFolder(
     /// <summary>As on the live leaf (issue #7021): what a change was not added to is gone before it.</summary>
     private void DropWhatWasDeletedUnder(in LatticeMutation change)
     {
-        if (change.BuildsOnDelete is { } delete && _entries.TryGetValue(change.Key, out var row) && row.Timestamp < delete)
-            MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(delete) with { IsMigrated = row.IsMigrated });
+        var hasRow = _entries.TryGetValue(change.Key, out var row);
+        if (change.BuildsOnDelete is { } delete)
+        {
+            if (hasRow && row.Timestamp < delete)
+                MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(delete) with { IsMigrated = row.IsMigrated });
+        }
+        else if (row.IsTombstone)
+            delete = row.Timestamp;
+        else
+            return;
+
+        if (!_deletesUnderRows.TryGetValue(change.Key, out var held) || held < delete)
+            _deletesUnderRows[change.Key] = delete;
+    }
+
+    /// <summary>As on the live leaf: the rows can hold a change already, or its deletion.</summary>
+    private bool WasDeletedSince(in LatticeMutation change)
+    {
+        if (_deletesUnderRows.TryGetValue(change.Key, out var delete))
+            return change.Timestamp < delete && !(change.BuildsOnDelete >= delete);
+
+        return change.Timestamp <= _deletesUnknownUpTo
+            && _entries.TryGetValue(change.Key, out var row) && !row.IsTombstone && row.Timestamp > change.Timestamp;
     }
 
     /// <summary>As on the live leaf (issue #7038): the copied value is joined with what the row holds.</summary>

@@ -4650,6 +4650,10 @@ internal sealed partial class BPlusLeafGrain(
             StoreEntry(key, incoming with { IsMigrated = true });
         }
 
+        // The old leaf does not send the deletes it knows under these rows.
+        if (SplitTransferScope.IsTransfer && maxIncoming > _deletesUnknownUpTo)
+            _deletesUnknownUpTo = maxIncoming;
+
         if (mergeAppended)
         {
             ReleaseLiveAppendApplied();
@@ -5377,7 +5381,11 @@ internal sealed partial class BPlusLeafGrain(
             // an inverted HLC).
             LwwValue<byte[]> toStore;
             LatticeMergeMode? joinedAs = joinCrdt && !incoming.IsTombstone ? LatticeMergeMode.LwwRegister : null;
-            var buildsOnDelete = joinedAs is null ? null : DeleteUnder(key, Cache.TryPeekRow(key, out var under, out _) ? under : default);
+            // One that is older than the delete it finds is refused below, and names nothing.
+            Cache.TryPeekRow(key, out var under, out _);
+            var buildsOnDelete = joinedAs is null || (under.IsTombstone && incoming.Timestamp < under.Timestamp)
+                ? null
+                : DeleteUnder(key, under, incoming.Timestamp);
             if (joinCrdt
                 && Cache.TryGetRow(key, out var existing)
                 && TryJoinMigratedCrdtRow(key, existing, incoming, out var joined, out var joinedMode))

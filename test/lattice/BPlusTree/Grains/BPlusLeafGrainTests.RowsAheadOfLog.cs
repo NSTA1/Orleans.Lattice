@@ -1,0 +1,254 @@
+using Microsoft.Extensions.DependencyInjection;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+using Orleans.Serialization;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// A leaf whose rows are ahead of the log it reads: it reads its own log again, or it opens from a
+/// snapshot that claims less than its rows hold. It then meets changes of a counter that a delete
+/// has removed since, and changes that landed late and count (issue #7036). The value stays the same.
+/// </summary>
+public sealed partial class BPlusLeafGrainTests
+{
+    private static async Task<List<LatticeMutation>> LogOfAsync(DeletedBatchLeaf it, int partition)
+    {
+        var wal = it.Leaf.Wal[partition];
+        return [.. (await wal.Coordinator.ReadSliceAsync(-1, wal.NewestOffset, 10_000)).Select(static entry => entry.Mutation)];
+    }
+
+    /// <summary>The running leaf stores its rows; it has read almost nothing of its log.</summary>
+    private static async Task StoreSnapshotAsync(DeletedBatchLeaf it)
+    {
+        var projection = (ILeafProjection)it.Leaf.Grain;
+        await projection.SetCheckpointOffsetAsync(Math.Max(0, await projection.GetCheckpointOffsetAsync()), CancellationToken.None);
+        await it.Leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(it.Leaf.Stored, Is.Not.Null, "precondition: a snapshot is stored");
+    }
+
+    /// <summary>
+    /// Written, deleted, written. The first change is older than what a leaf remembers of its recent
+    /// deletes, and the delete stands in either log partition.
+    /// </summary>
+    private static async Task<DeletedBatchLeaf> RewrittenAfterDeleteAsync(LatticeMergeMode mode, bool range, int rangeIn, bool twice)
+    {
+        var it = new DeletedBatchLeaf(mode, range, rangeIn, 1) { Undeclared = true };
+        await it.OpenAsync();
+        using (LatticeHlcOverrideContext.With(new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.AddMinutes(-10).Ticks }))
+            await it.WriteAsync(it.Key, 2);
+        if (twice)
+        {
+            await it.DeleteAsync();
+            await it.WriteAsync(it.Key, 5);
+        }
+
+        await it.DeleteAsync();
+        await it.WriteAsync(it.Key, 7);
+        await it.WriteAsync(it.Key, 1);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(8), "precondition: the open leaf");
+        return it;
+    }
+
+    [Test]
+    public async Task A_deleted_change_a_running_leaf_reads_again_stays_deleted(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool range, [Values(0, 1)] int rangeIn,
+        [Values] bool twice, [Values("changes", "delete first", "changes first")] string reads)
+    {
+        var it = await RewrittenAfterDeleteAsync(mode, range, rangeIn, twice);
+        int[] partitions = reads switch { "changes" => [1], "delete first" => [0, 1], _ => [1, 0] };
+        foreach (var partition in partitions)
+        {
+            foreach (var mutation in await LogOfAsync(it, partition))
+            {
+                ((ILeafProjection)it.Leaf.Grain).Apply(mutation);
+                if (mutation.Key == it.Key)
+                    Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(8));
+            }
+        }
+
+        // Read again once more after it was deleted for good.
+        await it.DeleteAsync();
+        foreach (var mutation in await LogOfAsync(it, 1))
+            ((ILeafProjection)it.Leaf.Grain).Apply(mutation);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null);
+    }
+
+    /// <summary>The snapshot holds every row and claims no record, or only the partition with the delete.</summary>
+    [Test]
+    public async Task A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool range, [Values(0, 1)] int rangeIn,
+        [Values] bool twice, [Values] bool claimsTheDelete, [Values(0, 1, 2)] int openingsFromAnOlderBuild, [Values] bool openedTwice)
+    {
+        var it = await RewrittenAfterDeleteAsync(mode, range, rangeIn, twice);
+        await StoreSnapshotAsync(it);
+        for (var opening = 0; opening < (openedTwice ? 2 : 1); opening++)
+        {
+            it.Leaf.Crash();
+            var stored = it.Leaf.Stored!;
+            stored.SnapshotOffsetsByPartition = [claimsTheDelete ? it.Leaf.Wal[0].NewestOffset : -1, -1];
+            stored.SnapshotOffset = stored.SnapshotOffsetsByPartition[0];
+            // Two of them: a silo of the older build has opened the leaf and stored its own.
+            if (opening < openingsFromAnOlderBuild)
+                (stored.DeletesUnderRows, stored.DeletesUnknownUpTo) = (null, null);
+            await it.Leaf.ActivateAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(8), $"opening {opening}");
+            await it.WriteAsync(it.Neighbour, 3 + opening);
+            if (openedTwice && opening == 0)
+                await StoreSnapshotAsync(it);
+        }
+    }
+
+    /// <summary>
+    /// A leaf that a division has just created holds counters and does not know which had been deleted
+    /// before, also in the snapshot it stores. The old leaf may be on an older silo.
+    /// </summary>
+    [Test]
+    public async Task A_deleted_change_a_new_leaf_reads_stays_deleted([Values] bool afterAnOpening, [Values] bool deletedAgain)
+    {
+        var old = await RewrittenAfterDeleteAsync(LatticeMergeMode.GCounter, range: true, 0, twice: false);
+        var log = await LogOfAsync(old, 1);
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 1) { Undeclared = true };
+        await it.OpenAsync();
+        await SplitTransferScope.RunAsync(() => it.Leaf.Grain.MergeEntriesAsync(new() { [it.Key] = old.Leaf.Grain.EntriesForTest[old.Key] }));
+        if (deletedAgain)
+        {
+            await it.DeleteAsync();
+            await it.WriteAsync(it.Key, 8);
+        }
+
+        if (afterAnOpening)
+        {
+            await StoreSnapshotAsync(it);
+            Assert.That(it.Leaf.Stored?.DeletesUnknownUpTo, Is.GreaterThan(HybridLogicalClock.Zero), "precondition: the snapshot says so");
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
+        foreach (var mutation in log)
+            ((ILeafProjection)it.Leaf.Grain).Apply(mutation);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(8));
+    }
+
+    /// <summary>
+    /// Two changes overlap and the leaf divides: the new leaf gets the row with the newer one, and then
+    /// the older one, which was being logged. It logs that again above every row it was sent.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_reaches_the_new_leaf_after_its_row_counts([Values] bool claimsNothing)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 1) { Undeclared = true };
+        await it.OpenAsync();
+        var older = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var sent = (await RowOfAnotherShardAsync(it, 7)) with { Timestamp = new() { WallClockTicks = DateTime.UtcNow.AddMinutes(1).Ticks } };
+        await SplitTransferScope.RunAsync(() => it.Leaf.Grain.MergeEntriesAsync(new() { [it.Key] = sent }));
+        await it.WriteAsync(it.Key, 5);
+        var again = (await LogOfAsync(it, 1)).Last(record => record.Key == it.Key);
+        Assert.That(again.Timestamp, Is.GreaterThan(sent.Timestamp));
+        it.Leaf.Wal[1].GrowTo(it.Leaf.Wal[1].NewestOffset + 1, _ => again with { Timestamp = older });
+        await StoreSnapshotAsync(it);
+        it.Leaf.Crash();
+        if (claimsNothing)
+            it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(12));
+    }
+
+    /// <summary>A snapshot that knows every delete is told apart from one whose build recorded none, once stored and loaded.</summary>
+    [Test]
+    public void A_snapshot_that_records_no_deletes_differs_from_one_that_knows_them_all([Values] bool recorded, [Values] bool asJson)
+    {
+        var blob = new LeafSnapshotBlob { DeletesUnknownUpTo = recorded ? HybridLogicalClock.Zero : null };
+        using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
+        var serializer = services.GetRequiredService<Serializer<LeafSnapshotBlob>>();
+        var loaded = asJson
+            ? Newtonsoft.Json.JsonConvert.DeserializeObject<LeafSnapshotBlob>(Newtonsoft.Json.JsonConvert.SerializeObject(blob))!
+            : serializer.Deserialize(serializer.SerializeToArray(blob));
+
+        Assert.That(loaded!.DeletesUnknownUpTo, Is.EqualTo(recorded ? HybridLogicalClock.Zero : (HybridLogicalClock?)null));
+    }
+
+    /// <summary>
+    /// Two changes at the same time: the newer one landed, the leaf stored a snapshot, and the older
+    /// one landed. Both count, also after an earlier delete.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_lands_after_a_snapshot_with_a_newer_one_counts(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool deletedBefore, [Values] bool claimsNothing)
+    {
+        var it = new DeletedBatchLeaf(mode, range: true, 0, 1) { Undeclared = true };
+        await it.OpenAsync();
+        if (deletedBefore)
+        {
+            await it.WriteAsync(it.Key, 2);
+            await it.DeleteAsync();
+            await it.WriteAsync(it.Key, 1);
+        }
+
+        var older = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await it.WriteAsync(it.Key, 7);
+        await StoreSnapshotAsync(it);
+        it.Leaf.Crash();
+        if (claimsNothing)
+            it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+
+        var landsLate = new DeletedBatchLeaf(mode, range: true, 0, 1) { Undeclared = true };
+        await landsLate.OpenAsync();
+        await landsLate.WriteAsync(it.Key, 5);
+        var change = (await LogOfAsync(landsLate, 1)).Single(record => record.Key == it.Key) with { Timestamp = older };
+        it.Leaf.Wal[1].GrowTo(it.Leaf.Wal[1].NewestOffset + 1, _ => change);
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(deletedBefore ? 13 : 12));
+        Assert.That(change.Timestamp, Is.LessThan(it.Leaf.Grain.EntriesForTest[it.Key].Timestamp), "precondition: the older of the two");
+    }
+
+    /// <summary>
+    /// A change keeps a stamp from before the delete when that is long past, as a replicated one can.
+    /// It landed after it, so it counts, also when it is read again.
+    /// </summary>
+    [Test]
+    public async Task A_change_with_an_old_stamp_that_lands_after_the_delete_counts(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values(0, 1)] int rangeIn, [Values] bool writtenBetween, [Values("again", "opening", "opening behind")] string reads)
+    {
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, 1) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
+        await it.DeleteAsync();
+        if (writtenBetween)
+            await it.WriteAsync(it.Key, 1);
+        using (LatticeHlcOverrideContext.With(new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.AddMinutes(-10).Ticks }))
+            await it.WriteAsync(it.Key, 7);
+        await it.WriteAsync(it.Key, 5);
+        var expected = writtenBetween ? 13 : 12;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+
+        if (reads == "again")
+        {
+            foreach (var partition in new[] { 1, 0 })
+            {
+                foreach (var mutation in await LogOfAsync(it, partition))
+                    ((ILeafProjection)it.Leaf.Grain).Apply(mutation);
+            }
+        }
+        else
+        {
+            if (reads == "opening behind")
+            {
+                await StoreSnapshotAsync(it);
+                it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+            }
+
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), reads);
+    }
+}

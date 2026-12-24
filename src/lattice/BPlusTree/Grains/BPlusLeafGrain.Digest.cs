@@ -121,7 +121,7 @@ internal sealed partial class BPlusLeafGrain
             if (Cache.TryGetRow(key, out var existingNoDigest))
             {
                 var mergedNoDigest = LwwValue<byte[]>.Merge(existingNoDigest, incoming);
-                Cache.StoreRow(key, mergedNoDigest);
+                StoreMergedRow(key, mergedNoDigest, incoming);
                 BumpDeliverySequenceFor(key);
                 return mergedNoDigest;
             }
@@ -134,7 +134,7 @@ internal sealed partial class BPlusLeafGrain
         if (Cache.TryGetRow(key, out var existing))
         {
             var merged = LwwValue<byte[]>.Merge(existing, incoming);
-            Cache.StoreRow(key, merged);
+            StoreMergedRow(key, merged, incoming);
             // No-op merges (incoming dominated by existing) leave the
             // entry's contribution bytes unchanged; the equality check
             // inside UpdateProjectionHash skips both XORs and avoids
@@ -152,6 +152,18 @@ internal sealed partial class BPlusLeafGrain
             BumpDeliverySequenceFor(key);
             return incoming;
         }
+    }
+
+    /// <summary>
+    /// Stores the row that won. If that is the old one, it is still the kind of value it was, which
+    /// <see cref="LeafEntryCache.StoreRow"/> forgets.
+    /// </summary>
+    private void StoreMergedRow(string key, in LwwValue<byte[]> merged, in LwwValue<byte[]> incoming)
+    {
+        var kind = merged.Timestamp != incoming.Timestamp ? Cache.GetMergeMode(key) : null;
+        Cache.StoreRow(key, merged);
+        if (kind is { } mode)
+            Cache.SetMergeMode(key, mode);
     }
 
     /// <summary>

@@ -56,4 +56,10 @@ internal sealed class LeafBaselineFreeze
     /// <see langword="null"/>.
     /// </summary>
     [Id(3)] public IReadOnlyList<Guid> RecentlyTerminal { get; set; } = Array.Empty<Guid>();
+
+    /// <summary>As <see cref="LeafSnapshotBlob.DeletesUnderRows"/>: the rows can be ahead of the frontier.</summary>
+    [Id(4)] public Dictionary<string, HybridLogicalClock>? DeletesUnderRows { get; set; }
+
+    /// <summary>As <see cref="LeafSnapshotBlob.DeletesUnknownUpTo"/>.</summary>
+    [Id(5)] public HybridLogicalClock? DeletesUnknownUpTo { get; set; }
 }

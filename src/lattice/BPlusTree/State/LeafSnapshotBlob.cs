@@ -363,11 +363,18 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(11)] public bool StoreKeepsUnappliedReplayRecords { get; set; }
 
     /// <summary>
-    /// The deletes under CRDT rows that no logged change has named yet (issue #7021), by key, or
-    /// <see langword="null"/> for none. A store on a silo that predates the member drops it; the
-    /// key's next change then names no delete, as before.
+    /// The newest delete under each CRDT row that is live again (issue #7021), by key, or
+    /// <see langword="null"/> for none. A store on a silo that predates the member drops it, and
+    /// <see cref="DeletesUnknownUpTo"/> with it.
     /// </summary>
     [Id(12)] public Dictionary<string, HybridLogicalClock>? DeletesUnderRows { get; set; }
+
+    /// <summary>
+    /// Rows stamped up to here may stand on a delete that <see cref="DeletesUnderRows"/> does not
+    /// name; zero when it names them all. <see langword="null"/> from a build that does not record
+    /// them, so none is known.
+    /// </summary>
+    [Id(13)] public HybridLogicalClock? DeletesUnknownUpTo { get; set; }
 
     /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows

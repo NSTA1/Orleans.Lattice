@@ -1987,6 +1987,7 @@ internal sealed partial class BPlusLeafGrain
             HoldClaimBelowDeletesOverWrites(perPartitionOffsets);
             var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
             var deletesUnderRows = CaptureDeletesUnderRows();
+            var deletesUnknownUpTo = _deletesUnknownUpTo;
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
             var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);
             var cacheRows = Cache.EnumerateRows();
@@ -2153,6 +2154,7 @@ internal sealed partial class BPlusLeafGrain
                 SnapshotOffsetsByPartition = perPartitionOffsets,
                 UnappliedReplayRecords = unappliedRecords,
                 DeletesUnderRows = deletesUnderRows,
+                DeletesUnknownUpTo = deletesUnknownUpTo,
             };
 
             // Record what the store KEPT, never what this capture offered it
@@ -4746,7 +4748,7 @@ internal sealed partial class BPlusLeafGrain
         // guarantee equivalence with a from-zero replay.
         state.State.ProjectionHash = null;
         AdoptUnappliedReplayRecords(blob);
-        _deletesUnderRows = blob.DeletesUnderRows is { Count: > 0 } under ? new(under) : null;
+        AdoptDeletesUnderRows(blob);
 
         // Drop the cached XxHash128 hasher so the next contribution
         // allocates a fresh instance. Mirrors the rebuild seam in

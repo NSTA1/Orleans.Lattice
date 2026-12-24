@@ -1467,6 +1467,12 @@ internal sealed partial class BPlusLeafGrain
             // (or an empty primitive when the key is absent / tombstoned),
             // applies MergeDelta, and re-serialises the post-fold bytes -
             // exactly the reconstruction this replay path needs.
+            if (WasDeletedSince(mutation))
+            {
+                AdvanceProjectionClock(mutation.Timestamp);
+                return;
+            }
+
             if (SettledAgainstDeletes(mutation.Key, new() { Timestamp = mutation.Timestamp }) is { IsTombstone: true } deleted)
             {
                 MergeIntoProjection(mutation.Key, deleted);
@@ -1535,6 +1541,14 @@ internal sealed partial class BPlusLeafGrain
             && !mutation.IsTombstone
             && mutation.Value is null)
         {
+            return;
+        }
+
+        if (mutation.JoinedAs is not null && IsCrdtRow(mutation.Key) && WasDeletedSince(mutation))
+        {
+            AdvanceProjectionClock(mutation.Timestamp);
+            if (mutation.IsBackstop)
+                RecordTerminalWitness(mutation.TransactionId, mutation.Key);
             return;
         }
 

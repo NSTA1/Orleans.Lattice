@@ -361,8 +361,6 @@ internal sealed partial class BPlusLeafGrain
             && !existing.IsTombstone
             && (existingDeferred || existing.Value is { Length: > 0 });
 
-        var buildsOnDelete = DeleteUnder(key, existing);
-
         // Per-entry (whole-key) expiry convergence: resolve the surviving
         // absolute expiry as a max-absolute-ticks join with 0 (durable) as
         // the semilattice bottom. This is a commutative / associative /
@@ -420,6 +418,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         PublishVersionAdvance(stamp);
+        var buildsOnDelete = DeleteUnder(key, existing, stamp);
 
         // step 3 (path select) - the post-merge full-state re-serialisation is
         // only load-bearing for code that consumes the canonical byte[] row:
@@ -999,7 +998,9 @@ internal sealed partial class BPlusLeafGrain
         ref object typedState, ref LwwValue<byte[]> change)
     {
         // Without a live row the key was deleted or a division took it: the state read before stands.
-        if (!Cache.TryPeekRow(key, out var row, out var deferred) || row.IsTombstone
+        if (Cache.TryPeekRow(key, out var row, out var deferred) && row.IsTombstone)
+            NoteDeleteUnder(key, row.Timestamp);
+        if (row.IsTombstone || row.Timestamp == default
             || !(deferred || row.Value is { Length: > 0 })
             || (hasExistingRow && row.Timestamp == existing.Timestamp))
             return false;

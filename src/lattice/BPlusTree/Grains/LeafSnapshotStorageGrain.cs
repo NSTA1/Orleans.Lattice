@@ -957,6 +957,9 @@ internal sealed class LeafSnapshotStorageGrain(
             UnappliedReplayRecords = MergeUnappliedReplayRecords(existing, incoming),
             // An entry too many changes nothing, so both sides' are kept.
             DeletesUnderRows = MergeDeletesUnderRows(existing.DeletesUnderRows, incoming.DeletesUnderRows),
+            DeletesUnknownUpTo = existing.DeletesUnknownUpTo is { } stored && incoming.DeletesUnknownUpTo is { } offered
+                ? HybridLogicalClock.Merge(stored, offered)
+                : null,
         };
     }
 

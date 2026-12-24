@@ -1129,7 +1129,7 @@ internal sealed partial class BPlusLeafGrain
         }
         else
         {
-            DeleteUnder(key, existing);
+            DeleteUnder(key, existing, default);
             typedState = shape.CreateEmpty();
         }
         shape.MergeDelta(typedState, typedDelta);
@@ -2861,7 +2861,7 @@ internal sealed partial class BPlusLeafGrain
                 if (joins)
                 {
                     Cache.TryGetRow(kvp.Key, out joinedWith);
-                    buildsOnDelete = DeleteUnder(kvp.Key, joinedWith);
+                    buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
                     // A join cannot overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
                     // dominates the row it already contains (StoreEntry is LWW).

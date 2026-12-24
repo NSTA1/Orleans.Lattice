@@ -130,6 +130,8 @@ internal sealed partial class BPlusLeafGrain
             Rows = rows,
             FrontierPerPartition = frontier,
             Pending = pending,
+            DeletesUnderRows = CaptureDeletesUnderRows(),
+            DeletesUnknownUpTo = _deletesUnknownUpTo,
             RecentlyTerminal = _recentlyTerminal is { Count: > 0 } terminal
                 ? [.. terminal]
                 : Array.Empty<Guid>(),
@@ -220,6 +222,7 @@ internal sealed partial class BPlusLeafGrain
         {
             folder.SeedRow(row.Key, row.Value, row.MergeMode);
         }
+        folder.SeedDeletes(freeze.DeletesUnderRows, freeze.DeletesUnknownUpTo);
         foreach (var p in freeze.Pending)
         {
             folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere);
