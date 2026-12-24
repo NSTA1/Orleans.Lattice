@@ -162,6 +162,10 @@ public sealed class ImmutableGrainBoundaryContractTests : ImmutableGrainBoundary
             ["Orleans.Lattice.BPlusTree.TxTerminalAnswer"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.TxRegistrySnapshot"] = ReadModel,
             ["Orleans.Lattice.ConditionalSetManyResult"] = ReadModel,
+            // Issue #7006: a leaf builds both arrays fresh for each delete and hands them to the log inside a
+            // WalRecord. The leaf, the snapshot fold and the converters only search them; adding a spared key
+            // builds a new array on a new scope, and the shared NoneOpen instance holds no arrays.
+            ["Orleans.Lattice.DeleteScope"] = ReadModel,
             ["Orleans.Lattice.EntryHistoryPage"] = ReadModel,
             ["Orleans.Lattice.LatticeSnapshotCoordinate"] = ReadModel,
             ["Orleans.Lattice.OrphanedLeafRepairReport"] = ReadModel,
