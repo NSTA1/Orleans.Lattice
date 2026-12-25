@@ -34,7 +34,7 @@ A division leaves a prepared value on the old leaf. The model showed two faults 
 leaf was told of the batch only for keys that had a row, so a key the batch creates was absent there
 between the commit and the arrival of the value: a read showed the batch's other keys without it,
 and a conditional write replaced its value for good (#7117). And the old leaf served a committed prepared
-value although a newer row had moved to the new leaf. The model has the rules that close both: a
+value although a newer row had moved to the new leaf (#7119). The model has the rules that close both: a
 division marks every prepared key that moves, and the old leaf asks for the newer row.
 
 Issue #6977 found the same gap one level up. While a division of an inner node waits for
@@ -137,6 +137,7 @@ is shared and replay looks at the key and never at who appended the record.
 | `CacheAnswersPastTheRange` | The leaf cache answers a key past its leaf's range, because the leaf itself never divided. | #6977 | `InternalNodeLinkReadWindowIntegrationTests.Reads_while_an_internal_division_is_being_linked_return_every_acknowledged_key`, red before the fix. |
 | `ConditionalForwardedAsSet` | The donor decides on its own rows during the division and then forwards an unconditional set, which replaces an acknowledged value. | #6951 | `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`, red with the whole-call forwarding switched off. |
 | `NewKeyNotMarked` | A division marks only the keys that have a row, so the new leaf takes a key that a committed batch creates for absent. | #7117 | `BatchBesideALeafDivisionIntegrationTests.Key_that_a_batch_creates_is_not_absent_on_the_new_leaf_once_the_batch_committed`, red before the fix. |
+| `OlderPreparedValueServed` | The old leaf serves a committed prepared value although a newer row has moved. | #7119 | `BatchBesideALeafDivisionIntegrationTests.Newer_value_that_moved_is_not_hidden_by_an_older_committed_prepare_on_the_old_leaf`, red before the fix. |
 | `HeldKeyCountsAsAbsent` | A conditional write takes a key for absent while a batch holds a prepared value of it, and replaces the stored value. | #7115 | `ConditionalWriteBesideABatchIntegrationTests.Conditional_write_sees_the_stored_value_beside_a_batch_that_commits_later`, red before the fix. |
 
 ## Deliberate abstraction gaps
