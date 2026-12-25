@@ -11,7 +11,7 @@ and the transaction registry retires what it knows. It is the deliverable of
 It is one area indexed in [`spec/README.md`](../README.md), which describes the
 layout every module follows, how to run TLC and why TLC runs in CI. This README
 covers only what is particular to shard ownership. The area is specified by
-ten modules. Its core is **two modules**, and the seam between them is part of
+several modules. Its core is **two modules**, and the seam between them is part of
 what this README documents. A third, `ShardOwnershipCrdt`, checks the same
 ownership moves for a CRDT-mode key, whose copies must be joined rather than
 overwritten (see

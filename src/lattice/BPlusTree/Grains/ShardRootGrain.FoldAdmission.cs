@@ -25,8 +25,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <b>A prepare carries its original stamp</b> (<see cref="LatticeOriginalPrepareStampContext"/>).
 /// Its value is then stored as an import, also once it is committed. A row in a sealed slot without
 /// that mark counts as the survivor's own from before the seal, and the fold's clean-up removes such
-/// a row whatever its age, so it could remove the committed value. A batch that replication applies
-/// has no original stamp, and its prepares are refused as on an earlier version.
+/// a row once it is older than an hour, or than the tombstone grace period if that is shorter
+/// (<c>TreeShardConsolidationGrain.ReapCutoffTicks</c>). So it could remove the value of a batch that
+/// was open for longer. A batch that replication applies has no original stamp, and its prepares are
+/// refused as on an earlier version.
 /// </para>
 /// <para>
 /// <b>A prepare can be admitted and stored after the admission has ended.</b> Two things catch it.

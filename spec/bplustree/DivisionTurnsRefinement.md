@@ -154,6 +154,11 @@ arrive without end.
 - **Point writes and transaction resolutions are not modelled.** Every serial turn, a
   read too, waits for them; `ShardRootTurnExclusion` covers that.
   Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`.
+- **The shard root's deactivation is not modelled.** A run that is counted holds a requested deactivation
+  back until it stops counting. One that is not counted yet ends without dividing when it sees the
+  request. `ShardRootTurnExclusion` models the deactivation, but without divisions.
+  Production symbols: `ShardRootGrain.RunLeafDivisionAsync`,
+  `ShardRootGrain.IssueDeactivationIfWritesDrained`.
 - **The order of waiting turns is not modelled.** The runtime admits serial turns one at
   a time; the model has a single turn and no queue behind it.
   No production symbol: the queue is the Orleans runtime's, not a type in this

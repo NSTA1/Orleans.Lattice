@@ -16,7 +16,7 @@ stays bound to the physical copy it prepared on. Ownership is what keeps all of
 that consistent: at every moment each key has exactly one place that answers for
 it, and no move loses or resurrects a value.
 
-This document describes the formal coverage of that ownership protocol: five TLA+
+This document describes the formal coverage of that ownership protocol: TLA+
 modules checked by TLC, the pure cores production is routed through, and the
 Coyote models that check those cores. It is an assurance document; the runtime
 behaviour it protects is documented in the pages linked above.

@@ -158,8 +158,19 @@ whole log.
   Production symbols: `TreeShardConsolidationGrain.RestoreRowsWrittenAfterARangeDeleteAsync`.
 - **Equal stamps.** Of two rows with one stamp and different amounts the larger bytes win. Which that
   is depends on the writers' names. The model always keeps the one that is there,
-  and does not check the other outcome.
-  Production symbols: `LwwValue.Merge`.
+  and does not check the other outcome. In production two copies of one counter can also have one
+  stamp although the later one holds more, or the later one can have the older stamp: a silo's clock was
+  behind, or a leaf opened again while increases were landing. If that copy is the last one of the move, an
+  acknowledged increase is lost (#7081). No configuration gets there.
+  Production symbols: `LwwValue.Merge`, `BPlusLeafGrain.StoreEntry`,
+  `TreeShardConsolidationGrain.RestoreRowsWrittenAfterARangeDeleteAsync`.
+- **No clean-up of deleted rows.** In the model a deleted row stays for ever. In production compaction
+  removes it after `LatticeOptions.TombstoneGracePeriod` and logs that, and the leaf then no longer knows
+  of the delete. An increase made after it does not name the delete. If the leaf had the counter only as a
+  plain copy, an opening from the whole log can then bring the deleted amount back (#7078). Found by
+  reading.
+  Production symbols: `BPlusLeafGrain.CompactTombstonesAsync`, `BPlusLeafGrain.ApplyTombstoneReap`,
+  `SnapshotProjectionFolder.ApplyTombstoneReap`, `LatticeOptions.TombstoneGracePeriod`.
 - **A range delete on its way.** It takes its stamp first and reaches a shard later. What is
   written there in between has a newer stamp and is not removed. For an increase that is
   #7033. For a copy that is joined it is #7053: the joined row gets a new stamp in

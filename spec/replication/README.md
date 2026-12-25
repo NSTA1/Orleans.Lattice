@@ -276,7 +276,7 @@ fixes.
 
 ## Open production gaps
 
-None: every row of the four refinement notes is Yes. Saga atomicity across a
+None: every row of the refinement notes is Yes. Saga atomicity across a
 bootstrap (#4683, #4684, #4685) is the atomic-commit cross-cluster module's,
 not this directory's; no row here depends on it.
 
