@@ -16,8 +16,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </para>
 /// <para>
 /// Local rows first is what makes this safe: a row is on the sibling before it leaves
-/// this leaf, so a key is always on one of them, and a row still here is at least as
-/// new as the copy the sibling holds.
+/// this leaf, so a key is always on one of them. A row still here is at least as new as
+/// the copy the sibling holds, with one exception: a value with an older stamp that lands
+/// here after the newer row has moved is returned until the division's last sweep takes it
+/// along (issue #7047).
 /// </para>
 /// <para>
 /// A read is forwarded only to the right. That covers every division, which moves keys

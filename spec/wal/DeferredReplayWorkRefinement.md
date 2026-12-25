@@ -176,6 +176,12 @@ other. An effect is named after the record that caused it.
   (`BPlusLeafGrain.WithdrawSnapshotOffer`). Pinned by
   `BPlusLeafGrainTests.Saga_write_survives_when_the_store_refuses_or_fails_capture`.
   Production symbols: `BPlusLeafGrain.WithdrawSnapshotOffer`.
+- **What the sibling misses in the other partition.** `DivideAtCapture` can divide the leaf in the middle
+  of its opening. Production no longer does (`BPlusLeafGrain.IsReadingToOpen`), so the model has more
+  divisions than the code. It follows the sibling only in partition "a", and only for the range delete: a
+  record of partition "b" that the leaf has not read is not looked at (#7042, #7096).
+  [`WalDivisionPosition`](DivisionPositionRefinement.md) does that.
+  Production symbols: `BPlusLeafGrain.TrySplitForByteOverflowAsync`, `BPlusLeafGrain.IsReadingToOpen`.
 - **The instance is small.** Two partitions of two records, one saga and one range delete,
   and three environment faults.
   No production symbol: the gap bounds the checked instance.
@@ -188,6 +194,7 @@ do. The right column is by reading.
 | Model | What it assumes | What it can therefore not show |
 |-------|-----------------|--------------------------------|
 | [`WalDurability`](WalDurability.tla) | An attempt that fails and runs again changes nothing; rows are loaded only by a new activation. | A note about applied records that outlives the rows. The model has no such note. |
-| [`RebuildDivision`](../bplustree/RebuildDivision.tla) | A leaf that is up holds all its rows. | A leaf opened by an attempt that nobody waited for, which then divides with rows missing. The second attempt waits for the first, which `SecondAttemptOverlapsOld` checks here. |
-| [`WalReopenPastGap`](WalReopenPastGap.tla) | One opening, from start to end. | Nothing found: every attempt asks for the end of the log again. |
+| [`RebuildDivision`](../bplustree/RebuildDivision.tla) | A leaf that is up holds all its rows. | A leaf that divides with rows missing. It can be opened by an attempt that nobody waited for; the second attempt waits for the first, which `SecondAttemptOverlapsOld` checks here. Or it divided at a snapshot in the middle of its own opening, which `BPlusLeafGrain.IsReadingToOpen` now excludes (#7042, #7096). |
+| [`WalReopenPastGap`](WalReopenPastGap.tla) | One opening, from start to end, and a division only once the leaf is open. | A leaf that divides at a snapshot in the middle of its opening. The new leaf then answered for keys whose records it had not read yet (#7096), and both leaves could start behind records that neither had read (#7042). `BPlusLeafGrain.IsReadingToOpen` now excludes such a division, and [`WalDivisionPosition`](WalDivisionPosition.tla) checks that rule. |
+| [`DivisionReads`](../bplustree/DivisionReads.tla), [`SecondDivision`](../bplustree/SecondDivision.tla), [`ResumedDivision`](../bplustree/ResumedDivision.tla) | A leaf that comes back has every row at once. | A division that is resumed before the leaf has read on, and hands over only the rows of an older snapshot (#7096). The same guard excludes it, and every other caller waits for the opening, by reading. |
 | [`WalSnapshotStore`](../snapshot-store/WalSnapshotStore.tla) | A leaf loads only after it has closed. | Nothing found, as long as the leaf believes in no more than the store holds, which that model checks. |

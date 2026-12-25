@@ -123,5 +123,10 @@ may happen, each a stop of the leaf or an append that is given up.
   highest stored offset. The leaf then opens at the readable end, as before the fix. Pinned
   by `BPlusLeafGrainTests.Opening_leaf_reads_to_the_head_when_an_older_silo_answers`.
   Production symbols: `BPlusLeafGrain.ProbeReplayHeadAsync`.
+- **A leaf that divides without a read position.** `Divide` gives the sibling the leaf's position, also -1. Production
+  then names the readable end of the log (#7042). A leaf that is open has read up to that end, so
+  only a record that another author has logged since makes a difference. A leaf does not divide
+  before it has read every partition.
+  Production symbols: `BPlusLeafGrain.CapAtOwnReadFrontier`, `BPlusLeafGrain.IsReadingToOpen`.
 - **Clocks, keys and values.** An offset names its record.
   No production symbol: the gap is the model's naming, not a production mechanism.

@@ -843,7 +843,9 @@ SplitViewClear(a) ==
 (* SplitCap(a) (WithSplitCap; #5851 O2c): the split's fallback when the  *)
 (* hint guard fails. After the drain of the donor's own appends below the  *)
 (* heads, the donor hands the sibling its read frontier as the hint and    *)
-(* its rows at or below it (production's ShardRootGrain.CapAtReadFrontier). *)
+(* its rows at or below it (BPlusLeafGrain.CapAtOwnReadFrontier). Where    *)
+(* the donor has read nothing, production names the log's end and not -1   *)
+(* (#7042): a gap of the refinement note.                                  *)
 (* A free advance just before the narrow raises the frontier it reads.     *)
 SplitGuard(a) ==
     /\ SplitViewClear(a)

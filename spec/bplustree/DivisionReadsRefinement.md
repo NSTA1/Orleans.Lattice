@@ -173,9 +173,14 @@ is shared and replay looks at the key and never at who appended the record.
   (`BPlusLeafGrain.HasMovedRight`). `ShardOwnershipCrdt` models how copies of such a
   row are joined.
   Production symbols: `BPlusLeafGrain.HasMovedRight`.
-- **A batch's value that is older than the row that has just moved.** It lands on the old leaf while
-  the division still moves rows, and a read finds it there until the last sweep takes it along. That
-  is a known issue (#7047) which this model has found. It leaves the value waiting at that moment.
+- **A value that is older than the row that has just moved.** It lands on the old leaf while the division
+  still moves rows. The old leaf has no row for the key any more, so a read finds the older value
+  there until the last sweep takes it along; the new leaf keeps the newer one. That is a known issue
+  (#7047). The model has found it for a batch's value, and leaves that value waiting at that
+  moment. It gives every other write the newest version when it lands, so it cannot show the
+  same for two plain writes of one key whose log records come back in the other order, or for a
+  replicated write or a merge that brings an older stamp. By reading, production stores those in the
+  same way.
   Production symbols: `BPlusLeafGrain.StoreAdmittedEntry`.
 - **Reads of more than one key.** Scans, counts and reads under a predicate are not
   modelled. They do not go through the by-key path. The gap on reads, scans and topology
