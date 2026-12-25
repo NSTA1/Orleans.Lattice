@@ -60,6 +60,82 @@ public partial class TreeSnapshotGrainTests
     }
 
     /// <summary>
+    /// Issue #7108: a prepare of "p" at 200 stays on the old leaf, and the row it replaces is on the new
+    /// one. The newer of the two counts, and only a committed batch counts at all.
+    /// </summary>
+    [TestCase(nameof(TxStatus.Committed), false, 100, ExpectedResult = "a100 p200")]
+    [TestCase(nameof(TxStatus.Committed), false, 300, ExpectedResult = "a100 p300")]
+    [TestCase(nameof(TxStatus.Committed), true, 100, ExpectedResult = "a100")]
+    [TestCase(nameof(TxStatus.Committed), true, 300, ExpectedResult = "a100 p300")]
+    [TestCase(nameof(TxStatus.InFlight), false, 100, ExpectedResult = "a100 p100")]
+    [TestCase(nameof(TxStatus.InFlight), true, 100, ExpectedResult = "a100 p100")]
+    [TestCase(nameof(TxStatus.Aborted), true, 100, ExpectedResult = "a100 p100")]
+    [TestCase(nameof(TxStatus.Indeterminate), true, 100, ExpectedResult = "a100 p100")]
+    [TestCase(nameof(TxStatus.Committed), true, 100, true, ExpectedResult = "a100 p100")]
+    [TestCase(nameof(TxStatus.Committed), false, 300, false, "deleted", ExpectedResult = "a100")]
+    [TestCase(nameof(TxStatus.Committed), false, 300, false, "expired", ExpectedResult = "a100")]
+    [TestCase(nameof(TxStatus.Committed), false, 300, false, "deleted", true, ExpectedResult = "a100")]
+    [TestCase(nameof(TxStatus.Committed), false, 100, false, "deleted", ExpectedResult = "a100 p200")]
+    [TestCase(nameof(TxStatus.Committed), false, 100, false, "expired", ExpectedResult = "a100 p200")]
+    public async Task<string> Offline_copy_takes_a_committed_prepare_for_a_row_on_another_leaf(
+        string decision, bool deletes, long rowOnNewLeaf, bool isSuperseded = false, string kind = "live", bool isDividing = false)
+    {
+        var row = kind == "live" ? LiveRow("p", rowOnNewLeaf) : DeletedRow("p", rowOnNewLeaf, hasExpired: kind == "expired");
+        var h = CreateDividingCopy(SnapshotMode.Offline, oldLeaf: null, newLeaf: [row], isDividing: isDividing);
+        StubDecisions(h.GrainFactory, SourceTreeId, Enum.Parse<TxStatus>(decision));
+        h.OldLeaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns([PreparedValue("p", 200) with { Value = deletes ? null : [2], IsTombstone = deletes, SupersededByRow = isSuperseded }]);
+        List<LwwEntry> loaded = [];
+        h.Destination.BulkLoadRawAsync(Arg.Any<string>(), Arg.Do<List<LwwEntry>>(loaded.AddRange)).Returns(Task.CompletedTask);
+
+        await h.Grain.ProcessNextPhaseAsync();
+
+        return string.Join(' ', loaded.Select(row => $"{row.Key}{row.Timestamp.WallClockTicks}"));
+    }
+
+    /// <summary>
+    /// A batch changes a counter that is deleted later. The source joins the change into the deleted row
+    /// when it carries the batch out, so the key is there again: the delete does not undo the change.
+    /// </summary>
+    [Test]
+    public async Task Offline_copy_keeps_a_committed_change_of_a_counter_that_was_deleted_after_the_prepare([Values] bool isDividing)
+    {
+        var h = CreateDividingCopy(SnapshotMode.Offline, oldLeaf: null, newLeaf: [DeletedRow("p", 300, hasExpired: false)], isDividing: isDividing);
+        StubDecisions(h.GrainFactory, SourceTreeId, TxStatus.Committed);
+        h.OldLeaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns([PreparedValue("p", 200) with { Delta = [1], Mode = LatticeMergeMode.GCounter }]);
+
+        await h.Grain.ProcessNextPhaseAsync();
+
+        Assert.That(h.Copied, Is.EquivalentTo(new[] { ("a", 100L), ("p", 200L) }));
+    }
+
+    [Test]
+    public async Task Offline_copy_finds_a_later_delete_that_moves_while_its_leaf_is_asked([Values] bool divisionHasEnded)
+    {
+        // The new leaf divides between its page and its answer about deletes, and hands the delete on.
+        // It names the leaf that has it before the rows move, and narrows its own range at the end.
+        var h = CreateDividingCopy(
+            SnapshotMode.Offline, oldLeaf: null, newLeaf: [LiveRow("n", 100), DeletedRow("p", 300, hasExpired: false)], isDividing: false, newLeafDivision: divisionHasEnded ? "ended" : "open");
+        StubDecisions(h.GrainFactory, SourceTreeId, TxStatus.Committed);
+        h.OldLeaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>()).Returns([PreparedValue("p", 200)]);
+
+        await h.Grain.ProcessNextPhaseAsync();
+
+        Assert.That(h.Copied, Is.EquivalentTo(new[] { ("a", 100L), ("n", 100L) }));
+    }
+
+    [Test]
+    public async Task Online_copy_reads_no_prepares_beside_the_rows()
+    {
+        var h = CreateDividingCopy(SnapshotMode.Online, oldLeaf: null, newLeaf: [LiveRow("t", 100)], isDividing: false);
+
+        await h.Grain.ProcessNextPhaseAsync();
+
+        await h.OldLeaf.DidNotReceiveWithAnyArgs().GetPendingMutationsForSlotsAsync(null!, 0);
+    }
+
+    /// <summary>
     /// The load ends after its caller has given up, or the merge behind it fails. The older row of a
     /// key that both halves hold must still arrive: a declared counter is joined from both.
     /// </summary>
@@ -92,6 +168,14 @@ public partial class TreeSnapshotGrainTests
         });
     }
 
+    private static PendingMutationSnapshot PreparedValue(string key, long stamp) => new()
+    {
+        TransactionId = Guid.NewGuid(),
+        Key = key,
+        Value = [2],
+        Timestamp = new HybridLogicalClock { WallClockTicks = stamp },
+    };
+
     private static LwwEntry LiveRow(string key, long stamp) =>
         new(key, new LwwValue<byte[]> { Value = [1], Timestamp = new HybridLogicalClock { WallClockTicks = stamp } });
 
@@ -109,40 +193,36 @@ public partial class TreeSnapshotGrainTests
         IBPlusLeafGrain OldLeaf,
         IShardRootGrain Destination,
         List<(string Key, long Stamp)> Copied,
+        IGrainFactory GrainFactory,
         Func<TreeSnapshotGrain> Restart);
 
     /// <summary>One shard with a leaf that holds "a" and <paramref name="oldLeaf"/>, and the leaf it divides into at "m".</summary>
     private static DividingCopy CreateDividingCopy(
-        SnapshotMode mode, LwwEntry oldLeaf, LwwEntry[] newLeaf, bool isDividing = true, bool endsBeforeTheOldLeafIsAsked = false)
+        SnapshotMode mode, LwwEntry? oldLeaf, LwwEntry[] newLeaf, bool isDividing = true, bool endsBeforeTheOldLeafIsAsked = false,
+        string? newLeafDivision = null)
     {
         var (grain, state, reminderRegistry, grainFactory, options) = CreateGrain();
         SetupKeepalive(reminderRegistry);
         var (oldId, newId) = (GrainId.Create("leaf", Guid.NewGuid().ToString()), GrainId.Create("leaf", Guid.NewGuid().ToString()));
         SetupShardForSnapshot(grainFactory, SourceTreeId, 0, new Dictionary<string, byte[]> { ["a"] = [1] }, oldId);
         SetupShardMocks(grainFactory, DestTreeId);
-        List<LwwEntry> oldRows = [LiveRow("a", 100), oldLeaf];
+        var lastRows = new List<LwwEntry>();
+        var lastId = GrainId.Create("leaf", Guid.NewGuid().ToString());
+        List<LwwEntry> oldRows = oldLeaf is { } oldRow ? [LiveRow("a", 100), oldRow] : [LiveRow("a", 100)];
         var newRows = newLeaf.ToList();
         var old = SetLeaf(oldId, new LeafKeyRange { HighKeyExclusive = isDividing ? null : "m" }, newId, oldRows);
-        SetLeaf(newId, new LeafKeyRange { LowKeyInclusive = "m" }, null, newRows);
+        SetLeaf(newId, new LeafKeyRange { LowKeyInclusive = "m" }, null, newRows, divisionWhenAsked: newLeafDivision);
+        SetLeaf(lastId, new LeafKeyRange { LowKeyInclusive = "p" }, null, lastRows);
         old.GetDeltaSinceForSlotsAndNextSiblingAsync(Arg.Any<VersionVector>(), Arg.Any<int[]>(), Arg.Any<int>()).Returns(call =>
         {
-            if (endsBeforeTheOldLeafIsAsked)
+            if (endsBeforeTheOldLeafIsAsked && oldLeaf is { } handedOver)
             {
-                oldRows.Remove(oldLeaf);
-                newRows.RemoveAll(row => row.Key == oldLeaf.Key);
-                newRows.Add(oldLeaf);
+                oldRows.Remove(handedOver);
+                newRows.RemoveAll(row => row.Key == handedOver.Key);
+                newRows.Add(handedOver);
             }
 
-            var slots = call.Arg<int[]>();
-            return new LeafDeltaPage
-            {
-                Delta = new StateDelta
-                {
-                    Version = new VersionVector(),
-                    Entries = oldRows.Where(row => slots.Contains(ShardMap.GetVirtualSlot(row.Key, call.Arg<int>())))
-                        .ToDictionary(row => row.Key, row => row.ToLwwValue()),
-                },
-            };
+            return DeltaOf(oldRows, call.Arg<int[]>(), call.Arg<int>());
         });
 
         state.State.InProgress = true;
@@ -159,7 +239,7 @@ public partial class TreeSnapshotGrainTests
             .Returns(Task.CompletedTask);
         destination.MergeManyAsync(Arg.Do<Dictionary<string, LwwValue<byte[]>>>(rows => copied.AddRange(rows.Select(row => (row.Key, row.Value.Timestamp.WallClockTicks)))))
             .Returns(Task.CompletedTask);
-        return new DividingCopy(grain, state, old, destination, copied, Restart);
+        return new DividingCopy(grain, state, old, destination, copied, grainFactory, Restart);
 
         TreeSnapshotGrain Restart()
         {
@@ -170,9 +250,33 @@ public partial class TreeSnapshotGrainTests
                 NullLogger<TreeSnapshotGrain>.Instance, state);
         }
 
-        IBPlusLeafGrain SetLeaf(GrainId id, LeafKeyRange range, GrainId? next, List<LwwEntry> rows)
+        static LeafDeltaPage DeltaOf(List<LwwEntry> rows, int[] slots, int virtualShardCount) => new()
+        {
+            Delta = new StateDelta
+            {
+                Version = new VersionVector(),
+                Entries = rows.Where(row => slots.Contains(ShardMap.GetVirtualSlot(row.Key, virtualShardCount)))
+                    .ToDictionary(row => row.Key, row => row.ToLwwValue()),
+            },
+        };
+
+        IBPlusLeafGrain SetLeaf(GrainId id, LeafKeyRange range, GrainId? next, List<LwwEntry> rows, string? divisionWhenAsked = null)
         {
             var leaf = Substitute.For<IBPlusLeafGrain>();
+            leaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>()).Returns([]);
+            leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(Arg.Any<VersionVector>(), Arg.Any<int[]>(), Arg.Any<int>())
+                .Returns(call =>
+                {
+                    if (divisionWhenAsked is not null && next is null)
+                    {
+                        lastRows.AddRange(rows.Where(row => string.CompareOrdinal(row.Key, "p") >= 0));
+                        rows.RemoveAll(row => string.CompareOrdinal(row.Key, "p") >= 0);
+                        next = lastId;
+                        if (divisionWhenAsked == "ended") range = range with { HighKeyExclusive = "p" };
+                    }
+
+                    return DeltaOf(rows, call.Arg<int[]>(), call.Arg<int>()) with { KeyRange = range, NextSibling = next };
+                });
             leaf.GetLiveRawEntriesAndNextSiblingAsync().Returns(_ => new LeafLiveRawEntriesPage
             {
                 KeyRange = range,

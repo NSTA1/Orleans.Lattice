@@ -64,6 +64,7 @@ public partial class TreeSnapshotGrainTests
         void SetPage(GrainId id, LeafKeyRange range, GrainId? nextId, params (string Key, long Stamp)[] rows)
         {
             var leaf = Substitute.For<IBPlusLeafGrain>();
+            leaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>()).Returns([]);
             leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(Arg.Any<VersionVector>(), Arg.Any<int[]>(), Arg.Any<int>())
                 .Returns(new LeafDeltaPage { Delta = new StateDelta { Entries = [], Version = new VersionVector() } });
             leaf.GetLiveRawEntriesAndNextSiblingAsync().Returns(new LeafLiveRawEntriesPage
@@ -109,6 +110,7 @@ public partial class TreeSnapshotGrainTests
         void SetPage(GrainId id, LeafKeyRange range, GrainId? nextId, params string[] keys)
         {
             var leaf = Substitute.For<IBPlusLeafGrain>();
+            leaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>()).Returns([]);
             leaf.GetLiveRawEntriesAndNextSiblingAsync().Returns(new LeafLiveRawEntriesPage
             {
                 KeyRange = range,

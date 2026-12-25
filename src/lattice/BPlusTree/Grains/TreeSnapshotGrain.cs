@@ -1248,8 +1248,20 @@ internal sealed partial class TreeSnapshotGrain(
         Dictionary<string, HybridLogicalClock>? deleted = null;
         IBPlusLeafGrain? previousLeaf = null;
         LeafKeyRange previousRange = default;
+        List<PendingMutationSnapshot>? prepares = null;
+        var (slots, virtualShardCount) = offline ? SlotsOf(shardIndex) : default;
         while (walk.HasLeaf)
         {
+            var earlierPrepares = prepares?.Count ?? 0;
+            if (offline)
+            {
+                // Before the leaf's rows (issue #7108). A prepare stays on its leaf when a division moves
+                // the row it replaces to a leaf behind, and a commit stores the value there before the
+                // prepare goes. So a value whose prepare is not seen here is found as a row.
+                var open = await walk.CurrentLeaf.GetPendingMutationsForSlotsAsync(slots, virtualShardCount);
+                if (open.Count > 0) (prepares ??= []).AddRange(open.Where(static prepare => !prepare.SupersededByRow));
+            }
+
             // The entries and the leaf's chain link come back from one leaf
             // turn, so advancing past the leaf costs no further grain call.
             var page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
@@ -1262,6 +1274,21 @@ internal sealed partial class TreeSnapshotGrain(
                 deleted ??= new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
                 await NoteDeletedRowsAsync(deleted, previousLeaf, low, sourceMap?.VirtualShardCount ?? LatticeConstants.DefaultVirtualShardCount);
                 page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
+            }
+
+            if (earlierPrepares > 0 && prepares!.Take(earlierPrepares).Any(prepare =>
+                SplitBoundary.Owns(prepare.Key, page.KeyRange.LowKeyInclusive, page.KeyRange.HighKeyExclusive)))
+            {
+                // The key of a prepare on an earlier leaf is this leaf's. A delete here can be newer than the
+                // prepare, and the page above does not show it.
+                deleted ??= new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
+                var link = await NoteDeletedRowsAsync(deleted, walk.CurrentLeaf, page.KeyRange.LowKeyInclusive ?? "", virtualShardCount);
+                if (link != page.Link)
+                {
+                    // It has begun to divide since the page, and the delete can be on a leaf that the page does
+                    // not name. It names that leaf before the rows move, and narrows its range at the end.
+                    page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
+                }
             }
 
             previousLeaf = walk.CurrentLeaf;
@@ -1291,6 +1318,7 @@ internal sealed partial class TreeSnapshotGrain(
             atomicWalk.RecordLeavesVisited(walk.LeavesVisited);
             atomicWalk.ReportIfSlow(Logger, Context.GrainId);
 
+            if (prepares is { Count: > 0 }) await ApplyCommittedPreparesAsync(entries, prepares, deleted ?? []);
             if (entries.Count == 0) return (true, null);
 
             // Offline drain: source is locked, destination is guaranteed empty.
@@ -1322,11 +1350,74 @@ internal sealed partial class TreeSnapshotGrain(
         return (walk.Completed, walk.ResumeFromInclusive);
     }
 
+    /// <summary>The virtual slots that the source's routing map sends to a shard, sorted, and the number of slots of that map.</summary>
+    private (int[] Slots, int VirtualShardCount) SlotsOf(int shardIndex)
+    {
+        var map = state.State.SourceShardMap
+            ?? ShardMap.GetOrCreateDefaultShared(LatticeConstants.DefaultVirtualShardCount, state.State.ShardCount);
+        return ([.. Enumerable.Range(0, map.Slots.Length).Where(slot => map.Slots[slot] == shardIndex)], map.Slots.Length);
+    }
+
     /// <summary>
-    /// Adds to <paramref name="deleted"/> every key from <paramref name="low"/> on that the dividing
-    /// <paramref name="leaf"/> holds as deleted or expired, with its stamp.
+    /// Adds the values of committed batches among <paramref name="prepares"/> to <paramref name="entries"/>,
+    /// and takes out what their deletes replace (issue #7108). A leaf resolves its own prepares when it
+    /// answers with its live rows, but not for a row on another leaf. A batch that is not decided is left
+    /// out. The leaf's range says nothing about these values: they are not old copies of a moved row.
+    /// <para>
+    /// A later delete undoes a value, but not a change of a counter, set or map: the source joins such a
+    /// change into the deleted row when it carries the batch out, and the key is there again.
+    /// </para>
     /// </summary>
-    private static async Task NoteDeletedRowsAsync(
+    /// <param name="entries">The live rows of the shard.</param>
+    /// <param name="prepares">The open prepares of the shard's leaves.</param>
+    /// <param name="deleted">The deletes and expired rows that can be newer than a prepare, with their stamps. The batches' own are added.</param>
+    private async Task ApplyCommittedPreparesAsync(
+        List<LwwEntry> entries, List<PendingMutationSnapshot> prepares, Dictionary<string, HybridLogicalClock> deleted)
+    {
+        var decisionTreeId = string.IsNullOrEmpty(state.State.LogicalTreeId) ? SourceTreeId : state.State.LogicalTreeId;
+        var decisions = await TxRegistryFanOut.GetStatusManyForSettlementAsync(
+            grainFactory, decisionTreeId, [.. prepares.Select(static prepare => prepare.TransactionId).Distinct()]);
+        var now = DateTimeOffset.UtcNow.UtcTicks;
+        var values = new List<(LwwEntry Entry, bool IsChange)>();
+        foreach (var prepare in prepares)
+        {
+            if (decisions.GetValueOrDefault(prepare.TransactionId) != TxStatus.Committed) continue;
+            var value = new LwwValue<byte[]>
+            {
+                Value = prepare.Value,
+                Timestamp = prepare.Timestamp,
+                IsTombstone = prepare.IsTombstone,
+                ExpiresAtTicks = prepare.ExpiresAtTicks,
+                OriginClusterId = prepare.OriginClusterId,
+                VectorClock = prepare.VectorClock,
+            };
+            if (!value.IsTombstone && !value.IsExpired(now))
+            {
+                values.Add((new LwwEntry(prepare.Key, value), prepare.Delta is not null && prepare.Mode != LatticeMergeMode.LwwRegister));
+            }
+            else if (value.Timestamp > deleted.GetValueOrDefault(prepare.Key))
+            {
+                deleted[prepare.Key] = value.Timestamp;
+            }
+        }
+
+        if (deleted.Count > 0) entries.RemoveAll(IsDeleted);
+        if (values.Count == 0) return;
+
+        var known = entries.Select(static entry => (entry.Key, entry.Timestamp)).ToHashSet();
+        foreach (var (entry, isChange) in values)
+        {
+            if ((isChange || !IsDeleted(entry)) && known.Add((entry.Key, entry.Timestamp))) entries.Add(entry);
+        }
+
+        bool IsDeleted(LwwEntry entry) => deleted.TryGetValue(entry.Key, out var stamp) && entry.Timestamp <= stamp;
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="deleted"/> every key from <paramref name="low"/> on that
+    /// <paramref name="leaf"/> holds as deleted or expired, with its stamp. Returns the range and the next leaf it has then.
+    /// </summary>
+    private static async Task<LeafChainLink> NoteDeletedRowsAsync(
         Dictionary<string, HybridLogicalClock> deleted, IBPlusLeafGrain leaf, string low, int virtualShardCount)
     {
         var page = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(
@@ -1340,6 +1431,8 @@ internal sealed partial class TreeSnapshotGrain(
                 deleted[key] = row.Timestamp;
             }
         }
+
+        return new LeafChainLink { KeyRange = page.KeyRange, NextSibling = page.NextSibling };
     }
 
     /// <summary>
@@ -1721,9 +1814,6 @@ internal sealed partial class TreeSnapshotGrain(
     /// </summary>
     private async Task SweepPreparedBucketsAsync(string destinationTreeId, string decisionTreeId)
     {
-        var map = state.State.SourceShardMap
-            ?? ShardMap.GetOrCreateDefaultShared(LatticeConstants.DefaultVirtualShardCount, state.State.ShardCount);
-        var virtualShardCount = map.Slots.Length;
         var shardIndices = CopiedShardIndices;
         var progress = new PreparedBucketSweepProgress[shardIndices.Length];
         var sweeps = new Task[shardIndices.Length];
@@ -1746,12 +1836,8 @@ internal sealed partial class TreeSnapshotGrain(
 
         async Task SweepShardAsync(int shardIndex, PreparedBucketSweepProgress shardProgress)
         {
-            var slots = new List<int>();
-            for (var slot = 0; slot < virtualShardCount; slot++)
-            {
-                if (map.Slots[slot] == shardIndex) slots.Add(slot);
-            }
-            if (slots.Count == 0) return;
+            var (slots, virtualShardCount) = SlotsOf(shardIndex);
+            if (slots.Length == 0) return;
 
             var source = grainFactory.GetGrain<IShardRootGrain>($"{SourcePhysicalTreeId}/{shardIndex}");
             if (await source.GetLeftmostLeafIdAsync() is not { } firstLeaf) return;
@@ -1761,7 +1847,7 @@ internal sealed partial class TreeSnapshotGrain(
             // (issue #4522), so the destination is on the source's clock lineage
             // and each swept prepare carries its original stamp.
             await PreparedBucketSweep.RunAsync(
-                grainFactory, decisionTreeId, firstLeaf, target, slots.ToArray(), virtualShardCount, shardProgress,
+                grainFactory, decisionTreeId, firstLeaf, target, slots, virtualShardCount, shardProgress,
                 carryOriginalStamps: true);
         }
     }

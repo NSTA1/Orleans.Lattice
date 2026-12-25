@@ -27,7 +27,9 @@ Each shard follows this phased pattern:
    [Requirements](#requirements)) as deleted. The intent is persisted
    before marking so that a crash mid-lock can be recovered.
 2. **Copy** - drain live entries from the source shard's leaf chain, sort them,
-   and bulk-load into the corresponding destination shard.
+   and bulk-load into the corresponding destination shard. An atomic batch that is
+   committed but not yet carried out on the shard is copied with its new values and
+   deletes; one that is not decided is left out.
 3. **Unmark** - restore the source shard to normal operation.
 
 Shards are processed sequentially. Earlier shards become readable again before
