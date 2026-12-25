@@ -1,0 +1,12 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: DoubtMeansDeleted
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: a leaf that ends before the key is taken to say that the key is not there
+BOUNDS: Gap = TRUE
+
+--- FIND
+InDoubt(k, l) == k >= EndOf(l)
+--- REPLACE
+InDoubt(k, l) == FALSE
+--- END

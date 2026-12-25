@@ -1,0 +1,13 @@
+# Pairs with EveryRowArrives.
+MODULE: FirstHalfAnswers
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the row on the leaf that is asked first ends the question, although the next leaf has a newer delete
+
+--- FIND
+           IN  IF Follows(k, l)
+
+--- REPLACE
+           IN  IF Follows(k, l) /\ v = 0
+
+--- END
