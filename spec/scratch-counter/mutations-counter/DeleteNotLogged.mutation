@@ -1,0 +1,13 @@
+# Pairs with LogBringsNothingBack.
+MODULE: DeleteNotLogged
+TARGET: LogBringsNothingBack
+CLASS: Invariant
+SUMMARY: a delete of the key is not logged
+PERTURBS: Delete
+
+--- FIND
+                   /\ wal' = Append(wal, DeletedRow(t, owner, FALSE))
+                               \o (IF Mirrors /\ a.taken THEN <<DeletedRow(t, Target, TRUE)>> ELSE <<>>)
+--- REPLACE
+                   /\ UNCHANGED wal \* MUTATION
+--- END

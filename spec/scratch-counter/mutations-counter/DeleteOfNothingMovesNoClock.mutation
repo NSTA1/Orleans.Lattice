@@ -1,0 +1,12 @@
+# Pairs with OpeningLosesNothing. The order of #7057: an increase after the delete has the older stamp.
+MODULE: DeleteOfNothingMovesNoClock
+TARGET: OpeningLosesNothing
+CLASS: Invariant
+SUMMARY: a range delete that finds nothing on a leaf does not move its clock
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0, Ranges = 1, Lagging = TRUE
+
+--- FIND
+ClockAfterNothing(s, t) == Seen(last, s, t)
+--- REPLACE
+ClockAfterNothing(s, t) == last
+--- END
