@@ -31,10 +31,13 @@ CONSTANTS
     SealedRows,      \* a row this shard still holds sealed is "joined" with a copy, "replaced" by
                      \* it, or replaced and "noted" as deleted (#7049)
     Lagging,         \* TRUE: clocks lag, so a new stamp can be just one step above another shard's
-    OnlyMerges       \* TRUE: the first move is a merge, and a snapshot is stored only of a row that is deleted on
+    OnlyMerges,      \* TRUE: the first move is a merge, and a snapshot is stored only of a row that is deleted on
                      \* the shard the key goes to
+    Divides          \* the key's leaf can divide once, and the key goes to the new leaf: 0 never, 1 on either shard,
+                     \* 2 only on shard 2, to which the first move goes
 
 Shards == {1, 2}
+Dividing == IF Divides = 0 THEN {} ELSE Divides..2
 Calls == 1..MaxCalls
 Max(x, y) == IF x > y THEN x ELSE y
 NewStamp(s, t) == IF Lagging THEN CHOOSE u \in (t + 1)..(t + 3) : u % 3 = s ELSE ((t \div 12) + 1) * 12 + 4 * s
@@ -58,8 +61,9 @@ VARIABLES
              \* shards it has still to visit and those it has visited
     last,    \* per shard: its clock, the newest stamp it has given or taken over
     leaf,    \* per shard: the row, the newest delete below it, the newest range delete the leaf
-             \* remembers, the newest copy the row contains, as it was sent, and when an
-             \* opening passed over records of the key, or 0
+             \* remembers, the newest copy the row contains, as it was sent, when an
+             \* opening passed over records of the key, or 0, and for a leaf that a division
+             \* bore, the record with which it got the row
     wal,     \* the log both shards write to
     merge,   \* the first move is a merge: shard 2 was in the map before
     phase,   \* the move under way: "none", "window", "frozen", "moved"
@@ -81,7 +85,7 @@ vars == <<n, call, last, leaf, wal, merge, phase, moves, owner, carry, passed, c
 NoCall == [kind |-> "none", sh |-> 1, phase |-> "new", ts |-> 0, on |-> 0, left |-> {}, seen |-> {}]
 NoCarry == [step |-> "none", at |-> 0, to |-> 1, r |-> None, v |-> None, found |-> 0]
 Passes == {1, 2}
-NewLeaf == [row |-> None, below |-> 0, recent |-> 0, newest |-> 0, over |-> 0]
+NewLeaf == [row |-> None, below |-> 0, recent |-> 0, newest |-> 0, over |-> 0, born |-> 0]
 NoSnapshot == [sh |-> 0, l |-> NewLeaf, from |-> 1]
 Other(s) == 3 - s
 
@@ -175,7 +179,12 @@ ReadCopy(s, was, c) ==
          IN  [k EXCEPT !.newest = IF joins THEN Max(Contains(k), IF k.row.known THEN c.sent ELSE 0) ELSE @,
                        !.row = Store(s, l, c, @, [ts |-> IF joins THEN Rise(k.row, c, shows) ELSE c.ts,
                                                   dead |-> FALSE, shows |-> shows, mig |-> c.mig,
-                                                  known |-> joins, own |-> TRUE])]
+                                                  known |-> joins \/ c.joined, own |-> TRUE])]
+\* A row that a division handed over, of a kind the old leaf did not know: the newer one counts.
+ReadHandedOver(s, was, c) ==
+    LET k == DropBelow(OwnRecord(s, was, c), c)
+    IN  [k EXCEPT !.row = Store(s, was, c, @, [ts |-> c.ts, dead |-> FALSE, shows |-> c.shows, mig |-> TRUE,
+                                               known |-> FALSE, own |-> TRUE])]
 \* A range delete of another shard leaves a copied row marked as copied. It removes only what the
 \* leaf knows from other shards alone, and a copied counter that this shard has not changed since.
 Reaches(s, l, c) == c.sh = s \/ ~l.row.own \/ (l.row.mig /\ l.row.known)
@@ -197,6 +206,7 @@ ReadFrom(s, l, i, ranges, w) ==
                      \/ (c.kind # "range" /\ ranges = "only") THEN l
                   ELSE CASE c.kind = "increase" -> ReadIncrease(s, l, c)
                          [] c.kind = "range" -> ReadRange(s, l, c)
+                         [] c.kind = "row" -> ReadHandedOver(s, l, c)
                          [] OTHER -> ReadCopy(s, l, c)
          IN  ReadFrom(s, k, i + 1, ranges, w)
 \* A leaf reads the log from record i on. Range deletes come last, or in place if the key's own
@@ -210,7 +220,11 @@ Without(l) == [l EXCEPT !.newest = IF Live(l.row) /\ l.row.known THEN @ ELSE 0]
 Stored(l) == [Without(l) EXCEPT !.recent = 0,
                        !.below = IF Live(l.row) THEN @ ELSE 0]
 OpenedFrom(s, i) == Read(s, Stored(leaf[s]), i)
-OpenedFromLog(s) == Read(s, NewLeaf, 1)
+\* With nothing stored it reads the whole log. A leaf that a division bore can also start later, up to
+\* the record with which it got the row: where the old leaf had read to.
+Unread(s) == [NewLeaf EXCEPT !.born = leaf[s].born]
+OpenedFromLog(s) == Read(s, Unread(s), 1)
+OpenedFromBirth(s) == Read(s, Unread(s), leaf[s].born)
 \* An opening passes over the leaf's own old records while the key is another shard's. It may read
 \* them again after the key has come back (#7079). It takes a stamp then: what it logged before is
 \* older, and what it logs from then on is newer.
@@ -239,6 +253,7 @@ DeletedStaysDeleted == NothingDeleted(Shown)
 IncreasesCount == NothingLost(Shown)
 Openings == {OpenedFrom(owner, i).row.shows : i \in 1..(Len(wal) + 1)}
             \cup (IF kept.sh = owner THEN {Read(owner, kept.l, i).row.shows : i \in 1..kept.from} ELSE {})
+            \cup {Read(owner, Unread(owner), i).row.shows : i \in 1..leaf[owner].born}
 FromTheLog == OpenedFromLog(owner).row.shows
 OpeningBringsNothingBack == \A shows \in Openings : NothingDeleted(shows)
 OpeningLosesNothing == \A shows \in Openings : NothingLost(shows)
@@ -251,7 +266,7 @@ TypeOK ==
                         /\ call[i].phase \in {"new", "stamped", "logged", "landed", "passing", "walking", "done"}
     /\ \A s \in Shards : leaf[s].row.shows \subseteq 1..n /\ leaf[s].row.ts \in Nat
                          /\ (leaf[s].row.dead => leaf[s].row.shows = {}) /\ leaf[s].below \in Nat /\ last[s] \in Nat
-                         /\ leaf[s].over \in 0..last[s]
+                         /\ leaf[s].over \in 0..last[s] /\ leaf[s].born \in 0..Len(wal)
     /\ phase \in {"none", "window", "frozen", "moved"}
     /\ moves \in 0..MaxMoves
     /\ copies \in 0..MaxCopies
@@ -542,12 +557,13 @@ LandCopy(c) ==
     /\ UNCHANGED <<n, call, wal, merge, phase, moves, owner, copies, side>>
 
 \* A leaf opens, from a snapshot that claims the records before i or from the whole log, and goes on.
-\* A copy it was logging is made again.
+\* A copy it was logging is made again. i is 0 for the whole log, and -1 for a new leaf's own beginning.
 Open(s, i) ==
     /\ opens < MaxOpens
+    /\ i = -1 => leaf[s].born # 0
     /\ opens' = opens + 1
     /\ ~InFlightOn(s) /\ (s = Target => passed.step = "none")
-    /\ LET o == IF i = 0 THEN OpenedFromLog(s) ELSE OpenedFrom(s, i)
+    /\ LET o == IF i = -1 THEN OpenedFromBirth(s) ELSE IF i = 0 THEN OpenedFromLog(s) ELSE OpenedFrom(s, i)
            l == IF PassesOver(s) THEN [o EXCEPT !.over = StampOfPassing(s)] ELSE o
        IN  /\ l # leaf[s]
            /\ leaf' = [leaf EXCEPT ![s] = l]
@@ -570,6 +586,28 @@ StoreSnapshot(s) ==
     /\ UNCHANGED <<n, call, last, wal, merge, phase, moves, owner, carry, passed, copies, final>>
     /\ UNCHANGED <<inPlace, opens, ended>>
 
+\* The leaf divides, and the key goes to the new leaf. The old one waits for what is under way on it. It
+\* says what kind of value the row is, if it knows, which delete lies under it, and which copy it contains
+\* (#7088). The new leaf logs the row, and behind it, in the same append, the row once more as that copy.
+CopyInside(l) == IF Live(l.row) /\ l.row.known THEN l.newest ELSE 0
+KnownAs(l) == l.row.known
+Divide(s) ==
+    /\ s \in Dividing /\ \A x \in Shards : leaf[x].born = 0
+    /\ Alone /\ ~InFlightOn(s)
+    /\ leaf[s].row.ts # 0
+    /\ \A c \in Passes : carry[c].step = "logged" => carry[c].to # s
+    /\ passed.step = "logged" => s # Target
+    /\ LET l == leaf[s]
+           on == IF Live(l.row) THEN l.below ELSE 0
+           whole == [kind |-> IF l.row.dead \/ KnownAs(l) THEN "copy" ELSE "row", sh |-> s, sent |-> 0, ts |-> l.row.ts,
+                     on |-> on, shows |-> l.row.shows, dead |-> l.row.dead, mig |-> TRUE, joined |-> KnownAs(l)]
+           again == [whole EXCEPT !.sent = CopyInside(l), !.ts = CopyInside(l), !.joined = FALSE]
+       IN  /\ leaf' = [leaf EXCEPT ![s] = [NewLeaf EXCEPT !.row = [l.row EXCEPT !.mig = TRUE, !.own = TRUE, !.known = KnownAs(l)],
+                                                         !.below = on, !.newest = CopyInside(l), !.born = Len(wal) + 1]]
+           /\ wal' = wal \o (IF CopyInside(l) = 0 THEN <<whole>> ELSE <<whole, again>>)
+    /\ kept' = IF kept.sh = s THEN NoSnapshot ELSE kept
+    /\ UNCHANGED <<n, call, last, merge, phase, moves, owner, carry, passed, copies, final, inPlace, opens, ended>>
+
 Stutter == UNCHANGED vars
 
 Next ==
@@ -590,9 +628,18 @@ Next ==
     \/ \E c \in Passes : LogCopy(c)
     \/ GiveUp
     \/ \E c \in Passes : LandCopy(c)
-    \/ \E s \in Shards, i \in 0..(Len(wal) + 1) : Open(s, i)
+    \/ \E s \in Shards, i \in (IF Divides = 0 THEN 0 ELSE -1)..(Len(wal) + 1) : Open(s, i)
     \/ \E s \in Shards : StoreSnapshot(s)
+    \/ \E s \in Shards : Divide(s)
     \/ Stutter
 
 Spec == Init /\ [][Next]_vars
+
+\* The new leaf knows what the old one knew of the row: its kind, and the newest copy it contains. It
+\* knows that as well if it opens again and reads no more than the division logged.
+KnowsTheSame(l, k) == l.row.known = k.row.known /\ Contains(l) = Contains(k)
+DivisionHandsOnTheCopy ==
+    [][\A s \in Shards : (leaf[s].born = 0 /\ leaf'[s].born # 0 /\ Live(leaf[s].row)) =>
+         /\ KnowsTheSame(leaf'[s], leaf[s])
+         /\ (s = owner \/ KeepsItsOwn(s)) => KnowsTheSame(OpenedFromBirth(s)', leaf[s])]_vars
 ====

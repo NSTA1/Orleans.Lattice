@@ -6,10 +6,10 @@
   ],
   "counts": {
     "invariants": 7,
-    "properties": 0,
-    "actions": 20,
-    "mutations": 38,
-    "behaviourRows": 25,
+    "properties": 1,
+    "actions": 21,
+    "mutations": 42,
+    "behaviourRows": 27,
     "distinctStates": 116183
   },
   "variants": {
@@ -36,6 +36,15 @@
     },
     "GivenBack": {
       "distinctStates": 526664
+    },
+    "Divided": {
+      "distinctStates": 307663
+    },
+    "DividedOpens": {
+      "distinctStates": 171318
+    },
+    "DividedBack": {
+      "distinctStates": 312637
     }
   }
 }

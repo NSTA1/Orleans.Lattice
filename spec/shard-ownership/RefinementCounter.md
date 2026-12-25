@@ -48,6 +48,12 @@ Faults that this module covers, each as a mutation that fails:
   removed there. It has the stamp of the last increase, and a leaf that read that increase first kept
   the row with the larger bytes. The other amounts were gone until the last copy of the merge. The
   row is now marked as a copy, and is joined. This module found it.
+- `DivisionKeepsKindAndCopyBack` (#7088): a leaf that a division bore did not know that a row it got was
+  a counter, nor which copy the row contained. With its first own increase it took the row's stamp for a
+  copy's, and refused newer copies. A leaf test found it. No run of this module loses an amount by it,
+  with one move or with the way back. So the mutation fails a property of the division itself. The
+  division now names both. `DivisionKeepsTheCopyBack` and `CopyInTheRowIsNotLogged` leave out
+  a part of that, and `DivisionForgetsTheCopy` shows that the kind alone brings deleted amounts back.
 - `RangeDeleteUnderAJoinedCopy` (#7053) and `SealedRowIsJoined` (#7049): not fixed. The model
   leaves the first out, and checks a fix for the second (see the gaps).
 
@@ -57,7 +63,7 @@ Faults that this module covers, each as a mutation that fails:
 |---------------|---------------|------------------|
 | `n`, `call` | The clients' calls, each with its step, its stamp and the delete it names | One turn of `BPlusLeafGrain.ApplyCrdtDeltaAsync`, `BPlusLeafGrain.DeleteAsync` or `LatticeGrain.DeleteRangeAsync`. The delete a change names is `WalRecord.BuildsOnDelete`. |
 | `last` | Each shard's clock. It moves with the shard's own stamps and when a copy or a range delete lands | `LeafNodeState.Clock` of the leaf that has the key. |
-| `leaf` | Each shard's row, the newest delete under it, the newest range delete the leaf remembers, and the newest copy the row contains | The leaf's `LwwValue`, and `_deletesUnderRows`, `_recentDeletes` and `_copiesUnderRows` in `BPlusLeafGrain`. `known` is `BPlusLeafGrain.IsCrdtRow`, and `own` is what `BPlusLeafGrain.NoteWhoseRow` keeps. |
+| `leaf` | Each shard's row, the newest delete under it, the newest range delete the leaf remembers, the newest copy the row contains, and for a leaf that a division bore the record with which it got the row (`born`) | The leaf's `LwwValue`, and `_deletesUnderRows`, `_recentDeletes` and `_copiesUnderRows` in `BPlusLeafGrain`. `born` stands for where the new leaf starts to read, `LeafNodeState.BirthReadPositions`. `known` is `BPlusLeafGrain.IsCrdtRow`, and `own` is what `BPlusLeafGrain.NoteWhoseRow` keeps. |
 | `wal` | The log | The log partition that the leaves of both shards write to. |
 | `inPlace` | Whether a range delete's record lies in the same partition of the log as the key's, or in one that is read later | The partition of the range's first key. |
 | `merge`, `phase`, `moves`, `owner` | Whether the first move is a merge, its step, and the map | `TreeShardConsolidationState.Phase` or `TreeShardSplitState.Phase`, and the tree's `ShardMap`. |
@@ -88,8 +94,9 @@ Faults that this module covers, each as a mutation that fails:
 | `LogCopy(c)` | The copy meets the row on the new shard and is refused, or logged to replace it or joined with it | `BPlusLeafGrain.MergeManyAsync` up to its append, with `BPlusLeafGrain.IsOlderThanCopyUnder` and `BPlusLeafGrain.TryJoinMigratedCrdtRow`. The first copy after an opening that passed the key over: `BPlusLeafGrain.NoteWhatWasPassedOver`. | Yes: `BPlusLeafGrainTests.A_counter_that_was_copied_twice_holds_what_the_last_copy_and_this_shard_gave_it` |
 | `GiveUp` | A pass gets no answer in time and starts again; its first copy arrives and lands all the same, at any time | A retry of `TreeShardConsolidationGrain.DrainAsync` or of the drains of `TreeShardSplitGrain`. | Yes: `BPlusLeafGrainTests.An_older_copy_that_arrives_after_an_increase_adds_nothing`. |
 | `LandCopy(c)` | It is stored, joined once more if the row has changed meanwhile, or left out if the row contains a newer copy | `BPlusLeafGrain.MergeManyAsync` after its append, with `BPlusLeafGrain.IsBelowDeleteUnder` and `BPlusLeafGrain.IsOlderThanCopyUnder`. | Yes: `BPlusLeafGrainTests.A_change_deleted_while_a_copy_of_it_is_being_logged_stays_deleted`. |
-| `Open(s, i)` | A leaf opens, from a snapshot that claims the records before `i` or from the whole log, and goes on from there | `BPlusLeafGrain.WasDeletedSince`, `BPlusLeafGrain.DropWhatWasDeletedUnder` and `BPlusLeafGrain.ApplyDeleteRange`, with `BPlusLeafGrain.AdoptDeletesUnderRows` for what the snapshot knows of deletes. | Yes: `BPlusLeafGrainTests.A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds`. |
+| `Open(s, i)` | A leaf opens, from a snapshot that claims the records before `i`, from the whole log, or from the record with which a division gave it the row, and goes on from there | `BPlusLeafGrain.WasDeletedSince`, `BPlusLeafGrain.DropWhatWasDeletedUnder` and `BPlusLeafGrain.ApplyDeleteRange`, with `BPlusLeafGrain.AdoptDeletesUnderRows` for what the snapshot knows of deletes. | Yes: `BPlusLeafGrainTests.A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds`. |
 | `StoreSnapshot(s)` | A snapshot is stored. It claims the log up to the first record of the shard that has not landed | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, with `BPlusLeafGrain.CaptureDeletesUnderRows` and `BPlusLeafGrain.CaptureCopiesUnderRows`. | Yes: `BPlusLeafGrainTests.An_increase_stamped_below_two_copies_under_way_counts`. |
+| `Divide(s)` | The key's leaf divides, and the key goes to the new leaf. That leaf learns the row's kind, the delete under it and the copy it contains. It logs the row, and once more as that copy | `BPlusLeafGrain.HandOverAsync` with `BPlusLeafGrain.CopyToName`, into `BPlusLeafGrain.MergeEntriesAsync`, which notes the copy with `BPlusLeafGrain.NoteCopyUnder`. | Yes: `BPlusLeafGrainTests.Copy_that_arrives_after_a_division_is_told_apart`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock | Not applicable: a modelling device with no production step. | Not applicable |
 
 The four properties about openings go further than `Open`: they compute, in every state, what the
@@ -106,6 +113,7 @@ whole log.
 | `OpeningLosesNothing` | Such an opening keeps every increase that counts, also of a row that a merge gives back. | Yes: `BPlusLeafGrainTests.Counter_that_comes_whole_is_joined_with_what_the_leaf_read_before`, `BPlusLeafGrainTests.A_change_that_lands_after_a_snapshot_with_a_newer_one_counts`, `BPlusLeafGrainTests.An_increase_stamped_below_two_copies_under_way_counts` and `BPlusLeafGrainTests.A_copy_just_above_the_copy_it_replaces_is_still_there_when_it_is_read_again`. |
 | `LogBringsNothingBack` | Nor is one shown after an opening from the whole log. | Yes: `BPlusLeafGrainTests.A_change_deleted_on_the_old_shard_stays_deleted_on_the_new_one`. |
 | `LogLosesNothing` | Such an opening keeps every increase that counts. | Yes: `BPlusLeafGrainTests.A_change_that_reaches_the_new_leaf_after_its_row_counts`. |
+| `DivisionHandsOnTheCopy` | A new leaf knows of a counter's row what the old one knew, its kind and the newest copy in it, and knows it again when it opens. | Yes: `BPlusLeafGrainTests.Copy_that_arrives_after_a_division_is_told_apart`. |
 
 ## Excluded properties
 
@@ -213,11 +221,19 @@ whole log.
   model has no batch. That an increase of the new shard survives beside such copies is covered by
   a test, `BPlusLeafGrainTests.An_increase_stamped_below_two_copies_under_way_counts`.
   No production symbol: the gap bounds the checked instance.
-- **A batch, and a leaf that divides.** A batch's commit changes a row that the leaf does not
-  log, and a division hands a row to another leaf. The leaf notes both with
-  `BPlusLeafGrain.NoteDeleteUnder`. `WalDeleteOrder` and `SecondDivision` model them, for one
-  shard.
-  Production symbols: `BPlusLeafGrain.NoteDeleteUnder`.
+- **A batch.** In a tree that declares no kind of value a batch stores a plain value, also over a
+  counter: the leaf takes the kind of its change from the tree (`BPlusLeafGrain.ResolveMergeMode`). The
+  model has no such value. `WalDeleteOrder` has batches, for one shard.
+  Production symbols: `BPlusLeafGrain.ResolveMergeMode`.
+- **A leaf that divides.** One leaf divides, once, while no change and no copy is under way on it. In the
+  configurations with one move it is a leaf of the shard the key goes to. They have no range delete and no
+  old snapshot. What the new leaf reads beside a late increase is
+  [`DivisionTransfer`](../bplustree/DivisionTransferRefinement.md)'s subject.
+  Production symbols: `BPlusLeafGrain.CompleteSplitAsync`.
+- **A leaf that an older build divided.** It gets no word of the kind or the copy. It then does not take
+  the row's stamp for a copy's, and joins newer copies, until it opens again. Pinned by
+  `BPlusLeafGrainTests.Newer_copy_is_joined_on_a_leaf_that_an_older_build_divided`.
+  Production symbols: `BPlusLeafGrain.NoteCopyUnder`.
 - **Older builds.** A snapshot or a record of an older build does not name the deletes, and an
   older change then loses to a newer row (`BPlusLeafGrain.WasDeletedSince`). Nor does it name the
   newest copy (`LeafSnapshotBlob.CopiesUnderRows`), and an older one is joined. The model assumes

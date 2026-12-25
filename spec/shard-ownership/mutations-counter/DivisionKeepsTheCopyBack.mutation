@@ -1,0 +1,12 @@
+# Pairs with DivisionHandsOnTheCopy. Half of the repair of #7088.
+MODULE: DivisionKeepsTheCopyBack
+TARGET: DivisionHandsOnTheCopy
+CLASS: Action
+SUMMARY: the new leaf knows that the row is a counter, and not which copy it contains
+BOUNDS: MaxCalls = 2, MaxCopies = 2, MaxOpens = 0, Divides = 2
+
+--- FIND
+CopyInside(l) == IF Live(l.row) /\ l.row.known THEN l.newest ELSE 0
+--- REPLACE
+CopyInside(l) == 0
+--- END
