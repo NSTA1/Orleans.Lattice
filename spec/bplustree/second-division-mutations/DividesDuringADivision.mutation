@@ -1,0 +1,15 @@
+# Pairs with NoRowIsLost.
+MODULE: DividesDuringADivision
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: a call chooses a split key while a division is under way
+PERTURBS: Choose
+
+--- FIND
+    /\ split = 0
+    /\ ~Owes(Leaf)
+    /\ made
+--- REPLACE
+    /\ ~Owes(Leaf)
+    /\ made
+--- END

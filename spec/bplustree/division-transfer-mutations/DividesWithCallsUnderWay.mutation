@@ -1,0 +1,15 @@
+# Pairs with ArrivalIsRight.
+MODULE: DividesWithCallsUnderWay
+TARGET: ArrivalIsRight
+CLASS: Invariant
+SUMMARY: the leaf divides without waiting for the calls it has admitted
+PERTURBS: Divide
+
+--- FIND
+    /\ Quiet
+    /\ row.ts # 0
+
+--- REPLACE
+    /\ row.ts # 0
+
+--- END

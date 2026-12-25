@@ -6,7 +6,7 @@ SUMMARY: the leaf notes that the parent knows its new leaf, and it does not
 PERTURBS: Link
 
 --- FIND
-       IN  parent' = SubSeq(parent, 1, n) \o <<e>> \o SubSeq(parent, n + 1, Len(parent))
+       IN  parent' = SubSeq(parent, 1, n) \o <<[key |-> e.key, leaf |-> e.leaf]>> \o SubSeq(parent, n + 1, Len(parent))
 --- REPLACE
        IN  parent' = parent \* MUTATION
 --- END

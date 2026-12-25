@@ -22,13 +22,19 @@ EXTENDS Naturals, FiniteSets, Sequences
 \* A leaf can also have two activations for a moment. The storage refuses a write of the leaf's state
 \* by one that has not seen the last one.
 \*
-\* One leaf, three keys, up to two divisions. A key is written once more, or deleted, by its
+\* A leaf takes over the range of its next leaf when that is empty. It must not do so while it has a
+\* division of its own that has not ended or that the parent does not know, nor while the next leaf owes
+\* the parent a new leaf itself: with that leaf the note is gone, and nobody links the new one (#7100).
+\*
+\* One leaf, three keys, up to two divisions, and one of a new leaf. A key is written once more, or deleted, by its
 \* owner. See SecondDivisionRefinement.md.
 CONSTANTS MaxCrashes
 
 Keys == 1..3
 Leaf == "leaf"
-News == {"first", "second"}   \* the new leaves of its divisions
+Own == {"first", "second"}    \* the new leaves of its divisions
+Third == "third"              \* the new leaf of one of those
+News == Own \cup {Third}
 Bulk == "bulk"                \* the new leaf of a bulk append
 Leaves == {Leaf, Bulk} \cup News
 
@@ -42,19 +48,23 @@ VARIABLES
     chosen,   \* the split keys that calls have chosen and not stored yet, in the order of the calls
     old,      \* one that an activation had chosen which has been replaced and still runs, or 0
     split,    \* the split key of the division under way, or 0
+    behind,   \* the leaf that was the next one when that division began, or "none"
     moved,    \* that division has moved its rows, in this activation
-    owing,    \* the divisions that have ended and that the parent does not know: split key and new leaf
+    owing,    \* the divisions that have ended and that the parent does not know: split key, new leaf, and
+              \* the leaf that has to tell
     parent,   \* the parent's entries in their order: the first key of a leaf, and the leaf
     retired,  \* a leaf that has been taken over and still has its entry, or "none"
     owed,     \* a bulk append has not handed over its row yet
     crashes
 
 tree == <<owing, parent, retired>>
-vars == <<own, rows, ver, gone, snap, made, chosen, old, split, moved, tree, owed, crashes>>
+vars == <<own, rows, ver, gone, snap, made, chosen, old, split, behind, moved, tree, owed, crashes>>
 
 NoRows == [k \in Keys |-> 0]
 Mine == {k \in Keys : own[k] = Leaf}
 New == IF made = 1 THEN "first" ELSE "second"
+Neighbour == own[CHOOSE k \in Keys \ Mine : \A j \in Keys \ Mine : k <= j]
+NextLeaf == IF Mine = Keys THEN "none" ELSE Neighbour
 Live(k, v) == v # 0 /\ ~(v = 2 /\ k \in gone)
 Max(x, y) == IF x > y THEN x ELSE y
 
@@ -68,9 +78,10 @@ TypeOK ==
     /\ chosen \in UNION {[1..n -> {2, 3}] : n \in 0..2}
     /\ old \in {0, 2, 3}
     /\ split \in {0, 2, 3}
+    /\ behind \in {"none", Bulk} \cup News
     /\ moved \in BOOLEAN
     /\ (moved => split # 0)
-    /\ owing \subseteq [key : {2, 3}, leaf : News]
+    /\ owing \subseteq [key : {2, 3}, leaf : News, by : {Leaf} \cup Own]
     /\ \A i \in DOMAIN parent : parent[i] \in [key : Keys, leaf : Leaves]
     /\ retired \in {"none", Bulk} \cup News
     /\ owed \in BOOLEAN
@@ -98,9 +109,14 @@ Route(k) == parent[CHOOSE i \in DOMAIN parent :
 
 \* A call for any key gets to the leaf that owns it. A leaf passes a call on to a new leaf the parent
 \* does not know yet, and one that has been taken over sends the caller back to ask again.
+OwedBy(l) == {e.leaf : e \in {f \in owing : f.by = l}}
 ParentLeadsToTheOwner == \A k \in Keys :
     \/ Route(k) \in {own[k], retired}
-    \/ Route(k) = Leaf /\ \E e \in owing : e.leaf = own[k]
+    \/ own[k] \in OwedBy(Route(k))
+    \/ \E l \in OwedBy(Route(k)) : own[k] \in OwedBy(l)
+
+\* A division links its old next leaf back to the new one at its end. Until then that leaf stays.
+OldNextLeafStays == behind # "none" => \E k \in Keys : own[k] = behind
 
 \* No two leaves in use start at one key: one of them would have an empty range.
 InUse == {i \in DOMAIN parent : parent[i].leaf # retired}
@@ -121,6 +137,7 @@ Init ==
     /\ chosen = <<>>
     /\ old = 0
     /\ split = 0
+    /\ behind = "none"
     /\ moved = FALSE
     /\ owing = {}
     /\ parent = <<[key |-> 1, leaf |-> Leaf]>> \o (IF owed THEN <<[key |-> 3, leaf |-> Bulk]>> ELSE <<>>)
@@ -136,13 +153,13 @@ Write(k, del) ==
     /\ ver' = [ver EXCEPT ![k] = 2]
     /\ gone' = IF del THEN gone \cup {k} ELSE gone
     /\ rows' = [rows EXCEPT ![own[k]][k] = 2]
-    /\ UNCHANGED <<own, snap, made, chosen, old, split, moved, tree, owed, crashes>>
+    /\ UNCHANGED <<own, snap, made, chosen, old, split, behind, moved, tree, owed, crashes>>
 
 \* A snapshot is stored now and then, also while rows are on the move.
 Snapshot ==
     /\ snap # rows[Leaf]
     /\ snap' = rows[Leaf]
-    /\ UNCHANGED <<own, rows, ver, gone, made, chosen, old, split, moved, tree, owed, crashes>>
+    /\ UNCHANGED <<own, rows, ver, gone, made, chosen, old, split, behind, moved, tree, owed, crashes>>
 
 ---------------------------------------------------------------------------
 \* A write of the leaf's state. An older activation cannot store anything after it, and gives up.
@@ -151,14 +168,15 @@ RefusesTheOldOne == old' = 0
 \* A call finds the leaf too large, takes its gate and chooses a key of the leaf's range. It does not
 \* begin while a division is under way or the parent does not know the last one: it helps with that.
 GateIsFree == chosen = <<>>
+Owes(l) == \E e \in owing : e.by = l
 Choose(s) ==
     /\ split = 0
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ made + Len(chosen) < 2
     /\ GateIsFree
     /\ s \in Mine \ {1}
     /\ chosen' = Append(chosen, s)
-    /\ UNCHANGED <<own, rows, ver, gone, snap, made, old, split, moved, tree, owed, crashes>>
+    /\ UNCHANGED <<own, rows, ver, gone, snap, made, old, split, behind, moved, tree, owed, crashes>>
 
 \* The writes admitted before it have ended, another call's division among them. The division is
 \* stored before anything moves.
@@ -166,6 +184,7 @@ Begin ==
     /\ split = 0
     /\ chosen # <<>>
     /\ split' = Head(chosen)
+    /\ behind' = NextLeaf
     /\ chosen' = Tail(chosen)
     /\ made' = made + 1
     /\ RefusesTheOldOne
@@ -181,15 +200,16 @@ Move ==
                   ![New] = [k \in Keys |-> IF k \in Moving THEN Max(rows[New][k], rows[Leaf][k]) ELSE rows[New][k]],
                   ![Leaf] = [k \in Keys |-> IF k \in Moving THEN 0 ELSE rows[Leaf][k]]]
     /\ moved' = TRUE
-    /\ UNCHANGED <<own, ver, gone, snap, made, chosen, old, split, tree, owed, crashes>>
+    /\ UNCHANGED <<own, ver, gone, snap, made, chosen, old, split, behind, tree, owed, crashes>>
 
 \* The leaf now ends at the split key, wherever it ended before, and has to tell the parent.
 Narrow ==
     /\ moved
     /\ own' = [k \in Keys |-> IF k < split THEN Leaf ELSE IF own[k] = Leaf THEN New ELSE own[k]]
     /\ split' = 0
+    /\ behind' = "none"
     /\ moved' = FALSE
-    /\ owing' = owing \cup {[key |-> split, leaf |-> New]}
+    /\ owing' = owing \cup {[key |-> split, leaf |-> New, by |-> Leaf]}
     /\ RefusesTheOldOne
     /\ UNCHANGED <<rows, ver, gone, snap, made, chosen, parent, retired, owed, crashes>>
 
@@ -197,10 +217,22 @@ Narrow ==
 Link(e) ==
     /\ e \in owing
     /\ LET n == Cardinality({i \in DOMAIN parent : parent[i].key <= e.key})
-       IN  parent' = SubSeq(parent, 1, n) \o <<e>> \o SubSeq(parent, n + 1, Len(parent))
+       IN  parent' = SubSeq(parent, 1, n) \o <<[key |-> e.key, leaf |-> e.leaf]>> \o SubSeq(parent, n + 1, Len(parent))
     /\ owing' = owing \ {e}
-    /\ RefusesTheOldOne
-    /\ UNCHANGED <<own, rows, ver, gone, snap, made, chosen, split, moved, retired, owed, crashes>>
+    /\ IF e.by = Leaf THEN RefusesTheOldOne ELSE UNCHANGED old
+    /\ UNCHANGED <<own, rows, ver, gone, snap, made, chosen, split, behind, moved, retired, owed, crashes>>
+
+\* A new leaf that holds two keys divides as well, and has to tell the parent.
+NewLeafDivides(l, s) ==
+    /\ own[s] = l
+    /\ \E k \in Keys : k < s /\ own[k] = l
+    /\ retired # Third /\ \A k \in Keys : own[k] # Third
+    /\ LET Goes == {k \in Keys : k >= s /\ own[k] = l}
+       IN  /\ own' = [k \in Keys |-> IF k \in Goes THEN Third ELSE own[k]]
+           /\ rows' = [rows EXCEPT ![Third] = [k \in Keys |-> IF k \in Goes THEN rows[l][k] ELSE 0],
+                                  ![l] = [k \in Keys |-> IF k \in Goes THEN 0 ELSE rows[l][k]]]
+    /\ owing' = owing \cup {[key |-> s, leaf |-> Third, by |-> l]}
+    /\ UNCHANGED <<ver, gone, snap, made, chosen, old, split, behind, moved, parent, retired, owed, crashes>>
 
 ---------------------------------------------------------------------------
 \* The activation is lost, and the next one opens from the stored snapshot. The log gives it the
@@ -222,13 +254,14 @@ Crash(stays) ==
     /\ moved' = FALSE
     /\ chosen' = <<>>
     /\ old' = IF stays THEN Head(chosen) ELSE old
-    /\ UNCHANGED <<own, ver, gone, snap, made, split, tree, owed>>
+    /\ UNCHANGED <<own, ver, gone, snap, made, split, behind, tree, owed>>
 
 \* An activation that has been replaced stores its division, since nothing has been stored after the
 \* state it has. The next write of the one that replaced it is refused, and the leaf opens again.
 OldBegins ==
     /\ old # 0
     /\ split' = old
+    /\ behind' = NextLeaf
     /\ made' = made + 1
     /\ old' = 0
     /\ chosen' = <<>>
@@ -241,40 +274,41 @@ Drop ==
     /\ Above # {}
     /\ ~owed
     /\ rows' = [rows EXCEPT ![Leaf] = [k \in Keys |-> IF k \in Above THEN 0 ELSE rows[Leaf][k]]]
-    /\ UNCHANGED <<own, ver, gone, snap, made, chosen, old, split, moved, tree, owed, crashes>>
+    /\ UNCHANGED <<own, ver, gone, snap, made, chosen, old, split, behind, moved, tree, owed, crashes>>
 
 \* The bulk append hands its row to its new leaf.
 HandOver ==
     /\ owed
     /\ rows' = [rows EXCEPT ![Bulk][3] = rows[Leaf][3], ![Leaf][3] = 0]
     /\ owed' = FALSE
-    /\ UNCHANGED <<own, ver, gone, snap, made, chosen, old, split, moved, tree, crashes>>
+    /\ UNCHANGED <<own, ver, gone, snap, made, chosen, old, split, behind, moved, tree, crashes>>
 
 \* The leaf takes over the range of its next leaf when that holds nothing but deleted keys. It
-\* must have no old row there. It waits for its gate, and until the parent knows its own last division
-\* (#7076) and has forgotten the leaf it took over before.
-Neighbour == own[CHOOSE k \in Keys \ Mine : \A j \in Keys \ Mine : k <= j]
+\* must have no old row there. It waits for its gate and for its own division, and until the parent knows its own last division
+\* (#7100) and has forgotten the leaf it took over before. What the other leaf had to tell is gone with it.
 TakeOver ==
     /\ split = 0
     /\ GateIsFree
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ retired = "none"
     /\ ~owed
     /\ Mine # Keys
+    /\ ~Owes(Neighbour)
     /\ \A k \in Keys : own[k] = Neighbour => k \in gone
     /\ Above = {}
     /\ own' = [k \in Keys |-> IF own[k] = Neighbour THEN Leaf ELSE own[k]]
     /\ rows' = [rows EXCEPT ![Neighbour] = NoRows]
     /\ retired' = Neighbour
+    /\ owing' = {e \in owing : e.by # Neighbour}
     /\ RefusesTheOldOne
-    /\ UNCHANGED <<ver, gone, snap, made, chosen, split, moved, owing, parent, owed, crashes>>
+    /\ UNCHANGED <<ver, gone, snap, made, chosen, split, behind, moved, parent, owed, crashes>>
 
 \* The parent removes the entry of the leaf that was taken over.
 Forget ==
     /\ retired # "none"
     /\ parent' = SelectSeq(parent, LAMBDA e : e.leaf # retired)
     /\ retired' = "none"
-    /\ UNCHANGED <<own, rows, ver, gone, snap, made, chosen, old, split, moved, owing, owed, crashes>>
+    /\ UNCHANGED <<own, rows, ver, gone, snap, made, chosen, old, split, behind, moved, owing, owed, crashes>>
 
 Stutter == UNCHANGED vars
 
@@ -287,6 +321,7 @@ Next ==
     \/ Move
     \/ Narrow
     \/ \E e \in owing : Link(e)
+    \/ \E l \in Own, s \in {2, 3} : NewLeafDivides(l, s)
     \/ \E stays \in BOOLEAN : Crash(stays)
     \/ Drop
     \/ HandOver

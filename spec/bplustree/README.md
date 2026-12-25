@@ -35,9 +35,9 @@ refinement note mapping each construct to production and to detector tests.
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
 | `DivisionReads` | 5 | 1 | 28 | 36 | 32 | 604398 |
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
-| `SecondDivision` | 6 | 1 | 14 | 18 | 19 | 66710 |
+| `SecondDivision` | 7 | 1 | 15 | 26 | 21 | 90190 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
-| `DivisionTransfer` | 5 | 0 | 9 | 19 | 12 | 32487 |
+| `DivisionTransfer` | 5 | 0 | 9 | 20 | 12 | 32487 |
 | `ResumedDivision` | 8 | 1 | 10 | 19 | 17 | 2560 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
@@ -158,6 +158,7 @@ for the module's cfg.
 | `QuietLeafComesBackUnder` | Liveness | Once writes stop, a leaf with a request outstanding comes back within its capacity. |
 | `ParentLeadsToTheOwner` | Invariant | A call for any key gets to the leaf that owns it. |
 | `NoTwoLeavesStartAtOneKey` | Invariant | No two leaves in use start at one key. |
+| `OldNextLeafStays` | Invariant | The old next leaf of an open division stays until the division has linked it back. |
 | `NothingIsLost` | Invariant | A new leaf that opens again shows every amount the counter had. |
 | `NothingComesBack` | Invariant | It shows nothing that was deleted. |
 | `LateIncreaseCounts` | Invariant | An increase that was still being logged when the old leaf opened again counts once it is read. |
@@ -183,6 +184,7 @@ for the module's cfg.
 | #6994 | A projection rebuild emptied a leaf in the middle of its division. The division found no rows to move and narrowed the leaf, and they were in neither leaf (found by reading; the model came with the fix). Fixed: the rebuild waits for the division, and an emptied leaf does not divide. | `RebuildDoesNotWait`, `EmptiedLeafStartsDivision`, `EmptiedLeafResumesDivision` |
 | #7040 | A leaf that was interrupted in its second division opened from a snapshot older than its first. It held rows it had given away and sent them on, and deleted keys came back (found by a rig; the model came after the fix). Fixed: a division moves only rows of the leaf's own range, and a leaf drops the rows above it. | `MovesRowsAboveTheRange`, `NothingIsDropped` |
 | #7085 | In v10.6.0 a counter write divided a leaf without the leaf's gate. Beside another division it could divide the leaf a second time at the same key. The parent then sent every read of the first new leaf's keys to the second one, which was empty (found by a rig; the model came after the fix). Fixed with #6965: every division takes the gate. | `SecondCallTakesNoGate`, `SecondKeyAboveTheFirst` |
+| #7100 | A leaf took over its empty next leaf while its own division was open or not known to the parent, or while that next leaf still owed the parent a new leaf. Writes or scans then failed for good, or the new leaf was never linked (found in a review, by reading, the third order while the first two were repaired; the model had the first two conditions, but no next leaf that owes anything). Fixed: neither leaf may have such a division. | `TakesOverDuringADivision`, `TakesOverBeforeTheParentKnows`, `TakesOverALeafThatOwes` |
 | #7041 | A batch was settled while its leaf divided. The leaf had looked before its log write whether it declares the key, so the value stayed on the old leaf, where no read found it (shown by a cluster test; the model came after the fix). Fixed: the leaf looks again and sends the value on. | `SettledValueStaysAtTheDonor` |
 | #7080 | A new leaf read the last increase of a counter from the log and then the whole row that the division had logged with the same stamp. The larger bytes won, and the other amounts could be lost (found by a search with failing snapshot saves). The model showed that joining equal stamps is not enough. Fixed: the record says that it is a counter and names the delete under it, the two are joined whatever their stamps, and every increase names the delete under its row. | `LargerBytesWin`, `OnlyEqualStampsAreJoined`, `OnlyTheFirstChangeNames` |
 | #7084 | A division stopped while its rows were still moving, and the new leaf divided itself before it went on. A delete for a row that had not moved yet found nothing at the leaf the parent led to, and the row came later: a deleted key was back. A create-only write replaced an acknowledged value in the same way. And when the first division went on, it gave its new leaf once more the next leaf it was born with, so that a leaf dropped out of the chain (the last found by reading and by a search, the others in a review; the model came with the fix). Fixed: a new leaf does not divide until the division that made it has ended, a leaf gets its neighbours only at its birth, and a late row goes along the chain. | `HalfDividesBeforeTheEnd`, `HalfDividesAndAValueIsReplaced`, `EndForgetsWhatIsBehind`, `LateRowsStayOnTheNewHalf` |

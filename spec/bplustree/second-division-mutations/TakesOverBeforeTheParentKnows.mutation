@@ -1,0 +1,15 @@
+# Pairs with ParentLeadsToTheOwner.
+MODULE: TakesOverBeforeTheParentKnows
+TARGET: ParentLeadsToTheOwner
+CLASS: Invariant
+SUMMARY: reproduces production before #7100 was fixed: the leaf takes over a new leaf that the parent does not know yet
+PERTURBS: TakeOver
+
+--- FIND
+    /\ GateIsFree
+    /\ ~Owes(Leaf)
+    /\ retired
+--- REPLACE
+    /\ GateIsFree
+    /\ retired
+--- END

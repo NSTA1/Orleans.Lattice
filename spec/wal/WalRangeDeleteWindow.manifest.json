@@ -7,9 +7,9 @@
   "counts": {
     "invariants": 5,
     "properties": 0,
-    "actions": 24,
-    "mutations": 26,
-    "behaviourRows": 27,
+    "actions": 25,
+    "mutations": 27,
+    "behaviourRows": 28,
     "distinctStates": 53317
   },
   "variants": {

@@ -81,7 +81,8 @@ write only, and its note said that nothing is lost, which was wrong.
   into it. If that leaf does not say clearly, the new half divides after ten minutes
   (`BPlusLeafGrain.DonorDivisionWaitLimit`): the leaf cannot be read, or it still declares the range on v10.6.0 or in a
   chain that is damaged. If the first division is in fact still open then, a deleted key can come back, as from a half
-  that v10.6.0 has left. The model's new half always gets an answer.
+  that v10.6.0 has left. The ten minutes are counted in memory. A half that is opened again more often than that, and
+  never gets a clear answer, never divides. The model's new half always gets an answer.
   Production symbols: `BPlusLeafGrain.IsDonorStillDividingAsync`, `BPlusLeafGrain.DonorDivisionWaitLimit`.
 - **The end of a division is stored at once.** In production the leaf says that it has ended a moment before that is stored,
   and its silo can stop in between. The division is open again then, and the new half may divide. All rows

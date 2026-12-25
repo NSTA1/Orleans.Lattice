@@ -99,6 +99,9 @@ opened now, from every position it can start at.
   newer of the two is kept. Pinned by
   `BPlusLeafGrainTests.Plain_value_in_a_tree_declared_later_is_handed_over_and_read`.
   Production symbols: `BPlusLeafGrain.HandOverAsync`, `BPlusLeafGrain.StoreHandedOver`.
+- **A delete that finds no row.** `BeginDelete` needs a live row. In production a leaf can take calls before it has all
+  its rows. A delete then finds nothing and logs nothing, and the row that comes later is live, a known issue (#7097).
+  Production symbols: `BPlusLeafGrain.CommitDeleteAsync`, `BPlusLeafGrain.DeleteRangeCoreAsync`.
 - **What the old leaf does not know.** Its limit is handed on, but not written to the record. A new
   leaf that opens without a snapshot does not learn it, and a delete the old leaf did not know can
   then be undone. That needs an old leaf that came from an older build or an older snapshot.

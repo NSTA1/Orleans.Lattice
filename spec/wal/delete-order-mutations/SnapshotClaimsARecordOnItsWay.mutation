@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees.
+MODULE: SnapshotClaimsARecordOnItsWay
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a snapshot claims a record that is stored and has not reached the rows yet
+
+--- FIND
+Absorbed(i) == call[i].phase = "done"
+--- REPLACE
+Absorbed(i) == call[i].phase \in {"logged", "done"}
+--- END

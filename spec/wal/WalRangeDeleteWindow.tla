@@ -229,6 +229,14 @@ OpenWindowOn(s) ==
     /\ UNCHANGED <<ver, ihead, takes, shut, shead>>
     /\ UNCHANGED <<wal, map, fenceRow, walks, reader>>
 
+(* LateOpen: an open that was sent again arrives after the token was       *)
+(* closed. The shard has it recorded, and nothing changes.                 *)
+LateOpen(s, t) ==
+    /\ t \in shut[s]
+    /\ OpenOn(s, t)
+    /\ UNCHANGED <<shut, shead, act>>
+    /\ UNCHANGED <<wal, map, fenceRow, walks, reader>>
+
 (* HandOut: only then is the delete given the current generation, and its  *)
 (* walk admitted under it.                                                 *)
 HandOut(d) ==
@@ -495,6 +503,7 @@ Next ==
     \/ MapGrows
     \/ \E d \in Deletes : RecordDelete(d)
     \/ \E s \in Shards : OpenWindowOn(s)
+    \/ \E s \in Shards, t \in Tokens : LateOpen(s, t)
     \/ \E d \in Deletes : HandOut(d)
     \/ CloseDeletes
     \/ RecordCloses

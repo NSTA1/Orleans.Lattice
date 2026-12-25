@@ -128,5 +128,10 @@ may happen, each a stop of the leaf or an append that is given up.
   only a record that another author has logged since makes a difference. A leaf does not divide
   before it has read every partition.
   Production symbols: `BPlusLeafGrain.CapAtOwnReadFrontier`, `BPlusLeafGrain.IsReadingToOpen`.
+- **A stored position beyond the end of the log.** The model has none: every position comes from
+  this log. In production a tree with CRDT values that was
+  resized online, or restored by a switch to a copy, can hold one (#7034). The leaf then skips what is written below
+  it, and acknowledged writes are lost in a crash. Nothing notices such a position, a known issue (#7037).
+  Production symbols: `BPlusLeafGrain.ResolveDurablePinForPartition`, `LeafNodeState.ProjectionCheckpointOffsetsByPartition`.
 - **Clocks, keys and values.** An offset names its record.
   No production symbol: the gap is the model's naming, not a production mechanism.

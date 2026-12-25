@@ -649,6 +649,11 @@ from this specification.**
   No production symbol: the gap is a modelling abstraction with no single
   production owner.
 
+- **A stored position beyond the end of the log.** The model has none: every checkpoint comes from
+  this log. In production a tree with CRDT values that was
+  resized online, or restored by a switch to a copy, can hold one (#7034). The leaf then skips what is written below
+  it, and acknowledged writes are lost in a crash. Nothing notices such a position, a known issue (#7037).
+  Production symbols: `BPlusLeafGrain.ResolveDurablePinForPartition`, `LeafNodeState.ProjectionCheckpointOffsetsByPartition`.
 - **The live checkpoint advance (epic #5605).** The model's checkpoint advances only
   by `ReadStep`. Production also advances an armed leaf's checkpoint over its own
   applied appends without a replay (`BPlusLeafGrain.TryAdvanceLiveCheckpointAsync`,

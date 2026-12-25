@@ -100,6 +100,9 @@ that were tried or shipped before are mutations that fail:
   force until a snapshot is stored, and a trim can come between the question for the oldest record
   and the write. Such a leaf refuses although nothing is missing, a known issue (#7029).
   Production symbols: `BPlusLeafGrain.NoteBelowOldestRecordAsync`, `BPlusLeafGrain.ResolveDurablePinForPartition`.
+- **A leaf whose snapshot is gone always refuses.** `SnapshotGone` is more careful than it has to be here. Without it a
+  leaf still refuses when the log lacks a record it needs, and opens when the log has them all. So no mutation removes it.
+  Production symbols: `BPlusLeafGrain.ThrowIfRecordsAreMissingAsync`.
 - **A question that gets no answer.** Production then logs a warning and goes on, so that a
   storage fault does not close a leaf. The model's question is always answered.
   Production symbols: `BPlusLeafGrain.ThrowIfTrimmedDuringReplayAsync`.
@@ -125,6 +128,11 @@ that were tried or shipped before are mutations that fail:
   cannot apply yet; [`DeferredReplayWork`](DeferredReplayWorkRefinement.md) has both. b is kept
   for each partition on its own.
   No production symbol: the gap bounds the checked instance.
+- **A stored position beyond the end of the log.** The model has none: every position comes from
+  this log. In production a tree with CRDT values that was
+  resized online, or restored by a switch to a copy, can hold one (#7034). The leaf then skips what is written below
+  it, and acknowledged writes are lost in a crash. Nothing notices such a position, a known issue (#7037).
+  Production symbols: `BPlusLeafGrain.ResolveDurablePinForPartition`, `LeafNodeState.ProjectionCheckpointOffsetsByPartition`.
 - **The instance is small.** One leaf born at offset -1, 0 or 1, four offsets, and two
   faults; three where a second rebuild is needed.
   No production symbol: the gap bounds the checked instance.

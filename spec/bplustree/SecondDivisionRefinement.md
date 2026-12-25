@@ -29,10 +29,11 @@ before, so it assumed the gate.
 | `snap` | The leaf's stored snapshot. | `LeafSnapshotBlob`. |
 | `chosen` | The split keys that calls have chosen and not stored yet. | The local split key of `BPlusLeafGrain.SplitAsync`, from its choice to the write of the leaf's state. |
 | `old` | A split key that an activation had chosen which has been replaced and still runs. | The same, in a second activation of the leaf. |
-| `owing` | The divisions that have ended and that the parent does not know. | `LeafNodeState.UnlinkedSplitKey` and `LeafNodeState.UnlinkedSplitSiblingId`, and the result on its way to the shard root. |
+| `owing` | The divisions that have ended and that the parent does not know, with the leaf that has to tell. | `LeafNodeState.UnlinkedSplitKey` and `LeafNodeState.UnlinkedSplitSiblingId`, and the result on its way to the shard root. |
 | `parent` | The parent's entries in their order. | `InternalNodeState.Children`. |
 | `retired` | A leaf that has been taken over and still has its entry. | `LeafNodeState.PendingReclaimSuccessorId`. |
 | `made`, `split`, `moved` | The divisions begun, the split key of the open one, and whether it has moved its rows. | `LeafNodeState.SplitKey` and the state of `BPlusLeafGrain.CompleteSplitAsync`. |
+| `behind` | The leaf that was the next one when the open division began. | `LeafNodeState.OldNextSibling`. |
 | `owed` | A bulk append has not handed its row over yet. | `HasPendingBulkOperation` of the shard root's sampling status. |
 | `crashes` | Lost activations. | A bound of the instance. |
 
@@ -48,10 +49,11 @@ before, so it assumed the gate.
 | `Move` | It moves the rows of the leaf's range at or above the split key to the new leaf, which keeps the newer ones. | `BPlusLeafGrain.CompleteSplitAsync`. | Yes: `BPlusLeafGrainTests.Resumed_division_sends_no_row_above_the_range_it_had_before`. |
 | `Narrow` | The leaf ends at the split key, and has to tell the parent. | The end of `BPlusLeafGrain.CompleteSplitAsync`. | Yes: `RowsAboveRangeIntegrationTests.Rows_a_first_division_moved_away_stay_deleted_after_an_interrupted_second_one`. |
 | `Link(e)` | The parent takes the new leaf behind every entry that is not above it, and the leaf notes that. | `BPlusInternalGrain.AcceptSplitAsync` and `BPlusLeafGrain.AcknowledgeSplitLinkRecordedAsync`. | Yes: `BPlusInternalGrainTests.AcceptSplit_inserts_new_separator` and `BPlusLeafGrainTests.Set_after_a_lost_split_result_resurfaces_the_unlinked_sibling`. |
+| `NewLeafDivides(l, s)` | A new leaf divides as well, and has to tell the parent. | The whole of `BPlusLeafGrain.SplitAsync` on that leaf, as one step. | Yes: `LeafReclaimBesideDivisionIntegrationTests.An_empty_leaf_that_owes_the_link_of_its_own_new_leaf_stays`. |
 | `Crash(stays)` | The activation is lost, or goes on beside the next one. That one opens from the snapshot and the log. | `BPlusLeafGrain.TryRehydrateFromSnapshotAsync` with `BPlusLeafGrain.DropRowsTransferredByACompletedSplit`, and the replay. **Environment action.** | Yes: `RowsAboveRangeIntegrationTests.Rows_a_first_division_moved_away_stay_deleted_after_an_interrupted_second_one`. |
 | `Drop` | The leaf drops the rows above its range. | `BPlusLeafGrain.DropRowsAboveRangeAsync`. | Yes: `BPlusLeafGrainTests.Raw_read_drops_rows_above_the_range_unless_they_may_be_the_only_copy`. |
 | `HandOver` | A bulk append hands its row to its new leaf. | The shard root's bulk append. | Yes: `BPlusLeafGrainTests.Raw_read_drops_rows_above_the_range_unless_they_may_be_the_only_copy`. |
-| `TakeOver` | The leaf takes over the range of an empty neighbour, once it holds no old row there. | The widening in `BPlusLeafGrain.TryUnlinkSuccessorAsync`. | Yes: `BPlusLeafGrainTests.Leaf_that_takes_over_an_empty_neighbour_does_not_bring_back_what_was_deleted_there`. |
+| `TakeOver` | The leaf takes over the range of an empty neighbour, once it holds no old row there. It has no division of its own that is open or that the parent does not know, and the neighbour does not owe the parent a new leaf either (#7100). | The widening in `BPlusLeafGrain.TryUnlinkSuccessorAsync`, which declines while `BPlusLeafGrain.NeedsSplitRecovery` holds, and `BPlusLeafGrain.HasReclaimBlockingState` of the neighbour. | Yes: `BPlusLeafGrainTests.Leaf_that_takes_over_an_empty_neighbour_does_not_bring_back_what_was_deleted_there`, `LeafReclaimBesideDivisionIntegrationTests.The_old_next_leaf_stays_until_the_division_before_it_has_ended`, `LeafReclaimBesideDivisionIntegrationTests.A_new_leaf_stays_until_the_parent_has_linked_it` and `LeafReclaimBesideDivisionIntegrationTests.An_empty_leaf_that_owes_the_link_of_its_own_new_leaf_stays`. |
 | `Forget` | The parent removes the entry of the leaf that was taken over. | `BPlusInternalGrain.RemoveChildAsync`. | Yes: `BPlusInternalGrainTests.RemoveChild_routes_the_departed_range_to_the_left_neighbour`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
 
@@ -62,8 +64,9 @@ before, so it assumed the gate.
 | `OwnRowsAreCurrent` | A row that a leaf holds for a key of its own range is the newest one. | Yes: `BPlusLeafGrainTests.Leaf_that_takes_over_an_empty_neighbour_does_not_bring_back_what_was_deleted_there` and `RowsAboveRangeIntegrationTests.Rows_a_first_division_moved_away_stay_deleted_after_an_interrupted_second_one`. |
 | `NewLeavesHoldOnlyTheirs` | A new leaf holds no row outside its range. | Yes: `BPlusLeafGrainTests.Resumed_division_sends_no_row_above_the_range_it_had_before`. |
 | `NoRowIsLost` | The newest row of every key that is not deleted is in some leaf. | Yes: `BPlusLeafGrainTests.Raw_read_drops_rows_above_the_range_unless_they_may_be_the_only_copy` and `BPlusLeafGrainTests.Rows_above_the_range_stay_when_the_shard_does_not_answer`. |
-| `ParentLeadsToTheOwner` | A call for any key gets to the leaf that owns it: by the parent, by the leaf in front of a new one the parent does not know yet, or by asking again. | Yes: `LeafDividedTwiceIntegrationTests.Counter_increase_and_batch_that_divide_one_leaf_at_once_lose_no_key` and `BPlusInternalGrainTests.Route_with_multiple_separators_picks_correct_child`. |
+| `ParentLeadsToTheOwner` | A call for any key gets to the leaf that owns it: by the parent, by the leaf in front of a new one the parent does not know yet, or by asking again. | Yes: `LeafDividedTwiceIntegrationTests.Counter_increase_and_batch_that_divide_one_leaf_at_once_lose_no_key`, `LeafReclaimBesideDivisionIntegrationTests.An_empty_leaf_that_owes_the_link_of_its_own_new_leaf_stays` and `BPlusInternalGrainTests.Route_with_multiple_separators_picks_correct_child`. |
 | `NoTwoLeavesStartAtOneKey` | No two leaves in use start at one key. | Yes: `LeafDividedTwiceIntegrationTests.Counter_increase_and_batch_that_divide_one_leaf_at_once_lose_no_key` and `BPlusLeafGrainTests.Split_repairs_a_pivot_at_or_past_the_high_bound_rather_than_seeding_an_empty_sibling_range`. |
+| `OldNextLeafStays` | The leaf that was the next one when a division began stays until the division has linked it back to the new leaf. | Yes: `LeafReclaimBesideDivisionIntegrationTests.The_old_next_leaf_stays_until_the_division_before_it_has_ended`. |
 | `RowsAboveTheRangeGo` | A row above a leaf's range does not stay. | Yes: `RowsAboveRangeIntegrationTests.Rows_a_first_division_moved_away_stay_deleted_after_an_interrupted_second_one` and `BPlusLeafGrainTests.Raw_read_drops_rows_above_the_range_unless_they_may_be_the_only_copy`. |
 
 ## Excluded properties
@@ -84,8 +87,16 @@ before, so it assumed the gate.
   leaves at one key without it. A storage provider that does not check this is not supported. An old
   activation that has already stored its division and goes on moving rows is not in the model.
   Production symbols: `BPlusLeafGrain.PersistAsync`, `TopologySeedPersist`.
-- **A leaf the parent does not know is not taken over.** Production does not check that, a known issue
-  (#7076). The model leaves the order out.
+- **A call for a key whose first row is not there yet.** `Write` waits for it. In production a leaf can take calls before
+  it has all its rows. A delete then finds nothing and logs nothing, a create-only write stores its own value, and
+  the row that comes later is live or lost, a known issue (#7097).
+  Production symbols: `BPlusLeafGrain.CommitDeleteAsync`, `BPlusLeafGrain.GetOrSetCoreAsync`.
+- **The tree is sound at the start.** Every leaf ends where the next one begins. v10.6.0 can have divided a leaf twice so that
+  it claims keys the next leaf owns. Scans can miss keys there, a known issue (#7087).
+  Production symbols: `BPlusLeafGrain.IsAdmissibleSplitPivot`.
+- **Two conditions that nothing here needs.** `TakeOver` waits for the gate and for a bulk append that is not finished. Without
+  the first the leaf only takes over before the other call's division instead of after it. The second is
+  covered by the rule that every key there is deleted. So no mutation removes them.
   Production symbols: `BPlusLeafGrain.TryUnlinkSuccessorAsync`.
 - **One parent.** It has one level and does not divide. `BPlusCascade` has the levels, and `SplitLink`
   a report that is lost on its way.
@@ -98,6 +109,6 @@ before, so it assumed the gate.
   Production symbols: `BPlusLeafGrain.RemoveTransferredRows`.
 - **The new leaves are never lost.** They keep what they were given, as their own log lets them.
   No production symbol: the gap bounds the checked instance.
-- **The instance is small.** One leaf, three keys, two divisions, each key written once more, and two
-  lost activations.
+- **The instance is small.** One leaf, three keys, two divisions and one of a new leaf, each key written once
+  more, and two lost activations of the first leaf.
   No production symbol: the gap bounds the checked instance.

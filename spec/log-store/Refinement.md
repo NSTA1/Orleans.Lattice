@@ -149,6 +149,9 @@ from this specification.**
   above it blocks nothing: after a resync the next batch is admitted without that query. Pinned by
   `AzureTableWalFailedAppendRecoveryTests.A_leftover_that_starts_below_the_tail_and_reaches_above_it_blocks_nothing`.
   Production symbols: `AzureTableWalStorageProvider.FindOverlappingWrittenBatchAsync`.
+- **A batch below `TAIL` costs one failed write.** The model keeps a silo without a view from starting one. No property
+  needs that here: the store would find the place taken, and the resync would decide. So no mutation removes the check. Production needs it for a batch that starts inside another one, as said above.
+  Production symbols: `AzureTableWalStorageProvider.ClaimOverlapFreeAsync`.
 - **Batches wait alone.** Production commits up to 49 batches in one transaction. Here each has a
   commit of its own, lowest first among those that wait, and a failure takes all that wait.
   Production symbols: `PhaseTwoWorker.CommitBatchAsync`.

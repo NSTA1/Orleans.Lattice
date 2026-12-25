@@ -38,7 +38,7 @@ Each rule of the repair has a reason of its own:
 | `surv` | The survivor's row. | The survivor leaves' row caches. |
 | `cur`, `page` | Where the last copy is, and the last leaf it has read. | The walk of `TreeShardConsolidationGrain.DrainPassAsync`, and `LeafDeltaPage`. |
 | `noted`, `held` | The prepares that the last copy has noted. | `TreeShardConsolidationGrain.SurvivorComparison.AddPreparesAsync`. |
-| `copied` | For a row that the survivor wrote itself, the newest version that the copy has read. | The pages that `TreeShardConsolidationGrain.SurvivorComparison` keeps. |
+| `copied` | For a row that the survivor wrote itself, the newest version that the copy has read. | The newest stamp per key that `TreeShardConsolidationGrain.SurvivorComparison` keeps. |
 | `upTo`, `cand`, `refused` | How far the shards are compared, the keys to delete, and the tombstones noted. | `TreeShardConsolidationGrain.SurvivorComparison` with its `RefusedImports`. |
 | `ask` | The question to the donor. | `TreeShardConsolidationGrain.DonorLookup`. |
 | `late` | Range deletes that have landed late. | Modelling device: it bounds the environment. |
@@ -85,12 +85,22 @@ Each rule of the repair has a reason of its own:
   out `ForgottenKeysGo` and `EveryRowArrives`, which do not hold there: the copy does not find the leaf behind the
   gap either.
   Production symbols: `TreeShardConsolidationGrain.DonorLookup`, `TreeShardConsolidationGrain.DrainPassAsync`.
+- **A leaf that does not say where it begins.** Bulk loads and appends of old releases have made such leaves. If the next
+  leaf is one, production takes it to begin after the key, so the answer of the leaf before it counts. A comparison
+  then goes to where that leaf ends, and waits for more rows if it does not say that either. In the model every leaf says where it begins, as one born by a division does. Pinned by
+  `TreeShardConsolidationGrainTests.Swap_tombstones_only_a_reaped_key_when_the_donors_leaves_do_not_say_where_they_begin`.
+  Production symbols: `TreeShardConsolidationGrain.DonorLookup`, `TreeShardConsolidationGrain.SurvivorComparison`.
+- **Each leaf's rows are sent by themselves.** Production collects the rows of several leaves in one batch. While a leaf
+  divides, both halves can hold one key, and the batch then has to end up with the newer row (#7104). That holds for
+  the copy of a merge, of a shard split, of a resize and of a snapshot. No model has the last three beside a
+  dividing leaf.
+  Production symbols: `TreeShardConsolidationGrain.DrainPassAsync`, `TreeShardSplitGrain`, `TreeSnapshotGrain`.
 - **The survivor has no leaves.** Its leaves can divide as well. The comparison then reads a leaf together with its new leaf,
   because an old copy on the new one can have refused the donor's newer row.
   `TreeShardConsolidationGrainTests.Swap_gives_a_newer_row_back_that_the_new_leaf_of_a_dividing_survivor_leaf_refused` checks that.
   Production symbols: `TreeShardConsolidationGrain.SurvivorComparison`.
-- **The comparison forgets nothing it has copied.** Production drops the pages it has compared, and keeps those with rows at
-  or above the point it stopped at. The model's survivor knows what was copied.
+- **The comparison forgets nothing it has copied.** Production keeps the key, the stamp and whether it is a delete of each
+  row it has copied, and drops them once their range is compared. The model's survivor knows what was copied.
   Production symbols: `TreeShardConsolidationGrain.SurvivorComparison`.
 - **The new leaf has no prepare.** Production notes the prepares of every leaf, each before that leaf's rows. The donor is
   frozen and takes none any more, so here only the old leaf has one.

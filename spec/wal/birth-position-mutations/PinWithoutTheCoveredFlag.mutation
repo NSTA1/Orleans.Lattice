@@ -1,0 +1,14 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: PinWithoutTheCoveredFlag
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a pin is published and the leaf does not store that a snapshot covers the partition
+PERTURBS: PublishPin
+
+--- FIND
+    /\ row' = [row EXCEPT !.cp = Reached, !.covered = TRUE]
+    /\ cp' = Reached
+--- REPLACE
+    /\ row' = [row EXCEPT !.cp = Reached]
+    /\ cp' = Reached
+--- END

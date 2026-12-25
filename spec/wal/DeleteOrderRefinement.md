@@ -104,6 +104,10 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
   record is the copy and stays one (#7032), and the old shard's record does not change that. Pinned by
   `BPlusLeafGrainTests.Value_of_a_copied_prepare_stays_a_copy_when_the_log_also_holds_the_old_shards_prepare`.
   Production symbols: `BPlusLeafGrain.AddPreparedMutation`, `BPlusLeafGrain.WasSettledBefore`.
+- **A tree that does not declare its merge mode.** The model's leaf always knows how to read a batch's change. In
+  production it learns that from the tree's declared merge mode. A tree without one takes such a batch all the same, and
+  the batch's amount can be gone after the leaf opens again, a known issue (#7094).
+  Production symbols: `BPlusLeafGrain.FoldPreparedCrdtDelta`.
 - **Rows from elsewhere.** The model has no split, merge, shard copy or replication, whose rows and
   prepares bring stamps of another clock, and no batch that is aborted. Its leaf always knows that
   a key holds a counter. One that has it as a plain copy does not, which `ShardOwnershipCounter`
@@ -125,7 +129,8 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
   append may take.
   Production symbols: `BPlusLeafGrain.RememberDelete`, `BPlusLeafGrain.HoldClaimBelowDeletesOverWrites`.
 - **Caches, expiry and the digest are left out.** A caller that reads through a cache needs every
-  change of a row to raise its stamp.
+  change of a row to raise its stamp. That is what the raised stamp in `LandChange` and `Commit` is for. The
+  properties here hold without it too, so no mutation removes it.
   No production symbol: the gap bounds what the model observes.
 - **The instance is small.** One counter key, one plain key, one restart, one snapshot and one record
   that is read again. The base configuration has three calls. It was also checked once with four, and
