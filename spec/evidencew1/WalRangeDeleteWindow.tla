@@ -1,7 +1,7 @@
 ------------------------ MODULE WalRangeDeleteWindow ------------------------
 (***************************************************************************)
 (* One range-delete token per burst, refined by the fence's own row        *)
-(* (#6941). WalHandOffFence checks one owner's marker; this module checks  *)
+(* (#6941). HandOffFenceCopy checks one owner's marker; this module checks  *)
 (* the marker a leaf is shown when it is a union of two rows:              *)
 (*  - the shard's marker row, where a burst of range deletes opens one     *)
 (*    ordinary token over the whole key range, the window's;               *)
@@ -17,7 +17,7 @@
 (* it sees the window's token as a plain intent, drops the window field on *)
 (* its next write, and does not know the deletes under it.                 *)
 (*                                                                         *)
-(* HandOffBound is WalHandOffFence's own, instantiated once per shard and  *)
+(* HandOffBound is HandOffFenceCopy's own, instantiated once per shard and  *)
 (* key range over the projected view.                                      *)
 (*                                                                         *)
 (* See RangeDeleteWindowRefinement.md for the mapping to production and    *)
@@ -134,7 +134,7 @@ Head(s, r) == Max2(shead[s][r], IF win \in tok[s] THEN whead[r] ELSE 0)
 \* The stamped records a leaf owning range r on shard s must replay.
 MustReplay(s, r, o) == author[o] # 0 /\ Rng(author[o]) = r /\ s \in list[author[o]]
 
-View(s, r) == INSTANCE WalHandOffFence WITH
+View(s, r) == INSTANCE HandOffFenceCopy WITH
     hoOpen <- Held(s, r),
     hoClosedAt <- Head(s, r),
     author <- [o \in Offs |-> IF MustReplay(s, r, o) THEN "g" ELSE "none"],
@@ -523,7 +523,7 @@ Spec == Init /\ [][Next]_vars
 (* The guarantees.                                                         *)
 (***************************************************************************)
 
-(* WalHandOffFence's bound, for every shard and range: whenever the view   *)
+(* HandOffFenceCopy's bound, for every shard and range: whenever the view   *)
 (* reads closed, every stamped record the leaf must replay lies below the  *)
 (* head it is given.                                                       *)
 HandOffBound == \A s \in Shards, r \in Ranges : View(s, r)!HandOffBound

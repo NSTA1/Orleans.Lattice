@@ -1,4 +1,4 @@
---------------------------- MODULE WalHandOffFence ---------------------------
+--------------------------- MODULE HandOffFenceCopy ---------------------------
 (***************************************************************************)
 (* The hand-off fence of the fenced live checkpoint advance (epic #5605):  *)
 (* how a foreign author - any writer of a record the owner leaf L owns     *)
