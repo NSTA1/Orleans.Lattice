@@ -1,0 +1,11 @@
+# Pairs with ForgottenKeysGo.
+MODULE: NothingIsCleanedUp
+TARGET: ForgottenKeysGo
+CLASS: Invariant
+SUMMARY: the comparison names no key
+
+--- FIND
+cand \cup {k \in Compared(e) : surv[k] = "old"}
+--- REPLACE
+cand
+--- END

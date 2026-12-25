@@ -1,0 +1,12 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: AnswerIsIgnored
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: a key is deleted although the leaf that is asked holds it
+PERTURBS: ReadForKey
+
+--- FIND
+IF at[k] = l \/ InDoubt(k, l) THEN surv
+--- REPLACE
+IF InDoubt(k, l) THEN surv
+--- END

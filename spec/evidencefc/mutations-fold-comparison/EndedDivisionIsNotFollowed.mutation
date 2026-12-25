@@ -1,0 +1,17 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: EndedDivisionIsNotFollowed
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the question goes on to the new leaf only while the division is open, not when the parent does not know it yet
+
+--- FIND
+Follows(k, l) == LinkOf(l) = "B" /\ k >= Split
+--- REPLACE
+Follows(k, l) == LinkOf(l) = "B" /\ k >= Split /\ div = "open"
+--- END
+
+--- FIND
+InDoubt(k, l) == k >= EndOf(l)
+--- REPLACE
+InDoubt(k, l) == FALSE
+--- END

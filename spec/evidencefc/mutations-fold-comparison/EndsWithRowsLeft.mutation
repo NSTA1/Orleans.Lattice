@@ -1,0 +1,13 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: EndsWithRowsLeft
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the division ends while the old leaf still holds a row of the new one
+PERTURBS: EndDivision
+
+--- FIND
+    /\ \A k \in Upper : at[k] # "A"
+
+--- REPLACE
+
+--- END

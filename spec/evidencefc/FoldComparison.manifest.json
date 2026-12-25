@@ -1,0 +1,20 @@
+{
+  "mutations": "mutations-fold-comparison",
+  "refinement": "RefinementFoldComparison.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 4,
+    "properties": 1,
+    "actions": 12,
+    "mutations": 18,
+    "behaviourRows": 15,
+    "distinctStates": 1
+  },
+  "variants": {
+    "Gap": {
+      "distinctStates": 1
+    }
+  }
+}

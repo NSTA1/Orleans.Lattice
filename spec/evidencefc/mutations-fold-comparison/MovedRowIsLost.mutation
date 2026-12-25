@@ -1,0 +1,12 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: MovedRowIsLost
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: a row leaves the old leaf and does not reach the new one
+PERTURBS: MoveRow
+
+--- FIND
+at' = [at EXCEPT ![k] = "B"]
+--- REPLACE
+at' = [at EXCEPT ![k] = "none"]
+--- END

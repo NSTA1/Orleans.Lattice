@@ -1,0 +1,11 @@
+# Pairs with EveryRowArrives. The rule before #7098.
+MODULE: ComparesToTheDeclaredEnd
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the comparison takes the range that a dividing leaf declares for what its answer covers
+
+--- FIND
+Reach == Min(page.end, Split)
+--- REPLACE
+Reach == page.end
+--- END

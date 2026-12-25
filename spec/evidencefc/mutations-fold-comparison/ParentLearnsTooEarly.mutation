@@ -1,0 +1,14 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: ParentLearnsTooEarly
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the parent leads to the new leaf while rows are still moving
+PERTURBS: ParentLearns
+
+--- FIND
+    /\ div = "ended" /\ ~Gap
+    /\ ~knows
+--- REPLACE
+    /\ div # "none" /\ ~Gap
+    /\ ~knows
+--- END

@@ -1,0 +1,17 @@
+# Pairs with NoLiveKeyIsDeleted. The rule before #7098.
+MODULE: AsksOnlyTheLeafTheParentNames
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: a key is deleted that the leaf named by the parent does not hold, although the new leaf has the prepare of its batch
+
+--- FIND
+Follows(k, l) == LinkOf(l) = "B" /\ k >= Split
+--- REPLACE
+Follows(k, l) == FALSE
+--- END
+
+--- FIND
+InDoubt(k, l) == k >= EndOf(l)
+--- REPLACE
+InDoubt(k, l) == FALSE
+--- END

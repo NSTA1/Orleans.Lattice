@@ -1,0 +1,19 @@
+# Pairs with EveryRowArrives.
+MODULE: LeafIsReadAndNotCopied
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the last copy reads a leaf and stores nothing
+PERTURBS: ReadLeaf
+
+--- FIND
+    /\ surv' = [k \in Keys |-> IF at[k] = cur /\ kind[k] # "batch" THEN Import(k) ELSE surv[k]]
+
+--- REPLACE
+
+--- END
+
+--- FIND
+    /\ UNCHANGED <<donor, late, upTo, cand, ask, refused, retired>>
+--- REPLACE
+    /\ UNCHANGED <<donor, surv, late, upTo, cand, ask, refused, retired>>
+--- END

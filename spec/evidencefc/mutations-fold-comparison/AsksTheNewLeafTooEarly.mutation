@@ -1,0 +1,12 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: AsksTheNewLeafTooEarly
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the question starts at a new leaf that the parent does not know yet
+PERTURBS: AskParent
+
+--- FIND
+IF knows /\ k >= Split THEN "B" ELSE "A"]
+--- REPLACE
+IF div # "none" /\ k >= Split THEN "B" ELSE "A"]
+--- END

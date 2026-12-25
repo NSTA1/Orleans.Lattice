@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: RangeDeletesWithoutEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: more range deletes land late than the model allows
+PERTURBS: LateRangeDelete
+
+--- FIND
+    /\ late < 1 /\ ~Gap
+--- REPLACE
+    /\ late <= 1 /\ ~Gap
+--- END

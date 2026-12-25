@@ -1,0 +1,14 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: RowsMoveBeforeTheLink
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the rows go to the new leaf before the old one names it
+PERTURBS: Divide
+
+--- FIND
+    /\ div' = "open"
+    /\ UNCHANGED <<kind, at, knows,
+--- REPLACE
+    /\ at' = [k \in Keys |-> IF k \in Upper /\ at[k] = "A" THEN "B" ELSE at[k]]
+    /\ UNCHANGED <<kind, div, knows,
+--- END
