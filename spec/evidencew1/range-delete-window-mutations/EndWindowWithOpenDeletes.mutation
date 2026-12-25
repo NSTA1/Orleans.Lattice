@@ -1,0 +1,16 @@
+# Pairs with MarkerVisibleBeforeForeignAppend. Its token would be removed while the delete's walk can still append.
+MODULE: EndWindowWithOpenDeletes
+TARGET: MarkerVisibleBeforeForeignAppend
+CLASS: Invariant
+SUMMARY: the window begins to close while a delete is still open under it
+PERTURBS: EndWindow
+
+--- FIND
+    /\ wdel = {}
+    /\ ~wend
+
+--- REPLACE
+    \* MUTATION: open deletes are not looked for
+    /\ ~wend
+
+--- END

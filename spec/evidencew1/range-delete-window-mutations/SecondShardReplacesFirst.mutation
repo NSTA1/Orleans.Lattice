@@ -1,0 +1,13 @@
+# Pairs with TypeOK. The type invariant rejects a map without the first shard.
+MODULE: SecondShardReplacesFirst
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the second shard replaces the first instead of joining it
+PERTURBS: MapGrows
+
+--- FIND
+    /\ map' = {1, 2}
+--- REPLACE
+    \* MUTATION: the first shard leaves
+    /\ map' = {2}
+--- END

@@ -1,0 +1,14 @@
+# Pairs with OpenTokenIsRecorded. The token left open on a shard is then no fence's to close.
+MODULE: ForgetWindowEarly
+TARGET: OpenTokenIsRecorded
+CLASS: Invariant
+SUMMARY: the row forgets a closing window before every shard has its closes
+PERTURBS: ForgetWindow
+
+--- FIND
+    /\ \A s \in ishard[win] : win \in shut[s]
+    /\ int' 
+--- REPLACE
+    \* MUTATION: the shards' closes are not awaited
+    /\ int' 
+--- END

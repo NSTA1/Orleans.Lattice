@@ -1,0 +1,15 @@
+# Pairs with MarkerVisibleBeforeForeignAppend. The same rule the window's fence follows.
+MODULE: OldFenceHandsOutEarly
+TARGET: MarkerVisibleBeforeForeignAppend
+CLASS: Invariant
+SUMMARY: an older fence hands out the generation before its token is open on every shard
+PERTURBS: OldHandOut
+BOUNDS: Grows = FALSE, MaxTakeovers = 1, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+    /\ \A s \in list[d] : d \in tok[s]
+
+--- REPLACE
+    \* MUTATION: the opens are not awaited
+
+--- END

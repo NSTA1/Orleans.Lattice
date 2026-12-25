@@ -1,0 +1,23 @@
+{
+  "mutations": "range-delete-window-mutations",
+  "refinement": "RangeDeleteWindowRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 5,
+    "properties": 0,
+    "actions": 24,
+    "mutations": 27,
+    "behaviourRows": 27,
+    "distinctStates": 53317
+  },
+  "variants": {
+    "OldFence": {
+      "distinctStates": 2193627
+    },
+    "OldFenceAndBack": {
+      "distinctStates": 687505
+    }
+  }
+}

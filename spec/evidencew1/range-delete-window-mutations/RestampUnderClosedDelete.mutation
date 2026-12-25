@@ -1,0 +1,16 @@
+# Pairs with HandOffBound. The window's closes already recorded the heads its leaves re-arm at.
+MODULE: RestampUnderClosedDelete
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: the fence hands the current generation to a walk whose delete has closed
+PERTURBS: WalkRestamps
+
+--- FIND
+    /\ wst[d] = "rejected"
+    /\ IsOpen(d)
+
+--- REPLACE
+    /\ wst[d] = "rejected"
+    \* MUTATION: the delete need not be open
+
+--- END

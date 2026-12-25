@@ -1,0 +1,11 @@
+# Pairs with OpenTokenIsRecorded.
+MODULE: ClosedTokenOpensAgain
+TARGET: OpenTokenIsRecorded
+CLASS: Invariant
+SUMMARY: a shard root opens a token that it has recorded closed
+
+--- FIND
+IF t \in shut[s] THEN @ ELSE @ \cup {t}
+--- REPLACE
+@ \cup {t}
+--- END
